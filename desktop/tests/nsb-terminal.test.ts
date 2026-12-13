@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PtyExit } from "../src/ipc/bindings/PtyExit";
 
@@ -83,7 +83,9 @@ const ipc = vi.hoisted(() => ({
   /** When set, ptyOpen waits for this promise (an open in flight). */
   gate: null as Promise<void> | null,
   /** When set, ptyOpen rejects with it. */
-  openError: null as { code: string; message: string } | null
+  openError: null as { code: string; message: string } | null,
+  /** The agent the session starts (`PtyHandle.agent`; null: a login shell). */
+  agent: null as string | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -95,7 +97,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.onData = onData;
       if (ipc.gate) await ipc.gate;
       if (ipc.openError) throw ipc.openError;
-      return { pane_id: paneId };
+      return { pane_id: paneId, agent: ipc.agent };
     },
     ptyInput: async (_paneId: number, data: Uint8Array) => {
       ipc.inputs.push(Array.from(data));
@@ -698,5 +700,170 @@ describe("a pane whose sandbox runs again", () => {
     await el.reconnect();
     expect(writtenText()).toContain("\x1b[?1049l");
     el.remove();
+  });
+});
+
+// Every open of an agent pane starts the agent anew: the pane keeps its
+// start-up view over the terminal, with "Starting <agent>" and the agent's
+// latest line, until the agent is ready (desktop/src/agent-ready.ts).
+describe("the agent is ready before its terminal shows", () => {
+  const overlay = (el: HTMLElement) => el.shadowRoot?.querySelector(".loading") ?? null;
+  const agentStep = (el: HTMLElement) => el.shadowRoot?.querySelector('.st[data-step="agent-ready"]') ?? null;
+  const opensOf = (sandbox: string) => ipc.opened.filter((o) => o.sandbox === sandbox).length;
+
+  /** The session opened (`opens` in all): the pane connects, the agent starts, then enters its full-screen UI. */
+  async function agentStarts(el: InstanceType<typeof NsbPane>, sandbox: string, opens: number): Promise<void> {
+    await vi.waitFor(() => expect(opensOf(sandbox)).toBe(opens));
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+    await el.updateComplete;
+    feed(enc.encode("Starting background server...\r\n"));
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    expect(overlay(el)).not.toBeNull();
+    expect(agentStep(el)?.textContent).toContain("Starting Codex");
+    await vi.waitFor(() => expect(agentStep(el)?.textContent).toContain("Starting background server..."));
+    // The session is attached the whole time: keystrokes pass through.
+    const before = ipc.inputs.length;
+    lastTerm().dataHandler?.("y");
+    await tick();
+    expect(ipc.inputs.length).toBe(before + 1);
+    feed(enc.encode("\x1b[?1049h\x1b[HCodex"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  }
+
+  function mountAt(sandbox: string, status: Pane["status"], startup: Pane["startup"] = null): InstanceType<typeof NsbPane> {
+    ipc.onData = null;
+    const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
+    el.pane = { ...paneFixture(sandbox), agent: "codex", status, startup };
+    document.body.append(el);
+    return el;
+  }
+
+  const startupAt = (ids: string[], active: number): NonNullable<Pane["startup"]> => ({
+    steps: ids.map((id, i) => ({
+      id,
+      label: id === "attach" ? "Attaching terminal" : `Step ${id}`,
+      state: i < active ? "done" : i === active ? "active" : "pending",
+      started_ms: i <= active ? Date.now() - 1000 : null,
+      elapsed_ms: i < active ? 500 : null,
+      detail: null,
+      bytes_done: null,
+      bytes_total: null
+    }))
+  });
+
+  beforeEach(() => {
+    ipc.agent = "Codex";
+  });
+  afterEach(() => {
+    ipc.agent = null;
+    document.body.replaceChildren();
+  });
+
+  it("create_keeps_the_steps_then_starting_the_agent_until_ready", async () => {
+    const el = mountAt("codex-create", { kind: "Loading", step: "Step guest" }, startupAt(["guest", "attach"], 0));
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: startupAt(["guest", "attach"], 1) };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(opensOf("codex-create")).toBe(1));
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+    await el.updateComplete;
+    // The steps of the create stay, all done, then the agent's own step.
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    const labels = [...(el.shadowRoot?.querySelectorAll(".st") ?? [])].map((s) => s.querySelector("span")?.textContent);
+    expect(labels).toEqual(["Step guest", "Attaching terminal", "Starting Codex"]);
+    expect(el.shadowRoot?.querySelectorAll(".st.done")).toHaveLength(2);
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  it("start_waits_for_the_agent", async () => {
+    const el = mountAt("codex-start", { kind: "Stopped", code: 0, failed: false, reason: null, startable: true });
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Step boot" }, startup: startupAt(["boot", "attach"], 0) };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: startupAt(["boot", "attach"], 1) };
+    await el.updateComplete;
+    await agentStarts(el, "codex-start", 1);
+  });
+
+  it("restart_waits_for_the_new_agent", async () => {
+    const el = mountAt("codex-restart", { kind: "Connected" });
+    await agentStarts(el, "codex-restart", 1);
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Restarting" } };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" } };
+    await el.updateComplete;
+    await agentStarts(el, "codex-restart", 2);
+    // The steps before it: the restart and the attach, done.
+    expect(writtenText()).toContain("\x1bc");
+  });
+
+  it("recreate_waits_for_the_new_agent", async () => {
+    const el = mountAt("codex-recreate", { kind: "Connected" });
+    await agentStarts(el, "codex-recreate", 1);
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Step prepare" }, startup: startupAt(["prepare", "attach"], 0) };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: startupAt(["prepare", "attach"], 1) };
+    await el.updateComplete;
+    await agentStarts(el, "codex-recreate", 2);
+  });
+
+  it("a_reconnect_waits_for_the_new_agent", async () => {
+    const el = mountAt("codex-reconnect", { kind: "Connected" });
+    await agentStarts(el, "codex-reconnect", 1);
+    const reconnect = el.reconnect();
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" } };
+    await el.updateComplete;
+    await reconnect;
+    await agentStarts(el, "codex-reconnect", 2);
+  });
+
+  it("a_restored_pane_waits_for_its_agent", async () => {
+    const el = mountAt("codex-restore", { kind: "Loading", step: "Waiting for runtime" });
+    await el.updateComplete;
+    await tick();
+    expect(opensOf("codex-restore")).toBe(0);
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Reattaching terminal" } };
+    await el.updateComplete;
+    await agentStarts(el, "codex-restore", 1);
+  });
+
+  it("show_terminal_reveals_it_early", async () => {
+    const el = mountAt("codex-show", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("codex-show")).toBe(1));
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    const show = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".loading nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Show terminal");
+    expect(show).toBeDefined();
+    show?.click();
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  it("an_agent_ready_at_once_never_shows_its_step", async () => {
+    const el = mountAt("codex-fast", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("codex-fast")).toBe(1));
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    await new Promise((r) => setTimeout(r, 400));
+    expect(agentStep(el)).toBeNull();
+    expect(overlay(el)).toBeNull();
+  });
+
+  it("a_login_shell_shows_its_terminal_at_once", async () => {
+    ipc.agent = null;
+    const el = mountAt("shell-a", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("shell-a")).toBe(1));
+    await tick();
+    await el.updateComplete;
+    expect(overlay(el)).toBeNull();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(agentStep(el)).toBeNull();
+  });
+
+  it("an_agent_that_exits_while_starting_shows_its_terminal", async () => {
+    const el = mountAt("codex-exit", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("codex-exit")).toBe(1));
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    ipc.onExit?.({ pane_id: el.pane!.id, code: 1, error: null, bytes: 0, stopped: false });
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
 });

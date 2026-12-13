@@ -15,6 +15,19 @@ import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
 import { THEME_EVENT } from "../theme";
 import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
 import { onSettings, settings, xtermOptions } from "../settings";
+import { AgentReadiness, type AgentWait } from "../agent-ready";
+
+/** How often a starting agent's readiness (quiet time, cap) and its step's detail are checked. */
+const READY_POLL_MS = 200;
+
+/**
+ * Detail of `nsb-agent-state`: the session's agent is starting (`wait`:
+ * what the pane shows; `agent` "" until the open says which agent) or is
+ * ready (null: show the terminal).
+ */
+export interface AgentStateDetail {
+  wait: AgentWait | null;
+}
 
 /**
  * Leave the modes a full-screen agent may have left on, keeping the
@@ -136,7 +149,8 @@ function xtermTheme(el: Element): ITheme {
 /**
  * One xterm.js terminal bound to an exec-pty session in `sandbox`, keyed by
  * the workspace pane id. Fires `nsb-auth-url` (detail: url), `nsb-pty-exit`
- * (detail: PtyExit) and `nsb-pty-error` (detail: ApiError).
+ * (detail: PtyExit), `nsb-pty-error` (detail: ApiError) and
+ * `nsb-agent-state` (detail: {@link AgentStateDetail}; not bubbling).
  *
  * Lifecycle rules:
  * - keystrokes typed while the session opens are buffered and sent after it
@@ -146,7 +160,13 @@ function xtermTheme(el: Element): ITheme {
  * - the exit line is written only after every output byte sent before the
  *   exit has arrived (`PtyExit.bytes`);
  * - moving the element (re-insertion in the same task) keeps the session;
- *   only a real removal closes it.
+ *   only a real removal closes it;
+ * - every open starts the pane command anew: when it runs an agent
+ *   (`PtyHandle.agent`), the terminal reports it starting until it is ready
+ *   (`agent-ready.ts`: alternate screen, quiet after meaningful output, or
+ *   the cap; also an exit, a failed open or {@link revealAgent}); the
+ *   session is attached all along (keystrokes pass through, output is
+ *   drawn, resizes are sent). A login shell is ready when the open resolves.
  */
 export class NsbTerminal extends LitElement {
   static properties = {
@@ -190,6 +210,13 @@ export class NsbTerminal extends LitElement {
   private received = 0;
   private pendingExit: PtyExit | null = null;
   private scanner = new AuthUrlScanner();
+  /** The starting agent's readiness (null: ready, or nothing is opening). */
+  private readiness: AgentReadiness | null = null;
+  /** The starting agent's display name ("" until the open says). */
+  private agentName = "";
+  private readyTimer: ReturnType<typeof setInterval> | null = null;
+  /** The last state sent ("ready" before any), so an unchanged one is not sent again. */
+  private lastAgentState = "ready";
   private readonly acks = new AckBatcher((total) => {
     ptyAck(this.paneId, total).catch((err: unknown) => this.warn("pty_ack", err));
   });
@@ -313,10 +340,13 @@ export class NsbTerminal extends LitElement {
     this.pendingExit = null;
     this.acks.reset();
     this.sentSize = { ...this.size };
+    this.beginReadiness();
+    let agent: string | null;
     try {
-      await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
+      const handle = await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
         if (session === this.session) this.output(bytes);
       });
+      agent = handle?.agent ?? null;
     } catch (err) {
       if (session === this.session) this.fail(toApiError(err));
       return;
@@ -332,6 +362,9 @@ export class NsbTerminal extends LitElement {
       return;
     }
     this.opened = true;
+    // A login shell is ready now; an agent is watched until it is.
+    if (agent === null) this.agentReady();
+    else this.watchAgent(agent);
     if (this.pendingInput.length > 0) {
       const bytes = concat(this.pendingInput);
       this.dropPendingInput();
@@ -361,11 +394,68 @@ export class NsbTerminal extends LitElement {
     await this.open();
   }
 
+  /** A new session opens: whatever it runs is not ready until the open says (an agent: until it is). */
+  private beginReadiness(): void {
+    this.stopReadyTimer();
+    this.readiness = new AgentReadiness();
+    this.agentName = "";
+    this.sendAgentState();
+  }
+
+  /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
+  private watchAgent(agent: string): void {
+    const r = this.readiness;
+    if (!r) return;
+    this.agentName = agent;
+    r.start(Date.now());
+    this.readyTimer = setInterval(() => this.checkAgent(), READY_POLL_MS);
+    this.checkAgent();
+  }
+
+  private checkAgent(): void {
+    const r = this.readiness;
+    if (!r) return;
+    if (r.check(Date.now(), this.term?.buffer.active.type === "alternate") !== null) this.agentReady();
+    else this.sendAgentState();
+  }
+
+  /** Show the terminal now, the agent ready or not (the pane's *Show terminal*). */
+  revealAgent(): void {
+    this.agentReady();
+  }
+
+  /** The agent is ready (or the session ended): the terminal shows. */
+  private agentReady(): void {
+    this.stopReadyTimer();
+    this.readiness = null;
+    this.sendAgentState();
+  }
+
+  private stopReadyTimer(): void {
+    if (this.readyTimer !== null) clearInterval(this.readyTimer);
+    this.readyTimer = null;
+  }
+
+  private sendAgentState(): void {
+    const r = this.readiness;
+    const now = Date.now();
+    const wait: AgentWait | null = r ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: this.agentName !== "" && r.showStep(now) } : null;
+    const key = wait ? JSON.stringify(wait) : "ready";
+    if (key === this.lastAgentState) return;
+    this.lastAgentState = key;
+    this.dispatchEvent(new CustomEvent<AgentStateDetail>("nsb-agent-state", { detail: { wait } }));
+  }
+
   private output(bytes: Uint8Array): void {
     this.received += bytes.length;
+    this.readiness?.output(bytes, Date.now());
     const term = this.term;
     if (term) {
-      term.write(bytes, () => this.acks.add(bytes.length));
+      // Checked once xterm has parsed it (the alternate screen is then known).
+      term.write(bytes, () => {
+        this.acks.add(bytes.length);
+        if (this.readiness) this.checkAgent();
+      });
       for (const url of this.scanner.scan(bytes)) {
         this.dispatchEvent(new CustomEvent<string>("nsb-auth-url", { detail: url, bubbles: true, composed: true }));
       }
@@ -426,6 +516,8 @@ export class NsbTerminal extends LitElement {
     this.lost = exit.code === null && !exit.stopped;
     this.dropPendingInput();
     this.pendingExit = exit;
+    // Nothing left to wait for: the terminal shows the exit.
+    this.agentReady();
     this.finishExit();
   }
 
@@ -442,6 +534,7 @@ export class NsbTerminal extends LitElement {
   }
 
   private fail(error: ApiError): void {
+    this.agentReady();
     this.exited = true;
     this.lost = error.code === "RuntimeUnavailable";
     this.dropPendingInput();
@@ -485,6 +578,8 @@ export class NsbTerminal extends LitElement {
     this.opened = false;
     this.session++;
     this.dropPendingInput();
+    this.stopReadyTimer();
+    this.readiness = null;
     this.observer?.disconnect();
     this.observer = null;
     if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);

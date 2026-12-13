@@ -68,6 +68,12 @@ declare global {
     __NSB_STORE_SAVES__?: { kind: string; input: EntryInput }[];
     /** `agent_create` requests, in order (the sheet's picks: ids, never a value). */
     __NSB_CREATE_REQS__?: NewAgentReq[];
+    /**
+     * An interactive agent pane's `pty_open` names its agent (`PtyHandle.agent`)
+     * and the agent starts slowly: "Starting background server..." at once,
+     * its full-screen UI (the alternate screen) after this many ms.
+     */
+    __NSB_SLOW_AGENT__?: number;
   }
 }
 
@@ -689,7 +695,10 @@ class StubBackend {
     }
   }
 
-  private ptyOpen(paneId: number, channel: unknown): { pane_id: number } {
+  private ptyOpen(paneId: number, channel: unknown): { pane_id: number; agent: string | null } {
+    const slow = window.__NSB_SLOW_AGENT__;
+    const p = this.snap.panes.find((x) => x.id === paneId);
+    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return this.slowAgent(paneId, channel, p.agent, slow);
     const created = this.creating.delete(paneId);
     // A created pane's terminal attaches: the pane connects (as the PTY bridge does).
     if (created) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
@@ -699,7 +708,23 @@ class StubBackend {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(ch, { index: 0, message: bytes.buffer }), 20);
     }
-    return { pane_id: paneId };
+    return { pane_id: paneId, agent: null };
+  }
+
+  /** {@link Window.__NSB_SLOW_AGENT__}: the agent prints its banner, then enters its full-screen UI after `ms`. */
+  private slowAgent(paneId: number, channel: unknown, agent: string, ms: number): { pane_id: number; agent: string | null } {
+    const created = this.creating.delete(paneId);
+    if (created) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
+    // A reattach after a restart (not a create) connects the same way.
+    else setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" } }), 100);
+    const label = CATALOG.find((a) => a.name === agent)?.label ?? agent;
+    const ch = channelId(channel);
+    if (ch !== null) {
+      const send = (index: number, text: string) => internals().runCallback(ch, { index, message: new TextEncoder().encode(text).buffer });
+      setTimeout(() => send(0, "Starting background server...\r\n"), 20);
+      setTimeout(() => send(1, `\x1b[?1049h\x1b[2J\x1b[H${label}: agent ready`), ms);
+    }
+    return { pane_id: paneId, agent: label };
   }
 
   handle(cmd: string, args: Record<string, unknown>): unknown {

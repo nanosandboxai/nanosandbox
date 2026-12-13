@@ -1659,11 +1659,57 @@ The running step shows its detail on a muted line under it — `cached`, or
 `pulling <image> 45/120 MB` with a determinate bar while the pull's size is
 known; a finished image keeps `cached` / `pulled … MB`. A step the create
 skips (e.g. Image for a local rootfs) is checked without a time. The terminal
-opens at Attaching terminal and the list goes once it connects. The block
+opens at Attaching terminal; once it connects, the list stays until the
+agent is ready (*Agent ready*, below). The block
 of steps sits in the middle row of a three-row grid (the same space above
 and below it), so it stays centred in the pane whether its log is shown or
 not; the log opens in the row below it (scrolling there) and never moves the
 steps. The header chip says only **Starting** (the step in its tooltip).
+
+#### Agent ready
+
+Every open of a terminal pane's session runs its pane command
+(`desktop-pane.json`) anew: there is no session that outlives the pane's
+terminal, so a new sandbox, Start, Restart, Recreate, Retry of a failed
+create, Apply and recreate, a reconnect after the runtime restarted or a
+terminal dropped, `/reconnect` and a pane restored after a relaunch
+(*Reattaching terminal*) each start a new agent process (`claude
+--continue` and the like resume its conversation, not its process). So
+every open waits the same way: `pty_open` answers `PtyHandle.agent` (the
+agent's display name, `commands::pty::session_agent`; `null` for the
+plain login shell `/bin/sh -l`, which shows its terminal as soon as it
+opens), and the pane keeps its start-up view over the terminal: the steps
+of that open, all done (the start-up list, or the loading steps such as
+*Restarting* · *Attaching terminal*), then a last step **Starting
+<agent>** (spinner, its time, and the agent's latest output line as its
+detail, so it visibly moves) with **Show terminal**, which reveals the
+terminal at once. This step is the WebView's (`desktop/src/agent-ready.ts`,
+wired in `nsb-terminal.ts` → `nsb-agent-state` → `nsb-pane.ts`), not a
+`Pane.startup` step: the core's list ends at Attaching terminal.
+
+The agent is ready, and the terminal shows, when:
+
+1. it enters the alternate screen (`\e[?1049h` / `1047h` / `47h` in its
+   output, or xterm's `buffer.active.type === "alternate"` once this
+   session printed something — Claude Code, Codex, Gemini, OpenCode do once
+   their UI is up);
+2. else, after meaningful output — at least 3 different visible lines (a
+   leading spinner frame or bullet ignored, so a redrawn spinner stays one
+   line), or a last line that ends like a prompt (`>` `$` `#` `%` `❯` `›`
+   `»`) — nothing visible for 1.5 s; a lone "Starting background server..."
+   banner is not meaningful however long it sits;
+3. else after 90 s, with the terminal as it is.
+
+An agent ready within 300 ms never shows the step (no flash): until then
+the view shows the finished steps only. The session is attached all
+along: output is drawn under the view, keystrokes pass through to the
+agent (they are not buffered: the terminal keeps focus if it had it),
+and resizes are sent. An exit or a failed open while waiting shows the
+terminal (its exit line). Headless panes are unchanged (their log view).
+Tests: `tests/agent-ready.test.ts`, `tests/nsb-terminal.test.ts` (create,
+Start, Restart, Recreate, reconnect, restore, Show terminal, no flash, a
+login shell, an exit), Playwright `e2e/agent-ready.spec.ts` (stub
+`window.__NSB_SLOW_AGENT__`: create, Restart, Start).
 
 The steps come from the host's `CreateProgress` (`nanosb_host::agent`): the
 create path's own steps, and while booting, the supervisor's boot phase, which

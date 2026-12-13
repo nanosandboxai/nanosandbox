@@ -332,6 +332,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="tabs" class="on">1 · Workspace · Tabs</button>
   <button data-s="ws">1b · Workspace · Grid</button>
   <button data-s="ws-start">1c · Start-up</button>
+  <button data-s="ws-agent">1d · Agent starting</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="sb-bulk">2b · Bulk delete</button>
   <button data-s="new">3 · New sandbox</button>
@@ -600,6 +601,29 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 2 SANDBOXES -->
+<section class="screen" id="ws-agent" data-note="The agent a pane's terminal starts is not ready the moment its terminal attaches (Codex prints “Starting background server...” and draws its UI seconds later). Every open of an agent pane's terminal runs its pane command anew — a new sandbox, Start, Restart, Recreate, Retry, Apply and recreate, a reconnect (after a runtime restart, a dropped terminal, or /reconnect) and a pane restored after a relaunch (Reattaching terminal) — so each keeps the start-up view (1c) over the terminal: the steps of that open, all done, then a last step “Starting &lt;agent&gt;” (spinner, its time, and the agent's latest output line as its detail, so it visibly moves) with Show terminal (reveals it at once). The terminal shows when the agent is ready: it enters its full-screen UI (the alternate screen), or after meaningful output (at least three different lines, or a prompt-like last line; a lone “Starting…” banner or a spinner is not) nothing new for 1.5 s, or after 90 s whatever it shows. An agent ready within 300 ms never shows the step (no flash). The session is attached the whole time: output is drawn under the view, keystrokes go to the agent, resizes are sent. A login-shell pane (no agent command) and a headless pane (its log view) show at once.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws-bar">
+        <div class="tabs"><span class="tab">Tabs</span><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
+        <span class="muted" style="color:var(--text-muted);font-size:12px">1 panel</span>
+      </div>
+      <div class="ws" style="grid-template-columns:1fr">
+        <div class="grid" style="flex:1;grid-template-columns:1fr;grid-template-rows:1fr">
+          <div class="pane loading">
+            <div class="ph"><span class="dot"></span><span class="n">codex</span><span class="m">9b01ce</span><span class="chip br">nanosb/9b01ce</span><span class="chip">gpt-5</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div class="term"><div class="steps" role="status"><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Cloning project</span><span class="t">0.4 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Preparing sandbox</span><span class="t">0.2 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Checking resources</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Image</span><span class="t">0.2 s</span><span class="det">cached</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Root filesystem</span><span class="t">0.9 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Network</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting microVM</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Guest boot</span><span class="t">1.8 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting agent</span><span class="t">0.6 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Attaching terminal</span><span class="t">0.2 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Starting Codex</span><span class="t">6.2 s</span><span class="det">Starting background server...</span></div><div class="foot"><span class="btn text">Show terminal</span></div></div><div class="logrow"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <section class="screen" id="sb" data-note="The Docker-Desktop half. Every sandbox the runtime owns — including ones started from the CLI, SDKs or sandbox.yml — not just agent panels. Row click opens the detail drawer (Overview · Logs · Files · Snapshots · Env). “Open terminal” sends a sandbox into the Workspace grid. Import sandbox.yml lives in the toolbar’s New sandbox ▾ menu and the ⌘K palette (or drop a sandbox.yml on this page), not in the page head. Each row has a checkbox in a narrow first column (and the header one selects all) for bulk delete (2b).">
 <div class="win" data-rail="sb">
   <div slot="title"></div>

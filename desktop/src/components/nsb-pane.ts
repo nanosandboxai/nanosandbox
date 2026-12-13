@@ -33,7 +33,8 @@ import {
   WAITING_STEP as WAITING
 } from "../panes";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
-import type { NsbTerminal } from "./nsb-terminal";
+import type { AgentStateDetail, NsbTerminal } from "./nsb-terminal";
+import { agentWaitSteps, type AgentWait } from "../agent-ready";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
@@ -42,6 +43,11 @@ import { errorText, notifyError, plainFailure } from "../errors";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
+
+/** A `Loading` step label as a start-up step (no times: the core sent none). */
+function loadingStep(label: string, running: boolean): StartupStep {
+  return { id: `loading:${label}`, label, state: running ? "active" : "done", started_ms: null, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };
+}
 
 /** What a pane header asks the workspace to do. */
 export type PaneAction = "focus" | "zoom" | "hide" | "kill";
@@ -87,7 +93,8 @@ export class NsbPane extends LitElement {
     now: { state: true },
     recreateBlocked: { state: true },
     confirm: { state: true },
-    busy: { state: true }
+    busy: { state: true },
+    agentWait: { state: true }
   };
 
   pane: Pane | null = null;
@@ -124,6 +131,14 @@ export class NsbPane extends LitElement {
   busy = false;
   /** The sandbox whose Recreate rule was asked for (asked once per state view). */
   private recreateAsked: string | null = null;
+  /**
+   * The agent the terminal just started is not ready yet (`nsb-agent-state`):
+   * the start-up view stays over the terminal, ending in "Starting <agent>"
+   * (null: show the terminal).
+   */
+  agentWait: AgentWait | null = null;
+  /** The steps of the last `Loading` (the start-up list, else the loading steps): listed above "Starting <agent>". */
+  private stepsBefore: StartupStep[] = [];
 
   static styles = css`
     ${boxSizing}
@@ -435,12 +450,26 @@ export class NsbPane extends LitElement {
   `;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
-    if (!changed.has("pane")) return;
+    if (changed.has("pane")) this.paneChanged(changed);
+    const pane = this.pane;
+    this.syncTicker((pane !== null && showsStartup(pane) && pane.status.kind === "Loading") || this.waitingForAgent());
+  }
+
+  /** The terminal is up but the agent it started is not ready yet: the start-up view stays. */
+  private waitingForAgent(): boolean {
+    return this.agentWait !== null && this.pane?.status.kind === "Connected" && !this.headless;
+  }
+
+  private paneChanged(changed: Map<PropertyKey, unknown>): void {
     const status = this.pane?.status;
     if (status?.kind !== "Loading") {
       if (this.steps.length > 0) this.steps = [];
     } else if (this.steps[this.steps.length - 1] !== status.step) {
       this.steps = [...this.steps.filter((s) => s !== status.step), status.step];
+    }
+    if (status?.kind === "Loading") {
+      const startup = this.pane?.startup;
+      this.stepsBefore = startup ? visibleSteps(startup.steps) : loadingSteps(this.steps, status.step).filter((s) => s.state !== "pending").map((s) => loadingStep(s.label, s.state === "now"));
     }
     const prev = changed.get("pane") as Pane | null | undefined;
     const pane = this.pane;
@@ -466,7 +495,6 @@ export class NsbPane extends LitElement {
       this.recreateAsked = pane.sandbox;
       void this.askRecreate(pane.sandbox);
     }
-    this.syncTicker(starting && pane?.status.kind === "Loading");
   }
 
   disconnectedCallback(): void {
@@ -847,7 +875,31 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
+  /**
+   * The agent is starting: the steps of the open that just finished (done),
+   * then "Starting <agent>" with its latest line, and *Show terminal* (once
+   * that step shows; an agent ready within 300 ms never shows it).
+   */
+  private renderAgentWait(wait: AgentWait) {
+    const steps = agentWaitSteps(this.stepsBefore, wait);
+    return html`<div class="loading centred agent-wait" role="status">
+      <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
+        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
+        ${wait.show
+          ? html`<div class="foot"><nsb-button variant="ghost" size="sm" title="Show the terminal now; the agent may still be starting" @click=${() => this.showTerminal()}>Show terminal</nsb-button></div>`
+          : nothing}
+      </div>
+    </div>`;
+  }
+
+  /** Show terminal: reveal it now, the agent ready or not. */
+  private showTerminal(): void {
+    this.terminal?.revealAgent();
+    this.terminal?.focusTerminal();
+  }
+
   private renderSteps(pane: Pane) {
+    if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
@@ -896,6 +948,7 @@ export class NsbPane extends LitElement {
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
           @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
           @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
+          @nsb-agent-state=${(e: CustomEvent<AgentStateDetail>) => (this.agentWait = e.detail.wait)}
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>

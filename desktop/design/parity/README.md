@@ -9,6 +9,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
 | 1b · Workspace pane starting (`#ws`, the goose pane) | `pane-loading-sketch.png` (the pane only) | `pane-loading-app.png` (stub screen `ws-grid`, the goose pane at 1180×720; `parity_pane_loading_*` in `e2e/parity.spec.ts`) |
 | 1c · Start-up states (`#ws-start`): starting (log hidden / shown: the steps stay where they are), a create that failed before its sandbox existed (failed step, reason, Retry · Hide log · Close pane, "The sandbox didn't start, so there is no boot log."), a stopped sandbox (Failed, reason, Start · Recreate · Show log · Close pane); steps listed as they run, centred; short chip words (Task 54); the heading is the state word (no step icon) and heading, steps, reason, actions and log share one centred column ≤ 560 px (Task 53 follow-up, checked by `e2e/workspace.spec.ts` `the_state_view_is_one_column_with_its_log`); the centring pass: with steps the column is as wide as its content (≤ 560 px, steps left-aligned in it), without steps (a stopped sandbox) heading, reason and actions are centred on the line (`e2e/pane-centre.spec.ts`, Chromium and WebKit, a wide and a narrow pane); `pane-states-sketch.png` and all three app captures were re-taken for it | `pane-states-sketch.png` (the four panes) | `pane-loading-app.png` (log hidden), `pane-log-app.png` (the same pane, Show log clicked), `pane-stopped-app.png` (stub `window.__NSB_STOPPED_PANE__`: the codex pane restored on a sandbox whose VM could not load libkrunfw); `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g pane_`. `ws-sketch.png` and `ws-app.png` were re-captured for the progressive list and the *Starting* chip |
+| 1d · Agent starting (`#ws-agent`): the terminal attached, the agent not ready yet: the open's steps done, then *Starting Codex* (spinner, time, its latest line "Starting background server...") and *Show terminal* | `pane-agent-sketch.png` (the pane only) | `pane-agent-app.png` (stub screen `ws-grid` with `__NSB_STOPPED_PANE__` and `__NSB_SLOW_AGENT__`: the codex pane after Start; `parity_pane_agent_*` in `e2e/parity.spec.ts`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
 | 2b · Bulk delete (`#sb-bulk`): three rows ticked, the header box mixed, the selection bar and the danger confirm | `sb-bulk-sketch.png` | `sb-bulk-app.png` (stub screen `sb`, drawer closed, `opencode-91aa4e`, `web-preview`, `pg-test` ticked, Delete pressed; both from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g sb_bulk`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
@@ -177,6 +178,13 @@ edge, no longer hanging 8 px past it, in the sketch too) re-captured
 `panel-env-app.png`. `e2e/sheet-align.spec.ts` compares the boxes (field vs
 button top / bottom / height and centre, one left and one right edge) at
 1180 and 560 px, for the sheet and the panel's Env sheet.
+
+The agent-ready step (sketch 1d, a pane's last step "Starting <agent>"
+until the agent's UI is up) added `pane-agent-sketch.png` /
+`pane-agent-app.png`. The sketch's pane is a single Grid pane, as tall as
+the window; the app's capture is the codex pane of the four-pane grid
+after Start, so its list starts at Checking resources (a Start has no
+clone or prepare step).
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in

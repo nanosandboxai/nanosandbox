@@ -42,6 +42,11 @@ pub const DEFAULT_PANE_COMMAND: (&str, &[&str]) = ("/bin/sh", &["-l"]);
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct PtyHandle {
     pub pane_id: u32,
+    /// The display name of the agent this session starts (its pane command,
+    /// [`PANE_COMMAND_FILE`]); `None` for the plain login shell. Every open
+    /// starts the command anew, so the WebView waits for this agent to be
+    /// ready before it shows the terminal ([`session_agent`]).
+    pub agent: Option<String>,
 }
 
 /// Payload of [`PTY_EXIT_EVENT`]. `code` is `None` when the stream closed
@@ -114,6 +119,33 @@ pub fn pane_command(sandbox_dir: &Path) -> Result<PaneCommand, ApiError> {
             path.display()
         ))),
     }
+}
+
+/// Whether `cmd` is the plain login shell ([`DEFAULT_PANE_COMMAND`]).
+pub fn is_login_shell(cmd: &PaneCommand) -> bool {
+    cmd.program == DEFAULT_PANE_COMMAND.0
+        && cmd
+            .args
+            .iter()
+            .map(String::as_str)
+            .eq(DEFAULT_PANE_COMMAND.1.iter().copied())
+}
+
+/// The display name of the agent a session running `cmd` starts, for a pane
+/// whose agent is `agent` (its `/add` name): `None` for the login shell;
+/// else the agent's product name, or the program's file name when the pane
+/// names no agent.
+pub fn session_agent(cmd: &PaneCommand, agent: Option<&str>) -> Option<String> {
+    if is_login_shell(cmd) {
+        return None;
+    }
+    Some(match agent {
+        Some(name) => super::agents::agent_label(name),
+        None => Path::new(&cmd.program)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| cmd.program.clone()),
+    })
 }
 
 /// The exec request for a pane: `tty` with the initial size and the terminal
@@ -462,6 +494,14 @@ fn open_session(
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
     let cmd = pane_command(&nanosb_client::sandbox_dir(&sandbox))?;
+    let pane_agent = app
+        .state::<workspace::Workspace>()
+        .snapshot()
+        .panes
+        .into_iter()
+        .find(|p| p.id == pane_id)
+        .and_then(|p| p.agent);
+    let agent = session_agent(&cmd, pane_agent.as_deref());
     // Straight to the sandbox's control socket: a failure there means the
     // sandbox is not running, not that the runtime is unreachable.
     let on_sandbox =
@@ -570,7 +610,7 @@ fn open_session(
         panes.close_generation(pane_id, generation);
         return Err(ApiError::internal(format!("spawn terminal reader: {e}")));
     }
-    Ok(PtyHandle { pane_id })
+    Ok(PtyHandle { pane_id, agent })
 }
 
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
@@ -678,6 +718,32 @@ mod tests {
         let err = pane_command(dir.path()).unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Internal);
         assert!(err.message.contains(PANE_COMMAND_FILE), "{}", err.message);
+    }
+
+    #[test]
+    fn session_agent_names_the_agent_or_none_for_a_login_shell() {
+        let cmd = |program: &str, args: &[&str]| PaneCommand {
+            program: program.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        };
+        assert_eq!(session_agent(&cmd("/bin/sh", &["-l"]), Some("codex")), None);
+        assert_eq!(
+            session_agent(&cmd("codex", &[]), Some("codex")).as_deref(),
+            Some("Codex")
+        );
+        assert_eq!(
+            session_agent(&cmd("claude", &["--continue"]), Some("claude")).as_deref(),
+            Some("Claude Code")
+        );
+        // A shell with other arguments is a command of its own.
+        assert_eq!(
+            session_agent(&cmd("/bin/sh", &["-c", "run-agent"]), None).as_deref(),
+            Some("sh")
+        );
+        assert_eq!(
+            session_agent(&cmd("/usr/local/bin/goose", &["session"]), None).as_deref(),
+            Some("goose")
+        );
     }
 
     #[test]

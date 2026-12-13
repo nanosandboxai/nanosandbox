@@ -329,7 +329,13 @@ time as each starts: Cloning project (Git repo only), Preparing sandbox,
 Checking resources, Image (`cached`, or the pull's progress in MB with a
 bar), Root filesystem, Network, Starting microVM, Guest boot, Starting agent
 and Attaching terminal, each with how long it took. The list stays centred
-in the pane. *Show log* opens the last 40 lines of the sandbox's boot log
+in the pane. Once the terminal is attached, the agent itself still needs a
+moment: the list stays with a last step, *Starting <agent>* (for example
+*Starting Codex*), showing the agent's latest output line, until the agent's
+screen is up; then the terminal shows. *Show terminal* shows it at once.
+The same happens every time the agent starts again in a pane: Start,
+Restart, Recreate, Retry, a reconnect, and a pane restored when you reopen
+the app. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
 below it. If start-up fails, the failing step is marked in red, the reason
 is shown in plain words (for example "The VM could not start:
 libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*

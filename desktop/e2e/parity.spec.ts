@@ -154,6 +154,31 @@ test.describe("parity", () => {
     await pane.screenshot({ path: "design/parity/pane-log-app.png" });
   });
 
+  // Sketch 1d: the agent the terminal started is not ready yet ("Starting Codex"
+  // with its latest line, Show terminal), sketch and app (the pane only).
+  test("parity_pane_agent_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws-agent"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .pane.loading").screenshot({ path: "design/parity/pane-agent-sketch.png" });
+  });
+
+  test("parity_pane_agent_app", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_SLOW_AGENT__ = 60_000;
+      window.__NSB_STOPPED_PANE__ = true;
+    });
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    const pane = page.locator('nsb-pane[aria-label^="codex"]');
+    await pane.getByRole("button", { name: "Start" }).click();
+    await pane.locator('.st[data-step="agent-ready"]').waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(1500);
+    await pane.screenshot({ path: "design/parity/pane-agent-app.png" });
+  });
+
   test("parity_pane_stopped_app", async ({ page }) => {
     await page.addInitScript(() => {
       window.__NSB_STOPPED_PANE__ = true;
