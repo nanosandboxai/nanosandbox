@@ -118,7 +118,7 @@ const AGENTS: &[Agent] = &[
         ty: "opencode",
         image: "opencode",
         bin: "opencode",
-        commands: &[("opencode auth list", "credentials")],
+        commands: &[("opencode auth list", "integrations")],
         first_screen: &["Ask anything", "ctrl+p", "tab agents"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
         gate_key: None,
@@ -513,6 +513,17 @@ fn run_agent(ty: &str) {
                 .any(|n| contains_ci(&out, n))
             && broken_in(&out).is_empty(),
         || out.clone(),
+    );
+    // The agent works on the project clone: edit a tracked file and commit.
+    let (out, rc) = as_agent_user(
+        &tw,
+        "echo edit >> README.md && git add -A && git -c user.name=a -c user.email=a@a \
+         commit -qm agent-edit && git log --format=%s -1",
+    );
+    c.ok(
+        "the agent user can edit the project and commit",
+        rc == "0" && out.contains("agent-edit"),
+        || format!("rc={rc}\n{out}"),
     );
     for (cmd, needle) in a.commands {
         let (out, rc) = as_agent_user(&tw, cmd);
