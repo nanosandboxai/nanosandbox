@@ -451,7 +451,10 @@ impl Workspace {
     /// nothing changed.
     pub fn end_session(&self, id: u32, next: PaneStatus) -> bool {
         match self.lock().store.get_mut(id) {
-            Some(p) if !matches!(p.status, PaneStatus::Stopping | PaneStatus::Stopped { .. }) => {
+            Some(p)
+                if !matches!(p.status, PaneStatus::Stopping | PaneStatus::Stopped { .. })
+                    && !crate::restart::is_restarting(&p.status) =>
+            {
                 p.startup = None;
                 p.status = next;
                 true
@@ -460,27 +463,34 @@ impl Workspace {
         }
     }
 
-    /// A stop the app asked for: every pane of `sandbox` that shows its
-    /// session (not one being created or started, not one waiting for the
-    /// runtime, not one already stopped or stopping) shows `Stopping`.
-    /// Returns those panes with the status each had. Counts the stop as
+    /// A stop the app asked for: every pane of `sandbox` with a live
+    /// session (Live, or attaching its terminal) shows `Stopping`; one
+    /// whose session already ended (Exited, Disconnected, a dropped
+    /// terminal) is returned unchanged; one being created or started,
+    /// waiting for the runtime, stopped or stopping is left out. Returns
+    /// the panes with the status each had. Counts the stop as
     /// under way until [`Workspace::stop_ended`].
     pub fn begin_stopping(&self, sandbox: &str) -> Vec<(u32, PaneStatus)> {
         let mut inner = self.lock();
         *inner.stops.entry(sandbox.to_string()).or_default() += 1;
         let mut changed = Vec::new();
         for p in inner.store.panes.iter_mut() {
-            let shows_session = p.startup.is_none()
-                && match &p.status {
-                    PaneStatus::Loading { step } => {
-                        step == crate::store::ATTACH_STEP || step == crate::persist::REATTACH_STEP
-                    }
-                    PaneStatus::Stopped { .. } | PaneStatus::Stopping => false,
-                    _ => true,
-                };
-            if p.sandbox == sandbox && shows_session {
-                changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
+            if p.sandbox != sandbox || p.startup.is_some() {
+                continue;
             }
+            match &p.status {
+                PaneStatus::Connected => {}
+                PaneStatus::Loading { step }
+                    if step == crate::store::ATTACH_STEP
+                        || step == crate::persist::REATTACH_STEP => {}
+                // Its session already ended: returned, not marked.
+                PaneStatus::Exited { .. } | PaneStatus::Error { .. } => {
+                    changed.push((p.id, p.status.clone()));
+                    continue;
+                }
+                _ => continue,
+            }
+            changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
         }
         changed
     }
@@ -510,14 +520,57 @@ impl Workspace {
         panes: &[(u32, PaneStatus)],
         next: impl Fn(&PaneStatus) -> PaneStatus,
     ) -> bool {
+        self.end_transition(panes, &PaneStatus::Stopping, next)
+    }
+
+    /// Each pane of `panes` still showing `during` shows `next(its earlier
+    /// status)`. `true` when any changed.
+    pub fn end_transition(
+        &self,
+        panes: &[(u32, PaneStatus)],
+        during: &PaneStatus,
+        next: impl Fn(&PaneStatus) -> PaneStatus,
+    ) -> bool {
         let mut inner = self.lock();
         let mut changed = false;
         for (id, before) in panes {
             if let Some(p) = inner.store.get_mut(*id) {
-                if p.status == PaneStatus::Stopping {
+                if &p.status == during {
                     p.status = next(before);
                     changed = true;
                 }
+            }
+        }
+        changed
+    }
+
+    /// A restart the app asked for ([`crate::restart`]): every pane of
+    /// `sandbox` that shows its session, or its end (Live, attaching,
+    /// Exited, a dropped terminal), shows `restarting`; one being created
+    /// or started, waiting for the runtime, stopped or stopping is left
+    /// out. Returns the panes changed with the status each had.
+    pub fn begin_transition(
+        &self,
+        sandbox: &str,
+        restarting: PaneStatus,
+    ) -> Vec<(u32, PaneStatus)> {
+        let mut inner = self.lock();
+        let mut changed = Vec::new();
+        for p in inner.store.panes.iter_mut() {
+            if p.sandbox != sandbox || p.startup.is_some() {
+                continue;
+            }
+            let shows_session = match &p.status {
+                PaneStatus::Connected | PaneStatus::Exited { .. } | PaneStatus::Error { .. } => {
+                    true
+                }
+                PaneStatus::Loading { step } => {
+                    step == crate::store::ATTACH_STEP || step == crate::persist::REATTACH_STEP
+                }
+                _ => false,
+            };
+            if shows_session {
+                changed.push((p.id, std::mem::replace(&mut p.status, restarting.clone())));
             }
         }
         changed

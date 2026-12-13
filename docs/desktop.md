@@ -1648,13 +1648,17 @@ reconnects in a loop.
 
 **Stopping.** A stop the app asks for — Stop (the sandbox panel's menu, the
 Sandboxes page, `/stop`), Kill (`/kill`, the pane's Kill), Remove and
-*Apply and recreate* — first sets the sandbox's panes to `Stopping`
-(`stopped::requested_stop`; a pane still being created or waiting for the
-runtime has no session and is left alone): the chip says **Stopping** (no
-error colour), the terminal stays as it was. The request is also recorded in
-the sandbox's folder (`desktop-stop-requested`, the `started_at` of the run
-it stopped), so after a relaunch the restored pane still reads that run's
-exit as a plain stop. The session's stream then ends while the
+*Apply and recreate* — first sets the sandbox's panes with a live session
+(Live, or attaching their terminal) to `Stopping` (`stopped::requested_stop`;
+a pane still being created or waiting for the runtime is left alone, and one
+whose session already ended — Exited, Disconnected, a dropped terminal —
+keeps its status and changes only once the stop was sent and the sandbox
+stopped): the chip says **Stopping** (no error colour), the terminal stays
+as it was. Once the request was sent (or failed but the sandbox stopped
+anyway) it is recorded in the sandbox's folder (`desktop-stop-requested`,
+the `started_at` of the run it stopped), so after a relaunch the restored
+pane still reads that run's exit as a plain stop; a refused stop of a
+sandbox that keeps running is not recorded. The session's stream then ends while the
 supervisor still tears the VM down (its network and disk take a few
 seconds); a pane that is `Stopping` is never set to `Error` or `Exited` by
 that end (`pty::session_end`), and its terminal's last line is a plain
@@ -1664,21 +1668,30 @@ only when `state.json` records a start failure: the exit a requested stop
 causes (137 / 143 when it ends in a kill, an `error` state) is not a failure
 and quotes no VM lines (`stopped::status` with `requested`; an unrequested
 exit keeps the rule above); a sandbox still stopping after 30 s says so.
-`/restart` (and Restart in the panel menu) is not handled this way: the
-sandbox does not end stopped, so waiting for a stop would show *Stopped* for
-a sandbox that is starting again; its stream's end still takes the
-unrequested path. A stop request that fails gives the panes their
-status back (or `Stopped`, when the sandbox did stop) and the error is
-reported as before — except a pane whose session already ended (the VM began
+A stop request that fails gives the panes their status back (Live for
+one whose terminal finished attaching meanwhile; or `Stopped`, when the
+sandbox did stop) and the error is reported as before — except a pane whose session already ended (the VM began
 to exit) or whose sandbox another stop is still stopping: it stays
 **Stopping** and is settled once the sandbox has stopped. A stream end
-handled after the stop settled the pane (`Stopped`, or still stopping)
-changes nothing. Any other stream end without an exit status (the
+handled after the stop settled the pane (`Stopped`, or the "still
+stopping" status) changes nothing; any other `Error` pane whose session ends
+is handled as below. Any other stream end without an exit status (the
 sandbox stopped from the TUI or CLI, or crashed) waits up to 5 s
 (`STOP_GRACE`) for the sandbox before it sets the pane's status (the
 terminal shows its "[process disconnected]" line at once): a sandbox that
 stopped shows **Stopped** directly, and only one still running after that
 is a dropped terminal (**Failed** / **Disconnected**, with Reconnect).
+
+**Restarting.** Restart (`/restart`, the sandbox panel's menu, the
+Sandboxes page) sets the sandbox's panes that show a session, or its end,
+to `Loading { step: "Restarting" }` (`desktop/src-tauri/src/restart.rs`): the
+chip says **Restarting**, never Failed, and the session's end the reboot
+causes is not reported (`pty::session_end`). Once a new run is running
+(its `state.json` `started_at` changed and its supervisor answers; waited
+for up to 120 s, `RESTART_WAIT`) the panes go to *Attaching terminal* and
+the WebView reopens their terminal by itself, as after a recreate. A new run
+that ends instead, or no new run in time, shows the pane `Stopped` (or its
+start failure); a refused restart gives the panes their status back.
 
 **Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
 the sandbox again through the existing restart path (the helper starts a

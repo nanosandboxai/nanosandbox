@@ -337,3 +337,41 @@ test("stop_never_shows_the_pane_as_failed", async ({ page }) => {
   expect(seen).not.toContain("Failed");
   expect(seen).toEqual(expect.arrayContaining(["Stopping", "Stopped"]));
 });
+
+// Restart from the sandbox panel: the pane says Restarting (never Failed)
+// while the VM reboots, then its terminal reattaches by itself (the core:
+// Restarting, the stream's end, then Attaching terminal once it runs).
+test("restart_reattaches_the_terminal_and_never_shows_failed", async ({ page }) => {
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const pane = ws.locator('nsb-pane[aria-label^="claude"]');
+  await expect(pane.locator(".xterm")).toBeVisible();
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __seen: string[] }).__seen = seen;
+    const deep = (root: Document | ShadowRoot, sel: string): Element[] => {
+      const out = [...root.querySelectorAll(sel)];
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...deep(el.shadowRoot, sel));
+      return out;
+    };
+    const sample = () => {
+      const p = deep(document, 'nsb-pane[aria-label^="claude"]')[0];
+      for (const el of p?.shadowRoot?.querySelectorAll(".ph .chip.state, .startup .head") ?? []) {
+        const t = el.textContent?.trim() ?? "";
+        if (t && seen.at(-1) !== t) seen.push(t);
+      }
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await expect(pane.locator(".ph .chip.state")).toHaveText("Restarting");
+  const text = () => pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
+  await expect.poll(text).toContain("agent ready");
+  expect(await text()).toContain("[reconnecting…]");
+  await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
+  const seen = await page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+  expect(seen).not.toContain("Failed");
+  expect(seen).toContain("Restarting");
+});

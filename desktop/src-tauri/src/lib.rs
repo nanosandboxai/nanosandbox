@@ -25,6 +25,7 @@ pub mod pty_bridge;
 pub mod recent;
 pub mod reconcile;
 pub mod remove;
+pub mod restart;
 pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod settings_store;

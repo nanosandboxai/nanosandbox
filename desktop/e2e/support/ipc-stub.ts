@@ -605,6 +605,24 @@ class StubBackend {
     for (const id of ids) await this.updatePane(id, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } });
   }
 
+  /**
+   * A restart the app asked for, in the core's order (restart.rs): the
+   * sandbox's panes show Restarting, their terminal's stream ends, and once
+   * it runs again they reattach (Attaching terminal; the WebView reopens the
+   * terminal, `pty_open` then connects it).
+   */
+  private async restartPanes(sandbox: string): Promise<void> {
+    const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && p.status.kind === "Connected").map((p) => p.id);
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Loading", step: "Restarting" } });
+    await delay(100);
+    for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
+    await delay(600);
+    for (const id of ids) {
+      this.creating.add(id);
+      await this.updatePane(id, { status: { kind: "Loading", step: "Attaching terminal" } });
+    }
+  }
+
   private readonly creating = new Set<number>();
   /** The sandbox of each pane the stub created (`pane_env_list` / `pane_env_set`). */
   private readonly envs = new Map<number, string>();
@@ -695,6 +713,7 @@ class StubBackend {
           this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
           void this.stopPanes(String(args.name));
         }
+        if (args.action === "restart") void this.restartPanes(String(args.name));
         // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
         // running one and waits for it first (`sandbox_stop_and_remove`).
         if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);

@@ -263,6 +263,24 @@ describe("recreate in place", () => {
   });
 });
 
+describe("a restart", () => {
+  // /restart or Restart: the pane says Restarting (never Failed) while the
+  // VM reboots, then reattaches its terminal once the core says Attaching.
+  it("says_restarting_and_reattaches_the_terminal", async () => {
+    const el = await mount(pane({ status: { kind: "Connected" }, startup: null }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBeGreaterThan(0));
+    const before = ipc.ptyOpens;
+    el.pane = pane({ status: { kind: "Loading", step: "Restarting" }, startup: null });
+    await el.updateComplete;
+    const chip = el.shadowRoot?.querySelector<HTMLElement>(".ph .chip.state");
+    expect(chip?.textContent).toBe("Restarting");
+    expect(el.shadowRoot?.textContent).not.toContain("Failed");
+    el.pane = pane({ status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
+  });
+});
+
 describe("a failed create", () => {
   /** The create failed at its start: the host could not stage the exec agent. */
   function failed(): Pane {

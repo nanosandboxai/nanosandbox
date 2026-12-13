@@ -3,6 +3,7 @@
 //! each runs on `spawn_blocking`.
 
 use nanosb_client::SandboxClient;
+use nanosb_host::supervisor::client::SupervisorClient;
 use tauri::{AppHandle, Manager, State};
 
 use crate::dto::{PruneFailure, PruneReport, SandboxAction, SandboxRow, SandboxRowState};
@@ -171,7 +172,16 @@ pub(crate) fn run_action(
             let dir = nanosb_host::supervisor::sandboxes_root().join(name);
             nanosb_host::agent::check_restart_mounts(&dir)
                 .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
-            sb.restart()?
+            // The panes show Restarting (the session's end is not an
+            // error), then reattach once it runs again (crate::restart).
+            let before = SupervisorClient::at(dir).read_state().map(|s| s.started_at);
+            let ((), panes) = crate::restart::requested_restart(
+                &app.state::<crate::commands::workspace::Workspace>(),
+                name,
+                &|| super::workspace::emit(app),
+                || Ok(sb.restart()?),
+            )?;
+            watch_restart_in_background(app, name, before, panes);
         }
         // Never a bare `remove`: a sandbox that is not stopped is stopped
         // and waited for first, and its project work saved (crate::remove).
@@ -191,20 +201,77 @@ pub(crate) fn requested_stop<T>(
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
     let root = nanosb_host::supervisor::sandboxes_root();
-    // Recorded in the sandbox, so its exit reads as a plain stop even after
-    // a relaunch (crate::stopped::stopped_status).
-    crate::stopped::mark_requested(&root.join(name));
     let changed = || super::workspace::emit(app);
     let session_open = |id: u32| app.state::<super::pty::PtyPanes>().has_session(id);
     let settle_later = |panes| settle_in_background(app, name, panes);
+    // Recorded in the sandbox once sent, so its exit reads as a plain stop
+    // even after a relaunch (crate::stopped::stopped_status).
+    let record = || crate::stopped::mark_requested(&root.join(name));
     let hooks = crate::stopped::StopHooks {
         changed: &changed,
         session_open: &session_open,
         settle_later: &settle_later,
+        record: &record,
     };
     crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
         crate::stopped::status_if_stopped(&root, name, true)
     })
+}
+
+/// A restart of `name` (whose run started at `before`) was sent: wait in
+/// the background (up to [`crate::restart::RESTART_WAIT`]) for it to run
+/// again, then [`crate::restart::finish`] its `panes`: they reattach, or
+/// show it stopped (or its start failure) when it did not come back.
+fn watch_restart_in_background(
+    app: &AppHandle,
+    name: &str,
+    before: Option<String>,
+    panes: Vec<(u32, crate::store::PaneStatus)>,
+) {
+    use crate::restart::{poll, RestartPoll, RESTART_WAIT};
+    if panes.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let name = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("restart-wait".into())
+        .spawn(move || {
+            let root = nanosb_host::supervisor::sandboxes_root();
+            let client = SupervisorClient::at(root.join(&name));
+            let deadline = std::time::Instant::now() + RESTART_WAIT;
+            let ended = loop {
+                let state = client.read_state();
+                match poll(before.as_deref(), state.as_ref(), client.is_running()) {
+                    RestartPoll::Back => break None,
+                    RestartPoll::Ended => {
+                        break Some(crate::stopped::stopped_status(&root, &name, None))
+                    }
+                    RestartPoll::Waiting if std::time::Instant::now() >= deadline => {
+                        break Some(
+                            crate::stopped::status_if_stopped(&root, &name, false).unwrap_or_else(
+                                || crate::store::PaneStatus::Error {
+                                    msg: format!(
+                                        "{name} did not come back within {} s of its restart.",
+                                        RESTART_WAIT.as_secs()
+                                    ),
+                                },
+                            ),
+                        )
+                    }
+                    RestartPoll::Waiting => {
+                        std::thread::sleep(std::time::Duration::from_millis(200))
+                    }
+                }
+            };
+            let ws = app.state::<crate::commands::workspace::Workspace>();
+            if crate::restart::finish(&ws, &panes, ended) {
+                super::workspace::emit(&app);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("nanosb-desktop: cannot wait for a restart: {e}");
+    }
 }
 
 /// A requested stop of `name` was sent: wait for it in the background (up to

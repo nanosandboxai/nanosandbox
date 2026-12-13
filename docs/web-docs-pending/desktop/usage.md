@@ -317,8 +317,10 @@ can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping* until the
 sandbox has stopped, then *Stopped*; the stop is never shown as a failure.
-The pane's header shows short state words only: Starting, Live, Exited,
-Failed, Stopping, Stopped.
+When you restart a sandbox, its pane says *Restarting* and its terminal
+reconnects by itself once the sandbox is running again. The pane's header
+shows short state words only: Starting, Restarting, Live, Exited, Failed,
+Stopping, Stopped.
 
 ## Sandboxes
 

@@ -45,18 +45,56 @@ pub struct StopHooks<'a> {
     /// Panes a failed request leaves `Stopping`: wait for the sandbox and
     /// [`settle`] them.
     pub settle_later: &'a dyn Fn(Vec<(u32, PaneStatus)>),
+    /// Record in the sandbox that the app asked for its stop
+    /// ([`mark_requested`]): called once the request was sent, or when it
+    /// failed but the sandbox stopped anyway.
+    pub record: &'a dyn Fn(),
+}
+
+/// A pane of the sandbox that [`Workspace::begin_stopping`] returns but did
+/// not mark: its session had already ended (Exited, Disconnected, a dropped
+/// terminal). It changes only once the sandbox has stopped.
+fn idle(before: &PaneStatus) -> bool {
+    matches!(before, PaneStatus::Exited { .. } | PaneStatus::Error { .. })
+}
+
+/// Counts a stop as under way until it ends, even if it panics.
+struct InFlight<'a> {
+    ws: &'a Workspace,
+    sandbox: &'a str,
+    ended: bool,
+}
+
+impl InFlight<'_> {
+    /// The stop ended: how many others are still under way.
+    fn end(mut self) -> usize {
+        self.ended = true;
+        self.ws.stop_ended(self.sandbox)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.ws.stop_ended(self.sandbox);
+        }
+    }
 }
 
 /// A stop the app asked for (Stop, Kill, Remove, Recreate, `/stop`,
-/// `/kill`): `sandbox`'s panes show `Stopping` ([`Workspace::begin_stopping`])
-/// and the UI is told before `stop` is sent, so the session's end it causes
-/// is never shown as a failure. On success the panes are returned for
-/// [`settle`] (a pane that goes away with its sandbox needs none). If `stop`
-/// fails the error is returned for the caller to report, and the panes
-/// show `stopped_now()` when the sandbox did stop; else each gets its
-/// earlier status back, unless its session already ended (the VM began to
-/// exit: nothing would watch it) or another stop of the sandbox is under
-/// way: those stay `Stopping` and go to `settle_later`.
+/// `/kill`): `sandbox`'s panes with a live session show `Stopping`
+/// ([`Workspace::begin_stopping`]) and the UI is told before `stop` is
+/// sent, so the session's end it causes is never shown as a failure. On
+/// success the request is recorded and the panes (those without a session
+/// too) are returned for [`settle`] (a pane that goes away with its sandbox
+/// needs none). If `stop` fails the error is returned for the caller to
+/// report, and the panes show `stopped_now()` when the sandbox did stop
+/// (recorded as requested too); else each marked pane gets its earlier
+/// status back (Live for one whose terminal finished attaching meanwhile),
+/// unless its session already ended (the VM began to exit: nothing would
+/// watch it) or another stop of the sandbox is under way: those stay
+/// `Stopping` and go to `settle_later`. Panes without a session are left
+/// as they were.
 pub fn requested_stop<T>(
     ws: &Workspace,
     sandbox: &str,
@@ -65,53 +103,97 @@ pub fn requested_stop<T>(
     stopped_now: impl FnOnce() -> Option<PaneStatus>,
 ) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
     let panes = ws.begin_stopping(sandbox);
-    if !panes.is_empty() {
+    let in_flight = InFlight {
+        ws,
+        sandbox,
+        ended: false,
+    };
+    if panes.iter().any(|(_, before)| !idle(before)) {
         (hooks.changed)();
     }
     let result = stop();
-    let others = ws.stop_ended(sandbox);
-    match result {
-        Ok(v) => Ok((v, panes)),
-        Err(e) => {
-            if panes.is_empty() {
-                return Err(e);
-            }
-            if let Some(now) = stopped_now() {
-                if ws.end_stopping(&panes, |_| now.clone()) {
-                    (hooks.changed)();
-                }
-                return Err(e);
-            }
-            let (restore, later): (Vec<_>, Vec<_>) = panes
-                .into_iter()
-                .partition(|(id, _)| others == 0 && (hooks.session_open)(*id));
-            if ws.end_stopping(&restore, |before| before.clone()) {
-                (hooks.changed)();
-            }
-            if !later.is_empty() {
-                (hooks.settle_later)(later);
-            }
-            Err(e)
+    let others = in_flight.end();
+    let e = match result {
+        Ok(v) => {
+            (hooks.record)();
+            return Ok((v, panes));
         }
+        Err(e) => e,
+    };
+    if let Some(now) = stopped_now() {
+        (hooks.record)();
+        if settle_to(ws, &panes, &now) {
+            (hooks.changed)();
+        }
+        return Err(e);
     }
+    let marked = panes.into_iter().filter(|(_, before)| !idle(before));
+    let attaching = |before: &PaneStatus| matches!(before, PaneStatus::Loading { .. });
+    let (restore, later): (Vec<_>, Vec<_>) = marked
+        .partition(|(id, before)| others == 0 && (attaching(before) || (hooks.session_open)(*id)));
+    let restored = ws.end_stopping(&restore, |before| before.clone());
+    // An attaching pane whose open finished meanwhile is Live.
+    let live: Vec<_> = restore
+        .iter()
+        .filter(|(id, before)| attaching(before) && (hooks.session_open)(*id))
+        .cloned()
+        .collect();
+    let attached = live
+        .iter()
+        .any(|(id, before)| ws.replace_status(*id, before, PaneStatus::Connected));
+    if restored || attached {
+        (hooks.changed)();
+    }
+    if !later.is_empty() {
+        (hooks.settle_later)(later);
+    }
+    Err(e)
 }
 
-/// A requested stop was sent and waited for: the panes still `Stopping`
-/// show `stopped` (the sandbox stopped), else that it is still stopping
-/// after [`REQUESTED_STOP_GRACE`]. `true` when any changed.
+/// The panes of a stop show `next`: the marked ones still `Stopping`, the
+/// unmarked ones ([`idle`]) still as they were.
+fn settle_to(ws: &Workspace, panes: &[(u32, PaneStatus)], next: &PaneStatus) -> bool {
+    let (unmarked, marked): (Vec<_>, Vec<_>) =
+        panes.iter().cloned().partition(|(_, before)| idle(before));
+    let mut changed = ws.end_stopping(&marked, |_| next.clone());
+    for (id, before) in &unmarked {
+        changed |= ws.replace_status(*id, before, next.clone());
+    }
+    changed
+}
+
+/// The words of the status a requested stop still under way after
+/// [`REQUESTED_STOP_GRACE`] leaves ([`settle`], [`is_still_stopping`]).
+const STILL_STOPPING: &str = " is still stopping after ";
+
+/// Whether `status` is the one [`settle`] leaves for a stop still under
+/// way: the session's later end does not change it.
+pub fn is_still_stopping(status: &PaneStatus) -> bool {
+    matches!(status, PaneStatus::Error { msg } if msg.contains(STILL_STOPPING) && msg.ends_with(" s."))
+}
+
+/// A requested stop was sent and waited for: its panes show `stopped`
+/// (the sandbox stopped); with none, the marked ones say it is still
+/// stopping after [`REQUESTED_STOP_GRACE`] and the unmarked ones stay as
+/// they were. `true` when any changed.
 pub fn settle(
     ws: &Workspace,
     sandbox: &str,
     panes: &[(u32, PaneStatus)],
     stopped: Option<PaneStatus>,
 ) -> bool {
-    let next = stopped.unwrap_or_else(|| PaneStatus::Error {
-        msg: format!(
-            "{sandbox} is still stopping after {} s.",
-            REQUESTED_STOP_GRACE.as_secs()
-        ),
-    });
-    ws.end_stopping(panes, |_| next.clone())
+    match stopped {
+        Some(next) => settle_to(ws, panes, &next),
+        None => {
+            let next = PaneStatus::Error {
+                msg: format!(
+                    "{sandbox}{STILL_STOPPING}{} s.",
+                    REQUESTED_STOP_GRACE.as_secs()
+                ),
+            };
+            ws.end_stopping(panes, |_| next.clone())
+        }
+    }
 }
 
 /// The `Stopped` status for `sandbox` (under `sandboxes_root`) when it is
@@ -632,7 +714,167 @@ mod tests {
         changed: &|| {},
         session_open: &|_| true,
         settle_later: &|_| {},
+        record: &|| {},
     };
+
+    /// The request is recorded in the sandbox (for a restore after a
+    /// relaunch) only once it was sent, or when it failed but the sandbox
+    /// stopped anyway: a refused stop of a sandbox that keeps running would
+    /// otherwise hide a later crash of that run.
+    #[test]
+    fn the_request_is_recorded_only_once_it_was_sent() {
+        let records = Cell::new(0);
+        let record = || records.set(records.get() + 1);
+        let hooks = StopHooks {
+            record: &record,
+            ..QUIET
+        };
+        let (ws, _) = ws_with(&[("box", PaneStatus::Connected)]);
+        requested_stop(&ws, "box", &hooks, || Ok(()), || None).unwrap();
+        assert_eq!(records.get(), 1);
+        let (ws, _) = ws_with(&[("box", PaneStatus::Connected)]);
+        requested_stop(
+            &ws,
+            "box",
+            &hooks,
+            || Err::<(), _>(ApiError::internal("no")),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(records.get(), 1, "refused, still running: not recorded");
+        let (ws, _) = ws_with(&[("box", PaneStatus::Connected)]);
+        requested_stop(
+            &ws,
+            "box",
+            &hooks,
+            || Err::<(), _>(ApiError::internal("no")),
+            || Some(plain()),
+        )
+        .unwrap_err();
+        assert_eq!(records.get(), 2, "it stopped anyway: recorded");
+    }
+
+    /// A pane whose session already ended (Exited, Disconnected, a dropped
+    /// terminal) is not marked Stopping: a refused stop leaves it as it
+    /// was; a stop that is sent settles it like the others (never "still
+    /// stopping" for it).
+    #[test]
+    fn panes_without_a_live_session_are_left_alone_until_the_stop_is_sent() {
+        let lost = PaneStatus::Error {
+            msg: "stream closed".into(),
+        };
+        let exited = PaneStatus::Exited { code: None };
+        let (ws, ids) = ws_with(&[
+            ("box", PaneStatus::Connected),
+            ("box", exited.clone()),
+            ("box", lost.clone()),
+        ]);
+        let later = std::cell::RefCell::new(Vec::new());
+        let settle_later = |p: Vec<(u32, PaneStatus)>| later.borrow_mut().extend(p);
+        let closed = |_| false;
+        requested_stop(
+            &ws,
+            "box",
+            &StopHooks {
+                session_open: &closed,
+                settle_later: &settle_later,
+                ..QUIET
+            },
+            || {
+                assert_eq!(status_of(&ws, ids[1]), exited);
+                assert_eq!(status_of(&ws, ids[2]), lost);
+                Err::<(), _>(ApiError::internal("refused"))
+            },
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[1]), exited);
+        assert_eq!(status_of(&ws, ids[2]), lost);
+        assert_eq!(later.into_inner(), vec![(ids[0], PaneStatus::Connected)]);
+
+        // Sent: all three settle once it stopped; a timeout leaves the idle ones.
+        let (ws, ids) = ws_with(&[
+            ("box", PaneStatus::Connected),
+            ("box", exited.clone()),
+            ("box", lost.clone()),
+        ]);
+        let ((), panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();
+        assert_eq!(panes.len(), 3);
+        assert!(settle(&ws, "box", &panes, None));
+        assert!(matches!(status_of(&ws, ids[0]), PaneStatus::Error { .. }));
+        assert_eq!(status_of(&ws, ids[1]), exited);
+        assert_eq!(status_of(&ws, ids[2]), lost);
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected), ("box", exited.clone())]);
+        let ((), panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();
+        assert!(settle(&ws, "box", &panes, Some(plain())));
+        assert_eq!(status_of(&ws, ids[0]), plain());
+        assert_eq!(status_of(&ws, ids[1]), plain());
+    }
+
+    /// A pane attaching its terminal when the stop began, whose open
+    /// finished meanwhile (its session is open): a refused stop shows it
+    /// Live, not stuck at "Attaching terminal". One whose open has not
+    /// finished goes back to attaching (the open then sets it).
+    #[test]
+    fn a_refused_stop_restores_an_attached_pane_as_live() {
+        let attaching = PaneStatus::Loading {
+            step: crate::store::ATTACH_STEP.into(),
+        };
+        for (open, want) in [(true, PaneStatus::Connected), (false, attaching.clone())] {
+            let (ws, ids) = ws_with(&[("box", attaching.clone())]);
+            let session = move |_| open;
+            requested_stop(
+                &ws,
+                "box",
+                &StopHooks {
+                    session_open: &session,
+                    ..QUIET
+                },
+                || Err::<(), _>(ApiError::internal("refused")),
+                || None,
+            )
+            .unwrap_err();
+            assert_eq!(status_of(&ws, ids[0]), want);
+        }
+    }
+
+    /// A stop that panics still ends (its in-flight count does not leak, so
+    /// a later refused stop restores the panes).
+    #[test]
+    fn a_panicking_stop_still_ends() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            requested_stop(
+                &ws,
+                "box",
+                &QUIET,
+                || -> Result<(), ApiError> { panic!("boom") },
+                || None,
+            )
+        }));
+        assert!(panicked.is_err());
+        ws.set_status(ids[0], PaneStatus::Connected);
+        requested_stop(
+            &ws,
+            "box",
+            &QUIET,
+            || Err::<(), _>(ApiError::internal("x")),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Connected);
+    }
+
+    #[test]
+    fn the_settle_timeout_status_is_recognised() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let ((), panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();
+        settle(&ws, "box", &panes, None);
+        assert!(is_still_stopping(&status_of(&ws, ids[0])));
+        assert!(!is_still_stopping(&PaneStatus::Error {
+            msg: "stream closed".into()
+        }));
+    }
 
     /// The request failed after the VM began to exit: the pane's stream
     /// already ended (nothing reads it any more), so it is not given back

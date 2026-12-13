@@ -4,14 +4,14 @@ import type { PaneStatus } from "./ipc/bindings/PaneStatus";
 import type { StartupStep } from "./ipc/bindings/StartupStep";
 
 /**
- * The header chip's short state words: "Starting", "Live", "Exited 3",
+ * The header chip's short state words: "Starting", "Restarting", "Live", "Exited 3",
  * "Disconnected", "Failed", "Stopping", "Stopped". Never a message: the detail goes
  * in the body and the chip's tooltip ({@link paneStatusDetail}).
  */
 export function paneStatusText(status: PaneStatus): string {
   switch (status.kind) {
     case "Loading":
-      return "Starting";
+      return status.step === RESTART_STEP ? "Restarting" : "Starting";
     case "Connected":
       return "Live";
     case "Exited":
@@ -45,6 +45,9 @@ export function paneStatusDetail(status: PaneStatus): string {
 
 /** `Loading` step of a restored pane waiting for the runtime (`persist.rs` `WAITING_STEP`). */
 export const WAITING_STEP = "Waiting for runtime";
+
+/** A restarting pane's `Loading` step (`restart.rs` `RESTART_STEP`): it reattaches once back. */
+export const RESTART_STEP = "Restarting";
 
 /** The last `Loading` step before a pane connects (`store.rs` / `pty.rs`). */
 export const ATTACH_STEP = "Attaching terminal";

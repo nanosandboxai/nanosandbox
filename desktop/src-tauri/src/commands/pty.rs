@@ -417,7 +417,8 @@ pub fn exit_status(exit: &PtyExit) -> PaneStatus {
 pub enum SessionEnd {
     /// The pane's status is not the session's to change: a stop the app
     /// asked for is under way (`Stopping`) or already settled it (`Stopped`,
-    /// or still stopping after its grace, `Error`). `stopped`: the session
+    /// or still stopping after its grace), or a restart is under way
+    /// ([`crate::restart`]). `stopped`: the session
     /// ended because its sandbox stopped.
     Leave { stopped: bool },
     /// The process exited with a status: report it now.
@@ -434,7 +435,10 @@ pub fn session_end(current: Option<&PaneStatus>, exit: &PtyExit) -> SessionEnd {
         Some(PaneStatus::Stopping | PaneStatus::Stopped { .. }) => {
             return SessionEnd::Leave { stopped: true }
         }
-        Some(PaneStatus::Error { .. }) => return SessionEnd::Leave { stopped: false },
+        Some(s) if crate::restart::is_restarting(s) => return SessionEnd::Leave { stopped: true },
+        Some(s) if crate::stopped::is_still_stopping(s) => {
+            return SessionEnd::Leave { stopped: false }
+        }
         _ => {}
     }
     match exit.code {
@@ -896,6 +900,33 @@ mod tests {
             session_end(Some(&still), &lost(None)),
             SessionEnd::Leave { stopped: false }
         );
+        // Any other Error pane whose session ends is handled as usual.
+        let genuine = PaneStatus::Error {
+            msg: "terminal input failed: broken pipe".into(),
+        };
+        assert_eq!(
+            session_end(Some(&genuine), &lost(None)),
+            SessionEnd::AwaitStop(crate::stopped::STOP_GRACE)
+        );
+    }
+
+    /// A restart the app asked for: the session's end is not an error; the
+    /// restart reattaches the terminal once the sandbox is back.
+    #[test]
+    fn a_stream_end_during_a_restart_changes_nothing() {
+        let restarting = PaneStatus::Loading {
+            step: crate::restart::RESTART_STEP.into(),
+        };
+        assert_eq!(
+            session_end(Some(&restarting), &lost(Some("stream closed"))),
+            SessionEnd::Leave { stopped: true }
+        );
+        use crate::store::NewPane;
+        let ws = workspace::Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        ws.set_status(id, restarting.clone());
+        assert!(!ws.end_session(id, PaneStatus::Exited { code: None }));
+        assert_eq!(ws.snapshot().panes[0].status, restarting);
     }
 
     #[test]
