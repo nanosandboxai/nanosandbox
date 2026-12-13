@@ -4,14 +4,16 @@
 //! PTY, the slash commands, and the global flags that start the TUI
 //! (`--config`, `--sandbox`, `--project`, `--cpus`, `--memory`, `--disk`,
 //! `--max-pids`, `--timeout`, `--permissions`, `-e`, `--env-file`, `-r`,
-//! `--session`), checked from outside with the CLI.
+//! `--session`), checked from outside with the CLI. Also the CLI commands
+//! that work on what the TUI leaves behind: `sessions`, `projects`,
+//! `projects-forget`, `cleanup`.
 //!
 //!   cargo build -p nanosb-cli --bin nanosb --bin nanosb-runtime
 //!   cargo test -p nanosb-client --test windows_tui_live -- --ignored --nocapture --test-threads=1
 //!
-//! Needs what `windows_cli_live` needs, plus git. The agent panels use the
-//! Claude image (`NANOSB_TUI_AGENT_IMAGE`); signing in to Claude needs an
-//! account and is not exercised.
+//! Needs what `windows_cli_live` needs, plus git. The agent panels run the
+//! Claude image; signing in to Claude needs an account and is not
+//! exercised (the test stops at Claude's first-run screens).
 #![cfg(windows)]
 
 mod win_cli;
@@ -19,29 +21,23 @@ mod win_conpty;
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use win_cli::*;
 use win_conpty::*;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(dir: &Path, args: &[&str]) -> String {
     let o = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "core.autocrlf=false",
-        ])
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(args)
         .current_dir(dir)
         .output()
         .unwrap();
     assert!(o.status.success(), "git {args:?}: {o:?}");
+    String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-fn tui(args: &[&str], cwd: &Path) -> ConPty {
+fn tui(args: &[&str], cwd: &Path, cols: u16, rows: u16) -> ConPty {
     let h = home().as_os_str().to_owned();
     ConPty::spawn(
         &nanosb_bin(),
@@ -51,32 +47,121 @@ fn tui(args: &[&str], cwd: &Path) -> ConPty {
             ("NANOSB_HOME", h.as_os_str()),
             ("NANOSB_LOG", OsStr::new("debug")),
         ],
-        140,
-        42,
+        cols,
+        rows,
     )
 }
 
-fn dump(t: &ConPty, step: &str) {
-    eprintln!("===== {step} =====\n{}\n===== end {step} =====", t.screen());
+/// Failures collected so one run reports every broken step.
+#[derive(Default)]
+struct Checks {
+    failed: Vec<String>,
+    passed: Vec<String>,
+}
+
+impl Checks {
+    fn ok(&mut self, step: &str, cond: bool, detail: impl FnOnce() -> String) {
+        if cond {
+            eprintln!("PASS {step}");
+            self.passed.push(step.to_string());
+        } else {
+            let d = detail();
+            eprintln!("FAIL {step}\n{d}");
+            self.failed.push(format!("{step}: {d}"));
+        }
+    }
+
+    /// Wait (up to `secs`) for the screen to satisfy `pred`.
+    fn screen(&mut self, t: &ConPty, step: &str, secs: u64, pred: impl Fn(&str) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        loop {
+            let s = t.screen();
+            if pred(&s) {
+                self.ok(step, true, String::new);
+                return true;
+            }
+            if Instant::now() > deadline || t.exit_code().is_some() {
+                self.ok(step, false, || {
+                    format!("exit={:?} screen:\n{s}", t.exit_code())
+                });
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+
+    fn text(&mut self, t: &ConPty, step: &str, secs: u64, needle: &str) -> bool {
+        self.screen(t, step, secs, |s| s.contains(needle))
+    }
+
+    fn finish(self) {
+        eprintln!("{} passed, {} failed", self.passed.len(), self.failed.len());
+        assert!(
+            self.failed.is_empty(),
+            "failed steps:\n{}",
+            self.failed.join("\n\n")
+        );
+    }
+}
+
+/// Type a slash command into the global bar (focusing it first).
+fn command(t: &ConPty, line: &str) {
+    focus_global(t);
+    t.type_line(line);
+}
+
+fn focus_global(t: &ConPty) {
+    // Esc closes popups and returns from a panel.
+    t.send(ESC);
+    std::thread::sleep(Duration::from_millis(300));
+    if !t.screen().contains("Tab switch tab") {
+        t.send(&ctrl(b'g'));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+/// `sh -c` in the guest, retried while the exec channel comes up.
+fn guest(name: &str, script: &str) -> String {
+    let r = sh(name, script);
+    format!("{}{}", r.out, r.err)
+}
+
+/// The size of the agent's PTY in the guest (`rows cols`).
+fn agent_pty_size(name: &str) -> String {
+    guest(
+        name,
+        "for p in /proc/[0-9]*; do t=$(readlink $p/fd/0 2>/dev/null); \
+         case $t in /dev/pts/*) stty -F $t size; exit;; esac; done",
+    )
+    .trim()
+    .to_string()
 }
 
 #[test]
 #[ignore = "boots WHP microVMs in the TUI"]
-fn explore_tui() {
-    let proj = scratch("tui proj ü");
+fn tui_flags_keys_paste_resize_commands_and_sessions() {
+    let mut c = Checks::default();
+    let proj = scratch("tui proj \u{fc}");
     write(&proj.join("README.md"), "hello from the project\n");
     git(&proj, &["init", "-q", "-b", "main"]);
     git(&proj, &["add", "."]);
     git(&proj, &["commit", "-q", "-m", "init"]);
+    let proj_s = proj.to_str().unwrap().to_string();
     let cfg = scratch("tui cfg");
     let tw = uniq("tw");
+    let other = format!("other-{tw}");
     write(
         &cfg.join("sandbox.yml"),
-        &format!("sandboxes:\n  {tw}:\n    image: claude\n    type: claude\n    interactive: true\n  other-{tw}:\n    image: claude\n    type: claude\n    interactive: true\n"),
+        &format!(
+            "sandboxes:\n  {tw}:\n    image: claude\n    type: claude\n    interactive: true\n  \
+             {other}:\n    image: claude\n    type: claude\n    interactive: true\n"
+        ),
     );
     let envf = cfg.join("tui env.env");
     write(&envf, "TUI_FILE=from-file\n");
     let cwd = scratch("tui cwd");
+    let _cleanup = Cleanup(vec![tw.clone(), other.clone()]);
+
     let t = tui(
         &[
             "--config",
@@ -84,7 +169,7 @@ fn explore_tui() {
             "--sandbox",
             &tw,
             "--project",
-            proj.to_str().unwrap(),
+            &proj_s,
             "--cpus",
             "3",
             "--memory",
@@ -98,60 +183,442 @@ fn explore_tui() {
             "--permissions",
             "allow-all",
             "-e",
-            "TUI_E=1",
+            "TUI_E=from-flag",
             "--env-file",
             envf.to_str().unwrap(),
         ],
         &cwd,
+        140,
+        42,
     );
-    let _c = Cleanup(vec![tw.clone()]);
-    t.wait_screen(60, "alternate screen", |_| t.alternate_screen());
-    dump(&t, "start");
-    std::thread::sleep(Duration::from_secs(60));
-    dump(&t, "after 60s");
-    eprintln!(
-        "exit so far: {:?}; raw tail:\n{}",
-        t.exit_code(),
-        tail(&t.raw(), 1500)
+
+    // ---- Rendering: prerequisites, alternate screen, sidebar, the agent's PTY.
+    c.text(&t, "prerequisites shown", 30, "Ready. Starting TUI");
+    c.screen(&t, "alternate screen", 30, |_| t.alternate_screen());
+    c.text(&t, "sidebar lists the sandbox", 60, &tw);
+    c.text(
+        &t,
+        "agent PTY renders (Claude first-run screen)",
+        240,
+        "Choose the text style",
     );
-    eprintln!("ps: {}", nanosb(&["ps", "-a"]).out);
-    t.send(&ctrl(b'g'));
-    std::thread::sleep(Duration::from_secs(1));
-    t.type_line("/help");
-    std::thread::sleep(Duration::from_secs(2));
-    dump(&t, "help");
+
+    // ---- Global flags, checked from outside.
+    let row = ps_row(&tw);
+    c.ok(
+        "--config/--sandbox: the named sandbox runs",
+        row.as_ref().is_some_and(|r| r["status"] == "Running"),
+        || format!("{row:?}"),
+    );
+    c.ok(
+        "--sandbox: the other config sandbox is not started",
+        ps_row(&other).is_none(),
+        || format!("{:?}", ps_row(&other)),
+    );
+    let d = nanosb(&["describe", &tw]).out;
+    c.ok(
+        "--cpus 3 / --memory 2048 in describe",
+        d.contains("CPUs:      3") && d.contains("Memory:    2048 MB"),
+        || d.clone(),
+    );
+    let cfgj: serde_json::Value =
+        std::fs::read_to_string(home().join("sandboxes").join(&tw).join("config.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+    c.ok(
+        "--timeout 900 / --disk 4000 / --max-pids 300 in the config",
+        cfgj["timeout_secs"] == 900 && cfgj["disk_quota_mb"] == 4000 && cfgj["max_pids"] == 300,
+        || cfgj.to_string(),
+    );
+    let g = guest(
+        &tw,
+        "nproc; read m < /sys/fs/cgroup/nanosb/pids.max; echo max=$m; \
+         df -m / | awk 'NR==2{print \"disk=\"$2}'",
+    );
+    c.ok(
+        "--cpus reaches the guest",
+        g.lines().next().map(str::trim) == Some("3"),
+        || g.clone(),
+    );
+    c.ok(
+        "--max-pids reaches the guest",
+        g.contains("max=300"),
+        || g.clone(),
+    );
+    let disk: u64 = g
+        .lines()
+        .find_map(|l| l.strip_prefix("disk="))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0);
+    c.ok(
+        "--disk reaches the guest",
+        (3500..=4100).contains(&disk),
+        || g.clone(),
+    );
+    let envs = guest(
+        &tw,
+        "cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | grep '^TUI_' | sort -u",
+    );
+    c.ok(
+        "-e reaches the agent",
+        envs.contains("TUI_E=from-flag"),
+        || envs.clone(),
+    );
+    c.ok(
+        "--env-file reaches the agent",
+        envs.contains("TUI_FILE=from-file"),
+        || envs.clone(),
+    );
+    let cmdl = guest(&tw, "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '");
+    c.ok(
+        "--permissions allow-all reaches the agent command",
+        cmdl.contains("--dangerously-skip-permissions"),
+        || cmdl.clone(),
+    );
+    let pj = guest(
+        &tw,
+        "cat /home/developer/README.md; su developer -s /bin/sh -c \
+         'touch /home/developer/from-agent' && echo write-ok",
+    );
+    c.ok(
+        "--project is mounted and writable for the agent user",
+        pj.contains("hello from the project") && pj.contains("write-ok"),
+        || pj.clone(),
+    );
+    let projects = nanosb(&["--format", "json", "projects"]).json();
+    c.ok(
+        "--project registers the project",
+        projects.to_string().contains("tui proj"),
+        || projects.to_string(),
+    );
+
+    // ---- Keys reach the agent's PTY: Tab focuses the panel; arrows and
+    // Enter drive Claude's theme picker to its next screen.
     t.send(ESC);
-    t.type_line("/exec echo hi-from-exec");
-    std::thread::sleep(Duration::from_secs(5));
-    dump(&t, "exec");
-    eprintln!("bracketed paste enabled: {}", t.bracketed_paste_enabled());
-    t.send(&ctrl(b'g'));
-    t.paste("/exec echo pasted-line");
-    std::thread::sleep(Duration::from_secs(1));
-    dump(&t, "pasted");
-    t.send(ENTER);
-    std::thread::sleep(Duration::from_secs(5));
-    dump(&t, "pasted exec");
-    t.resize(110, 32);
-    std::thread::sleep(Duration::from_secs(3));
-    dump(&t, "resized");
+    std::thread::sleep(Duration::from_millis(300));
     t.send(TAB);
-    std::thread::sleep(Duration::from_secs(1));
+    c.text(&t, "Tab focuses the panel", 10, "Terminal");
+    let size_before = agent_pty_size(&tw);
     t.send(DOWN);
-    std::thread::sleep(Duration::from_secs(1));
-    dump(&t, "panel focus + down");
-    t.send(&ctrl(b'g'));
-    t.type_line("/quit");
-    let code = t.wait_exit(120);
-    eprintln!("exit code {code}\nraw tail:\n{}", tail(&t.raw(), 1500));
-    eprintln!(
-        "sessions: {:?}",
-        nanosb(&[
-            "--format",
-            "json",
-            "sessions",
-            "--project",
-            proj.to_str().unwrap()
-        ])
+    std::thread::sleep(Duration::from_millis(500));
+    t.send(ENTER);
+    c.screen(&t, "arrow + Enter reach the agent", 30, |s| {
+        !s.contains("Choose the text style")
+    });
+
+    // Ctrl+F maximizes the panel (sidebar hidden) and restores it.
+    t.send(&ctrl(b'f'));
+    c.screen(&t, "Ctrl+F maximizes", 10, |s| !s.contains("Sandboxes"));
+    t.send(&ctrl(b'f'));
+    c.text(&t, "Ctrl+F restores", 10, "Sandboxes");
+
+    // Resize: the screen and the agent's PTY follow.
+    t.resize(112, 34);
+    c.screen(&t, "resize redraws at the new size", 15, |s| {
+        s.lines().count() == 34
+            && s.lines().all(|l| l.chars().count() <= 112)
+            && s.contains("Sandboxes")
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut size_after = agent_pty_size(&tw);
+    while size_after == size_before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+        size_after = agent_pty_size(&tw);
+    }
+    c.ok(
+        "resize reaches the agent PTY",
+        !size_before.is_empty() && size_after != size_before,
+        || format!("before {size_before:?} after {size_after:?}"),
     );
+
+    // Ctrl+G: the global bar.
+    t.send(&ctrl(b'g'));
+    c.text(&t, "Ctrl+G focuses the global bar", 10, "Tab switch tab");
+
+    // ---- Paste (Windows Terminal style: bracketed when enabled).
+    c.ok(
+        "bracketed paste enabled by the TUI",
+        t.bracketed_paste_enabled(),
+        String::new,
+    );
+    t.paste("/exec echo pasted-one");
+    c.text(
+        &t,
+        "single-line paste lands in the bar",
+        10,
+        "> /exec echo pasted-one",
+    );
+    t.send(ENTER);
+    c.text(&t, "pasted command runs", 30, "pasted-one\n");
+    focus_global(&t);
+    t.paste("/exec echo first-line\n/exec echo second-line");
+    std::thread::sleep(Duration::from_secs(3));
+    let s = t.screen();
+    c.ok(
+        "multi-line paste stays in the bar (no line submitted)",
+        s.contains("/exec echo first-line") && !s.lines().any(|l| l.trim() == "first-line"),
+        || s.clone(),
+    );
+    for _ in 0..80 {
+        t.send(BACKSPACE);
+    }
+
+    // ---- Slash commands without credentials.
+    command(&t, "/help");
+    c.text(&t, "/help", 10, "Toggle sandbox sidebar");
+    command(&t, "/exec sh -c 'echo exec-$((6*7))'");
+    c.text(&t, "/exec", 30, "exec-42");
+    command(&t, "/logs 5");
+    c.screen(&t, "/logs", 15, |s| s.contains("log") || s.contains("Log"));
+    command(&t, "/mounts");
+    c.text(&t, "/mounts", 15, "/home/developer");
+    command(&t, "/disk");
+    c.text(&t, "/disk", 15, "nanosb state disk usage");
+    command(&t, "/status");
+    c.screen(&t, "/status", 15, |s| s.contains("ranch"));
+    command(&t, "/diff --stat");
+    c.screen(&t, "/diff", 15, |s| {
+        s.contains("diff") || s.contains("change") || s.contains("README")
+    });
+    command(&t, "/branches");
+    c.screen(&t, "/branches", 15, |s| s.contains("ranches"));
+    command(&t, "/sync --dry-run");
+    c.screen(&t, "/sync --dry-run", 15, |s| {
+        s.contains("sync") || s.contains("Sync")
+    });
+    command(&t, "/env TUI_SET=v1");
+    command(&t, "/env");
+    c.text(&t, "/env set and list", 15, "TUI_SET");
+    command(&t, "/theme");
+    c.text(&t, "/theme lists", 10, "Available themes");
+    command(&t, "/agent");
+    c.screen(&t, "/agent", 10, |s| {
+        s.contains("claude") || s.contains("Agent")
+    });
+    command(&t, "/agent list");
+    c.screen(&t, "/agent list", 15, |s| s.contains("gents"));
+    command(&t, "/skills");
+    c.screen(&t, "/skills", 15, |s| s.contains("kill"));
+    command(&t, "/mcp list");
+    c.screen(&t, "/mcp list", 10, |s| {
+        s.contains("MCP") || s.contains("mcp")
+    });
+    command(&t, "/mcp");
+    std::thread::sleep(Duration::from_secs(1));
+    command(&t, "/mcp");
+    command(&t, "/projects");
+    c.text(&t, "/projects", 10, "Registered projects");
+    command(&t, "/project");
+    c.screen(&t, "/project", 10, |s| s.contains("roject"));
+    command(&t, "/gc --dry-run");
+    c.screen(&t, "/gc --dry-run", 20, |s| {
+        s.contains("dry") || s.contains("GC") || s.contains("gc")
+    });
+    command(&t, "/sb");
+    c.screen(&t, "/sb hides the sidebar", 10, |s| {
+        !s.contains("Sandboxes")
+    });
+    command(&t, "/sb");
+    c.text(&t, "/sb shows the sidebar", 10, "Sandboxes");
+    command(&t, "/zoom");
+    c.screen(&t, "/zoom", 10, |s| !s.contains("Sandboxes"));
+    command(&t, "/zoom");
+    c.text(&t, "/zoom again", 10, "Sandboxes");
+    command(&t, "/focus 0");
+    c.text(&t, "/focus 0", 10, "Terminal");
+    command(&t, "/copy");
+    std::thread::sleep(Duration::from_secs(2));
+    let clip = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", "Get-Clipboard"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    c.ok(
+        "/copy puts the panel text on the clipboard",
+        clip.trim().len() > 10,
+        || format!("clipboard: {clip:?}; screen:\n{}", t.screen()),
+    );
+    command(&t, "/clearhistory");
+    c.text(&t, "/clearhistory", 10, "history cleared");
+    command(&t, "/reconnect");
+    c.screen(&t, "/reconnect", 30, |s| {
+        s.contains(&tw) && !s.contains("failed")
+    });
+    command(&t, "/pause");
+    c.screen(&t, "/pause", 20, |s| s.contains("ause"));
+    command(&t, "/resume");
+    c.screen(&t, "/resume", 20, |s| s.contains("esume"));
+    let r = guest(&tw, "echo alive");
+    c.ok("sandbox runs after /resume", r.contains("alive"), || {
+        r.clone()
+    });
+    command(&t, &format!("/close {tw}"));
+    c.text(&t, "/close", 10, "Use /open");
+    command(&t, &format!("/open {tw}"));
+    c.text(&t, "/open", 10, "Showing");
+    command(&t, "/stop");
+    c.text(&t, "/stop", 30, "Stopped");
+    let st = wait_for_status(&tw, "Stopped", 60);
+    c.ok(
+        "/stop stops the sandbox (exit 0)",
+        st.as_ref().is_some_and(|r| r["exit_code"] == 0),
+        || format!("{st:?}"),
+    );
+    command(&t, "/restart");
+    let st = wait_for_status(&tw, "Running", 120);
+    c.ok("/restart runs it again", st.is_some(), || {
+        format!("{:?}", ps_row(&tw))
+    });
+    c.text(
+        &t,
+        "agent back after /restart",
+        240,
+        "Choose the text style",
+    );
+    command(&t, "/discard");
+    c.screen(&t, "/discard", 15, |s| {
+        s.contains("iscard") || s.contains("eset")
+    });
+    command(&t, "/apply");
+    c.screen(&t, "/apply", 15, |s| {
+        s.contains("pply") || s.contains("merge") || s.contains("commits")
+    });
+
+    // A second agent panel, then /kill.
+    let second = uniq("second");
+    let _c2 = Cleanup(vec![second.clone()]);
+    command(&t, &format!("/add claude --name {second}"));
+    let st = wait_for_status(&second, "Running", 240);
+    c.ok("/add starts a second agent sandbox", st.is_some(), || {
+        t.screen()
+    });
+    c.text(&t, "/add shows the panel", 30, &second);
+    command(&t, &format!("/kill {second}"));
+    c.text(&t, "/kill", 30, "Killed");
+    let gone = wait_until(60, || {
+        ps_row(&second).is_none_or(|r| r["status"] != "Running")
+    });
+    c.ok("/kill stops the second sandbox", gone, || {
+        format!("{:?}", ps_row(&second))
+    });
+
+    // ---- /quit suspends: session saved, TUI exits 0.
+    command(&t, "/quit");
+    let code = wait_exit(&t, 180);
+    c.ok("/quit exits 0", code == Some(0), || {
+        format!("exit {code:?}; screen:\n{}", t.screen())
+    });
+    drop(t);
+
+    let sessions = nanosb(&["--format", "json", "sessions", "--project", &proj_s]).json();
+    let sid = sessions["sessions"][0]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    c.ok("sessions lists the saved session", !sid.is_empty(), || {
+        sessions.to_string()
+    });
+    let text = nanosb(&["sessions", "--project", &proj_s]).out;
+    c.ok(
+        "sessions (text)",
+        !sid.is_empty() && text.contains(&sid) && text.contains("nanosb -r"),
+        || text.clone(),
+    );
+
+    // ---- -r resumes the latest session.
+    let t = tui(&["-r", "--project", &proj_s], &cwd, 140, 42);
+    c.text(&t, "-r resumes the panel", 240, &tw);
+    let st = wait_for_status(&tw, "Running", 240);
+    c.ok("-r: the sandbox runs again", st.is_some(), || {
+        format!("{:?}", ps_row(&tw))
+    });
+    command(&t, "/quit");
+    let code = wait_exit(&t, 180);
+    c.ok("-r: /quit exits 0", code == Some(0), || t.screen());
+    drop(t);
+
+    // ---- --session <id> resumes that session; /destroy cleans up.
+    let t = tui(&["--session", &sid, "--project", &proj_s], &cwd, 140, 42);
+    c.text(&t, "--session resumes the panel", 240, &tw);
+    command(&t, "/destroy");
+    let code = wait_exit(&t, 240);
+    c.ok("/destroy exits 0", code == Some(0), || t.screen());
+    drop(t);
+    let gone = wait_until(60, || ps_row(&tw).is_none_or(|r| r["status"] != "Running"));
+    c.ok("/destroy stops the sandbox", gone, || {
+        format!("{:?}", ps_row(&tw))
+    });
+    // The two resume flags conflict.
+    let both = nanosb(&["-r", "--session", &sid]);
+    c.ok("-r with --session is refused", both.code != 0, || {
+        format!("{both:?}")
+    });
+
+    // ---- cleanup / projects / projects-forget on what the TUI left.
+    let dry = nanosb(&["cleanup", "--project", &proj_s, "--dry-run"]);
+    c.ok("cleanup --dry-run", dry.code == 0, || format!("{dry:?}"));
+    let real = nanosb(&["cleanup", "--project", &proj_s]);
+    c.ok("cleanup", real.code == 0, || format!("{real:?}"));
+    let p = nanosb(&["projects"]).out;
+    c.ok(
+        "projects (text) lists the project",
+        p.contains("tui proj"),
+        || p.clone(),
+    );
+    let f = nanosb(&["--format", "json", "projects-forget", &proj_s]).json();
+    c.ok(
+        "projects-forget removes it",
+        f.to_string().contains("true"),
+        || f.to_string(),
+    );
+    let after = nanosb(&["--format", "json", "projects"]).json();
+    c.ok(
+        "projects no longer lists it",
+        !after.to_string().contains("tui proj"),
+        || after.to_string(),
+    );
+    let again = nanosb(&["projects-forget", &proj_s]).out;
+    c.ok(
+        "projects-forget of an unknown project",
+        again.contains("was not in the registry"),
+        || again.clone(),
+    );
+
+    c.finish();
+}
+
+fn wait_for_status(name: &str, status: &str, secs: u64) -> Option<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(r) = ps_row(name).filter(|r| r["status"] == status) {
+            return Some(r);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+fn wait_exit(t: &ConPty, secs: u64) -> Option<u32> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if let Some(c) = t.exit_code() {
+            return Some(c);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    None
 }
