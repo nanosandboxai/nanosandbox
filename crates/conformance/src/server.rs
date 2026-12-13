@@ -134,11 +134,13 @@ fn handle_conn(
             }
         }
     });
+    // Set once this connection said `hello`; step timeouts only fire then.
+    let mut greeted = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let req = match next_request(&rx, &steps, &cursor, &mut writer) {
+        let req = match next_request(&rx, &steps, &cursor, &mut writer, greeted) {
             Some(r) => r,
             None => return,
         };
@@ -147,6 +149,7 @@ fn handle_conn(
             if write_message(&mut writer, &hello_response(&caps)).is_err() {
                 return;
             }
+            greeted = true;
             continue;
         }
         if let Some(need) = required_capability(ty) {
@@ -193,12 +196,16 @@ fn handle_conn(
 
 /// Read one request line from the reader channel. Returns `None` on EOF or a
 /// malformed transport. When the current step has a `timeout_ms`, a wait that
-/// exceeds it answers with a `timeout` error frame and advances the cursor.
+/// exceeds it answers with a `timeout` error frame and advances the cursor —
+/// but only on a connection that has said `hello` (`greeted`): a connection
+/// that never speaks (the Windows SDKs' identity pin, protocol.md §2.1) must
+/// not take the step's timeout from the client that is waiting for it.
 fn next_request(
     rx: &mpsc::Receiver<String>,
     steps: &[Step],
     cursor: &Mutex<usize>,
     writer: &mut LocalStream,
+    greeted: bool,
 ) -> Option<Value> {
     const POLL: Duration = Duration::from_millis(50);
     let mut wait_cursor: Option<usize> = None;
@@ -210,6 +217,7 @@ fn next_request(
             deadline = steps
                 .get(cur)
                 .and_then(|s| s.timeout_ms)
+                .filter(|_| greeted)
                 .map(|ms| Instant::now() + Duration::from_millis(ms));
         }
         match rx.recv_timeout(POLL) {
@@ -491,6 +499,42 @@ mod tests {
         assert_eq!(resp["type"], "error");
         assert_eq!(resp["code"], "timeout");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// An idle connection that never says `hello` (the Windows SDKs' identity
+    /// pin) must not take the step's timeout frame from the greeted client.
+    #[test]
+    fn idle_connection_without_hello_does_not_take_the_step_timeout() {
+        let s = scenario_with(
+            vec![serde_json::json!({
+                "expect": {"type": "ping"},
+                "respond": {"type": "pong", "version": "1"},
+                "timeout_ms": 300
+            })],
+            vec!["lifecycle"],
+        );
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        // The pin connects first, so it is the first to wait on the step.
+        let (pin, mut pin_reader) = connect(server.path());
+        pin.set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (mut stream, mut reader) = connect(server.path());
+        hello(&mut stream, &mut reader);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let resp = read_resp(&mut reader);
+        assert_eq!(resp["type"], "error");
+        assert_eq!(resp["code"], "timeout");
+
+        // The pin got nothing: its read times out (or ends) without a frame.
+        let mut line = String::new();
+        match pin_reader.read_line(&mut line) {
+            Ok(0) | Err(_) => {}
+            Ok(_) => panic!("idle pin received a frame: {line}"),
+        }
     }
 
     #[test]
