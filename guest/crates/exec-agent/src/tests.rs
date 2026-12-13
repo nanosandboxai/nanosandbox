@@ -18,6 +18,10 @@ fn leaked_registry() -> &'static SessionRegistry {
 /// Host side of one connection.
 struct Host {
     s: UnixStream,
+    /// Output read past while waiting for something else (a session's first
+    /// output can arrive before its `SESSION_INFO`); `v2_until_output` sees
+    /// it first.
+    early: Vec<u8>,
 }
 
 impl Host {
@@ -28,7 +32,10 @@ impl Host {
         });
         host.set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        Host { s: host }
+        Host {
+            s: host,
+            early: Vec::new(),
+        }
     }
 
     fn v1_send(&mut self, v: &Value) {
@@ -101,9 +108,10 @@ impl Host {
         }
     }
 
-    /// Read stdout until `needle` shows up.
+    /// Read stdout until `needle` shows up (in output already read past, or
+    /// in new frames).
     fn v2_until_output(&mut self, needle: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.early);
         while !out.windows(needle.len()).any(|w| w == needle) {
             let f = self.v2_recv().expect("frame");
             if matches!(f.kind, kind::STDOUT | kind::STDERR) {
@@ -267,7 +275,11 @@ fn open_session(h: &mut Host, cmd: &str, policy: DetachPolicy) -> SessionInfo {
         kind::SESSION_OPEN,
         &json!({"request": {"command": cmd, "shell": true, "tty": true, "cols": 80, "rows": 24}, "policy": policy}),
     );
-    let (f, _) = h.v2_until(kind::SESSION_INFO);
+    // The reader thread forwards output as soon as the child writes it, which
+    // can be before the agent sends `SESSION_INFO` (the host queues such
+    // output too): keep it for the next `v2_until_output`.
+    let (f, early) = h.v2_until(kind::SESSION_INFO);
+    h.early.extend_from_slice(&early);
     serde_json::from_slice(&f.payload).unwrap()
 }
 
@@ -382,7 +394,15 @@ fn session_list_and_close() {
     let list: Value = serde_json::from_slice(&f.payload).unwrap();
     assert_eq!(list["sessions"][0]["id"], info.id.as_str());
     a.v2_json(kind::SESSION_CLOSE, &json!({"id": info.id}));
-    a.v2_until(kind::SESSION_INFO);
+    // Closing kills the process; its `exit` (sent by the session's waiter
+    // thread) can overtake the `SESSION_INFO` reply on this connection.
+    let f = loop {
+        let f = a.v2_recv().expect("frame");
+        if !matches!(f.kind, kind::EXIT | kind::STDOUT) {
+            break f;
+        }
+    };
+    assert_eq!(f.kind, kind::SESSION_INFO);
     assert!(reg.info(&info.id).is_none());
     assert!(wait_until(Duration::from_secs(3), || !alive(info.pid)));
     a.v2_json(kind::SESSION_ATTACH, &json!({"id": info.id}));
