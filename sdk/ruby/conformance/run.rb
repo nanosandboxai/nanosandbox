@@ -10,6 +10,11 @@
 # Usage:
 #   ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 #   NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
+#
+# On Windows the harness serves named pipes (target\debug\nanosb-conformance.exe
+# prints `READY <endpoint path>`); every connection, raw frames included, goes
+# through the SDK dial (Nanosandbox::Conn), so the named-pipe transport and its
+# server identity check are exercised too.
 
 require "json"
 require "base64"
@@ -386,9 +391,8 @@ def evaluate_assert(assert, state)
 end
 
 def run_scenario(bin_path, scenario_file)
-  scenario = JSON.parse(File.read(scenario_file))
+  scenario = JSON.parse(File.read(scenario_file, encoding: "UTF-8"))
   assert_block = scenario["assert"] || {}
-  sid = scenario["id"]
 
   io = IO.popen([bin_path, "serve", "--scenario", scenario_file])
   begin
@@ -409,8 +413,9 @@ def run_scenario(bin_path, scenario_file)
         if assert_block["expects_timeout"] && !step["timeout_ms"].nil?
           conn = Conn.new(sock)
           begin
-            ready = IO.select([conn.sock], nil, nil, 10)
-            resp = ready ? conn.recv : {}
+            # Through the SDK transport, so this works on a Unix socket and
+            # on a Windows named pipe alike.
+            resp = conn.wait_readable(10) ? conn.recv : {}
             state.timeout_code = resp["code"]
           ensure
             conn.close
@@ -459,7 +464,11 @@ def run_scenario(bin_path, scenario_file)
     failures = evaluate_assert(assert_block, state)
     failures.empty? ? [true, "ok"] : [false, failures.join("; ")]
   ensure
-    Process.kill("TERM", io.pid)
+    begin
+      Process.kill(Nanosandbox.windows? ? "KILL" : "TERM", io.pid)
+    rescue SystemCallError
+      nil
+    end
     begin
       io.close
     rescue StandardError
@@ -475,7 +484,8 @@ def find_binary
 
     return env
   end
-  default = File.join(REPO_ROOT, "target", "debug", "nanosb-conformance")
+  exe = Nanosandbox.windows? ? "nanosb-conformance.exe" : "nanosb-conformance"
+  default = File.join(REPO_ROOT, "target", "debug", exe)
   unless File.exist?(default)
     abort("error: nanosb-conformance not found at #{default}; build it or set NANOSB_CONFORMANCE_BIN")
   end
@@ -489,7 +499,7 @@ abort("error: no scenarios in #{SCENARIOS_DIR}") if scenarios.empty?
 passed = 0
 failed = 0
 scenarios.each do |scenario_file|
-  sid = JSON.parse(File.read(scenario_file))["id"]
+  sid = JSON.parse(File.read(scenario_file, encoding: "UTF-8"))["id"]
   ok = false
   message = "ok"
   begin
