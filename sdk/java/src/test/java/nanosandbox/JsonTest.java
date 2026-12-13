@@ -117,14 +117,16 @@ class JsonTest {
         Path sock = Files.createTempFile("nanosb-java-test", ".sock");
         Files.delete(sock); // the listener binds the path itself
 
+        // Bound (and listening) before the server thread starts, so the
+        // client's dial can never beat the listener.
+        ServerSocketChannel listener = listenUnix(sock);
         ExecutorService server = Executors.newSingleThreadExecutor();
         try {
-            server.submit(() -> serveFakeHelper(sock));
-            // wait for the listener to be up
-            Thread.sleep(200);
+            server.submit(() -> serveFakeHelper(listener));
             checkFakeHelperCalls(sock.toString());
         } finally {
             server.shutdownNow();
+            listener.close();
             Files.deleteIfExists(sock);
         }
     }
@@ -172,13 +174,14 @@ class JsonTest {
         Path sock = Files.createTempFile("nanosb-java-lifecycle", ".sock");
         Files.delete(sock);
 
+        ServerSocketChannel listener = listenUnix(sock);
         ExecutorService server = Executors.newSingleThreadExecutor();
         try {
-            server.submit(() -> serveLifecycleHelper(sock));
-            Thread.sleep(200);
+            server.submit(() -> serveLifecycleHelper(listener));
             checkLifecycleCalls(sock.toString());
         } finally {
             server.shutdownNow();
+            listener.close();
             Files.deleteIfExists(sock);
         }
     }
@@ -215,10 +218,21 @@ class JsonTest {
         assertEquals("not_found", err.code());
     }
 
-    /** A tiny scripted NDJSON helper: hello, exec, get-missing. */
-    private static void serveFakeHelper(Path sock) {
-        try (ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+    /** A Unix socket listener on {@code sock}, bound and listening on return. */
+    private static ServerSocketChannel listenUnix(Path sock) throws IOException {
+        ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        try {
             listener.bind(UnixDomainSocketAddress.of(sock));
+        } catch (IOException e) {
+            listener.close();
+            throw e;
+        }
+        return listener;
+    }
+
+    /** A tiny scripted NDJSON helper: hello, exec, get-missing. */
+    private static void serveFakeHelper(ServerSocketChannel listener) {
+        try {
             while (true) {
                 try (SocketChannel ch = listener.accept()) {
                     // hello handshake on every connection
@@ -252,14 +266,13 @@ class JsonTest {
                 }
             }
         } catch (IOException e) {
-            // the test closes the listener by shutting down the executor
+            // the test closes the listener when it is done
         }
     }
 
     /** A scripted NDJSON helper for wait/killWith/restart frames. */
-    private static void serveLifecycleHelper(Path sock) {
-        try (ServerSocketChannel listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
-            listener.bind(UnixDomainSocketAddress.of(sock));
+    private static void serveLifecycleHelper(ServerSocketChannel listener) {
+        try {
             while (true) {
                 try (SocketChannel ch = listener.accept()) {
                     String hello = readLine(ch);
@@ -302,7 +315,7 @@ class JsonTest {
                 }
             }
         } catch (IOException e) {
-            // the test closes the listener by shutting down the executor
+            // the test closes the listener when it is done
         }
     }
 

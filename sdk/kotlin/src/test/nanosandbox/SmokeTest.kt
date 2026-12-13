@@ -68,12 +68,22 @@ private fun writeLine(ch: SocketChannel, line: String) {
     }
 }
 
-/** A tiny scripted NDJSON helper: hello, exec, get-missing. */
-private fun serveFakeHelper(sock: Path) {
+/** A Unix socket listener on [sock], bound and listening on return. */
+private fun listenUnix(sock: Path): ServerSocketChannel {
+    val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
-        val listener = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+        listener.bind(UnixDomainSocketAddress.of(sock))
+    } catch (e: IOException) {
+        listener.close()
+        throw e
+    }
+    return listener
+}
+
+/** A tiny scripted NDJSON helper: hello, exec, get-missing. */
+private fun serveFakeHelper(listener: ServerSocketChannel) {
+    try {
         try {
-            listener.bind(UnixDomainSocketAddress.of(sock))
             while (true) {
                 val ch = listener.accept()
                 try {
@@ -111,7 +121,7 @@ private fun serveFakeHelper(sock: Path) {
             listener.close()
         }
     } catch (e: IOException) {
-        // the test closes the listener by shutting down the executor
+        // the test closes the listener when it is done
     }
 }
 
@@ -255,13 +265,16 @@ fun main(args: Array<String>) {
     if (!WindowsPipe.isWindows()) {
         val sock = Files.createTempFile("nanosb-kotlin-test", ".sock")
         Files.delete(sock) // the listener binds the path itself
+        // Bound (and listening) before the server thread starts, so the
+        // client's dial can never beat the listener.
+        val listener = listenUnix(sock)
         val server = Executors.newSingleThreadExecutor()
         try {
-            server.submit { serveFakeHelper(sock) }
-            Thread.sleep(200L) // wait for the listener to be up
+            server.submit { serveFakeHelper(listener) }
             facadeChecks(sock.toString(), "in-process")
         } finally {
             server.shutdownNow()
+            listener.close()
             Files.deleteIfExists(sock)
         }
     }
