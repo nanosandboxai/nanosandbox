@@ -763,6 +763,48 @@ pub async fn handle_event(
     event: AppEvent,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) -> EventOutcome {
+    let outcome = handle_event_inner(app, event, tx).await;
+    surface_terminal_notes(app);
+    outcome
+}
+
+/// A terminal panel shows the agent's PTY, never its chat history, so the
+/// notes commands leave there (/exec, /logs, /disk, /env, /agent, /sync,
+/// /copy, ...) would be lost: show them as a popup instead.
+fn surface_terminal_notes(app: &mut App) {
+    let mut notes: Vec<String> = Vec::new();
+    for panel in app
+        .panels
+        .iter_mut()
+        .filter(|p| p.mode == PanelMode::Terminal)
+    {
+        if !panel
+            .chat_history
+            .iter()
+            .any(|m| m.role == MessageRole::System)
+        {
+            continue;
+        }
+        let (system, rest): (Vec<ChatMessage>, Vec<ChatMessage>) = panel
+            .chat_history
+            .drain(..)
+            .partition(|m| m.role == MessageRole::System);
+        panel.chat_history = rest;
+        notes.extend(system.into_iter().map(|m| m.content));
+    }
+    if !notes.is_empty() {
+        app.set_system_message(ChatMessage {
+            role: MessageRole::System,
+            content: notes.join("\n"),
+        });
+    }
+}
+
+async fn handle_event_inner(
+    app: &mut App,
+    event: AppEvent,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) -> EventOutcome {
     // Every event marks the UI dirty, terminal output included, so an echoed
     // keystroke is drawn on the next frame instead of waiting for a Tick. A
     // burst of output still costs one frame: the main loop (`drive`) drains
@@ -2606,6 +2648,11 @@ pub(crate) async fn handle_command(
     cmd: Command,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
+    Box::pin(handle_command_inner(app, cmd, tx)).await;
+    surface_terminal_notes(app);
+}
+
+async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedSender<AppEvent>) {
     match cmd {
         Command::Quit => {
             if app.input_focus == InputFocus::Panel {
@@ -3523,13 +3570,7 @@ fn focused_clone_and_base(app: &App) -> Option<(std::path::PathBuf, Option<Strin
 }
 
 fn push_panel_message(app: &mut App, content: String) {
-    // A terminal panel shows the agent's PTY, not its chat history: show the
-    // output (of /exec, /logs, /disk, ...) as a popup there, or it is lost.
-    let terminal = app
-        .panels
-        .get(app.focused_panel)
-        .is_some_and(|p| p.mode == PanelMode::Terminal);
-    if let Some(panel) = app.panels.get_mut(app.focused_panel).filter(|_| !terminal) {
+    if let Some(panel) = app.panels.get_mut(app.focused_panel) {
         panel.chat_history.push(ChatMessage {
             role: MessageRole::System,
             content,
@@ -5621,6 +5662,17 @@ pub(crate) fn add_agent_from_config(
             });
             return;
         }
+    }
+
+    // The deploy planner reads `config.sandbox.env`, not `panel.env`: carry
+    // the startup env (`-e`, `--env-file`, `.env`) and the auto-detected API
+    // keys over, as `/add` does. Keys from the config file win.
+    for (k, v) in &panel.env {
+        config
+            .sandbox
+            .env
+            .entry(k.clone())
+            .or_insert_with(|| v.clone());
     }
 
     // If config doesn't have a project but --project flag was set,
