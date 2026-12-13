@@ -2316,17 +2316,17 @@ sandboxes:
         let cfg = Path::new(r"C:\Users\me\proj");
         let configs = resolve_sandbox_configs(&file, cfg).unwrap();
         let c = &configs[0].1;
-        let hosts: Vec<&str> = c
+        let hosts: Vec<String> = c
             .sandbox
             .mounts
             .iter()
-            .map(|m| m.host_path.as_str())
+            .map(|m| m.host_path.to_string_lossy().into_owned())
             .collect();
         let home = dirs::home_dir().unwrap();
         assert_eq!(hosts[0], r"D:\shared data\in");
         assert_eq!(hosts[1], "D:/fwd/x");
         assert_eq!(hosts[2], r"C:\Users\me\proj\rel\sub");
-        assert!(Path::new(hosts[3]).starts_with(&home), "{hosts:?}");
+        assert!(Path::new(&hosts[3]).starts_with(&home), "{hosts:?}");
         assert_eq!(
             c.sandbox.project.as_ref().unwrap().path,
             Path::new(r"E:\code\my repo")

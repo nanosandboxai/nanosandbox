@@ -1924,6 +1924,25 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// A directory link: a symlink on Unix; on Windows a junction (the
+    /// reparse point a normal user can create without Developer Mode).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mklink /J failed: {out:?}");
+        }
+    }
+
     #[test]
     fn has_real_git_dir_accepts_real_dir() {
         let tmp = TempDir::new().unwrap();
@@ -1936,7 +1955,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let elsewhere = TempDir::new().unwrap();
         std::fs::create_dir(elsewhere.path().join(".git")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join(".git"), tmp.path().join(".git")).unwrap();
+        link_dir(&elsewhere.path().join(".git"), &tmp.path().join(".git"));
         assert!(!has_real_git_dir(tmp.path()));
     }
 
