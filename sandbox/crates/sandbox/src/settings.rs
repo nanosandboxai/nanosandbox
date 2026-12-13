@@ -303,8 +303,8 @@ mod tests {
             "path should end with config.toml: {p_str}"
         );
         assert!(
-            p_str.contains(".nanosandbox"),
-            "path should contain .nanosandbox: {p_str}"
+            p.starts_with(nanosb_platform::sys::nanosb_home()),
+            "path should be under the nanosandbox home: {p_str}"
         );
     }
 

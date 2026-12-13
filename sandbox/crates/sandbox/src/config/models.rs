@@ -282,7 +282,7 @@ agents:
         let path = ModelsRegistry::default_path();
         let s = path.to_string_lossy();
         assert!(s.ends_with("models.json"));
-        assert!(s.contains(".nanosandbox"));
+        assert!(path.starts_with(nanosb_platform::sys::nanosb_home()));
     }
 
     #[test]
