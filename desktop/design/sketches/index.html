@@ -333,6 +333,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="ws">1b · Workspace · Grid</button>
   <button data-s="ws-start">1c · Start-up</button>
   <button data-s="ws-agent">1d · Agent starting</button>
+  <button data-s="ws-stop">1e · Stopping, restarting</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="sb-bulk">2b · Bulk delete</button>
   <button data-s="new">3 · New sandbox</button>
@@ -615,6 +616,33 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="pane loading">
             <div class="ph"><span class="dot"></span><span class="n">codex</span><span class="m">9b01ce</span><span class="chip br">nanosb/9b01ce</span><span class="chip">gpt-5</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><div class="steps" role="status"><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Cloning project</span><span class="t">0.4 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Preparing sandbox</span><span class="t">0.2 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Checking resources</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Image</span><span class="t">0.2 s</span><span class="det">cached</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Root filesystem</span><span class="t">0.9 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Network</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting microVM</span><span class="t">0.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Guest boot</span><span class="t">1.8 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Starting agent</span><span class="t">0.6 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Attaching terminal</span><span class="t">0.2 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Starting Codex</span><span class="t">6.2 s</span><span class="det">Starting background server...</span></div><div class="foot"><span class="btn text">Show terminal</span></div></div><div class="logrow"></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="ws-stop" data-note="A stop or restart the app asked for (Stop, Kill, Remove, Recreate, Apply and recreate, /stop, /kill, Restart — from the pane, the sandbox panel or the Sandboxes page) shows the same centred view as the start-up (1c), never a black pane: a heading “Stopping &lt;agent&gt;” or “Restarting &lt;agent&gt;” (the agent's product name once its terminal said it, else the pane's name), then the steps as the app reads them, each with its time: Stopping the VM (the run's VM process is alive) · Cleaning up (the VM is gone, the supervisor still tears down its network and disk) · Saving project work (only for Kill, Remove or Recreate of a sandbox with a git clone, once the supervisor is gone). What the agent does as it stops is not visible to the app, so it has no step. Show log opens the supervisor log below, as in 1c. A stop then shows Stopped (1c); Kill and Remove close the pane. A restart lists the old run's Stopping the VM and Cleaning up, then the new run's boot phases (Checking resources, Image, …), then Attaching terminal and Starting &lt;agent&gt; (1d), under the heading “Restarting &lt;agent&gt;” until the terminal shows.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws-bar">
+        <div class="tabs"><span class="tab">Tabs</span><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
+        <span class="muted" style="color:var(--text-muted);font-size:12px">2 panels</span>
+      </div>
+      <div class="ws" style="grid-template-columns:1fr">
+        <div class="grid" style="flex:1;grid-template-columns:1fr 1fr;grid-template-rows:1fr">
+          <div class="pane loading">
+            <div class="ph"><span class="dot w"></span><span class="n">codex</span><span class="m">9b01ce</span><span class="chip ">Stopping</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div class="term"><div class="steps" role="status"><div class="head">Stopping Codex</div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Stopping the VM</span><span class="t">1.4 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Cleaning up</span><span class="t">0.6 s</span></div><div class="foot"><span class="btn text">Show log</span></div></div><div class="logrow"></div></div>
+          </div>
+          <div class="pane loading">
+            <div class="ph"><span class="dot w"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip ">Restarting</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div class="term"><div class="steps" role="status"><div class="head">Restarting Claude Code</div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Stopping the VM</span><span class="t">1.1 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Cleaning up</span><span class="t">0.4 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Checking resources</span><span class="t">0.1 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Image</span><span class="t">0.3 s</span><span class="det">cached</span></div><div class="foot"><span class="btn text">Show log</span></div></div><div class="logrow"></div></div>
           </div>
         </div>
       </div>

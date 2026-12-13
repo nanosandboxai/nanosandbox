@@ -262,3 +262,27 @@ export function stateHeadline(pane: Pick<Pane, "status" | "startup">): string {
   if (pane.status.kind === "Stopped") return pane.status.failed ? "Failed" : "Stopped";
   return "";
 }
+
+/** Whether a stop or restart the app asked for is under way (`Pane.stopping` applies). */
+export function inTransition(status: PaneStatus): boolean {
+  return status.kind === "Stopping" || isRestarting(status);
+}
+
+/**
+ * `steps` moved to step `id` at `now` (the core's `StartupProgress::advance`):
+ * earlier ones done (a running one with its time, one never reached
+ * without), `id` running from `now`, later ones as they were.
+ */
+export function advanceSteps(steps: readonly StartupStep[], id: string, now: number): StartupStep[] {
+  const at = steps.findIndex((s) => s.id === id);
+  if (at < 0) return [...steps];
+  return steps.map((s, i): StartupStep => {
+    if (i < at) {
+      if (s.state === "active") return { ...s, state: "done", elapsed_ms: s.started_ms !== null ? Math.max(0, now - s.started_ms) : null, detail: null, bytes_done: null, bytes_total: null };
+      if (s.state === "pending") return { ...s, state: "done" };
+      return s;
+    }
+    if (i === at && s.state !== "active") return { ...s, state: "active", started_ms: now, elapsed_ms: null };
+    return s;
+  });
+}

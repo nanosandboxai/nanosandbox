@@ -50,7 +50,7 @@ import { gridDims } from "../../src/workspace";
 import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
 import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
 import type { CreateCheck } from "../../src/ipc/bindings/CreateCheck";
-import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds, startupAt } from "./stub-startup";
+import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, restartStepIds, sketchStartup, startStepIds, startupAt, stopStepIds } from "./stub-startup";
 
 declare global {
   interface Window {
@@ -78,6 +78,8 @@ declare global {
     __NSB_STATIC_BANNER__?: boolean;
     /** `pty_open` answers this many ms after its Connected snapshot (default 0: right after it). */
     __NSB_SLOW_OPEN_ANSWER__?: number;
+    /** Each step of a stub stop takes this many ms (default 300). */
+    __NSB_SLOW_STOP__?: number;
   }
 }
 
@@ -634,11 +636,17 @@ class StubBackend {
     // Live panes, and restarting ones (a stop takes a restart over).
     const live = (p: Pane) => p.status.kind === "Connected" || (p.status.kind === "Loading" && p.status.step === "Restarting");
     const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && live(p)).map((p) => p.id);
-    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopping" } });
+    // Its steps as the core reads them (stopping.rs): the VM, then the clean-up.
+    const steps = stopStepIds(false);
+    const t0 = Date.now();
+    const at = (i: number) => startupAt(steps, i, Date.now(), [Date.now() - t0]);
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopping" }, stopping: at(0) });
     await delay(100);
     for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
-    await delay(600);
-    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } });
+    await delay(window.__NSB_SLOW_STOP__ ?? 300);
+    for (const id of ids) await this.updatePane(id, { stopping: at(1) });
+    await delay(window.__NSB_SLOW_STOP__ ?? 300);
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, stopping: null });
   }
 
   /**
@@ -649,23 +657,56 @@ class StubBackend {
    */
   private async restartPanes(sandbox: string): Promise<void> {
     const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && p.status.kind === "Connected").map((p) => p.id);
-    for (const id of ids) await this.updatePane(id, { status: { kind: "Loading", step: "Restarting" } });
-    await delay(100);
-    for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
-    // A slow reboot on request (a Stop can come in meanwhile); codex's boot fails.
-    await delay(window.__NSB_SLOW_RESTART__ ? 3_000 : 600);
+    // Its steps as the core reads them (stopping.rs): the old run's stop, the new run's boot phases.
+    const steps = restartStepIds();
+    const at = (i: number) => startupAt(steps, i, Date.now());
     const restarting = (id: number) => {
       const p = this.snap.panes.find((x) => x.id === id);
       return p?.status.kind === "Loading" && p.status.step === "Restarting";
     };
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Loading", step: "Restarting" }, stopping: at(0) });
+    await delay(100);
+    for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
+    // A slow reboot on request (a Stop can come in meanwhile); codex's boot fails.
+    const total = window.__NSB_SLOW_RESTART__ ? 3_000 : 600;
+    const shown = [1, 2, 3];
+    for (const i of shown) {
+      await delay(total / (shown.length + 1));
+      for (const id of ids.filter(restarting)) await this.updatePane(id, { stopping: at(i) });
+    }
+    await delay(total / (shown.length + 1));
     for (const id of ids.filter(restarting)) {
       if (sandbox === "codex-7be210") {
         await this.updatePane(id, { status: { kind: "Stopped", code: -1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true } });
         continue;
       }
       this.creating.add(id);
-      await this.updatePane(id, { status: { kind: "Loading", step: "Attaching terminal" } });
+      // Back: the core sends no steps once it attaches (`Pane.stopping` only while Restarting).
+      await this.updatePane(id, { status: { kind: "Loading", step: "Attaching terminal" }, stopping: null });
     }
+  }
+
+  /** `pane_kill`, in the core's order: Stopping with its steps (stopping.rs), then the pane goes. */
+  private async killPane(id: number): Promise<PaneKilled> {
+    const p = this.snap.panes.find((x) => x.id === id);
+    if (p) {
+      const steps = stopStepIds(p.branch !== null);
+      const at = (i: number) => startupAt(steps, i, Date.now());
+      const step = window.__NSB_SLOW_STOP__ ?? 150;
+      await this.updatePane(id, { status: { kind: "Stopping" }, stopping: at(0) });
+      for (let i = 1; i < steps.length; i++) {
+        await delay(step);
+        await this.updatePane(id, { stopping: at(i) });
+      }
+      await delay(step);
+    }
+    await this.update((s) => ({
+      ...s,
+      panes: s.panes.filter((x) => x.id !== id),
+      hidden: s.hidden.filter((h) => h !== id),
+      focused: s.focused === id ? nextVisible(s, id) : s.focused
+    }));
+    return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` } satisfies PaneKilled;
   }
 
   private readonly creating = new Set<number>();
@@ -803,6 +844,10 @@ class StubBackend {
           void this.stopPanes(String(args.name));
         }
         if (args.action === "restart") void this.restartPanes(String(args.name));
+        if (args.action === "kill") {
+          this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 137 } : r));
+          void this.stopPanes(String(args.name));
+        }
         // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
         // running one and waits for it first (`sandbox_stop_and_remove`).
         if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);
@@ -848,14 +893,9 @@ class StubBackend {
       case "drawer_width_set":
         return stubDrawerWidth(typeof args.width === "number" ? args.width : undefined);
       case "pane_kill":
-        // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane goes away.
-        void this.update((s) => ({
-          ...s,
-          panes: s.panes.filter((p) => p.id !== id),
-          hidden: s.hidden.filter((h) => h !== id),
-          focused: s.focused === id ? nextVisible(s, id) : s.focused
-        }));
-        return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` } satisfies PaneKilled;
+        // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
+        // its stop's steps (with Saving project work for a clone), then goes away.
+        return this.killPane(id);
       case "pane_show":
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":

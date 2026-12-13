@@ -179,6 +179,33 @@ test.describe("parity", () => {
     await pane.screenshot({ path: "design/parity/pane-agent-app.png" });
   });
 
+  // Sketch 1e: a stop and a restart under way (the core's steps), sketch and app.
+  test("parity_pane_stopping_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws-stop"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .grid").screenshot({ path: "design/parity/pane-stopping-sketch.png" });
+  });
+
+  test("parity_pane_stopping_app", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_SLOW_STOP__ = 60_000;
+    });
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws");
+    const ws = page.locator("nsb-workspace");
+    const pane = ws.locator('nsb-pane[aria-label^="claude"]');
+    await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
+    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+    await page.getByRole("menuitem", { name: "Stop" }).click();
+    await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
+    await pane.locator(".loading .head").waitFor();
+    await page.waitForTimeout(1200);
+    await pane.screenshot({ path: "design/parity/pane-stopping-app.png" });
+  });
+
   test("parity_pane_stopped_app", async ({ page }) => {
     await page.addInitScript(() => {
       window.__NSB_STOPPED_PANE__ = true;

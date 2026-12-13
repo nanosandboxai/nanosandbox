@@ -354,10 +354,14 @@ centred in the pane) and offers *Start* (starts it again; the steps show as abov
 can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 (when the sandbox can be recreated; asks first), *Show log* and *Close
 pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
-kill, remove or recreate a sandbox, its pane says *Stopping* until the
-sandbox has stopped, then *Stopped*; the stop is never shown as a failure.
-When you restart a sandbox, its pane says *Restarting* and its terminal
-reconnects by itself once the sandbox is running again. After a start,
+kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and
+lists what the stop is doing, each with its time: *Stopping the VM*,
+*Cleaning up*, and *Saving project work* when your project's clone is
+saved (kill, remove, recreate); then *Stopped*. The stop is never shown as
+a failure, and *Show log* opens the sandbox's log. When you restart a
+sandbox, its pane says *Restarting <agent>* with the stop's steps and then
+the start's, and its terminal reconnects by itself once the sandbox and its
+agent are running again. After a start,
 restart or recreate the terminal starts empty, so nothing from the earlier
 run is left on screen. The pane's header
 shows short state words only: Starting, Restarting, Live, Exited, Failed,

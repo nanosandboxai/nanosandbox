@@ -995,3 +995,115 @@ describe("the agent is ready before its terminal shows", () => {
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
 });
+
+// A stop or restart the app asked for: the pane shows what it does
+// (Pane.stopping, the core's steps), centred, never a black body.
+describe("a stopping or restarting pane shows its steps", () => {
+  const overlay = (el: HTMLElement) => el.shadowRoot?.querySelector(".loading") ?? null;
+  const head = (el: HTMLElement) => el.shadowRoot?.querySelector(".loading .head")?.textContent?.trim() ?? null;
+  const labels = (el: HTMLElement) =>
+    [...(el.shadowRoot?.querySelectorAll(".loading .st") ?? [])].map((s) => [s.querySelector("span")?.textContent, s.classList.contains("done") ? "done" : s.classList.contains("now") ? "now" : "?"]);
+  const step = (id: string, label: string, state: "done" | "active" | "pending", started: number | null, elapsed: number | null) => ({
+    id,
+    label,
+    state,
+    started_ms: started,
+    elapsed_ms: elapsed,
+    detail: null,
+    bytes_done: null,
+    bytes_total: null
+  });
+
+  function mount(sandbox: string): InstanceType<typeof NsbPane> {
+    ipc.onData = null;
+    const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
+    el.pane = { ...paneFixture(sandbox), agent: "codex", status: { kind: "Connected" } };
+    document.body.append(el);
+    return el;
+  }
+
+  beforeEach(() => {
+    ipc.agent = "Codex";
+  });
+  afterEach(() => {
+    ipc.agent = null;
+    document.body.replaceChildren();
+  });
+
+  it("stopping_lists_its_steps_as_they_move_then_stopped", async () => {
+    const el = mount("codex-stop");
+    await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    const now = Date.now();
+    el.pane = { ...el.pane!, status: { kind: "Stopping" }, stopping: { steps: [step("vm-stop", "Stopping the VM", "active", now, null), step("cleanup", "Cleaning up", "pending", null, null)] } };
+    await el.updateComplete;
+    expect(overlay(el)).not.toBeNull();
+    expect(head(el)).toBe("Stopping Codex");
+    expect(labels(el)).toEqual([["Stopping the VM", "now"]]);
+    el.pane = { ...el.pane!, stopping: { steps: [step("vm-stop", "Stopping the VM", "done", now, 1200), step("cleanup", "Cleaning up", "active", now + 1200, null)] } };
+    await el.updateComplete;
+    expect(labels(el)).toEqual([
+      ["Stopping the VM", "done"],
+      ["Cleaning up", "now"]
+    ]);
+    expect(el.shadowRoot?.querySelector(".loading .st .t")?.textContent).toBe("1.2 s");
+    // Show log, as the failed start's view.
+    const log = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".loading nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Show log");
+    expect(log).toBeDefined();
+    log?.click();
+    await el.updateComplete;
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".bootlog")).not.toBeNull());
+    // Stopped: the state view, at once.
+    el.pane = { ...el.pane!, status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, stopping: null };
+    await el.updateComplete;
+    expect(overlay(el)).not.toBeNull();
+    expect(head(el)).toBe("Stopped");
+  });
+
+  it("stopping_before_any_step_still_covers_the_terminal", async () => {
+    const el = mount("codex-stop-bare");
+    await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
+    el.pane = { ...el.pane!, status: { kind: "Stopping" }, stopping: null };
+    await el.updateComplete;
+    expect(overlay(el)).not.toBeNull();
+    expect(head(el)).toMatch(/^Stopping /);
+  });
+
+  it("restarting_lists_the_stop_and_boot_steps_then_the_agent", async () => {
+    const el = mount("codex-restart-steps");
+    await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    const now = Date.now();
+    const steps = [
+      step("vm-stop", "Stopping the VM", "done", now - 3000, 800),
+      step("cleanup", "Cleaning up", "done", now - 2200, 400),
+      step("admission", "Checking resources", "active", now - 1800, null),
+      step("attach", "Attaching terminal", "pending", null, null)
+    ];
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Restarting" }, stopping: { steps } };
+    await el.updateComplete;
+    expect(head(el)).toBe("Restarting Codex");
+    expect(labels(el)).toEqual([
+      ["Stopping the VM", "done"],
+      ["Cleaning up", "done"],
+      ["Checking resources", "now"]
+    ]);
+    // Back: Attaching terminal (the core sends no steps then); the list stays, with its heading.
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, stopping: null };
+    await el.updateComplete;
+    expect(head(el)).toBe("Restarting Codex");
+    expect(labels(el).map(([l]) => l)).toContain("Cleaning up");
+    await vi.waitFor(() => expect(ipc.opened.filter((o) => o.sandbox === "codex-restart-steps").length).toBe(2));
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, stopping: null };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, stopping: null };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.st[data-step="agent-ready"]')).not.toBeNull(), { timeout: 2000 });
+    expect(head(el)).toBe("Restarting Codex");
+    expect(labels(el).map(([l]) => l)).toEqual(["Stopping the VM", "Cleaning up", "Checking resources", "Attaching terminal", "Starting Codex"]);
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+});

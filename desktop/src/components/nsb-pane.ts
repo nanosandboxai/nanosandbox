@@ -17,6 +17,8 @@ import {
   isAttaching,
   isRestarting,
   isStopped,
+  inTransition,
+  advanceSteps,
   canStart,
   isWebUrl,
   loadingSteps,
@@ -144,6 +146,14 @@ export class NsbPane extends LitElement {
   private stepsBefore: StartupStep[] = [];
   /** The pane is attaching after its start-up list was dropped by `pty_open`: {@link stepsBefore} still shows it. */
   private keptStartup = false;
+  /**
+   * "Stopping <agent>" / "Restarting <agent>": the heading of a stop or
+   * restart, kept through a restart's attach and agent start until its
+   * terminal shows.
+   */
+  private transitionHeading: string | null = null;
+  /** The agent's display name its terminal last reported ("Codex"). */
+  private agentLabel: string | null = null;
 
   static styles = css`
     ${boxSizing}
@@ -457,7 +467,7 @@ export class NsbPane extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("pane")) this.paneChanged(changed);
     const pane = this.pane;
-    this.syncTicker((pane !== null && showsStartup(pane) && pane.status.kind === "Loading") || this.waitingForAgent());
+    this.syncTicker((pane !== null && showsStartup(pane) && pane.status.kind === "Loading") || this.waitingForAgent() || (pane !== null && inTransition(pane.status)));
   }
 
   /** The terminal is up but the agent it started is not ready yet: the start-up view stays. */
@@ -472,6 +482,30 @@ export class NsbPane extends LitElement {
    */
   private openingAgent(): boolean {
     return this.agentOpening && this.pane?.agent !== null && this.pane?.agent !== undefined;
+  }
+
+  /** The pane's name in a heading: its agent's product name once known, else as the header says it. */
+  private headingName(): string {
+    const p = this.pane;
+    return this.agentLabel ?? p?.display_name ?? p?.agent ?? p?.sandbox ?? "";
+  }
+
+  /**
+   * A stop or restart: its heading; a restart that is back keeps its steps
+   * (the core sends none once it attaches), its attach step running, and
+   * its heading until the agent's terminal shows.
+   */
+  private followTransition(prev: Pane | null | undefined): void {
+    const status = this.pane?.status;
+    if (!status) return;
+    if (status.kind === "Stopping") this.transitionHeading = `Stopping ${this.headingName()}`;
+    else if (isRestarting(status)) this.transitionHeading = `Restarting ${this.headingName()}`;
+    else if (status.kind === "Loading" && isAttaching(status) && prev && isRestarting(prev.status) && prev.stopping) {
+      this.stepsBefore = visibleSteps(advanceSteps(prev.stopping.steps, "attach", Date.now()));
+      this.keptStartup = true;
+    } else if (!(status.kind === "Loading" && isAttaching(status) && this.keptStartup) && status.kind !== "Connected") {
+      this.transitionHeading = null;
+    }
   }
 
   private paneChanged(changed: Map<PropertyKey, unknown>): void {
@@ -493,6 +527,7 @@ export class NsbPane extends LitElement {
     } else {
       this.keptStartup = false;
     }
+    this.followTransition(changed.get("pane") as Pane | null | undefined);
     const prev = changed.get("pane") as Pane | null | undefined;
     const pane = this.pane;
     // A running pane back at a start-up step (not a runtime wait or reattach): its sandbox is created again.
@@ -501,7 +536,8 @@ export class NsbPane extends LitElement {
     if (pane && isRestarting(pane.status)) this.recreating = true;
     const starting = pane !== null && showsStartup(pane);
     const stateView = pane !== null && showsStateView(pane);
-    if (!starting && !stateView) {
+    const transition = pane !== null && inTransition(pane.status);
+    if (!starting && !stateView && !transition) {
       this.logOpen = false;
       this.bootLog = null;
     } else if (pane !== null && starting && pane.status.kind !== "Loading" && prev?.status.kind === "Loading") {
@@ -903,20 +939,44 @@ export class NsbPane extends LitElement {
    * that step shows; an agent ready within 300 ms never shows it).
    */
   private renderAgentWait(wait: AgentWait) {
-    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show);
+    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show, this.transitionHeading);
   }
 
   /** A list of start-up steps, centred (the start-up view's layout); `showTerminal`: with *Show terminal*. */
-  private renderStepList(steps: StartupStep[], showTerminal: boolean) {
+  private renderStepList(steps: StartupStep[], showTerminal: boolean, heading: string | null = null, log = false) {
+    const bootLog = this.bootLog;
     // A click on the view focuses the pane and its terminal (the agent gets the keys).
     return html`<div class="loading centred agent-wait" role="status" @click=${() => this.focusFromView()}>
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
+        ${heading ? html`<div class="head" role="heading" aria-level="3">${heading}</div>` : nothing}
         ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
-        ${showTerminal
-          ? html`<div class="foot"><nsb-button variant="ghost" size="sm" title="Show the terminal now; the agent may still be starting" @click=${() => this.showTerminal()}>Show terminal</nsb-button></div>`
+        ${showTerminal || log
+          ? html`<div class="foot">
+              ${showTerminal
+                ? html`<nsb-button variant="ghost" size="sm" title="Show the terminal now; the agent may still be starting" @click=${() => this.showTerminal()}>Show terminal</nsb-button>`
+                : nothing}
+              ${log
+                ? html`<nsb-button class="log" variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${(e: Event) => {
+                    e.stopPropagation();
+                    this.toggleLog();
+                  }}>${this.logOpen ? "Hide log" : "Show log"}</nsb-button>`
+                : nothing}
+            </div>`
           : nothing}
       </div>
+      ${log
+        ? html`<div class="logrow">
+            ${this.logOpen
+              ? html`<div class="bootlog" role="log" aria-label="Boot log">${bootLog === null ? "Reading the boot log…" : typeof bootLog === "string" ? bootLog : bootLog.length === 0 ? "No boot log yet." : bootLog.join("\n")}</div>`
+              : nothing}
+          </div>`
+        : nothing}
     </div>`;
+  }
+
+  /** A stop or restart under way: its heading, its steps as the core reports them, Show log. */
+  private renderTransition(pane: Pane) {
+    return this.renderStepList(visibleSteps(pane.stopping?.steps ?? []), false, this.transitionHeading, true);
   }
 
   private focusFromView(): void {
@@ -931,11 +991,12 @@ export class NsbPane extends LitElement {
   }
 
   private renderSteps(pane: Pane) {
+    if (inTransition(pane.status)) return this.renderTransition(pane);
     if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
     // Connected, the open not answered yet (an agent pane): the steps it has, as they are.
-    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false);
+    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
     // Attaching after pty_open dropped the start-up list: the list it had, its attach step running.
-    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false);
+    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false, this.transitionHeading);
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
@@ -987,6 +1048,9 @@ export class NsbPane extends LitElement {
           @nsb-agent-state=${(e: CustomEvent<AgentStateDetail>) => {
             this.agentWait = e.detail.wait;
             this.agentOpening = e.detail.opening;
+            if (e.detail.wait) this.agentLabel = e.detail.wait.agent;
+            // The agent is ready: a restart's heading goes with its view.
+            if (!e.detail.wait && !e.detail.opening) this.transitionHeading = null;
           }}
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}

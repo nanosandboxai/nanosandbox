@@ -420,8 +420,9 @@ describe("a stop under way", () => {
     expect(chip?.title).toBe("The sandbox is stopping");
     expect(el.shadowRoot?.querySelector(".ph .dot")?.classList.contains("e")).toBe(false);
     expect(el.shadowRoot?.textContent).not.toContain("Failed");
-    // No state view or steps over the terminal yet, and no new session.
-    expect(el.shadowRoot?.querySelector(".startup")).toBeNull();
+    // Its stop view over the terminal (never a black body), no Stopped state view, no new session.
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Stopping goose");
+    expect(el.shadowRoot?.querySelector(".startup .foot nsb-button")?.textContent?.trim()).toBe("Show log");
     expect(el.shadowRoot?.querySelector("nsb-terminal")?.active).toBe(false);
   });
 });

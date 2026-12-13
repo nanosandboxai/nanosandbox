@@ -1855,8 +1855,10 @@ Sandboxes page, `/stop`), Kill (`/kill`, the pane's Kill), Remove and
 a pane still being created or waiting for the runtime is left alone, and one
 whose session already ended — Exited, Disconnected, a dropped terminal —
 keeps its status and changes only once the stop was sent and the sandbox
-stopped): the chip says **Stopping** (no error colour), the terminal stays
-as it was. Once the request was sent (or failed but the sandbox stopped
+stopped): the chip says **Stopping** (no error colour), and over the
+terminal the pane shows the start-up's centred view (never a black body):
+**Stopping <agent>** with the stop's steps (see *Stop and restart steps*)
+and Show log. Once the request was sent (or failed but the sandbox stopped
 anyway) it is recorded in the sandbox's folder (`desktop-stop-requested`,
 the `started_at` of the run it stopped), so after a relaunch the restored
 pane still reads that run's exit as a plain stop; a refused stop of a
@@ -1904,6 +1906,31 @@ watched like a sent one, never shown Live over a dead terminal. A Stop or
 Kill during the restart takes its panes over (Stopping, then Stopped as a
 requested stop). While a pane restarts or stops it offers no Reconnect and
 the open of its terminal does not change it.
+
+**Stop and restart steps** (`Pane.stopping`, `desktop/src-tauri/src/stopping.rs`;
+the same `StartupProgress` shape as a start-up, sent only while the pane is
+`Stopping` or `Restarting`). The steps come from what the app reads, never
+a timer: a poll every 150 ms (`commands::sandboxes::watch_stop_steps` /
+`watch_restart_steps`, up to 150 s) while the panes stop or restart reads
+the sandbox's `state.json`, whether its VM process (`state.json` `pid`) is
+alive and whether its supervisor still answers. A stop: **Stopping the VM**
+(the VM process is alive) · **Cleaning up** (it is gone, the supervisor
+still tears down the network and the disk) · **Saving project work** (the
+supervisor is gone and the request still runs; only Kill, Remove and
+Recreate / Apply and recreate save a clone — a plain Stop never shows it).
+What the agent itself does as it stops is not visible to the app, so it
+has no step. A restart: the old run's Stopping the VM and Cleaning up, the
+new run's boot phases (`state.json` `boot`: Checking resources, Image, …),
+then **Attaching terminal**; the WebView keeps the list (attach running)
+and the heading **Restarting <agent>** through the attach and the agent's
+start (*Agent ready*) until the terminal shows. Each step has its time;
+Show log opens the supervisor log below the list, as for a failed start.
+The heading names the agent by its product name once its terminal said it
+(`PtyHandle.agent`), else as the pane's header does. Tests:
+`stopping.rs` (Rust), `tests/nsb-terminal.test.ts`,
+`tests/nsb-pane-startup.test.ts`, Playwright `e2e/pane-stop.spec.ts` (Stop,
+Restart, Kill with a frame sampler: never a blank pane; stub
+`__NSB_SLOW_STOP__`).
 
 **Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
 the sandbox again through the existing restart path (the helper starts a

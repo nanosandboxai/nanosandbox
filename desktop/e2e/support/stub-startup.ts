@@ -14,12 +14,27 @@ const STEPS: readonly [string, string][] = [
   ["vm", "Starting microVM"],
   ["guest", "Guest boot"],
   ["agent", "Starting agent"],
-  ["attach", "Attaching terminal"]
+  ["attach", "Attaching terminal"],
+  // A stop or restart (stopping.rs).
+  ["vm-stop", "Stopping the VM"],
+  ["cleanup", "Cleaning up"],
+  ["save", "Saving project work"]
 ];
+
+/** The step ids of a stop (`saves`: Kill / Remove of a clone) (stopping.rs `for_stop`). */
+export function stopStepIds(saves: boolean): string[] {
+  return saves ? ["vm-stop", "cleanup", "save"] : ["vm-stop", "cleanup"];
+}
+
+/** The step ids of a restart (stopping.rs `for_restart`): the stop, the boot phases, attach. */
+export function restartStepIds(): string[] {
+  return ["vm-stop", "cleanup", "admission", "image", "rootfs", "network", "vm", "guest", "attach"];
+}
 
 /** The step ids of a create (`cloning`: a project is set; `interactive`: an exec PTY). */
 export function createStepIds(cloning: boolean, interactive: boolean): string[] {
-  return STEPS.map(([id]) => id).filter((id) => (id !== "clone" || cloning) && (id !== "agent" || interactive));
+  const stop = ["vm-stop", "cleanup", "save"];
+  return STEPS.map(([id]) => id).filter((id) => !stop.includes(id) && (id !== "clone" || cloning) && (id !== "agent" || interactive));
 }
 
 /** The step ids of a Start (a stopped sandbox started again): the boot phases, the agent, attach. */
