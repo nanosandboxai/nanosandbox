@@ -69,7 +69,7 @@ pub fn claude_project_key(cwd: &str) -> String {
 }
 
 /// The files under `dir` (at most `depth` folders down) accepted by `pick`.
-fn files(dir: &Path, depth: usize, pick: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
+pub(crate) fn files(dir: &Path, depth: usize, pick: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -91,7 +91,7 @@ const PEEK_BYTES: u64 = 64 * 1024;
 const PEEK_FILES: usize = 5;
 
 /// The first [`PEEK_BYTES`] of `path` (lossy UTF-8; empty when unreadable).
-fn peek(path: &Path) -> String {
+pub(crate) fn peek(path: &Path) -> String {
     use std::io::Read;
     let mut buf = Vec::new();
     if let Ok(f) = std::fs::File::open(path) {
@@ -101,7 +101,7 @@ fn peek(path: &Path) -> String {
 }
 
 /// `paths` newest first (by modification time).
-fn newest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn newest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     paths.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
     paths
@@ -119,7 +119,7 @@ fn has_user_message(text: &str) -> bool {
 /// `resume --last` picks only sessions of the current folder. The meta can
 /// be longer than what is read (long instructions), so the `"cwd"` field is
 /// looked for in the text read rather than the line parsed whole.
-fn rollout_in(text: &str, cwd: &str) -> bool {
+pub(crate) fn rollout_in(text: &str, cwd: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
     let mut rest = first;
     while let Some(i) = rest.find("\"cwd\"") {
@@ -139,7 +139,7 @@ fn rollout_in(text: &str, cwd: &str) -> bool {
 
 /// The JSON string starting at `s` (just after its opening quote),
 /// unescaped; `None` when it is cut off or malformed.
-fn json_string(s: &str) -> Option<String> {
+pub(crate) fn json_string(s: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = s.chars();
     while let Some(c) = chars.next() {
@@ -178,7 +178,7 @@ pub fn omo_session_key(cwd: &str) -> String {
 }
 
 /// Whether `dir` has any entry.
-fn non_empty(dir: &Path) -> bool {
+pub(crate) fn non_empty(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
 }
 
