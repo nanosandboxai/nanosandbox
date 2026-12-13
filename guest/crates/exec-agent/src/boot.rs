@@ -88,6 +88,27 @@ pub fn resolv_conf(list: &str) -> String {
         .collect()
 }
 
+/// The writable host shares in a `NANOSB_MOUNTS` plan, as `(target, whole
+/// tree)`: a directory share is handed over as a tree, a single-file mount
+/// as the file alone. The staging shares behind file mounts and the live
+/// mounts directory (under `/.nanosb`) are skipped: they expose host
+/// directories beyond what was mounted.
+pub fn writable_share_targets(plan_json: &str) -> Vec<(String, bool)> {
+    let plans: Vec<serde_json::Value> = serde_json::from_str(plan_json).unwrap_or_default();
+    plans
+        .iter()
+        .filter(|p| !p["readonly"].as_bool().unwrap_or(false))
+        .filter_map(|p| {
+            let target = p["target"].as_str()?;
+            match p["kind"].as_str()? {
+                "virtiofs" if !target.starts_with("/.nanosb/") => Some((target.to_string(), true)),
+                "file" => Some((target.to_string(), false)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Where cgroup2 is mounted in the guest.
 pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// The cgroup that carries the sandbox's process limit.
@@ -108,7 +129,10 @@ pub fn write_pids_cgroup(root: &str, max: u32) -> std::io::Result<()> {
         Err(e) => return Err(e),
     }
     std::fs::write(format!("{dir}/pids.max"), max.to_string())?;
-    std::fs::write(format!("{dir}/cgroup.procs"), std::process::id().to_string())
+    std::fs::write(
+        format!("{dir}/cgroup.procs"),
+        std::process::id().to_string(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -420,6 +444,57 @@ mod linux {
         }
     }
 
+    /// Hand the writable host shares to a non-root workload user. A Windows
+    /// host stores no POSIX owner for its files, so the virtio-fs server
+    /// reports them as root's (0:0, dirs 0755, files 0644) and the guest
+    /// kernel refuses the workload user any write. Entries still owned by
+    /// root get the user as owner (the server keeps it as WSL metadata on
+    /// the host file); entries with another owner are left alone. Symlinks
+    /// are not followed and the walk stays on each share.
+    fn give_shares_to(u: &WorkloadUser) {
+        let Ok(raw) = std::env::var("NANOSB_MOUNTS") else {
+            return;
+        };
+        for (target, whole_tree) in super::writable_share_targets(&raw) {
+            let done = if whole_tree {
+                chown_tree(&target, u)
+            } else {
+                chown_root_owned(std::path::Path::new(&target), u)
+            };
+            if let Err(e) = done {
+                diag(&format!("exec-agent: give {target} to uid {}: {e}", u.uid));
+            }
+        }
+    }
+
+    fn chown_root_owned(p: &std::path::Path, u: &WorkloadUser) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(p)?;
+        if m.uid() == 0 && m.gid() == 0 && !m.file_type().is_symlink() {
+            std::os::unix::fs::lchown(p, Some(u.uid), Some(u.gid))?;
+        }
+        Ok(())
+    }
+
+    fn chown_tree(root: &str, u: &WorkloadUser) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let dev = std::fs::symlink_metadata(root)?.dev();
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(p) = stack.pop() {
+            let m = std::fs::symlink_metadata(&p)?;
+            if m.dev() != dev {
+                continue;
+            }
+            chown_root_owned(&p, u)?;
+            if m.is_dir() {
+                for e in std::fs::read_dir(&p)? {
+                    stack.push(e?.path());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// `NANOSB_PIDS_MAX`: put this process (and so the workload, the exec
     /// server and every exec session) in a pids cgroup with that limit.
     fn limit_pids() -> Result<(), String> {
@@ -456,6 +531,9 @@ mod linux {
         };
         enter_workdir(a.workdir.as_deref(), user.as_ref());
         let docker = crate::apply_startup_config();
+        if let Some(u) = &user {
+            give_shares_to(u);
+        }
         limit_pids()?;
         write_hostname();
         crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))?;
@@ -527,6 +605,27 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writable_shares_from_the_mount_plan() {
+        let plan = r#"[
+            {"target":"/data","kind":"virtiofs","tag":"mount0","readonly":false},
+            {"target":"/ro","kind":"virtiofs","tag":"mount1","readonly":true},
+            {"target":"/.nanosb/mnt/mount2","kind":"virtiofs","tag":"mount2","readonly":false},
+            {"target":"/etc/app.conf","kind":"file","source":"/.nanosb/mnt/mount2/app.conf","readonly":false},
+            {"target":"/.nanosb/hot","kind":"virtiofs","tag":"nanosb-hot","readonly":false},
+            {"target":"/scratch","kind":"tmpfs","readonly":false},
+            {"target":"/var/lib/docker","kind":"disk","readonly":false}
+        ]"#;
+        assert_eq!(
+            writable_share_targets(plan),
+            vec![
+                ("/data".to_string(), true),
+                ("/etc/app.conf".to_string(), false)
+            ]
+        );
+        assert!(writable_share_targets("not json").is_empty());
+    }
 
     #[test]
     fn pids_cgroup_files() {
