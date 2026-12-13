@@ -179,8 +179,8 @@ fn d_run_resource_user_and_port_flags_reach_the_guest() {
     let _c = Cleanup(vec![n.clone()]);
     let script = "nproc; awk '/MemTotal/{print int($2/1024)}' /proc/meminfo; \
                   df -m / | awk 'NR==2{print $2}'; \
-                  i=0; ok=0; while [ $i -lt 120 ]; do sleep 20 & [ $? -eq 0 ] && ok=$((ok+1)); i=$((i+1)); done 2>/dev/null; \
-                  echo procs=$(ls /proc | grep -c '^[0-9]')";
+                  sh -c 'i=0; while [ $i -lt 120 ]; do sleep 30 & i=$((i+1)); echo $i > /tmp/n; done' 2>/dev/null; \
+                  read n < /tmp/n; echo spawned=$n; read m < /sys/fs/cgroup/nanosb/pids.max; echo max=$m";
     let r = nanosb(&[
         "run",
         "-f",
@@ -219,16 +219,21 @@ fn d_run_resource_user_and_port_flags_reach_the_guest() {
         "rootfs MiB {}: {r:#?}",
         nums[2]
     );
-    let procs: u64 = lines
-        .iter()
-        .find_map(|l| l.strip_prefix("procs="))
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| panic!("{r:#?}"));
+    // A fork bomb of 120 sleeps stops at the limit (shells and the exec
+    // server count too), and the guest reports the limit it runs under.
+    let field = |k: &str| -> u64 {
+        lines
+            .iter()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("no {k}: {r:#?}"))
+    };
+    assert_eq!(field("max="), 64, "{r:#?}");
+    let spawned = field("spawned=");
     assert!(
-        procs <= 64,
-        "--max-pids 64 not enforced: {procs} processes: {r:#?}"
+        (30..64).contains(&spawned),
+        "--max-pids 64: {spawned} of 120 forks succeeded: {r:#?}"
     );
-    assert!(procs >= 40, "too few processes ran ({procs}): {r:#?}");
 
     // --user / --home / --workdir.
     let n2 = uniq("usr");
