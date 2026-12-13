@@ -87,8 +87,6 @@ pub(crate) fn files(dir: &Path, depth: usize, pick: &dyn Fn(&str) -> bool, out: 
 
 /// How much of a conversation file is read to judge it.
 const PEEK_BYTES: u64 = 64 * 1024;
-/// How many of the newest conversation files are read.
-const PEEK_FILES: usize = 5;
 
 /// The first [`PEEK_BYTES`] of `path` (lossy UTF-8; empty when unreadable).
 pub(crate) fn peek(path: &Path) -> String {
@@ -105,13 +103,6 @@ pub(crate) fn newest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     paths.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
     paths
-}
-
-/// Whether a Claude Code transcript holds a user message (`"type":"user"`)
-/// in its first [`PEEK_BYTES`]: an empty or aborted session is not one to
-/// continue (`--continue` would find nothing and exit).
-fn has_user_message(text: &str) -> bool {
-    text.contains("\"type\":\"user\"") || text.contains("\"type\": \"user\"")
 }
 
 /// Whether a Codex rollout was recorded in `cwd`: its first line is the
@@ -177,64 +168,19 @@ pub fn omo_session_key(cwd: &str) -> String {
     format!("--{}--", trimmed.replace(['/', '\\', ':'], "-"))
 }
 
-/// Whether `dir` has any entry.
-pub(crate) fn non_empty(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
-}
-
 /// Whether the agent `agent` (its `/add` name) of the sandbox at
-/// `sandbox_dir` has a conversation to continue in its working folder.
-/// `clone_dir`: the folder mounted at its workdir (crush keeps its store
-/// there). Goose's file is only a hint: its wrapper asks goose itself
-/// ([`continue_command`]).
+/// `sandbox_dir` has a conversation to continue in its working folder:
+/// one the conversation picker lists ([`crate::sessions::any_session`]: of
+/// this folder, with a user message). `clone_dir`: the folder mounted at
+/// its workdir (crush keeps its store there). Goose's store is only a hint:
+/// its wrapper asks goose itself ([`continue_command`]), so its file is
+/// enough.
 pub fn has_conversation(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> bool {
-    let state = sandbox_dir.join("state");
-    let cwd = workdir(sandbox_dir);
-    let mut found = Vec::new();
     match agent {
-        "claude" | "oh-my-claude" => {
-            let dir = state
-                .join(".claude/projects")
-                .join(claude_project_key(&cwd));
-            files(&dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
-            newest_first(found)
-                .iter()
-                .take(PEEK_FILES)
-                .any(|p| has_user_message(&peek(p)))
-        }
-        "codex" | "oh-my-codex" => {
-            let pick = |n: &str| n.starts_with("rollout-") && n.ends_with(".jsonl");
-            files(&state.join(".codex/sessions"), 4, &pick, &mut found);
-            // Names carry the time (rollout-YYYY-MM-DDThh-mm-ss-…): newest first.
-            found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
-            found.iter().take(20).any(|p| rollout_in(&peek(p), &cwd))
-        }
-        // Gemini CLI names a project's folder by a slug and records the
-        // project in it (`.project_root`).
-        "gemini" => std::fs::read_dir(state.join(".gemini/tmp"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|p| {
-                let dir = p.path();
-                std::fs::read_to_string(dir.join(".project_root"))
-                    .is_ok_and(|root| root.trim() == cwd)
-                    && non_empty(&dir.join("chats"))
-            }),
-        "opencode" => state.join(".local_share_opencode/opencode.db").is_file(),
-        "goose" => state
-            .join(".local_share_goose/sessions/sessions.db")
+        "goose" => sandbox_dir
+            .join("state/.local_share_goose/sessions/sessions.db")
             .is_file(),
-        "cursor" => non_empty(&state.join(".cursor/chats").join(md5_hex(cwd.as_bytes()))),
-        "crush" => clone_dir.is_some_and(|c| c.join(".crush/crush.db").is_file()),
-        "oh-my-openagent" => {
-            let dir = state
-                .join(".omo/agent/sessions")
-                .join(omo_session_key(&cwd));
-            files(&dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
-            !found.is_empty()
-        }
-        _ => false,
+        _ => crate::sessions::any_session(agent, sandbox_dir, clone_dir),
     }
 }
 
@@ -626,8 +572,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let long = format!(
-            r#"{{"timestamp":"t","type":"session_meta","payload":{{"id":"a","cwd": "/home/developer","instructions":"{}"}}}}"#,
-            "x".repeat(100 * 1024)
+            "{}\n{}",
+            format!(
+                r#"{{"timestamp":"t","type":"session_meta","payload":{{"id":"a","cwd": "/home/developer","instructions":"{}"}}}}"#,
+                "x".repeat(100 * 1024)
+            ),
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#
         );
         write(&d.join("state/.codex/sessions/2026/rollout-a.jsonl"), &long);
         assert!(has_conversation("codex", d, None));
@@ -686,6 +636,22 @@ mod tests {
     const USER_LINE: &str =
         r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"}}"#;
     const CODEX_META: &str = r#"{"timestamp":"2026-12-13T10:00:00Z","type":"session_meta","payload":{"id":"abc","cwd":"/home/developer"}}"#;
+    /// A Codex rollout of `/home/developer` with one prompt.
+    const CODEX_ROLLOUT: &str = concat!(
+        r#"{"timestamp":"2026-12-13T10:00:00Z","type":"session_meta","payload":{"id":"abc","cwd":"/home/developer"}}"#,
+        "\n",
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#
+    );
+    const GEMINI_CHAT: &str = concat!(
+        r#"{"sessionId":"g1","lastUpdated":"2026-12-13T10:00:00Z"}"#,
+        "\n",
+        r#"{"type":"user","content":[{"text":"hi"}]}"#
+    );
+    const OMO_SESSION: &str = concat!(
+        r#"{"type":"session","id":"o1","cwd":"/home/developer"}"#,
+        "\n",
+        r#"{"type":"message","message":{"role":"user","content":"hi"}}"#
+    );
 
     /// Where each agent's saved conversation is found, in the sandbox's
     /// working folder (and that an empty sandbox has none).
@@ -711,14 +677,14 @@ mod tests {
                 "codex",
                 vec![(
                     "state/.codex/sessions/2026/12/13/rollout-2026-12-13T10-00-00-abc.jsonl".into(),
-                    CODEX_META,
+                    CODEX_ROLLOUT,
                 )],
             ),
             (
                 "oh-my-codex",
                 vec![(
                     "state/.codex/sessions/2026/12/13/rollout-x.jsonl".into(),
-                    CODEX_META,
+                    CODEX_ROLLOUT,
                 )],
             ),
             (
@@ -729,14 +695,10 @@ mod tests {
                         "/home/developer\n",
                     ),
                     (
-                        "state/.gemini/tmp/home-developer/chats/session-1.json".into(),
-                        "{}",
+                        "state/.gemini/tmp/home-developer/chats/session-1.jsonl".into(),
+                        GEMINI_CHAT,
                     ),
                 ],
-            ),
-            (
-                "opencode",
-                vec![("state/.local_share_opencode/opencode.db".into(), "x")],
             ),
             (
                 "goose",
@@ -750,7 +712,7 @@ mod tests {
                 "oh-my-openagent",
                 vec![(
                     "state/.omo/agent/sessions/--home-developer--/s.jsonl".into(),
-                    "{}",
+                    OMO_SESSION,
                 )],
             ),
         ];
@@ -786,10 +748,15 @@ mod tests {
         );
         assert!(!has_conversation("claude", d, None));
         // Codex: no rollout prefix; a rollout of another folder.
-        write(&d.join("state/.codex/sessions/2026/x.jsonl"), CODEX_META);
+        write(&d.join("state/.codex/sessions/2026/x.jsonl"), CODEX_ROLLOUT);
         write(
             &d.join("state/.codex/sessions/2026/rollout-y.jsonl"),
-            &CODEX_META.replace("/home/developer", "/work/other"),
+            &CODEX_ROLLOUT.replace("/home/developer", "/work/other"),
+        );
+        // A rollout of this folder without a prompt.
+        write(
+            &d.join("state/.codex/sessions/2026/rollout-z.jsonl"),
+            CODEX_META,
         );
         assert!(!has_conversation("codex", d, None));
         // Gemini: another project's chats; this project without chats.
@@ -831,18 +798,18 @@ mod tests {
         assert!(!has_conversation("aider", d, None));
     }
 
-    /// Claude: a user message only past the first 64 KB, or only in an
-    /// older file beyond the newest few, is not looked for.
+    /// Claude: a user message after a long first part still counts, and
+    /// newer transcripts without one do not hide an older conversation.
     #[test]
-    fn claude_reads_a_bounded_part_of_the_newest_files() {
+    fn claude_finds_a_conversation_past_empty_newer_files() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let proj = d.join("state/.claude/projects/-home-developer");
         let late = format!("{}\n{USER_LINE}", "x".repeat(PEEK_BYTES as usize));
         write(&proj.join("late.jsonl"), &late);
-        assert!(!has_conversation("claude", d, None));
-        write(&proj.join("old.jsonl"), USER_LINE);
         assert!(has_conversation("claude", d, None));
+        std::fs::remove_file(proj.join("late.jsonl")).unwrap();
+        write(&proj.join("old.jsonl"), USER_LINE);
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
         std::fs::File::options()
             .write(true)
@@ -850,13 +817,47 @@ mod tests {
             .unwrap()
             .set_modified(old)
             .unwrap();
-        for i in 0..PEEK_FILES {
+        for i in 0..8 {
             write(&proj.join(format!("new{i}.jsonl")), r#"{"type":"summary"}"#);
         }
-        assert!(
-            !has_conversation("claude", d, None),
-            "only the newest few are read"
+        assert!(has_conversation("claude", d, None));
+    }
+
+    /// OpenCode: a database is not a conversation; a session of this folder
+    /// with a user message is (the picker and the continue flag agree).
+    #[test]
+    fn opencode_needs_a_session_of_this_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let db = d.join("state/.local_share_opencode/opencode.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER);
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);
+             INSERT INTO session_v2 VALUES ('ses_o', NULL, '/work/other', 't', 2);
+             INSERT INTO session_message VALUES ('1', 'ses_o', 'user');
+             INSERT INTO session_v2 VALUES ('ses_e', NULL, '/home/developer', 't', 1);",
+        )
+        .unwrap();
+        assert!(!has_conversation("opencode", d, None));
+        let pane = cmd("opencode", &[]);
+        assert_eq!(resume_args("opencode", &pane, d, None), None);
+        conn.execute_batch("INSERT INTO session_message VALUES ('2', 'ses_e', 'user');")
+            .unwrap();
+        assert!(has_conversation("opencode", d, None));
+        assert_eq!(
+            crate::sessions::list_sessions("opencode", d, None).len(),
+            1,
+            "agrees with the picker"
         );
+        // Goose keeps its may-continue rule: the file is enough (its
+        // wrapper asks goose in the guest).
+        write(
+            &d.join("state/.local_share_goose/sessions/sessions.db"),
+            "x",
+        );
+        assert!(has_conversation("goose", d, None));
     }
 
     #[test]
@@ -891,7 +892,7 @@ mod tests {
         assert!(has_conversation("cursor", d, None));
         write(
             &d.join("state/.codex/sessions/2026/rollout-a.jsonl"),
-            &CODEX_META.replace("/home/developer", "/work/app"),
+            &CODEX_ROLLOUT.replace("/home/developer", "/work/app"),
         );
         assert!(has_conversation("codex", d, None));
     }
@@ -910,6 +911,18 @@ mod tests {
         clone
     }
 
+    /// A Crush store with one conversation.
+    fn crush_db(clone: &Path) {
+        std::fs::create_dir_all(clone.join(".crush")).unwrap();
+        rusqlite::Connection::open(clone.join(".crush/crush.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE sessions (id TEXT, parent_session_id TEXT, title TEXT, message_count INTEGER, updated_at INTEGER);
+                 INSERT INTO sessions VALUES ('c1', NULL, 't', 2, 1);",
+            )
+            .unwrap();
+    }
+
     /// Crush keeps its store in the project clone (the folder mounted at
     /// the workdir), read from `deploy.json`.
     #[test]
@@ -919,7 +932,7 @@ mod tests {
         let clone = with_clone(d);
         assert_eq!(clone_dir(d).as_deref(), Some(clone.as_path()));
         assert!(!has_conversation("crush", d, clone_dir(d).as_deref()));
-        write(&clone.join(".crush/crush.db"), "x");
+        crush_db(&clone);
         assert!(has_conversation("crush", d, clone_dir(d).as_deref()));
         assert!(!has_conversation("crush", d, None));
     }
@@ -931,7 +944,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let clone = with_clone(d);
-        write(&clone.join(".crush/crush.db"), "x");
+        crush_db(&clone);
         let crush = pane_of("crush", Permissions::Default, None);
         assert!(launch_command(crush.clone(), Some("crush"), false, false, d).1);
         assert_eq!(

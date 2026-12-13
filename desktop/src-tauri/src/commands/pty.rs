@@ -851,7 +851,11 @@ mod tests {
         std::fs::create_dir_all(d.join("state/.codex/sessions/2026/12/13")).unwrap();
         std::fs::write(
             d.join("state/.codex/sessions/2026/12/13/rollout-2026-12-13T10-00-00-a.jsonl"),
-            r#"{"type":"session_meta","payload":{"id":"a","cwd":"/home/developer"}}"#,
+            concat!(
+                r#"{"type":"session_meta","payload":{"id":"a","cwd":"/home/developer"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#
+            ),
         )
         .unwrap();
         let (cmd, resumed) = open_command(codex.clone(), Some("codex"), false, false, d);
