@@ -1,0 +1,253 @@
+# nanosandbox on Windows
+
+nanosandbox runs on Windows 11 x64. Each sandbox is a small Linux virtual
+machine run by the Windows Hypervisor Platform (WHP) through libkrun, one VMM
+process per sandbox, started as the normal user. No WSL, no Docker Desktop and
+no Hyper-V Manager are involved, and nothing needs administrator rights at run
+time. The only admin step is turning on the Windows Hypervisor Platform
+feature, once per machine.
+
+## Requirements
+
+| Requirement | Why | Check id |
+|---|---|---|
+| Windows 11, build 22000 or later | WHP features libkrun uses | `windows_build` |
+| x64 (AMD64) processor | Arm64 is not supported | `arch` |
+| Virtualization (Intel VT-x / AMD-V) enabled in UEFI/BIOS | WHP needs it | `firmware_virtualization` |
+| The **Windows Hypervisor Platform** optional feature | runs the microVMs | `hypervisor_platform` |
+| This user can create a WHP partition | no admin at run time | `whp_partition` |
+| 2 GiB free at the nanosandbox home (10 GiB recommended) | images and sandbox disks | `disk` |
+
+`nanosb-win-setup check` runs these checks (the installer runs it for you);
+see [Troubleshooting](#troubleshooting).
+
+Turning on the Windows Hypervisor Platform (admin, then restart Windows):
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All
+```
+
+or Settings > System > Optional features > More Windows features > Windows
+Hypervisor Platform. `install.ps1` offers to do this for you in a separate
+elevated window.
+
+## Install
+
+Each release (`vX.Y.Z`) carries, next to the macOS and Linux assets:
+
+| Asset | What it is |
+|---|---|
+| `nanosb-windows-amd64.zip` | The CLI/TUI install zip: `bin\` with `nanosb.exe`, `nanosb-runtime.exe` (SDK helper), `nanosb-win-setup.exe` (machine check), `krun.dll`, `libkrunfw.dll` (guest kernel), `libkrunfw.docker-netfilter`, `gvproxy.exe` (networking), `krun-init` and `exec-agent` (guest side); `install.ps1`, `uninstall.ps1`, `SHA256SUMS`, licenses |
+| `nanosandbox-runtime-windows-amd64.zip` | The runtime bundle the language SDKs install on their own (see [SDKs](#sdks)) |
+| `install.ps1`, `uninstall.ps1` | The per-user installer, also inside the zip |
+| `*.sha256`, `checksums-windows-amd64.sha256`, `checksums.sha256` | SHA-256 checksums |
+
+### With install.ps1
+
+In PowerShell, as your normal user:
+
+```powershell
+$v = 'X.Y.Z'   # the release to install
+$base = "https://github.com/nanosandboxai/nanosandbox/releases/download/v$v"
+Invoke-WebRequest "$base/nanosb-windows-amd64.zip" -OutFile nanosb-windows-amd64.zip
+Invoke-WebRequest "$base/nanosb-windows-amd64.zip.sha256" -OutFile nanosb-windows-amd64.zip.sha256
+Invoke-WebRequest "$base/install.ps1" -OutFile install.ps1
+# Compare with the published checksum before installing.
+(Get-FileHash -Algorithm SHA256 nanosb-windows-amd64.zip).Hash.ToLower()
+Get-Content nanosb-windows-amd64.zip.sha256
+powershell -ExecutionPolicy Bypass -File install.ps1 -Source .\nanosb-windows-amd64.zip
+```
+
+`install.ps1`:
+
+- verifies every file against `SHA256SUMS` and refuses a modified zip before
+  copying anything;
+- copies `bin\` to `%USERPROFILE%\.nanosandbox\bin` (or `$env:NANOSB_HOME\bin`)
+  and adds that directory to your **user** `PATH` (open a new terminal to pick
+  it up; `-NoPath` skips this);
+- runs `nanosb-win-setup check` and prints each check with its fix;
+- if the Windows Hypervisor Platform is off, asks whether to turn it on
+  (`-EnableHypervisorPlatform Yes|No` answers without asking);
+- records what it added in `<home>\install.json` and exits 1 if a check failed.
+
+Then, in a new terminal:
+
+```powershell
+nanosb doctor
+nanosb
+```
+
+### With winget
+
+Once the package `NanosandboxAI.Nanosandbox` is published to the winget
+repository:
+
+```powershell
+winget install NanosandboxAI.Nanosandbox
+nanosb-win-setup check
+```
+
+winget installs the same zip per user (no admin) and puts `nanosb` and
+`nanosb-win-setup` on the `PATH`. It does not turn on the Windows Hypervisor
+Platform: do that as shown under [Requirements](#requirements).
+
+### Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File uninstall.ps1             # keep sandboxes and images
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData # also delete the home, if install.ps1 created it
+```
+
+`uninstall.ps1` removes exactly what `install.json` records: the installed
+files and the `PATH` entry (the user `PATH` is restored byte for byte). Stop
+running sandboxes first. The Windows Hypervisor Platform feature is left on;
+turn it off with
+`Disable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform` (admin)
+if nothing else uses it.
+
+### Files and locations
+
+| Path | Contents |
+|---|---|
+| `%USERPROFILE%\.nanosandbox` | the nanosandbox home (`NANOSB_HOME` moves it) |
+| `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
+| `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
+
+## SDKs
+
+Every language SDK's `ManagedRuntime` provisions the runtime on Windows by
+itself: when `<home>\bin\nanosb-runtime.exe` is missing it runs its embedded
+`ensure-runtime.ps1` (Windows PowerShell, no admin), which downloads
+`nanosandbox-runtime-windows-amd64.zip` from
+`https://github.com/nanosandboxai/nanosandbox/releases/download/v<version>/`
+and unpacks it into the nanosandbox home. Settings:
+
+| Variable | Effect |
+|---|---|
+| `NANOSB_VERSION` | runtime version to install (the SDK pins its own) |
+| `NANOSB_RUNTIME_SHA256` | expected SHA-256 of the bundle (the `.sha256` asset); a mismatch installs nothing |
+| `NANOSB_RUNTIME_URL` | base URL instead of the GitHub release (a mirror) |
+| `NANOSB_OFFLINE=1` | never download; fail if the runtime is missing |
+| `NANOSB_HOME` | install root |
+
+The SDKs talk to the helper over a named pipe (`\\.\pipe\nanosb-<hash>`) and
+check that the pipe's server is the same user before sending anything; see
+[`protocol/protocol.md`](protocol/protocol.md) section 2.1.
+
+## Differences from macOS and Linux
+
+### Project workspaces
+
+`workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
+
+- **`isolated` (default)**: the sandbox works on its own git clone on the
+  guest's disk. Changes move by git (`refs/remotes/host/*` into the guest, the
+  sandbox branch back into your repository), every 2 s with
+  `auto_sync: true`. None of the share limits below apply. Recommended on
+  Windows.
+- **`shared` (best effort)**: the project directory itself is mounted over
+  virtio-fs from NTFS. Guest writes land at once, but: names differing only by
+  case become distinct files (the share is made case-sensitive), POSIX modes
+  and symlinks are emulated (`LX_SYMLINK` reparse points that Windows programs
+  do not follow), CRLF checkouts look modified to git in the guest, guest
+  inotify watchers do not see host edits (use polling), and trees with many
+  small files are slow.
+
+Details and the measured behaviour: [`plans/windows-workspaces.md`](plans/windows-workspaces.md).
+
+### Networking
+
+Outbound traffic, DNS zones and DNS overrides, TCP/UDP publish and OAuth
+callback forwarding work as on the other platforms through `gvproxy.exe`.
+Published ports bind `127.0.0.1` only. A network `scope` other than `any`
+returns an `unsupported` error on Windows.
+
+### Docker in the sandbox
+
+`docker.enabled: true` runs `dockerd` inside the sandbox's Linux guest, as on
+macOS and Linux; Docker Desktop is not used or needed. The Windows
+`libkrunfw.dll` is built with the netfilter overlay Docker's bridge networking
+needs, and the release ships the marker `bin\libkrunfw.docker-netfilter` next
+to it, so the helper advertises both `docker` and `docker_bridge`: containers
+can use the default bridge network and `-p` publishing inside the guest. If the
+marker is missing (a hand-assembled install), only `docker` is advertised; use
+`docker run --network host`. Configuration and threat model:
+[`decisions/docker-in-microvm.md`](decisions/docker-in-microvm.md).
+
+### Images
+
+Images are `linux/amd64`. The image cache builds an ext4 disk per image
+digest in user space (no mount, no admin).
+
+## Troubleshooting
+
+Start with the two checks; both run without admin:
+
+```powershell
+nanosb-win-setup check
+nanosb doctor
+```
+
+`nanosb-win-setup check` (`--json` for machine-readable output, `--deps <dir>`
+and `--home <dir>` to include the support files and disk checks) prints one
+line per check with the fix for anything that is not `PASS`:
+
+| Check | Failure | Fix |
+|---|---|---|
+| `windows_build` | older than build 22000 | Upgrade to Windows 11. |
+| `arch` | not x64 | Windows on Arm is not supported. |
+| `firmware_virtualization` | VT-x / AMD-V disabled | Enable "Virtualization Technology" / "SVM Mode" in UEFI/BIOS, restart. |
+| `hypervisor_platform` | `WinHvPlatform.dll not found` | Turn on the Windows Hypervisor Platform (see [Requirements](#requirements)), restart. |
+| `hypervisor_platform` | feature installed but the hypervisor is not running | Restart; if it persists, `bcdedit /set hypervisorlaunchtype auto` (admin) and restart. |
+| `whp_partition` | creating a partition fails | Another hypervisor product or a Device Guard policy blocks WHP for this user; check them, restart. |
+| `deps` | `krun.dll`, `libkrunfw.dll` or `gvproxy.exe` missing | Reinstall with `install.ps1`. |
+| `disk` | under 2 GiB free (warns under 10 GiB) | Free space, or set `NANOSB_HOME` to another drive. |
+
+`nanosb doctor` reports `WHP support files missing from <dir> (set
+NANOSB_DEPS_DIR)` when `krun.dll`, `libkrunfw.dll` or `krun-init` are not next
+to the executable: reinstall, or point `NANOSB_DEPS_DIR` at the directory that
+has them.
+
+Other errors:
+
+- **`ensure-runtime: sha256 mismatch`** (SDKs): the downloaded bundle does not
+  match `NANOSB_RUNTIME_SHA256`. Check the value against the release's
+  `nanosandbox-runtime-windows-amd64.zip.sha256`, or the mirror in
+  `NANOSB_RUNTIME_URL`.
+- **`ensure-runtime: runtime missing and NANOSB_OFFLINE=1`**: install the
+  bundle first (unpack `nanosandbox-runtime-windows-amd64.zip` into the
+  nanosandbox home) or unset `NANOSB_OFFLINE`.
+- **`unsupported architecture`**: the SDK runs in an x86 or Arm64 process;
+  use an x64 runtime (Python, Node, JVM, .NET).
+- **SmartScreen or "running scripts is disabled"**: run the scripts with
+  `powershell -ExecutionPolicy Bypass -File ...` as shown, or
+  `Unblock-File .\install.ps1` first.
+- **`uninstall.ps1` fails with a file in use**: a sandbox is still running.
+  Stop it (`nanosb ps`, then `nanosb stop <id>`) and run it again; the `PATH`
+  is only changed after every file is removed.
+
+## Release pins
+
+The Windows assets are built by
+[`.github/workflows/release-windows.yml`](../.github/workflows/release-windows.yml),
+which `release.yml` calls on a `v*` tag; pull requests touching the Windows
+packaging run the same build plus an install test on a clean `windows-latest`
+runner without publishing. Its inputs are pinned:
+
+- **nanosanbox-win commit**: the `rev` of `nanosb-win-vmm`, `nanosb-win-net`
+  and `nanosb-ext4` in `runtime/crates/runtime/Cargo.toml`. The release builds
+  `nanosb-win-setup.exe` and takes `install.ps1` / `uninstall.ps1` from that
+  same commit.
+- **`deps-windows-amd64.zip`** (`krun.dll`, `libkrunfw.dll` with the Docker
+  netfilter overlay and its marker, `gvproxy.exe`, `krun-init`): built from
+  pinned sources by nanosanbox-win's `release-deps.yml`. Until nanosanbox-win
+  publishes a `deps-v*` release, the workflow takes the `deps-windows-amd64`
+  artifact of release-deps run `WIN_DEPS_RUN_ID` (built from the same commit)
+  and checks it against `WIN_DEPS_SHA256`. When a `deps-v*` release exists,
+  set `WIN_DEPS_RELEASE` to its tag and `WIN_DEPS_SHA256` to its
+  `deps-windows-amd64.zip.sha256`. The pinned run's artifact expires on
+  **2027-03-13**; before then a maintainer must tag a `deps-v*` release in
+  nanosanbox-win (publishing it is a user decision) and switch this pin to
+  it, or the Windows release build fails.
+
+Move the commit and the deps pin together.

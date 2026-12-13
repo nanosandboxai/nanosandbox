@@ -36,7 +36,22 @@ guest `exec-agent`, then codesigns the binary on macOS.
 - **macOS Apple Silicon (arm64)** — stable.
 - **Linux x86_64 (KVM)** — live-verified (see [`docs/live-verification-linux.md`](docs/live-verification-linux.md));
   aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
-- **Windows** — Windows 11 x64: host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
+- **Windows 11 x64** — native Windows Hypervisor Platform (WHP) microVMs through libkrun, run as the
+  normal user; needs virtualization enabled in firmware and the Windows Hypervisor Platform feature
+  (turned on once, as admin). See [`docs/windows.md`](docs/windows.md).
+
+### Windows
+
+Download `nanosb-windows-amd64.zip` and `install.ps1` from the release, then as your normal user:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Source .\nanosb-windows-amd64.zip
+```
+
+This verifies the zip against its `SHA256SUMS`, installs into `%USERPROFILE%\.nanosandbox\bin`, adds
+it to the user `PATH`, checks the machine (`nanosb-win-setup check`) and offers to turn on the Windows
+Hypervisor Platform. Requirements, workspace-mode and Docker differences, and troubleshooting:
+[`docs/windows.md`](docs/windows.md).
 
 ### Build from Source
 
