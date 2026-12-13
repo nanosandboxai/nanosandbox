@@ -1713,10 +1713,10 @@ continue-latest flag where that agent takes it (`resume::resume_args`):
 | Agent | Flag | Conversation looked for (in the workdir) |
 |---|---|---|
 | Claude Code | `claude --continue …` | `<sandbox>/state/.claude/projects/<cwd key>/*.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) with a user message (`"type":"user"`) in the first 64 KB of one of the newest five |
-| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` whose first line (the session meta) has `payload.cwd` = the workdir (the newest 20 read) |
+| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` whose session meta (the first line, read up to 64 KB; its `"cwd"` field found in the text, not parsed whole) is the workdir (the newest 20 read) |
 | Gemini CLI | `gemini --resume latest …` | `state/.gemini/tmp/<slug>/chats/` not empty, for the slug whose `.project_root` is the workdir |
 | OpenCode | `opencode --continue …` | `state/.local_share_opencode/opencode.db` (the file only; with none to continue it starts fresh) |
-| Goose | `sh -c '<check> <configure script>' sh goose session`: the check runs `goose session list --format json` in the guest and adds `--resume` only when it lists a `"session_type":"user"` session | `state/.local_share_goose/sessions/sessions.db` (picks the resume-capable wrapper; goose itself decides) |
+| Goose | `sh -c '<check> <configure script>' sh goose session`: the check runs `goose session list --format json` in the guest and adds `--resume` only when it lists a `"session_type": "user"` session (any spacing) | `state/.local_share_goose/sessions/sessions.db` (picks the resume-capable wrapper; goose itself decides) |
 | Cursor | `cursor-agent --continue …` | `state/.cursor/chats/<md5(workdir)>/` not empty |
 | Crush | `crush --continue …` (Git-repo panes only) | `<project clone>/.crush/crush.db` (the folder mounted at the workdir, from `deploy.json`) |
 | Oh My OpenAgent | `omo -c …` | `state/.omo/agent/sessions/--<workdir, leading / dropped, / \ : as ->--/*.jsonl` |
@@ -1728,18 +1728,26 @@ The workdir is `config.json`'s `workdir` (default `/home/developer`). The
 flag is added only with a conversation found: Claude Code, Goose, Cursor
 and Oh My Claude exit when there is none to continue. Codex and Goose run
 through `sh -c <script> sh <agent> …`; that is their agent, not a shell
-(`commands::pty::wrapped_program`), so they resume and their pane waits
-for them (*Starting Codex*). A custom pane command (`sandbox.command`), a
+(`commands::pty::wrapped_program`: only when `<agent>` is one of the
+agents' programs — claude, codex, goose, cursor-agent, opencode, aider,
+gemini, crush, omo, omx, omc; `bash -c … bash node` stays a shell pane),
+so they resume and their pane waits for them (*Starting Codex*). A custom pane command (`sandbox.command`), a
 shell, or a command that already resumes runs as it is. Crush in a
 Folder-mode pane never continues: its store would be in your own folder,
-not one this sandbox made. `PtyHandle.resumed` says the open continues.
+not one this sandbox made. `PtyHandle.resumed` says the open continues;
+`PtyHandle.resume_uncertain` that it only may (Goose, whose wrapper asks
+goose): its step then reads "Continuing the last conversation if there is
+one".
 
 A continued conversation the agent cannot open falls back once: when a
 `resumed` session exits with an error within 10 s, before its agent was
 ready, the terminal asks for a new conversation and reopens fresh, and a
-notification says "Couldn't continue the last conversation" ("Started a
-new one."). That open does not continue, so it never loops. A continued
-agent that exits with an error later is notified with a **Start new
+notification says "<agent> exited (code N) while continuing the last
+conversation" ("Started a new one."). That open does not continue, so it
+never loops. Not for Goose (it only may continue), not on exit 130
+(Ctrl-C), and not once you typed into the session (the terminal's own
+escape-sequence reports do not count). A continued agent that exits with an
+error otherwise is notified with the same title and a **Start new
 conversation** action (`nsb-terminal.ts`).
 
 What continues: **Start**, **Restart**, a reconnect (`/reconnect`, after a
@@ -1760,10 +1768,11 @@ conversation: `Pane.resumable` (`resume::can_continue`: the pane command is
 its agent's own with a continue flag; not Aider, a shell, a custom command,
 or Crush in Folder mode), read once per sandbox for the snapshot the
 WebView gets (`Workspace::ui_snapshot`). The request is kept per pane
-(`PtyPanes`) and used up by the next open (`commands::pty::with_fresh`),
-whether it reaches the agent or fails; a failed start and closing the
-pane's terminal (`pty_close`) drop it too, so a stale request never makes a
-later open fresh. The next open continues again. The old
+(`PtyPanes`) and used up by the open that reaches the agent
+(`commands::pty::with_fresh`); an open that fails keeps it, so an automatic
+reconnect (a lost terminal, a runtime restart) still opens fresh. A failed
+start and closing the pane's terminal (`pty_close`) drop it. The next open
+continues again. The old
 conversation stays on disk, so the agent's own resume picker still lists
 it.
 
@@ -2308,9 +2317,8 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   sources (goose 1.57 `session list`, gemini-cli 0.70's project registry,
   omo's session manager, omx 0.22.15) and docs. OpenCode is detected by its
   database file only (it starts fresh when there is none to continue); a
-  Goose pane reports that it continues when its `sessions.db` exists,
-  though goose's own check may start it fresh. A resume that fails at
-  start falls back to a new conversation once.
+  Goose pane only says it may continue (goose's own check decides). A
+  resume that fails at start falls back to a new conversation once.
 
 - **No downgrade after the move to the stores.** Once a launch has moved
   earlier variables into Secrets and Environment
