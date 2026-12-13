@@ -418,7 +418,7 @@ fn run_agent(ty: &str) {
     let dir = scratch(&format!("{tag} headless"));
     let mut y = format!(
         "sandboxes:\n  {hl}:\n    image: {img}\n    type: {ty}\n    prompt: {p}\n    \
-         permissions: allow-all\n    timeout: 600\n",
+         permissions: allow_all\n    timeout: 600\n",
         ty = a.ty,
         p = yq(PROMPT),
     );
@@ -433,7 +433,8 @@ fn run_agent(ty: &str) {
     c.ok("headless: apply", ap.code == 0, || {
         format!("exit {}\n{}{}", ap.code, ap.out, ap.err)
     });
-    let deadline = Instant::now() + Duration::from_secs(420);
+    let secs = if ap.code == 0 { 420 } else { 0 };
+    let deadline = Instant::now() + Duration::from_secs(secs);
     let mut row = ps_row(&hl);
     while Instant::now() < deadline
         && row
