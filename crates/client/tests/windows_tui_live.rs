@@ -432,7 +432,9 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         s.contains("Available agents") || s.contains("No agents")
     });
     command(&t, "/skills");
-    c.text(&t, "/skills", 15, "Skills");
+    c.screen(&t, "/skills", 15, |s| {
+        s.contains("No skills configured") || s.contains("Skills (from sandbox.yml)")
+    });
     command(&t, "/mcp list");
     c.screen(&t, "/mcp list", 10, |s| s.contains("MCP"));
     command(&t, "/mcp");
@@ -446,12 +448,20 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     c.screen(&t, "/gc --dry-run", 20, |s| {
         s.contains("dead supervisor dir") || s.contains("would remove")
     });
+    // /sb toggles the sandbox sidebar (whatever /mcp left it at).
+    focus_global(&t);
+    let shown = t.screen().contains("Sandboxes");
     command(&t, "/sb");
-    c.screen(&t, "/sb hides the sidebar", 10, |s| {
-        !s.contains("Sandboxes")
+    c.screen(&t, "/sb toggles the sidebar", 10, |s| {
+        s.contains("Sandboxes") != shown
     });
     command(&t, "/sb");
-    c.text(&t, "/sb shows the sidebar", 10, "Sandboxes");
+    c.screen(&t, "/sb toggles it back", 10, |s| {
+        s.contains("Sandboxes") == shown
+    });
+    if !shown {
+        command(&t, "/sb");
+    }
     command(&t, "/zoom");
     t.send(TAB);
     c.text(&t, "/zoom maximizes", 10, "^F restore");
