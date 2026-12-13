@@ -17,10 +17,16 @@ import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
 import { onSettings, settings, xtermOptions } from "../settings";
 
 /**
- * Leave the modes a full-screen agent may have left on: the alternate
- * screen, mouse tracking, bracketed paste, a hidden cursor and colours.
+ * Leave the modes a full-screen agent may have left on, keeping the
+ * scrollback: mouse tracking and its encodings, focus events, then a soft
+ * reset (DECSTR: cursor shown, colours, application cursor keys and keypad,
+ * bracketed paste, origin mode, scroll region).
  */
-const LEAVE_MODES = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m";
+const LEAVE_MODES = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[!p";
+/** Back to the normal screen; only sent from the alternate one (it restores the saved cursor). */
+const LEAVE_ALT_SCREEN = "\x1b[?1049l";
+/** A full reset (RIS), queued after any output still being written. */
+const FULL_RESET = "\x1bc";
 
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
 const ACK_BYTES = 256 * 1024;
@@ -183,7 +189,7 @@ export class NsbTerminal extends LitElement {
   /** Output bytes received this session, and an exit waiting for the rest. */
   private received = 0;
   private pendingExit: PtyExit | null = null;
-  private readonly scanner = new AuthUrlScanner();
+  private scanner = new AuthUrlScanner();
   private readonly acks = new AckBatcher((total) => {
     ptyAck(this.paneId, total).catch((err: unknown) => this.warn("pty_ack", err));
   });
@@ -344,8 +350,14 @@ export class NsbTerminal extends LitElement {
    */
   async reconnect(opts: { fresh?: boolean } = {}): Promise<void> {
     if (this.closed) return;
-    if (opts.fresh) this.term?.reset();
-    else this.term?.write(`${LEAVE_MODES}\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n`);
+    const term = this.term;
+    if (opts.fresh) {
+      term?.write(FULL_RESET);
+      this.scanner = new AuthUrlScanner();
+    } else if (term) {
+      const alt = term.buffer.active.type === "alternate" ? LEAVE_ALT_SCREEN : "";
+      term.write(`${alt}${LEAVE_MODES}\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n`);
+    }
     await this.open();
   }
 

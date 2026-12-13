@@ -14,6 +14,7 @@ const xterm = vi.hoisted(() => {
     options: Record<string, unknown> = {};
     buffer = {
       active: {
+        type: "normal" as "normal" | "alternate",
         length: 2,
         getLine: (i: number) => ({ translateToString: () => ["hello", "world   "][i] ?? "" })
       }
@@ -645,6 +646,8 @@ describe("pane header helpers", () => {
 });
 
 describe("a pane whose sandbox runs again", () => {
+  const RIS = "\x1bc";
+
   it("a_started_sandbox_gets_a_clean_terminal", async () => {
     const el = await mountPane("claude-fresh");
     const term = lastTerm();
@@ -659,23 +662,41 @@ describe("a pane whose sandbox runs again", () => {
     el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" } };
     await el.updateComplete;
     await vi.waitFor(() => expect(opens()).toBe(2));
-    // The new run starts on an empty terminal, with no reconnect line over the old screen.
-    expect(term.resets).toBe(1);
-    expect(writtenText()).not.toContain("[reconnecting…]");
+    // A full reset, queued after the old output, then nothing of a plain reconnect.
+    const text = writtenText();
+    expect(text.indexOf(RIS)).toBeGreaterThan(text.indexOf("old agent screen"));
+    expect(text).not.toContain("[reconnecting…]");
+    expect(text).not.toContain("\x1b[!p");
+    expect(term.resets).toBe(0);
     el.remove();
   });
 
-  it("a_plain_reconnect_keeps_the_scrollback_but_resets_the_screen_modes", async () => {
+  it("a_reattach_without_a_new_run_keeps_the_terminal", async () => {
+    const el = await mountPane("claude-reattach");
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Reattaching terminal" } };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Connected" } };
+    await el.updateComplete;
+    await tick();
+    expect(writtenText()).not.toContain(RIS);
+    el.remove();
+  });
+
+  it("a_plain_reconnect_keeps_the_scrollback_and_resets_the_modes", async () => {
     const el = await mountPane("claude-keep");
     const term = lastTerm();
     await el.reconnect();
-    expect(term.resets).toBe(0);
     const text = writtenText();
-    // Leave the agent's alternate screen, reset colours and show the cursor before the note.
-    expect(text).toContain("\x1b[?1049l");
-    expect(text).toContain("\x1b[0m");
-    expect(text).toContain("\x1b[?25h");
-    expect(text.indexOf("\x1b[?1049l")).toBeLessThan(text.indexOf("[reconnecting…]"));
+    expect(text).not.toContain(RIS);
+    // Mouse and focus reporting off, then a soft reset, before the note.
+    expect(text).toContain("\x1b[?1000l");
+    expect(text).toContain("\x1b[?1004l");
+    expect(text.indexOf("\x1b[!p")).toBeLessThan(text.indexOf("[reconnecting…]"));
+    // From the normal screen it does not leave the alternate one (that would move the cursor to the top).
+    expect(text).not.toContain("\x1b[?1049l");
+    term.buffer.active.type = "alternate";
+    await el.reconnect();
+    expect(writtenText()).toContain("\x1b[?1049l");
     el.remove();
   });
 });

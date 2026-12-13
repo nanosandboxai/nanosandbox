@@ -1645,9 +1645,11 @@ recreate the sandbox."); otherwise Recreate is the primary action and
 Start action when Start is offered. Reconnect stays for a running sandbox whose terminal dropped.
 When the sandbox runs again (Start, Restart, Recreate) the pane's terminal
 is cleared before the new session opens, so the new agent starts on an empty
-screen; a plain Reconnect keeps the scrollback but first leaves the old
-agent's screen modes (alternate screen, mouse and paste modes, hidden cursor,
-colours) and prints "[reconnecting…]".
+screen (a full reset, queued after any output still being drawn; sign-in
+links seen in the earlier run are offered again); a plain Reconnect keeps the
+scrollback but first leaves the old agent's modes (the alternate screen when
+it is active, mouse and focus reporting, then a soft reset: cursor, colours,
+cursor keys, paste mode) and prints "[reconnecting…]".
 A restored pane on a stopped sandbox never opens its terminal, so nothing
 reconnects in a loop.
 
