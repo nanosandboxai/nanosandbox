@@ -79,11 +79,46 @@ export const newAgentStyles = css`
   header .more + .kbd {
     margin-left: 0;
   }
+  /* The form's titled groups, top to bottom: Agent, Project, Run, Resources, Credentials, Secrets & variables. */
+  .grp {
+    padding: 12px 18px 4px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .grp:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .grp:last-child {
+    padding-bottom: 8px;
+  }
+  .grp > h4 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-subtle);
+  }
+  .grp > .creds,
+  .grp > nsb-entry-picker {
+    margin-bottom: 8px;
+  }
+  /* Resources while closed: the one-line summary and Edit at its right end. */
+  .rsum {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-bottom: 8px;
+    font-size: 12.5px;
+    color: var(--text-subtle);
+  }
+  .rsum nsb-button {
+    flex: none;
+  }
   .agents {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 8px;
-    padding: 0 18px;
+    margin-bottom: 10px;
   }
   .ag {
     border: 1px solid var(--border);
@@ -118,20 +153,18 @@ export const newAgentStyles = css`
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr);
     gap: 10px 14px;
-    padding: 16px 18px 8px;
+    padding: 0 0 8px;
     align-items: center;
     font-size: 12.5px;
+  }
+  .form[hidden] {
+    display: none;
   }
   .form > label {
     color: var(--text-muted);
   }
-  /* A label beside a tall control (the Secrets & variables picker) sits at its top. */
-  .form > label.top {
-    align-self: start;
-    padding-top: 5px;
-  }
   /* A hand-rolled form grid: every kit control fills the field column (one
-     width, one left and right edge); the Resources trio shares it equally. */
+     width, one left and right edge), in every group. */
   .form > nsb-combobox,
   .form > nsb-text-field,
   .form > nsb-segmented,
@@ -163,6 +196,11 @@ export const newAgentStyles = css`
     font-size: 11.5px;
     color: var(--text-muted);
   }
+  .grp > .help {
+    margin: 0 0 8px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
   .muted {
     color: var(--text-muted);
   }
@@ -171,15 +209,6 @@ export const newAgentStyles = css`
     white-space: nowrap;
     color: var(--text-muted);
     font: 11.5px var(--sans);
-  }
-  .res {
-    display: flex;
-    gap: 8px;
-  }
-  .res nsb-text-field {
-    flex: 1 1 0;
-    width: auto;
-    min-width: 0;
   }
   /* Timeout: the number and its unit share the field column. */
   .form > .unit {

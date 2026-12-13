@@ -225,6 +225,11 @@ out of range (vCPUs above this computer's CPUs, memory above its RAM or not
 in 0.5 GB steps) shows the reason under the field, and **Create** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
+The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
+**Resources**, **Credentials** and **Secrets & variables**. Resources show
+as one line ("2 vCPU · 2 GB · no timeout") with **Edit**; they open by
+themselves when a value is wrong or differs from your defaults.
+
 **Name** is optional: leave it blank and the sandbox is named after the
 agent with a short id. vCPUs and memory you type stay when you switch to
 another agent (untouched ones follow the agent). **Timeout** takes minutes or

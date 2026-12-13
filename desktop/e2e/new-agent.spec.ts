@@ -92,21 +92,22 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
 });
 
 // One control width: every form control of the sheet fills the same field
-// column (the Resources trio together), so they share a left and a right edge.
+// column in every group (Resources opened), so they share a left and a right edge.
 test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name: "Edit resources" }).click();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Model, Project (field + Choose folder), Project as, Branch, Mode, Name, Resources, Timeout (number + unit), Permissions.
-  expect(boxes).toHaveLength(9);
+  // Model · Project (field + Choose folder), Project as, Branch · Mode, Name, Permissions · vCPUs, Memory, Timeout (number + unit).
+  expect(boxes).toHaveLength(10);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -210,6 +211,7 @@ test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const create = sheet.getByRole("button", { name: /Create & open terminal/ });
   await expect(create).toBeEnabled();
+  await sheet.getByRole("button", { name: "Edit resources" }).click();
   const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
   // Letters never get in.
   await cpus.fill("");
@@ -343,7 +345,7 @@ test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  await expect(sheet.locator(".form > label.top")).toHaveText("Secrets & variables");
+  await expect(sheet.locator("section.grp.env > h4")).toHaveText("Secrets & variables");
   const picker = sheet.locator("nsb-entry-picker");
   for (const g of [".group.secret", ".group.env"]) {
     await expect(picker.locator(`${g} thead th`)).toHaveText(["", "Name", "Variable", "Value"]);
@@ -508,7 +510,10 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await sheet.getByRole("button", { name: "Edit resources" }).click();
+  // Edit focuses the first resource.
   const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
+  await expect(cpus).toBeFocused();
   await cpus.fill("3");
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await expect(cpus).toHaveValue("3");
@@ -576,4 +581,34 @@ test("credentials_row_and_the_environment_group", async ({ page }) => {
   await creds.getByRole("button", { name: "Open Provider keys" }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-settings-keys")).toBeVisible();
+});
+
+// Phase 3: titled groups top to bottom; Resources a one-line summary with
+// Edit; Tab walks the groups in order and Esc still closes the sheet.
+test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page, browserName }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const host = page.locator("nsb-new-agent");
+  await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
+  const res = host.locator("section.grp.resources");
+  await expect(res.locator(".rsum")).toContainText("2 vCPU · 2 GB · no timeout");
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeHidden();
+  // Tab order follows the groups: Name, then Permissions, then Edit.
+  await sheet.getByRole("textbox", { name: "Name" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(sheet.getByRole("combobox", { name: "Permissions" })).toBeFocused();
+  // WebKit (as Safari with "Press Tab to highlight each item" off) skips
+  // buttons on Tab; Option+Tab reaches them.
+  await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
+  await expect(sheet.getByRole("button", { name: "Edit resources" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeFocused();
+  await expect(res.locator(".res-fields > label")).toHaveText(["vCPUs", "Memory", "Timeout"]);
+  // Changed from the defaults: the fields stay open after another agent is picked.
+  await sheet.getByRole("spinbutton", { name: "vCPUs" }).fill("4");
+  await sheet.getByRole("radio", { name: /Codex/ }).click();
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toHaveValue("4");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
 });

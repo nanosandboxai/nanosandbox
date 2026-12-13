@@ -72,6 +72,12 @@ export function timeoutUnits(unit: TimeoutUnit): { value: TimeoutUnit; label: st
   return unit === "seconds" ? [{ value: "seconds", label: "seconds" }, ...all] : all;
 }
 
+/** The Resources group's one line while it is closed: "2 vCPU · 4 GB · no timeout". */
+export function resourcesSummary(cpus: string, memoryGb: string, timeout: string, unit: TimeoutUnit): string {
+  const t = timeout.trim() === "" ? "no timeout" : `${timeout} ${timeout === "1" ? unit.slice(0, -1) : unit}`;
+  return `${cpus} vCPU · ${memoryGb} GB · ${t}`;
+}
+
 /**
  * What the form holds that the `/add` line can't say (it has no flag for
  * it): vCPUs or memory other than the agent's own, and picked or left-out

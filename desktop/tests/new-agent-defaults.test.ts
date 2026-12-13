@@ -656,7 +656,7 @@ describe("credentials and the environment group (phase 2)", () => {
     const el = await mount(defaults());
     el.catalog = withKeys(true, ["ANTHROPIC_API_KEY"]);
     await el.updateComplete;
-    expect(q(el, ".form label.creds-label")?.textContent).toBe("Credentials");
+    expect(q(el, "section.grp.credentials > h4")?.textContent).toBe("Credentials");
     expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY — set in Settings → Provider keys");
     expect(el.shadowRoot?.querySelectorAll(".creds nsb-chip").length).toBe(1);
   });
@@ -741,6 +741,57 @@ describe("credentials and the environment group (phase 2)", () => {
     expect(alerts(el)).toEqual([]);
     // The configured provider key is not listed here (it shows under Credentials).
     expect(chips().map(([k]) => k)).toEqual(["GITHUB_TOKEN"]);
+  });
+});
+
+describe("layout in titled groups (phase 3)", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const summary = (el: El) => (q(el, ".rsum span")?.textContent ?? "").trim();
+  const fields = (el: El) => q<HTMLElement>(el, ".res-fields");
+
+  it("groups_come_in_order_with_their_fields", async () => {
+    const el = await mount(defaults(), { project: "/code/app" });
+    const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
+    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
+    const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
+    expect(ids("agent")).toEqual(["model"]);
+    expect(ids("project")).toEqual(["project", "project-mode", "branch"]);
+    expect(ids("run")).toEqual(["mode", "name", "permissions"]);
+    expect(q(el, "section.grp.agent .agents")).not.toBeNull();
+    expect(q(el, "section.grp.credentials .creds")).not.toBeNull();
+    expect(q(el, "section.grp.env nsb-entry-picker")).not.toBeNull();
+    // Each group is named by its title.
+    expect(q(el, "section.grp.run")?.getAttribute("aria-labelledby")).toBe("sec-run");
+  });
+
+  it("resources_are_a_summary_with_edit_until_opened", async () => {
+    const el = await mount(defaults());
+    expect(summary(el)).toBe("2 vCPU · 2 GB · no timeout");
+    expect(fields(el)?.hidden).toBe(true);
+    const edit = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".rsum nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Edit");
+    edit?.click();
+    await el.updateComplete;
+    expect(fields(el)?.hidden).toBe(false);
+    expect(q(el, ".rsum")).toBeNull();
+    // Each field has its own visible label.
+    expect([...(el.shadowRoot?.querySelectorAll(".res-fields > label") ?? [])].map((l) => l.textContent?.trim())).toEqual(["vCPUs", "Memory", "Timeout"]);
+  });
+
+  it("resources_open_by_themselves_when_changed_from_the_defaults_or_invalid", async () => {
+    const saved = await mount(defaults({ cpus: 4, timeout_secs: 3600 }));
+    // The saved defaults are the defaults: still one line.
+    expect(summary(saved)).toBe("4 vCPU · 2 GB · 1 hour");
+    expect(fields(saved)?.hidden).toBe(true);
+    const changed = await mount(defaults(), { cpus: 6 });
+    expect(fields(changed)?.hidden).toBe(false);
+    setHostLimits({ cpu_count: 4, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
+    try {
+      const invalid = await mount(defaults({ cpus: 8 }));
+      expect(invalid.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
+      expect(fields(invalid)?.hidden).toBe(false);
+    } finally {
+      setHostLimits(null);
+    }
   });
 });
 

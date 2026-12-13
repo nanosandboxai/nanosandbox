@@ -1405,7 +1405,18 @@ uses. A sandbox the app did not create shows a note instead of the picker.
 
 ### Project as: Git repo or Folder
 
-The sheet has no step labels: the agent cards, then the form. **Project** is
+The sheet has no step labels: its fields are in titled groups, top to
+bottom (the Tab order follows): **Agent** (the cards, Model) · **Project**
+(the folder, Project as, Branch) · **Run** (Mode, the Prompt in Headless,
+Name, Permissions) · **Resources** (vCPUs, Memory, Timeout, each with its own
+label) · **Credentials** · **Secrets & variables**. The groups scroll inside
+the sheet; the header, the `/add` line, the error box and the buttons stay
+in view, and ⌘↵ creates, Esc closes. **Resources** is one line ("2 vCPU ·
+2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
+until it is opened, and opens by itself when a value breaks its rule, has a
+note (an adjusted saved memory, less free than asked) or differs from the
+defaults (Settings → Sandboxes, else the agent's own); closed, its fields
+stay in the page, hidden and out of the Tab order. **Project** is
 an `nsb-combobox` (recent projects as suggestions) with **Choose folder** next
 to it: the system folder picker (`@tauri-apps/plugin-dialog`
 `open({ directory: true })`, starting at the current project); the chosen path

@@ -51,6 +51,7 @@ import {
   optional,
   permissionHelp,
   permissionOptions,
+  resourcesSummary,
   projectIsGit,
   projectModes,
   timeoutFromSecs,
@@ -69,6 +70,9 @@ const MODES = [
   { value: "interactive", label: "Interactive" },
   { value: "headless", label: "Headless (-p)" }
 ];
+
+/** A kit control's `change` / `input` value. */
+const eventValue = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
 
 /** Detail of `nsb-created`: the new (loading) pane. */
 export interface CreatedDetail {
@@ -103,6 +107,7 @@ export class NsbNewAgent extends LitElement {
     cpusText: { state: true },
     timeoutText: { state: true },
     timeoutUnit: { state: true },
+    resourcesOpen: { state: true },
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
@@ -141,6 +146,8 @@ export class NsbNewAgent extends LitElement {
   timeoutText = "";
   /** The timeout field's unit (the request takes seconds). */
   timeoutUnit: TimeoutUnit = "minutes";
+  /** Resources opened with Edit (they also open by themselves: {@link resourcesShown}). */
+  resourcesOpen = false;
   /** The `/add …` preview. */
   command = "";
   /**
@@ -292,6 +299,7 @@ export class NsbNewAgent extends LitElement {
     };
     this.modeTouched = this.initial.project_mode !== undefined;
     this.typed.clear();
+    this.resourcesOpen = false;
     // The saved timeout (seconds) in its best-fitting unit.
     const t = timeoutFromSecs(this.req.timeout_secs);
     this.timeoutText = t.text;
@@ -693,140 +701,217 @@ export class NsbNewAgent extends LitElement {
       ${this.req.project_mode === "folder" ? html`<p class="help">${FOLDER_HELP}</p>` : nothing}`;
   }
 
-  private renderForm() {
+  /**
+   * The Resources group's fields are shown after Edit, or by themselves when
+   * a value breaks its rule, has a note, or differs from the defaults (the
+   * saved Settings → Sandboxes values, else the agent's own).
+   */
+  resourcesShown(): boolean {
+    if (this.resourcesOpen) return true;
+    if (this.fieldErrors().some((e) => /^(vCPUs|Memory|Timeout): /.test(e))) return true;
+    if (this.memoryNote !== "" || this.check.notes.some((m) => m.field === "cpus" || m.field === "memory")) return true;
+    const a = this.option();
+    const d = this.defaults;
+    if (!a) return false;
+    const memory = normalizeMemory(d?.memory_mb ?? a.memory_mb, hostLimits().memoryGb).mb;
+    return this.req.cpus !== (d?.cpus ?? a.cpus) || this.req.memory_mb !== memory || this.req.timeout_secs !== (d?.timeout_secs ?? null);
+  }
+
+  /** A titled group of the form (`aria-labelledby` its title). */
+  private group(key: string, title: string, body: unknown) {
+    return html`<section class="grp ${key}" aria-labelledby="sec-${key}"><h4 id="sec-${key}">${title}</h4>${body}</section>`;
+  }
+
+  /** Agent: the cards, then Model. */
+  private renderAgentGroup() {
+    const r = this.req;
+    const models = (this.option()?.models ?? []).map((m) => ({ value: m }));
+    return this.group(
+      "agent",
+      "Agent",
+      html`${this.renderAgents()}
+        <div class="form">
+          ${this.lab("Model", "model")}
+          <nsb-combobox
+            id="model"
+            mono
+            label="Model"
+            placeholder="agent default"
+            ${fieldRules(RULES.model)}
+            help=${modelNote(r.model ?? "", this.option()?.models ?? [])}
+            .options=${models}
+            .value=${live(r.model ?? "")}
+            @change=${(e: Event) => this.set({ model: optional(eventValue(e)) })}></nsb-combobox>
+        </div>`
+    );
+  }
+
+  /** Project: the folder (Choose folder), Project as, Branch (Git repo). */
+  private renderProjectGroup() {
+    const r = this.req;
+    const folder = r.project !== null && r.project_mode === "folder";
+    return this.group(
+      "project",
+      "Project",
+      html`<div class="form">
+        ${this.lab("Project", "project")}
+        <div class="pick">
+          <nsb-combobox
+            id="project"
+            mono
+            label="Project"
+            placeholder="no project"
+            ${fieldRules(RULES.project)}
+            .error=${this.projectMissing()}
+            .options=${this.recent.map((p) => ({ value: p.path }))}
+            .value=${live(r.project ?? "")}
+            @change=${(e: Event) => this.set({ project: optional(eventValue(e)) })}
+            >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
+          >
+          <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
+        </div>
+        ${r.project ? this.renderProjectMode() : nothing}
+        ${folder
+          ? nothing
+          : html`${this.lab("Branch", "branch")}
+              <nsb-text-field
+                id="branch"
+                label="Branch"
+                placeholder=${BRANCH_PLACEHOLDER}
+                ${fieldRules(RULES.branch)}
+                .error=${checkText(this.check.errors, "branch")}
+                help=${checkText(this.check.notes, "branch")}
+                .value=${live(r.branch ?? "")}
+                @change=${(e: Event) => this.set({ branch: optional(eventValue(e)) })}
+              ></nsb-text-field>`}
+      </div>`
+    );
+  }
+
+  /** Run: Mode (the Prompt in Headless), Name, Permissions. */
+  private renderRunGroup() {
     const r = this.req;
     const headless = r.headless_prompt !== null;
-    const folder = r.project !== null && r.project_mode === "folder";
-    const models = (this.option()?.models ?? []).map((m) => ({ value: m }));
-    const value = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
-    return html`<div class="form">
-      ${this.lab("Model", "model")}
-      <nsb-combobox
-        id="model"
-        mono
-        label="Model"
-        placeholder="agent default"
-        ${fieldRules(RULES.model)}
-        help=${modelNote(r.model ?? "", this.option()?.models ?? [])}
-        .options=${models}
-        .value=${live(r.model ?? "")}
-        @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
-      ${this.lab("Project", "project")}
-      <div class="pick">
-        <nsb-combobox
-          id="project"
+    return this.group(
+      "run",
+      "Run",
+      html`<div class="form">
+        ${this.lab("Mode", "mode")}
+        <nsb-segmented
+          id="mode"
+          label="Mode"
+          .options=${MODES}
+          .value=${headless ? "headless" : "interactive"}
+          @change=${(e: Event) => this.set({ headless_prompt: eventValue(e) === "headless" ? (r.headless_prompt ?? "") : null })}
+        ></nsb-segmented>
+        ${headless
+          ? html`<p class="help headless">${HEADLESS_HELP}</p>
+              ${this.lab("Prompt", "prompt")}
+              <nsb-text-field
+                id="prompt"
+                multiline
+                label="Prompt"
+                placeholder="the task for the agent"
+                ${fieldRules(RULES.prompt)}
+                .value=${live(r.headless_prompt ?? "")}
+                @change=${(e: Event) => this.set({ headless_prompt: eventValue(e) })}
+              ></nsb-text-field>`
+          : nothing}
+        ${this.lab("Name", "name")}
+        <nsb-text-field
+          id="name"
           mono
-          label="Project"
-          placeholder="no project"
-          ${fieldRules(RULES.project)}
-          .error=${this.projectMissing()}
-          .options=${this.recent.map((p) => ({ value: p.path }))}
-          .value=${live(r.project ?? "")}
-          @change=${(e: Event) => this.set({ project: optional(value(e)) })}
-          >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
-        >
-        <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
-      </div>
-      ${r.project ? this.renderProjectMode() : nothing}
-      ${folder
-        ? nothing
-        : html`${this.lab("Branch", "branch")}
-            <nsb-text-field
-              id="branch"
-              label="Branch"
-              placeholder=${BRANCH_PLACEHOLDER}
-              ${fieldRules(RULES.branch)}
-              .error=${checkText(this.check.errors, "branch")}
-              help=${checkText(this.check.notes, "branch")}
-              .value=${live(r.branch ?? "")}
-              @change=${(e: Event) => this.set({ branch: optional(value(e)) })}
-            ></nsb-text-field>`}
-      ${this.lab("Mode", "mode")}
-      <nsb-segmented
-        id="mode"
-        label="Mode"
-        .options=${MODES}
-        .value=${headless ? "headless" : "interactive"}
-        @change=${(e: Event) => this.set({ headless_prompt: value(e) === "headless" ? (r.headless_prompt ?? "") : null })}
-      ></nsb-segmented>
-      ${headless ? html`<p class="help headless">${HEADLESS_HELP}</p>` : nothing}
-      ${headless
-        ? html`${this.lab("Prompt", "prompt")}
-            <nsb-text-field
-              id="prompt"
-              multiline
-              label="Prompt"
-              placeholder="the task for the agent"
-              ${fieldRules(RULES.prompt)}
-              .value=${live(r.headless_prompt ?? "")}
-              @change=${(e: Event) => this.set({ headless_prompt: value(e) })}
-            ></nsb-text-field>`
-        : nothing}
-      ${this.lab("Name", "name")}
-      <nsb-text-field
-        id="name"
-        mono
-        label="Name"
-        placeholder=${namePlaceholder(r.agent)}
-        ${fieldRules(RULES.name)}
-        .error=${checkText(this.check.errors, "name")}
-        .value=${live(r.name ?? "")}
-        @change=${(e: Event) => this.set({ name: optional(value(e)) })}
-      ></nsb-text-field>
-      ${this.lab("Resources", "cpus")}
-      <div class="res">
-        <nsb-text-field
-          id="cpus"
-          type="number"
-          label="vCPUs"
-          title="vCPUs"
-          ${fieldRules(RULES.cpus())}
-          help=${checkText(this.check.notes, "cpus")}
-          .value=${live(this.cpusText)}
-          @input=${(e: Event) => this.setNumber("cpus", value(e))}
-          ><span slot="suffix">vCPU</span></nsb-text-field
-        >
-        <nsb-text-field
-          id="memory"
-          type="number"
-          label="Memory (GB)"
-          title="Memory"
-          ${fieldRules(RULES.memoryGb())}
-          help=${this.memoryNote || checkText(this.check.notes, "memory")}
-          .value=${live(this.memoryGb)}
-          @input=${(e: Event) => this.setNumber("memory", value(e))}
-          ><span slot="suffix">GB</span></nsb-text-field
-        >
-      </div>
-      ${this.lab("Timeout", "timeout")}
-      <div class="unit">
-        <nsb-text-field
-          id="timeout"
-          type="number"
-          label="Timeout"
-          placeholder="No timeout"
-          ${fieldRules(RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))}
-          .value=${live(this.timeoutText)}
-          @input=${(e: Event) => this.setNumber("timeout", value(e))}
+          label="Name"
+          placeholder=${namePlaceholder(r.agent)}
+          ${fieldRules(RULES.name)}
+          .error=${checkText(this.check.errors, "name")}
+          .value=${live(r.name ?? "")}
+          @change=${(e: Event) => this.set({ name: optional(eventValue(e)) })}
         ></nsb-text-field>
-        <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits(this.timeoutUnit)} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(value(e))}></nsb-select>
-      </div>
-      ${this.lab("Permissions", "permissions")}
-      <nsb-select
-        id="permissions"
-        label="Permissions"
-        .options=${permissionOptions()}
-        help=${permissionHelp(r.permissions, headless)}
-        ?disabled=${headless}
-        .value=${r.permissions ?? "default"}
-        @change=${(e: Event) => this.set({ permissions: value(e) === "default" ? null : value(e) })}
-      ></nsb-select>
-      <label class="creds-label">Credentials</label>
-      ${this.renderCredentials()}
-      <label class="top">Secrets &amp; variables</label>
-      ${this.renderEnv()}
-      ${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}
-    </div>`;
+        ${this.lab("Permissions", "permissions")}
+        <nsb-select
+          id="permissions"
+          label="Permissions"
+          .options=${permissionOptions()}
+          help=${permissionHelp(r.permissions, headless)}
+          ?disabled=${headless}
+          .value=${r.permissions ?? "default"}
+          @change=${(e: Event) => this.set({ permissions: eventValue(e) === "default" ? null : eventValue(e) })}
+        ></nsb-select>
+      </div>`
+    );
+  }
+
+  /**
+   * Resources: one line ("2 vCPU · 4 GB · no timeout") with Edit, or the
+   * fields (each with its label). The fields stay in the page while closed
+   * (hidden, out of the Tab order), so a typed value is kept.
+   */
+  private renderResourcesGroup() {
+    const shown = this.resourcesShown();
+    const open = async () => {
+      this.resourcesOpen = true;
+      await this.updateComplete;
+      this.renderRoot.querySelector<HTMLElement>("#cpus")?.focus();
+    };
+    return this.group(
+      "resources",
+      "Resources",
+      html`${shown
+          ? nothing
+          : html`<div class="rsum">
+              <span>${resourcesSummary(this.cpusText, this.memoryGb, this.timeoutText, this.timeoutUnit)}</span>
+              <nsb-button size="sm" variant="outline" label="Edit resources" @click=${() => void open()}>Edit</nsb-button>
+            </div>`}
+        <div class="form res-fields" ?hidden=${!shown}>
+          ${this.lab("vCPUs", "cpus")}
+          <nsb-text-field
+            id="cpus"
+            type="number"
+            label="vCPUs"
+            ${fieldRules(RULES.cpus())}
+            help=${checkText(this.check.notes, "cpus")}
+            .value=${live(this.cpusText)}
+            @input=${(e: Event) => this.setNumber("cpus", eventValue(e))}
+            ><span slot="suffix">vCPU</span></nsb-text-field
+          >
+          ${this.lab("Memory", "memory")}
+          <nsb-text-field
+            id="memory"
+            type="number"
+            label="Memory (GB)"
+            ${fieldRules(RULES.memoryGb())}
+            help=${this.memoryNote || checkText(this.check.notes, "memory")}
+            .value=${live(this.memoryGb)}
+            @input=${(e: Event) => this.setNumber("memory", eventValue(e))}
+            ><span slot="suffix">GB</span></nsb-text-field
+          >
+          ${this.lab("Timeout", "timeout")}
+          <div class="unit">
+            <nsb-text-field
+              id="timeout"
+              type="number"
+              label="Timeout"
+              placeholder="No timeout"
+              ${fieldRules(RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))}
+              .value=${live(this.timeoutText)}
+              @input=${(e: Event) => this.setNumber("timeout", eventValue(e))}
+            ></nsb-text-field>
+            <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits(this.timeoutUnit)} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(eventValue(e))}></nsb-select>
+          </div>
+        </div>`
+    );
+  }
+
+  /** Every group of the form, top to bottom (the Tab order follows). */
+  private renderForm() {
+    return html`${this.renderAgentGroup()} ${this.renderProjectGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
+    ${this.group("credentials", "Credentials", this.renderCredentials())}
+    ${this.group(
+      "env",
+      "Secrets & variables",
+      html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
+    )}`;
   }
 
   render() {
@@ -845,7 +930,7 @@ export class NsbNewAgent extends LitElement {
           : nothing}
         <span class="kbd">esc</span>
       </header>
-      <div class="body">${this.renderAgents()} ${this.renderForm()}</div>
+      <div class="body">${this.renderForm()}</div>
       ${this.commandNote === null
         ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button>${leftOut ? html`<p class="left-out">${leftOut}</p>` : nothing}</div>`
         : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}

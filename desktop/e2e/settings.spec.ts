@@ -331,6 +331,8 @@ test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
   // Nothing was saved: New sandbox still starts from the agent's own vCPUs.
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).not.toHaveValue("999");
-  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).not.toHaveValue("0");
+  // Resources start as their one-line summary: the agent's own 2 vCPUs.
+  await expect(page.locator("nsb-new-agent section.grp.resources .rsum")).toContainText("2 vCPU · ");
+  await sheet.getByRole("button", { name: "Edit resources" }).click();
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toHaveValue("2");
 });
