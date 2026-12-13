@@ -13,8 +13,9 @@
       check may fail only on WHP checks (hosted runners have no WHP).
    3. nanosb --version prints -Version; nanosb doctor --format json reports
       windows and fails only WHP-related checks.
-   4. nanosb-runtime.exe from the install answers hello (the Python SDK's
-      live-helper test, through scripts/sdk/with-helper.ps1).
+   4. nanosb-runtime.exe from the install answers hello with the VM verbs,
+      docker and docker_bridge (check_hello.py over the Python SDK's
+      connection, through scripts/sdk/with-helper.ps1).
    5. ensure-runtime.ps1 installs nanosandbox-runtime-windows-amd64.zip
       served over local HTTP as releases/download/v<version>/, pinned by
       NANOSB_RUNTIME_SHA256; a wrong sha256 and NANOSB_OFFLINE=1 install
@@ -129,7 +130,7 @@ try {
 
   # ---- 4. installed helper answers hello ------------------------------------------
   Step '4. nanosb-runtime.exe hello (installed layout)'
-  $helloTest = @('-m', 'unittest', '-v', (Join-Path $repo 'sdk\python\tests\test_windows_helper.py'))
+  $helloTest = @((Join-Path $PSScriptRoot 'check_hello.py'))
   & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $bin 'nanosb-runtime.exe') -WithDeps -- python @helloTest
   Assert ($LASTEXITCODE -eq 0) "hello against the installed helper failed (exit $LASTEXITCODE)"
 
