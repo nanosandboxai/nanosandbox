@@ -115,14 +115,59 @@ fn has_user_message(text: &str) -> bool {
 }
 
 /// Whether a Codex rollout was recorded in `cwd`: its first line is the
-/// session meta (`{"type":"session_meta","payload":{"cwd":…}}`);
-/// `resume --last` picks only sessions of the current folder.
+/// session meta (`{"type":"session_meta","payload":{"cwd":…,…}}`);
+/// `resume --last` picks only sessions of the current folder. The meta can
+/// be longer than what is read (long instructions), so the `"cwd"` field is
+/// looked for in the text read rather than the line parsed whole.
 fn rollout_in(text: &str, cwd: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
-    serde_json::from_str::<serde_json::Value>(first)
-        .ok()
-        .and_then(|v| v.get("payload")?.get("cwd")?.as_str().map(|c| c == cwd))
-        .unwrap_or(false)
+    let mut rest = first;
+    while let Some(i) = rest.find("\"cwd\"") {
+        rest = &rest[i + 5..];
+        let value = rest
+            .trim_start()
+            .strip_prefix(':')
+            .map(str::trim_start)
+            .and_then(|v| v.strip_prefix('"'))
+            .and_then(json_string);
+        if value.as_deref() == Some(cwd) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The JSON string starting at `s` (just after its opening quote),
+/// unescaped; `None` when it is cut off or malformed.
+fn json_string(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Whether an open that adds the continue flag surely continues a
+/// conversation. Goose's wrapper decides in the guest (it may start
+/// fresh), so its open only *may* continue (`PtyHandle.resume_uncertain`).
+pub fn resume_is_certain(agent: &str) -> bool {
+    agent != "goose"
 }
 
 /// Oh My OpenAgent's sessions folder name for `cwd` (its session manager:
@@ -291,11 +336,11 @@ pub fn continue_command(agent: &str, cmd: &PaneCommand) -> Option<PaneCommand> {
 }
 
 /// The start of goose's resume-capable wrapper script (`"$@"` is `goose
-/// session`): `--resume` only when goose lists a user session
-/// (`goose session list --format json` prints `"session_type":"user"` for
-/// one; goose 1.57's `--resume` picks the newest user session and exits
-/// when there is none).
-pub const GOOSE_RESUME_CHECK: &str = "if goose session list --format json 2>/dev/null | grep -q '\"session_type\":\"user\"'; then set -- \"$@\" --resume; fi;";
+/// session`): `--resume` only when goose lists a user session. goose
+/// 1.57's `session list --format json` prints `"session_type":"user"` for
+/// one, compact (`serde_json::to_string`); spacing is tolerated anyway. Its
+/// `--resume` picks the newest user session and exits when there is none.
+pub const GOOSE_RESUME_CHECK: &str = "if goose session list --format json 2>/dev/null | grep -Eq '\"session_type\"[[:space:]]*:[[:space:]]*\"user\"'; then set -- \"$@\" --resume; fi;";
 
 /// Whether a pane of `agent` running `cmd` can continue a conversation at
 /// all (the agent has a continue flag and `cmd` is its own pane command;
@@ -509,13 +554,103 @@ mod tests {
             "no --resume on the host side"
         );
         assert!(GOOSE_RESUME_CHECK.contains("goose session list --format json"));
-        assert!(GOOSE_RESUME_CHECK.contains(r#"grep -q '"session_type":"user"'"#));
+        assert!(GOOSE_RESUME_CHECK.contains("grep -Eq"));
         assert!(GOOSE_RESUME_CHECK.ends_with(r#"set -- "$@" --resume; fi;"#));
         assert_eq!(continue_command("goose", &resumed), None, "never twice");
         // A bare `goose session` is wrapped.
         let bare = continue_command("goose", &cmd("goose", &["session"])).unwrap();
         assert_eq!(bare.args[1], format!("{GOOSE_RESUME_CHECK} exec \"$@\""));
         assert_eq!(bare.args[3..], ["goose".to_string(), "session".to_string()]);
+    }
+
+    /// Run the goose check's script with `goose session list` replaced by
+    /// `json`: the arguments goose would get.
+    fn goose_args_with(json: &str) -> String {
+        let check = GOOSE_RESUME_CHECK.replace(
+            "goose session list --format json 2>/dev/null",
+            "printf '%s' \"$GOOSE_JSON\"",
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("{check} echo \"$@\""),
+                "sh",
+                "goose",
+                "session",
+            ])
+            .env("GOOSE_JSON", json)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// goose 1.57 prints `session list --format json` compact
+    /// (`serde_json::to_string`); a pretty form matches too.
+    #[test]
+    fn goose_check_reads_compact_and_pretty_json() {
+        let compact =
+            r#"[{"id":"20261213_1","working_dir":"/home/developer","session_type":"user"}]"#;
+        let pretty = "[\n  {\n    \"id\": \"20261213_1\",\n    \"session_type\": \"user\"\n  }\n]";
+        assert_eq!(goose_args_with(compact), "goose session --resume");
+        assert_eq!(goose_args_with(pretty), "goose session --resume");
+        assert_eq!(goose_args_with("[]"), "goose session");
+        assert_eq!(
+            goose_args_with(r#"[{"id":"x","session_type":"sub_agent"}]"#),
+            "goose session"
+        );
+    }
+
+    /// Only Goose's continue is a guess (its wrapper decides in the guest).
+    #[test]
+    fn only_goose_may_continue() {
+        assert!(!resume_is_certain("goose"));
+        for agent in [
+            "claude",
+            "codex",
+            "gemini",
+            "opencode",
+            "cursor",
+            "crush",
+            "oh-my-openagent",
+            "oh-my-codex",
+            "oh-my-claude",
+        ] {
+            assert!(resume_is_certain(agent), "{agent}");
+        }
+    }
+
+    /// A Codex session meta longer than the 64 KB read (long instructions):
+    /// the cwd near its start still counts.
+    #[test]
+    fn a_long_codex_session_meta_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let long = format!(
+            r#"{{"timestamp":"t","type":"session_meta","payload":{{"id":"a","cwd": "/home/developer","instructions":"{}"}}}}"#,
+            "x".repeat(100 * 1024)
+        );
+        write(&d.join("state/.codex/sessions/2026/rollout-a.jsonl"), &long);
+        assert!(has_conversation("codex", d, None));
+        assert!(rollout_in(
+            r#"{"payload":{"cwd" : "/home/developer"}}"#,
+            "/home/developer"
+        ));
+        assert!(rollout_in(
+            r#"{"payload":{"cwd":"\/home\/developer"}}"#,
+            "/home/developer"
+        ));
+        assert!(!rollout_in(
+            r#"{"payload":{"cwd":"/home/developer/sub"}}"#,
+            "/home/developer"
+        ));
+        assert!(!rollout_in(
+            r#"{"payload":{"cwdx":"/home/developer"}}"#,
+            "/home/developer"
+        ));
+        assert!(rollout_in(
+            r#"{"payload":{"cwd":"/w/a \"q\""}}"#,
+            r#"/w/a "q""#
+        ));
     }
 
     #[test]
