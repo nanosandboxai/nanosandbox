@@ -55,7 +55,8 @@ try {
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
   Compress-Archive -Path $binDir -DestinationPath $zip
   $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-  Set-Content -LiteralPath "$zip.sha256" -Value "$sha  nanosandbox-runtime-windows-amd64.zip" -Encoding ascii
+  # LF, no BOM: the same sidecar format as build-runtime-bundle.sh (sha256sum -c).
+  [IO.File]::WriteAllText("$zip.sha256", "$sha  nanosandbox-runtime-windows-amd64.zip`n", (New-Object Text.UTF8Encoding $false))
   Write-Output "bundle $Version"
   Write-Output $zip
   Write-Output $sha
