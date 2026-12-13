@@ -38,8 +38,11 @@ sdk/kotlin/
 │   └── KotlinSandbox.kt              # Kotlin facade: sandbox handle (lifecycle/exec/fs/obs)
 ├── src/test/nanosandbox/
 │   └── SmokeTest.kt                  # smoke test: KtJson round-trip + facade vs a fake NDJSON helper
-└── conformance/
-    └── Run.kt                        # conformance driver (runs all 40 scenarios)
+├── conformance/
+│   └── Run.kt                        # conformance driver (runs all 40 scenarios)
+└── examples/
+    ├── Quickstart.kt                 # runnable example (gradlew exampleQuickstart)
+    └── Docker.kt                     # runnable Docker example (gradlew exampleDocker)
 ```
 
 ### Why `KtJson.java`?
@@ -151,6 +154,90 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 `fs_write_stream`) hold one connection for the duration of the stream: an
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
+
+## Examples
+
+Two runnable programs in `examples/`, compiled in their own `examples` source
+set (not part of the published jar) and run by Gradle tasks:
+
+- `examples/Quickstart.kt` (`exampleQuickstart`) — create an Alpine sandbox,
+  exec, write/read a file, read the last 5 log lines, stop, remove.
+- `examples/Docker.kt` (`exampleDocker`) — create a sandbox with
+  `docker: {enabled: true}`, wait for `dockerd` (`docker info`, every 3 s, up
+  to 180 s), run `docker run --rm --network host hello-world`, stop, remove.
+
+The endpoint is passed with Gradle's `--args` (use an absolute path: the task
+runs in `sdk/kotlin`) or `NANOSB_SOCKET`. A failing example makes the Gradle
+task fail (`finished with non-zero exit value 1`).
+
+macOS / Linux:
+
+```sh
+sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleQuickstart          # managed helper
+sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleQuickstart --args="/path/to/helper.sock"
+NANOSB_SOCKET=/path/to/helper.sock sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleDocker
+```
+
+Windows (PowerShell):
+
+```powershell
+sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleQuickstart
+sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleQuickstart --args="C:\path\to\helper.sock"
+$env:NANOSB_SOCKET = "C:\path\to\helper.sock"; sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleDocker
+```
+
+Environment:
+
+| Variable | Meaning |
+|---|---|
+| `NANOSB_SOCKET` | helper endpoint to connect to when no argument is given |
+| `NANOSB_EXAMPLE_IMAGE` | quickstart image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | docker image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE` | `ManagedRuntime` lookup/provisioning (see below) |
+
+With an endpoint (argument or `NANOSB_SOCKET`) the example connects to that
+helper (`mode: connect <path>`); otherwise it starts its own helper with
+`ManagedRuntime` (`mode: managed <path>`) and stops it at the end. On Windows
+the endpoint is the helper's endpoint *path* (for example
+`C:\Users\me\AppData\Local\Temp\nanosb-...\helper.sock`), which names its
+named pipe. Exit code: `0` on success (last line `OK`), `1` on any failure
+(the error is printed to stderr; the sandbox is removed and a managed helper
+stopped in every case), `2` when `docker` finds no `docker` capability.
+
+Expected quickstart output (managed mode; capabilities shortened):
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-kotlin-4242 (running)
+exec exit=0
+  | hello from kotlin SDK
+  | Linux x86_64
+fs read: written by the kotlin SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected docker output:
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker
+created example-docker-kotlin-4242 (running)
+dockerd ready after 12 s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
 
 ## Managing a real sandbox (`ManagedRuntime`)
 

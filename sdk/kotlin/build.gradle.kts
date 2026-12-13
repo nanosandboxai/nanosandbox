@@ -37,6 +37,12 @@ sourceSets {
         compileClasspath += sourceSets["main"].output + sourceSets["javaSdk"].output + configurations["runtimeClasspath"]
         runtimeClasspath += output + compileClasspath
     }
+    // Runnable examples (examples/*.kt); not part of the published jar.
+    create("examples") {
+        kotlin.srcDirs("examples")
+        compileClasspath += sourceSets["main"].output + sourceSets["javaSdk"].output + configurations["runtimeClasspath"]
+        runtimeClasspath += output + compileClasspath
+    }
 }
 
 dependencies {
@@ -69,6 +75,21 @@ tasks.register<JavaExec>("conformance") {
     workingDir = layout.projectDirectory.dir("../..").asFile
     val harness = System.getenv("NANOSB_CONFORMANCE_BIN") ?: defaultHarness
     environment("NANOSB_CONFORMANCE_BIN", harness)
+}
+
+// Examples: `gradlew exampleQuickstart` / `gradlew exampleDocker`. The helper
+// endpoint is `--args="<socket>"` (an absolute path; or NANOSB_SOCKET); with
+// neither, the example starts its own helper with ManagedRuntime.
+for ((task, main) in listOf(
+    "exampleQuickstart" to "nanosandbox.examples.quickstart.QuickstartKt",
+    "exampleDocker" to "nanosandbox.examples.docker.DockerKt",
+)) {
+    tasks.register<JavaExec>(task) {
+        group = "examples"
+        description = "Runs examples/${task.removePrefix("example")}.kt [--args=\"<socket>\"]."
+        mainClass.set(main)
+        classpath = sourceSets["examples"].runtimeClasspath
+    }
 }
 
 publishing {

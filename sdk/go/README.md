@@ -36,6 +36,9 @@ sdk/go/
 ├── tests/
 │   ├── client_test.go     # unit tests + fake NDJSON helper
 │   └── hello_test.go      # handshake, dial, live-helper check
+├── examples/
+│   ├── quickstart/main.go # runnable: create, exec, fs, logs, stop, remove
+│   └── docker/main.go     # runnable: Docker-in-VM hello-world
 └── conformance/
     └── run.go             # conformance driver
 ```
@@ -261,6 +264,88 @@ missing it runs `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo
 configuration and version pinning, then starts `nanosb-runtime.exe serve
 --socket <temp dir>\helper.sock`, waits for the endpoint file and kills the
 helper on `Close`. No administrator rights are needed.
+
+## Examples
+
+Two runnable `main` packages live in [`examples/`](examples/). They import the
+SDK through this module (`github.com/nanosandboxai/nanosandbox/sdk/go/nanosandbox`),
+so they run from a checkout with no extra setup. Run them from the repository
+root (the root `go.work` resolves the module), or from `sdk/go` as
+`go run ./examples/quickstart`.
+
+| Example | What it does |
+| --- | --- |
+| `quickstart` | creates an Alpine microVM, runs `sh -c`, writes and reads back `/tmp/example.txt`, fetches the last 5 log lines, stops and removes it |
+| `docker` | creates a microVM with Docker enabled, waits up to 180 s for `dockerd` (`docker info` every 3 s), runs `docker run --rm --network host hello-world` |
+
+macOS / Linux:
+
+```bash
+go run ./sdk/go/examples/quickstart                            # start a helper with StartRuntime
+go run ./sdk/go/examples/quickstart ~/.nanosandbox/helper.sock  # or use a running helper
+go run ./sdk/go/examples/docker
+```
+
+Windows (PowerShell):
+
+```powershell
+go run .\sdk\go\examples\quickstart
+go run .\sdk\go\examples\quickstart C:\Temp\nb\helper.sock
+go run .\sdk\go\examples\docker
+```
+
+Environment:
+
+- `NANOSB_SOCKET` — helper endpoint when no argument is given. With neither,
+  the example starts its own helper with `StartRuntime` (so the
+  `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE`, …
+  settings above apply) and stops it at the end.
+- `NANOSB_EXAMPLE_IMAGE` — quickstart image (default
+  `docker.io/library/alpine:latest`).
+- `NANOSB_DOCKER_IMAGE` — docker example image (default
+  `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`).
+
+Expected output of `quickstart` (the pid, capabilities, `uname` and log
+lines vary):
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-go-12345 (running)
+exec exit=0
+  | hello from go SDK
+  | Linux aarch64
+fs read: written by the go SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected output of `docker`:
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker,docker_bridge
+created example-docker-go-12345 (running)
+dockerd ready after 12 s
+docker run exit=0
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  | ...
+stopped
+removed
+OK
+```
+
+Both exit 0 on success and print `error: <message>` with exit code 1 on any
+failure; the sandbox is force-removed and a managed helper stopped either way.
+`docker` prints `docker capability not advertised by this helper` and exits
+2 when the helper does not offer Docker. `go run` reports a non-zero exit of
+the program as `exit status N` and itself exits 1; build the example
+(`go build -o docker ./sdk/go/examples/docker`) to see the exact exit code.
 
 ## Headless code agents
 

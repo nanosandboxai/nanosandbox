@@ -215,6 +215,85 @@ $env:NANOSB_HELPER_SOCKET = "C:\Temp\nb\helper.sock"
 node --test sdk/typescript/tests/windows-helper.test.mjs   # prints first vs. cached connect latency
 ```
 
+## Examples
+
+Two runnable programs live in [`examples/`](examples/). They import the SDK by
+relative path (`../nanosandbox/index.mjs`), so they run from a checkout with no
+install step; they are not part of the npm package. Run them from the
+repository root.
+
+| Example | What it does |
+| --- | --- |
+| `quickstart.mjs` | creates an Alpine microVM, runs `sh -c`, writes and reads back `/tmp/example.txt`, fetches the last 5 log lines, stops and removes it |
+| `docker.mjs` | creates a microVM with Docker enabled, waits up to 180 s for `dockerd` (`docker info` every 3 s), runs `docker run --rm --network host hello-world` |
+
+macOS / Linux:
+
+```bash
+node sdk/typescript/examples/quickstart.mjs                            # start a helper with ManagedRuntime
+node sdk/typescript/examples/quickstart.mjs ~/.nanosandbox/helper.sock  # or use a running helper
+node sdk/typescript/examples/docker.mjs
+```
+
+Windows (PowerShell):
+
+```powershell
+node sdk\typescript\examples\quickstart.mjs
+node sdk\typescript\examples\quickstart.mjs C:\Temp\nb\helper.sock
+node sdk\typescript\examples\docker.mjs
+```
+
+Environment:
+
+- `NANOSB_SOCKET` — helper endpoint when no argument is given. With neither,
+  the example starts its own helper with `ManagedRuntime` (so the
+  `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE`, …
+  settings above apply) and stops it at the end.
+- `NANOSB_EXAMPLE_IMAGE` — quickstart image (default
+  `docker.io/library/alpine:latest`).
+- `NANOSB_DOCKER_IMAGE` — docker example image (default
+  `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`).
+
+Expected output of `quickstart.mjs` (the pid, capabilities, `uname` and log
+lines vary):
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-ts-12345 (running)
+exec exit=0
+  | hello from ts SDK
+  | Linux aarch64
+fs read: written by the ts SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected output of `docker.mjs`:
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker,docker_bridge
+created example-docker-ts-12345 (running)
+dockerd ready after 12 s
+docker run exit=0
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  | ...
+stopped
+removed
+OK
+```
+
+Both exit 0 on success and print `error: <message>` with exit code 1 on any
+failure; the sandbox is force-removed and a managed helper stopped either way.
+`docker.mjs` prints `docker capability not advertised by this helper` and exits
+2 when the helper does not offer Docker.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -275,6 +354,9 @@ sdk/typescript/
 │   ├── e2e.test.mjs        # opt-in: live microVM (NANOSB_E2E=1)
 │   ├── endpoint.mjs        # test support: serve an endpoint on every OS
 │   └── fake-checker.mjs    # test stand-in for pipe-identity.ps1
+├── examples/
+│   ├── quickstart.mjs      # runnable: create, exec, fs, logs, stop, remove
+│   └── docker.mjs          # runnable: Docker-in-VM hello-world
 └── conformance/
     └── run.mjs             # conformance driver
 ```

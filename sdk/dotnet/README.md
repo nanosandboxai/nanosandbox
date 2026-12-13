@@ -39,10 +39,13 @@ sdk/dotnet/
 ├── tests/
 │   ├── JsonTest.cs                  # unit tests (JSON round-trip)
 │   └── E2ETest.cs                   # opt-in live microVM smoke
-└── conformance/
-    ├── conformance.csproj           # exe
-    ├── Run.cs                       # conformance driver
-    └── Driver.cs                    # step dispatch + assert evaluation
+├── conformance/
+│   ├── conformance.csproj           # exe
+│   ├── Run.cs                       # conformance driver
+│   └── Driver.cs                    # step dispatch + assert evaluation
+└── examples/
+    ├── Quickstart/                  # runnable example (Quickstart.csproj + Program.cs)
+    └── Docker/                      # runnable Docker example (Docker.csproj + Program.cs)
 ```
 
 ## Quickstart (complete program)
@@ -131,6 +134,87 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 `metrics_stream`, `fs_write_stream`) hold one connection for the stream: an
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
+
+## Examples
+
+Two runnable console projects in `examples/` that reference
+`nanosandbox/Nanosandbox.csproj` (they are excluded from `dotnet.csproj` and
+are not packed):
+
+- `examples/Quickstart` — create an Alpine sandbox, exec, write/read a file,
+  read the last 5 log lines, stop, remove.
+- `examples/Docker` — create a sandbox with `docker: {enabled: true}`, wait for
+  `dockerd` (`docker info`, every 3 s, up to 180 s), run
+  `docker run --rm --network host hello-world`, stop, remove.
+
+macOS / Linux:
+
+```sh
+dotnet run --project sdk/dotnet/examples/Quickstart                  # managed helper
+dotnet run --project sdk/dotnet/examples/Quickstart -- /path/to/helper.sock
+NANOSB_SOCKET=/path/to/helper.sock dotnet run --project sdk/dotnet/examples/Docker
+```
+
+Windows (PowerShell):
+
+```powershell
+dotnet run --project sdk\dotnet\examples\Quickstart
+dotnet run --project sdk\dotnet\examples\Quickstart -- C:\path\to\helper.sock
+$env:NANOSB_SOCKET = "C:\path\to\helper.sock"; dotnet run --project sdk\dotnet\examples\Docker
+```
+
+Environment:
+
+| Variable | Meaning |
+|---|---|
+| `NANOSB_SOCKET` | helper endpoint to connect to when no argument is given |
+| `NANOSB_EXAMPLE_IMAGE` | quickstart image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | docker image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE` | `ManagedRuntime` lookup/provisioning (see below) |
+
+With an endpoint (argument or `NANOSB_SOCKET`) the example connects to that
+helper (`mode: connect <path>`); otherwise it starts its own helper with
+`ManagedRuntime` (`mode: managed <path>`) and stops it at the end. On Windows
+the endpoint is the helper's endpoint *path* (for example
+`C:\Users\me\AppData\Local\Temp\nanosb-...\helper.sock`), which names its
+named pipe. Exit code: `0` on success (last line `OK`), `1` on any failure
+(the error is printed to stderr; the sandbox is removed and a managed helper
+stopped in every case), `2` when `docker` finds no `docker` capability.
+
+Expected quickstart output (managed mode; capabilities shortened):
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-dotnet-4242 (running)
+exec exit=0
+  | hello from dotnet SDK
+  | Linux x86_64
+fs read: written by the dotnet SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected docker output:
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker
+created example-docker-dotnet-4242 (running)
+dockerd ready after 12 s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
 
 ## Managing a real sandbox (`ManagedRuntime`)
 
