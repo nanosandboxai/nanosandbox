@@ -4,27 +4,27 @@
 //! without this every open (Start, Restart, Recreate, a reconnect, a pane
 //! restored after a relaunch) would start the agent on a new conversation
 //! although its last one is still on disk. At `pty_open`, when the pane's
-//! agent has a conversation saved ([`has_conversation`]), its command gets
-//! the agent's own "continue the latest conversation" flag
-//! ([`resume_args`]). The flags are added only with a detected
-//! conversation: several agents exit when there is none to continue
-//! (Claude Code, Goose, Cursor, Oh My Claude).
+//! agent has a conversation saved ([`has_conversation`]: one the
+//! conversation picker lists, [`crate::sessions`]), its command gets the
+//! agent's own "continue the latest conversation" flag ([`resume_args`]).
+//! The flags are added only with a detected conversation: several agents
+//! exit when there is none to continue (Claude Code, Goose, Cursor, Oh My
+//! Claude). A conversation chosen in the picker is opened by id instead
+//! ([`resume_by_id_command`], checked by [`resume_by_id`]).
 //!
-//! Where each agent keeps its conversations (pinned image versions):
-//!
-//! | agent | flag | store |
-//! |---|---|---|
-//! | claude | `--continue` | `state/.claude/projects/<cwd key>/*.jsonl` |
-//! | codex | `resume --last` (subcommand) | `state/.codex/sessions/**/rollout-*.jsonl` |
-//! | gemini | `--resume latest` | `state/.gemini/tmp/*/chats/*` |
-//! | opencode | `--continue` | `state/.local_share_opencode/opencode.db` |
-//! | goose | `session --resume` | `state/.local_share_goose/sessions/sessions.db` |
-//! | cursor | `--continue` | `state/.cursor/chats/<md5(cwd)>/*` |
-//! | crush | `--continue` | `<project clone>/.crush/crush.db` |
-//! | oh-my-openagent | `-c` | `state/.omo/agent/sessions/*/*.jsonl` |
-//! | oh-my-codex | `resume --last` after `--direct` | as codex |
-//! | oh-my-claude | `launch --continue` | as claude |
-//! | aider | none (no real session) | |
+//! | agent | continue flag | resume-by-id flag | store |
+//! |---|---|---|---|
+//! | claude | `--continue` | `--resume <id>` | `state/.claude/projects/<cwd key>/*.jsonl` |
+//! | codex | `resume --last` (subcommand) | `resume <id>` | `state/.codex/sessions/**/rollout-*.jsonl` |
+//! | gemini | `--resume latest` | `--resume <id>` | `state/.gemini/tmp/*/chats/*` |
+//! | opencode | `--continue` | `--session <id>` | `state/.local_share_opencode/opencode.db` |
+//! | goose | `session --resume` (in-guest check) | `session --resume --session-id <id>` | `state/.local_share_goose/sessions/sessions.db` |
+//! | cursor | `--continue` | `--resume <id>` | `state/.cursor/chats/<md5(cwd)>/*` |
+//! | crush | `--continue` | `--session <id>` | `<project clone>/.crush/crush.db` |
+//! | oh-my-openagent | `-c` | `--session <id>` | `state/.omo/agent/sessions/*/*.jsonl` |
+//! | oh-my-codex | `resume --last` after `--direct` | `resume <id>` after `--direct` | as codex |
+//! | oh-my-claude | `launch --continue` | `launch --resume <id>` | as claude |
+//! | aider | none (no real session) | none | |
 //!
 //! The cwd is the sandbox's `workdir` (`config.json`, default the guest
 //! home); the project clone is the host folder mounted there

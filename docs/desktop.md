@@ -1706,23 +1706,47 @@ then "Continuing the last conversation · <its latest line>").
 
 A pane's command is saved once (`desktop-pane.json`), but every open
 continues the agent's last conversation when one is saved
-(`desktop/src-tauri/src/resume.rs`): at `pty_open` the core looks for the
-agent's conversation store and, when it holds one, inserts the agent's own
+(`desktop/src-tauri/src/resume.rs`): at `pty_open` the core asks the
+conversation readers (`desktop/src-tauri/src/sessions.rs`, the same ones the
+[conversation picker](#conversations) lists) whether the workdir has a
+conversation with a user message, and when it has, inserts the agent's own
 continue-latest flag where that agent takes it (`resume::resume_args`):
 
-| Agent | Flag | Conversation looked for (in the workdir) |
+| Agent | Continue flag | Resume-by-id flag |
 |---|---|---|
-| Claude Code | `claude --continue …` | `<sandbox>/state/.claude/projects/<cwd key>/*.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) with a user message (`"type":"user"`) in the first 64 KB of one of the newest five |
-| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` whose session meta (the first line, read up to 64 KB; its `"cwd"` field found in the text, not parsed whole) is the workdir (the newest 20 read) |
-| Gemini CLI | `gemini --resume latest …` | `state/.gemini/tmp/<slug>/chats/` not empty, for the slug whose `.project_root` is the workdir |
-| OpenCode | `opencode --continue …` | `state/.local_share_opencode/opencode.db` (the file only; with none to continue it starts fresh) |
-| Goose | `sh -c '<check> <configure script>' sh goose session`: the check runs `goose session list --format json` in the guest and adds `--resume` only when it lists a `"session_type": "user"` session (any spacing) | `state/.local_share_goose/sessions/sessions.db` (picks the resume-capable wrapper; goose itself decides) |
-| Cursor | `cursor-agent --continue …` | `state/.cursor/chats/<md5(workdir)>/` not empty |
-| Crush | `crush --continue …` (Git-repo panes only) | `<project clone>/.crush/crush.db` (the folder mounted at the workdir, from `deploy.json`) |
-| Oh My OpenAgent | `omo -c …` | `state/.omo/agent/sessions/--<workdir, leading / dropped, / \ : as ->--/*.jsonl` |
-| Oh My Codex | `omx --direct resume --last …` (omx drops `--direct` and passes the rest to codex) | as Codex |
-| Oh My Claude | `omc launch --continue …` | as Claude Code |
-| Aider | none: it keeps no session (only a chat history file) | |
+| Claude Code | `claude --continue …` | `claude --resume <id> …` |
+| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `… sh codex resume <id> …` |
+| Gemini CLI | `gemini --resume latest …` | `gemini --resume <id> …` |
+| OpenCode | `opencode --continue …` | `opencode --session <id> …` |
+| Goose | `sh -c '<check> <configure script>' sh goose session`: the check runs `goose session list --format json` in the guest and adds `--resume` only when it lists a `"session_type": "user"` session (any spacing) | `sh -c '<configure script>' sh goose session --resume --session-id <id>` (no check: the id is known) |
+| Cursor | `cursor-agent --continue …` | `cursor-agent --resume <id> …` |
+| Crush | `crush --continue …` (Git-repo panes only) | `crush --session <id> …` (Git-repo panes only) |
+| Oh My OpenAgent | `omo -c …` | `omo --session <id> …` |
+| Oh My Codex | `omx --direct resume --last …` (omx drops `--direct` and passes the rest to codex) | `omx --direct resume <id> …` |
+| Oh My Claude | `omc launch --continue …` | `omc launch --resume <id> …` |
+| Aider | none: it keeps no session (only a chat history file) | none |
+
+Where each agent keeps its conversations (`sessions.rs`; "verified" means
+checked against a live store of the pinned image, the others are read
+defensively and give an empty list rather than an error):
+
+| Agent | Store (in the sandbox folder unless noted) | Id · title | Verified |
+|---|---|---|---|
+| Claude Code, Oh My Claude | `state/.claude/projects/<cwd key>/<id>.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) | file stem · `custom-title`, else `ai-title`, else `summary`, else the first prompt | yes |
+| Gemini CLI | `state/.gemini/tmp/<slug>/chats/session-*.jsonl` for the slug whose `.project_root` is the workdir (older `.json` best effort) | `sessionId` · `summary`, else the first prompt (a `<session_context>` block is not one) | yes |
+| Oh My OpenAgent | `state/.omo/agent/sessions/--<workdir, leading / dropped, / \ : as ->--/<ts>_<id>.jsonl` | first line's `id` · `session_info` name, else the first prompt | store yes, user lines best effort |
+| OpenCode | `state/.local_share_opencode/opencode.db`, table `session_v2` (`directory` = workdir, no `parent_id`, not archived) with a `user` row in `session_message` | `id` · `title` | yes |
+| Goose | `state/.local_share_goose/sessions/sessions.db`, table `sessions` (`working_dir` = workdir, `session_type` user) with a user row in `messages` | `id` · `name` (not the default "New session"), else `description`, else the first prompt | yes |
+| Codex, Oh My Codex | `state/.codex/sessions/**/rollout-*.jsonl` whose session meta (first line) has the workdir as `cwd`; prompts from `event_msg` `user_message` (else user `response_item`s that are not context) | meta `payload.id` · `session_index.jsonl` thread name, else the first prompt | no |
+| Cursor | `state/.cursor/chats/<md5(workdir)>/<chat id>/store.db` | folder name · `meta` table `name` (hex JSON) | no |
+| Crush | `<project clone>/.crush/crush.db`, table `sessions` (top level, `message_count` > 0) | `id` · `title` | no |
+
+SQLite stores are opened read-only (never written) with a 200 ms busy
+timeout. Conversations without a user message (an agent started and left)
+count for neither the picker nor the continue flag, so an OpenCode database
+alone, or a Gemini chat holding only its `<session_context>`, no longer
+continues anything. Goose keeps its may-continue rule: its database file is
+enough on the host, and its wrapper asks goose in the guest.
 
 The workdir is `config.json`'s `workdir` (default `/home/developer`). The
 flag is added only with a conversation found: Claude Code, Goose, Cursor
@@ -1737,7 +1761,8 @@ Folder-mode pane never continues: its store would be in your own folder,
 not one this sandbox made. `PtyHandle.resumed` says the open continues;
 `PtyHandle.resume_uncertain` that it only may (Goose, whose wrapper asks
 goose): its step then reads "Continuing the last conversation if there is
-one".
+one". `PtyHandle.resumed_by_id` says it opens a conversation chosen in the
+picker: the step reads "Opening the chosen conversation".
 
 A continued conversation the agent cannot open falls back once: when a
 `resumed` session exits with an error within 10 s, before its agent was
@@ -1745,10 +1770,12 @@ ready, the terminal asks for a new conversation and reopens fresh, and a
 notification says "<agent> exited (code N) while continuing the last
 conversation" ("Started a new one."). That open does not continue, so it
 never loops. Not for Goose (it only may continue), not on exit 130
-(Ctrl-C), and not once you typed into the session (the terminal's own
-escape-sequence reports do not count). A continued agent that exits with an
-error otherwise is notified with the same title and a **Start new
-conversation** action (`nsb-terminal.ts`).
+(Ctrl-C), not once you typed into the session (the terminal's own
+escape-sequence reports do not count), and never for a conversation chosen
+in the picker: that one is shown as a warning, "<agent> exited (code N)
+while opening the chosen conversation", with a **Start new conversation**
+action. A continued agent that exits with an error otherwise is notified
+with the same title and action (`nsb-terminal.ts`).
 
 What continues: **Start**, **Restart**, a reconnect (`/reconnect`, after a
 runtime restart or a dropped terminal), a pane restored after a relaunch and
@@ -1759,22 +1786,48 @@ on a new one; Aider never continues one. **Remove** deletes the sandbox
 folder and the conversations in its `state/`; Crush's, in the project
 clone, go with the clone (a Folder-mode pane's folder is never touched).
 
-A new conversation instead, once: the pane menu's **New conversation** (a
-pane whose sandbox runs; `pane_new_conversation`, then the terminal
-reopens on an empty screen) and the stopped view's **Start new
-conversation** (outline, after Start; `pane_start` with
-`freshConversation`). Both are offered only where the core can continue a
-conversation: `Pane.resumable` (`resume::can_continue`: the pane command is
-its agent's own with a continue flag; not Aider, a shell, a custom command,
-or Crush in Folder mode), read once per sandbox for the snapshot the
-WebView gets (`Workspace::ui_snapshot`). The request is kept per pane
-(`PtyPanes`) and used up by the open that reaches the agent
-(`commands::pty::with_fresh`); an open that fails keeps it, so an automatic
-reconnect (a lost terminal, a runtime restart) still opens fresh. A failed
-start and closing the pane's terminal (`pty_close`) drop it. The next open
-continues again. The old
-conversation stays on disk, so the agent's own resume picker still lists
-it.
+Another conversation instead, once: the pane menu's **New conversation**
+(a pane whose sandbox runs; `pane_new_conversation`, then the terminal
+reopens on an empty screen), a conversation chosen in the pane's
+**Conversations** (`pane_resume_session`), and the stopped view's Start
+menu (**New conversation**: `pane_start` with `freshConversation`;
+**Choose conversation**: `pane_start` with `sessionId`). They are offered
+only where the core can continue a conversation: `Pane.resumable`
+(`resume::can_continue`: the pane command is its agent's own with a
+continue flag; not Aider, a shell, a custom command, or Crush in Folder
+mode), read once per sandbox for the snapshot the WebView gets
+(`Workspace::ui_snapshot`). The request (`resume::Conversation`: Continue,
+Fresh or Resume(id)) is kept per pane (`PtyPanes`) and used up by the open
+that reaches the agent (`commands::pty::with_request`); an open that fails
+keeps it, so an automatic reconnect (a lost terminal, a runtime restart)
+still opens what was asked for. A failed start and closing the pane's
+terminal (`pty_close`) drop it. A chosen id is checked when the terminal
+opens (`resume::resume_by_id`: it matches `^[A-Za-z0-9_.-]{1,128}$` and the
+readers still list it, else the open fails with "That conversation is no
+longer saved in this sandbox." and the request is dropped, never replaced
+by another conversation); `pane_start` checks it before the sandbox
+starts. The next open continues the latest again. The old conversation
+stays on disk, so the agent's own resume picker still lists it.
+
+#### Conversations
+
+The pane menu's **Conversations** (an agent pane that can resume one by
+id, `resume::can_resume_by_id`) and the stopped view's **Choose
+conversation** open a kit sheet (`nsb-conversations.ts`, sketch 1f):
+*Conversations* with **New conversation** at the top right, the note
+"Switching restarts the agent in this pane. Your current conversation stays
+saved." ("Resume starts the sandbox on that conversation." for a stopped
+pane), then one row per conversation from `pane_sessions` (`SessionList`:
+`sessions` newest first, at most 200; `current`; `supported`): its title
+(one line, at most 80 characters; *Untitled* without one), a *Current* chip
+on the one the pane runs (best effort: the id it resumed, else the newest
+once it continued, else the newest changed since a new one started), the
+time ("3 min ago", "yesterday", "Dec 3") and the message count when the
+store keeps one, and **Resume** at the row's right end (off on the current
+one). It loads with skeleton rows and says "No saved conversations in this
+sandbox yet." when there are none. Resume closes the sheet and reopens the
+terminal on that conversation (a stopped pane: starts its sandbox on it).
+Titles are your own text: the app shows them and never logs them.
 
 The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to
@@ -1905,8 +1958,10 @@ non-zero exit and no recorded failure, the VM's last two lines in its
 `supervisor.log`. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
-**Start new conversation** (an agent pane that can continue one; see
-[Conversation resume](#conversation-resume)), **Recreate** (when the *Apply and recreate* rules allow it; asks first),
+for an agent pane that can continue one, a menu beside Start with
+**Continue last conversation**, **New conversation** and **Choose
+conversation** (see [Conversation resume](#conversation-resume) and
+[Conversations](#conversations)), **Recreate** (when the *Apply and recreate* rules allow it; asks first),
 **Show log** and **Close pane**. **Start** is offered only when the sandbox
 can be started again (`startable`, `stopped::startable`): it once ran (its
 supervisor wrote `deploy.json`) and every mount in it still exists

@@ -350,8 +350,21 @@ clone) and always in a pane that works in your folder (Folder mode). If the
 agent can't open its last conversation, the pane starts a new one and
 tells you. Removing a sandbox deletes its conversations. To start a new
 conversation instead, choose *New conversation* in the pane's menu, or
-*Start new conversation* on a stopped pane; the next start continues
-again. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
+open the menu beside *Start* on a stopped pane and choose *New
+conversation*; the next start continues again.
+
+To go back to an older conversation, choose *Conversations* in the pane's
+menu (or *Choose conversation* in the menu beside a stopped pane's
+*Start*). It lists the agent's saved conversations in this sandbox, newest
+first: the agent's title for it (or your first message), when it last
+changed, how many messages it has when the agent records that, and
+*Current* on the one the pane runs. *Resume* restarts the agent in the
+pane on that conversation (on a stopped pane, it starts the sandbox on
+it); *New conversation* at the top starts a fresh one. Your current
+conversation stays saved. Conversations you never typed into are not
+listed. If the chosen conversation can't be opened (it was deleted, or the
+agent exits while opening it), the pane tells you and does not start a new
+one by itself. Aider keeps no conversations, so it has no list. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
 below it. If start-up fails, the failing step is marked in red, the reason
 is shown in plain words (for example "The VM could not start:
 libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*
