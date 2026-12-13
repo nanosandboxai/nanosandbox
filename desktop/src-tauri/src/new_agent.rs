@@ -507,11 +507,12 @@ pub fn agent_env(
 /// Why `--use-env` keys the app can't find refuse a create (the sheet
 /// says the same: `missingKeysMessage` in `desktop/src/new-agent.ts`).
 pub fn missing_keys_message(keys: &[&str]) -> String {
-    format!(
-        "environment key(s) not found in the app's environment, login shell or secret store: {}",
-        keys.join(", ")
-    )
+    format!("{MISSING_KEYS_PREFIX}: {}", keys.join(", "))
 }
+
+/// The start of [`missing_keys_message`].
+pub const MISSING_KEYS_PREFIX: &str =
+    "environment key(s) not found in the app's environment, login shell or secret store";
 
 /// Why the env file can't be used (the same refusal [`agent_env`] gives
 /// on Create), or `None` when it reads.

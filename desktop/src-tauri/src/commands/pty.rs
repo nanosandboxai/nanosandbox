@@ -43,7 +43,7 @@ pub const DEFAULT_PANE_COMMAND: (&str, &[&str]) = ("/bin/sh", &["-l"]);
 pub struct PtyHandle {
     pub pane_id: u32,
     /// The display name of the agent this session starts (its pane command,
-    /// [`PANE_COMMAND_FILE`]); `None` for the plain login shell. Every open
+    /// [`PANE_COMMAND_FILE`]); `None` for a shell ([`is_shell`]). Every open
     /// starts the command anew, so the WebView waits for this agent to be
     /// ready before it shows the terminal ([`session_agent`]).
     pub agent: Option<String>,
@@ -121,22 +121,23 @@ pub fn pane_command(sandbox_dir: &Path) -> Result<PaneCommand, ApiError> {
     }
 }
 
-/// Whether `cmd` is the plain login shell ([`DEFAULT_PANE_COMMAND`]).
-pub fn is_login_shell(cmd: &PaneCommand) -> bool {
-    cmd.program == DEFAULT_PANE_COMMAND.0
-        && cmd
-            .args
-            .iter()
-            .map(String::as_str)
-            .eq(DEFAULT_PANE_COMMAND.1.iter().copied())
+/// Shells a pane command may run instead of an agent (by file name).
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash"];
+
+/// Whether `cmd` runs a shell ([`DEFAULT_PANE_COMMAND`], or any of
+/// [`SHELLS`] with any arguments): a shell pane, no agent to wait for.
+pub fn is_shell(cmd: &PaneCommand) -> bool {
+    Path::new(&cmd.program)
+        .file_name()
+        .is_some_and(|n| SHELLS.contains(&n.to_string_lossy().as_ref()))
 }
 
 /// The display name of the agent a session running `cmd` starts, for a pane
-/// whose agent is `agent` (its `/add` name): `None` for the login shell;
+/// whose agent is `agent` (its `/add` name): `None` for a shell ([`is_shell`]);
 /// else the agent's product name, or the program's file name when the pane
 /// names no agent.
 pub fn session_agent(cmd: &PaneCommand, agent: Option<&str>) -> Option<String> {
-    if is_login_shell(cmd) {
+    if is_shell(cmd) {
         return None;
     }
     Some(match agent {
@@ -735,11 +736,20 @@ mod tests {
             session_agent(&cmd("claude", &["--continue"]), Some("claude")).as_deref(),
             Some("Claude Code")
         );
-        // A shell with other arguments is a command of its own.
-        assert_eq!(
-            session_agent(&cmd("/bin/sh", &["-c", "run-agent"]), None).as_deref(),
-            Some("sh")
-        );
+        // Any common shell, with any arguments, is a shell pane (no agent to wait for).
+        for (program, args) in [
+            ("/bin/sh", &["-c", "run-agent"][..]),
+            ("/bin/bash", &["-l"][..]),
+            ("zsh", &[][..]),
+            ("/usr/bin/fish", &["--login"][..]),
+            ("/bin/dash", &[][..]),
+        ] {
+            assert_eq!(
+                session_agent(&cmd(program, args), Some("claude")),
+                None,
+                "{program}"
+            );
+        }
         assert_eq!(
             session_agent(&cmd("/usr/local/bin/goose", &["session"]), None).as_deref(),
             Some("goose")

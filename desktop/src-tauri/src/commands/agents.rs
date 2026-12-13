@@ -285,7 +285,8 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
     let req = retry_req(record.req, &sandbox, branch);
-    let (mut prepared, status) = prepare_create(app, &req, Some((id, sandbox.as_str())))?;
+    let (mut prepared, status) =
+        prepare_create(app, &req, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
     prepared.resume_branch = true;
     if record.leftover {
         let killer = ProtocolKiller::new(status.helper_socket.clone());
@@ -305,6 +306,25 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     spawn_create(app, id, prepared, status, move |app, name, ok| {
         created(app, id, name, ok, &req, started_ms)
     })
+}
+
+/// A Retry's refusal: one for `--use-env` keys the app can't find also says
+/// how to go on (a Retry sends the same request, names included); any
+/// other is passed on as it is.
+pub fn retry_refusal(err: ApiError) -> ApiError {
+    if !err
+        .message
+        .starts_with(crate::new_agent::MISSING_KEYS_PREFIX)
+    {
+        return err;
+    }
+    ApiError::new(
+        err.code,
+        format!(
+            "{}. Retry sends the same request, so it fails again until the app finds the key (set it in Settings → Provider keys); or close the pane and create the sandbox again without it.",
+            err.message
+        ),
+    )
 }
 
 /// Remove the stopped sandbox folder a failed create of `sandbox` left
@@ -584,6 +604,35 @@ pub async fn project_status(project: String) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_refused_for_a_missing_use_env_key_says_how_to_go_on() {
+        let missing = ApiError::new(
+            ApiErrorCode::Conflict,
+            crate::new_agent::missing_keys_message(&["NOPE_KEY"]),
+        );
+        let err = retry_refusal(missing);
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(
+            err.message.starts_with("environment key(s) not found"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("Retry sends the same request"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message
+                .contains("close the pane and create the sandbox again"),
+            "{}",
+            err.message
+        );
+        // Any other refusal is passed on as it is.
+        let other = ApiError::new(ApiErrorCode::Conflict, "name in use");
+        assert_eq!(retry_refusal(other).message, "name in use");
+    }
 
     struct Killer(std::sync::Mutex<Vec<String>>, ApiErrorCode);
 
