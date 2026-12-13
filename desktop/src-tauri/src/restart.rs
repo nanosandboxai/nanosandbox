@@ -32,25 +32,46 @@ fn restarting() -> PaneStatus {
     }
 }
 
+/// What [`requested_restart`] needs from the app.
+pub struct RestartHooks<'a> {
+    /// Tell the UI the workspace changed.
+    pub changed: &'a dyn Fn(),
+    /// After a failed request: whether it was truly refused (the old run
+    /// still runs, the restart never began).
+    pub refused: &'a dyn Fn() -> bool,
+    /// Panes a failed request that did begin leaves Restarting: watch the
+    /// sandbox and [`finish`] them.
+    pub watch_later: &'a dyn Fn(Vec<(u32, PaneStatus)>),
+}
+
 /// `sandbox`'s panes show Restarting ([`Workspace::begin_transition`]) and
-/// `changed` tells the UI before `restart` is sent. A failed request gives
-/// them their earlier status back (the caller reports the error). On
-/// success the panes are returned for [`finish`].
+/// the UI is told before `restart` is sent. On success the panes are
+/// returned for [`finish`]. A failed request is returned for the caller to
+/// report; if it was truly refused the panes get their earlier status back,
+/// else (its VM was already stopped: a failed boot, a reply that timed out,
+/// a stop meanwhile) they stay Restarting and go to `watch_later`.
 pub fn requested_restart<T>(
     ws: &Workspace,
     sandbox: &str,
-    changed: &dyn Fn(),
+    hooks: &RestartHooks<'_>,
     restart: impl FnOnce() -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
     let panes = ws.begin_transition(sandbox, restarting());
     if !panes.is_empty() {
-        changed();
+        (hooks.changed)();
     }
     match restart() {
         Ok(v) => Ok((v, panes)),
         Err(e) => {
-            if ws.end_transition(&panes, &restarting(), |before| before.clone()) {
-                changed();
+            if panes.is_empty() {
+                return Err(e);
+            }
+            if (hooks.refused)() {
+                if ws.end_transition(&panes, &restarting(), |before| before.clone()) {
+                    (hooks.changed)();
+                }
+            } else {
+                (hooks.watch_later)(panes);
             }
             Err(e)
         }
@@ -79,26 +100,91 @@ pub enum RestartPoll {
 }
 
 /// Where a restart of the run that started at `before` (`None`: none was
-/// running) is: a new run (`started_at` changed) that is `running`
-/// (supervisor answering) is back; one that is stopped or failed ended.
+/// running) is, once its request returned: a stopped or failed sandbox
+/// ended it (whatever run its state names: an older supervisor keeps the
+/// first run's `started_at` in its final state); a new run (`started_at`
+/// changed) that is `running` (supervisor answering) is back.
 pub fn poll(before: Option<&str>, state: Option<&SupervisorState>, running: bool) -> RestartPoll {
     let Some(state) = state else {
         return RestartPoll::Waiting;
     };
-    if before == Some(state.started_at.as_str()) {
-        return RestartPoll::Waiting;
-    }
     match state.state {
-        SandboxState::Running if running => RestartPoll::Back,
         SandboxState::Stopped | SandboxState::Error => RestartPoll::Ended,
+        _ if before == Some(state.started_at.as_str()) => RestartPoll::Waiting,
+        SandboxState::Running if running => RestartPoll::Back,
         _ => RestartPoll::Waiting,
     }
+}
+
+/// Whether a failed restart request was truly refused: the old run (that
+/// started at `before`) still runs.
+pub fn refused(before: Option<&str>, state: Option<&SupervisorState>, running: bool) -> bool {
+    state.is_some_and(|s| {
+        s.state == SandboxState::Running && before == Some(s.started_at.as_str()) && running
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::NewPane;
+
+    /// The restart was refused (the old run still runs); nothing to watch.
+    const QUIET: RestartHooks<'static> = RestartHooks {
+        changed: &|| {},
+        refused: &|| true,
+        watch_later: &|_| {},
+    };
+
+    /// A restart that failed after it began (the VM was stopped: its boot
+    /// failed, the reply timed out, a stop came in) does not show the panes
+    /// Live over a dead terminal: they stay Restarting and are watched like
+    /// a sent restart. Only one truly refused gets them back.
+    #[test]
+    fn a_restart_that_failed_after_it_began_is_watched_not_restored() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let later = std::cell::RefCell::new(Vec::new());
+        let watch_later = |p: Vec<(u32, PaneStatus)>| later.borrow_mut().extend(p);
+        let hooks = RestartHooks {
+            refused: &|| false,
+            watch_later: &watch_later,
+            ..QUIET
+        };
+        requested_restart(&ws, "box", &hooks, || {
+            Err::<(), _>(ApiError::internal("restart timed out"))
+        })
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), restarting());
+        assert_eq!(later.into_inner(), vec![(ids[0], PaneStatus::Connected)]);
+    }
+
+    /// The terminal's open finishing while the pane restarts does not mark
+    /// it Live (nor Failed, when the reboot drops it): the restart reattaches.
+    #[test]
+    fn an_open_finishing_during_a_restart_does_not_change_the_pane() {
+        let (ws, ids) = ws_with(&[("box", restarting())]);
+        assert!(!ws.set_open_status(ids[0], PaneStatus::Connected));
+        assert!(!ws.set_open_status(
+            ids[0],
+            PaneStatus::Error {
+                msg: "not running".into()
+            }
+        ));
+        assert_eq!(status_of(&ws, ids[0]), restarting());
+    }
+
+    /// A stop during a restart takes the restarting panes over (a requested
+    /// stop, settled as such); the restart's end then leaves them alone.
+    #[test]
+    fn a_stop_during_a_restart_takes_the_panes_over() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let ((), restart) = requested_restart(&ws, "box", &QUIET, || Ok(())).unwrap();
+        let stop = ws.begin_stopping("box");
+        assert_eq!(stop, vec![(ids[0], restarting())]);
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+        assert!(!finish(&ws, &restart, None));
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+    }
 
     fn ws_with(panes: &[(&str, PaneStatus)]) -> (Workspace, Vec<u32>) {
         let ws = Workspace::default();
@@ -167,7 +253,11 @@ mod tests {
         ]);
         let told = std::cell::Cell::new(0);
         let changed = || told.set(told.get() + 1);
-        let ((), panes) = requested_restart(&ws, "box", &changed, || {
+        let hooks = RestartHooks {
+            changed: &changed,
+            ..QUIET
+        };
+        let ((), panes) = requested_restart(&ws, "box", &hooks, || {
             assert_eq!(status_of(&ws, ids[0]), restarting());
             assert_eq!(told.get(), 1);
             Ok(())
@@ -204,12 +294,12 @@ mod tests {
             startable: true,
         };
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
-        let ((), panes) = requested_restart(&ws, "box", &|| {}, || Ok(())).unwrap();
+        let ((), panes) = requested_restart(&ws, "box", &QUIET, || Ok(())).unwrap();
         assert!(finish(&ws, &panes, Some(failed.clone())));
         assert_eq!(status_of(&ws, ids[0]), failed);
 
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
-        let err = requested_restart(&ws, "box", &|| {}, || {
+        let err = requested_restart(&ws, "box", &QUIET, || {
             Err::<(), _>(ApiError::internal("restart already in progress"))
         })
         .unwrap_err();
@@ -252,6 +342,15 @@ mod tests {
             ),
             RestartPoll::Ended
         );
+        // Once the restart was sent, a stopped or failed sandbox ended it,
+        // whatever run its state names (an older supervisor keeps the first
+        // run's `started_at` in its final state; a stop during the reboot).
+        for s in [SandboxState::Error, SandboxState::Stopped] {
+            assert_eq!(
+                poll(Some("run-1"), Some(&state(s, "run-1")), false),
+                RestartPoll::Ended
+            );
+        }
         assert_eq!(poll(Some("run-1"), None, false), RestartPoll::Waiting);
         // No earlier run known (it was stopped): any running run is back.
         assert_eq!(poll(None, Some(&running), true), RestartPoll::Back);

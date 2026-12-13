@@ -15,6 +15,7 @@ import {
   canOpenTerminal,
   createFailed,
   isAttaching,
+  isRestarting,
   isStopped,
   canStart,
   isWebUrl,
@@ -445,6 +446,8 @@ export class NsbPane extends LitElement {
     const pane = this.pane;
     // A running pane back at a start-up step (not a runtime wait or reattach): its sandbox is created again.
     if (prev && prev.status.kind !== "Loading" && pane?.status.kind === "Loading" && !canOpenTerminal(pane.status) && pane.status.step !== WAITING) this.recreating = true;
+    // A restart reattaches once back, even a pane that was still attaching.
+    if (pane && isRestarting(pane.status)) this.recreating = true;
     const starting = pane !== null && showsStartup(pane);
     const stateView = pane !== null && showsStateView(pane);
     if (!starting && !stateView) {
@@ -628,6 +631,8 @@ export class NsbPane extends LitElement {
    */
   reconnect(): Promise<void> {
     if (this.pane && createFailed(this.pane)) return Promise.resolve();
+    // A stop or restart under way: its terminal is reattached (or the pane stopped) by it.
+    if (this.pane && (this.pane.status.kind === "Stopping" || isRestarting(this.pane.status))) return Promise.resolve();
     if (this.pane && isStopped(this.pane)) {
       const pane = this.pane;
       notify({
@@ -702,13 +707,15 @@ export class NsbPane extends LitElement {
     const pane = this.pane;
     const failed = pane !== null && createFailed(pane);
     const stopped = pane !== null && isStopped(pane);
+    // Not while a stop or restart is under way (it reattaches by itself).
+    const settling = pane !== null && (pane.status.kind === "Stopping" || isRestarting(pane.status));
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
       ${stopped
         ? pane !== null && canStart(pane)
           ? html`<button role="menuitem" @click=${() => void this.start()}>Start</button>`
           : nothing
-        : failed
+        : failed || settling
           ? nothing
           : html`<button role="menuitem" @click=${() => {
               this.menuOpen = false;

@@ -375,3 +375,73 @@ test("restart_reattaches_the_terminal_and_never_shows_failed", async ({ page }) 
   expect(seen).not.toContain("Failed");
   expect(seen).toContain("Restarting");
 });
+
+/** Records every chip and headline the `name` pane shows, sampled each frame. */
+async function recordStates(page: Page, name: string): Promise<() => Promise<string[]>> {
+  await page.evaluate((name) => {
+    const seen: string[] = [];
+    (window as unknown as { __seen: string[] }).__seen = seen;
+    const deep = (root: Document | ShadowRoot, sel: string): Element[] => {
+      const out = [...root.querySelectorAll(sel)];
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...deep(el.shadowRoot, sel));
+      return out;
+    };
+    const sample = () => {
+      const p = deep(document, `nsb-pane[aria-label^="${name}"]`)[0];
+      for (const el of p?.shadowRoot?.querySelectorAll(".ph .chip.state, .startup .head") ?? []) {
+        const t = el.textContent?.trim() ?? "";
+        if (t && seen.at(-1) !== t) seen.push(t);
+      }
+      requestAnimationFrame(sample);
+    };
+    sample();
+  }, name);
+  return () => page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+}
+
+// A restart whose boot fails: the pane goes from Restarting to the failed
+// sandbox (with Start), never back to Live over a dead terminal.
+test("a_failed_restart_shows_the_failure_not_live", async ({ page }) => {
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  await ws.getByRole("tablist", { name: "Panes" }).getByRole("tab", { name: /codex/ }).click();
+  const pane = ws.locator('nsb-pane[aria-label^="codex"]');
+  await expect(pane.locator(".xterm")).toBeVisible();
+  const seen = await recordStates(page, "codex");
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await expect(pane.locator(".ph .chip.state").first()).toHaveText("Restarting");
+  await expect(pane.locator(".startup .head")).toHaveText("Failed");
+  await expect(pane.locator(".foot nsb-button").first()).toHaveText("Start");
+  const states = await seen();
+  expect(states[0]).toBe("Restarting");
+  expect(states).not.toContain("Live");
+});
+
+// Stop while the sandbox restarts: the stop takes over (Stopping, then
+// Stopped), never Failed, and the terminal is not reattached.
+test("stop_during_a_restart_ends_stopped", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_SLOW_RESTART__ = true;
+  });
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const pane = ws.locator('nsb-pane[aria-label^="claude"]');
+  await expect(pane.locator(".xterm")).toBeVisible();
+  const seen = await recordStates(page, "claude");
+  const drawer = ws.locator("nsb-ws-drawer");
+  await drawer.getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Restart" }).click();
+  await expect(pane.locator(".ph .chip.state").first()).toHaveText("Restarting");
+  await drawer.getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
+  await expect(pane.locator(".startup .head")).toHaveText("Stopped");
+  await page.waitForTimeout(3_000); // past the slow reboot: nothing reattaches
+  await expect(pane.locator(".startup .head")).toHaveText("Stopped");
+  const text = await pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
+  expect(text).not.toContain("[reconnecting…]");
+  const states = await seen();
+  expect(states).not.toContain("Failed");
+  expect(states).toEqual(expect.arrayContaining(["Restarting", "Stopping", "Stopped"]));
+});

@@ -60,6 +60,8 @@ declare global {
      * is not running.").
      */
     __NSB_STOPPED_PANE__?: boolean | "plain";
+    /** A restart's reboot takes 3 s (a Stop can come in meanwhile). */
+    __NSB_SLOW_RESTART__?: boolean;
     /** `pane_retry` calls, by pane id. */
     __NSB_RETRIES__?: number[];
     /** `store_save` calls (kind and input), in order. */
@@ -597,7 +599,9 @@ class StubBackend {
    * they show `Stopped` (stopped.rs `requested_stop`, pty.rs `session_end`).
    */
   private async stopPanes(sandbox: string): Promise<void> {
-    const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && p.status.kind === "Connected").map((p) => p.id);
+    // Live panes, and restarting ones (a stop takes a restart over).
+    const live = (p: Pane) => p.status.kind === "Connected" || (p.status.kind === "Loading" && p.status.step === "Restarting");
+    const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && live(p)).map((p) => p.id);
     for (const id of ids) await this.updatePane(id, { status: { kind: "Stopping" } });
     await delay(100);
     for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
@@ -616,8 +620,17 @@ class StubBackend {
     for (const id of ids) await this.updatePane(id, { status: { kind: "Loading", step: "Restarting" } });
     await delay(100);
     for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
-    await delay(600);
-    for (const id of ids) {
+    // A slow reboot on request (a Stop can come in meanwhile); codex's boot fails.
+    await delay(window.__NSB_SLOW_RESTART__ ? 3_000 : 600);
+    const restarting = (id: number) => {
+      const p = this.snap.panes.find((x) => x.id === id);
+      return p?.status.kind === "Loading" && p.status.step === "Restarting";
+    };
+    for (const id of ids.filter(restarting)) {
+      if (sandbox === "codex-7be210") {
+        await this.updatePane(id, { status: { kind: "Stopped", code: -1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true } });
+        continue;
+      }
       this.creating.add(id);
       await this.updatePane(id, { status: { kind: "Loading", step: "Attaching terminal" } });
     }

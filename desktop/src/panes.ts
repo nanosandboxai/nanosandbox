@@ -49,6 +49,11 @@ export const WAITING_STEP = "Waiting for runtime";
 /** A restarting pane's `Loading` step (`restart.rs` `RESTART_STEP`): it reattaches once back. */
 export const RESTART_STEP = "Restarting";
 
+/** Whether a pane is restarting ([`RESTART_STEP`]). */
+export function isRestarting(status: PaneStatus): boolean {
+  return status.kind === "Loading" && status.step === RESTART_STEP;
+}
+
 /** The last `Loading` step before a pane connects (`store.rs` / `pty.rs`). */
 export const ATTACH_STEP = "Attaching terminal";
 

@@ -173,13 +173,33 @@ pub(crate) fn run_action(
             nanosb_host::agent::check_restart_mounts(&dir)
                 .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
             // The panes show Restarting (the session's end is not an
-            // error), then reattach once it runs again (crate::restart).
-            let before = SupervisorClient::at(dir).read_state().map(|s| s.started_at);
+            // error), then reattach once it runs again (crate::restart). The
+            // reply comes after the reboot and the guest wait: a longer
+            // timeout than a call's 30 s.
+            let state_of = SupervisorClient::at(dir);
+            let before = state_of.read_state().map(|s| s.started_at);
+            let restarter = client
+                .clone()
+                .with_timeout(crate::restart::RESTART_WAIT)
+                .sandbox(name.to_string());
+            let refused = || {
+                crate::restart::refused(
+                    before.as_deref(),
+                    state_of.read_state().as_ref(),
+                    state_of.is_running(),
+                )
+            };
+            let watch_later = |panes| watch_restart_in_background(app, name, before.clone(), panes);
+            let hooks = crate::restart::RestartHooks {
+                changed: &|| super::workspace::emit(app),
+                refused: &refused,
+                watch_later: &watch_later,
+            };
             let ((), panes) = crate::restart::requested_restart(
                 &app.state::<crate::commands::workspace::Workspace>(),
                 name,
-                &|| super::workspace::emit(app),
-                || Ok(sb.restart()?),
+                &hooks,
+                || Ok(restarter.restart()?),
             )?;
             watch_restart_in_background(app, name, before, panes);
         }

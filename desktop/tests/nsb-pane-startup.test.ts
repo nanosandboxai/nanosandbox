@@ -279,6 +279,28 @@ describe("a restart", () => {
     await el.updateComplete;
     await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
   });
+
+  // A pane still attaching its terminal when the restart began reopens
+  // too (Loading → Loading), and no Reconnect is offered meanwhile.
+  it("an_attaching_pane_reopens_and_offers_no_reconnect_meanwhile", async () => {
+    const el = await mount(pane({ status: { kind: "Loading", step: "Attaching terminal" }, startup: null }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBeGreaterThan(0));
+    const before = ipc.ptyOpens;
+    el.pane = pane({ status: { kind: "Loading", step: "Restarting" }, startup: null });
+    await el.updateComplete;
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    const items = () => [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+    expect(items()).not.toContain("Reconnect");
+    el.pane = pane({ status: { kind: "Stopping" }, startup: null });
+    await el.updateComplete;
+    expect(items()).not.toContain("Reconnect");
+    el.pane = pane({ status: { kind: "Loading", step: "Restarting" }, startup: null });
+    await el.updateComplete;
+    el.pane = pane({ status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
+  });
 });
 
 describe("a failed create", () => {

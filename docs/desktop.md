@@ -1689,9 +1689,19 @@ chip says **Restarting**, never Failed, and the session's end the reboot
 causes is not reported (`pty::session_end`). Once a new run is running
 (its `state.json` `started_at` changed and its supervisor answers; waited
 for up to 120 s, `RESTART_WAIT`) the panes go to *Attaching terminal* and
-the WebView reopens their terminal by itself, as after a recreate. A new run
-that ends instead, or no new run in time, shows the pane `Stopped` (or its
-start failure); a refused restart gives the panes their status back.
+the WebView reopens their terminal by itself, as after a recreate (a pane
+that was still attaching too). The restart call waits up to `RESTART_WAIT`
+for its reply (the reply comes after the reboot and the guest wait, longer
+than a call's 30 s). A stopped or failed sandbox after the request ends the
+restart whatever run its state names, and the pane shows `Stopped` (or its
+start failure); no new run in time shows it stopped or says it did not come
+back. A failed request gives the panes their status back only when it was
+truly refused (the old run, same `started_at`, still runs); one that failed
+after it began (a failed boot, a reply that timed out, a stop meanwhile) is
+watched like a sent one, never shown Live over a dead terminal. A Stop or
+Kill during the restart takes its panes over (Stopping, then Stopped as a
+requested stop). While a pane restarts or stops it offers no Reconnect and
+the open of its terminal does not change it.
 
 **Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
 the sandbox again through the existing restart path (the helper starts a

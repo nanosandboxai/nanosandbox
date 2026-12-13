@@ -464,7 +464,7 @@ impl Workspace {
     }
 
     /// A stop the app asked for: every pane of `sandbox` with a live
-    /// session (Live, or attaching its terminal) shows `Stopping`; one
+    /// session (Live, attaching its terminal, or restarting) shows `Stopping`; one
     /// whose session already ended (Exited, Disconnected, a dropped
     /// terminal) is returned unchanged; one being created or started,
     /// waiting for the runtime, stopped or stopping is left out. Returns
@@ -482,7 +482,8 @@ impl Workspace {
                 PaneStatus::Connected => {}
                 PaneStatus::Loading { step }
                     if step == crate::store::ATTACH_STEP
-                        || step == crate::persist::REATTACH_STEP => {}
+                        || step == crate::persist::REATTACH_STEP
+                        || step == crate::restart::RESTART_STEP => {}
                 // Its session already ended: returned, not marked.
                 PaneStatus::Exited { .. } | PaneStatus::Error { .. } => {
                     changed.push((p.id, p.status.clone()));
@@ -981,10 +982,14 @@ impl Workspace {
     /// Set the outcome of opening a pane's terminal, but only while the pane
     /// is still `Loading`: the session's reader thread starts inside the open
     /// and may already have reported a fast exit, which must not be
-    /// overwritten by `Connected`. `false` when nothing changed.
+    /// overwritten by `Connected`. Not while it restarts ([`crate::restart`]
+    /// reattaches it once the sandbox is back). `false` when nothing changed.
     pub fn set_open_status(&self, id: u32, status: PaneStatus) -> bool {
         match self.lock().store.get_mut(id) {
-            Some(p) if matches!(p.status, PaneStatus::Loading { .. }) => {
+            Some(p)
+                if matches!(p.status, PaneStatus::Loading { .. })
+                    && !crate::restart::is_restarting(&p.status) =>
+            {
                 p.status = status;
                 true
             }
