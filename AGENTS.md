@@ -347,6 +347,11 @@ config overlay instead of a fork:
   in sync across the script, workflows, installer and `firmware.rs`.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
   script change invalidates cached kernels.
+- Windows: `libkrunfw.dll` is built in `nanosanbox-win` (`deps/libkrunfw/build-dll.sh`)
+  with copies of the same three scripts (plus the `*_LEGACY` xtables switches its
+  Linux 7.3 kernel needs); the deps zip ships the marker next to the DLL, where
+  `runtime::firmware` looks on Windows (the WHP support files directory). A change
+  to the scripts here must be copied there.
 - The submodule working tree is expected to be dirty after a build; never commit
   those config edits upstream. Re-run `git submodule update` to reset, then
   rebuild (the script re-applies them).
