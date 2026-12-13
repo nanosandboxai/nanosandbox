@@ -485,7 +485,8 @@ export class NsbPane extends LitElement {
     }
     if (changed.has("pane") && this.recreating && pane && canOpenTerminal(pane.status)) {
       this.recreating = false;
-      void this.reconnect();
+      // The sandbox runs again: its agent starts over on an empty terminal.
+      void this.reconnect({ fresh: true });
     }
   }
 
@@ -629,7 +630,7 @@ export class NsbPane extends LitElement {
    * `/reconnect`: reopen the terminal session. None for a failed create (its
    * sandbox does not exist) or a stopped sandbox (it offers Start instead).
    */
-  reconnect(): Promise<void> {
+  reconnect(opts: { fresh?: boolean } = {}): Promise<void> {
     if (this.pane && createFailed(this.pane)) return Promise.resolve();
     // A stop or restart under way: its terminal is reattached (or the pane stopped) by it.
     if (this.pane && (this.pane.status.kind === "Stopping" || isRestarting(this.pane.status))) return Promise.resolve();
@@ -645,7 +646,7 @@ export class NsbPane extends LitElement {
       return Promise.resolve();
     }
     if (this.headless) return this.logView?.restart() ?? Promise.resolve();
-    return this.terminal?.reconnect() ?? Promise.resolve();
+    return this.terminal?.reconnect(opts) ?? Promise.resolve();
   }
 
   /** `/copy`: copy the terminal's text to the clipboard. */

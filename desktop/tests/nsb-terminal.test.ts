@@ -21,6 +21,10 @@ const xterm = vi.hoisted(() => {
     dataHandler: ((s: string) => void) | null = null;
     binaryHandler: ((s: string) => void) | null = null;
     disposed = false;
+    resets = 0;
+    reset() {
+      this.resets++;
+    }
     constructor(opts: Record<string, unknown> = {}) {
       this.options = { ...opts };
       FakeTerminal.last = this;
@@ -637,5 +641,41 @@ describe("pane header helpers", () => {
     ]);
     expect(loadingSteps([], "Attaching terminal")).toEqual([{ label: "Attaching terminal", state: "now" }]);
     expect(loadingSteps([], "Waiting for runtime")).toEqual([{ label: "Waiting for runtime", state: "now" }]);
+  });
+});
+
+describe("a pane whose sandbox runs again", () => {
+  it("a_started_sandbox_gets_a_clean_terminal", async () => {
+    const el = await mountPane("claude-fresh");
+    const term = lastTerm();
+    const opens = () => ipc.opened.filter((o) => o.sandbox === "claude-fresh").length;
+    expect(opens()).toBe(1);
+    feed(new TextEncoder().encode("old agent screen"));
+    // Stop, then Start: the pane goes Stopped, through its start-up steps, and attaches again.
+    el.pane = { ...el.pane!, status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Starting sandbox" } };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" } };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(opens()).toBe(2));
+    // The new run starts on an empty terminal, with no reconnect line over the old screen.
+    expect(term.resets).toBe(1);
+    expect(writtenText()).not.toContain("[reconnecting…]");
+    el.remove();
+  });
+
+  it("a_plain_reconnect_keeps_the_scrollback_but_resets_the_screen_modes", async () => {
+    const el = await mountPane("claude-keep");
+    const term = lastTerm();
+    await el.reconnect();
+    expect(term.resets).toBe(0);
+    const text = writtenText();
+    // Leave the agent's alternate screen, reset colours and show the cursor before the note.
+    expect(text).toContain("\x1b[?1049l");
+    expect(text).toContain("\x1b[0m");
+    expect(text).toContain("\x1b[?25h");
+    expect(text.indexOf("\x1b[?1049l")).toBeLessThan(text.indexOf("[reconnecting…]"));
+    el.remove();
   });
 });

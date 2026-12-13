@@ -1643,6 +1643,11 @@ recreate the sandbox."); otherwise Recreate is the primary action and
 `pane_start` refuses. Its menu has **Start** (when offered) instead of
 **Reconnect**; `/reconnect` on it says the sandbox is not running, with a
 Start action when Start is offered. Reconnect stays for a running sandbox whose terminal dropped.
+When the sandbox runs again (Start, Restart, Recreate) the pane's terminal
+is cleared before the new session opens, so the new agent starts on an empty
+screen; a plain Reconnect keeps the scrollback but first leaves the old
+agent's screen modes (alternate screen, mouse and paste modes, hidden cursor,
+colours) and prints "[reconnecting…]".
 A restored pane on a stopped sandbox never opens its terminal, so nothing
 reconnects in a loop.
 

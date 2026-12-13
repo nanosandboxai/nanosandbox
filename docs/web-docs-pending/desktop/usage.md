@@ -318,7 +318,9 @@ pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping* until the
 sandbox has stopped, then *Stopped*; the stop is never shown as a failure.
 When you restart a sandbox, its pane says *Restarting* and its terminal
-reconnects by itself once the sandbox is running again. The pane's header
+reconnects by itself once the sandbox is running again. After a start,
+restart or recreate the terminal starts empty, so nothing from the earlier
+run is left on screen. The pane's header
 shows short state words only: Starting, Restarting, Live, Exited, Failed,
 Stopping, Stopped.
 

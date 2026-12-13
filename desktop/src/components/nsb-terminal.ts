@@ -16,6 +16,12 @@ import { THEME_EVENT } from "../theme";
 import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
 import { onSettings, settings, xtermOptions } from "../settings";
 
+/**
+ * Leave the modes a full-screen agent may have left on: the alternate
+ * screen, mouse tracking, bracketed paste, a hidden cursor and colours.
+ */
+const LEAVE_MODES = "\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m";
+
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
 const ACK_BYTES = 256 * 1024;
 const ACK_DELAY_MS = 20;
@@ -328,10 +334,18 @@ export class NsbTerminal extends LitElement {
     if (this.size.cols !== this.sentSize.cols || this.size.rows !== this.sentSize.rows) this.sendResize();
   }
 
-  /** Reopen the session (`/reconnect`). */
-  async reconnect(): Promise<void> {
+  /**
+   * Reopen the session. `fresh`: the sandbox runs again (Start, Restart,
+   * Recreate), so its agent starts over on an empty terminal — the old
+   * screen, scrollback and modes are dropped. Otherwise (`/reconnect`) the
+   * scrollback stays, but the old agent's screen modes (alternate screen,
+   * colours, hidden cursor, mouse and paste modes) are reset first, so the
+   * new session doesn't draw over its leftovers.
+   */
+  async reconnect(opts: { fresh?: boolean } = {}): Promise<void> {
     if (this.closed) return;
-    this.term?.write("\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n");
+    if (opts.fresh) this.term?.reset();
+    else this.term?.write(`${LEAVE_MODES}\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n`);
     await this.open();
   }
 
