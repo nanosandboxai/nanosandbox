@@ -341,7 +341,15 @@ otherwise show mid-start); then the terminal shows. *Show terminal*
 shows it at once.
 The same happens every time the agent starts again in a pane: Start,
 Restart, Recreate, Retry, a reconnect, and a pane restored when you reopen
-the app. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
+the app. Each time, the agent continues its last conversation when it has
+one (the step then says *Continuing the last conversation*): Claude Code,
+Codex, Gemini CLI, OpenCode, Goose, Cursor, Crush, Oh My OpenAgent, Oh My
+Codex and Oh My Claude. Aider always starts a new one, and Crush starts a
+new one after a Recreate (it keeps its conversations in the project's
+clone). Removing a sandbox deletes its conversations. To start a new
+conversation instead, choose *New conversation* in the pane's menu, or
+*Start new conversation* on a stopped pane; the next start continues
+again. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log
 below it. If start-up fails, the failing step is marked in red, the reason
 is shown in plain words (for example "The VM could not start:
 libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*
@@ -351,7 +359,8 @@ libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*
 A pane whose sandbox is not running — it stopped, failed, or the app was
 reopened after it stopped — says so (*Stopped*, or *Failed* with the reason,
 centred in the pane) and offers *Start* (starts it again; the steps show as above — only when it
-can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
+can be: a sandbox whose project clone is gone is recreated instead), *Start new
+conversation* (the same, with the agent on a new conversation), *Recreate*
 (when the sandbox can be recreated; asks first), *Show log* and *Close
 pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and

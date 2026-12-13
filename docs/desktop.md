@@ -1680,9 +1680,9 @@ Every open of a terminal pane's session runs its pane command
 terminal, so a new sandbox, Start, Restart, Recreate, Retry of a failed
 create, Apply and recreate, a reconnect after the runtime restarted or a
 terminal dropped, `/reconnect` and a pane restored after a relaunch
-(*Reattaching terminal*) each start a new agent process (`claude
---continue` and the like resume its conversation, not its process). So
-every open waits the same way: `pty_open` answers `PtyHandle.agent` (the
+(*Reattaching terminal*) each start a new agent process; the agent
+continues its last conversation ([Conversation resume](#conversation-resume)),
+not its process. So every open waits the same way: `pty_open` answers `PtyHandle.agent` (the
 agent's display name, `commands::pty::session_agent`; `null` for a shell —
 `sh`, `bash`, `zsh`, `fish` or `dash` with any arguments, such as the
 default `/bin/sh -l` — which shows its terminal as soon as the open
@@ -1697,7 +1697,55 @@ moves) with **Show terminal**, which reveals the terminal at once. A click
 on the view focuses the pane and its terminal. This step is the WebView's
 (`desktop/src/agent-ready.ts`, wired in `nsb-terminal.ts` →
 `nsb-agent-state` → `nsb-pane.ts`), not a `Pane.startup` step: the core's
-list ends at Attaching terminal.
+list ends at Attaching terminal. When the open continues the agent's last
+conversation (`PtyHandle.resumed`) the step's detail starts with
+"Continuing the last conversation" (alone until the agent prints a line,
+then "Continuing the last conversation · <its latest line>").
+
+#### Conversation resume
+
+A pane's command is saved once (`desktop-pane.json`), but every open
+continues the agent's last conversation when one is saved
+(`desktop/src-tauri/src/resume.rs`): at `pty_open` the core looks for the
+agent's conversation store and, when it holds one, inserts the agent's own
+continue-latest flag where that agent takes it (`resume::resume_args`):
+
+| Agent | Flag | Store looked for |
+|---|---|---|
+| Claude Code | `claude --continue …` | `<sandbox>/state/.claude/projects/<cwd key>/*.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) |
+| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` |
+| Gemini CLI | `gemini --resume latest …` | `state/.gemini/tmp/*/chats/*` |
+| OpenCode | `opencode --continue …` | `state/.local_share_opencode/opencode.db` (the file only) |
+| Goose | `… sh goose session --resume` (inside the configure wrapper) | `state/.local_share_goose/sessions/sessions.db` (the file only) |
+| Cursor | `cursor-agent --continue …` | `state/.cursor/chats/<md5(workdir)>/` not empty |
+| Crush | `crush --continue …` | `<project clone>/.crush/crush.db` (the folder mounted at the workdir, from `deploy.json`) |
+| Oh My OpenAgent | `omo -c …` | `state/.omo/agent/sessions/*/*.jsonl` |
+| Oh My Codex | `omx --direct resume --last …` (omx drops `--direct` and passes the rest to codex) | as Codex |
+| Oh My Claude | `omc launch --continue …` | as Claude Code |
+| Aider | none: it keeps no session (only a chat history file) | |
+
+The workdir is `config.json`'s `workdir` (default `/home/developer`). The
+flag is added only with a conversation found: Claude Code, Goose, Cursor
+and Oh My Claude exit when there is none to continue. A custom pane command
+(`sandbox.command`), a shell, or a command that already resumes runs as it
+is. `PtyHandle.resumed` says the open continues.
+
+What continues: **Start**, **Restart**, a reconnect (`/reconnect`, after a
+runtime restart or a dropped terminal), a pane restored after a relaunch and
+**Recreate** / *Apply and recreate* (the sandbox folder and its `state/`
+are kept) continue the last conversation. Crush keeps its conversations in
+the project clone, so a Recreate, which tears the clone down, starts Crush
+on a new one; Aider never continues one. **Remove** deletes the sandbox
+folder and with it every conversation.
+
+A new conversation instead, once: the pane menu's **New conversation** (an
+agent pane whose sandbox runs, not Aider; `pane_new_conversation`, then the
+terminal reopens on an empty screen) and the stopped view's **Start new
+conversation** (outline, after Start; `pane_start` with
+`freshConversation`). The request is kept per pane (`PtyPanes`) until an
+open succeeds, which consumes it; the next open continues again. The old
+conversation stays on disk, so the agent's own resume picker still lists
+it.
 
 The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to
@@ -1828,7 +1876,8 @@ non-zero exit and no recorded failure, the VM's last two lines in its
 `supervisor.log`. The pane shows the same centred view as a failed start: a
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
-**Recreate** (when the *Apply and recreate* rules allow it; asks first),
+**Start new conversation** (an agent pane that can continue one; see
+[Conversation resume](#conversation-resume)), **Recreate** (when the *Apply and recreate* rules allow it; asks first),
 **Show log** and **Close pane**. **Start** is offered only when the sandbox
 can be started again (`startable`, `stopped::startable`): it once ran (its
 supervisor wrote `deploy.json`) and every mount in it still exists
@@ -2233,6 +2282,13 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   of a pane with a project clone (clone teardown) was not run live.
 
 ## Known limitations
+
+- **Conversation detection is by file, not content, for OpenCode and
+  Goose.** Their stores are SQLite databases; the app checks only that the
+  file exists. A Goose `sessions.db` with no session in it would make
+  `goose session --resume` exit; *New conversation* opens it fresh. Not run
+  against real sandboxes: the store paths and `codex resume --last` with no
+  session were read from the agents' sources and docs.
 
 - **No downgrade after the move to the stores.** Once a launch has moved
   earlier variables into Secrets and Environment
