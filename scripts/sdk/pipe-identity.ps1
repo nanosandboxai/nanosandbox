@@ -2,11 +2,11 @@
 # (docs/protocol/protocol.md section 2.1, steps 1-3) for SDK runtimes that
 # cannot call Win32 on their own pipe handle (Node.js, Java/Kotlin).
 #
-# The SDK opens its own connection first, then asks this checker about the
-# same pipe name. The checker opens a second connection (identification-level
+# The SDK first opens a pin connection (no data, kept open), then asks this
+# checker about the pipe name once. The checker opens its own connection (identification-level
 # impersonation, no data), applies the reference check to it, and closes it.
-# While the SDK's handle is open the pipe object cannot be replaced, so the
-# answer holds for the SDK's connection too.
+# While the pin is open the pipe object cannot be replaced, so the answer
+# holds for every connection to that name until the pin ends (protocol.md 2.1).
 #
 # Protocol (stdin/stdout, UTF-8, one line each):
 #   -> "ready"                       once, after start-up

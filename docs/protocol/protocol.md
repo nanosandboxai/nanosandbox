@@ -134,13 +134,33 @@ restore privileges, and the user-only DACL means only the owner can add pipe
 instances.
 
 A client runtime that cannot call these Win32 functions on its own handle
-(Node.js, Java) runs steps 1–3 on a **second** connection to the same pipe
-name, opened *after* its own connection and closed before its own connection
-carries any data, through the checker [`scripts/sdk/pipe-identity.ps1`](../../scripts/sdk/pipe-identity.ps1)
-(one long-lived Windows PowerShell process per client process; the SDKs embed
-a copy). While the client's handle is open the pipe object cannot be
-replaced, so every instance shares the server that was checked. The second
-connection carries no data; servers see a client that leaves at once.
+(Node.js; Java, whose minimum JDK 21 has the foreign-function API only as a
+preview) runs steps 1–3 through the checker
+[`scripts/sdk/pipe-identity.ps1`](../../scripts/sdk/pipe-identity.ps1), a
+Windows PowerShell process the SDK starts once and reuses (the SDKs embed a
+copy). The protocol cannot carry this proof itself: a `hello_ok` says nothing
+about who sent it, and the protocol stays unchanged. Starting PowerShell
+costs a few hundred milliseconds, so these clients check **once per endpoint
+per process** and keep the answer valid only while it provably still holds:
+
+1. Open a **pin**: a connection to the pipe that never carries data and stays
+   open (it does not keep the process alive).
+2. Ask the checker about the pipe name. It opens its own connection (no
+   data), applies steps 1–3 and closes it. While the pin is open the pipe
+   object cannot be replaced — no other user can create the name or add an
+   instance to it — so the checked server is the server of every later
+   connection to that name.
+3. Cache "verified" for the pipe name until the pin ends (EOF or error,
+   e.g. the helper exited); the next connection then repeats 1–3.
+
+Every request connection is opened only while a pin is live and verified,
+so the property is the same as the Rust client's: no byte reaches a server
+that does not run as the current user. If PowerShell is missing or blocked
+(for example Constrained Language Mode forbids `Add-Type`), the check fails
+closed with a permission error that names the cause. The helper sees the pin
+as one idle connection per client process and the checker's connection as a
+client that leaves at once. When the minimum JDK becomes 22 the Java SDK can
+switch to the foreign-function API and drop the checker.
 
 | SDK | Pipe I/O | Identity check |
 |---|---|---|
@@ -149,8 +169,8 @@ connection carries no data; servers see a client that leaves at once.
 | Go | overlapped `CreateFile` via `syscall` | steps 1–3 (`syscall`) |
 | Ruby | `Fiddle` (Win32) | steps 1–3 (`Fiddle`) |
 | C#/.NET | `NamedPipeClientStream` (Identification) | steps 1–3 (P/Invoke) |
-| Java, Kotlin | `AsynchronousFileChannel` | steps 1–3, second connection (`pipe-identity.ps1`) |
-| TypeScript/Node | `net.connect` on the pipe name | steps 1–3, second connection (`pipe-identity.ps1`) |
+| Java, Kotlin | `AsynchronousFileChannel` | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
+| TypeScript/Node | `net.connect` on the pipe name | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
 
 **Helper lifecycle on Windows.** `ManagedRuntime` looks for
 `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` → `%NANOSB_HOME%\bin` → `PATH` →
