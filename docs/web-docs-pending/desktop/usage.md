@@ -334,8 +334,10 @@ and Attaching terminal, each with how long it took. The list stays centred
 in the pane. Once the terminal is attached, the agent itself still needs a
 moment: the list stays with a last step, *Starting <agent>* (for example
 *Starting Codex*), showing the agent's latest output line, until the agent's
-screen is up, or until it has been quiet for a moment (so an agent still
-starting may show mid-start); then the terminal shows. *Show terminal*
+screen is up, or until it has been quiet for a moment after a few lines or
+a prompt (a line that says it is still working, such as "Starting
+background server...", keeps it waiting; an agent still starting may
+otherwise show mid-start); then the terminal shows. *Show terminal*
 shows it at once.
 The same happens every time the agent starts again in a pane: Start,
 Restart, Recreate, Retry, a reconnect, and a pane restored when you reopen

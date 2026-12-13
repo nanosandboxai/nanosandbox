@@ -3,6 +3,10 @@ import { openScreen } from "./support/app";
 
 test("slash_k_lists_kill", async ({ page }) => {
   await openScreen(page, "ws");
+  // The panes have attached (pty_open goes back to Attaching terminal first, as the core does).
+  const claude = page.locator('nsb-pane[aria-label^="claude"]');
+  await expect(claude.locator(".xterm")).toBeVisible();
+  await expect(claude.locator(".ph .chip.state")).toHaveCount(0);
   await page.getByRole("button", { name: /Search sandboxes, files, \/commands/ }).click();
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();

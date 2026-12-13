@@ -78,3 +78,69 @@ test("start_shows_starting_the_agent_and_show_terminal_reveals_it", async ({ pag
   expect(await bufferText(pane)).toContain("Starting background server...");
   await expect.poll(() => bufferText(pane), { timeout: 10_000 }).toContain("Codex: agent ready");
 });
+
+// Codex's banner as it really is: one static "Starting background server..."
+// line. A progress line never counts as ready by the quiet rules, so the
+// view stays (well past 3 s) until the agent's UI is up.
+test("a_static_progress_banner_keeps_the_view_until_the_ui_is_up", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_SLOW_AGENT__ = 5000;
+    window.__NSB_STATIC_BANNER__ = true;
+  });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await sheet.getByRole("radio", { name: /Codex/ }).click();
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  const pane = page.locator('nsb-pane[aria-label^="codex"]');
+  const step = pane.locator('.loading .st[data-step="agent-ready"]');
+  await expect(step.locator(".det")).toHaveText("Starting background server...", { timeout: 10_000 });
+  await page.waitForTimeout(3500);
+  await expect(step).toBeVisible();
+  await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
+  await expect.poll(() => bufferText(pane)).toContain("Codex: agent ready");
+});
+
+// The core reports Connected before pty_open answers: the agent pane never
+// shows its bare terminal in between (sampled every frame).
+test("connected_before_the_open_answers_never_shows_a_bare_terminal", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_SLOW_AGENT__ = 1500;
+    window.__NSB_SLOW_OPEN_ANSWER__ = 800;
+  });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await sheet.getByRole("radio", { name: /Codex/ }).click();
+  await page.evaluate(() => {
+    const w = window as unknown as { __bare: number; __connected: boolean };
+    w.__bare = 0;
+    w.__connected = false;
+    const deep = (root: Document | ShadowRoot, sel: string): Element[] => {
+      const out = [...root.querySelectorAll(sel)];
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...deep(el.shadowRoot, sel));
+      return out;
+    };
+    const sample = () => {
+      const pane = deep(document, 'nsb-pane[aria-label^="codex"]')[0] as (Element & { pane?: { status: { kind: string } } }) | undefined;
+      if (pane?.pane?.status.kind === "Connected") {
+        w.__connected = true;
+        const term = pane.shadowRoot?.querySelector("nsb-terminal") as unknown as { bufferText(): string } | null;
+        const ready = term?.bufferText().includes("agent ready") ?? false;
+        if (!pane.shadowRoot?.querySelector(".loading") && !ready) w.__bare++;
+      }
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  const pane = page.locator('nsb-pane[aria-label^="codex"]');
+  await expect.poll(() => bufferText(pane), { timeout: 10_000 }).toContain("Codex: agent ready");
+  await expect(pane.locator(".loading")).toHaveCount(0);
+  const seen = await page.evaluate(() => {
+    const w = window as unknown as { __bare: number; __connected: boolean };
+    return { __bare: w.__bare, __connected: w.__connected };
+  });
+  expect(seen.__connected).toBe(true);
+  expect(seen.__bare).toBe(0);
+});

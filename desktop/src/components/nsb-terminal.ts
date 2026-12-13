@@ -21,11 +21,13 @@ import { AgentReadiness, type AgentWait } from "../agent-ready";
 const READY_POLL_MS = 200;
 
 /**
- * Detail of `nsb-agent-state`: the session's agent is starting (`wait`:
- * what the pane shows; `agent` "" until the open says which agent) or is
- * ready (null: show the terminal).
+ * Detail of `nsb-agent-state`: `opening` while an open has not answered
+ * (the pane, which knows whether it runs an agent, keeps its view for an
+ * agent pane); then `wait` while the agent the open started is not ready
+ * (what the pane shows), or null (show the terminal).
  */
 export interface AgentStateDetail {
+  opening: boolean;
   wait: AgentWait | null;
 }
 
@@ -395,21 +397,27 @@ export class NsbTerminal extends LitElement {
   }
 
   /**
-   * A new session opens: its output is read from the start, but nothing is
-   * said to be starting until the open answers with an agent (a shell then
-   * never shows the start-up view).
+   * A new session opens: its output is read from the start; until the open
+   * answers it is only `opening` (an earlier wait's time and detail are
+   * dropped), then an agent's wait or ready.
    */
   private beginReadiness(): void {
     this.stopReadyTimer();
     this.readiness = new AgentReadiness();
     this.agentName = "";
+    this.opening = true;
+    this.sendAgentState();
   }
+
+  /** An open is under way and has not answered. */
+  private opening = false;
 
   /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
   private watchAgent(agent: string): void {
     const r = this.readiness;
     if (!r) return;
     this.agentName = agent;
+    this.opening = false;
     r.start(Date.now());
     this.readyTimer = setInterval(() => this.checkAgent(), READY_POLL_MS);
     this.checkAgent();
@@ -431,6 +439,7 @@ export class NsbTerminal extends LitElement {
   private agentReady(): void {
     this.stopReadyTimer();
     this.readiness = null;
+    this.opening = false;
     this.sendAgentState();
   }
 
@@ -443,10 +452,11 @@ export class NsbTerminal extends LitElement {
     const r = this.readiness;
     const now = Date.now();
     const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now) } : null;
-    const key = wait ? JSON.stringify(wait) : "ready";
+    const opening = this.opening && wait === null;
+    const key = wait ? JSON.stringify(wait) : opening ? "opening" : "ready";
     if (key === this.lastAgentState) return;
     this.lastAgentState = key;
-    this.dispatchEvent(new CustomEvent<AgentStateDetail>("nsb-agent-state", { detail: { wait } }));
+    this.dispatchEvent(new CustomEvent<AgentStateDetail>("nsb-agent-state", { detail: { opening, wait } }));
   }
 
   private output(bytes: Uint8Array): void {

@@ -12,13 +12,15 @@
 //    lines (a leading spinner frame or bullet ignored), or a last line that
 //    looks like a prompt (ends in > $ # % : ?, an angle quote, or a yes / no
 //    choice such as "(y/N)") — and then no visible output for
-//    READY_QUIET_MS, or any visible output and then none for
-//    READY_QUIET_ANY_MS, or
+//    READY_QUIET_MS, or any visible output whose last line is not progress
+//    (ending in "...", "…", a percentage or a spinner frame) and then none
+//    for READY_QUIET_ANY_MS, or
 // 3. READY_CAP_MS passed: the terminal is shown as it is.
 //
 // Lines and escapes are read whole across chunks. A spinner redrawing one
-// line keeps it waiting (never quiet). A quiet rule can reveal an agent
-// still starting (a banner, then a long silence). The step is drawn only once SHOW_AFTER_MS passed, so an agent
+// line keeps it waiting (never quiet), and so does a static progress line
+// ("Starting background server..."). A quiet rule can still reveal an
+// agent mid-start (three lines of banner, then 1.5 s of silence). The step is drawn only once SHOW_AFTER_MS passed, so an agent
 // ready sooner never flashes it. The session stays attached throughout.
 import type { StartupStep } from "./ipc/bindings/StartupStep";
 
@@ -50,12 +52,25 @@ const ALT_ENTER = /\x1b\[\?(?:1049|1047|47)h/;
 const LEAD = /^[^\p{L}\p{N}]+/u;
 /** A prompt-like line end: > $ # % : ?, a heavy or single angle quote, or a yes / no choice ("(y/N)", "[Y/n]"). */
 const PROMPT = /(?:[>$#%:?\u276f\u203a\u00bb]|\([yn]\/[yn]\)|\[[yn]\/[yn]\])$/i;
+/** A line that says work goes on: ends in "..." or "…", a percentage, or a spinner frame (braille, | / - \\). */
+const PROGRESS = /(?:\.\.\.|\u2026|\d+(?:\.\d+)?\s*%|[\u2800-\u28ff|/\\-])$/;
 /** Where a line ends: a line break or a cursor move. */
 const BREAKS = /\r|\n|\x1b\[[0-9;?]*[ABEFGHdf]/g;
 /** An escape cut off at the end of the output so far (its rest comes in the next chunk). */
 const PARTIAL_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[P^_][^\x1b]*|[()*+])?$/;
 /** The longest unfinished line kept between chunks. */
 const PENDING_MAX = 4096;
+
+/**
+ * An unfinished line kept for the next chunk, at most PENDING_MAX long; cut
+ * shorter, it starts at an escape (a cut-off escape would leave junk).
+ */
+function keepTail(text: string): string {
+  if (text.length <= PENDING_MAX) return text;
+  const cut = text.slice(-PENDING_MAX);
+  const esc = cut.indexOf("\x1b");
+  return esc > 0 ? cut.slice(esc) : cut;
+}
 
 /** The visible lines of a chunk of terminal output, trimmed, blank ones dropped. */
 export function visibleLines(text: string): string[] {
@@ -111,7 +126,7 @@ export class AgentReadiness {
     let end = 0;
     for (const m of all.matchAll(BREAKS)) end = (m.index ?? 0) + m[0].length;
     const done = visibleLines(all.slice(0, end));
-    this.pending = all.slice(end).slice(-PENDING_MAX);
+    this.pending = keepTail(all.slice(end));
     const open = visibleLines(this.pending.replace(PARTIAL_ESCAPE, ""));
     for (const l of done) {
       const key = l.replace(LEAD, "");
@@ -138,9 +153,12 @@ export class AgentReadiness {
 
   private reason(nowMs: number, altScreen: boolean): ReadyReason | null {
     if (this.altSeen || (altScreen && this.bytes > 0)) return "alt-screen";
-    const meaningful = this.distinct.size >= MIN_LINES || PROMPT.test(this.lastLine);
+    // A progress line is no prompt ("45%" is not a "%" prompt).
+    const meaningful = this.distinct.size >= MIN_LINES || (PROMPT.test(this.lastLine) && !PROGRESS.test(this.lastLine));
     const quiet = this.lastVisibleMs === null ? 0 : nowMs - this.lastVisibleMs;
-    if (this.lastVisibleMs !== null && quiet >= (meaningful ? READY_QUIET_MS : READY_QUIET_ANY_MS)) return "quiet";
+    if (this.lastVisibleMs !== null && meaningful && quiet >= READY_QUIET_MS) return "quiet";
+    // A line or two, then quiet: ready, unless the last line says work goes on ("Starting background server...").
+    if (this.lastVisibleMs !== null && !PROGRESS.test(this.lastLine) && quiet >= READY_QUIET_ANY_MS) return "quiet";
     if (this.startMs !== null && nowMs - this.startMs >= READY_CAP_MS) return "cap";
     return null;
   }

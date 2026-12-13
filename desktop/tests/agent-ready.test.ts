@@ -42,14 +42,34 @@ describe("AgentReadiness", () => {
     expect(r.check(100 + READY_QUIET_MS, false)).toBe("quiet");
   });
 
-  it("a_starting_banner_alone_needs_the_longer_quiet", () => {
+  it("a_static_progress_banner_keeps_it_waiting_however_quiet", () => {
+    for (const banner of ["Starting background server...", "Loading model…", "Downloading 45%", "Booting ⠋", "Working |"]) {
+      const r = new AgentReadiness();
+      r.start(0);
+      r.output(bytes(`${banner}\r\n`), 50);
+      expect(r.check(60_000, false), banner).toBeNull();
+      // ...until its UI is up (or the cap).
+      r.output(bytes("\x1b[?1049h"), 60_000);
+      expect(r.check(60_001, false), banner).toBe("alt-screen");
+    }
+  });
+
+  it("any_other_line_then_the_longer_quiet_is_ready", () => {
     const r = new AgentReadiness();
     r.start(0);
-    r.output(bytes("Starting background server...\r\n"), 50);
+    r.output(bytes("Welcome to the agent\r\n"), 50);
     expect(r.check(50 + READY_QUIET_MS, false)).toBeNull();
     expect(r.check(50 + READY_QUIET_ANY_MS - 1, false)).toBeNull();
-    // Any visible line, then nothing for 3 s: ready (an agent waiting for input after one line).
+    // A line that is not progress, then nothing for 3 s: ready (an agent waiting for input after one line).
     expect(r.check(50 + READY_QUIET_ANY_MS, false)).toBe("quiet");
+  });
+
+  it("an_unfinished_line_cut_to_its_limit_leaves_no_escape_junk", () => {
+    const r = new AgentReadiness();
+    r.start(0);
+    // One very long unfinished line: what is kept starts at an escape boundary.
+    r.output(bytes(`${"\x1b[38;2;10;20;30mab".repeat(400)}`), 10);
+    expect(r.detail).toMatch(/^[ab]+…?$/);
   });
 
   it("a_spinner_redrawing_one_line_keeps_it_waiting", () => {

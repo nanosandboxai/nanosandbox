@@ -1686,8 +1686,11 @@ every open waits the same way: `pty_open` answers `PtyHandle.agent` (the
 agent's display name, `commands::pty::session_agent`; `null` for a shell —
 `sh`, `bash`, `zsh`, `fish` or `dash` with any arguments, such as the
 default `/bin/sh -l` — which shows its terminal as soon as the open
-answers; nothing is shown as starting before the open answers with an
-agent), and the pane keeps its start-up view over the terminal: the steps
+answers). The core reports the pane Connected (`report_open_status`)
+before `pty_open` answers, so until the open answers a pane whose
+`Pane.agent` is set keeps its view as it was (no bare terminal, and an
+earlier wait's time and detail are dropped as each open starts); a pane
+with no agent shows its terminal. Then the pane keeps its start-up view over the terminal: the steps
 of that open, all done, then a last step **Starting <agent>** (spinner,
 its time, and the agent's latest output line as its detail, so it visibly
 moves) with **Show terminal**, which reveals the terminal at once. A click
@@ -1700,8 +1703,8 @@ The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to
 *Attaching terminal* and `Workspace::set_status` drops `Pane.startup` for
 any status but `Error` (`reset_for_open`); the WebView keeps the list it
-had (its attach step running) through that attach and lists it done
-under *Starting <agent>*. The core is unchanged (keeping `startup` across
+had (its attach step running) through that attach — over any number of
+snapshots while it attaches — and lists it done under *Starting <agent>*. The core is unchanged (keeping `startup` across
 the attach in Rust would change `set_status` for every caller). Any other
 open (Restart's reattach, a reconnect, a restored pane) lists its loading
 steps by label, e.g. *Restarting* · *Attaching terminal*. The Playwright
@@ -1717,15 +1720,21 @@ The agent is ready, and the terminal shows, when:
    leading spinner frame or bullet ignored, so a redrawn spinner stays one
    line), or a last line that ends like a prompt (`>` `$` `#` `%` `:` `?`,
    an angle quote, or a yes / no choice such as `(y/N)` / `[Y/n]`) —
-   nothing visible for 1.5 s; or after any visible line, nothing visible
-   for 3 s (an agent that waits for input after a line or two);
+   nothing visible for 1.5 s; or after any visible line that is not
+   progress, nothing visible for 3 s (an agent that waits for input after
+   a line or two). A progress line — ending in `...`, `…`, a percentage
+   (`45%`, never a `%` prompt) or a spinner frame (braille, `|` `/` `-`
+   `\`) — keeps it waiting however quiet (Codex's static "Starting
+   background server..."), until the alternate screen, a prompt, more
+   lines and 1.5 s of quiet, or the cap;
 3. else after 90 s, with the terminal as it is.
 
-Lines and escapes split across output chunks are read whole. A spinner
-that keeps redrawing never counts as quiet. The quiet rules can reveal an
-agent that is still starting: three lines of banner and then 1.5 s of
-silence, or one banner line and then 3 s of silence, show the terminal
-mid-start (the session is attached, so the rest of the start draws there).
+Lines and escapes split across output chunks are read whole (an
+unfinished line is kept up to 4 KiB, cut at an escape). A spinner that
+keeps redrawing never counts as quiet. The quiet rules can still reveal
+an agent mid-start: three lines of banner and then 1.5 s of silence, or
+one line that is not progress and then 3 s of silence, show the terminal
+(the session is attached, so the rest of the start draws there).
 
 An agent ready within 300 ms never shows the step (no flash): until then
 the view shows the finished steps only. The session is attached all
@@ -1737,7 +1746,11 @@ Tests: `tests/agent-ready.test.ts`, `tests/nsb-terminal.test.ts` (create
 with the attach reset, Start, Restart, Recreate, reconnect, restore, Show
 terminal, no flash, a login shell and its reconnect, a click, an exit),
 Playwright `e2e/agent-ready.spec.ts` (stub `window.__NSB_SLOW_AGENT__`: a
-spinner, then the alternate screen; create, Restart, Start).
+spinner, then the alternate screen; `__NSB_STATIC_BANNER__`: a static
+banner that keeps the view past 3 s; `__NSB_SLOW_OPEN_ANSWER__`: Connected
+long before the open answers, no frame shows a bare terminal; create,
+Restart, Start). The stub's `pty_open` reports Connected before it answers,
+as the core does.
 
 The steps come from the host's `CreateProgress` (`nanosb_host::agent`): the
 create path's own steps, and while booting, the supervisor's boot phase, which

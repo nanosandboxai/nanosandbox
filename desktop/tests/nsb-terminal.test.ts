@@ -731,10 +731,10 @@ describe("the agent is ready before its terminal shows", () => {
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   }
 
-  function mountAt(sandbox: string, status: Pane["status"], startup: Pane["startup"] = null): InstanceType<typeof NsbPane> {
+  function mountAt(sandbox: string, status: Pane["status"], startup: Pane["startup"] = null, agent: string | null = "codex"): InstanceType<typeof NsbPane> {
     ipc.onData = null;
     const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
-    el.pane = { ...paneFixture(sandbox), agent: "codex", status, startup };
+    el.pane = { ...paneFixture(sandbox), agent, status, startup };
     document.body.append(el);
     return el;
   }
@@ -781,6 +781,87 @@ describe("the agent is ready before its terminal shows", () => {
     expect(el.shadowRoot?.querySelectorAll(".st.done")).toHaveLength(2);
     // With their times (the create's list, not the attach's bare labels).
     expect(el.shadowRoot?.querySelector(".st .t")?.textContent).toBe("0.5 s");
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  it("snapshots_during_the_attach_keep_the_start_up_times", async () => {
+    const el = mountAt("codex-snap", { kind: "Loading", step: "Attaching terminal" }, startupAt(["guest", "attach"], 1));
+    await el.updateComplete;
+    await vi.waitFor(() => expect(opensOf("codex-snap")).toBe(1));
+    // The reset, then more snapshots while still attaching (another pane changed).
+    for (let i = 0; i < 3; i++) {
+      el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: null };
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector(".startup .st .t")?.textContent, `snapshot ${i}`).toBe("0.5 s");
+    }
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    expect(el.shadowRoot?.querySelector(".st .t")?.textContent).toBe("0.5 s");
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  // The core reports Connected before pty_open answers: an agent pane never shows its bare terminal meanwhile.
+  it("connected_before_the_open_answers_keeps_the_view_for_an_agent_pane", async () => {
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const el = mountAt("codex-early", { kind: "Loading", step: "Attaching terminal" }, startupAt(["guest", "attach"], 1));
+    await el.updateComplete;
+    await vi.waitFor(() => expect(opensOf("codex-early")).toBe(1));
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: null };
+    await el.updateComplete;
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+    await el.updateComplete;
+    await tick();
+    expect(overlay(el)).not.toBeNull();
+    expect(agentStep(el)).toBeNull();
+    expect(el.shadowRoot?.querySelector(".st .t")?.textContent).toBe("0.5 s");
+    release();
+    ipc.gate = null;
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  it("connected_before_the_open_answers_shows_a_shell_pane_at_once", async () => {
+    ipc.agent = null;
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const el = mountAt("shell-early", { kind: "Loading", step: "Attaching terminal" }, null, null);
+    await el.updateComplete;
+    await vi.waitFor(() => expect(opensOf("shell-early")).toBe(1));
+    el.pane = { ...el.pane!, status: { kind: "Connected" } };
+    await el.updateComplete;
+    await tick();
+    expect(overlay(el)).toBeNull();
+    release();
+    ipc.gate = null;
+    await tick();
+    await el.updateComplete;
+    expect(overlay(el)).toBeNull();
+  });
+
+  it("a_new_open_drops_the_earlier_waits_time_and_detail", async () => {
+    const el = mountAt("codex-again", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("codex-again")).toBe(1));
+    feed(enc.encode("Old detail line\r\n"));
+    await vi.waitFor(() => expect(agentStep(el)?.textContent).toContain("Old detail line"), { timeout: 2000 });
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const reconnect = el.reconnect();
+    await tick();
+    await el.updateComplete;
+    // Still Connected (the core has not said otherwise yet): the view stays, without the old step.
+    expect(overlay(el)).not.toBeNull();
+    expect(agentStep(el)).toBeNull();
+    expect(paneText(el)).not.toContain("Old detail line");
+    release();
+    ipc.gate = null;
+    await reconnect;
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    expect(agentStep(el)?.textContent).not.toContain("Old detail line");
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
@@ -867,7 +948,7 @@ describe("the agent is ready before its terminal shows", () => {
 
   it("a_login_shell_shows_its_terminal_at_once", async () => {
     ipc.agent = null;
-    const el = mountAt("shell-a", { kind: "Connected" });
+    const el = mountAt("shell-a", { kind: "Connected" }, null, null);
     await vi.waitFor(() => expect(opensOf("shell-a")).toBe(1));
     await tick();
     await el.updateComplete;
@@ -878,7 +959,7 @@ describe("the agent is ready before its terminal shows", () => {
 
   it("a_login_shell_reconnect_never_shows_the_overlay", async () => {
     ipc.agent = null;
-    const el = mountAt("shell-b", { kind: "Connected" });
+    const el = mountAt("shell-b", { kind: "Connected" }, null, null);
     await vi.waitFor(() => expect(opensOf("shell-b")).toBe(1));
     let release = () => {};
     ipc.gate = new Promise<void>((r) => (release = r));

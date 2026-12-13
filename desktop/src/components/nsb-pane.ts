@@ -94,7 +94,8 @@ export class NsbPane extends LitElement {
     recreateBlocked: { state: true },
     confirm: { state: true },
     busy: { state: true },
-    agentWait: { state: true }
+    agentWait: { state: true },
+    agentOpening: { state: true }
   };
 
   pane: Pane | null = null;
@@ -137,6 +138,8 @@ export class NsbPane extends LitElement {
    * (null: show the terminal).
    */
   agentWait: AgentWait | null = null;
+  /** The terminal's open has not answered (`nsb-agent-state` `opening`): an agent pane keeps its view meanwhile. */
+  agentOpening = false;
   /** The steps of the last `Loading` (the start-up list, else the loading steps): listed above "Starting <agent>". */
   private stepsBefore: StartupStep[] = [];
   /** The pane is attaching after its start-up list was dropped by `pty_open`: {@link stepsBefore} still shows it. */
@@ -459,7 +462,16 @@ export class NsbPane extends LitElement {
 
   /** The terminal is up but the agent it started is not ready yet: the start-up view stays. */
   private waitingForAgent(): boolean {
-    return this.agentWait !== null && this.pane?.status.kind === "Connected" && !this.headless;
+    return this.pane?.status.kind === "Connected" && !this.headless && (this.agentWait !== null || this.openingAgent());
+  }
+
+  /**
+   * The core may say Connected before the open answers: a pane that runs an
+   * agent (its `agent`; a shell pane has none) keeps its view until then,
+   * so its terminal never shows bare.
+   */
+  private openingAgent(): boolean {
+    return this.agentOpening && this.pane?.agent !== null && this.pane?.agent !== undefined;
   }
 
   private paneChanged(changed: Map<PropertyKey, unknown>): void {
@@ -474,9 +486,10 @@ export class NsbPane extends LitElement {
       const prevPane = changed.get("pane") as Pane | null | undefined;
       // pty_open goes back to Attaching terminal without the start-up list
       // (`reset_for_open`): the list the open just finished stays.
-      const keep = !startup && isAttaching(status) && prevPane?.status.kind === "Loading" && prevPane.startup !== null;
+      // Also on any later snapshot while it still attaches (another pane changed).
+      const keep = !startup && isAttaching(status) && ((prevPane?.status.kind === "Loading" && prevPane.startup !== null) || this.keptStartup);
       if (!keep) this.stepsBefore = startup ? visibleSteps(startup.steps) : loadingSteps(this.steps, status.step).filter((s) => s.state !== "pending").map((s) => loadingStep(s.label, s.state === "now"));
-      this.keptStartup = keep || (this.keptStartup && !startup && isAttaching(status));
+      this.keptStartup = keep;
     } else {
       this.keptStartup = false;
     }
@@ -919,6 +932,8 @@ export class NsbPane extends LitElement {
 
   private renderSteps(pane: Pane) {
     if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
+    // Connected, the open not answered yet (an agent pane): the steps it has, as they are.
+    if (this.waitingForAgent()) return this.renderStepList(this.stepsBefore, false);
     // Attaching after pty_open dropped the start-up list: the list it had, its attach step running.
     if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false);
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
@@ -969,7 +984,10 @@ export class NsbPane extends LitElement {
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
           @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
           @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
-          @nsb-agent-state=${(e: CustomEvent<AgentStateDetail>) => (this.agentWait = e.detail.wait)}
+          @nsb-agent-state=${(e: CustomEvent<AgentStateDetail>) => {
+            this.agentWait = e.detail.wait;
+            this.agentOpening = e.detail.opening;
+          }}
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>

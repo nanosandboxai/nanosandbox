@@ -304,6 +304,8 @@ test("stop_never_shows_the_pane_as_failed", async ({ page }) => {
   const ws = page.locator("nsb-workspace");
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane.locator(".xterm")).toBeVisible();
+  // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
+  await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   // Every chip and headline the pane shows, sampled each frame.
   await page.evaluate(() => {
     const seen: string[] = [];
@@ -346,6 +348,8 @@ test("restart_reattaches_the_terminal_and_never_shows_failed", async ({ page }) 
   const ws = page.locator("nsb-workspace");
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane.locator(".xterm")).toBeVisible();
+  // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
+  await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   await page.evaluate(() => {
     const seen: string[] = [];
     (window as unknown as { __seen: string[] }).__seen = seen;
@@ -409,6 +413,8 @@ test("a_failed_restart_shows_the_failure_not_live", async ({ page }) => {
   await ws.getByRole("tablist", { name: "Panes" }).getByRole("tab", { name: /codex/ }).click();
   const pane = ws.locator('nsb-pane[aria-label^="codex"]');
   await expect(pane.locator(".xterm")).toBeVisible();
+  // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
+  await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   const seen = await recordStates(page, "codex");
   await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
   await page.getByRole("menuitem", { name: "Restart" }).click();
@@ -430,6 +436,8 @@ test("stop_during_a_restart_ends_stopped", async ({ page }) => {
   const ws = page.locator("nsb-workspace");
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane.locator(".xterm")).toBeVisible();
+  // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
+  await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   const seen = await recordStates(page, "claude");
   const drawer = ws.locator("nsb-ws-drawer");
   await drawer.getByRole("button", { name: /^More actions for / }).click();

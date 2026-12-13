@@ -74,6 +74,10 @@ declare global {
      * its full-screen UI (the alternate screen) after this many ms.
      */
     __NSB_SLOW_AGENT__?: number;
+    /** With {@link __NSB_SLOW_AGENT__}: the banner is printed once and never moves (no spinner). */
+    __NSB_STATIC_BANNER__?: boolean;
+    /** `pty_open` answers this many ms after its Connected snapshot (default 0: right after it). */
+    __NSB_SLOW_OPEN_ANSWER__?: number;
   }
 }
 
@@ -699,13 +703,19 @@ class StubBackend {
    * `pty_open`, in the core's order: the pane goes back to Attaching terminal
    * with its start-up list dropped (`reset_for_open`: `set_status` clears
    * `startup` for any status but Error), the session opens, and the pane
-   * connects.
+   * connects — reported before the open answers, as `report_open_status`
+   * does in the core.
    */
-  private ptyOpen(paneId: number, channel: unknown): { pane_id: number; agent: string | null } {
+  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null }> {
     const p = this.snap.panes.find((x) => x.id === paneId);
     if (p) void this.updatePane(paneId, { status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
     const created = this.creating.delete(paneId);
-    if (p) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
+    if (p) {
+      await delay(100);
+      await this.updatePane(paneId, { status: { kind: "Connected" }, startup: null });
+      // The open's answer comes a moment after the Connected snapshot.
+      await delay(window.__NSB_SLOW_OPEN_ANSWER__ ?? 0);
+    }
     const slow = window.__NSB_SLOW_AGENT__;
     if (slow !== undefined && p && p.agent && p.mode === "Interactive") return this.slowAgent(paneId, channel, p.agent, slow);
     const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
@@ -725,7 +735,13 @@ class StubBackend {
   private slowAgent(paneId: number, channel: unknown, agent: string, ms: number): { pane_id: number; agent: string | null } {
     const label = CATALOG.find((a) => a.name === agent)?.label ?? agent;
     const ch = channelId(channel);
-    if (ch !== null) {
+    if (ch !== null && window.__NSB_STATIC_BANNER__) {
+      let index = 0;
+      const send = (text: string) => internals().runCallback(ch, { index: index++, message: new TextEncoder().encode(text).buffer });
+      // A banner that never moves, as Codex prints it, then its UI.
+      send("Starting background server...\r\n");
+      setTimeout(() => send(`\x1b[?1049h\x1b[2J\x1b[H${label}: agent ready`), ms);
+    } else if (ch !== null) {
       let index = 0;
       const send = (text: string) => internals().runCallback(ch, { index: index++, message: new TextEncoder().encode(text).buffer });
       const frames = ["⠋", "⠙", "⠹", "⠸"];
