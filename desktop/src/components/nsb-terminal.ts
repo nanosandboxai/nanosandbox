@@ -1,5 +1,6 @@
 import { LitElement, css, html, unsafeCSS } from "lit";
-import { errorText } from "../errors";
+import { errorText, notifyError } from "../errors";
+import { notify } from "../notices";
 import { boxSizing } from "../styles/shared";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -8,7 +9,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import xtermCss from "@xterm/xterm/css/xterm.css?inline";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { onPtyExit, ptyAck, ptyClose, ptyInput, ptyOpen, ptyResize, toApiError } from "../ipc/client";
+import { onPtyExit, paneNewConversation, ptyAck, ptyClose, ptyInput, ptyOpen, ptyResize, toApiError } from "../ipc/client";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
@@ -19,6 +20,12 @@ import { AgentReadiness, type AgentWait } from "../agent-ready";
 
 /** How often a starting agent's readiness (quiet time, cap) and its step's detail are checked. */
 const READY_POLL_MS = 200;
+/**
+ * A continued conversation whose agent exits with an error this soon after
+ * the open, before it was ready, could not be continued: the pane reopens
+ * on a new conversation (once: that open does not continue one).
+ */
+export const RESUME_FALLBACK_MS = 10_000;
 
 /**
  * Detail of `nsb-agent-state`: `opening` while an open has not answered
@@ -218,6 +225,8 @@ export class NsbTerminal extends LitElement {
   private agentName = "";
   /** The session's agent continues its last conversation (`PtyHandle.resumed`). */
   private resumed = false;
+  /** Epoch ms the session's agent started (its open answered). */
+  private agentStartMs = 0;
   private readyTimer: ReturnType<typeof setInterval> | null = null;
   /** The last state sent ("ready" before any), so an unchanged one is not sent again. */
   private lastAgentState = "ready";
@@ -423,6 +432,7 @@ export class NsbTerminal extends LitElement {
     if (!r) return;
     this.agentName = agent;
     this.resumed = resumed;
+    this.agentStartMs = Date.now();
     this.opening = false;
     r.start(Date.now());
     this.readyTimer = setInterval(() => this.checkAgent(), READY_POLL_MS);
@@ -529,6 +539,11 @@ export class NsbTerminal extends LitElement {
 
   private handleExit(exit: PtyExit): void {
     if (exit.pane_id !== this.paneId) return;
+    // A continued conversation that failed: decided before the exit ends the wait.
+    const failed = this.resumed && exit.code !== null && exit.code !== 0 && !exit.stopped;
+    const atStart = failed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
+    const agent = this.agentName;
+    this.resumed = false;
     this.opened = false;
     this.exited = true;
     // A stopped sandbox has nothing to reconnect to (the pane offers Start).
@@ -538,6 +553,30 @@ export class NsbTerminal extends LitElement {
     // Nothing left to wait for: the terminal shows the exit.
     this.agentReady();
     this.finishExit();
+    if (atStart) void this.newConversation(true);
+    else if (failed)
+      notify({
+        tone: "info",
+        title: `${agent || "The agent"} exited`,
+        detail: "It was continuing the last conversation.",
+        action: { label: "Start new conversation", run: () => void this.newConversation(false) },
+        source: "pane"
+      });
+  }
+
+  /**
+   * Reopen the session on a new conversation (`pane_new_conversation`, then a
+   * fresh open). `fallback`: the continued one could not be opened, so say so.
+   */
+  private async newConversation(fallback: boolean): Promise<void> {
+    try {
+      await paneNewConversation(this.paneId);
+    } catch (err) {
+      notifyError("Could not start a new conversation", err, { source: "pane" });
+      return;
+    }
+    if (fallback) notify({ tone: "info", title: "Couldn't continue the last conversation", detail: "Started a new one.", source: "pane" });
+    await this.reconnect({ fresh: true });
   }
 
   /** Show a pending exit once all output sent before it has arrived. */

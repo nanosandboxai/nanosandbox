@@ -87,7 +87,9 @@ const ipc = vi.hoisted(() => ({
   /** The agent the session starts (`PtyHandle.agent`; null: a login shell). */
   agent: null as string | null,
   /** The agent continues its last conversation (`PtyHandle.resumed`). */
-  resumed: false
+  resumed: false,
+  /** `pane_new_conversation` calls. */
+  newConversations: [] as number[]
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -100,6 +102,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (ipc.gate) await ipc.gate;
       if (ipc.openError) throw ipc.openError;
       return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed };
+    },
+    paneNewConversation: async (id: number) => {
+      ipc.newConversations.push(id);
     },
     ptyInput: async (_paneId: number, data: Uint8Array) => {
       ipc.inputs.push(Array.from(data));
@@ -149,7 +154,8 @@ function paneFixture(sandbox: string): Pane {
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null,
-    stopping: null
+    stopping: null,
+    resumable: true
   };
 }
 
@@ -801,6 +807,63 @@ describe("the agent is ready before its terminal shows", () => {
       await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation · Starting background server..."));
       feed(enc.encode("\x1b[?1049h"));
       await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    } finally {
+      ipc.resumed = false;
+    }
+  });
+
+  // A continued conversation the agent could not open (it exits at once,
+  // before it is ready): the pane reopens on a new one, once, and says so.
+  it("a_resume_that_fails_at_start_falls_back_to_a_new_conversation_once", async () => {
+    ipc.resumed = true;
+    ipc.newConversations = [];
+    noticeStore.reset();
+    try {
+      const el = mountAt("codex-fallback", { kind: "Loading", step: "Attaching terminal" });
+      await vi.waitFor(() => expect(opensOf("codex-fallback")).toBe(1));
+      el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+      await el.updateComplete;
+      const paneId = el.pane!.id;
+      feed(enc.encode("No conversation found to continue\r\n"));
+      // The core opens the requested new conversation fresh (`resumed` false).
+      ipc.resumed = false;
+      ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 35, stopped: false });
+      await vi.waitFor(() => expect(opensOf("codex-fallback")).toBe(2));
+      expect(ipc.newConversations).toEqual([paneId]);
+      expect(noticeStore.items.map((n) => n.title)).toEqual(["Couldn't continue the last conversation"]);
+      expect(noticeStore.items[0].detail).toBe("Started a new one.");
+      // The fresh session fails too: no second fallback (never a loop).
+      ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(opensOf("codex-fallback")).toBe(2);
+      expect(ipc.newConversations).toEqual([paneId]);
+    } finally {
+      ipc.resumed = false;
+    }
+  });
+
+  // Exiting after it was ready (or with code 0) is the agent's own end: no
+  // fallback, but a resumed pane offers a new conversation.
+  it("a_resumed_agent_that_exits_later_offers_a_new_conversation", async () => {
+    ipc.resumed = true;
+    ipc.newConversations = [];
+    noticeStore.reset();
+    try {
+      const el = mountAt("codex-later", { kind: "Loading", step: "Attaching terminal" });
+      await vi.waitFor(() => expect(opensOf("codex-later")).toBe(1));
+      el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+      await el.updateComplete;
+      const paneId = el.pane!.id;
+      feed(enc.encode("\x1b[?1049h"));
+      await vi.waitFor(() => expect(overlay(el)).toBeNull());
+      ipc.onExit?.({ pane_id: paneId, code: 2, error: null, bytes: 8, stopped: false });
+      await vi.waitFor(() => expect(noticeStore.items.length).toBe(1));
+      expect(opensOf("codex-later")).toBe(1);
+      const notice = noticeStore.items[0];
+      expect(notice.action?.label).toBe("Start new conversation");
+      notice.action?.run();
+      await vi.waitFor(() => expect(opensOf("codex-later")).toBe(2));
+      expect(ipc.newConversations).toEqual([paneId]);
     } finally {
       ipc.resumed = false;
     }
