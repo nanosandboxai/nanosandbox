@@ -1,15 +1,25 @@
 // client.mjs — the stateless protocol client. Each call dials and re-negotiates
 // a fresh connection (mirroring the Python SDK), so the client holds only the
 // socket path and the capabilities advertised by the helper's handshake.
-import { Conn, NanosbError, PROTOCOL_VERSION, CLIENT_NAME } from "./conn.mjs";
+import {
+  Conn,
+  NanosbError,
+  PROTOCOL_VERSION,
+  PROTOCOL_MIN,
+  PROTOCOL_MAX,
+  SUPPORTED_PROTOCOLS,
+  CLIENT_NAME,
+} from "./conn.mjs";
 import { Sandbox } from "./sandbox.mjs";
 import "./sandbox-fs.mjs"; // attach fs/storage/secrets/snapshots to Sandbox
 import { SandboxBuilder, VolumeBuilder } from "./builders.mjs";
 
 export class SandboxClient {
-  constructor(socketPath, caps) {
+  constructor(socketPath, caps, hello = {}) {
     this._socket = socketPath;
     this._caps = caps;
+    this._protocol = hello.protocol ?? null;
+    this._helperVersion = hello.helper_version ?? null;
   }
 
   /** Dial the helper socket, perform the hello handshake, and return a client. */
@@ -17,7 +27,7 @@ export class SandboxClient {
     const conn = new Conn(socketPath);
     try {
       await conn.open();
-      return new SandboxClient(socketPath, conn.hello.capabilities ?? []);
+      return new SandboxClient(socketPath, conn.hello.capabilities ?? [], conn.hello);
     } finally {
       conn.close();
     }
@@ -29,6 +39,16 @@ export class SandboxClient {
 
   supports(capability) {
     return this._caps.includes(capability);
+  }
+
+  /** The protocol version negotiated in `hello` ("1.0.0" or "1.1.0"). */
+  protocolVersion() {
+    return this._protocol;
+  }
+
+  /** The helper's version from `hello_ok` (informational). */
+  helperVersion() {
+    return this._helperVersion;
   }
 
   async _call(message) {
@@ -87,4 +107,14 @@ export class SandboxClient {
   }
 }
 
-export { NanosbError, PROTOCOL_VERSION, CLIENT_NAME, Sandbox, SandboxBuilder, VolumeBuilder };
+export {
+  NanosbError,
+  PROTOCOL_VERSION,
+  PROTOCOL_MIN,
+  PROTOCOL_MAX,
+  SUPPORTED_PROTOCOLS,
+  CLIENT_NAME,
+  Sandbox,
+  SandboxBuilder,
+  VolumeBuilder,
+};
