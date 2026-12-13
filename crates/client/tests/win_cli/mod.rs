@@ -92,7 +92,11 @@ impl Run {
     }
     #[track_caller]
     pub fn fails(self) -> Self {
-        assert_ne!(self.code, 0, "nanosb {} unexpectedly succeeded: {self:#?}", self.args);
+        assert_ne!(
+            self.code, 0,
+            "nanosb {} unexpectedly succeeded: {self:#?}",
+            self.args
+        );
         self
     }
     #[track_caller]

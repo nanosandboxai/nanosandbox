@@ -52,7 +52,11 @@ fn a_version_help_and_doctor() {
         "projects-forget",
         "gc",
     ] {
-        assert!(help.out.contains(&format!("  {c}")), "help lacks {c}: {}", help.out);
+        assert!(
+            help.out.contains(&format!("  {c}")),
+            "help lacks {c}: {}",
+            help.out
+        );
     }
 
     let text = nanosb(&["doctor"]).ok();
@@ -72,7 +76,8 @@ fn a_version_help_and_doctor() {
     }
     // Logs live under the nanosandbox home.
     assert!(
-        text.out.contains(&home().join("logs").display().to_string()),
+        text.out
+            .contains(&home().join("logs").display().to_string()),
         "{}",
         text.out
     );
@@ -100,7 +105,10 @@ fn a_version_help_and_doctor() {
         .find(|c| c["id"] == "deps")
         .unwrap();
     assert_eq!(deps["status"], "fail");
-    assert!(deps["fix"].as_str().unwrap().contains("install.ps1"), "{deps}");
+    assert!(
+        deps["fix"].as_str().unwrap().contains("install.ps1"),
+        "{deps}"
+    );
 }
 
 #[test]
@@ -112,9 +120,11 @@ fn b_pull_and_images() {
     let j = nanosb(&["--format", "json", "images"]).ok().json();
     let tag = image().rsplit(':').next().unwrap().to_string();
     assert!(
-        j.as_array().unwrap().iter().any(|i| i["reference"]["repository"]
-            == "library/alpine"
-            && i["reference"]["tag"] == tag.as_str()),
+        j.as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["reference"]["repository"] == "library/alpine"
+                && i["reference"]["tag"] == tag.as_str()),
         "{j}"
     );
     // JSON pull.
@@ -140,7 +150,15 @@ fn c_run_foreground_output_exit_codes_and_json() {
     assert_eq!(row["status"], "Stopped");
     assert_eq!(row["exit_code"], 7, "{row}");
     let j = nanosb(&[
-        "--format", "json", "run", "--name", &n3, &image(), "sh", "-c", "echo json-out; exit 3",
+        "--format",
+        "json",
+        "run",
+        "--name",
+        &n3,
+        &image(),
+        "sh",
+        "-c",
+        "echo json-out; exit 3",
     ])
     .code(3)
     .json();
@@ -164,44 +182,106 @@ fn d_run_resource_user_and_port_flags_reach_the_guest() {
                   i=0; ok=0; while [ $i -lt 120 ]; do sleep 20 & [ $? -eq 0 ] && ok=$((ok+1)); i=$((i+1)); done 2>/dev/null; \
                   echo procs=$(ls /proc | grep -c '^[0-9]')";
     let r = nanosb(&[
-        "run", "-f", "--name", &n, "--cpus", "3", "--memory", "1536", "--disk", "3000",
-        "--max-pids", "64", &image(), "sh", "-c", script,
+        "run",
+        "-f",
+        "--name",
+        &n,
+        "--cpus",
+        "3",
+        "--memory",
+        "1536",
+        "--disk",
+        "3000",
+        "--max-pids",
+        "64",
+        &image(),
+        "sh",
+        "-c",
+        script,
     ])
     .ok();
-    let lines: Vec<&str> = r.out.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = r
+        .out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
     let nums: Vec<u64> = lines.iter().filter_map(|l| l.parse().ok()).collect();
     assert!(nums.len() >= 3, "{r:#?}");
     assert_eq!(nums[0], 3, "nproc: {r:#?}");
-    assert!((1200..=1536).contains(&nums[1]), "MemTotal MiB {}: {r:#?}", nums[1]);
-    assert!((2500..=3100).contains(&nums[2]), "rootfs MiB {}: {r:#?}", nums[2]);
+    assert!(
+        (1200..=1536).contains(&nums[1]),
+        "MemTotal MiB {}: {r:#?}",
+        nums[1]
+    );
+    assert!(
+        (2500..=3100).contains(&nums[2]),
+        "rootfs MiB {}: {r:#?}",
+        nums[2]
+    );
     let procs: u64 = lines
         .iter()
         .find_map(|l| l.strip_prefix("procs="))
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| panic!("{r:#?}"));
-    assert!(procs <= 64, "--max-pids 64 not enforced: {procs} processes: {r:#?}");
+    assert!(
+        procs <= 64,
+        "--max-pids 64 not enforced: {procs} processes: {r:#?}"
+    );
     assert!(procs >= 40, "too few processes ran ({procs}): {r:#?}");
 
     // --user / --home / --workdir.
     let n2 = uniq("usr");
     let _c2 = Cleanup(vec![n2.clone()]);
     let r = nanosb(&[
-        "run", "-f", "--name", &n2, "--user", "1234:1234", "--home", "/home/u1", "--workdir", "/tmp",
-        &image(), "sh", "-c", "echo id=$(id -u):$(id -g) home=$HOME pwd=$(pwd)",
+        "run",
+        "-f",
+        "--name",
+        &n2,
+        "--user",
+        "1234:1234",
+        "--home",
+        "/home/u1",
+        "--workdir",
+        "/tmp",
+        &image(),
+        "sh",
+        "-c",
+        "echo id=$(id -u):$(id -g) home=$HOME pwd=$(pwd)",
     ])
     .ok();
-    assert!(r.out.contains("id=1234:1234 home=/home/u1 pwd=/tmp"), "{r:#?}");
+    assert!(
+        r.out.contains("id=1234:1234 home=/home/u1 pwd=/tmp"),
+        "{r:#?}"
+    );
     let n3 = uniq("root");
     let _c3 = Cleanup(vec![n3.clone()]);
-    nanosb(&["run", "-f", "--name", &n3, "--run-as-root", &image(), "id", "-u"])
-        .ok()
-        .has("0");
+    nanosb(&[
+        "run",
+        "-f",
+        "--name",
+        &n3,
+        "--run-as-root",
+        &image(),
+        "id",
+        "-u",
+    ])
+    .ok()
+    .has("0");
 
     // -p HOST:GUEST forwards a host port to the guest.
     let n4 = uniq("port");
     let _c4 = Cleanup(vec![n4.clone()]);
     nanosb(&[
-        "run", "-d", "--name", &n4, "-p", "18087:8080", &image(), "sh", "-c",
+        "run",
+        "-d",
+        "--name",
+        &n4,
+        "-p",
+        "18087:8080",
+        &image(),
+        "sh",
+        "-c",
         "while true; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nhello-port\\n' | nc -l -p 8080; done",
     ])
     .ok();
@@ -225,14 +305,34 @@ fn e_run_env_and_env_file() {
     let n = uniq("env");
     let _c = Cleanup(vec![n.clone()]);
     let r = nanosb(&[
-        "run", "-f", "--name", &n, "-e", "X=y", "--env", "Z=last", "--env-file",
-        f.to_str().unwrap(), &image(), "sh", "-c", "echo \"X=$X Z=$Z A=$A B=$B\"",
+        "run",
+        "-f",
+        "--name",
+        &n,
+        "-e",
+        "X=y",
+        "--env",
+        "Z=last",
+        "--env-file",
+        f.to_str().unwrap(),
+        &image(),
+        "sh",
+        "-c",
+        "echo \"X=$X Z=$Z A=$A B=$B\"",
     ])
     .ok();
     assert!(r.out.contains("X=y Z=last A=1 B=two words"), "{r:#?}");
     // A missing env file is an error, not a silent no-op.
-    nanosb(&["run", "--name", &uniq("envx"), "--env-file", r"C:\no\such file.env", &image(), "true"])
-        .fails();
+    nanosb(&[
+        "run",
+        "--name",
+        &uniq("envx"),
+        "--env-file",
+        r"C:\no\such file.env",
+        &image(),
+        "true",
+    ])
+    .fails();
 }
 
 #[test]
@@ -241,7 +341,18 @@ fn f_detached_lifecycle_ps_describe_logs_exec_pause_attach_stop_restart_rm() {
     let n = uniq("life");
     let _c = Cleanup(vec![n.clone()]);
     let r = nanosb(&[
-        "run", "-d", "--exec", "--name", &n, "--cpus", "2", "--memory", "1024", &image(), "sh", "-c",
+        "run",
+        "-d",
+        "--exec",
+        "--name",
+        &n,
+        "--cpus",
+        "2",
+        "--memory",
+        "1024",
+        &image(),
+        "sh",
+        "-c",
         "i=0; while true; do echo tick$i; i=$((i+1)); sleep 1; done",
     ])
     .ok();
@@ -254,7 +365,11 @@ fn f_detached_lifecycle_ps_describe_logs_exec_pause_attach_stop_restart_rm() {
     assert_eq!(row["mode"], "supervised");
     assert!(row["exit_code"].is_null());
     let all = nanosb(&["--format", "json", "ps"]).ok().json();
-    assert!(all.as_array().unwrap().iter().any(|v| v["name"] == n.as_str()));
+    assert!(all
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["name"] == n.as_str()));
 
     // describe.
     let d = nanosb(&["describe", &n]).ok();
@@ -290,11 +405,29 @@ fn f_detached_lifecycle_ps_describe_logs_exec_pause_attach_stop_restart_rm() {
     assert_eq!(r.code, 5, "{r:#?}");
     assert_eq!(r.out.trim(), "out");
     assert!(r.err.contains("err"), "{r:#?}");
-    nanosb(&["exec", "--shell", &n, "--", "echo", "$((6*7))"]).ok().has("42");
-    nanosb(&["exec", "-f", &n, "--", "sh", "-c", "echo s1; sleep 1; echo s2"])
+    nanosb(&["exec", "--shell", &n, "--", "echo", "$((6*7))"])
         .ok()
-        .has("s2");
-    let mut tty = spawn(&["exec", "-t", &n, "--", "sh", "-c", "tty; read x; echo got-$x"]);
+        .has("42");
+    nanosb(&[
+        "exec",
+        "-f",
+        &n,
+        "--",
+        "sh",
+        "-c",
+        "echo s1; sleep 1; echo s2",
+    ])
+    .ok()
+    .has("s2");
+    let mut tty = spawn(&[
+        "exec",
+        "-t",
+        &n,
+        "--",
+        "sh",
+        "-c",
+        "tty; read x; echo got-$x",
+    ]);
     tty.stdin.take().unwrap().write_all(b"abc\n").unwrap();
     let o = wait_child(tty, 30);
     assert!(o.contains("/dev/pts/") && o.contains("got-abc"), "{o}");
@@ -329,7 +462,9 @@ fn f_detached_lifecycle_ps_describe_logs_exec_pause_attach_stop_restart_rm() {
     nanosb(&["stop", &n]).ok();
     let row = wait_status(&n, "Stopped", 60);
     assert_eq!(row["exit_code"], 0, "requested stop must record 0: {row}");
-    nanosb(&["exec", &n, "--", "true"]).fails().has("not running");
+    nanosb(&["exec", &n, "--", "true"])
+        .fails()
+        .has("not running");
     nanosb(&["pause", &n]).fails();
 
     // restart: from its saved config, running again with a fresh console.
@@ -352,7 +487,13 @@ fn g_attach_streams_the_console_and_forwards_input() {
     let n = uniq("att");
     let _c = Cleanup(vec![n.clone()]);
     nanosb(&[
-        "run", "-d", "--name", &n, &image(), "sh", "-c",
+        "run",
+        "-d",
+        "--name",
+        &n,
+        &image(),
+        "sh",
+        "-c",
         "echo attach-ready; while read l; do echo got:$l; [ \"$l\" = bye ] && exit 4; done",
     ])
     .ok();
@@ -373,12 +514,19 @@ fn g_attach_streams_the_console_and_forwards_input() {
         if let Some(s) = a.0.try_wait().unwrap() {
             break s;
         }
-        assert!(Instant::now() < deadline, "attach did not return: {}", buf.lock().unwrap());
+        assert!(
+            Instant::now() < deadline,
+            "attach did not return: {}",
+            buf.lock().unwrap()
+        );
         std::thread::sleep(Duration::from_millis(200));
     };
     assert!(status.success(), "attach exit {status:?}");
     let row = wait_status(&n, "Stopped", 60);
-    assert_eq!(row["exit_code"], 4, "a VM that exits on its own records its code: {row}");
+    assert_eq!(
+        row["exit_code"], 4,
+        "a VM that exits on its own records its code: {row}"
+    );
     nanosb(&["attach", &n]).fails().has("not running");
 }
 
@@ -425,32 +573,68 @@ fn i_apply_manifest_windows_paths_dry_run_force_only_prune() {
     let file = dir.join("sandbox.yml").display().to_string();
 
     // --dry-run changes nothing.
-    let j = nanosb(&["--format", "json", "apply", "-f", &file, "--dry-run"]).ok().json();
+    let j = nanosb(&["--format", "json", "apply", "-f", &file, "--dry-run"])
+        .ok()
+        .json();
     let acts: Vec<String> = j
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| format!("{}={}", r["name"].as_str().unwrap(), r["action"].as_str().unwrap()))
+        .map(|r| {
+            format!(
+                "{}={}",
+                r["name"].as_str().unwrap(),
+                r["action"].as_str().unwrap()
+            )
+        })
         .collect();
-    assert!(acts.contains(&format!("{a}=created")) && acts.contains(&format!("{b}=created")), "{j}");
+    assert!(
+        acts.contains(&format!("{a}=created")) && acts.contains(&format!("{b}=created")),
+        "{j}"
+    );
     assert!(ps_row(&a).is_none(), "dry-run created a sandbox");
 
     // apply (directory form).
-    nanosb(&["apply", "-f", &dir.display().to_string()]).ok().has("created");
+    nanosb(&["apply", "-f", &dir.display().to_string()])
+        .ok()
+        .has("created");
     wait_status(&a, "Running", 90);
     wait_status(&b, "Running", 90);
-    let r = sh(&a, "cat /share/in.txt; echo $FROM_FILE $INLINE; ls /rel; echo g > /share/out.txt");
+    let r = sh(
+        &a,
+        "cat /share/in.txt; echo $FROM_FILE $INLINE; ls /rel; echo g > /share/out.txt",
+    );
     assert_eq!(r.code, 0, "{r:#?}");
-    assert!(r.out.contains("from-host") && r.out.contains("yes v1") && r.out.contains("a.env"), "{r:#?}");
-    assert_eq!(std::fs::read_to_string(share.join("out.txt")).unwrap().trim(), "g");
+    assert!(
+        r.out.contains("from-host") && r.out.contains("yes v1") && r.out.contains("a.env"),
+        "{r:#?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(share.join("out.txt"))
+            .unwrap()
+            .trim(),
+        "g"
+    );
     let d = nanosb(&["describe", &a]).ok();
-    assert!(d.out.contains("/share") && d.out.contains("CPUs:      2"), "{d:#?}");
+    assert!(
+        d.out.contains("/share") && d.out.contains("CPUs:      2"),
+        "{d:#?}"
+    );
 
     // Re-apply: unchanged. --force: recreated.
     nanosb(&["apply", "-f", &file]).ok().has("unchanged");
-    let j = nanosb(&["--format", "json", "apply", "-f", &file, "--force", "--sandbox", &a])
-        .ok()
-        .json();
+    let j = nanosb(&[
+        "--format",
+        "json",
+        "apply",
+        "-f",
+        &file,
+        "--force",
+        "--sandbox",
+        &a,
+    ])
+    .ok()
+    .json();
     let rows = j.as_array().unwrap();
     assert_eq!(rows.len(), 1, "--sandbox applies one: {j}");
     assert_eq!(rows[0]["action"], "recreated");
@@ -458,7 +642,9 @@ fn i_apply_manifest_windows_paths_dry_run_force_only_prune() {
 
     // A changed manifest recreates only what changed; --prune removes b.
     manifest(false, 3);
-    let j = nanosb(&["--format", "json", "apply", "-f", &file, "--prune"]).ok().json();
+    let j = nanosb(&["--format", "json", "apply", "-f", &file, "--prune"])
+        .ok()
+        .json();
     let s = j.to_string();
     assert!(s.contains(&a) && s.contains("recreated"), "{j}");
     wait_status(&a, "Running", 90);
@@ -488,14 +674,22 @@ fn j_supervise_detached_and_foreground() {
     assert!(pid > 0);
     wait_status(&n, "Running", 90);
     wait_for(60, "console of the supervised sandbox", || {
-        nanosb(&["logs", &n]).out.contains("supervised-up").then_some(())
+        nanosb(&["logs", &n])
+            .out
+            .contains("supervised-up")
+            .then_some(())
     });
     nanosb(&["stop", &n]).ok();
     assert_eq!(wait_status(&n, "Stopped", 60)["exit_code"], 0);
 
     // --foreground: prints the pid once running, then exits with the sandbox.
     let mut fg = KillOnDrop(spawn(&[
-        "supervise", "--foreground", "--name", &nf, "--spec", spec.to_str().unwrap(),
+        "supervise",
+        "--foreground",
+        "--name",
+        &nf,
+        "--spec",
+        spec.to_str().unwrap(),
     ]));
     let buf = capture(&mut fg.0);
     wait_for(120, "foreground supervise prints its pid", || {
@@ -504,7 +698,11 @@ fn j_supervise_detached_and_foreground() {
     assert_eq!(ps_row(&nf).unwrap()["status"], "Running");
     nanosb(&["stop", &nf]).ok();
     let st = wait_child_status(&mut fg.0, 60);
-    assert_eq!(st.0, 0, "foreground supervise after a requested stop: {}", st.1);
+    assert_eq!(
+        st.0, 0,
+        "foreground supervise after a requested stop: {}",
+        st.1
+    );
 }
 
 #[test]
@@ -512,8 +710,20 @@ fn j_supervise_detached_and_foreground() {
 fn k_capacity_reports_running_sandboxes() {
     let n = uniq("cap");
     let _c = Cleanup(vec![n.clone()]);
-    nanosb(&["run", "-d", "--name", &n, "--cpus", "2", "--memory", "1280", &image(), "sleep", "100000"])
-        .ok();
+    nanosb(&[
+        "run",
+        "-d",
+        "--name",
+        &n,
+        "--cpus",
+        "2",
+        "--memory",
+        "1280",
+        &image(),
+        "sleep",
+        "100000",
+    ])
+    .ok();
     wait_status(&n, "Running", 60);
     let t = nanosb(&["capacity"]).ok();
     assert!(t.out.contains(&n), "{t:#?}");
@@ -539,9 +749,15 @@ fn l_docker_sandbox_through_apply_describe_ps() {
     nanosb(&["apply", "-f", &dir.display().to_string()]).ok();
     wait_status(&n, "Running", 300);
     wait_for(300, "docker ready in describe", || {
-        nanosb(&["describe", &n]).out.contains("docker: ready").then_some(())
+        nanosb(&["describe", &n])
+            .out
+            .contains("docker: ready")
+            .then_some(())
     });
-    let r = sh(&n, "docker info --format '{{.ServerVersion}}' && docker run --rm alpine:3.19 echo from-docker");
+    let r = sh(
+        &n,
+        "docker info --format '{{.ServerVersion}}' && docker run --rm alpine:3.19 echo from-docker",
+    );
     assert_eq!(r.code, 0, "{r:#?}");
     assert!(r.out.contains("from-docker"), "{r:#?}");
     nanosb(&["stop", &n]).ok();
@@ -560,13 +776,23 @@ fn z_gc_and_cache_prune() {
     assert!(dry.out.contains("dry-run"), "{dry:#?}");
     assert!(dir.exists(), "dry-run removed {}", dir.display());
     nanosb(&["gc"]).ok();
-    assert!(!dir.exists(), "gc kept the dead sandbox dir {}", dir.display());
+    assert!(
+        !dir.exists(),
+        "gc kept the dead sandbox dir {}",
+        dir.display()
+    );
 
     nanosb(&["cache", "prune"]).ok();
-    let j = nanosb(&["--format", "json", "cache", "prune", "--all"]).ok().json();
+    let j = nanosb(&["--format", "json", "cache", "prune", "--all"])
+        .ok()
+        .json();
     assert!(j.is_object(), "{j}");
     let imgs = nanosb(&["--format", "json", "images"]).ok().json();
-    assert_eq!(imgs.as_array().map(Vec::len), Some(0), "cache prune --all kept images: {imgs}");
+    assert_eq!(
+        imgs.as_array().map(Vec::len),
+        Some(0),
+        "cache prune --all kept images: {imgs}"
+    );
 }
 
 fn tick_count(log: &str) -> u64 {
