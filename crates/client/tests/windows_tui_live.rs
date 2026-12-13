@@ -69,7 +69,7 @@ fn explore_tui() {
     let tw = uniq("tw");
     write(
         &cfg.join("sandbox.yml"),
-        &format!("sandboxes:\n  {tw}:\n    agent: claude\n  other-{tw}:\n    agent: claude\n"),
+        &format!("sandboxes:\n  {tw}:\n    image: claude\n    agent: claude\n  other-{tw}:\n    image: claude\n    agent: claude\n"),
     );
     let envf = cfg.join("tui env.env");
     write(&envf, "TUI_FILE=from-file\n");
