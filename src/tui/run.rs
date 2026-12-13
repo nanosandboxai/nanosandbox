@@ -3523,7 +3523,13 @@ fn focused_clone_and_base(app: &App) -> Option<(std::path::PathBuf, Option<Strin
 }
 
 fn push_panel_message(app: &mut App, content: String) {
-    if let Some(panel) = app.panels.get_mut(app.focused_panel) {
+    // A terminal panel shows the agent's PTY, not its chat history: show the
+    // output (of /exec, /logs, /disk, ...) as a popup there, or it is lost.
+    let terminal = app
+        .panels
+        .get(app.focused_panel)
+        .is_some_and(|p| p.mode == PanelMode::Terminal);
+    if let Some(panel) = app.panels.get_mut(app.focused_panel).filter(|_| !terminal) {
         panel.chat_history.push(ChatMessage {
             role: MessageRole::System,
             content,

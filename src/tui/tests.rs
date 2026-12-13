@@ -2699,3 +2699,28 @@ mod interactive_exec_wiring {
         assert_eq!((z.cols, z.rows), (1, 1));
     }
 }
+
+#[tokio::test]
+async fn panel_command_output_shows_over_a_terminal_panel() {
+    // `/disk` reports through the panel; a terminal panel renders its PTY,
+    // not chat history, so the report must show as a popup.
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Terminal;
+    panel.terminal = Some(PanelTerminal::new(80, 24));
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    handle_command(&mut app, Command::Disk, &tx).await;
+    assert!(app.panels[0].chat_history.is_empty());
+    assert!(
+        app.system_messages
+            .iter()
+            .any(|m| m.content.contains("nanosb state disk usage")),
+        "{:?}",
+        app.system_messages
+    );
+    let text = render_screen(&mut app, 100, 40);
+    assert!(text.contains("nanosb state disk usage"), "{text}");
+}
