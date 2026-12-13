@@ -18,6 +18,7 @@ import type { SandboxRow } from "./bindings/SandboxRow";
 import type { SandboxesPatch } from "./bindings/SandboxesPatch";
 import type { PtyExit } from "./bindings/PtyExit";
 import type { PtyHandle } from "./bindings/PtyHandle";
+import type { SessionList } from "./bindings/SessionList";
 import type { AttachPane } from "./bindings/AttachPane";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { FileDiff } from "./bindings/FileDiff";
@@ -312,15 +313,26 @@ export function drawerWidthSet(width: number): Promise<number> {
 /**
  * Start a stopped pane's sandbox again; the pane shows its start-up steps and
  * the outcome. Its agent continues its last conversation unless
- * `freshConversation` (*Start new conversation*).
+ * `freshConversation` (*New conversation*) or `sessionId` (a conversation
+ * chosen in *Conversations*; refused before the start when it is no longer saved).
  */
-export function paneStart(id: number, freshConversation = false): Promise<void> {
-  return call<void>("pane_start", { id, freshConversation });
+export function paneStart(id: number, freshConversation = false, sessionId: string | null = null): Promise<void> {
+  return call<void>("pane_start", { id, freshConversation, sessionId });
 }
 
 /** Pane `id`'s next terminal open starts its agent on a new conversation (once); reopen the terminal after it. */
 export function paneNewConversation(id: number): Promise<void> {
   return call<void>("pane_new_conversation", { id });
+}
+
+/** The saved conversations of pane `id`'s agent, newest first, and the one it runs. */
+export function paneSessions(id: number): Promise<SessionList> {
+  return call<SessionList>("pane_sessions", { id });
+}
+
+/** Pane `id`'s next terminal open resumes the saved conversation `sessionId` (once); reopen the terminal after it. */
+export function paneResumeSession(id: number, sessionId: string): Promise<void> {
+  return call<void>("pane_resume_session", { id, sessionId });
 }
 
 /** Retry pane `id`'s failed create in place (its kept request, the same sandbox name and branch). */

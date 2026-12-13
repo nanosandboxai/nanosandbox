@@ -16,7 +16,8 @@ use tauri::{AppHandle, Manager};
 use super::sandboxes::blocking;
 use super::workspace::{emit, Workspace};
 use crate::dto::SandboxAction;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::resume::Conversation;
 use crate::startup::{StartupProgress, ATTACH};
 use crate::store::PaneMode;
 
@@ -151,31 +152,62 @@ fn boot(
 /// Start pane `id`'s stopped sandbox again (see the module doc). Returns at
 /// once; the pane shows the steps and the outcome. Its agent continues its
 /// last conversation ([`crate::resume`]) unless `fresh_conversation`
-/// (*Start new conversation*).
+/// (*New conversation*) or `session_id` (a conversation chosen in the
+/// pane's *Conversations*, checked before the start).
 #[tauri::command]
 pub async fn pane_start(
     app: AppHandle,
     id: u32,
     fresh_conversation: Option<bool>,
+    session_id: Option<String>,
 ) -> Result<(), ApiError> {
-    blocking(move || start(&app, id, fresh_conversation.unwrap_or(false))).await
+    blocking(move || {
+        let conv = start_conversation(fresh_conversation.unwrap_or(false), session_id)?;
+        start(&app, id, conv)
+    })
+    .await
 }
 
-fn start(app: &AppHandle, id: u32, fresh_conversation: bool) -> Result<(), ApiError> {
+/// The conversation a Start asks for: a chosen id wins over a new one.
+pub fn start_conversation(
+    fresh: bool,
+    session_id: Option<String>,
+) -> Result<Conversation, ApiError> {
+    match session_id {
+        Some(sid) if !crate::sessions::valid_session_id(&sid) => Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            "That conversation id is not valid.",
+        )),
+        Some(sid) => Ok(Conversation::Resume(sid)),
+        None if fresh => Ok(Conversation::Fresh),
+        None => Ok(Conversation::Continue),
+    }
+}
+
+fn start(app: &AppHandle, id: u32, conv: Conversation) -> Result<(), ApiError> {
     let ws = app.state::<Workspace>();
-    let interactive = ws
-        .snapshot()
-        .panes
-        .iter()
-        .find(|p| p.id == id)
+    let pane = ws.snapshot().panes.into_iter().find(|p| p.id == id);
+    let interactive = pane
+        .as_ref()
         .is_some_and(|p| p.mode == PaneMode::Interactive);
+    // A chosen conversation must still be saved before the sandbox starts.
+    if let (Conversation::Resume(sid), Some(p)) = (&conv, &pane) {
+        let dir = nanosb_client::sandbox_dir(&p.sandbox);
+        let list = super::pty::session_list(p.agent.as_deref(), p.folder, &dir, None);
+        if !list.sessions.iter().any(|s| &s.id == sid) {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                "That conversation is no longer saved in this sandbox.",
+            ));
+        }
+    }
     let now = super::agents::now_ms();
     let (sandbox, mode) = ws.begin_start(id, StartupProgress::for_start(interactive, now))?;
     // The old session (if any) is over; the terminal reopens on attach.
     let panes = app.state::<super::pty::PtyPanes>();
     panes.close(id);
-    if fresh_conversation {
-        panes.request_fresh(id);
+    if conv != Conversation::Continue {
+        panes.request(id, conv);
     }
     emit(app);
     let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
@@ -212,8 +244,8 @@ fn start(app: &AppHandle, id: u32, fresh_conversation: bool) -> Result<(), ApiEr
                 timeout: START_TIMEOUT,
             };
             if let Err(e) = run_start(&env, id, mode, stale, request) {
-                // A failed start drops a new conversation asked for with it.
-                app.state::<super::pty::PtyPanes>().clear_fresh(id);
+                // A failed start drops the conversation asked for with it.
+                app.state::<super::pty::PtyPanes>().clear_request(id);
                 eprintln!("nanosb-desktop: could not start {sandbox}: {}", e.message);
             }
         })

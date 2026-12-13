@@ -20,4 +20,10 @@ resumed: boolean,
  * The agent only *may* continue (Goose: its wrapper asks goose in the
  * guest and may start fresh, [`crate::resume::resume_is_certain`]).
  */
-resume_uncertain: boolean, };
+resume_uncertain: boolean, 
+/**
+ * The agent opens a conversation chosen in the pane's *Conversations*
+ * (`resumed` is set too): a failure is shown, never followed by an
+ * automatic new conversation.
+ */
+resumed_by_id: boolean, };

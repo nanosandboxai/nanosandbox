@@ -411,27 +411,63 @@ pub fn resume_args(
     has_conversation(agent, sandbox_dir, clone_dir).then_some(resumed)
 }
 
-/// What a pane opens with: `cmd` with the continue flag
-/// ([`resume_args`]) unless `fresh` (a new conversation was asked for), the
-/// pane has no agent, or it cannot continue ([`can_continue`]: Crush in a
-/// Folder-mode pane never continues a store in the user's own folder). The
-/// flag says whether it continues.
+/// Which conversation a pane's next open starts its agent on.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Conversation {
+    /// The latest one, when there is one ([`resume_args`]): the default.
+    #[default]
+    Continue,
+    /// A new one (*New conversation*, *Start new conversation*).
+    Fresh,
+    /// This saved one, by id (the pane's *Conversations*).
+    Resume(String),
+}
+
+/// What an open started the agent on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// The pane command as it is (a new conversation, a shell, no agent).
+    AsIs,
+    /// Its latest conversation (the continue flag).
+    Continued,
+    /// The saved conversation with this id.
+    Resumed(String),
+}
+
+/// What a pane opens with for `conv`: [`Conversation::Continue`] adds the
+/// continue flag ([`resume_args`]) unless the pane has no agent or cannot
+/// continue ([`can_continue`]: Crush in a Folder-mode pane never continues
+/// a store in the user's own folder); [`Conversation::Fresh`] runs `cmd` as
+/// it is; [`Conversation::Resume`] resumes that id ([`resume_by_id`]) or
+/// says why it can't (never a silent fallback to another conversation).
 pub fn launch_command(
     cmd: PaneCommand,
     agent: Option<&str>,
-    fresh: bool,
+    conv: &Conversation,
     folder: bool,
     sandbox_dir: &Path,
-) -> (PaneCommand, bool) {
-    if fresh {
-        return (cmd, false);
-    }
-    let Some(agent) = agent.filter(|a| !(folder && *a == "crush")) else {
-        return (cmd, false);
-    };
-    match resume_args(agent, &cmd, sandbox_dir, clone_dir(sandbox_dir).as_deref()) {
-        Some(resumed) => (resumed, true),
-        None => (cmd, false),
+) -> Result<(PaneCommand, Opened), String> {
+    match conv {
+        Conversation::Fresh => Ok((cmd, Opened::AsIs)),
+        Conversation::Resume(id) => {
+            let Some(agent) = agent else {
+                return Err("This pane can't open a saved conversation.".into());
+            };
+            let clone = clone_dir(sandbox_dir);
+            resume_by_id(agent, &cmd, id, folder, sandbox_dir, clone.as_deref())
+                .map(|c| (c, Opened::Resumed(id.clone())))
+        }
+        Conversation::Continue => {
+            let Some(agent) = agent.filter(|a| !(folder && *a == "crush")) else {
+                return Ok((cmd, Opened::AsIs));
+            };
+            Ok(
+                match resume_args(agent, &cmd, sandbox_dir, clone_dir(sandbox_dir).as_deref()) {
+                    Some(resumed) => (resumed, Opened::Continued),
+                    None => (cmd, Opened::AsIs),
+                },
+            )
+        }
     }
 }
 
@@ -788,12 +824,12 @@ mod tests {
     fn a_long_codex_session_meta_still_counts() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
+        let meta = format!(
+            r#"{{"timestamp":"t","type":"session_meta","payload":{{"id":"a","cwd": "/home/developer","instructions":"{}"}}}}"#,
+            "x".repeat(100 * 1024)
+        );
         let long = format!(
-            "{}\n{}",
-            format!(
-                r#"{{"timestamp":"t","type":"session_meta","payload":{{"id":"a","cwd": "/home/developer","instructions":"{}"}}}}"#,
-                "x".repeat(100 * 1024)
-            ),
+            "{meta}\n{}",
             r#"{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#
         );
         write(&d.join("state/.codex/sessions/2026/rollout-a.jsonl"), &long);
@@ -1163,10 +1199,27 @@ mod tests {
         let clone = with_clone(d);
         crush_db(&clone);
         let crush = pane_of("crush", Permissions::Default, None);
-        assert!(launch_command(crush.clone(), Some("crush"), false, false, d).1);
         assert_eq!(
-            launch_command(crush.clone(), Some("crush"), false, true, d),
-            (crush.clone(), false)
+            launch_command(
+                crush.clone(),
+                Some("crush"),
+                &Conversation::Continue,
+                false,
+                d
+            )
+            .unwrap()
+            .1,
+            Opened::Continued
+        );
+        assert_eq!(
+            launch_command(
+                crush.clone(),
+                Some("crush"),
+                &Conversation::Continue,
+                true,
+                d
+            ),
+            Ok((crush.clone(), Opened::AsIs))
         );
         assert!(can_continue("crush", &crush, false));
         assert!(!can_continue("crush", &crush, true));
@@ -1210,9 +1263,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let pane = cmd("cursor-agent", &["--trust"]);
+        let (cont, fresh) = (Conversation::Continue, Conversation::Fresh);
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), false, false, d),
-            (pane.clone(), false)
+            launch_command(pane.clone(), Some("cursor"), &cont, false, d),
+            Ok((pane.clone(), Opened::AsIs))
         );
         write(
             &d.join("state/.cursor/chats")
@@ -1221,17 +1275,43 @@ mod tests {
             "x",
         );
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), false, false, d),
-            (cmd("cursor-agent", &["--continue", "--trust"]), true)
+            launch_command(pane.clone(), Some("cursor"), &cont, false, d),
+            Ok((
+                cmd("cursor-agent", &["--continue", "--trust"]),
+                Opened::Continued
+            ))
         );
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), true, false, d),
-            (pane.clone(), false)
+            launch_command(pane.clone(), Some("cursor"), &fresh, false, d),
+            Ok((pane.clone(), Opened::AsIs))
         );
         assert_eq!(
-            launch_command(pane.clone(), None, false, false, d),
-            (pane, false)
+            launch_command(pane.clone(), None, &cont, false, d),
+            Ok((pane.clone(), Opened::AsIs))
         );
+        // A chosen conversation: resumed by id, or refused (never another one).
+        assert_eq!(
+            launch_command(
+                pane.clone(),
+                Some("cursor"),
+                &Conversation::Resume("c".into()),
+                false,
+                d
+            ),
+            Ok((
+                cmd("cursor-agent", &["--resume", "c", "--trust"]),
+                Opened::Resumed("c".into())
+            ))
+        );
+        assert!(launch_command(
+            pane.clone(),
+            Some("cursor"),
+            &Conversation::Resume("gone".into()),
+            false,
+            d
+        )
+        .is_err());
+        assert!(launch_command(pane, None, &Conversation::Resume("c".into()), false, d).is_err());
     }
 
     #[test]

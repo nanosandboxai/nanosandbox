@@ -824,7 +824,8 @@ fn crush(db: &Path, depth: Depth) -> Vec<AgentSession> {
 /// Decode a Cursor `meta` value: hex-encoded JSON, or JSON as it is.
 fn cursor_meta(value: &str) -> Option<Value> {
     let v = value.trim();
-    let hex = v.len() % 2 == 0 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex =
+        v.len().is_multiple_of(2) && !v.is_empty() && v.bytes().all(|b| b.is_ascii_hexdigit());
     if hex {
         let bytes: Option<Vec<u8>> = (0..v.len())
             .step_by(2)
