@@ -247,6 +247,18 @@ export function canStart(pane: Pick<Pane, "status">): boolean {
   return pane.status.kind === "Stopped" && pane.status.startable;
 }
 
+/** Agents that keep no conversation to continue (aider); the core adds no continue flag for them (resume.rs). */
+const NO_CONVERSATION = new Set(["aider"]);
+
+/**
+ * Whether a new conversation can be asked for: an interactive agent pane
+ * whose agent continues its last conversation on every open (resume.rs);
+ * not a shell (no agent), not aider.
+ */
+export function continuesConversation(pane: Pick<Pane, "agent" | "mode">): boolean {
+  return pane.mode === "Interactive" && pane.agent !== null && !NO_CONVERSATION.has(pane.agent);
+}
+
 /**
  * Whether the pane shows its state view (what happened, with Start or
  * Retry, Recreate, Show log and Close pane) over the terminal: a failed

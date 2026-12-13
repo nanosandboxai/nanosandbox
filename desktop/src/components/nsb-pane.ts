@@ -8,7 +8,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog, paneRetry, paneStart } from "../ipc/client";
+import { paneBootLog, paneNewConversation, paneRetry, paneStart } from "../ipc/client";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
@@ -20,6 +20,7 @@ import {
   inTransition,
   advanceSteps,
   canStart,
+  continuesConversation,
   isWebUrl,
   loadingSteps,
   paneStatusDetail,
@@ -619,14 +620,18 @@ export class NsbPane extends LitElement {
     }
   }
 
-  /** Start: start the stopped sandbox again; the pane shows its steps and the outcome. */
-  async start(): Promise<void> {
+  /**
+   * Start: start the stopped sandbox again; the pane shows its steps and the
+   * outcome. Its agent continues its last conversation unless
+   * `freshConversation` (*Start new conversation*).
+   */
+  async start(freshConversation = false): Promise<void> {
     const pane = this.pane;
     if (!pane || !canStart(pane) || this.busy) return;
     this.menuOpen = false;
     this.busy = true;
     try {
-      await paneStart(pane.id);
+      await paneStart(pane.id, freshConversation);
     } catch (err) {
       notifyError(`Could not start ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -737,6 +742,20 @@ export class NsbPane extends LitElement {
     return this.terminal?.reconnect(opts) ?? Promise.resolve();
   }
 
+  /** *New conversation*: reopen the running agent's terminal on a new conversation (its last one stays on disk). */
+  private async newConversation(): Promise<void> {
+    const pane = this.pane;
+    this.menuOpen = false;
+    if (!pane) return;
+    try {
+      await paneNewConversation(pane.id);
+    } catch (err) {
+      notifyError("Could not start a new conversation", err, { source: "pane" });
+      return;
+    }
+    await this.reconnect({ fresh: true });
+  }
+
   /** `/copy`: copy the terminal's text to the clipboard. */
   async copy(): Promise<void> {
     const text = (this.headless ? this.logView?.text() : this.terminal?.bufferText()) ?? "";
@@ -807,9 +826,12 @@ export class NsbPane extends LitElement {
         : failed || settling
           ? nothing
           : html`<button role="menuitem" @click=${() => {
-              this.menuOpen = false;
-              void this.reconnect();
-            }}>Reconnect</button>`}
+                this.menuOpen = false;
+                void this.reconnect();
+              }}>Reconnect</button>
+              ${pane !== null && continuesConversation(pane)
+                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>New conversation</button>`
+                : nothing}`}
       <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
       <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
     </div>`;
@@ -883,6 +905,9 @@ export class NsbPane extends LitElement {
     return html`<div class="foot">
       ${start
         ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button>`
+        : nothing}
+      ${start && continuesConversation(pane)
+        ? html`<nsb-button variant="outline" size="sm" ?disabled=${this.busy} @click=${() => void this.start(true)}>Start new conversation</nsb-button>`
         : nothing}
       ${failedCreate
         ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.retry()}>Retry</nsb-button>`

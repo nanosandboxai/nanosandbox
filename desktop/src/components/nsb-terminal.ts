@@ -216,6 +216,8 @@ export class NsbTerminal extends LitElement {
   private readiness: AgentReadiness | null = null;
   /** The starting agent's display name ("" until the open says). */
   private agentName = "";
+  /** The session's agent continues its last conversation (`PtyHandle.resumed`). */
+  private resumed = false;
   private readyTimer: ReturnType<typeof setInterval> | null = null;
   /** The last state sent ("ready" before any), so an unchanged one is not sent again. */
   private lastAgentState = "ready";
@@ -344,11 +346,13 @@ export class NsbTerminal extends LitElement {
     this.sentSize = { ...this.size };
     this.beginReadiness();
     let agent: string | null;
+    let resumed = false;
     try {
       const handle = await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
         if (session === this.session) this.output(bytes);
       });
       agent = handle?.agent ?? null;
+      resumed = handle?.resumed ?? false;
     } catch (err) {
       if (session === this.session) this.fail(toApiError(err));
       return;
@@ -366,7 +370,7 @@ export class NsbTerminal extends LitElement {
     this.opened = true;
     // A login shell is ready now; an agent is watched until it is.
     if (agent === null) this.agentReady();
-    else this.watchAgent(agent);
+    else this.watchAgent(agent, resumed);
     if (this.pendingInput.length > 0) {
       const bytes = concat(this.pendingInput);
       this.dropPendingInput();
@@ -405,6 +409,7 @@ export class NsbTerminal extends LitElement {
     this.stopReadyTimer();
     this.readiness = new AgentReadiness();
     this.agentName = "";
+    this.resumed = false;
     this.opening = true;
     this.sendAgentState();
   }
@@ -413,10 +418,11 @@ export class NsbTerminal extends LitElement {
   private opening = false;
 
   /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
-  private watchAgent(agent: string): void {
+  private watchAgent(agent: string, resumed: boolean): void {
     const r = this.readiness;
     if (!r) return;
     this.agentName = agent;
+    this.resumed = resumed;
     this.opening = false;
     r.start(Date.now());
     this.readyTimer = setInterval(() => this.checkAgent(), READY_POLL_MS);
@@ -451,7 +457,7 @@ export class NsbTerminal extends LitElement {
   private sendAgentState(): void {
     const r = this.readiness;
     const now = Date.now();
-    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now) } : null;
+    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now), resumed: this.resumed } : null;
     const opening = this.opening && wait === null;
     const key = wait ? JSON.stringify(wait) : opening ? "opening" : "ready";
     if (key === this.lastAgentState) return;

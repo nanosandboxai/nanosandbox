@@ -269,7 +269,7 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Could not start", { timeout: 10_000 });
   await expect(view.locator(".foot nsb-button")).toHaveText(["Retry", "Hide log", "Close pane"]);
-  await expect(view.getByRole("button", { name: "Start" })).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "Start", exact: true })).toHaveCount(0);
   await view.getByRole("button", { name: "Retry" }).click();
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 15_000 });
   await expect(pane.locator(".ph .chip.e")).toHaveCount(0);

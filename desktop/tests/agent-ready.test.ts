@@ -188,6 +188,13 @@ describe("agentWaitSteps", () => {
     expect(steps[2]).toMatchObject({ id: "agent-ready", started_ms: 1200, detail: "Starting background server..." });
   });
 
+  it("says_when_the_agent_continues_its_last_conversation", () => {
+    const wait = { agent: "Claude Code", startedMs: 0, show: true, resumed: true };
+    expect(agentWaitSteps([], { ...wait, detail: "" })[0]).toMatchObject({ label: "Starting Claude Code", detail: "Continuing the last conversation" });
+    expect(agentWaitSteps([], { ...wait, detail: "Loading" })[0].detail).toBe("Continuing the last conversation · Loading");
+    expect(agentWaitSteps([], { ...wait, resumed: false, detail: "Loading" })[0].detail).toBe("Loading");
+  });
+
   it("leaves_the_agent_step_out_until_it_shows", () => {
     const before = [step("attach", "active", 1000, null)];
     expect(agentWaitSteps(before, { agent: "Codex", startedMs: 1200, detail: "", show: false }).map((s) => s.label)).toEqual(["attach"]);

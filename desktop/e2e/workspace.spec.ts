@@ -232,7 +232,7 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   const chip = pane.locator(".ph .chip.e");
   await expect(chip).toHaveText("Failed");
   await expect(chip).toHaveAttribute("title", /Couldn't find or load libkrunfw\.5\.dylib/);
-  await expect(view.locator(".foot nsb-button")).toHaveText(["Start", "Recreate", "Show log", "Close pane"]);
+  await expect(view.locator(".foot nsb-button")).toHaveText(["Start", "Start new conversation", "Recreate", "Show log", "Close pane"]);
   // Its terminal never opens (no "is not running" line, no reconnect loop).
   expect(await pane.locator("nsb-terminal").evaluate((el) => (el as HTMLElement & { active: boolean }).active)).toBe(false);
   // The menu offers Start, not Reconnect.
@@ -249,7 +249,7 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   expect(after?.y).toBe(before?.y);
 
   // Start: the steps appear one at a time, then the terminal connects.
-  await view.getByRole("button", { name: "Start" }).click();
+  await view.getByRole("button", { name: "Start", exact: true }).click();
   await expect(view.locator(".st")).toHaveCount(1);
   await expect(view.locator(".st").first()).toContainText("Checking resources");
   await expect(view.locator(".st")).toHaveCount(2);

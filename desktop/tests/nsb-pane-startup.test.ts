@@ -9,6 +9,10 @@ const ipc = vi.hoisted(() => ({
   pending: null as ((lines: string[]) => void)[] | null,
   ptyOpens: 0,
   starts: [] as number[],
+  /** `pane_start`'s `freshConversation`, per start. */
+  freshStarts: [] as (boolean | undefined)[],
+  /** `pane_new_conversation` calls. */
+  newConversations: [] as number[],
   retries: [] as number[],
   recreates: [] as string[],
   /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
@@ -44,8 +48,12 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.ptyOpens += 1;
       return { pane_id: 0 };
     },
-    paneStart: async (id: number) => {
+    paneStart: async (id: number, freshConversation?: boolean) => {
       ipc.starts.push(id);
+      ipc.freshStarts.push(freshConversation);
+    },
+    paneNewConversation: async (id: number) => {
+      ipc.newConversations.push(id);
     },
     onPtyExit: async () => () => {}
   };
@@ -445,7 +453,7 @@ describe("a stopped sandbox", () => {
     const msg = el.shadowRoot?.querySelector<HTMLElement>(".startup .msg");
     expect(msg?.textContent).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
     expect(msg?.title).toBe(LIB);
-    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Recreate", "Show log", "Close pane"]));
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Start new conversation", "Recreate", "Show log", "Close pane"]));
     // The chip: short words, the detail in its tooltip.
     const chip = el.shadowRoot?.querySelector<HTMLElement>(".ph .chip.e");
     expect(chip?.textContent).toBe("Failed");
@@ -466,7 +474,7 @@ describe("a stopped sandbox", () => {
     expect(el.shadowRoot?.querySelector(".ph .chip")?.textContent).toBe("Stopped");
     await new Promise((r) => setTimeout(r, 10));
     await el.updateComplete;
-    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Start new conversation", "Show log", "Close pane"]);
     ipc.recreateBlocked = null;
   });
 
@@ -509,6 +517,34 @@ describe("a stopped sandbox", () => {
     expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission", "image"]);
   });
 
+  // Start continues the agent's last conversation; the secondary action starts a new one.
+  it("start_new_conversation_starts_without_continuing", async () => {
+    ipc.starts = [];
+    ipc.freshStarts = [];
+    const el = await mount(stopped());
+    expect(button(el, "Start new conversation")?.getAttribute("variant")).toBe("outline");
+    button(el, "Start")?.click();
+    await vi.waitFor(() => expect(ipc.starts).toEqual([7]));
+    expect(ipc.freshStarts).toEqual([false]);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    button(el, "Start new conversation")?.click();
+    await vi.waitFor(() => expect(ipc.starts).toEqual([7, 7]));
+    expect(ipc.freshStarts).toEqual([false, true]);
+  });
+
+  it("an_agent_without_a_conversation_to_continue_offers_no_new_conversation", async () => {
+    ipc.recreateBlocked = "No saved request";
+    for (const agent of ["aider", null]) {
+      const el = await mount(stopped({ agent }));
+      await new Promise((r) => setTimeout(r, 10));
+      await el.updateComplete;
+      expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
+      el.remove();
+    }
+    ipc.recreateBlocked = null;
+  });
+
   it("reconnect_on_a_stopped_sandbox_offers_start_instead", async () => {
     ipc.ptyOpens = 0;
     const el = await mount(stopped());
@@ -528,6 +564,36 @@ describe("a stopped sandbox", () => {
     await el.updateComplete;
     expect((el as unknown as { confirm: { label: string } | null }).confirm?.label).toBe("Recreate");
     expect(ipc.recreates).toEqual([]);
+  });
+});
+
+describe("a new conversation", () => {
+  const menuItems = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+
+  it("the_menu_reopens_a_running_agent_on_a_new_conversation", async () => {
+    ipc.newConversations = [];
+    const el = await mount(pane({ status: { kind: "Connected" }, startup: null }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBeGreaterThan(0));
+    const before = ipc.ptyOpens;
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    expect(menuItems(el).map((b) => b.textContent?.trim())).toEqual(["Reconnect", "New conversation", "Copy output", "Kill"]);
+    menuItems(el)
+      .find((b) => b.textContent?.trim() === "New conversation")
+      ?.click();
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
+    // Asked before the terminal reopens, so that open starts fresh.
+    expect(ipc.newConversations).toEqual([7]);
+  });
+
+  it("is_not_offered_for_aider_a_shell_or_a_stopped_sandbox", async () => {
+    for (const over of [{ agent: "aider" }, { agent: null }, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, startup: null }] as Partial<Pane>[]) {
+      const el = await mount(pane({ status: { kind: "Connected" }, startup: null, ...over }));
+      el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+      await el.updateComplete;
+      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("New conversation");
+      el.remove();
+    }
   });
 });
 

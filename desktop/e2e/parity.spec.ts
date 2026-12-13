@@ -173,7 +173,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "ws-grid");
     const pane = page.locator('nsb-pane[aria-label^="codex"]');
-    await pane.getByRole("button", { name: "Start" }).click();
+    await pane.getByRole("button", { name: "Start", exact: true }).click();
     await pane.locator('.st[data-step="agent-ready"]').waitFor({ timeout: 10_000 });
     await page.waitForTimeout(1500);
     await pane.screenshot({ path: "design/parity/pane-agent-app.png" });

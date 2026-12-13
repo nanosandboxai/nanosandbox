@@ -4,7 +4,8 @@
 //
 // Every terminal open runs the pane command anew (`desktop-pane.json`:
 // create, Start, Restart, Recreate, Retry, Apply and recreate, a reconnect,
-// a restored pane), so the pane keeps its start-up view over the terminal,
+// a restored pane; the agent continues its last conversation when it has
+// one, resume.rs), so the pane keeps its start-up view over the terminal,
 // with a last step "Starting <agent>", until the agent is ready:
 //
 // 1. it enters the alternate screen (its full-screen UI is up), or
@@ -179,12 +180,18 @@ export interface AgentWait {
   detail: string;
   /** Past the no-flash delay: the step is drawn. */
   show: boolean;
+  /** The agent continues its last conversation (`PtyHandle.resumed`): the detail says so first. */
+  resumed?: boolean;
 }
+
+/** The detail of "Starting <agent>" when the agent continues its last conversation. */
+export const CONTINUING = "Continuing the last conversation";
 
 /**
  * The start-up list while the agent starts: the steps before it (those of
  * the open that just finished, a running one now done) and, once it shows,
- * "Starting <agent>" running with the agent's latest line as its detail.
+ * "Starting <agent>" running with the agent's latest line as its detail
+ * (after "Continuing the last conversation" when it continues one).
  */
 export function agentWaitSteps(before: readonly StartupStep[], wait: AgentWait): StartupStep[] {
   const done = before.map((s): StartupStep =>
@@ -199,7 +206,7 @@ export function agentWaitSteps(before: readonly StartupStep[], wait: AgentWait):
       state: "active",
       started_ms: wait.startedMs,
       elapsed_ms: null,
-      detail: wait.detail === "" ? null : wait.detail,
+      detail: wait.resumed ? (wait.detail === "" ? CONTINUING : `${CONTINUING} · ${wait.detail}`) : wait.detail === "" ? null : wait.detail,
       bytes_done: null,
       bytes_total: null
     }

@@ -85,7 +85,9 @@ const ipc = vi.hoisted(() => ({
   /** When set, ptyOpen rejects with it. */
   openError: null as { code: string; message: string } | null,
   /** The agent the session starts (`PtyHandle.agent`; null: a login shell). */
-  agent: null as string | null
+  agent: null as string | null,
+  /** The agent continues its last conversation (`PtyHandle.resumed`). */
+  resumed: false
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -97,7 +99,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.onData = onData;
       if (ipc.gate) await ipc.gate;
       if (ipc.openError) throw ipc.openError;
-      return { pane_id: paneId, agent: ipc.agent };
+      return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed };
     },
     ptyInput: async (_paneId: number, data: Uint8Array) => {
       ipc.inputs.push(Array.from(data));
@@ -784,6 +786,24 @@ describe("the agent is ready before its terminal shows", () => {
     expect(el.shadowRoot?.querySelector(".st .t")?.textContent).toBe("0.5 s");
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
+
+  it("a_continued_conversation_says_so_in_the_agent_step", async () => {
+    ipc.resumed = true;
+    try {
+      const el = mountAt("codex-resume", { kind: "Loading", step: "Attaching terminal" });
+      await vi.waitFor(() => expect(opensOf("codex-resume")).toBe(1));
+      el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+      await el.updateComplete;
+      await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation");
+      feed(enc.encode("Starting background server...\r\n"));
+      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation · Starting background server..."));
+      feed(enc.encode("\x1b[?1049h"));
+      await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    } finally {
+      ipc.resumed = false;
+    }
   });
 
   it("snapshots_during_the_attach_keep_the_start_up_times", async () => {

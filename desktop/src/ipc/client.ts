@@ -309,9 +309,18 @@ export function drawerWidthSet(width: number): Promise<number> {
   return call<number>("drawer_width_set", { width: Math.round(width) });
 }
 
-/** Start a stopped pane's sandbox again; the pane shows its start-up steps and the outcome. */
-export function paneStart(id: number): Promise<void> {
-  return call<void>("pane_start", { id });
+/**
+ * Start a stopped pane's sandbox again; the pane shows its start-up steps and
+ * the outcome. Its agent continues its last conversation unless
+ * `freshConversation` (*Start new conversation*).
+ */
+export function paneStart(id: number, freshConversation = false): Promise<void> {
+  return call<void>("pane_start", { id, freshConversation });
+}
+
+/** Pane `id`'s next terminal open starts its agent on a new conversation (once); reopen the terminal after it. */
+export function paneNewConversation(id: number): Promise<void> {
+  return call<void>("pane_new_conversation", { id });
 }
 
 /** Retry pane `id`'s failed create in place (its kept request, the same sandbox name and branch). */

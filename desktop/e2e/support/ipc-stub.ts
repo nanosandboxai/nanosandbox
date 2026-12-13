@@ -82,6 +82,8 @@ declare global {
     __NSB_SLOW_STOP__?: number;
     /** The claude pane of `ws` works in a folder (folder mode: no clone). */
     __NSB_FOLDER_PANE__?: boolean;
+    /** `pty_open` calls in order: the pane and whether its agent continued its last conversation (`PtyHandle.resumed`). */
+    __NSB_PTY_OPENS__?: { paneId: number; resumed: boolean }[];
   }
 }
 
@@ -519,6 +521,7 @@ class StubBackend {
     const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
     const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, folder, mode: interactive ? "Interactive" : "Headless", status: loading(0), startup: at(0) });
     this.creating.add(id);
+    this.unsaved.add(id);
     void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
     // `stub/fail-once`: the create fails at Guest boot (after its spawn);
     // a Retry (`pane_retry`) then creates it again in the same pane.
@@ -611,10 +614,30 @@ class StubBackend {
   /** Failed creates `pane_retry` can create again, by pane. */
   private readonly retryable = new Map<number, NewAgentReq>();
 
+  /** Panes whose next `pty_open` starts a new conversation (`pane_new_conversation`, `pane_start` `freshConversation`). */
+  private readonly fresh = new Set<number>();
+  /** New sandboxes: no conversation saved before their first open. */
+  private readonly unsaved = new Set<number>();
+
+  /**
+   * Whether pane `paneId`'s open continues its agent's last conversation, as
+   * the core decides (resume.rs): every interactive agent pane but aider has
+   * one saved here once it ran (a new sandbox from its first open on), unless
+   * a new conversation was asked for (consumed).
+   */
+  private resumes(p: Pane | undefined, paneId: number): boolean {
+    const fresh = this.fresh.delete(paneId);
+    const saved = !this.unsaved.delete(paneId);
+    const resumed = !fresh && saved && p !== undefined && p.mode === "Interactive" && p.agent !== null && p.agent !== "aider";
+    (window.__NSB_PTY_OPENS__ ??= []).push({ paneId, resumed });
+    return resumed;
+  }
+
   /** `pane_start`: a stopped pane walks the start's steps to "Attaching terminal", then connects. */
-  private start(id: number): null {
+  private start(id: number, freshConversation: boolean): null {
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p || p.status.kind !== "Stopped") throw { code: "Conflict", message: "not stopped, so there is nothing to start" } satisfies ApiError;
+    if (freshConversation) this.fresh.add(id);
     const ids = startStepIds(p.mode === "Interactive");
     const at = (i: number) => startupAt(ids, i, Date.now());
     const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
@@ -752,8 +775,9 @@ class StubBackend {
    * connects — reported before the open answers, as `report_open_status`
    * does in the core.
    */
-  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null }> {
+  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null; resumed: boolean }> {
     const p = this.snap.panes.find((x) => x.id === paneId);
+    const resumed = this.resumes(p, paneId);
     if (p) void this.updatePane(paneId, { status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
     const created = this.creating.delete(paneId);
     if (p) {
@@ -763,14 +787,14 @@ class StubBackend {
       await delay(window.__NSB_SLOW_OPEN_ANSWER__ ?? 0);
     }
     const slow = window.__NSB_SLOW_AGENT__;
-    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return this.slowAgent(paneId, channel, p.agent, slow);
+    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return { ...this.slowAgent(paneId, channel, p.agent, slow), resumed };
     const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     const ch = channelId(channel);
     if (out && ch !== null) {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(ch, { index: 0, message: bytes.buffer }), 20);
     }
-    return { pane_id: paneId, agent: null };
+    return { pane_id: paneId, agent: null, resumed: false };
   }
 
   /**
@@ -861,7 +885,10 @@ class StubBackend {
       case "pane_boot_log":
         return BOOT_LOG;
       case "pane_start":
-        return this.start(id);
+        return this.start(id, args.freshConversation === true);
+      case "pane_new_conversation":
+        this.fresh.add(id);
+        return null;
       case "pane_retry":
         return this.retry(id);
       case "pane_changed_files":
