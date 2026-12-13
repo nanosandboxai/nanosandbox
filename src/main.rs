@@ -1408,6 +1408,15 @@ mod cli {
                 if let Some(cmd) = &rc.command {
                     println!("Command:   {} {}", cmd, rc.command_args.join(" "));
                 }
+                // The sandbox's own mounts (sandbox.yml `mounts`, `run` mounts).
+                for m in &rc.mounts {
+                    println!(
+                        "Mount:     {} -> {} (ro={})",
+                        m.host_path.display(),
+                        m.container_path,
+                        m.readonly
+                    );
+                }
             }
         }
 
