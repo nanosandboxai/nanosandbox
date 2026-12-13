@@ -131,7 +131,7 @@ try {
   # ---- 4. installed helper answers hello ------------------------------------------
   Step '4. nanosb-runtime.exe hello (installed layout)'
   $helloTest = @((Join-Path $PSScriptRoot 'check_hello.py'))
-  & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $bin 'nanosb-runtime.exe') -WithDeps -- python @helloTest
+  & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $bin 'nanosb-runtime.exe') -WithDeps python @helloTest
   Assert ($LASTEXITCODE -eq 0) "hello against the installed helper failed (exit $LASTEXITCODE)"
 
   # ---- 5. ensure-runtime.ps1 with the SDK bundle -----------------------------------
@@ -177,7 +177,7 @@ try {
   }
   $rc = Invoke-Ensure $sdkHome @{ NANOSB_OFFLINE = '1' }
   Assert ($rc -eq 0) 'ensure-runtime.ps1 is not idempotent offline once installed'
-  & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $sdkHome 'bin\nanosb-runtime.exe') -WithDeps -- python @helloTest
+  & pwsh -NoProfile -File (Join-Path $repo 'scripts\sdk\with-helper.ps1') -Helper (Join-Path $sdkHome 'bin\nanosb-runtime.exe') -WithDeps python @helloTest
   Assert ($LASTEXITCODE -eq 0) "hello against the SDK-installed helper failed (exit $LASTEXITCODE)"
 
   # ---- 6. uninstall.ps1 ------------------------------------------------------------
