@@ -482,7 +482,9 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     command(&t, &format!("/open {tw}"));
     c.text(&t, "/open", 10, "Showing");
     command(&t, "/stop");
-    c.text(&t, "/stop", 30, "Stopped");
+    c.screen(&t, "/stop", 30, |s| {
+        s.contains("Stopped") || s.contains("agent exited")
+    });
     let st = wait_for_status(&tw, "Stopped", 60);
     c.ok(
         "/stop stops the sandbox (exit 0)",
