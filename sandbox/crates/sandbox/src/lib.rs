@@ -47,7 +47,7 @@ pub use runtime::runtime::handle_boot_vm_subprocess;
 // System prerequisite validation (KVM/HVF availability checks).
 pub mod validation {
     pub use runtime::runtime::validation::{
-        validate_runtime_prerequisites_detailed, ValidationResult,
+        validate_runtime_prerequisites_detailed, CheckOutcome, CheckStatus, ValidationResult,
     };
 }
 

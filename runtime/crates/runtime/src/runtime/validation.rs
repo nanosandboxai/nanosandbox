@@ -32,6 +32,32 @@ impl std::fmt::Display for PrerequisiteError {
     }
 }
 
+/// Outcome of one named check, in the order the checks ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckStatus {
+    /// The check passed.
+    Pass,
+    /// Usable, but the fix should be applied.
+    Warn,
+    /// The runtime cannot run until the fix is applied.
+    Fail,
+}
+
+/// One named check with what was found and, unless it passed, the fix.
+#[derive(Debug, Clone)]
+pub struct CheckOutcome {
+    /// Stable identifier (e.g. `hypervisor_platform`).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Pass, warn or fail.
+    pub status: CheckStatus,
+    /// What was found.
+    pub detail: String,
+    /// How to fix it, when the status is not `Pass`.
+    pub fix: Option<String>,
+}
+
 /// Validation result containing all check outcomes
 #[derive(Debug, Default)]
 pub struct ValidationResult {
@@ -39,6 +65,9 @@ pub struct ValidationResult {
     pub errors: Vec<PrerequisiteError>,
     /// List of warnings (non-fatal)
     pub warnings: Vec<String>,
+    /// Every check that ran, passed ones included, in order. Filled where the
+    /// platform reports per-check details (Windows); empty elsewhere.
+    pub checks: Vec<CheckOutcome>,
 }
 
 impl ValidationResult {
@@ -81,6 +110,34 @@ impl ValidationResult {
     pub fn add_warning(&mut self, message: impl Into<String>) {
         self.warnings.push(message.into());
     }
+
+    /// Record a named check; a failure is also an error, a warning also a
+    /// warning, so `is_ok` and the error list keep their meaning.
+    pub fn push_check(
+        &mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        status: CheckStatus,
+        detail: impl Into<String>,
+        fix: Option<String>,
+    ) {
+        let (id, name, detail) = (id.into(), name.into(), detail.into());
+        match status {
+            CheckStatus::Pass => {}
+            CheckStatus::Warn => self.add_warning(match &fix {
+                Some(f) => format!("{name}: {detail}. Fix: {f}"),
+                None => format!("{name}: {detail}"),
+            }),
+            CheckStatus::Fail => self.add_error(name.clone(), detail.clone(), fix.clone()),
+        }
+        self.checks.push(CheckOutcome {
+            id,
+            name,
+            status,
+            detail,
+            fix,
+        });
+    }
 }
 
 /// Validate runtime prerequisites for the current platform
@@ -108,11 +165,7 @@ pub async fn validate_runtime_prerequisites_detailed() -> ValidationResult {
 
     #[cfg(windows)]
     {
-        let mut result = ValidationResult::default();
-        if let Some(msg) = super::missing_support_files() {
-            result.add_error("vm-driver", &msg, None);
-        }
-        result
+        validate_windows_detailed()
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -121,6 +174,63 @@ pub async fn validate_runtime_prerequisites_detailed() -> ValidationResult {
         result.add_error("vm-driver", "Platform not supported", None);
         result
     }
+}
+
+// ===== Windows Validation =====
+
+/// Windows: the `nanosb-win-setup` machine checks (Windows 11 build, x64,
+/// firmware virtualization, Windows Hypervisor Platform, a WHP partition as
+/// this user), the support files and free disk space at the nanosandbox home.
+#[cfg(windows)]
+fn validate_windows_detailed() -> ValidationResult {
+    use nanosb_win_setup::{Options, Status};
+
+    let deps = super::support_dir();
+    let home = nanosb_platform::sys::nanosb_home();
+    // Measure free space where the home is or will be created.
+    let disk_at = home
+        .ancestors()
+        .find(|p| p.exists())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| home.clone());
+    let report = nanosb_win_setup::run(&Options {
+        deps_dir: Some(deps.clone()),
+        home: Some(disk_at),
+    });
+    let mut result = ValidationResult::default();
+    for c in report.checks {
+        let status = match c.status {
+            Status::Pass => CheckStatus::Pass,
+            Status::Warn => CheckStatus::Warn,
+            Status::Fail => CheckStatus::Fail,
+        };
+        result.push_check(c.id, c.title, status, c.detail, c.fix);
+    }
+    // krun-init is staged next to the DLLs; nanosb-win-setup checks only the
+    // release zip's DLLs and gvproxy.exe.
+    let init = nanosb_win_vmm::spec::KRUN_INIT;
+    if deps.join(init).is_file() {
+        result.push_check(
+            "guest_init",
+            "Guest init",
+            CheckStatus::Pass,
+            format!("{init} present in {}", deps.display()),
+            None,
+        );
+    } else {
+        result.push_check(
+            "guest_init",
+            "Guest init",
+            CheckStatus::Fail,
+            format!("{init} missing in {}", deps.display()),
+            Some(
+                "Reinstall nanosandbox (install.ps1), or unpack deps-windows-amd64.zip from the \
+                 matching release into this directory (or set NANOSB_DEPS_DIR to it)."
+                    .to_string(),
+            ),
+        );
+    }
+    result
 }
 
 // ===== Linux Validation =====
@@ -384,6 +494,51 @@ mod tests {
         let mut result = ValidationResult::default();
         result.add_error("test", "test error", None);
         assert!(!result.is_ok());
+    }
+
+    #[test]
+    fn push_check_keeps_errors_and_warnings_in_step() {
+        let mut r = ValidationResult::default();
+        r.push_check("a", "A", CheckStatus::Pass, "fine", None);
+        r.push_check(
+            "b",
+            "B",
+            CheckStatus::Warn,
+            "low",
+            Some("free space".into()),
+        );
+        assert!(r.is_ok());
+        r.push_check("c", "C", CheckStatus::Fail, "off", Some("enable it".into()));
+        assert!(!r.is_ok());
+        assert_eq!(r.checks.len(), 3);
+        assert_eq!(r.errors.len(), 1);
+        assert_eq!(r.errors[0].check, "C");
+        assert_eq!(r.errors[0].fix_hint.as_deref(), Some("enable it"));
+        assert_eq!(r.warnings, vec!["B: low. Fix: free space".to_string()]);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_doctor_runs_every_machine_check() {
+        let r = validate_runtime_prerequisites_detailed().await;
+        let ids: Vec<&str> = r.checks.iter().map(|c| c.id.as_str()).collect();
+        for id in [
+            "windows_build",
+            "arch",
+            "firmware_virtualization",
+            "hypervisor_platform",
+            "whp_partition",
+            "deps",
+            "disk",
+            "guest_init",
+        ] {
+            assert!(ids.contains(&id), "missing check {id}: {ids:?}");
+        }
+        for c in &r.checks {
+            if c.status != CheckStatus::Pass {
+                assert!(c.fix.is_some(), "{} has no fix", c.id);
+            }
+        }
     }
 
     #[test]

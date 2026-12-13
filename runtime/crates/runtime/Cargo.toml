@@ -63,6 +63,7 @@ libc = "0.2"
 nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "0a04bbe1237498f5c8f5ea6a2b667ac1c3cf4056" }
 nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "0a04bbe1237498f5c8f5ea6a2b667ac1c3cf4056" }
 nanosb-ext4 = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "0a04bbe1237498f5c8f5ea6a2b667ac1c3cf4056" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "0a04bbe1237498f5c8f5ea6a2b667ac1c3cf4056" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"

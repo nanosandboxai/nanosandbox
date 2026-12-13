@@ -2418,6 +2418,33 @@ mod cli {
         let errors = &result.errors;
         let warnings = &result.warnings;
 
+        if !result.checks.is_empty() {
+            // The platform reported every check with its details (Windows).
+            use sandbox::validation::CheckStatus;
+            for c in &result.checks {
+                match c.status {
+                    CheckStatus::Pass => {
+                        println!("  {} {}: {}", "[✓]".green().bold(), c.name, c.detail);
+                        passed += 1;
+                    }
+                    CheckStatus::Warn => {
+                        println!("  {} {}: {}", "[!]".yellow().bold(), c.name, c.detail);
+                        passed += 1;
+                    }
+                    CheckStatus::Fail => {
+                        println!("  {} {}: {}", "[✗]".red().bold(), c.name, c.detail);
+                    }
+                }
+                if c.status != CheckStatus::Pass {
+                    if let Some(fix) = &c.fix {
+                        println!("      {}: {}", "Fix".yellow(), fix);
+                    }
+                }
+            }
+            print_doctor_summary(result, passed);
+            return;
+        }
+
         let checks = get_platform_checks();
 
         let check_names: Vec<&str> = checks.iter().map(|c| c.name).collect();
@@ -2455,12 +2482,16 @@ mod cli {
             }
         }
 
+        print_doctor_summary(result, passed);
+    }
+
+    fn print_doctor_summary(result: &sandbox::validation::ValidationResult, passed: u32) {
         println!();
         println!(
             "{} checks passed, {} errors, {} warnings",
             passed,
-            errors.len(),
-            warnings.len()
+            result.errors.len(),
+            result.warnings.len()
         );
         println!();
 
@@ -2539,6 +2570,33 @@ mod cli {
     }
 
     fn doctor_results_to_json(result: &sandbox::validation::ValidationResult) -> serde_json::Value {
+        use sandbox::validation::CheckStatus;
+        let mut v = doctor_results_base_json(result);
+        if !result.checks.is_empty() {
+            v["checks"] = result
+                .checks
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "id": c.id,
+                        "name": c.name,
+                        "status": match c.status {
+                            CheckStatus::Pass => "pass",
+                            CheckStatus::Warn => "warn",
+                            CheckStatus::Fail => "fail",
+                        },
+                        "detail": c.detail,
+                        "fix": c.fix,
+                    })
+                })
+                .collect();
+        }
+        v
+    }
+
+    fn doctor_results_base_json(
+        result: &sandbox::validation::ValidationResult,
+    ) -> serde_json::Value {
         serde_json::json!({
             "ok": result.is_ok(),
             "platform": std::env::consts::OS,
