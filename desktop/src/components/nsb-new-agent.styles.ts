@@ -265,8 +265,9 @@ export const newAgentStyles = css`
     border-radius: 6px;
     background: rgba(var(--err-rgb), 0.1);
   }
+  /* The message takes the room left of Open Provider keys (wrapping there), so the button stays on its line, centred on it, at the right end. */
   .creds.missing .needs {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     color: var(--err);
     font-size: 12px;

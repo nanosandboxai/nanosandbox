@@ -1412,7 +1412,13 @@ bottom (the Tab order follows): **Agent** (the cards, Model) · **Project**
 Name, Permissions) · **Resources** (vCPUs, Memory, Timeout, each with its own
 label) · **Credentials** · **Secrets & variables**. The groups scroll inside
 the sheet; the header, the `/add` line, the error box and the buttons stay
-in view, and ⌘↵ creates, Esc closes. **Resources** is one line ("2 vCPU ·
+in view, and ⌘↵ creates, Esc closes. Every line is aligned (the skill's
+§3a, checked by `e2e/sheet-align.spec.ts` at 1180 and 560 px, also for the
+panel's Env sheet): Project and *Choose folder*, Timeout and its unit share
+one height and centre; *Edit*, *Open Provider keys* (on its message's line),
+*New secret* / *New variable* and *Load .env file* are centred on their line
+and end on the section's right edge; titles, labels, the picker's tables and
+the Credentials box start on one left edge. **Resources** is one line ("2 vCPU ·
 2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
 until it is opened, and opens by itself when a value breaks its rule, has a
 note (an adjusted saved memory, less free than asked) or differs from the

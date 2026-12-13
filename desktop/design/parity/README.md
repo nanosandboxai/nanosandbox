@@ -169,6 +169,15 @@ Removing the New sandbox sheet's *From this computer's environment* group
 (the `--use-env` field; a prefilled request keeps its names) re-captured
 `new-sketch.png` and `new-env-app.png`.
 
+The alignment audit of the New sandbox sheet and its picker (skill §3a:
+*Open Provider keys* now stays on its message's line, centred on it, at the
+box's right end; *New secret* / *New variable* end on the table's right
+edge, no longer hanging 8 px past it, in the sketch too) re-captured
+`new-env-sketch.png`, `new-env-app.png`, `panel-env-sketch.png` and
+`panel-env-app.png`. `e2e/sheet-align.spec.ts` compares the boxes (field vs
+button top / bottom / height and centre, one left and one right edge) at
+1180 and 560 px, for the sheet and the panel's Env sheet.
+
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
 the nav's order). The Playwright run starts its own vite on port 1431, so it

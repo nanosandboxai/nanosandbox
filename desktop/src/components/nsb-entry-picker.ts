@@ -103,16 +103,9 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text-muted);
         margin-left: 6px;
       }
-      /*
-       * The kit's small button pads its label 8 px each side (ui/src/button.ts,
-       * :host([size="sm"]) button { padding: 0 8px }) and exposes no variable
-       * for it: hang that padding past the edge so the label ends on the
-       * table's right edge, where the values end.
-       */
+      /* New secret / New variable: the button's box ends on the table's right edge (no offset). */
       .gh nsb-button {
-        --sm-button-pad: 8px;
         margin-left: auto;
-        margin-right: calc(-1 * var(--sm-button-pad));
       }
       table {
         width: 100%;
