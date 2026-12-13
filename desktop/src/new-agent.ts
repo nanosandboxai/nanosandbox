@@ -252,12 +252,6 @@ export const SOURCE_TEXT: Readonly<Record<CredentialSource, string>> = {
   default: "from a default on the Secrets / Environment page"
 };
 
-/** Names offered in the environment group: every key the app finds for some agent, not yet passed. */
-export function useEnvSuggestions(catalog: readonly AgentOption[], used: readonly string[]): string[] {
-  const found = new Set(catalog.flatMap((a) => a.providers.filter((p) => p.configured).map((p) => p.key)));
-  return [...found].filter((k) => !used.includes(k)).sort();
-}
-
 /** The core's pre-Create check messages for one part of the sheet, joined ("" when none). */
 export function checkText(list: readonly CheckMessage[], field: CheckField): string {
   return list

@@ -18,7 +18,6 @@ import {
   timeoutToSecs,
   timeoutUnits,
   convertTimeout,
-  useEnvSuggestions,
   visibleAgents
 } from "../src/new-agent";
 import { gbToMb, mbToGb } from "../src/validation";
@@ -132,10 +131,6 @@ describe("credentials row", () => {
     expect(credentialState(st({ keys: [k("A", null)], sign_in: true }), false)).toEqual({ kind: "sign-in" });
   });
 
-  it("suggests_the_keys_the_app_found_not_yet_passed", () => {
-    const cat = [agent("claude", "anthropic", ["ANTHROPIC_API_KEY"]), agent("codex", "openai", ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"])];
-    expect(useEnvSuggestions(cat, ["OPENAI_API_KEY"])).toEqual(["ANTHROPIC_API_KEY"]);
-  });
 });
 
 describe("palette groups", () => {

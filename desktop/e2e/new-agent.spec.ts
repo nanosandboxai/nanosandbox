@@ -542,9 +542,8 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
 
 // Phase 2: the Credentials row says whether the agent has a key; one that
 // needs a key and has none blocks Create with Create's own words and opens
-// Settings → Provider keys. Names passed from this computer's environment
-// (--use-env) are the picker's third group.
-test("credentials_row_and_the_environment_group", async ({ page }) => {
+// Settings → Provider keys. The sheet has no --use-env field.
+test("credentials_row_and_no_environment_group", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
@@ -560,21 +559,9 @@ test("credentials_row_and_the_environment_group", async ({ page }) => {
   await expect(creds).toContainText("Needs one of: ANTHROPIC_API_KEY, GOOGLE_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY");
   await expect(sheet.locator(".error.blockers")).toContainText("Agent 'goose' is missing credentials");
   await expect(create).toBeDisabled();
-  // The environment group: add (button and Enter), found / not found, remove.
-  const group = sheet.locator("nsb-entry-picker .group.use-env");
-  await expect(group.getByRole("heading", { name: "From this computer's environment" })).toBeVisible();
-  const name = group.getByRole("combobox", { name: "Variable name" });
-  await name.fill("GITHUB_TOKEN");
-  await group.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(name).toHaveValue("");
-  await name.fill("NOPE_KEY");
-  await name.press("Enter");
-  await expect(group.locator("nsb-chip")).toHaveText(["GITHUB_TOKEN", "NOPE_KEY"]);
-  await expect(group.locator('nsb-chip[tone="error"]')).toHaveText("NOPE_KEY");
-  await expect(sheet.locator(".error.blockers")).toContainText("environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY");
-  await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN --use-env NOPE_KEY");
-  await group.getByRole("button", { name: "Remove NOPE_KEY" }).click();
-  await expect(group.locator("nsb-chip")).toHaveText(["GITHUB_TOKEN"]);
+  // No field for --use-env names: the picker has its two groups and the env file.
+  await expect(sheet.getByText("From this computer's environment")).toHaveCount(0);
+  await expect(sheet.locator("nsb-entry-picker section.group")).toHaveCount(2);
   // Open Provider keys: Settings, on that section.
   await creds.getByRole("button", { name: "Open Provider keys" }).click();
   await expect(sheet).toBeHidden();
@@ -586,6 +573,22 @@ test("credentials_row_and_the_environment_group", async ({ page }) => {
   // Headless shows what applies and sends no --permissions.
   await expect(sheet.getByRole("combobox", { name: "Permissions" })).toContainText("Allow everything");
   await expect(sheet.locator(".cmdline")).not.toContainText("--permissions");
+});
+
+// A request prefilled with --use-env names (the palette's /add --use-env,
+// Retry) still sends them; a name the app can't find blocks Create with a
+// plain line above the buttons.
+test("prefilled_use_env_names_are_sent_and_checked", async ({ page }) => {
+  await openScreen(page, "new");
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN");
+  await expect(sheet.locator("#use-env")).toHaveCount(0);
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(sheet).toBeHidden();
+  const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
+  expect(reqs.at(-1)?.use_env).toEqual(["GITHUB_TOKEN"]);
 });
 
 // Phase 3: titled groups top to bottom; Resources a one-line summary with

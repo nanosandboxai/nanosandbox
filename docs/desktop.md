@@ -922,10 +922,11 @@ scroll inside it; its header, the `/add` line, any error (a long one
 scrolls in its own box) and Cancel / Create stay in view. The fields never
 get shorter than 160 px: on a window too short for that, the sheet stops
 shrinking and the window behind it scrolls instead. The sheet's Create sends the
-picks (`NewAgentReq.picks`, entry ids); the `--use-env` key names are the
-picker's third group, **From this computer's environment** (slotted into
-`nsb-entry-picker` by the sheet only; it was the *Provider keys* row, and
-before that *Secrets*). The picker's instant feedback
+picks (`NewAgentReq.picks`, entry ids). The sheet has no field for
+`--use-env` key names (its *From this computer's environment* group was
+removed); `NewAgentReq.use_env` is unchanged and a request prefilled with
+names (the palette's `/add --use-env`, Retry of a failed create) still sends
+them. The picker's instant feedback
 mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;
 Rust stays authoritative.
 
@@ -1530,13 +1531,12 @@ repository in <folder> — the sandbox works in the folder directly".
   next plain New sandbox in this app session starts from it; a New sandbox
   opened with a prefill (a recent project, a pane's project) starts fresh and
   drops it.
-- **From this computer's environment** (`--use-env`, `req.use_env`
-  unchanged): a group under Secrets and Environment in the picker, "Passes a
-  variable the app already has, by name.", a kit combobox *Variable name*
-  (rule `RULES.useEnv`; suggestions: the provider keys the app finds for any
-  agent) with **Add** (Enter adds too), and a chip per name with a *Remove*
-  icon button; a name the app can't find is an error chip and blocks Create
-  (`env_keys`).
+- **`--use-env` names** (`req.use_env`, unchanged): the sheet has no field
+  for them (the *From this computer's environment* group was removed). A
+  request prefilled with names (the palette's `/add … --use-env KEY`, Retry
+  of a failed create) keeps them: they are in the `/add` line and sent by
+  Create, and a name the app can't find (`env_keys`) blocks Create with a
+  plain line above the buttons (Cancel, or the palette without the name).
 - **The `/add` line** stays copyable when the form holds something `/add` has
   no flag for, and a line under it names what is left out: vCPUs or memory
   other than the agent's own, and secrets & variables picked (or left out)

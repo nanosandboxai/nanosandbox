@@ -272,43 +272,6 @@ export const newAgentStyles = css`
     font-size: 12px;
     overflow-wrap: anywhere;
   }
-  /* The picker's third group (slotted into nsb-entry-picker): --use-env names. */
-  .group.use-env {
-    margin-top: 8px;
-  }
-  .group.use-env h4 {
-    margin: 0;
-    min-height: 26px;
-    display: flex;
-    align-items: center;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-subtle);
-  }
-  .group.use-env .help {
-    margin: 0 0 6px;
-    font-size: 11.5px;
-    color: var(--text-muted);
-  }
-  .group.use-env .add {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    min-width: 0;
-  }
-  .group.use-env .add nsb-combobox {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-  .group.use-env .chips {
-    margin-top: 6px;
-  }
-  .ue {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-  }
   .cmdline {
     flex: none;
     margin: 12px 18px 0;

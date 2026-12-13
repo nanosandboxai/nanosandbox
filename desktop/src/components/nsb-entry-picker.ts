@@ -36,9 +36,7 @@ const GROUPS: { kind: StoreKind; title: string; add: string; empty: string }[] =
  * entry. The *Env file* row under the groups (label and help left,
  * *Load .env file* / *Remove* at its right end, the row rule; hand-rolled
  * because the picker is narrower than `nsb-row`'s 480 px wrap point)
- * manages the sandbox's env file. Slotted content (the New sandbox sheet's
- * "From this computer's environment" group) goes between the groups and the
- * Env file row.
+ * manages the sandbox's env file.
  *
  * Properties: `rows: PickRow[]` (Secrets, then Environment; their `ticked`
  * is ignored), `picks: EntryPicks`, `envFile`, `envFileError`, `store`
@@ -358,7 +356,6 @@ export class NsbEntryPicker extends LitElement {
     // composed `change`: it stops here, so the host's `change` is only the picks.
     return html`<div class="picker" @change=${(e: Event) => e.stopPropagation()}>
       ${GROUPS.map((g) => this.renderGroup(g, used))}
-      <slot></slot>
       ${this.renderFile()}
       <nsb-store-dialog .kind=${this.dialogKind} .store=${this.store} @nsb-store-saved=${(e: CustomEvent<StoreSavedDetail>) => this.onSaved(e)}></nsb-store-dialog>
     </div>`;

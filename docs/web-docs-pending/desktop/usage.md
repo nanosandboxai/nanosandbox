@@ -287,10 +287,10 @@ can be ticked, and ticking one unticks any other entry for the same variable
 to its page and tick it; *Load .env file*, in the **Env file** row under
 the lists, sets an env file (it stays where it is and is read when the
 sandbox starts). The choices are not part of the
-`/add` line. A third group, **From this computer's environment**, passes a
-variable the app already has by name (`--use-env`): type its name (the keys
-the app found are suggested) and press **Add** or Enter; a name the app
-can't find is shown in red and Create waits until you remove it.
+`/add` line. To pass a variable the app already has by name, use the
+palette's `/add … --use-env NAME`: a sheet opened from such a line keeps the
+names (they show in its `/add` line), and a name the app can't find is listed
+above the buttons and Create waits.
 
 **Credentials** says whether the agent has a provider key for the model you
 chose: the key it uses and where it comes from (this computer's environment,

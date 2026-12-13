@@ -5,7 +5,6 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
-import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
@@ -59,7 +58,6 @@ import {
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
-  useEnvSuggestions,
   visibleAgents
 } from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
@@ -264,15 +262,14 @@ export class NsbNewAgent extends LitElement {
       .envFile=${this.req.env_file}
       .store=${this.envStore}
       @change=${(e: CustomEvent<EntryPicks>) => {
-        // Only the picker's own change carries picks (a kit control slotted into it fires its own).
+        // Only the picker's own change carries picks (a kit control's composed change does not).
         if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
         this.set({ picks: e.detail });
       }}
       @nsb-store-saved=${() => void this.loadStores()}
       @nsb-env-load-file=${() => void this.loadEnvFile()}
       @nsb-env-file-clear=${() => this.set({ env_file: null })}
-      >${this.renderUseEnv()}</nsb-entry-picker
-    >`;
+    ></nsb-entry-picker>`;
   }
 
   disconnectedCallback(): void {
@@ -689,14 +686,6 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  /** Pass `key` from this computer's environment (`--use-env`); the field empties. */
-  private addEnvKey(field: NsbCombobox): void {
-    const key = field.value.trim();
-    if (key === "" || !field.reportValidity()) return;
-    if (!this.req.use_env.includes(key)) this.set({ use_env: [...this.req.use_env, key] });
-    field.value = "";
-  }
-
   private renderAgents() {
     const cards = visibleAgents(this.catalog, this.allAgents);
     return html`<div class="agents" role="radiogroup" aria-label="Agent">
@@ -745,48 +734,6 @@ export class NsbNewAgent extends LitElement {
           ${importing}<span class="needs">The secret store can't be read: ${state.problem}. Saved keys show as missing until it is fixed or reset.</span>${open}
         </div>`;
     }
-  }
-
-  /**
-   * The picker's third group (slotted): variables passed by name from this
-   * computer's environment (`--use-env`), each found or not by the app.
-   */
-  private renderUseEnv() {
-    const keys = this.req.use_env;
-    return html`<section class="group use-env" aria-label="From this computer's environment">
-      <h4>From this computer's environment</h4>
-      <p class="help">Passes a variable the app already has, by name.</p>
-      <div class="add">
-        <nsb-combobox
-          id="use-env"
-          mono
-          label="Variable name"
-          placeholder="KEY_NAME"
-          ${fieldRules(RULES.useEnv)}
-          .options=${useEnvSuggestions(this.catalog, keys).map((k) => ({ value: k }))}
-          @keydown=${(e: KeyboardEvent) => {
-            if (e.key !== "Enter") return;
-            e.preventDefault();
-            this.addEnvKey(e.currentTarget as NsbCombobox);
-          }}
-        ></nsb-combobox>
-        <nsb-button size="sm" variant="outline" @click=${(e: Event) => {
-          const field = (e.currentTarget as HTMLElement).parentElement?.querySelector<NsbCombobox>("nsb-combobox");
-          if (field) this.addEnvKey(field);
-        }}>Add</nsb-button>
-      </div>
-      ${keys.length > 0
-        ? html`<div class="chips">
-            ${keys.map((k) => {
-              const missing = this.envStatus[k] === false;
-              return html`<span class="ue">
-                <nsb-chip tone=${missing ? "error" : "neutral"} title=${missing ? "Not found in the app's environment, login shell or secret store" : "Found by the app: passed with --use-env"}>${k}${barIcon(missing ? "ring" : "dot", "i sm")}</nsb-chip>
-                <nsb-icon-button size="sm" label="Remove ${k}" title="Remove ${k}" @click=${() => this.set({ use_env: keys.filter((x) => x !== k) })}>${barIcon("x")}</nsb-icon-button>
-              </span>`;
-            })}
-          </div>`
-        : nothing}
-    </section>`;
   }
 
   /** A grid label: clicking it focuses its control (the control is named by its own `label`). */
