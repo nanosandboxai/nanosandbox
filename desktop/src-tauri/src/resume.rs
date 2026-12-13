@@ -288,6 +288,107 @@ pub fn continue_command(agent: &str, cmd: &PaneCommand) -> Option<PaneCommand> {
 /// `--resume` picks the newest user session and exits when there is none.
 pub const GOOSE_RESUME_CHECK: &str = "if goose session list --format json 2>/dev/null | grep -Eq '\"session_type\"[[:space:]]*:[[:space:]]*\"user\"'; then set -- \"$@\" --resume; fi;";
 
+/// `cmd` with the agent's "resume this conversation" flag and `id`
+/// inserted where [`continue_command`] puts its continue flag, without
+/// looking at the disk or at `id` ([`resume_by_id`] checks both). `None`
+/// for an agent with no such flag (aider), a command that is not that
+/// agent's interactive pane command, or one that already resumes.
+pub fn resume_by_id_command(agent: &str, cmd: &PaneCommand, id: &str) -> Option<PaneCommand> {
+    let a = &cmd.args;
+    let prog = program(cmd);
+    let has = |flag: &str| a.iter().any(|x| x == flag);
+    let first_is_flag = a.first().is_none_or(|x| x.starts_with('-'));
+    match (agent, prog) {
+        ("claude", "claude")
+            if !has("--continue") && !has("-c") && !has("--resume") && !has("-r") =>
+        {
+            Some(with(cmd, 0, &["--resume", id]))
+        }
+        ("gemini", "gemini") if !has("--resume") && !has("-r") => {
+            Some(with(cmd, 0, &["--resume", id]))
+        }
+        ("opencode", "opencode") if first_is_flag => {
+            (!has("--continue") && !has("-c") && !has("--session") && !has("-s"))
+                .then(|| with(cmd, 0, &["--session", id]))
+        }
+        ("cursor", "cursor-agent") if !has("--continue") && !has("--resume") => {
+            Some(with(cmd, 0, &["--resume", id]))
+        }
+        ("crush", "crush") if first_is_flag => {
+            (!has("--continue") && !has("-C") && !has("--session") && !has("-s"))
+                .then(|| with(cmd, 0, &["--session", id]))
+        }
+        ("oh-my-openagent", "omo")
+            if !has("-c") && !has("--continue") && !has("-p") && !has("--session") =>
+        {
+            Some(with(cmd, 0, &["--session", id]))
+        }
+        ("oh-my-claude", "omc") if a.first().map(String::as_str) == Some("launch") => {
+            (!has("--continue") && !has("--resume")).then(|| with(cmd, 1, &["--resume", id]))
+        }
+        ("oh-my-codex", "omx") if !has("resume") => match a.iter().position(|x| x == "--direct") {
+            Some(i) => Some(with(cmd, i + 1, &["resume", id])),
+            None => first_is_flag.then(|| with(cmd, 0, &["resume", id])),
+        },
+        ("codex", "sh") if !has("resume") => {
+            (a.len() >= 4 && a[0] == "-c" && a[3] == "codex").then(|| with(cmd, 4, &["resume", id]))
+        }
+        ("codex", "codex") if !has("resume") && first_is_flag => {
+            Some(with(cmd, 0, &["resume", id]))
+        }
+        // `sh -c <configure script> sh goose session`: the flags go after
+        // `session`, inside the wrapper (no in-guest check: the id is known).
+        ("goose", "sh") if !has("--resume") => {
+            let wrapped = a.len() == 5
+                && a[0] == "-c"
+                && a[3] == "goose"
+                && a[4] == "session"
+                && !a[1].starts_with(GOOSE_RESUME_CHECK);
+            wrapped.then(|| with(cmd, 5, &["--resume", "--session-id", id]))
+        }
+        ("goose", "goose") if a.len() == 1 && a[0] == "session" => {
+            Some(with(cmd, 1, &["--resume", "--session-id", id]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a pane of `agent` running `cmd` can open a saved conversation
+/// by id (the pane's *Conversations*); not Crush in a Folder-mode pane
+/// (its store would be in the user's own folder).
+pub fn can_resume_by_id(agent: &str, cmd: &PaneCommand, folder: bool) -> bool {
+    !(folder && agent == "crush") && resume_by_id_command(agent, cmd, "id").is_some()
+}
+
+/// The command a pane opens with to resume conversation `id` of `agent`:
+/// [`resume_by_id_command`] once `id` is a valid session id
+/// ([`crate::sessions::valid_session_id`]) and still saved in the
+/// sandbox's working folder ([`crate::sessions::list_sessions`]); else
+/// why not, in plain words.
+pub fn resume_by_id(
+    agent: &str,
+    cmd: &PaneCommand,
+    id: &str,
+    folder: bool,
+    sandbox_dir: &Path,
+    clone_dir: Option<&Path>,
+) -> Result<PaneCommand, String> {
+    if !crate::sessions::valid_session_id(id) {
+        return Err("That conversation id is not valid.".into());
+    }
+    if !can_resume_by_id(agent, cmd, folder) {
+        return Err("This pane can't open a saved conversation.".into());
+    }
+    let saved = crate::sessions::list_sessions(agent, sandbox_dir, clone_dir)
+        .iter()
+        .any(|s| s.id == id);
+    if !saved {
+        return Err("That conversation is no longer saved in this sandbox.".into());
+    }
+    resume_by_id_command(agent, cmd, id)
+        .ok_or_else(|| "This pane can't open a saved conversation.".into())
+}
+
 /// Whether a pane of `agent` running `cmd` can continue a conversation at
 /// all (the agent has a continue flag and `cmd` is its own pane command;
 /// not Crush in a Folder-mode pane, whose store is in the user's folder):
@@ -475,6 +576,122 @@ mod tests {
         assert_eq!(
             continue_command("codex", &cmd("codex", &[])),
             Some(cmd("codex", &["resume", "--last"]))
+        );
+    }
+
+    /// One row per agent, from its real pane command: where the resume-by-id
+    /// flag and the id go (the continue flag's place).
+    #[test]
+    fn resume_by_id_command_table() {
+        use Permissions::{AllowAll, Default as Plain};
+        let id = "s-1";
+        let claude = pane_of("claude", AllowAll, Some("opus"));
+        let codex = pane_of("codex", Permissions::AcceptEdits, None);
+        let codex_plain = pane_of("codex", Plain, None);
+        let gemini = pane_of("gemini", AllowAll, None);
+        let opencode = pane_of("opencode", AllowAll, None);
+        let goose = pane_of("goose", Plain, None);
+        let cursor = pane_of("cursor", AllowAll, None);
+        let crush = pane_of("crush", AllowAll, None);
+        let omo = pane_of("oh-my-openagent", AllowAll, None);
+        let omx = pane_of("oh-my-codex", AllowAll, Some("gpt-5"));
+        let omc = pane_of("oh-my-claude", AllowAll, None);
+        let aider = pane_of("aider", Plain, None);
+        let rows: Vec<(&str, &PaneCommand, Option<PaneCommand>)> = vec![
+            ("claude", &claude, Some(ins(&claude, 0, &["--resume", id]))),
+            ("codex", &codex, Some(ins(&codex, 4, &["resume", id]))),
+            (
+                "codex",
+                &codex_plain,
+                Some(ins(&codex_plain, 4, &["resume", id])),
+            ),
+            ("gemini", &gemini, Some(ins(&gemini, 0, &["--resume", id]))),
+            (
+                "opencode",
+                &opencode,
+                Some(ins(&opencode, 0, &["--session", id])),
+            ),
+            (
+                "goose",
+                &goose,
+                Some(ins(&goose, 5, &["--resume", "--session-id", id])),
+            ),
+            ("cursor", &cursor, Some(ins(&cursor, 0, &["--resume", id]))),
+            ("crush", &crush, Some(ins(&crush, 0, &["--session", id]))),
+            (
+                "oh-my-openagent",
+                &omo,
+                Some(ins(&omo, 0, &["--session", id])),
+            ),
+            ("oh-my-codex", &omx, Some(ins(&omx, 1, &["resume", id]))),
+            ("oh-my-claude", &omc, Some(ins(&omc, 1, &["--resume", id]))),
+            ("aider", &aider, None),
+        ];
+        for (agent, pane, want) in rows {
+            assert_eq!(
+                resume_by_id_command(agent, pane, id),
+                want,
+                "{agent}: {pane:?}"
+            );
+        }
+        // The goose wrapper keeps its script; the flags follow `session`.
+        let g = resume_by_id_command("goose", &goose, id).unwrap();
+        assert_eq!(g.args[1], goose.args[1]);
+        assert_eq!(
+            g.args[3..],
+            ["goose", "session", "--resume", "--session-id", id]
+        );
+        assert_eq!(
+            resume_by_id_command("goose", &cmd("goose", &["session"]), id),
+            Some(cmd("goose", &["session", "--resume", "--session-id", id]))
+        );
+        assert_eq!(
+            resume_by_id_command("codex", &cmd("codex", &[]), id),
+            Some(cmd("codex", &["resume", id]))
+        );
+        // Commands that already resume, or are not the agent's: left alone.
+        for (agent, pane) in [
+            ("claude", cmd("claude", &["--continue"])),
+            ("claude", cmd("/bin/sh", &["-l"])),
+            ("opencode", cmd("opencode", &["run", "x"])),
+            ("goose", cmd("goose", &["session", "--resume"])),
+            ("oh-my-claude", cmd("omc", &["ask"])),
+        ] {
+            assert_eq!(
+                resume_by_id_command(agent, &pane, id),
+                None,
+                "{agent}: {pane:?}"
+            );
+        }
+        assert!(can_resume_by_id("crush", &crush, false));
+        assert!(!can_resume_by_id("crush", &crush, true));
+        assert!(!can_resume_by_id("aider", &aider, false));
+    }
+
+    /// Resume by id needs a valid id that the picker lists now.
+    #[test]
+    fn resume_by_id_checks_the_id_and_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let pane = cmd("claude", &["--model", "opus"]);
+        write(
+            &d.join("state/.claude/projects/-home-developer/abc-1.jsonl"),
+            USER_LINE,
+        );
+        assert_eq!(
+            resume_by_id("claude", &pane, "abc-1", false, d, None),
+            Ok(cmd("claude", &["--resume", "abc-1", "--model", "opus"]))
+        );
+        let err = |id: &str| resume_by_id("claude", &pane, id, false, d, None).unwrap_err();
+        assert_eq!(
+            err("gone-2"),
+            "That conversation is no longer saved in this sandbox."
+        );
+        assert_eq!(err("a;b"), "That conversation id is not valid.");
+        assert_eq!(err(""), "That conversation id is not valid.");
+        assert_eq!(
+            resume_by_id("aider", &cmd("aider", &[]), "abc-1", false, d, None).unwrap_err(),
+            "This pane can't open a saved conversation."
         );
     }
 
