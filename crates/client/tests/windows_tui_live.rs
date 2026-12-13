@@ -130,6 +130,12 @@ impl Checks {
 fn command(t: &ConPty, line: &str) {
     focus_global(t);
     t.type_line(line);
+    // Wait until the bar is empty again, so a check cannot match the typed
+    // command itself.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && t.screen().contains(line) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn focus_global(t: &ConPty) {
@@ -391,23 +397,24 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     c.text(&t, "/help", 10, "Available commands");
     command(&t, "/exec printf %s-%s exec ok");
     c.text(&t, "/exec", 30, "exec-ok");
-    command(&t, "/logs 5");
-    c.screen(&t, "/logs", 15, |s| s.contains("log") || s.contains("Log"));
+    let before = t.screen();
+    command(&t, "/logs 400");
+    c.screen(&t, "/logs shows the console tail", 15, |s| s != before);
     command(&t, "/mounts");
     c.text(&t, "/mounts", 15, "/home/developer");
     command(&t, "/disk");
     c.text(&t, "/disk", 15, "nanosb state disk usage");
     command(&t, "/status");
-    c.screen(&t, "/status", 15, |s| s.contains("ranch"));
+    c.text(&t, "/status", 15, "Dirty files:");
     command(&t, "/diff --stat");
     c.screen(&t, "/diff", 15, |s| {
-        s.contains("diff") || s.contains("change") || s.contains("README")
+        s.contains("No changes since base") || s.contains("changed")
     });
     command(&t, "/branches");
-    c.screen(&t, "/branches", 15, |s| s.contains("ranches"));
+    c.text(&t, "/branches", 15, "anosb branches");
     command(&t, "/sync --dry-run");
     c.screen(&t, "/sync --dry-run", 15, |s| {
-        s.contains("sync") || s.contains("Sync")
+        s.contains("Git sync:") || s.contains("refs/nanosb") || s.contains("source branch")
     });
     command(&t, "/env TUI_SET=v1");
     command(&t, "/env");
@@ -416,27 +423,25 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     c.text(&t, "/theme lists", 10, "Available themes");
     command(&t, "/agent");
     c.screen(&t, "/agent", 10, |s| {
-        s.contains("claude") || s.contains("Agent")
+        s.contains("Current agent") || s.contains("Skills from sandbox config")
     });
     command(&t, "/agent list");
-    c.screen(&t, "/agent list", 15, |s| s.contains("gents"));
-    command(&t, "/skills");
-    c.screen(&t, "/skills", 15, |s| s.contains("kill"));
-    command(&t, "/mcp list");
-    c.screen(&t, "/mcp list", 10, |s| {
-        s.contains("MCP") || s.contains("mcp")
+    c.screen(&t, "/agent list", 15, |s| {
+        s.contains("Available agents") || s.contains("No agents")
     });
+    command(&t, "/skills");
+    c.text(&t, "/skills", 15, "Skills");
+    command(&t, "/mcp list");
+    c.screen(&t, "/mcp list", 10, |s| s.contains("MCP"));
     command(&t, "/mcp");
     std::thread::sleep(Duration::from_secs(1));
     command(&t, "/mcp");
     command(&t, "/projects");
     c.text(&t, "/projects", 10, "Registered projects");
     command(&t, "/project");
-    c.screen(&t, "/project", 10, |s| s.contains("roject"));
+    c.text(&t, "/project", 10, "Active project");
     command(&t, "/gc --dry-run");
-    c.screen(&t, "/gc --dry-run", 20, |s| {
-        s.contains("dry") || s.contains("GC") || s.contains("gc")
-    });
+    c.screen(&t, "/gc --dry-run", 20, |s| s.contains("would remove"));
     command(&t, "/sb");
     c.screen(&t, "/sb hides the sidebar", 10, |s| {
         !s.contains("Sandboxes")
@@ -470,9 +475,9 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         s.contains(&tw) && !s.contains("failed")
     });
     command(&t, "/pause");
-    c.screen(&t, "/pause", 20, |s| s.contains("ause"));
+    c.text(&t, "/pause", 20, "Paused '");
     command(&t, "/resume");
-    c.screen(&t, "/resume", 20, |s| s.contains("esume"));
+    c.text(&t, "/resume", 20, "Resumed '");
     let r = guest(&tw, "echo alive");
     c.ok("sandbox runs after /resume", r.contains("alive"), || {
         r.clone()
@@ -504,11 +509,11 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     );
     command(&t, "/discard");
     c.screen(&t, "/discard", 15, |s| {
-        s.contains("iscard") || s.contains("eset")
+        s.contains("Discarded agent changes")
     });
     command(&t, "/apply");
     c.screen(&t, "/apply", 15, |s| {
-        s.contains("pply") || s.contains("merge") || s.contains("commits")
+        s.contains("Nothing to apply yet") || s.contains("Applied ")
     });
 
     // A second agent panel, then /kill.
