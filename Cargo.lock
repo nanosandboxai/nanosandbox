@@ -2319,6 +2319,8 @@ dependencies = [
  "nanosb-protocol",
  "serde_json",
  "tempfile",
+ "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
