@@ -14,8 +14,9 @@ Checks (against ``scripts/docs/cli-surface.json``, regenerated from
    existing file or directory. External ``http(s)/mailto`` links and same-doc
    anchors (``#...``) are skipped. Links inside fenced code blocks and inline
    code spans are not treated as doc references.
-5. Platform guard: lines mentioning ``Windows|WHPX|HCS|install.ps1`` fail,
-   unless the line itself says the support is archived / not supported.
+5. Platform guard: lines mentioning ``WHPX|HCS`` (Windows virtualization
+   approaches nanosandbox does not use; it runs native WHP through libkrun)
+   fail, unless the line itself says the support is archived / not supported.
    Planning docs under ``docs/epics/`` and ``docs/plans/`` are exempt.
 
 Dependency-light: Python 3 standard library only. Deterministic: sorted walk,
@@ -39,7 +40,7 @@ SHELL_LANG_RE = re.compile(
     re.IGNORECASE,
 )
 PLANNING_PREFIXES = ("docs/epics/", "docs/plans/")
-WIN_RE = re.compile(r"\b(Windows|WHPX|HCS)\b|install\.ps1")
+WIN_RE = re.compile(r"\b(WHPX|HCS)\b")
 ARCHIVED_RE = re.compile(
     r"(?i)\barchiv|no longer supported|not supported|\bunsupported\b|"
     r"discontinued|retired|end.of.support|deprecated|\bEOL\b|not planned|"
@@ -284,16 +285,17 @@ def main():
             _check_target(m.group(2), fpath, rel, errors)
 
         # ---- platform guard (whole file) ----
-        # User-facing docs must not claim Windows support before it ships.
+        # User-facing docs must not describe Windows approaches we do not use
+        # (WHPX, HCS); Windows itself ships, through native WHP.
         # Planning docs (epics, plans) describe the port itself and are exempt.
         if rel.replace(os.sep, "/").startswith(PLANNING_PREFIXES):
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if WIN_RE.search(line) and not ARCHIVED_RE.search(line):
                 errors.append(
-                    f"{rel}:{lineno}: Windows-support instruction present "
-                    f"(Windows/WHPX/HCS/install.ps1); mark the support as "
-                    f"archived/not supported on this line if intended"
+                    f"{rel}:{lineno}: unsupported Windows approach mentioned "
+                    f"(WHPX/HCS); mark it as archived/not supported on this "
+                    f"line if intended"
                 )
 
     for e in errors:
