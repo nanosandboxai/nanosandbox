@@ -39,11 +39,12 @@ interface Asking {
   n: number;
 }
 
-/** A failed Apply's dialog: its sandbox, the error and the picks Recreate saves first. */
+/** A failed Apply's dialog: its sandbox, the error, the picks Recreate saves first and whether the app can recreate it. */
 interface Failure {
   sandbox: string;
   error: string;
   picks: EntryPicks;
+  canRecreate: boolean;
 }
 
 /**
@@ -63,7 +64,9 @@ interface Failure {
  * notification "Skills saved — loads on next start". A failed Apply opens
  * a dialog naming the error, with **Recreate** (the staged picks saved
  * first, `sandbox_skills_save_picks`, then `sandbox_recreate`; fires
- * `nsb-recreated`) or Cancel; the ticks stay staged. Each dialog acts on
+ * `nsb-recreated`) or Cancel; a sandbox the app can't recreate
+ * (`can_recreate` false: imported) gets Close and a hint to import its
+ * sandbox.yml again instead; the ticks stay staged. Each dialog acts on
  * the sandbox its Apply ran for, and closes when the element shows
  * another sandbox.
  *
@@ -279,7 +282,7 @@ export class NsbSandboxSkills extends LitElement {
       // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
       else notify({ tone: "info", title: `Skills applied to ${sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
     } catch (err) {
-      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks };
+      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks, canRecreate: view.can_recreate };
       else notifyError(`Could not apply the skills of ${sandbox}`, err, { source: SOURCE });
     } finally {
       this.busy = false;
@@ -350,10 +353,14 @@ export class NsbSandboxSkills extends LitElement {
         .open=${this.failure !== null}
         @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && void this.failureClosed(e.detail.value)}
       >
-        The skills it had stay in force. Recreate creates it again with the skills ticked here.
+        ${this.failure?.canRecreate === false
+          ? "The skills it had stay in force. The app can't recreate a sandbox it imported: to start it from clean files, import its sandbox.yml again."
+          : "The skills it had stay in force. Recreate creates it again with the skills ticked here."}
         <div slot="body"><div class="error" role="alert">${this.failure?.error ?? ""}</div></div>
-        <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-        <nsb-button slot="actions" variant="filled" data-close="recreate">Recreate</nsb-button>
+        ${this.failure?.canRecreate === false
+          ? html`<nsb-button slot="actions" variant="filled" data-close="close">Close</nsb-button>`
+          : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+              <nsb-button slot="actions" variant="filled" data-close="recreate">Recreate</nsb-button>`}
       </nsb-dialog>`;
   }
 

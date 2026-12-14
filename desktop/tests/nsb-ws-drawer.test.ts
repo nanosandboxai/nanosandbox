@@ -108,7 +108,7 @@ afterEach(() => {
 describe("nsb-ws-drawer", () => {
   it("keeps_the_skills_sections_staged_ticks_across_workspace_snapshots", async () => {
     const skill = (id: string, name: string, on: boolean) => ({ id, name, description: name, source: { kind: "custom" as const, from: null }, default: on, content_hash: id, changed_ms: 0 });
-    const view = { sandbox: PANE.sandbox, managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [] };
+    const view = { sandbox: PANE.sandbox, managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], can_recreate: true };
     const el = await mount({}, { sandbox_skills_get: () => view, skills_list: () => [skill("a", "code-review", true), skill("c", "pdf", false)] });
     const section = () => root(el).querySelector<HTMLElement & { staged: unknown; updateComplete: Promise<unknown> }>("nsb-sandbox-skills")!;
     await vi.waitFor(() => expect(section().shadowRoot?.querySelector("nsb-skill-picker")).not.toBeNull());

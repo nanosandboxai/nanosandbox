@@ -22,6 +22,8 @@ declare global {
     __NSB_SKILL_APPLY_FAIL__?: string;
     /** `sandbox_skills_get` says the agent can't use skills (an oh-my agent). */
     __NSB_SKILLS_UNSUPPORTED__?: boolean;
+    /** `sandbox_skills_get` says the app can't recreate it (an imported sandbox). */
+    __NSB_SKILLS_NO_RECREATE__?: boolean;
     /** `sandbox_skills_apply` calls, in order. */
     __NSB_SKILL_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
     /** `sandbox_skills_save_picks` calls, in order. */
@@ -135,7 +137,7 @@ export class SkillsStub {
   private sandboxView(sandbox: string): SandboxSkillsView {
     const mine = this.sandboxes.get(sandbox) ?? { picks: { picked: [], excluded: [] }, restart: false };
     const effective = this.skills.filter((s) => mine.picks.picked.includes(s.id) || (s.default && !mine.picks.excluded.includes(s.id)));
-    return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, pending_ids: [], restart_pending: mine.restart, readonly_files: [] };
+    return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, pending_ids: [], restart_pending: mine.restart, readonly_files: [], can_recreate: window.__NSB_SKILLS_NO_RECREATE__ !== true };
   }
 
   private applySkills(sandbox: string, picks: EntryPicks): { written: number; removed: number; running: boolean } {

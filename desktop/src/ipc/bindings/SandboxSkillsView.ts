@@ -36,4 +36,10 @@ restart_pending: boolean,
  * An unmanaged sandbox's skill files under its agent's skills folder
  * in `state/` (names only).
  */
-readonly_files: Array<string>, };
+readonly_files: Array<string>, 
+/**
+ * The app can recreate it (it has a saved request: created in the
+ * app). An imported sandbox can't: its failed Apply offers no
+ * Recreate, only importing its sandbox.yml again.
+ */
+can_recreate: boolean, };

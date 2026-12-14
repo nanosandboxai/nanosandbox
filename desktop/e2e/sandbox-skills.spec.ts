@@ -79,6 +79,21 @@ test("an_apply_error_offers_recreate", async ({ page }) => {
   expect(await page.evaluate(() => window.__NSB_SKILL_PICK_SAVES__ ?? [])).toEqual([{ sandbox: "claude-a3f9c1", picks: { picked: ["0000000000000c03"], excluded: [] } }]);
 });
 
+test("an_apply_error_of_an_imported_sandbox_offers_no_recreate", async ({ page }) => {
+  const section = await panelSkills(page, { __NSB_SKILL_APPLY_FAIL__: "Could not write state/.agents/skills/sql-conventions/SKILL.md: disk full", __NSB_SKILLS_NO_RECREATE__: true });
+  await box(section, "sql-conventions").click();
+  await section.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
+  const dialog = page.getByRole("dialog", { name: "Could not apply the skills of claude-a3f9c1" });
+  await expect(dialog).toBeVisible();
+  const errorDialog = section.locator("nsb-dialog.apply-error");
+  await expect(errorDialog).toContainText("import its sandbox.yml again");
+  await expect(errorDialog.getByRole("button", { name: "Recreate" })).toHaveCount(0);
+  await errorDialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(section.locator(".unapplied")).toContainText("1 change not applied");
+  expect(await page.evaluate(() => window.__NSB_SKILL_PICK_SAVES__ ?? [])).toEqual([]);
+});
+
 test("an_agent_without_skill_files_says_so", async ({ page }) => {
   const section = await panelSkills(page, { __NSB_SKILLS_UNSUPPORTED__: true });
   await expect(section).toContainText("This agent can't use skills yet");

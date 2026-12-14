@@ -1355,7 +1355,10 @@ skill files: their create goes on and the picks are still recorded.
 
 Once created, `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json`
 (version 1, temp file + rename) records `{version, picks, written,
-applied_hashes, restart_pending, applied_ms}`: `written` lists only the
+applied_hashes, restart_pending, applied_ms, agent_type}`: `agent_type` is
+the agent type the deploy plan made the files for (`config.agent_type`,
+else Claude; saved at create, import and recreate, and by an Apply);
+`written` lists only the
 skill files (`sandbox_skills::skill_paths`: `*/skills/<name>/SKILL.md`,
 `cursor/rules/nanosb-*.mdc`, and the whole files `goose/.goosehints`,
 `aider/CONVENTIONS.md`; never a prompt file such as `CLAUDE.md`),
@@ -1381,9 +1384,12 @@ can't be read is skipped and the delete's notification names its sandbox
 
 `sandbox_skills_get(sandbox)` → `SandboxSkillsView { sandbox, managed,
 supported, effective, picks, pending_changes, pending_ids, restart_pending,
-readonly_files }` (`pending_ids`: the pending skills' ids, sorted): `managed` follows `SandboxEnv.managed` (created or
+readonly_files, can_recreate }` (`pending_ids`: the pending skills' ids,
+sorted; `can_recreate`: it has a saved request, so the app can recreate
+it — an imported sandbox has none): `managed` follows `SandboxEnv.managed` (created or
 imported in the app, or a sandbox-skills file); `supported` is false for
-an agent that gets no skill files (the oh-my agents); `pending_changes`
+an agent that gets no skill files (the oh-my agents) and for one the app
+can't tell (below); `pending_changes`
 counts the skills whose pick or `content_hash` differs from
 `applied_hashes` (a store edit or catalog update counts); an unmanaged
 sandbox gets only `readonly_files`, the skill names found in its agent's
@@ -1393,8 +1399,15 @@ skills folder under `state/` (Goose and Aider: their whole file,
 `sandbox_skills_apply(sandbox, picks)` → `ApplyResult { written, removed,
 running }` updates a running or stopped sandbox in place
 (`sandbox_skills::apply`): the skills are read from the store (no
-network), generated with `SkillsGenerator` for the sandbox's agent and
-prompt (its saved request, else its pane's agent), and only the skill
+network), generated with `SkillsGenerator` for the sandbox's agent — the
+record's `agent_type`, else its saved request's agent, else its
+`nanosb.agent` label (its `config.json`, else its pane's); never guessed:
+when none names a known agent (an older record of a custom image or a
+registry agent's own name) the Apply is refused, "The app can't tell which
+agent <name> runs, so its skills were not changed. Recreate it in the app,
+or import its sandbox.yml again." — so a sandbox with no pane (the
+Sandboxes drawer) still gets its own agent's files — and its prompt (the
+saved request's; an import's record keeps its own), and only the skill
 files are kept (prompt files are never rewritten). Each is written into
 `state/` through `merged_config_path` (temp file + rename), then every
 path of the previous `written` that is no longer produced is deleted
@@ -1460,7 +1473,10 @@ group uses too. It reads `sandbox_skills_get` and the store
   A stopped sandbox gets no dialog, only the notification "Skills saved —
   loads on next start". A failed Apply opens a dialog naming the error
   ("Could not apply the skills of <name>"; the skills it had stay in force)
-  with **Recreate** and Cancel; the ticks stay staged. Recreate first saves
+  with **Recreate** and Cancel; the ticks stay staged. A sandbox the app
+  can't recreate (`can_recreate` false: an imported one, which has no saved
+  request) gets only **Close** and the hint to import its sandbox.yml
+  again. Recreate first saves
   the staged picks without writing any file
   (`sandbox_skills_save_picks` → `sandbox_skills::save_picks`: the record's
   `written`, `applied_hashes` and `applied_ms` stay, so they count as
@@ -1575,7 +1591,9 @@ Apply). A *created* or *recreated* entry whose start then failed may
 already have written its files: its record lists the previous `written`
 plus the new files, and `applied_hashes` keeps only the skills whose hash
 did not change (the others show as not applied;
-`sandbox_skills::record_failed`). The record also keeps `agent_name` and
+`sandbox_skills::record_failed`). The record also keeps `agent_type` (the
+entry's type, else Claude, as the deploy plan's: Apply makes the files for
+that agent even with no pane), `agent_name` and
 `prompt` (the resolved agent's name and the entry's `prompt`, else the
 agent's), which Apply then generates with instead of `default` and the
 saved request's prompt, so Goose's `.goosehints` and Aider's

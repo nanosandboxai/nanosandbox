@@ -912,7 +912,7 @@ fn imported_goose_apply_rebuilds_the_same_whole_file() {
         "web",
         &crate::skill_store::list(&settings),
         &rec.picks,
-        &crate::sandbox_skills::Target::of(None, Some("goose")),
+        crate::sandbox_skills::Target::of(None, Some("goose")).as_ref(),
         false,
         8,
     )
@@ -1081,7 +1081,7 @@ fn recreated_imported_goose_keeps_its_whole_file() {
         "web",
         &entries,
         &after.picks,
-        &crate::sandbox_skills::Target::of(None, Some("goose")),
+        crate::sandbox_skills::Target::of(None, Some("goose")).as_ref(),
         false,
         10,
     )
@@ -1145,4 +1145,64 @@ fn a_recreated_import_refuses_a_link_in_state() {
         !outside.path().join("SKILL.md").exists(),
         "nothing written through the link"
     );
+}
+
+#[test]
+fn imported_agents_apply_to_their_own_files_without_a_pane() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let c = client(&dead_url());
+    for (agent, agent_type) in [
+        ("codex", sandbox::AgentType::Codex),
+        ("cursor", sandbox::AgentType::Cursor),
+        ("goose", sandbox::AgentType::Goose),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let settings = settings_in(home);
+        store_skill(&settings, home, "known", "my own");
+        let other = store_skill(&settings, home, "other", "second");
+        let file = agent_manifest(home, agent, "    interactive: true\n", &["known"]);
+        let result = import_web(home, &file, &c, &settings);
+        assert_eq!(
+            result.outcome,
+            ImportOutcome::Created,
+            "{agent}: {result:?}"
+        );
+        let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+        assert_eq!(rec.agent_type, Some(agent_type), "{agent}");
+        let state = home.join("sandboxes/web/state");
+        assert!(
+            rec.written.iter().all(|p| state.join(p).is_file()),
+            "{agent}: {rec:?}"
+        );
+
+        // The Sandboxes drawer: no pane, no saved request.
+        let mut picks = rec.picks.clone();
+        picks.picked.push(other.id.clone());
+        crate::sandbox_skills::apply(
+            home,
+            &home.join("sandboxes/web"),
+            "web",
+            &crate::skill_store::list(&settings),
+            &picks,
+            None,
+            false,
+            8,
+        )
+        .unwrap();
+        let after = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+        assert!(
+            rec.written.iter().all(|p| after.written.contains(p)),
+            "{agent}: its own files stay listed: {after:?}"
+        );
+        assert!(
+            after.written.iter().all(|p| state.join(p).is_file()),
+            "{agent}: {after:?}"
+        );
+        assert!(
+            after.written.iter().all(|p| !p.starts_with(".claude/")),
+            "{agent}: {after:?}"
+        );
+        assert!(!state.join(".claude/skills").exists(), "{agent}");
+    }
 }

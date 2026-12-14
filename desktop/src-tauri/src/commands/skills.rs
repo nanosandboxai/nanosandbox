@@ -1316,19 +1316,29 @@ fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<bool, ApiError
         || crate::sandbox_skills::path(home, sandbox)?.is_file())
 }
 
-/// The agent `sandbox`'s skill files are made for: its saved request,
-/// else its pane's agent.
-fn target_of(app: &AppHandle, sandbox: &str) -> crate::sandbox_skills::Target {
-    let req = app
-        .state::<crate::env_vars::SandboxEnvStore>()
+/// `sandbox`'s saved request (created in the app), if any.
+fn saved_request(app: &AppHandle, sandbox: &str) -> Option<crate::new_agent::NewAgentReq> {
+    app.state::<crate::env_vars::SandboxEnvStore>()
         .load(sandbox)
         .ok()
-        .and_then(|f| f.request);
-    let label = app
-        .state::<super::workspace::Workspace>()
-        .pane_of(sandbox)
-        .and_then(|p| p.agent);
-    crate::sandbox_skills::Target::of(req.as_ref(), label.as_deref())
+        .and_then(|f| f.request)
+}
+
+/// The agent `sandbox`'s skill files are made for when its record has no
+/// `agent_type`: its saved request, else its `nanosb.agent` label (its
+/// `config.json`, else its pane's); `None` when none names a known agent.
+fn target_of(
+    app: &AppHandle,
+    sandbox: &str,
+    dir: &Path,
+    req: Option<&crate::new_agent::NewAgentReq>,
+) -> Option<crate::sandbox_skills::Target> {
+    let label = crate::sandbox_skills::agent_label(dir).or_else(|| {
+        app.state::<super::workspace::Workspace>()
+            .pane_of(sandbox)
+            .and_then(|p| p.agent)
+    });
+    crate::sandbox_skills::Target::of(req, label.as_deref())
 }
 
 /// `sandbox`'s skills for its side panel ([`crate::sandbox_skills::view`]).
@@ -1340,13 +1350,15 @@ pub async fn sandbox_skills_get(
     blocking(move || {
         let home = home();
         let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        let req = saved_request(&app, &sandbox);
         crate::sandbox_skills::view(
             &home,
             &dir,
             &sandbox,
             &skill_store::list(&app.state::<SettingsStore>()),
             managed(&app, &home, &sandbox)?,
-            &target_of(&app, &sandbox),
+            target_of(&app, &sandbox, &dir, req.as_ref()).as_ref(),
+            req.is_some(),
         )
     })
     .await
@@ -1371,7 +1383,7 @@ pub async fn sandbox_skills_save_picks(
                 ),
             ));
         }
-        crate::sandbox_skills::save_picks(&home, &sandbox, &picks)
+        crate::sandbox_skills::save_picks(&home, &sandbox, &picks, None)
     })
     .await
 }
@@ -1420,7 +1432,7 @@ pub async fn sandbox_skills_apply(
             &sandbox,
             &skill_store::list(&app.state::<SettingsStore>()),
             &picks,
-            &target_of(&app, &sandbox),
+            target_of(&app, &sandbox, &dir, saved_request(&app, &sandbox).as_ref()).as_ref(),
             running,
             now_ms(),
         )

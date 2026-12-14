@@ -24,7 +24,7 @@ function skill(id: string, name: string, on = false): SkillEntry {
 const SKILLS = [skill("a", "code-review", true), skill("b", "release-notes", true), skill("c", "pdf"), skill("d", "sql-style")];
 
 function view(p: Partial<SandboxSkillsView> = {}): SandboxSkillsView {
-  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], ...p };
+  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], can_recreate: true, ...p };
 }
 
 type Calls = [string, Record<string, unknown>][];
@@ -205,6 +205,24 @@ describe("nsb-sandbox-skills", () => {
     expect(order).toEqual(["sandbox_skills_save_picks", "sandbox_recreate"]);
     expect(calls.find(([c]) => c === "sandbox_skills_save_picks")?.[1]).toEqual({ sandbox: "claude-a3f9c1", picks: { picked: ["c"], excluded: [] } });
     expect(calls.find(([c]) => c === "sandbox_recreate")?.[1]).toEqual({ name: "claude-a3f9c1" });
+  });
+
+  it("an_apply_error_of_a_sandbox_the_app_cannot_recreate_offers_no_recreate", async () => {
+    const calls = stub({ view: view({ can_recreate: false }), applyError: { code: "Conflict", message: "Could not write .agents/skills/pdf/SKILL.md: disk full" } });
+    const el = await mount();
+    await toggle(el, "c");
+    button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
+    await settle(el);
+    const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.apply-error")!;
+    expect(dialog.open).toBe(true);
+    expect(light(dialog)).toContain("disk full");
+    expect(light(dialog)).toContain("import its sandbox.yml again");
+    const labels = [...dialog.querySelectorAll("nsb-button")].map((b) => b.textContent?.trim());
+    expect(labels).toEqual(["Close"]);
+    dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "close" } }));
+    await settle(el);
+    expect(calls.filter(([c]) => c === "sandbox_recreate" || c === "sandbox_skills_save_picks")).toEqual([]);
+    expect(el.staged).toEqual({ picked: ["c"], excluded: [] });
   });
 
   it("the_dialogs_act_on_the_sandbox_the_apply_ran_for_and_close_when_it_changes", async () => {

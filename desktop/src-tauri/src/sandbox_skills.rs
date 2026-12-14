@@ -24,7 +24,9 @@
 //!
 //! **Apply.** [`apply`] writes a sandbox's skills into its `state/` folder
 //! while it runs or is stopped: the skill files [`SkillsGenerator`] makes
-//! for its agent ([`Target`]: the saved request's agent and prompt), each
+//! for its agent (the record's `agent_type`, else [`Target`]: the saved
+//! request's agent and prompt, else its `nanosb.agent` label; refused when
+//! none is known), each
 //! through `merged_config_path`, temp file + rename; then every path of
 //! the previous `written` that is no longer produced is deleted. Nothing
 //! that `written` does not list is ever deleted; Goose's `.goosehints` and
@@ -82,6 +84,12 @@ pub struct SandboxSkills {
     /// whole file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The agent type the deploy plan made its files for
+    /// (`config.agent_type`, else Claude), saved at create, import and
+    /// recreate: Apply and the panel use it over the caller's guess
+    /// ([`Target`]). `None`: a record from before it was saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<AgentType>,
 }
 
 impl Default for SandboxSkills {
@@ -95,6 +103,7 @@ impl Default for SandboxSkills {
             applied_ms: 0,
             agent_name: None,
             prompt: None,
+            agent_type: None,
         }
     }
 }
@@ -319,11 +328,20 @@ fn resolve<'a>(
 /// creates it with them). Its `written`, `applied_hashes` and `applied_ms`
 /// stay, so the view counts the change as pending until it is applied or
 /// the sandbox is recreated. A sandbox with no record gets one with just
-/// the picks; a damaged record is refused (as [`load`]).
-pub fn save_picks(home: &Path, sandbox: &str, picks: &EntryPicks) -> Result<(), ApiError> {
+/// the picks; a damaged record is refused (as [`load`]). `agent_type`,
+/// when given (an import that started it), is saved too.
+pub fn save_picks(
+    home: &Path,
+    sandbox: &str,
+    picks: &EntryPicks,
+    agent_type: Option<AgentType>,
+) -> Result<(), ApiError> {
     let _g = guard();
     let mut file = load(home, sandbox)?.unwrap_or_default();
     file.picks = picks.clone();
+    if agent_type.is_some() {
+        file.agent_type = agent_type;
+    }
     save(home, sandbox, &file)
 }
 
@@ -367,6 +385,7 @@ pub fn prepare_create(
         picks: picks.clone(),
         written,
         applied_hashes,
+        agent_type: Some(plan_agent_type(config)),
         ..SandboxSkills::default()
     })
 }
@@ -448,7 +467,7 @@ pub fn prepare_import(
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| agent.prompt.clone());
-    let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
+    let agent_type = plan_agent_type(config);
     let generated = |list: &[SkillDef]| {
         state_paths(&skill_paths(&SkillsGenerator::generate_all(
             list,
@@ -466,6 +485,7 @@ pub fn prepare_import(
         applied_hashes,
         agent_name: Some(agent.agent_name.clone()),
         prompt: Some(prompt),
+        agent_type: Some(agent_type),
         ..SandboxSkills::default()
     }))
 }
@@ -502,11 +522,17 @@ pub fn record_failed(
     )
 }
 
+/// The agent type the deploy plan generates `config`'s files for (its
+/// default: Claude).
+fn plan_agent_type(config: &sandbox::AgentSandboxConfig) -> AgentType {
+    config.agent_type.unwrap_or(AgentType::Claude)
+}
+
 /// The skill files the deploy plan generates for `config` (its default
 /// agent type, as the plan's).
 fn plan_skill_files(config: &sandbox::AgentSandboxConfig) -> Vec<ConfigFile> {
     let agent = nanosb_host::agent::resolved_or_default(config);
-    let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
+    let agent_type = plan_agent_type(config);
     skill_paths(&SkillsGenerator::generate_all(
         &agent.skills,
         &agent_type,
@@ -646,19 +672,19 @@ pub struct Target {
 }
 
 impl Target {
-    /// From the sandbox's saved request, else its pane's agent label;
-    /// an agent that is not known (a custom image) is Claude, as the
-    /// deploy plan's default.
-    pub fn of(req: Option<&NewAgentReq>, agent_label: Option<&str>) -> Self {
-        let agent = req.map(|r| r.agent.as_str()).or(agent_label);
-        Self {
-            agent_type: agent
-                .and_then(|a| a.parse::<AgentType>().ok())
-                .unwrap_or(AgentType::Claude),
+    /// From the sandbox's saved request, else its `nanosb.agent` label
+    /// ([`agent_label`], or its pane's). `None` when neither names a known
+    /// agent (a custom image, a registry agent's own name): never guessed,
+    /// as files made for the wrong agent would replace its real ones. A
+    /// record's `agent_type` wins over it ([`target_for`]).
+    pub fn of(req: Option<&NewAgentReq>, agent_label: Option<&str>) -> Option<Self> {
+        let agent = req.map(|r| r.agent.as_str()).or(agent_label)?;
+        Some(Self {
+            agent_type: agent.parse::<AgentType>().ok()?,
             prompt: req
                 .and_then(|r| r.headless_prompt.clone())
                 .unwrap_or_default(),
-        }
+        })
     }
 
     /// The skill-bearing files for `skills`: (path relative to `state/`,
@@ -690,6 +716,33 @@ impl Target {
     /// Whether the agent gets skill files at all (the oh-my agents don't).
     pub fn supported(&self) -> bool {
         !self.files(&[probe_skill()]).is_empty()
+    }
+}
+
+/// The `nanosb.agent` label of the sandbox at `sandbox_dir`, from its
+/// saved `config.json` (written at every create, by the app, the TUI or
+/// the CLI); `None` when it has none or the file can't be read.
+pub fn agent_label(sandbox_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(sandbox_dir.join("config.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("labels")?
+        .get(crate::dto::label_keys::AGENT)?
+        .as_str()
+        .filter(|a| !a.is_empty())
+        .map(str::to_string)
+}
+
+/// The agent a sandbox's skill files are made for: its record's
+/// `agent_type`, else `fallback` (the caller's: [`Target::of`]); its
+/// prompt is the fallback's. `None`: it can't be told.
+fn target_for(record: Option<&SandboxSkills>, fallback: Option<&Target>) -> Option<Target> {
+    match record.and_then(|r| r.agent_type) {
+        Some(agent_type) => Some(Target {
+            agent_type,
+            prompt: fallback.map(|t| t.prompt.clone()).unwrap_or_default(),
+        }),
+        None => fallback.cloned(),
     }
 }
 
@@ -744,6 +797,10 @@ pub struct SandboxSkillsView {
     /// An unmanaged sandbox's skill files under its agent's skills folder
     /// in `state/` (names only).
     pub readonly_files: Vec<String>,
+    /// The app can recreate it (it has a saved request: created in the
+    /// app). An imported sandbox can't: its failed Apply offers no
+    /// Recreate, only importing its sandbox.yml again.
+    pub can_recreate: bool,
 }
 
 /// Whether `rel` is a whole file Apply rewrites but never deletes.
@@ -894,8 +951,11 @@ fn stale(previous: &[String], now: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Apply `picks` to `sandbox` (its folder `sandbox_dir`) for `target`: see
-/// the module doc. `running`: the sandbox runs now (`restart_pending`).
+/// Apply `picks` to `sandbox` (its folder `sandbox_dir`): see the module
+/// doc. Its files are made for the record's `agent_type`, else `target`
+/// (the caller's: [`Target::of`]); when neither is known it is refused
+/// before anything changes. `running`: the sandbox runs now
+/// (`restart_pending`).
 /// A file that can't be read is refused (as [`load_for_recreate`]): the
 /// agent name and prompt it keeps, and the paths it lists, can't be known.
 #[allow(clippy::too_many_arguments)]
@@ -905,12 +965,17 @@ pub fn apply(
     sandbox: &str,
     entries: &[SkillEntry],
     picks: &EntryPicks,
-    target: &Target,
+    target: Option<&Target>,
     running: bool,
     now_ms: u64,
 ) -> Result<ApplyResult, ApiError> {
     let _g = guard();
     let old = load_for_recreate(home, sandbox)?.unwrap_or_default();
+    let target = target_for(Some(&old), target).ok_or_else(|| {
+        conflict(format!(
+            "The app can't tell which agent {sandbox} runs, so its skills were not changed. Recreate it in the app, or import its sandbox.yml again."
+        ))
+    })?;
     let resolved = resolve(home, entries, picks)?;
     let applied_hashes: BTreeMap<String, String> = resolved
         .iter()
@@ -978,6 +1043,7 @@ pub fn apply(
             applied_ms: now_ms,
             agent_name: old.agent_name.clone(),
             prompt: old.prompt.clone(),
+            agent_type: Some(target.agent_type),
         },
     )?;
     Ok(ApplyResult {
@@ -1078,31 +1144,37 @@ fn skill_files_in(state: &Path, target: &Target) -> Vec<String> {
 
 /// `sandbox`'s skills for its panel. `managed`: created or imported in
 /// the app (its picks can change); else its skill files are listed
-/// read-only. A file that can't be read is an error.
+/// read-only. Its agent is the record's, else `target` ([`target_for`]);
+/// an agent that can't be told is not `supported`. `can_recreate`: it has
+/// a saved request. A file that can't be read is an error.
 pub fn view(
     home: &Path,
     sandbox_dir: &Path,
     sandbox: &str,
     entries: &[SkillEntry],
     managed: bool,
-    target: &Target,
+    target: Option<&Target>,
+    can_recreate: bool,
 ) -> Result<SandboxSkillsView, ApiError> {
     path(home, sandbox)?;
-    let supported = target.supported();
     if !managed {
         return Ok(SandboxSkillsView {
             sandbox: sandbox.to_string(),
             managed,
-            supported,
+            supported: target.is_some_and(Target::supported),
             effective: Vec::new(),
             picks: EntryPicks::default(),
             pending_changes: 0,
             pending_ids: Vec::new(),
             restart_pending: false,
-            readonly_files: skill_files_in(&sandbox_dir.join("state"), target),
+            readonly_files: target
+                .map(|t| skill_files_in(&sandbox_dir.join("state"), t))
+                .unwrap_or_default(),
+            can_recreate,
         });
     }
     let mut file = load(home, sandbox)?.unwrap_or_default();
+    let supported = target_for(Some(&file), target).is_some_and(|t| t.supported());
     // A start since the Apply (in the app or not: the TUI, the CLI, a start
     // while the app was closed) loaded the files.
     if file.restart_pending {
@@ -1143,6 +1215,7 @@ pub fn view(
         pending_ids,
         restart_pending: file.restart_pending,
         readonly_files: Vec::new(),
+        can_recreate,
     })
 }
 

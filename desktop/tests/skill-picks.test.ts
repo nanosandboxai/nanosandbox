@@ -14,7 +14,7 @@ const SKILLS = [skill("a", "code-review", true), skill("b", "release-notes", tru
 const NONE = { picked: [], excluded: [] };
 
 function view(p: Partial<SandboxSkillsView> = {}): SandboxSkillsView {
-  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: NONE, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], ...p };
+  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: NONE, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], can_recreate: true, ...p };
 }
 
 describe("effectiveSkillIds", () => {

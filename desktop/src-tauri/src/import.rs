@@ -606,7 +606,7 @@ fn record_skills(
             )
         }
         ApplyAction::Started | ApplyAction::Unchanged => {
-            sandbox_skills::save_picks(home, name, &record.picks)
+            sandbox_skills::save_picks(home, name, &record.picks, record.agent_type)
         }
     };
     saved.map_err(|e| format!("The list of its skills was not saved: {}", e.message))

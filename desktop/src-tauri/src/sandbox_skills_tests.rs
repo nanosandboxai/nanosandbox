@@ -490,7 +490,7 @@ fn apply_removes_only_manifest_files() {
         "sb",
         &skill_store::list(&settings),
         &only_tdd,
-        &claude(),
+        Some(&claude()),
         false,
         99,
     )
@@ -542,7 +542,7 @@ fn apply_goose_rewrites_hints_without_skills() {
         };
         let none = EntryPicks::default();
         let entries = skill_store::list(&settings);
-        let result = apply(home, &dir, &name, &entries, &none, &target, false, 5).unwrap();
+        let result = apply(home, &dir, &name, &entries, &none, Some(&target), false, 5).unwrap();
         assert_eq!(result.removed, 0, "{agent}");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("Do tdd."), "{agent}: {text}");
@@ -572,11 +572,11 @@ fn apply_stopped_sets_no_restart_pending() {
     let dir = created(home, &settings, "claude", "sb", &EntryPicks::default());
     let p = picks(&[&tdd.id], &[]);
     let entries = skill_store::list(&settings);
-    let ran = apply(home, &dir, "sb", &entries, &p, &claude(), true, 20).unwrap();
+    let ran = apply(home, &dir, "sb", &entries, &p, Some(&claude()), true, 20).unwrap();
     assert!(ran.running);
     assert!(load(home, "sb").unwrap().unwrap().restart_pending);
     // Applied again while stopped: the files load on the next start.
-    let stopped = apply(home, &dir, "sb", &entries, &p, &claude(), false, 30).unwrap();
+    let stopped = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 30).unwrap();
     assert!(!stopped.running);
     let saved = load(home, "sb").unwrap().unwrap();
     assert!(!saved.restart_pending);
@@ -614,9 +614,13 @@ fn unsupported_agent_reports_supported_false() {
         agent_type: sandbox::AgentType::OhMyClaude,
         prompt: String::new(),
     };
-    assert!(!view(home, &dir, "sb", &[], true, &omc).unwrap().supported);
     assert!(
-        view(home, &dir, "sb", &[], true, &claude())
+        !view(home, &dir, "sb", &[], true, Some(&omc), false)
+            .unwrap()
+            .supported
+    );
+    assert!(
+        view(home, &dir, "sb", &[], true, Some(&claude()), false)
             .unwrap()
             .supported
     );
@@ -624,7 +628,11 @@ fn unsupported_agent_reports_supported_false() {
         agent_type: sandbox::AgentType::Goose,
         prompt: String::new(),
     };
-    assert!(view(home, &dir, "sb", &[], true, &goose).unwrap().supported);
+    assert!(
+        view(home, &dir, "sb", &[], true, Some(&goose), false)
+            .unwrap()
+            .supported
+    );
 }
 
 #[test]
@@ -684,7 +692,7 @@ fn apply_error_keeps_manifest_complete() {
         "sb",
         &skill_store::list(&settings),
         &picks(&[&aa.id, &zz.id], &[]),
-        &claude(),
+        Some(&claude()),
         true,
         50,
     )
@@ -732,7 +740,7 @@ fn apply_rejects_path_escape() {
     save(home, "sb", &file).unwrap();
     let entries = skill_store::list(&settings);
     let p = picks(&[&tdd.id], &[]);
-    let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap_err();
+    let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
     assert!(err.message.contains("../../outside.txt"), "{}", err.message);
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
     assert!(!dir.join("state/.claude/skills/tdd").exists());
@@ -746,7 +754,7 @@ fn apply_rejects_path_escape() {
     let skills = dir.join("state/.claude/skills");
     let _ = std::fs::remove_dir_all(&skills);
     std::os::unix::fs::symlink(&elsewhere, &skills).unwrap();
-    let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap_err();
+    let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
     assert!(err.message.contains(".claude/skills"), "{}", err.message);
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
@@ -766,7 +774,8 @@ fn pending_changes_counts_content_update() {
             "sb",
             &skill_store::list(settings),
             true,
-            &claude(),
+            Some(&claude()),
+            false,
         )
         .unwrap()
         .pending_changes
@@ -798,7 +807,8 @@ fn pending_changes_counts_content_update() {
         "sb",
         &skill_store::list(&settings),
         true,
-        &claude(),
+        Some(&claude()),
+        false,
     )
     .unwrap();
     assert!(v.managed);
@@ -822,7 +832,7 @@ fn save_picks_records_the_picks_without_writing_files() {
     let lint = add(&settings, home, "lint", false);
     let dir = created(home, &settings, "claude", "sb", &picks(&[&tdd.id], &[]));
     let before = load(home, "sb").unwrap().unwrap();
-    save_picks(home, "sb", &picks(&[&lint.id], &[])).unwrap();
+    save_picks(home, "sb", &picks(&[&lint.id], &[]), None).unwrap();
     let after = load(home, "sb").unwrap().unwrap();
     assert_eq!(after.picks, picks(&[&lint.id], &[]));
     assert_eq!(after.written, before.written);
@@ -837,7 +847,8 @@ fn save_picks_records_the_picks_without_writing_files() {
         "sb",
         &skill_store::list(&settings),
         true,
-        &claude(),
+        Some(&claude()),
+        false,
     )
     .unwrap();
     let mut want = vec![tdd.id.clone(), lint.id.clone()];
@@ -849,7 +860,7 @@ fn save_picks_records_the_picks_without_writing_files() {
         picks(&[&lint.id], &[])
     );
     // A sandbox with no record gets one with just the picks.
-    save_picks(home, "fresh", &picks(&[&tdd.id], &[])).unwrap();
+    save_picks(home, "fresh", &picks(&[&tdd.id], &[]), None).unwrap();
     let fresh = load(home, "fresh").unwrap().unwrap();
     assert_eq!(fresh.picks, picks(&[&tdd.id], &[]));
     assert!(fresh.written.is_empty());
@@ -866,7 +877,7 @@ fn unmanaged_sandbox_lists_its_skill_files_read_only() {
         std::fs::write(f, "x").unwrap();
     }
     std::fs::create_dir_all(dir.join("state/.claude/skills/empty")).unwrap();
-    let v = view(home, &dir, "yml", &[], false, &claude()).unwrap();
+    let v = view(home, &dir, "yml", &[], false, Some(&claude()), false).unwrap();
     assert!(!v.managed);
     assert_eq!(v.readonly_files, ["deploy", "lint"]);
     assert_eq!(v.pending_changes, 0);
@@ -896,16 +907,15 @@ fn target_comes_from_the_saved_request() {
         headless_prompt: Some("fix it".into()),
         ..NewAgentReq::default()
     };
-    let t = Target::of(Some(&req), None);
+    let t = Target::of(Some(&req), None).unwrap();
     assert_eq!(t.agent_type, sandbox::AgentType::Goose);
     assert_eq!(t.prompt, "fix it");
-    let t = Target::of(None, Some("oh-my-claude"));
+    let t = Target::of(None, Some("oh-my-claude")).unwrap();
     assert_eq!(t.agent_type, sandbox::AgentType::OhMyClaude);
-    // An image with no known agent: the plan's default.
-    assert_eq!(
-        Target::of(None, None).agent_type,
-        sandbox::AgentType::Claude
-    );
+    // No agent, or one that is not known (a custom image or a registry
+    // agent's name): never guessed.
+    assert_eq!(Target::of(None, None), None);
+    assert_eq!(Target::of(None, Some("my-reviewer")), None);
 }
 
 #[test]
@@ -948,7 +958,7 @@ fn a_planted_link_at_the_temp_or_target_path_is_never_followed() {
     std::os::unix::fs::symlink(&outside, &old_tmp).unwrap();
     let entries = skill_store::list(&settings);
     let p = picks(&[&tdd.id], &[]);
-    apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap();
+    apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap();
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
     let written = folder.join("SKILL.md");
     assert!(!std::fs::symlink_metadata(&written)
@@ -959,7 +969,7 @@ fn a_planted_link_at_the_temp_or_target_path_is_never_followed() {
     // The target itself replaced by a link: refused, naming it.
     std::fs::remove_file(&written).unwrap();
     std::os::unix::fs::symlink(&outside, &written).unwrap();
-    let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 2).unwrap_err();
+    let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 2).unwrap_err();
     assert!(
         err.message.contains(".claude/skills/tdd/SKILL.md"),
         "{}",
@@ -1000,7 +1010,7 @@ fn apply_refuses_a_skill_the_sandbox_already_has() {
         "sb",
         &skill_store::list(&settings),
         &picks(&[&aa.id, &tdd.id], &[]),
-        &claude(),
+        Some(&claude()),
         false,
         5,
     )
@@ -1036,7 +1046,7 @@ fn apply_adopts_an_identical_file_it_did_not_list() {
         "sb",
         &skill_store::list(&settings),
         &p,
-        &claude(),
+        Some(&claude()),
         false,
         6,
     )
@@ -1119,7 +1129,7 @@ fn view_clears_restart_pending_after_a_start_outside_the_app() {
     // Started before the Apply: still owed.
     state(&rfc(applied_ms - 5_000));
     assert!(
-        view(home, &dir, "sb", &[], true, &claude())
+        view(home, &dir, "sb", &[], true, Some(&claude()), false)
             .unwrap()
             .restart_pending
     );
@@ -1127,7 +1137,7 @@ fn view_clears_restart_pending_after_a_start_outside_the_app() {
     // Started after it (the TUI, the CLI, a start while the app was closed).
     state(&rfc(applied_ms + 5_000));
     assert!(
-        !view(home, &dir, "sb", &[], true, &claude())
+        !view(home, &dir, "sb", &[], true, Some(&claude()), false)
             .unwrap()
             .restart_pending
     );
@@ -1158,7 +1168,7 @@ fn a_fifo_at_a_skill_path_is_refused_without_reading_it() {
             },
         )
         .unwrap();
-        let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap_err();
+        let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
         assert!(
             err.message
                 .contains(".claude/skills/tdd/SKILL.md in the sandbox is not a regular file"),
@@ -1198,7 +1208,7 @@ fn apply_refuses_a_damaged_record() {
         "sb",
         &entries,
         &EntryPicks::default(),
-        &claude(),
+        Some(&claude()),
         false,
         5,
     )
@@ -1234,12 +1244,147 @@ fn readonly_whole_file_agents_list_their_file() {
             agent_type,
             prompt: String::new(),
         };
-        let v = view(home, &dir, "sb", &[], false, &target).unwrap();
+        let v = view(home, &dir, "sb", &[], false, Some(&target), false).unwrap();
         assert!(v.readonly_files.is_empty(), "no file yet");
         let file = dir.join("state").join(rel);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "hints").unwrap();
-        let v = view(home, &dir, "sb", &[], false, &target).unwrap();
+        let v = view(home, &dir, "sb", &[], false, Some(&target), false).unwrap();
         assert_eq!(v.readonly_files, [name]);
     }
+}
+
+#[test]
+fn records_keep_the_agent_type() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    created(home, &settings, "codex", "sb", &picks(&[&tdd.id], &[]));
+    let saved = load(home, "sb").unwrap().unwrap();
+    assert_eq!(saved.agent_type, Some(sandbox::AgentType::Codex));
+    // A recreate keeps it (the plan's type).
+    let mut config = prepared_config("codex", "sb", saved.picks.clone());
+    let entries = skill_store::list(&settings);
+    let again = prepare_recreate(home, &entries, &saved, &mut config).unwrap();
+    assert_eq!(again.agent_type, Some(sandbox::AgentType::Codex));
+    // Saving picks only (an import that started it) sets it when given.
+    save_picks(
+        home,
+        "fresh",
+        &EntryPicks::default(),
+        Some(sandbox::AgentType::Cursor),
+    )
+    .unwrap();
+    assert_eq!(
+        load(home, "fresh").unwrap().unwrap().agent_type,
+        Some(sandbox::AgentType::Cursor)
+    );
+    save_picks(home, "fresh", &EntryPicks::default(), None).unwrap();
+    assert_eq!(
+        load(home, "fresh").unwrap().unwrap().agent_type,
+        Some(sandbox::AgentType::Cursor),
+        "kept"
+    );
+}
+
+#[test]
+fn apply_uses_the_records_agent_over_the_callers() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let review = add(&settings, home, "code-review", false);
+    let dir = created(home, &settings, "codex", "sb", &picks(&[&tdd.id], &[]));
+    let before = load(home, "sb").unwrap().unwrap().written;
+    assert!(!before.is_empty() && before.iter().all(|p| !p.starts_with(".claude/")));
+    let entries = skill_store::list(&settings);
+    let both = picks(&[&tdd.id, &review.id], &[]);
+    // No pane, no request (the Sandboxes drawer), or a wrong guess.
+    for target in [None, Some(&claude())] {
+        let r = apply(home, &dir, "sb", &entries, &both, target, false, 7).unwrap();
+        assert_eq!(r.removed, 0, "{target:?}");
+        let saved = load(home, "sb").unwrap().unwrap();
+        assert_eq!(saved.written.len(), 2, "{saved:?}");
+        assert!(saved.written.iter().all(|p| !p.starts_with(".claude/")));
+        for p in &saved.written {
+            assert!(dir.join("state").join(p).is_file(), "{p}");
+        }
+        assert!(before.iter().all(|p| dir.join("state").join(p).is_file()));
+        assert!(!dir.join("state/.claude/skills").exists());
+    }
+}
+
+#[test]
+fn apply_refuses_when_the_agent_is_unknown() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "codex", "sb", &picks(&[&tdd.id], &[]));
+    // An older record, with no agent type.
+    let mut rec = load(home, "sb").unwrap().unwrap();
+    rec.agent_type = None;
+    save(home, "sb", &rec).unwrap();
+    let entries = skill_store::list(&settings);
+    let err = apply(
+        home,
+        &dir,
+        "sb",
+        &entries,
+        &EntryPicks::default(),
+        None,
+        false,
+        7,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, crate::error::ApiErrorCode::Conflict);
+    assert!(
+        err.message.contains("can't tell which agent"),
+        "{}",
+        err.message
+    );
+    assert_eq!(load(home, "sb").unwrap().unwrap(), rec, "unchanged");
+    for p in &rec.written {
+        assert!(dir.join("state").join(p).is_file(), "{p} kept");
+    }
+}
+
+#[test]
+fn view_takes_the_records_agent_and_says_whether_it_can_recreate() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let dir = home.join("sandboxes/sb");
+    // No record and no known agent: no skill files it could get.
+    let v = view(home, &dir, "sb", &[], true, None, false).unwrap();
+    assert!(!v.supported);
+    assert!(!v.can_recreate);
+    save(
+        home,
+        "sb",
+        &SandboxSkills {
+            agent_type: Some(sandbox::AgentType::OhMyClaude),
+            ..SandboxSkills::default()
+        },
+    )
+    .unwrap();
+    // The record's agent wins over the caller's.
+    let v = view(home, &dir, "sb", &[], true, Some(&claude()), true).unwrap();
+    assert!(!v.supported);
+    assert!(v.can_recreate);
+}
+
+#[test]
+fn agent_label_reads_the_sandbox_config() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert_eq!(agent_label(dir), None);
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"name":"sb","labels":{"nanosb.agent":"cursor","nanosb.model":"m"}}"#,
+    )
+    .unwrap();
+    assert_eq!(agent_label(dir).as_deref(), Some("cursor"));
+    std::fs::write(dir.join("config.json"), "{").unwrap();
+    assert_eq!(agent_label(dir), None);
 }
