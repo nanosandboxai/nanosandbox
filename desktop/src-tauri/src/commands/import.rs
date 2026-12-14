@@ -2,6 +2,7 @@
 //! apply it like `nanosb apply` (see [`crate::import`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
@@ -14,6 +15,7 @@ use crate::import::{
     ImportResult,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
+use crate::settings_store::SettingsStore;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -22,7 +24,8 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
-/// The registry `nanosb apply` resolves agents and skills from.
+/// The registry `nanosb apply` resolves agents from (and the built-in skill
+/// catalog sources).
 fn registry() -> sandbox::AgentsRegistryClient {
     sandbox::AgentsRegistryClient::load_default()
 }
@@ -48,7 +51,9 @@ pub async fn import_preview(path: String, force: bool) -> Result<ImportPreview, 
 /// `nanosb apply` (`force` = `--force`), one by one, with progress on
 /// `on_event`; each started sandbox gets a Workspace pane. Returns a result
 /// row per entry. Refuses (applying nothing) when the file has an invalid
-/// entry or the runtime is incompatible.
+/// entry or the runtime is incompatible. Each entry's `skills:` names map
+/// to the Skills store (fetched from a catalog source when missing); a
+/// name that maps to none is listed in its row, never refusing the import.
 #[tauri::command]
 pub async fn import_apply(
     app: AppHandle,
@@ -73,12 +78,26 @@ pub async fn import_apply(
         let manifest = file.display().to_string();
         let ws = app.state::<Workspace>();
         let notify = || emit(&app);
+        let home = nanosb_host::supervisor::nanosb_home();
+        let settings = app.state::<SettingsStore>();
+        let catalog = registry();
+        let skills_added = AtomicBool::new(false);
+        let now = now_ms();
+        let map_skills = |names: &[String]| {
+            let mapped = crate::commands::skills::map_names(&settings, &home, &catalog, names, now);
+            if mapped.added {
+                skills_added.store(true, Ordering::Relaxed);
+            }
+            mapped
+        };
         let env = ImportEnv {
             ws: &ws,
             sandboxes_root: nanosb_host::supervisor::sandboxes_root(),
             recent_file: recent_file(),
             notify: &notify,
-            now_ms: now_ms(),
+            now_ms: now,
+            home: home.clone(),
+            map_skills: &map_skills,
         };
         let apply = |p: &nanosb_host::apply::ApplyPlan| {
             nanosb_host::apply::apply_planned(p, &manifest, &backend, true)
@@ -90,6 +109,10 @@ pub async fn import_apply(
             }
         };
         let results = run_import(&env, &file, configs, force, &selected, &apply, &send);
+        if skills_added.load(Ordering::Relaxed) {
+            // The Skills page lists the skills the import fetched.
+            crate::commands::prefs::emit_settings(&app);
+        }
         app.state::<crate::watchers::Watchers>().nudge();
         results
     })

@@ -49,14 +49,16 @@ function preview(force: boolean): ImportPreview {
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** What applying each entry ends with (pg-test's new config fails to boot). */
+/** What applying each entry ends with (pg-test's new config fails to boot; claude-fullstack misses a skill). */
 function outcome(e: ImportEntry, paneId: number | null): ImportResult {
   if (e.name === "pg-test") {
-    return { name: e.name, outcome: "failed", detail: "sandbox failed to start (see supervisor.log) (the supervisor was stopped)", pane_id: null };
+    return { name: e.name, outcome: "failed", detail: "sandbox failed to start (see supervisor.log) (the supervisor was stopped)", pane_id: null, skill_problems: [] };
   }
-  if (e.action === "unchanged") return { name: e.name, outcome: "unchanged", detail: "already running with this config", pane_id: null };
+  if (e.action === "unchanged") return { name: e.name, outcome: "unchanged", detail: "already running with this config", pane_id: null, skill_problems: [] };
   const done = e.action === "recreate" ? "recreated" : e.action === "start" ? "started" : "created";
-  return { name: e.name, outcome: done, detail: e.image ?? "", pane_id: paneId };
+  // One of claude-fullstack's sandbox.yml skills is in no catalog.
+  const skill_problems = e.name === "claude-fullstack" ? ["Unknown skill: web-research"] : [];
+  return { name: e.name, outcome: done, detail: e.image ?? "", pane_id: paneId, skill_problems };
 }
 
 /**

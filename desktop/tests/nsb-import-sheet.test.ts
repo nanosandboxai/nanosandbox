@@ -23,8 +23,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.applies.push([path, force, selected]);
       const rows: ImportResult[] = selected.map((name) =>
         name === "db"
-          ? { name, outcome: "failed", detail: "timed out waiting for sandbox to start (the supervisor was stopped)", pane_id: null }
-          : { name, outcome: "created", detail: "claude", pane_id: 7 }
+          ? { name, outcome: "failed", detail: "timed out waiting for sandbox to start (the supervisor was stopped)", pane_id: null, skill_problems: [] }
+          : { name, outcome: "created", detail: "claude", pane_id: 7, skill_problems: name === "skilled" ? ["Unknown skill: web-research", "broken: Not in the catalog: broken"] : [] }
       );
       for (const r of rows) {
         onEvent({ kind: "Applying", name: r.name });
@@ -36,6 +36,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 });
 
 const { NsbImportSheet } = await import("../src/components/nsb-import-sheet");
+const { noticeStore } = await import("../src/notices");
 const { actionLabel, applyCommand, entryExtras, entryResources, isManifestPath, shellQuote } = await import("../src/import");
 
 function entry(name: string, over: Partial<ImportEntry> = {}): ImportEntry {
@@ -207,6 +208,26 @@ describe("nsb-import-sheet", () => {
     el.addEventListener("nsb-close", closed);
     buttons(el)[0].click();
     expect(closed).toHaveBeenCalledOnce();
+    el.remove();
+  });
+
+  it("lists_skills_it_did_not_get_in_the_result", async () => {
+    noticeStore.reset();
+    const el = await mount(() => preview([entry("skilled", { skills: 3 }), entry("web")]));
+    buttons(el)[1].click();
+    await vi.waitFor(() => expect(el.phase).toBe("done"));
+    await el.updateComplete;
+    const row = el.shadowRoot?.querySelectorAll(".entry")[0];
+    expect(row?.querySelector(".warn")?.textContent).toContain("Unknown skill: web-research");
+    expect(row?.textContent).toContain("broken: Not in the catalog: broken");
+    expect(el.shadowRoot?.querySelectorAll(".entry")[1]?.querySelector(".warn")).toBeNull();
+    // The import itself succeeded; one notification names what is missing.
+    expect(text(el)).toContain("2 created");
+    const notes = noticeStore.items;
+    expect(notes).toHaveLength(1);
+    expect(notes[0].tone).toBe("warning");
+    expect(notes[0].title).toBe("2 skills were not added");
+    expect(notes[0].detail).toContain("skilled: Unknown skill: web-research");
     el.remove();
   });
 

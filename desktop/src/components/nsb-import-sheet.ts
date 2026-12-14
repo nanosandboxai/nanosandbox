@@ -12,7 +12,8 @@ import type { ImportEntry } from "../ipc/bindings/ImportEntry";
 import type { ImportEvent } from "../ipc/bindings/ImportEvent";
 import type { ImportPreview } from "../ipc/bindings/ImportPreview";
 import type { ImportResult } from "../ipc/bindings/ImportResult";
-import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, isSelected, outcomeLabel, resultSummary } from "../import";
+import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, isSelected, outcomeLabel, resultSummary, skillsNotice } from "../import";
+import { notify } from "../notices";
 import { barIcon, barIconStyles } from "./icons";
 
 /** Ask for a sandbox.yml (null when cancelled). */
@@ -156,8 +157,13 @@ export class NsbImportSheet extends LitElement {
     }
     .entry .meta,
     .entry .keys,
-    .entry .err {
+    .entry .err,
+    .entry .warn {
       grid-column: 2 / 4;
+    }
+    .warn {
+      color: var(--warn);
+      white-space: pre-wrap;
     }
     .meta {
       color: var(--text-muted);
@@ -342,6 +348,8 @@ export class NsbImportSheet extends LitElement {
     try {
       const rows = await importApply(p.file, this.force, [...this.selected], (ev) => this.onEvent(ev));
       this.results = Object.fromEntries(rows.map((r) => [r.name, r]));
+      const missing = skillsNotice(rows);
+      if (missing) notify(missing);
     } catch (err) {
       this.error = errorText(err);
     } finally {
@@ -383,6 +391,9 @@ export class NsbImportSheet extends LitElement {
         : nothing}
       ${invalid ? html`<div class="err">${e.error}</div>` : nothing}
       ${result?.outcome === "failed" ? html`<div class="err">${result.detail}</div>` : nothing}
+      ${result && result.skill_problems.length > 0
+        ? html`<div class="warn">Skills not added: ${result.skill_problems.join(" · ")}</div>`
+        : nothing}
     </div>`;
   }
 

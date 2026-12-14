@@ -12,4 +12,9 @@ detail: string,
 /**
  * The Workspace pane showing it.
  */
-pane_id: number | null, };
+pane_id: number | null, 
+/**
+ * Its `skills:` names that it did not get (`Unknown skill: <name>`,
+ * `<name>: <why>`), and a skills list that could not be saved.
+ */
+skill_problems: Array<string>, };

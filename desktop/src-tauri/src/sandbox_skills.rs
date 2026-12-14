@@ -3,8 +3,9 @@
 //!
 //! **File.** `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json`
 //! ([`SandboxSkills`], version 1, written to a temp file and renamed) for
-//! every sandbox created in the app. A TUI, CLI or `sandbox.yml` sandbox
-//! has none. Its own file, apart from the sandbox's env file
+//! every sandbox created or imported (Import sandbox.yml,
+//! [`prepare_import`]) in the app. A TUI or CLI sandbox (`nanosb apply`
+//! included) has none. Its own file, apart from the sandbox's env file
 //! ([`crate::env_vars::SandboxEnvFile`]).
 //!
 //! **Create.** [`prepare_create`] resolves the request's picks plus the
@@ -350,6 +351,48 @@ pub fn prepare_create(
     // Goose's and Aider's whole file is listed without skills too: Apply
     // rewrites it.
     let written = state_paths(&skill_paths(&plan_skill_files(config)));
+    Ok(SandboxSkills {
+        picks: picks.clone(),
+        written,
+        applied_hashes,
+        ..SandboxSkills::default()
+    })
+}
+
+/// [`prepare_create`] for an Import sandbox.yml entry (`picks`: the store
+/// skills its `skills:` names map to, plus the store's defaults): the
+/// store skills join the agent config the registry resolved (a registry
+/// agent's own skills stay; a store skill of the same name replaces one).
+/// `written` lists only the store skills' files (and Goose's or Aider's
+/// whole file), the files a later Apply may rewrite or delete: a registry
+/// agent's own skill files are never the app's to remove.
+pub fn prepare_import(
+    home: &Path,
+    entries: &[SkillEntry],
+    picks: &EntryPicks,
+    config: &mut sandbox::AgentSandboxConfig,
+) -> Result<SandboxSkills, ApiError> {
+    let resolved = resolve(home, entries, picks)?;
+    let applied_hashes: BTreeMap<String, String> = resolved
+        .iter()
+        .map(|(e, _)| (e.id.clone(), e.content_hash.clone()))
+        .collect();
+    let skills: Vec<SkillDef> = resolved.into_iter().map(|(_, def)| def).collect();
+    let mut agent = nanosb_host::agent::resolved_or_default(config);
+    if !skills.is_empty() {
+        agent
+            .skills
+            .retain(|s| !skills.iter().any(|k| k.name == s.name));
+        agent.skills.extend(skills.iter().cloned());
+        config.resolved_agent = Some(agent.clone());
+    }
+    let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
+    let written = state_paths(&skill_paths(&SkillsGenerator::generate_all(
+        &skills,
+        &agent_type,
+        &agent.agent_name,
+        &agent.prompt,
+    )));
     Ok(SandboxSkills {
         picks: picks.clone(),
         written,

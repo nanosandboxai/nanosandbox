@@ -9,13 +9,13 @@ use crate::skill_store::{self, SkillInput, SkillSource};
 
 const HOUR_MS: u64 = 3_600_000;
 const MIN_MS: u64 = 60_000;
-const NOW: u64 = 1_000 * HOUR_MS;
+pub(crate) const NOW: u64 = 1_000 * HOUR_MS;
 
-type Routes = Arc<Mutex<Vec<(String, String)>>>;
+pub(crate) type Routes = Arc<Mutex<Vec<(String, String)>>>;
 
 /// Serve `routes` (path -> body, changeable while it runs) on localhost;
 /// 404 for anything else.
-fn serve(routes: Routes) -> String {
+pub(crate) fn serve(routes: Routes) -> String {
     serve_counted(routes, Arc::new(AtomicUsize::new(0)))
 }
 
@@ -68,7 +68,7 @@ fn md(name: &str, body: &str) -> String {
 
 /// The hosted nanosandbox catalog with `names` (each at `skills/<n>.md`,
 /// served unless `missing`), no public catalog.
-fn routes(names: &[&str], missing: &[&str]) -> Routes {
+pub(crate) fn routes(names: &[&str], missing: &[&str]) -> Routes {
     let catalog: Vec<String> = names
         .iter()
         .map(|n| format!(r#"{{"name":"{n}","description":"{n} skill","path":"skills/{n}.md"}}"#))
@@ -86,7 +86,7 @@ fn routes(names: &[&str], missing: &[&str]) -> Routes {
     Arc::new(Mutex::new(r))
 }
 
-fn client(base: &str) -> AgentsRegistryClient {
+pub(crate) fn client(base: &str) -> AgentsRegistryClient {
     AgentsRegistryClient::online_only().with_catalog_urls(
         &format!("{base}/public.json"),
         &format!("{base}/local.json"),
@@ -94,7 +94,7 @@ fn client(base: &str) -> AgentsRegistryClient {
     )
 }
 
-fn settings_in(dir: &Path) -> SettingsStore {
+pub(crate) fn settings_in(dir: &Path) -> SettingsStore {
     SettingsStore::open(crate::settings_store::settings_file(dir))
 }
 
@@ -530,7 +530,7 @@ fn two_catalogs(local: &[&str], public: &[&str]) -> Routes {
 }
 
 /// Serve `body` at `path` (`None`: 404).
-fn set(r: &Routes, path: &str, body: Option<String>) {
+pub(crate) fn set(r: &Routes, path: &str, body: Option<String>) {
     let mut r = r.lock().unwrap();
     r.retain(|(p, _)| p != path);
     if let Some(b) = body {

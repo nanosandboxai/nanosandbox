@@ -1,7 +1,8 @@
 //! The Skills store over IPC ([`crate::skill_store`]): the page (list, get,
 //! save, delete, default), the catalog with its cache, adding many skills
-//! at once (catalog, installed, file), import scans, catalog updates, and
-//! the catalog sources (the two built-ins and the user's own).
+//! at once (catalog, installed, file), import scans, catalog updates, the
+//! catalog sources (the two built-ins and the user's own), and mapping an
+//! imported `sandbox.yml`'s `skills:` names to the store ([`map_names`]).
 //!
 //! **Catalog sources.** The built-ins (`nanosandbox`, `public`: name and
 //! URL from the runtime, `NANOSB_SKILLS_*` overrides included) are always
@@ -620,6 +621,77 @@ fn add_catalog(
     )
     .map(|e| (e, true))
     .map_err(|e| e.message)
+}
+
+/// What [`map_names`] made of a `sandbox.yml`'s `skills:` names.
+#[derive(Debug, Clone, Default)]
+pub struct SkillNames {
+    /// The store after mapping (fetched skills included).
+    pub entries: Vec<SkillEntry>,
+    /// Name → the id of the store skill it maps to.
+    pub found: BTreeMap<String, String>,
+    /// Name → why it maps to none: `Unknown skill: <name>`, or
+    /// `<name>: <why it could not be added>`.
+    pub problems: BTreeMap<String, String>,
+    /// A skill was added to the store.
+    pub added: bool,
+}
+
+/// Map `sandbox.yml` skill names to store skills (Import sandbox.yml): the
+/// store's skill of that name, whatever its source; else the first
+/// switched-on catalog source listing it (the cached list under the usual
+/// rules, fetched again once if no name is found in it), downloaded and
+/// added as [`add`] adds a catalog skill. A name that is in no catalog, or
+/// that can't be downloaded or stored, is a problem; the others still map.
+pub fn map_names(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+    names: &[String],
+    now: u64,
+) -> SkillNames {
+    let client = client_for(base, &source_rows(settings, base));
+    let mut out = SkillNames::default();
+    let mut loaded: Option<Loaded> = None;
+    let mut refreshed = false;
+    for name in names {
+        if out.found.contains_key(name) || out.problems.contains_key(name) {
+            continue;
+        }
+        if let Some(e) = skill_store::list(settings)
+            .into_iter()
+            .find(|e| &e.name == name)
+        {
+            out.found.insert(name.clone(), e.id);
+            continue;
+        }
+        let listed = |l: &Loaded| l.items.iter().any(|s| &s.name == name);
+        let mut cat = loaded.get_or_insert_with(|| load_catalog(home, &client, false, now));
+        if !listed(cat) && !refreshed {
+            refreshed = true;
+            cat = loaded.insert(load_catalog(home, &client, true, now));
+        }
+        let result = if listed(cat) {
+            add_catalog(settings, home, &client, cat, name, None)
+        } else if cat.unavailable {
+            Err("Catalog unavailable — try again when online".to_string())
+        } else {
+            out.problems
+                .insert(name.clone(), format!("Unknown skill: {name}"));
+            continue;
+        };
+        match result {
+            Ok((e, added)) => {
+                out.added |= added;
+                out.found.insert(name.clone(), e.id);
+            }
+            Err(m) => {
+                out.problems.insert(name.clone(), format!("{name}: {m}"));
+            }
+        }
+    }
+    out.entries = skill_store::list(settings);
+    out
 }
 
 /// The name a `SKILL.md` gets without one in its frontmatter: its folder's
@@ -1358,4 +1430,4 @@ pub async fn sandbox_skills_apply(
 
 #[cfg(test)]
 #[path = "skills_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -3,6 +3,7 @@ import type { ImportAction } from "./ipc/bindings/ImportAction";
 import type { ImportEntry } from "./ipc/bindings/ImportEntry";
 import type { ImportOutcome } from "./ipc/bindings/ImportOutcome";
 import type { ImportResult } from "./ipc/bindings/ImportResult";
+import type { NotifyOptions } from "./notices";
 
 /** Whether a dropped / picked path is a manifest the import accepts. */
 export function isManifestPath(path: string): boolean {
@@ -36,6 +37,22 @@ export function isSelected(e: ImportEntry, choice: Record<string, boolean>): boo
 /** The result chip's text after Apply. */
 export function outcomeLabel(outcome: ImportOutcome): string {
   return outcome === "unchanged" ? "skipped · unchanged" : outcome;
+}
+
+/**
+ * The one notification for the skills an import's sandboxes did not get
+ * (`sandbox.yml` names the store and the catalogs don't have, or that could
+ * not be fetched); `null` when every name was found.
+ */
+export function skillsNotice(results: ImportResult[]): NotifyOptions | null {
+  const lines = results.flatMap((r) => r.skill_problems.map((p) => `${r.name}: ${p}`));
+  if (lines.length === 0) return null;
+  return {
+    tone: "warning",
+    title: lines.length === 1 ? "1 skill was not added" : `${lines.length} skills were not added`,
+    detail: lines.join("\n"),
+    source: "import"
+  };
 }
 
 /** `2 created · 1 skipped · 1 failed` (outcomes in a fixed order). */

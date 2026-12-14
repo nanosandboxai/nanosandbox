@@ -10,6 +10,16 @@
 //! does) and [`run_import`] plans every selected entry before applying any,
 //! then applies them one by one. Env values never leave this module: the
 //! preview carries key names only.
+//!
+//! **Skills.** The registry resolves agents only ([`resolve_registry`]): an
+//! entry's `skills:` names map to the app's Skills store instead
+//! ([`ImportEnv::map_skills`]: the store skill of that name, else fetched
+//! from a catalog source and added). The mapped skills, plus the store's
+//! defaults, are written from the store like a New sandbox's
+//! ([`crate::sandbox_skills::prepare_import`]), and the sandbox gets a
+//! sandbox-skills file, so its skills can be changed in the app. A name
+//! that maps to nothing never fails the import: it is listed in the
+//! entry's result (`skill_problems`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,9 +28,12 @@ use nanosb_host::apply::{plan_apply, ApplyAction, ApplyFailure, ApplyPlan};
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::commands::skills::SkillNames;
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
+use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::sandbox_skills::{self, SandboxSkills};
 use crate::store::{NewPane, PaneMode};
 
 /// What applying an entry would do (`nanosb apply --dry-run`).
@@ -126,6 +139,9 @@ pub struct ImportResult {
     pub detail: String,
     /// The Workspace pane showing it.
     pub pane_id: Option<u32>,
+    /// Its `skills:` names that it did not get (`Unknown skill: <name>`,
+    /// `<name>: <why>`), and a skills list that could not be saved.
+    pub skill_problems: Vec<String>,
 }
 
 /// Progress of an apply, streamed to the sheet.
@@ -206,6 +222,26 @@ fn label(c: &mut sandbox::AgentSandboxConfig) {
     }
 }
 
+/// [`nanosb_host::apply::resolve_agent_configs_with_env`] without the
+/// entries' `skills:` names: those map to the Skills store at apply
+/// ([`ImportEnv::map_skills`]), so a name the registry doesn't know never
+/// refuses the file. The names stay in `config.skills`.
+fn resolve_registry(
+    registry: Option<&sandbox::AgentsRegistryClient>,
+    mut configs: Vec<(String, sandbox::AgentSandboxConfig)>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
+    let names: Vec<Vec<String>> = configs
+        .iter_mut()
+        .map(|(_, c)| std::mem::take(&mut c.skills))
+        .collect();
+    let mut out = nanosb_host::apply::resolve_agent_configs_with_env(registry, configs, lookup)?;
+    for ((_, c), n) in out.iter_mut().zip(names) {
+        c.skills = n;
+    }
+    Ok(out)
+}
+
 /// One entry resolved on its own: `(key, name, config or error)`.
 type Resolved = (String, String, Result<sandbox::AgentSandboxConfig, String>);
 
@@ -233,12 +269,8 @@ fn resolve_each(
                     let entry = v
                         .pop()
                         .ok_or_else(|| format!("Sandbox '{key}' did not resolve"))?;
-                    nanosb_host::apply::resolve_agent_configs_with_env(
-                        registry,
-                        vec![entry],
-                        &env_lookup(&vars),
-                    )
-                    .map_err(|e| format!("{e:#}"))
+                    resolve_registry(registry, vec![entry], &env_lookup(&vars))
+                        .map_err(|e| format!("{e:#}"))
                 })
                 .map(|mut v| v.remove(0).1);
             let name = def.name.clone().unwrap_or_else(|| key.clone());
@@ -368,8 +400,9 @@ pub fn preview(
     Ok(preview)
 }
 
-/// Load `file` like `nanosb apply`: the CLI loader (isolated), then registry agents
-/// and skills; labelled for the Sandboxes view.
+/// Load `file` like `nanosb apply`: the CLI loader (isolated), then registry
+/// agents ([`resolve_registry`]: skills map to the store at apply); labelled
+/// for the Sandboxes view.
 pub fn load_for_apply(
     file: &Path,
     registry: Option<&sandbox::AgentsRegistryClient>,
@@ -378,9 +411,8 @@ pub fn load_for_apply(
     // app's process environment (`load_sandbox_files_isolated`).
     let (configs, vars) =
         sandbox::load_sandbox_files_isolated(&[file.to_path_buf()]).map_err(conflict)?;
-    let configs =
-        nanosb_host::apply::resolve_agent_configs_with_env(registry, configs, &env_lookup(&vars))
-            .map_err(|e| conflict(format!("{e:#}")))?;
+    let configs = resolve_registry(registry, configs, &env_lookup(&vars))
+        .map_err(|e| conflict(format!("{e:#}")))?;
     Ok(configs
         .into_iter()
         .map(|(_, mut c)| {
@@ -400,6 +432,11 @@ pub struct ImportEnv<'a> {
     /// Broadcast the workspace after a change.
     pub notify: &'a (dyn Fn() + Sync),
     pub now_ms: u64,
+    /// `$NANOSB_HOME`: the store's skills and the sandbox-skills files.
+    pub home: PathBuf,
+    /// Map `skills:` names to store skills, fetching missing ones
+    /// ([`crate::commands::skills::map_names`]).
+    pub map_skills: &'a dyn Fn(&[String]) -> SkillNames,
 }
 
 /// Applies one planned entry (the real one is
@@ -455,12 +492,97 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig, created: bool)
     id
 }
 
+/// Each of `chosen`'s skills (its `skills:` names mapped to the store
+/// once for all of them, plus the store's defaults), put into its agent
+/// config before it is planned: the record to save once it is applied (none
+/// when a store skill can't be read) and the names it does not get.
+fn prepare_skills(
+    env: &ImportEnv<'_>,
+    chosen: &mut [sandbox::AgentSandboxConfig],
+) -> Vec<(Option<SandboxSkills>, Vec<String>)> {
+    let mut names: Vec<String> = Vec::new();
+    for n in chosen.iter().flat_map(|c| &c.skills) {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    let mapped = (env.map_skills)(&names);
+    chosen
+        .iter_mut()
+        .map(|c| {
+            let mut problems: Vec<String> = Vec::new();
+            let mut picked: Vec<String> = Vec::new();
+            for n in &c.skills {
+                if let Some(id) = mapped.found.get(n) {
+                    if !picked.contains(id) {
+                        picked.push(id.clone());
+                    }
+                } else if let Some(m) = mapped.problems.get(n) {
+                    if !problems.contains(m) {
+                        problems.push(m.clone());
+                    }
+                }
+            }
+            let picks = EntryPicks {
+                picked,
+                excluded: Vec::new(),
+            };
+            let record = match sandbox_skills::prepare_import(&env.home, &mapped.entries, &picks, c)
+            {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    problems.push(e.message);
+                    None
+                }
+            };
+            (record, problems)
+        })
+        .collect()
+}
+
+/// Save the skills record of `name`, applied with `action`: what a create
+/// or recreate wrote (a recreate first deletes the previous record's files
+/// it no longer writes); a start writes nothing, so only the picks are
+/// saved (they then show as not applied). The message when it can't be.
+fn record_skills(
+    env: &ImportEnv<'_>,
+    name: &str,
+    action: ApplyAction,
+    record: SandboxSkills,
+) -> Result<(), String> {
+    let home = &env.home;
+    let saved = match action {
+        ApplyAction::Created => sandbox_skills::record_created(home, name, record, env.now_ms),
+        ApplyAction::Recreated => {
+            let previous = sandbox_skills::load(home, name)
+                .ok()
+                .flatten()
+                .map(|f| f.written)
+                .unwrap_or_default();
+            sandbox_skills::finish_recreate(
+                home,
+                &env.sandboxes_root.join(name),
+                name,
+                &previous,
+                record,
+                env.now_ms,
+            )
+        }
+        ApplyAction::Started | ApplyAction::Unchanged => {
+            sandbox_skills::save_picks(home, name, &record.picks)
+        }
+    };
+    saved.map_err(|e| format!("The list of its skills was not saved: {}", e.message))
+}
+
 /// Apply the `selected` entries of `configs` (from [`load_for_apply`]),
 /// in name order. Every entry is planned first: a planning error refuses
 /// the import before anything is applied. Then each is applied in turn
 /// (one failing does not stop the others; `apply` stops a supervisor whose
 /// start failed), reported on `on_event`, and every started sandbox gets a
-/// pane; the projects they mount become recent projects.
+/// pane; the projects they mount become recent projects. Each entry's
+/// skills come from the store ([`prepare_skills`]); what it did not get is
+/// in its result.
 pub fn run_import(
     env: &ImportEnv<'_>,
     file: &Path,
@@ -490,6 +612,7 @@ pub fn run_import(
         .filter(|c| selected.contains(&c.sandbox.name))
         .collect();
     chosen.sort_by(|a, b| a.sandbox.name.cmp(&b.sandbox.name));
+    let skills = prepare_skills(env, &mut chosen);
     let plans = chosen
         .iter()
         .map(|c| {
@@ -500,7 +623,7 @@ pub fn run_import(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut results = Vec::new();
-    for (c, p) in chosen.iter().zip(&plans) {
+    for ((c, p), (record, mut skill_problems)) in chosen.iter().zip(&plans).zip(skills) {
         let name = c.sandbox.name.clone();
         on_event(ImportEvent::Applying { name: name.clone() });
         let result = match apply(p) {
@@ -530,11 +653,17 @@ pub fn run_import(
                     let created = matches!(p.action, ApplyAction::Created | ApplyAction::Recreated);
                     Some(pane_for(env, c, created))
                 };
+                if let Some(record) = record {
+                    if let Err(m) = record_skills(env, &name, p.action, record) {
+                        skill_problems.push(m);
+                    }
+                }
                 ImportResult {
                     name,
                     outcome,
                     detail,
                     pane_id,
+                    skill_problems,
                 }
             }
             Err(f) => {
@@ -547,6 +676,7 @@ pub fn run_import(
                     outcome: ImportOutcome::Failed,
                     detail,
                     pane_id: None,
+                    skill_problems,
                 }
             }
         };

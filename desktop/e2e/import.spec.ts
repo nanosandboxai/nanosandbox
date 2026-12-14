@@ -40,6 +40,12 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("skipped · unchanged");
   await expect(sheet.locator(".entry").filter({ hasText: "pg-test" })).toContainText("sandbox failed to start");
   await expect(sheet).toContainText("2 created · 1 skipped · 1 failed");
+  // A sandbox.yml skill in no catalog never fails the import: its row and one notification name it.
+  await expect(sheet.locator(".entry").filter({ hasText: "claude-fullstack" }).locator(".warn")).toHaveText("Skills not added: Unknown skill: web-research");
+  const toast = page.locator("nsb-toaster nsb-toast").filter({ hasText: "1 skill was not added" });
+  await expect(toast).toContainText("claude-fullstack: Unknown skill: web-research");
+  // A warning stays until dismissed (it sits over the sheet's footer).
+  await toast.getByRole("button", { name: "Dismiss" }).click();
 
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(sheet).toBeHidden();

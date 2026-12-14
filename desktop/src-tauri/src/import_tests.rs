@@ -326,12 +326,15 @@ impl Harness {
         let notify = || {
             self.notified.fetch_add(1, Ordering::SeqCst);
         };
+        let map = |_: &[String]| crate::commands::skills::SkillNames::default();
         let env = ImportEnv {
             ws: &self.ws,
             sandboxes_root: self.root.path().join("sandboxes"),
             recent_file: self.root.path().join("desktop/recent.json"),
             notify: &notify,
             now_ms: 7,
+            home: self.root.path().to_path_buf(),
+            map_skills: &map,
         };
         let events = Mutex::new(Vec::new());
         let selected: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
@@ -601,4 +604,188 @@ fn import_started_is_not_created() {
         !c.mine.contains(&root.join("web")),
         "the desktop's /gc never lists it"
     );
+}
+
+// ── sandbox.yml skills → the store ───────────────────────────────────────
+
+/// A manifest with one Claude sandbox listing `skills`.
+fn skills_manifest(dir: &Path, skills: &[&str]) -> PathBuf {
+    let file = dir.join("sandbox.yml");
+    std::fs::write(
+        &file,
+        format!(
+            "sandboxes:\n  web:\n    image: claude\n    type: claude\n    interactive: true\n    skills: [{}]\n",
+            skills.join(", ")
+        ),
+    )
+    .unwrap();
+    file
+}
+
+/// Import `file`'s `web` with the store in `home` and the catalog `client`;
+/// apply materializes the plan (as the real apply) and records a state.
+fn import_web(
+    home: &Path,
+    file: &Path,
+    client: &sandbox::AgentsRegistryClient,
+    settings: &crate::settings_store::SettingsStore,
+) -> ImportResult {
+    use crate::commands::skills::tests::NOW;
+    let ws = Workspace::default();
+    let notify = || {};
+    let map =
+        |names: &[String]| crate::commands::skills::map_names(settings, home, client, names, NOW);
+    let env = ImportEnv {
+        ws: &ws,
+        sandboxes_root: home.join("sandboxes"),
+        recent_file: home.join("desktop/recent.json"),
+        notify: &notify,
+        now_ms: 7,
+        home: home.to_path_buf(),
+        map_skills: &map,
+    };
+    let root = home.join("sandboxes");
+    let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
+        nanosb_host::agent::materialize_plan(&p.sandbox_dir, &p.plan).unwrap();
+        write_state(&root, &p.name, "h");
+        Ok(Some(9))
+    };
+    // The registry resolves agents only: skills that it doesn't know never
+    // refuse the file.
+    let configs = load_for_apply(file, Some(client)).unwrap();
+    let mut results = run_import(
+        &env,
+        file,
+        configs,
+        false,
+        &["web".to_string()],
+        &apply,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+#[test]
+fn import_maps_known_and_fetches_missing() {
+    use crate::commands::skills::tests::{client, routes, serve, set, settings_in, NOW};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    // In the store already (a custom skill of that name).
+    let known = crate::skill_store::save(
+        &settings,
+        home,
+        crate::skill_store::SkillInput {
+            name: "known".into(),
+            description: "mine".into(),
+            body: "my own".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // The cached catalog does not list `fetched` yet: one refresh finds it.
+    let r = routes(&["alpha"], &[]);
+    let c = client(&serve(r.clone()));
+    crate::commands::skills::catalog(&settings, home, &c, false, NOW);
+    set(
+        &r,
+        "/local.json",
+        Some(
+            r#"[{"name":"alpha","description":"a","path":"skills/alpha.md"},
+                {"name":"fetched","description":"f","path":"skills/fetched.md"}]"#
+                .into(),
+        ),
+    );
+    set(
+        &r,
+        "/skills/fetched.md",
+        Some("---\nname: fetched\ndescription: f\n---\n\n# fetched v1\n".into()),
+    );
+
+    let file = skills_manifest(home, &["known", "fetched"]);
+    let p = preview(&file, false, Some(&c), &home.join("sandboxes")).unwrap();
+    assert_eq!(entry(&p, "web").error, None, "{:?}", entry(&p, "web").error);
+    assert_eq!(entry(&p, "web").skills, 2);
+
+    let result = import_web(home, &file, &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    assert!(result.skill_problems.is_empty(), "{result:?}");
+
+    let entries = crate::skill_store::list(&settings);
+    let fetched = entries.iter().find(|e| e.name == "fetched").expect("added");
+    assert_eq!(
+        fetched.source,
+        crate::skill_store::SkillSource::Catalog {
+            catalog: "nanosandbox".into(),
+            url: None
+        }
+    );
+    assert_eq!(entries.len(), 2, "known was not fetched again: {entries:?}");
+
+    // The sandbox is the app's: its picks and the files the import wrote.
+    let rec = crate::sandbox_skills::load(home, "web")
+        .unwrap()
+        .expect("a sandbox-skills file");
+    let mut picked = rec.picks.picked.clone();
+    picked.sort();
+    let mut want = vec![known.id.clone(), fetched.id.clone()];
+    want.sort();
+    assert_eq!(picked, want);
+    assert!(rec.picks.excluded.is_empty());
+    assert_eq!(
+        rec.written,
+        [
+            ".claude/skills/fetched/SKILL.md",
+            ".claude/skills/known/SKILL.md"
+        ]
+    );
+    let state = home.join("sandboxes/web/state");
+    for rel in &rec.written {
+        assert!(state.join(rel).is_file(), "{rel} written");
+    }
+    let body = std::fs::read_to_string(state.join(".claude/skills/known/SKILL.md")).unwrap();
+    assert!(body.contains("my own"), "store content, not the registry's");
+    assert_eq!(rec.applied_hashes.get(&known.id), Some(&known.content_hash));
+    assert_eq!(
+        rec.applied_hashes.get(&fetched.id),
+        Some(&fetched.content_hash)
+    );
+    assert_eq!(rec.applied_ms, 7);
+}
+
+#[test]
+fn import_reports_unknown_skill() {
+    use crate::commands::skills::tests::{client, routes, serve, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    // `broken` is listed but its file can't be fetched.
+    let c = client(&serve(routes(&["alpha", "broken"], &["broken"])));
+    let file = skills_manifest(home, &["alpha", "nope", "broken"]);
+
+    // Neither the preview nor the import refuses the file.
+    let p = preview(&file, false, Some(&c), &home.join("sandboxes")).unwrap();
+    assert_eq!(entry(&p, "web").error, None, "{:?}", entry(&p, "web").error);
+    assert!(p.can_apply);
+
+    let result = import_web(home, &file, &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    assert_eq!(result.skill_problems.len(), 2, "{result:?}");
+    assert_eq!(result.skill_problems[0], "Unknown skill: nope");
+    assert!(
+        result.skill_problems[1].starts_with("broken: "),
+        "{:?}",
+        result.skill_problems
+    );
+
+    let names: Vec<String> = crate::skill_store::list(&settings)
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["alpha"]);
+    let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(rec.picks.picked.len(), 1);
+    assert_eq!(rec.written, [".claude/skills/alpha/SKILL.md"]);
 }
