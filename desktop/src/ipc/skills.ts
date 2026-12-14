@@ -1,0 +1,77 @@
+// Typed wrappers for the skill store, the skill catalog and its sources
+// (commands/skills.rs). Only names, descriptions and SKILL.md text travel.
+import { call } from "./client";
+import type { AddSkill } from "./bindings/AddSkill";
+import type { AddSkillResult } from "./bindings/AddSkillResult";
+import type { CatalogList } from "./bindings/CatalogList";
+import type { CatalogSourceEntry } from "./bindings/CatalogSourceEntry";
+import type { CatalogSourceInput } from "./bindings/CatalogSourceInput";
+import type { ImportCandidate } from "./bindings/ImportCandidate";
+import type { SkillDeleteResult } from "./bindings/SkillDeleteResult";
+import type { SkillDetail } from "./bindings/SkillDetail";
+import type { SkillEntry } from "./bindings/SkillEntry";
+import type { SkillInput } from "./bindings/SkillInput";
+
+// ── the store ───────────────────────────────────────────────────────────
+
+export function skillsList(): Promise<SkillEntry[]> {
+  return call<SkillEntry[]>("skills_list");
+}
+
+export function skillGet(id: string): Promise<SkillDetail> {
+  return call<SkillDetail>("skill_get", { id });
+}
+
+/** Add (`input.id: null`) or edit a skill (an edit of a catalog skill makes it custom). */
+export function skillSave(input: SkillInput): Promise<SkillEntry> {
+  return call<SkillEntry>("skill_save", { input });
+}
+
+export function skillDelete(id: string): Promise<SkillDeleteResult> {
+  return call<SkillDeleteResult>("skill_delete", { id });
+}
+
+export function skillSetDefault(id: string, on: boolean): Promise<SkillEntry> {
+  return call<SkillEntry>("skill_set_default", { id, on });
+}
+
+/** Download catalog skill `id` again and replace its content. */
+export function skillUpdate(id: string): Promise<SkillEntry> {
+  return call<SkillEntry>("skill_update", { id });
+}
+
+// ── the catalog ─────────────────────────────────────────────────────────
+
+/** The catalog (cached for 24 h; `refresh` fetches it and checks installed catalog skills for updates). */
+export function skillsCatalog(refresh: boolean): Promise<CatalogList> {
+  return call<CatalogList>("skills_catalog", { refresh });
+}
+
+/** Add each item independently: one result per item, in order. */
+export function skillsAdd(items: AddSkill[]): Promise<AddSkillResult[]> {
+  return call<AddSkillResult[]>("skills_add", { items });
+}
+
+/** The SKILL.md files a file or folder holds. */
+export function skillsImportScan(path: string): Promise<ImportCandidate[]> {
+  return call<ImportCandidate[]>("skills_import_scan", { path });
+}
+
+// ── catalog sources ─────────────────────────────────────────────────────
+
+export function skillCatalogs(): Promise<CatalogSourceEntry[]> {
+  return call<CatalogSourceEntry[]>("skill_catalogs");
+}
+
+/** Add or edit a custom source; its list is fetched once first (a failure saves nothing). */
+export function skillCatalogSave(input: CatalogSourceInput): Promise<CatalogSourceEntry> {
+  return call<CatalogSourceEntry>("skill_catalog_save", { input });
+}
+
+export function skillCatalogSetEnabled(id: string, on: boolean): Promise<CatalogSourceEntry> {
+  return call<CatalogSourceEntry>("skill_catalog_set_enabled", { id, on });
+}
+
+export function skillCatalogDelete(id: string): Promise<void> {
+  return call<void>("skill_catalog_delete", { id });
+}

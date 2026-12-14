@@ -3,7 +3,7 @@
 // outside src/, is bundled by e2e/support/global-setup.ts and injected with
 // `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
 // `window.__TAURI_INTERNALS__` before the app boots. Screens:
-// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|import (plus a
+// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|skills|import (plus a
 // drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
 // fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -41,6 +41,7 @@ import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { SettingsStub } from "./stub-settings";
+import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
 import type { DrawerTab } from "../../src/drawer";
@@ -116,6 +117,7 @@ export type StubScreen =
   | "secrets"
   | "env"
   | "settings"
+  | "skills"
   | "import";
 
 const SCREENS: readonly StubScreen[] = [
@@ -136,6 +138,7 @@ const SCREENS: readonly StubScreen[] = [
   "secrets",
   "env",
   "settings",
+  "skills",
   "import"
 ];
 
@@ -502,6 +505,7 @@ class StubBackend {
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
+  private readonly skills = new SkillsStub();
   private readonly volumes: VolumesStub;
 
   constructor(private readonly screen: StubScreen) {
@@ -1035,6 +1039,8 @@ class StubBackend {
         }
         const setting = this.settings.handle(cmd, args);
         if (setting !== undefined) return setting;
+        const skill = this.skills.handle(cmd, args);
+        if (skill !== undefined) return skill;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
         const ch = channelId(args.onLine);
         if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && ch !== null) {
@@ -1077,6 +1083,7 @@ export async function showScreen(shell: NsbShell, screen: StubScreen, tab: Drawe
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "env") shell.view = "environment";
   if (screen === "settings") shell.view = "settings";
+  if (screen === "skills") shell.view = "skills";
   await shell.updateComplete;
   if (screen === "sb") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");

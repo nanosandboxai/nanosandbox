@@ -469,7 +469,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Settings"]);
+    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Skills", "Settings"]);
     expect(items[0]?.className).toBe("on");
     expect(rail?.shadowRoot?.querySelector(".sp")).not.toBeNull();
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);
@@ -598,7 +598,7 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("routes_the_secrets_environment_and_settings_pages", async () => {
+  it("routes_the_secrets_environment_skills_and_settings_pages", async () => {
     boot.next = bootstrapFixture({ capabilities: ["lifecycle", "secrets"] });
     const el = await mount();
     el.view = "secrets";
@@ -610,6 +610,12 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(el.view).toBe("environment");
     expect(el.shadowRoot?.querySelector("nsb-environment")).not.toBeNull();
+    // Skills: after Environment on the rail, also in Go to.
+    expect(GO_TO_VIEWS.map((v) => v.key)).toContain("skills");
+    el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Skills"]')?.click();
+    await el.updateComplete;
+    expect(el.view).toBe("skills");
+    expect(el.shadowRoot?.querySelector("nsb-skills")).not.toBeNull();
     el.view = "settings";
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector("nsb-settings")).not.toBeNull();

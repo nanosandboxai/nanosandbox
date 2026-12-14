@@ -1,0 +1,168 @@
+// Test-only stub data for the Skills page (sketch 5i-5l): the skill store,
+// the catalog of two built-in sources and the catalog sources (see
+// ipc-stub.ts). Stateful: adds, deletes, defaults and sources stick.
+import type { AddSkill } from "../../src/ipc/bindings/AddSkill";
+import type { AddSkillResult } from "../../src/ipc/bindings/AddSkillResult";
+import type { CatalogItem } from "../../src/ipc/bindings/CatalogItem";
+import type { CatalogSourceEntry } from "../../src/ipc/bindings/CatalogSourceEntry";
+import type { CatalogSourceInput } from "../../src/ipc/bindings/CatalogSourceInput";
+import type { ImportCandidate } from "../../src/ipc/bindings/ImportCandidate";
+import type { SkillEntry } from "../../src/ipc/bindings/SkillEntry";
+import type { SkillInput } from "../../src/ipc/bindings/SkillInput";
+
+declare global {
+  interface Window {
+    /** `skills_add` refuses the skill of this name ("Could not download <name>"). */
+    __NSB_SKILL_ADD_FAIL__?: string;
+  }
+}
+
+/** The catalog skills each source lists (name, description). */
+const CATALOG: Record<string, [string, string][]> = {
+  nanosandbox: [
+    ["code-review", "Review a diff for bugs, risky changes and missing tests"],
+    ["brainstorming", "Turn a rough idea into a design before coding"]
+  ],
+  public: [
+    ["pdf", "Read, split and fill PDF files"],
+    ["docx", "Create and edit Word documents"],
+    ["frontend-design", "Distinctive, production-grade web interfaces"]
+  ],
+  team: [
+    ["docx", "Our Word templates and house style"],
+    ["onboarding", "Set up a new developer's machine"]
+  ]
+};
+
+function entry(id: string, name: string, description: string, source: SkillEntry["source"], on = false): SkillEntry {
+  return { id, name, description, source, default: on, content_hash: `h-${id}`, changed_ms: 0 };
+}
+
+function catalogSource(id: string, name: string, url: string, builtin: boolean): CatalogSourceEntry {
+  return { id, name, url, base_url: null, enabled: true, builtin, count: CATALOG[id]?.length ?? 0, last_error: null, fetched_ms: Date.UTC(2026, 11, 13) };
+}
+
+const err = (code: string, message: string) => ({ code, message });
+
+export class SkillsStub {
+  private skills: SkillEntry[] = [
+    entry("0000000000000c01", "code-review", CATALOG.nanosandbox[0][1], { kind: "catalog", catalog: "nanosandbox", url: null }, true),
+    entry("0000000000000c02", "release-notes", "Write release notes from the merged pull requests", { kind: "custom", from: null }, true),
+    entry("0000000000000c03", "sql-conventions", "Our SQL conventions for migrations", { kind: "imported", from: "/Users/me/skills/sql/SKILL.md" }),
+    entry("0000000000000c04", "k8s-debug", "Find why a pod does not start", { kind: "catalog", catalog: "gone", url: null })
+  ];
+  private sources: CatalogSourceEntry[] = [
+    catalogSource("nanosandbox", "Nanosandbox", "https://raw.githubusercontent.com/nanosandboxai/nanosandbox-ai/main/skills-local.json", true),
+    catalogSource("public", "Public", "https://openskills.space/api/skills", true)
+  ];
+  private next = 0x100;
+
+  private id(): string {
+    return (this.next++).toString(16).padStart(16, "0");
+  }
+
+  private items(): CatalogItem[] {
+    return this.sources
+      .filter((s) => s.enabled)
+      .flatMap((s) =>
+        (CATALOG[s.id] ?? []).map(([name, description]) => {
+          const installed = this.skills.find((e) => e.name === name);
+          return {
+            name,
+            description,
+            tags: [],
+            source_id: s.id,
+            source_name: s.name,
+            installed_id: installed?.id ?? null,
+            update_available: installed?.id === "0000000000000c01" && s.id === "nanosandbox"
+          };
+        })
+      );
+  }
+
+  private add(item: AddSkill): AddSkillResult {
+    const key = item.kind === "catalog" ? `catalog:${item.source === null ? "" : `${item.source}/`}${item.name}` : item.kind === "file" ? `file:${item.path}` : `installed:${item.id}`;
+    const name = item.kind === "catalog" ? item.name : item.kind === "file" ? (item.path.split("/").at(-2) ?? "skill") : "";
+    if (item.kind === "installed") return { key, ok: this.skills.find((s) => s.id === item.id) ?? null, error: null, added: false };
+    if (window.__NSB_SKILL_ADD_FAIL__ === name) return { key, ok: null, error: `Could not download ${name}`, added: false };
+    if (this.skills.some((s) => s.name === name)) return { key, ok: null, error: `Already installed: ${name}`, added: false };
+    const description = item.kind === "catalog" ? (CATALOG[item.source ?? ""]?.find(([n]) => n === name)?.[1] ?? "") : `Imported from ${item.path}`;
+    const source: SkillEntry["source"] = item.kind === "catalog" ? { kind: "catalog", catalog: item.source ?? "public", url: null } : { kind: "imported", from: item.path };
+    const ok = entry(this.id(), name, description, source);
+    this.skills = [...this.skills, ok];
+    return { key, ok, error: null, added: true };
+  }
+
+  private scan(path: string): ImportCandidate[] {
+    return [
+      { path: `${path}/sql-style/SKILL.md`, name: "sql-style", error: null },
+      { path: `${path}/broken/SKILL.md`, name: "broken", error: "SKILL.md has no frontmatter" }
+    ];
+  }
+
+  private save(input: SkillInput): SkillEntry {
+    if (this.skills.some((s) => s.name === input.name && s.id !== input.id)) throw err("Conflict", `${input.name} exists`);
+    const was = this.skills.find((s) => s.id === input.id);
+    const source: SkillEntry["source"] = was ? (was.source.kind === "catalog" ? { kind: "custom", from: was.source.url } : was.source) : { kind: "custom", from: null };
+    const next = entry(was?.id ?? this.id(), input.name, input.description, source, input.default);
+    this.skills = was ? this.skills.map((s) => (s.id === was.id ? next : s)) : [...this.skills, next];
+    return next;
+  }
+
+  private saveCatalog(input: CatalogSourceInput): CatalogSourceEntry {
+    if (!/^https:\/\//.test(input.url) && !/^http:\/\/(localhost|127\.0\.0\.1)/.test(input.url)) throw err("Conflict", "URL: Use an https:// address (http:// only for localhost)");
+    if (input.url.includes("unreachable")) throw err("Conflict", `Could not fetch ${input.url}: connection refused`);
+    const id = input.name.toLowerCase().includes("team") ? "team" : this.id();
+    const added: CatalogSourceEntry = { ...catalogSource(id, input.name, input.url, false), count: CATALOG[id]?.length ?? 0 };
+    this.sources = [...this.sources, added];
+    return added;
+  }
+
+  /** Answer this module's commands; `undefined` for any other. */
+  handle(cmd: string, args: Record<string, unknown>): unknown {
+    switch (cmd) {
+      case "skills_list":
+        return this.skills;
+      case "skill_get": {
+        const s = this.skills.find((e) => e.id === args.id);
+        if (!s) throw err("NotFound", `skill ${String(args.id)} no longer exists`);
+        return { entry: s, body: `# ${s.name}\n\n${s.description}.\n`, when_to_use: "", allowed_tools: [], paths: [] };
+      }
+      case "skill_save":
+        return this.save(args.input as SkillInput);
+      case "skill_delete":
+        this.skills = this.skills.filter((s) => s.id !== args.id);
+        return { sandboxes_updated: [] };
+      case "skill_set_default": {
+        this.skills = this.skills.map((s) => (s.id === args.id ? { ...s, default: args.on === true } : s));
+        return this.skills.find((s) => s.id === args.id);
+      }
+      case "skill_update": {
+        const s = this.skills.find((e) => e.id === args.id);
+        if (!s) throw err("NotFound", `skill ${String(args.id)} no longer exists`);
+        const next = { ...s, content_hash: `${s.content_hash}-2` };
+        this.skills = this.skills.map((e) => (e.id === s.id ? next : e));
+        return next;
+      }
+      case "skills_catalog":
+        return { items: this.items(), fetched_ms: Date.UTC(2026, 11, 13), offline: false };
+      case "skills_add":
+        return (args.items as AddSkill[]).map((i) => this.add(i));
+      case "skills_import_scan":
+        return this.scan(String(args.path));
+      case "skill_catalogs":
+        return this.sources;
+      case "skill_catalog_save":
+        return this.saveCatalog(args.input as CatalogSourceInput);
+      case "skill_catalog_set_enabled": {
+        this.sources = this.sources.map((s) => (s.id === args.id ? { ...s, enabled: args.on === true } : s));
+        return this.sources.find((s) => s.id === args.id);
+      }
+      case "skill_catalog_delete":
+        this.sources = this.sources.filter((s) => s.id !== args.id);
+        return null;
+      default:
+        return undefined;
+    }
+  }
+}

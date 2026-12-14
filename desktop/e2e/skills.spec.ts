@@ -1,0 +1,135 @@
+// The Skills page (sketch 5i-5l) on the IPC stub (stub-skills.ts): Add
+// skills from the catalog and a folder in one call, a partial failure,
+// bulk delete, and Add catalog with its URL rule.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openScreen } from "./support/app";
+import { STUB_FOLDER } from "./support/stub-pages";
+
+const rows = (view: Locator) => view.locator('table[aria-label="Skills"] > tbody > tr');
+const row = (view: Locator, name: string) => rows(view).filter({ has: view.page().locator(`td.name[title="${name}"]`) });
+/** The toasts (the stack moves into an open sheet or dialog, so it is found by its own tag). */
+const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
+
+/** Open Add skills and tick brainstorming, docx (Public) and the imported sql-style. */
+async function tickThree(view: Locator): Promise<Locator> {
+  await view.getByRole("button", { name: "Add skills" }).click();
+  const sheet = view.locator("nsb-skill-add-sheet");
+  await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeVisible();
+  const item = (key: string) => sheet.locator(`.item[data-key="${key}"] nsb-checkbox`);
+  // Already in the store: no tick.
+  await expect(sheet.locator('.item[data-key="catalog:nanosandbox/code-review"]')).toContainText("Installed");
+  await expect(item("catalog:nanosandbox/code-review")).toHaveAttribute("disabled", "");
+  await item("catalog:nanosandbox/brainstorming").click();
+  await item("catalog:public/docx").click();
+  await sheet.getByRole("tab", { name: /Import/ }).click();
+  await expect(sheet).toContainText("Only SKILL.md is used");
+  await sheet.getByRole("button", { name: "Choose folder" }).click();
+  await expect(sheet.locator(`.item[data-key="file:${STUB_FOLDER}/broken/SKILL.md"]`)).toContainText("SKILL.md has no frontmatter");
+  await expect(item(`file:${STUB_FOLDER}/broken/SKILL.md`)).toHaveAttribute("disabled", "");
+  await item(`file:${STUB_FOLDER}/sql-style/SKILL.md`).click();
+  // The catalog ticks are kept across tabs.
+  await sheet.getByRole("tab", { name: /Catalog/ }).click();
+  await expect(item("catalog:public/docx")).toHaveAttribute("checked", "");
+  return sheet;
+}
+
+test("adds_two_catalog_skills_and_one_import_in_one_go", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await expect(view.getByRole("heading", { name: "Skills" })).toBeVisible();
+  await expect(rows(view)).toHaveCount(4);
+  await expect(row(view, "code-review")).toContainText("Nanosandbox");
+  await expect(row(view, "release-notes")).toContainText("Custom");
+  await expect(row(view, "sql-conventions")).toContainText("Imported");
+  await expect(row(view, "k8s-debug")).toContainText("Source removed");
+  const sheet = await tickThree(view);
+  const add = sheet.locator("nsb-button.add");
+  await expect(add).toHaveText("Add 3 skills");
+  await add.click();
+  await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeHidden();
+  await expect(rows(view)).toHaveCount(7);
+  await expect(row(view, "docx")).toContainText("Public");
+  await expect(row(view, "sql-style")).toContainText("Imported");
+  await expect(toasts(page)).toHaveCount(1);
+  await expect(toasts(page)).toContainText("Added 3 skills");
+});
+
+test("a_failed_skill_is_named_and_the_sheet_stays_open", async ({ page }) => {
+  await openScreen(page, "skills");
+  await page.evaluate(() => (window.__NSB_SKILL_ADD_FAIL__ = "docx"));
+  const view = page.locator("nsb-skills");
+  const sheet = await tickThree(view);
+  await sheet.locator("nsb-button.add").click();
+  await expect(rows(view)).toHaveCount(6);
+  await expect(toasts(page)).toHaveCount(1);
+  await expect(toasts(page)).toContainText("could not add docx");
+  await expect(toasts(page)).toContainText("Could not download docx");
+  // Still open, the failed one still ticked.
+  await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeVisible();
+  await expect(sheet.locator("nsb-button.add")).toHaveText("Add skill");
+  await expect(sheet.locator('.item[data-key="catalog:public/docx"] nsb-checkbox')).toHaveAttribute("checked", "");
+});
+
+test("bulk_delete_removes_the_ticked_skills_with_one_notification", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await row(view, "release-notes").getByRole("checkbox").click();
+  await row(view, "k8s-debug").getByRole("checkbox").click();
+  await expect(view.locator(".selbar")).toContainText("2 selected");
+  await view.locator(".selbar").getByRole("button", { name: "Delete" }).click();
+  const confirm = view.getByRole("alertdialog", { name: "Delete 2 skills?" });
+  await expect(confirm).toBeVisible();
+  await view.locator("nsb-dialog.confirm nsb-button", { hasText: "Delete" }).click();
+  await expect(rows(view)).toHaveCount(2);
+  await expect(toasts(page)).toContainText("2 skills removed");
+});
+
+test("the_default_switch_saves_at_once", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills · 2 default");
+  await view.getByRole("switch", { name: "Default for k8s-debug" }).click();
+  await expect(view.locator(".pagehead .sub")).toHaveText("4 skills · 3 default");
+});
+
+test("add_catalog_checks_the_url_and_reports_its_skills", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await view.getByRole("button", { name: "Catalogs" }).click();
+  const sheet = view.locator("nsb-skill-catalogs");
+  await expect(sheet.getByRole("heading", { name: "Catalogs" })).toBeVisible();
+  await expect(sheet.locator('.item[data-id="nanosandbox"]')).toContainText("2 skills");
+  await expect(sheet.locator('.item[data-id="nanosandbox"] nsb-button.remove')).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Add catalog" }).click();
+  const dialog = sheet.getByRole("dialog", { name: "Add catalog" });
+  await expect(dialog).toBeVisible();
+  const save = sheet.locator("nsb-dialog.add nsb-button.save");
+  await sheet.getByLabel("Name", { exact: true }).fill("Team skills");
+  // http:// to a host that is not this computer: refused by the field.
+  const url = sheet.getByLabel("URL", { exact: true });
+  await url.fill("http://example.com");
+  await url.blur();
+  await expect(sheet.locator("nsb-text-field.url")).toContainText("Use an https:// address (http:// only for localhost)");
+  await expect(save).toHaveAttribute("disabled", "");
+  await url.fill("https://skills.example.com/index.json");
+  await expect(save).not.toHaveAttribute("disabled", "");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(toasts(page)).toContainText("Catalog Team skills added — 2 skills");
+  await expect(sheet.locator('.item[data-id="team"]')).toContainText("https://skills.example.com/index.json");
+  await expect(sheet.locator('.item[data-id="team"] nsb-button.remove')).toHaveCount(1);
+});
+
+test("a_catalog_that_cannot_be_fetched_is_not_saved", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await view.getByRole("button", { name: "Catalogs" }).click();
+  const sheet = view.locator("nsb-skill-catalogs");
+  await sheet.getByRole("button", { name: "Add catalog" }).click();
+  await sheet.getByLabel("Name", { exact: true }).fill("Broken");
+  await sheet.getByLabel("URL", { exact: true }).fill("https://unreachable.example/skills.json");
+  await sheet.locator("nsb-dialog.add nsb-button.save").click();
+  await expect(sheet.locator("nsb-text-field.url")).toContainText("connection refused");
+  await expect(sheet.getByRole("dialog", { name: "Add catalog" })).toBeVisible();
+  await expect(sheet.locator(".item")).toHaveCount(2);
+});

@@ -9,6 +9,7 @@ import "./nsb-volumes";
 import "./nsb-images";
 import "./nsb-secrets";
 import "./nsb-environment";
+import "./nsb-skills";
 import "./nsb-settings";
 
 /** What the shell hands the non-Workspace pages. */
@@ -48,6 +49,8 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
       return html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
     case "environment":
       return html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`;
+    case "skills":
+      return html`<nsb-skills></nsb-skills>`;
     case "settings":
       return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
   }

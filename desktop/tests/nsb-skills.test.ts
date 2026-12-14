@@ -1,0 +1,278 @@
+// The Skills page (nsb-skills), its Add skills sheet (nsb-skill-add-sheet)
+// and its editor (nsb-skill-dialog), on the Vitest IPC stub.
+import { afterEach, describe, expect, it } from "vitest";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { CatalogItem } from "../src/ipc/bindings/CatalogItem";
+import type { CatalogSourceEntry } from "../src/ipc/bindings/CatalogSourceEntry";
+import type { SkillDetail } from "../src/ipc/bindings/SkillDetail";
+import type { SkillEntry } from "../src/ipc/bindings/SkillEntry";
+import type { SkillInput } from "../src/ipc/bindings/SkillInput";
+import { clearIpc, stubIpc } from "./support/ipc";
+
+const { noticeStore } = await import("../src/notices");
+const { addLabel } = await import("../src/skills");
+await import("../src/components/nsb-skills");
+await import("../src/components/nsb-skill-add-sheet");
+await import("../src/components/nsb-skill-dialog");
+
+function skill(p: Partial<SkillEntry> & { id: string; name: string }): SkillEntry {
+  return { description: `${p.name} skill`, source: { kind: "custom", from: null }, default: false, content_hash: "h", changed_ms: 0, ...p };
+}
+
+const SKILLS: SkillEntry[] = [
+  skill({ id: "s1", name: "code-review", source: { kind: "catalog", catalog: "nanosandbox", url: null }, default: true }),
+  skill({ id: "s2", name: "k8s-debug", source: { kind: "catalog", catalog: "gone-team", url: null } }),
+  skill({ id: "s3", name: "release-notes" })
+];
+
+function source(id: string, name: string, builtin = true): CatalogSourceEntry {
+  return { id, name, url: `https://${id}.example/skills.json`, base_url: null, enabled: true, builtin, count: 2, last_error: null, fetched_ms: 1 };
+}
+const CATALOGS: CatalogSourceEntry[] = [source("nanosandbox", "Nanosandbox"), source("public", "Public")];
+
+function item(name: string, src: CatalogSourceEntry, installed: string | null = null): CatalogItem {
+  return { name, description: `${name} from ${src.name}`, tags: [], source_id: src.id, source_name: src.name, installed_id: installed, update_available: false };
+}
+const ITEMS: CatalogItem[] = [item("code-review", CATALOGS[0], "s1"), item("brainstorming", CATALOGS[0]), item("docx", CATALOGS[1]), item("pdf", CATALOGS[1])];
+
+/** The stubbed commands, recording each call's args. */
+function stub(extra: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+  const calls: [string, Record<string, unknown>][] = [];
+  const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+    skills_list: () => SKILLS,
+    skill_catalogs: () => CATALOGS,
+    skills_catalog: () => ({ items: ITEMS, fetched_ms: 1, offline: false }),
+    skill_set_default: (a) => ({ ...SKILLS.find((s) => s.id === a.id)!, default: a.on as boolean }),
+    skills_import_scan: () => [{ path: "/x/sql-style/SKILL.md", name: "sql-style", error: null }, { path: "/x/bad/SKILL.md", name: "bad", error: "No frontmatter" }],
+    "plugin:dialog|open": () => "/x",
+    ...extra
+  };
+  const wrapped = Object.fromEntries(
+    Object.entries(handlers).map(([cmd, h]) => [
+      cmd,
+      (a: Record<string, unknown>) => {
+        calls.push([cmd, a]);
+        return h(a);
+      }
+    ])
+  );
+  stubIpc(wrapped);
+  return calls;
+}
+
+async function settle(el: HTMLElement & { updateComplete: Promise<unknown> }): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+  }
+}
+
+const q = <T extends Element>(el: Element, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+const qa = <T extends Element>(el: Element, sel: string) => [...(el.shadowRoot?.querySelectorAll<T>(sel) ?? [])];
+const text = (el: Element | null | undefined) => (el?.shadowRoot?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  noticeStore.reset();
+  clearIpc();
+});
+
+describe("addLabel", () => {
+  it("says how many skills the sheet adds", () => {
+    expect(addLabel(0)).toBe("Add skills");
+    expect(addLabel(1)).toBe("Add skill");
+    expect(addLabel(3)).toBe("Add 3 skills");
+  });
+});
+
+describe("nsb-skill-add-sheet", () => {
+  async function openSheet() {
+    const el = document.createElement("nsb-skill-add-sheet");
+    document.body.append(el);
+    await el.show();
+    await settle(el);
+    return el;
+  }
+
+  async function tab(el: HTMLElement & { updateComplete: Promise<unknown> }, value: string) {
+    q(el, "nsb-tabs")!.dispatchEvent(new CustomEvent("change", { detail: { value } }));
+    await settle(el);
+  }
+
+  async function tick(el: HTMLElement & { updateComplete: Promise<unknown> }, key: string) {
+    const box = q(el, `.item[data-key="${key}"] nsb-checkbox`);
+    if (!box) throw new Error(`no row ${key}`);
+    // As the kit does: `change` bubbles and is composed (it reaches nsb-tabs).
+    box.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
+    await settle(el);
+  }
+
+  const addButton = (el: Element) => q<HTMLElement>(el, "nsb-button.add")!;
+
+  it("keeps_ticks_across_tabs_and_labels_the_button_add_3_skills", async () => {
+    stub();
+    const el = await openSheet();
+    expect(addButton(el).hasAttribute("disabled")).toBe(true);
+    await tab(el, "catalog");
+    await tick(el, "catalog:nanosandbox/brainstorming");
+    await tick(el, "catalog:public/docx");
+    expect(addButton(el).textContent?.trim()).toBe("Add 2 skills");
+    await tab(el, "import");
+    await q<HTMLElement>(el, "nsb-button.choose-folder")!.click();
+    await settle(el);
+    await tick(el, "file:/x/sql-style/SKILL.md");
+    // Back on Catalog the two ticks are still there.
+    await tab(el, "catalog");
+    expect(q<HTMLElement & { checked: boolean }>(el, '.item[data-key="catalog:public/docx"] nsb-checkbox')!.checked).toBe(true);
+    expect(addButton(el).textContent?.trim()).toBe("Add 3 skills");
+    expect(addButton(el).hasAttribute("disabled")).toBe(false);
+    // A search hides rows but keeps the ticks.
+    el.query = "pdf";
+    await settle(el);
+    expect(addButton(el).textContent?.trim()).toBe("Add 3 skills");
+  });
+
+  it("installed_rows_and_failed_import_candidates_are_not_checkable", async () => {
+    stub();
+    const el = await openSheet();
+    await tab(el, "catalog");
+    const row = q(el, '.item[data-key="catalog:nanosandbox/code-review"]')!;
+    expect(row.textContent).toContain("Installed");
+    expect(row.querySelector("nsb-checkbox")!.hasAttribute("disabled")).toBe(true);
+    await tab(el, "import");
+    await q<HTMLElement>(el, "nsb-button.choose-folder")!.click();
+    await settle(el);
+    const bad = q(el, '.item[data-key="file:/x/bad/SKILL.md"]')!;
+    expect(bad.textContent).toContain("No frontmatter");
+    expect(bad.querySelector("nsb-checkbox")!.hasAttribute("disabled")).toBe(true);
+    expect(text(el)).toContain("Only SKILL.md is used");
+  });
+
+  it("filters_the_catalog_by_source_and_shows_each_rows_source", async () => {
+    stub();
+    const el = await openSheet();
+    await tab(el, "catalog");
+    expect(qa(el, ".item").length).toBe(4);
+    expect(q(el, '.item[data-key="catalog:public/docx"]')!.textContent).toContain("Public");
+    el.sourceFilter = "public";
+    await settle(el);
+    expect(qa(el, ".item").map((r) => r.getAttribute("data-key"))).toEqual(["catalog:public/docx", "catalog:public/pdf"]);
+  });
+
+  it("shows_an_offline_catalogs_date_without_blocking", async () => {
+    stub({ skills_catalog: () => ({ items: ITEMS, fetched_ms: Date.UTC(2026, 11, 1), offline: true }) });
+    const el = await openSheet();
+    await tab(el, "catalog");
+    expect(text(el)).toMatch(/Catalog from .+ — offline/);
+    expect(qa(el, ".item").length).toBe(4);
+  });
+
+  it("adds_in_one_call_and_keeps_failed_ones_ticked_with_one_warning", async () => {
+    const calls = stub({
+      skills_add: (a) =>
+        (a.items as { kind: string; name?: string; source?: string; path?: string }[]).map((i) =>
+          i.kind === "catalog" && i.name === "docx"
+            ? { key: `catalog:${i.source}/${i.name}`, ok: null, error: "Could not download docx", added: false }
+            : { key: i.kind === "file" ? `file:${i.path}` : `catalog:${i.source}/${i.name}`, ok: skill({ id: `n-${i.name ?? "f"}`, name: i.name ?? "sql-style" }), error: null, added: true }
+        )
+    });
+    const el = await openSheet();
+    await tab(el, "catalog");
+    await tick(el, "catalog:nanosandbox/brainstorming");
+    await tick(el, "catalog:public/docx");
+    addButton(el).click();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "skills_add")).toHaveLength(1);
+    expect(calls.find(([c]) => c === "skills_add")![1].items).toEqual([
+      { kind: "catalog", name: "brainstorming", source: "nanosandbox" },
+      { kind: "catalog", name: "docx", source: "public" }
+    ]);
+    const notes = noticeStore.items;
+    expect(notes).toHaveLength(1);
+    expect(notes[0].tone).toBe("warning");
+    expect(`${notes[0].title} ${notes[0].detail ?? ""}`).toContain("docx");
+    expect(`${notes[0].detail ?? ""}`).toContain("Could not download docx");
+    expect(el.open).toBe(true);
+    expect(el.checkedKeys()).toEqual(["catalog:public/docx"]);
+  });
+});
+
+describe("nsb-skill-dialog", () => {
+  const DETAIL: SkillDetail = { entry: SKILLS[0], body: "# Review\n", when_to_use: "", allowed_tools: ["Read"], paths: [] };
+
+  async function mountDialog() {
+    const el = document.createElement("nsb-skill-dialog");
+    document.body.append(el);
+    await settle(el);
+    return el;
+  }
+
+  it("shows_the_name_rule_message_and_keeps_save_off", async () => {
+    stub();
+    const el = await mountDialog();
+    el.openNew();
+    await settle(el);
+    const name = q<NsbTextField>(el, "nsb-text-field.name")!;
+    name.value = "Bad Name";
+    name.dispatchEvent(new CustomEvent("input", { detail: { value: "Bad Name" } }));
+    name.shadowRoot!.querySelector("input")!.dispatchEvent(new Event("blur"));
+    await settle(el);
+    await name.updateComplete;
+    expect(text(name)).toContain("Lowercase letters, digits and - only");
+    expect(q(el, "nsb-button.save")!.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("warns_on_a_catalog_skill_and_saves_nothing_when_unchanged", async () => {
+    const calls = stub({ skill_get: () => DETAIL, skill_save: (a) => ({ ...SKILLS[0], name: (a.input as SkillInput).name }) });
+    const el = await mountDialog();
+    await el.openEdit("s1");
+    await settle(el);
+    expect(text(el)).toContain("Saving turns this into your own skill; it will no longer get catalog updates.");
+    expect(text(el)).toContain("Tools listed here run without asking in Claude.");
+    await el.submit();
+    await settle(el);
+    expect(calls.some(([c]) => c === "skill_save")).toBe(false);
+    expect(el.open).toBe(false);
+    // A real change saves.
+    await el.openEdit("s1");
+    await settle(el);
+    const body = q<NsbTextField>(el, "nsb-text-field.body")!;
+    body.dispatchEvent(new CustomEvent("input", { detail: { value: "# Review v2\n" } }));
+    await settle(el);
+    await el.submit();
+    await settle(el);
+    const save = calls.find(([c]) => c === "skill_save");
+    expect((save?.[1].input as SkillInput).body).toBe("# Review v2\n");
+    expect((save?.[1].input as SkillInput).allowed_tools).toEqual(["Read"]);
+  });
+});
+
+describe("nsb-skills", () => {
+  async function mountPage() {
+    const el = document.createElement("nsb-skills");
+    document.body.append(el);
+    await settle(el);
+    return el;
+  }
+
+  const row = (el: Element, name: string) => qa(el, "tbody tr").find((r) => r.querySelector("td.name")?.textContent?.trim() === name)!;
+
+  it("lists_skills_with_their_source_chip_and_source_removed", async () => {
+    stub();
+    const el = await mountPage();
+    expect(qa(el, "tbody tr")).toHaveLength(3);
+    expect(row(el, "code-review").textContent).toContain("Nanosandbox");
+    expect(row(el, "k8s-debug").textContent).toContain("Source removed");
+    expect(row(el, "release-notes").textContent).toContain("Custom");
+  });
+
+  it("the_default_switch_calls_skill_set_default", async () => {
+    const calls = stub();
+    const el = await mountPage();
+    const sw = row(el, "release-notes").querySelector<HTMLElement & { checked: boolean }>("nsb-switch")!;
+    sw.checked = true;
+    sw.dispatchEvent(new Event("change"));
+    await settle(el);
+    expect(calls.find(([c]) => c === "skill_set_default")?.[1]).toEqual({ id: "s3", on: true });
+  });
+});
