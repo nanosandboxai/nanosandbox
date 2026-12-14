@@ -230,6 +230,21 @@ tr.picked td{background:rgba(var(--accent-rgb),.06)}
 .pend{display:flex;align-items:center;gap:6px;padding:6px 6px 6px 10px;border-radius:6px;background:rgba(var(--accent-rgb),.08);font-size:12px;color:var(--text-subtle)}.pend .msg{flex:1;font-weight:400}.pend .b.s{color:var(--accent)}
 .pend .btn{padding:3px 8px;font-size:11.5px}
 .chg{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted)}.chg .chip{color:var(--warn);border-color:rgba(252,211,77,.3);white-space:nowrap}
+/* Skills (5i-5l): the page, the Add skills sheet, the editor, the Catalogs sheet */
+.chip.up{color:var(--accent);border-color:rgba(var(--accent-rgb),.4)}.chip.gone{color:var(--warn);border-color:rgba(252,211,77,.3)}
+td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display:block}
+.sidesheet.wide{width:600px}.sidesheet .tabs{display:flex;gap:4px;border-bottom:1px solid var(--border-subtle);margin:0 -16px;padding:0 16px}
+.sidesheet .tabs span{padding:6px 10px;font-size:12.5px;color:var(--text-muted);border-bottom:2px solid transparent}.sidesheet .tabs span.on{color:var(--text);border-color:var(--accent)}
+.sidesheet .tabs .n{font:11px var(--mono);color:var(--text-muted);margin-left:4px}
+.sidesheet .filt{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted)}.sidesheet .filt .field{width:var(--nsb-control-width);min-width:0;margin-left:auto;display:flex;justify-content:space-between}
+.sidesheet .off{font-size:12px;color:var(--warn)}
+.skl{display:flex;flex-direction:column}.skl .it{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border-subtle)}.skl .it:first-child{border-top:0}
+.skl .it .lab{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.skl .it .nm{font:12px var(--mono);color:var(--text)}.skl .it .d{font-size:11.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skl .it .d.e{color:var(--err)}.skl .it.dis{opacity:.6}.skl .it .cbx{margin:0}
+.sidesheet .sfoot{margin-top:auto;display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border-subtle)}
+.dlg .row.top{align-items:flex-start}.dlg .row .field.ml{height:64px}.dlg .row .field.ml.big{height:120px}.dlg .warnbox{margin:0 0 6px;padding:6px 10px;border-radius:6px;background:rgba(252,211,77,.08);color:var(--warn);font-size:12px}
+.dlg .row .help.caution{color:var(--warn)}
+.catl .it{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border-subtle)}.catl .it:first-child{border-top:0}.catl .lab{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.catl .nm{font-size:12.5px;color:var(--text)}.catl .u{font:11px var(--mono);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.catl .c{font-size:11.5px;color:var(--text-muted)}.catl .c.e{color:var(--err)}
 /* Conversations (1f): the pane's More menu, the stopped pane's Start menu, the sheet */
 .pmenu{position:absolute;z-index:5;min-width:190px;display:flex;flex-direction:column;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:12px;text-align:left}
 .pmenu span{padding:5px 8px;border-radius:4px;color:var(--text)}.pmenu span.on{background:rgba(var(--accent-rgb),.12)}.pmenu span.danger{color:var(--err)}
@@ -360,6 +375,10 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="sec">5f · Secrets</button>
   <button data-s="sec-add">5g · Add secret</button>
   <button data-s="sec-del">5h · Delete in use</button>
+  <button data-s="sk">5i · Skills</button>
+  <button data-s="sk-add">5j · Add skills</button>
+  <button data-s="sk-edit">5k · Edit skill</button>
+  <button data-s="sk-cat">5l · Catalogs</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
@@ -406,6 +425,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
   <symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 11.5h5"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 </svg>
@@ -418,6 +438,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <a data-k="vol" title="Volumes"><svg><use href="#i-disk"/></svg></a>
     <a data-k="sec" title="Secrets"><svg><use href="#i-key"/></svg></a>
     <a data-k="env" title="Environment"><svg><use href="#i-braces"/></svg></a>
+    <a data-k="sk" title="Skills"><svg><use href="#i-book"/></svg></a>
     <span class="sp"></span>
     <a data-k="set" title="Settings"><svg><use href="#i-gear"/></svg></a>
   </nav>
@@ -1131,6 +1152,137 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <header><h3>Delete GITHUB_TOKEN?</h3></header>
     <div class="bd">Removes GITHUB_TOKEN and its value in the encrypted secret store. claude-a3f9c1 uses it and loses it when it is recreated.</div>
     <footer><span class="btn">Cancel</span><span class="btn dsolid">Delete</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5i SKILLS -->
+<section class="screen" id="sk" data-note="Skills (rail, after Environment; book icon): the store of agent skills (SKILL.md files). A table like Secrets and Environment: a checkbox column (bulk delete), Name (mono), Description, Source (a chip: the catalog source's name, Custom, Imported, or Source removed when its catalog was removed), Default (a switch, saves at once: every sandbox gets it unless it unticks it), then Update (an accent chip, only when the last Refresh found a newer catalog version; it opens a preview and replaces on confirm), Edit and Delete (danger confirm). Toolbar: Refresh (fetches every enabled catalog and checks installed catalog skills for updates; shows a spinner while it runs, it can take a while), Catalogs (the sources sheet, 5l), New skill (the editor, 5k), Add skills (the sheet, 5j). Empty: what a skill is, with Add skills and New skill.">
+<div class="win" data-rail="sk">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Skills</h2><span class="sub">5 skills · 2 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs</span><span class="btn">New skill</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add skills</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:20%"><col style="width:37.5%"><col style="width:14%"><col style="width:8%"><col style="width:18%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">code-review</td><td><span class="desc">Review a diff for bugs, risky changes and missing tests</span></td><td><span class="chip">Nanosandbox</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="chip up">Update</span><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">pdf</td><td><span class="desc">Read, split and fill PDF files</span></td><td><span class="chip">Public</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">release-notes</td><td><span class="desc">Write release notes from the merged pull requests</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sql-style</td><td><span class="desc">Our SQL conventions for migrations</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">k8s-debug</td><td><span class="desc">Find why a pod does not start</span></td><td><span class="chip gone">Source removed</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5j SKILLS · ADD SKILLS -->
+<section class="screen" id="sk-add" data-note="Add skills (nsb-skill-add-sheet, a kit side sheet): a search box over all three tabs, tabs Installed / Catalog / Import (each with its count). Ticks are kept across tabs and searches; the footer button says how many: Add skill (1), Add N skills, off at 0. Catalog: a source filter (All sources + each enabled catalog), each row with its source chip (the same name in two catalogs is two rows); a row the store has shows Installed and has no tick. Offline: Catalog from <date> — offline above the list, the cached rows still listed. Import: Choose file / Choose folder, the SKILL.md files found (one that can't be imported shows its reason in red and has no tick), the note Only SKILL.md is used. Add makes one call; one notification: Added N skills, or a warning naming each failed skill and its reason. The sheet closes only when all were added; failed ones stay ticked.">
+<div class="win" data-rail="sk">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Skills</h2><span class="sub">5 skills · 2 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs</span><span class="btn">New skill</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add skills</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:20%"><col style="width:37.5%"><col style="width:14%"><col style="width:8%"><col style="width:18%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">code-review</td><td><span class="desc">Review a diff for bugs, risky changes and missing tests</span></td><td><span class="chip">Nanosandbox</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="chip up">Update</span><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">pdf</td><td><span class="desc">Read, split and fill PDF files</span></td><td><span class="chip">Public</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">release-notes</td><td><span class="desc">Write release notes from the merged pull requests</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sql-style</td><td><span class="desc">Our SQL conventions for migrations</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">k8s-debug</td><td><span class="desc">Find why a pod does not start</span></td><td><span class="chip gone">Source removed</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim side-scrim"><div class="sidesheet wide">
+    <header><h3>Add skills</h3><span class="ib" title="Close"><svg class="b"><use href="#b-x"/></svg></span></header>
+    <div class="sub">Add skills to the store; choose them per sandbox later</div>
+    <div class="bd">
+      <span class="field" style="min-width:0;display:flex;align-items:center;gap:6px"><svg class="b s"><use href="#b-search"/></svg>Search skills…</span>
+      <div class="tabs"><span>Installed<span class="n">5</span></span><span class="on">Catalog<span class="n">48</span></span><span>Import<span class="n">1</span></span></div>
+      <div class="filt"><span>Source</span><span class="field">All sources <svg class="b s"><use href="#b-chev"/></svg></span></div>
+      <div class="skl">
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">brainstorming</span><span class="d">Turn a rough idea into a design before coding</span></div><span class="chip">Nanosandbox</span></div>
+        <div class="it dis"><span class="cbx"></span><div class="lab"><span class="nm">code-review</span><span class="d">Review a diff for bugs, risky changes and missing tests</span></div><span class="chip">Installed</span><span class="chip">Nanosandbox</span></div>
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">docx</span><span class="d">Create and edit Word documents</span></div><span class="chip">Public</span></div>
+        <div class="it"><span class="cbx"></span><div class="lab"><span class="nm">docx</span><span class="d">Our Word templates and house style</span></div><span class="chip">Team skills</span></div>
+        <div class="it"><span class="cbx"></span><div class="lab"><span class="nm">frontend-design</span><span class="d">Distinctive, production-grade web interfaces</span></div><span class="chip">Public</span></div>
+      </div>
+    </div>
+    <div class="sfoot"><span class="btn ghost">Cancel</span><span class="btn primary">Add 3 skills</span></div>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5k SKILLS · EDIT SKILL -->
+<section class="screen" id="sk-edit" data-note="New skill / Edit (nsb-skill-dialog, a kit dialog): Name (lowercase letters, digits and -, 1-64; it becomes the skill's folder in the sandbox; unique), Description (what the agent sees to decide), When to use, Allowed tools (comma separated; a caution: tools listed here run without asking in Claude), Paths (comma separated globs it attaches to), the SKILL.md body (several lines) and Default for all sandboxes. Editing a catalog skill warns first: Saving turns this into your own skill; it will no longer get catalog updates. Save is off while a field is invalid, and an edit that changes nothing saves nothing.">
+<div class="win" data-rail="sk">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Skills</h2><span class="sub">5 skills · 2 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs</span><span class="btn">New skill</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add skills</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:20%"><col style="width:37.5%"><col style="width:14%"><col style="width:8%"><col style="width:18%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">code-review</td><td><span class="desc">Review a diff for bugs, risky changes and missing tests</span></td><td><span class="chip">Nanosandbox</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="chip up">Update</span><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">pdf</td><td><span class="desc">Read, split and fill PDF files</span></td><td><span class="chip">Public</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">release-notes</td><td><span class="desc">Write release notes from the merged pull requests</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sql-style</td><td><span class="desc">Our SQL conventions for migrations</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">k8s-debug</td><td><span class="desc">Find why a pod does not start</span></td><td><span class="chip gone">Source removed</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim" style="padding-top:24px"><div class="dlg" style="width:640px">
+    <header><h3>Edit code-review</h3><p>A SKILL.md the agent reads when the task matches its description.</p></header>
+    <div class="bd">
+      <div class="warnbox">Saving turns this into your own skill; it will no longer get catalog updates.</div>
+      <div class="row"><div class="lab"><label>Name</label><span class="help">Lowercase letters, digits and -; its folder in the sandbox</span></div><span class="field mono">code-review</span></div>
+      <div class="row"><div class="lab"><label>Description</label><span class="help">What the agent reads to decide to use it</span></div><span class="field">Review a diff for bugs, risky changes…</span></div>
+      <div class="row"><div class="lab"><label>When to use</label><span class="help">Optional</span></div><span class="field">Before opening a pull request</span></div>
+      <div class="row"><div class="lab"><label>Allowed tools</label><span class="help caution">Tools listed here run without asking in Claude.</span></div><span class="field mono">Read, Grep</span></div>
+      <div class="row"><div class="lab"><label>Paths</label><span class="help">Globs it attaches to, comma separated</span></div><span class="field mono">src/**</span></div>
+      <div class="row top"><div class="lab"><label>Body</label><span class="help">The SKILL.md text (Markdown)</span></div><span class="field mono ml big"># Code review<br>1. Read the diff…</span></div>
+      <div class="row"><div class="lab"><label>Default for all sandboxes</label><span class="help">Every sandbox gets it unless it unticks it</span></div><span><span class="tog on"></span></span></div>
+    </div>
+    <footer><span class="btn">Cancel</span><span class="btn primary">Save</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5l SKILLS · CATALOGS -->
+<section class="screen" id="sk-cat" data-note="Catalogs (nsb-skill-catalogs, a kit side sheet from the Skills toolbar): one row per catalog source, built-ins first (Nanosandbox, Public; they can be switched off, never removed), then yours in the order added: name, URL (mono), N skills or the last error (red), the enabled switch (instant), Remove for your own (asks first; installed skills stay and show Source removed). Add catalog opens Name + URL (https://, or http:// for localhost only; checked while typing) and Save, which fetches the list once: Catalog <name> added — N skills, or the reason under the field and nothing saved.">
+<div class="win" data-rail="sk">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Skills</h2><span class="sub">5 skills · 2 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs</span><span class="btn">New skill</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add skills</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:20%"><col style="width:37.5%"><col style="width:14%"><col style="width:8%"><col style="width:18%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">code-review</td><td><span class="desc">Review a diff for bugs, risky changes and missing tests</span></td><td><span class="chip">Nanosandbox</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="chip up">Update</span><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">pdf</td><td><span class="desc">Read, split and fill PDF files</span></td><td><span class="chip">Public</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">release-notes</td><td><span class="desc">Write release notes from the merged pull requests</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sql-style</td><td><span class="desc">Our SQL conventions for migrations</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">k8s-debug</td><td><span class="desc">Find why a pod does not start</span></td><td><span class="chip gone">Source removed</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim side-scrim"><div class="sidesheet">
+    <header><h3>Catalogs</h3><span class="ib" title="Close"><svg class="b"><use href="#b-x"/></svg></span></header>
+    <div class="sub">Where Add skills finds skills</div>
+    <div class="bd">
+      <div class="catl">
+        <div class="it"><div class="lab"><span class="nm">Nanosandbox</span><span class="u">https://raw.githubusercontent.com/…/skills-local.json</span><span class="c">12 skills</span></div><span class="tog on"></span></div>
+        <div class="it"><div class="lab"><span class="nm">Public</span><span class="u">https://openskills.space/api/skills</span><span class="c">36 skills</span></div><span class="tog on"></span></div>
+        <div class="it"><div class="lab"><span class="nm">Team skills</span><span class="u">https://skills.example.com/index.json</span><span class="c e">Could not reach skills.example.com</span></div><span class="tog on"></span><span class="btn ghost danger" style="padding:3px 8px;font-size:11.5px">Remove</span></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add catalog</span></div>
+    </div>
   </div></div>
   <div slot="status"></div>
 </div>
