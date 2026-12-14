@@ -117,6 +117,12 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .side .fr .M{color:var(--warn);font-weight:600}.side .fr .A{color:var(--ok);font-weight:600}
 .side .diffprev{margin:4px 0 6px;font:11.5px/1.55 var(--mono);background:var(--bg-term);border:1px solid var(--border-subtle);border-radius:8px;padding:8px 10px;color:var(--text-subtle);white-space:pre;overflow:hidden}
 .side .diffprev .h{color:var(--text-muted)}.side .diffprev .pl{color:var(--ok)}.side .diffprev .mi{color:var(--err)}
+/* Sandbox panel Skills section (3f, 3g): rows below Changed files, the staged bar, Restart to load changes */
+.side .sks{display:flex;flex-direction:column}.side .sks .it{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid var(--border-subtle);min-width:0;font-size:12px}.side .sks .it:first-child{border-top:0}
+.side .sks .it .cbx{margin:0;flex:none}.side .sks .it .nm{font:12px var(--mono);color:var(--text);white-space:nowrap}.side .sks .it .d{flex:1;min-width:0;color:var(--text-muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side .secthd .btn.ghost{margin-left:auto;padding:3px 8px;font-size:11.5px;border-color:transparent;background:transparent}
+.side .pend .btn.primary{color:#1a0a0c}
+.newsk .it .chip{margin-left:4px}
 .side .bar{margin-top:auto;padding:10px 8px;border-top:1px solid var(--border-subtle);display:flex;gap:6px;background:var(--bg-header)}.side .bar .btn{flex:1 1 auto;justify-content:center;padding:5px 8px}
 .files div{font:11.5px var(--mono);display:flex;gap:8px;padding:2px 0;color:var(--text-subtle)}
 .files .M{color:var(--warn)}.files .A{color:var(--ok)}.files .D{color:var(--err)}
@@ -366,6 +372,8 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="new-invalid">3b · Invalid field</button>
   <button data-s="new-env">3c · Environment picker</button>
   <button data-s="panel-env">3d · Sandbox Env sheet</button>
+  <button data-s="panel-skills">3f · Sandbox panel: Skills</button>
+  <button data-s="panel-skills-restart">3g · Restart to load skills</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -892,7 +900,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
-<section class="screen" id="new-env" data-note="The sandbox picker (nsb-entry-picker) in the New sandbox sheet (its Environment row, the sheet scrolled down) and the sandbox panel's Env sheet (1d): two groups, Secrets then Environment, under a heading row per group (Name · Variable · Value, muted 11 px like the app's other tables), each store entry a row: a checkbox (the kit's nsb-checkbox; its column, the group title and the table share one left edge, the New … buttons end on the table's right edge), Name, Variable (mono), the value (mono) (Environment: shown; Secrets: the mask, or Value missing in red) and a default tag for a default for all sandboxes. Defaults start ticked; unticking one leaves it out of this sandbox only. A sandbox gets one entry per variable: ticking an entry unticks any other entry that sets the same variable here (a default is left out, a pick dropped) and says so under it: Replaces personal-openai for this sandbox. Each group head says how many are used (2 of 3) and has New secret / New variable: the store dialog (5g) opens, and the new entry is saved to its store and ticked for this sandbox. An empty group says No secrets yet. / No variables yet. Env file is its own row under the groups (label and help left, Load .env file right): it keeps the sandbox's env file (read when it starts; the row then shows its path and Remove). The sheet's row is named Secrets &amp; variables (the groups keep their titles Secrets and Environment). The sheet's fields scroll inside it; the /add line and the buttons stay in view under them. Create sends the picks: entry ids only, never a value.">
+<section class="screen" id="new-env" data-note="The sandbox picker (nsb-entry-picker) in the New sandbox sheet (its Environment row, the sheet scrolled down) and the sandbox panel's Env sheet (1d): two groups, Secrets then Environment, under a heading row per group (Name · Variable · Value, muted 11 px like the app's other tables), each store entry a row: a checkbox (the kit's nsb-checkbox; its column, the group title and the table share one left edge, the New … buttons end on the table's right edge), Name, Variable (mono), the value (mono) (Environment: shown; Secrets: the mask, or Value missing in red) and a default tag for a default for all sandboxes. Defaults start ticked; unticking one leaves it out of this sandbox only. A sandbox gets one entry per variable: ticking an entry unticks any other entry that sets the same variable here (a default is left out, a pick dropped) and says so under it: Replaces personal-openai for this sandbox. Each group head says how many are used (2 of 3) and has New secret / New variable: the store dialog (5g) opens, and the new entry is saved to its store and ticked for this sandbox. An empty group says No secrets yet. / No variables yet. Env file is its own row under the groups (label and help left, Load .env file right): it keeps the sandbox's env file (read when it starts; the row then shows its path and Remove). The sheet's row is named Secrets &amp; variables (the groups keep their titles Secrets and Environment). The sheet's fields scroll inside it; the /add line and the buttons stay in view under them. Create sends the picks: entry ids only, never a value. After it the Skills group: the same skill picker as the sandbox panel (3f), every store skill a row (checkbox, name, default chip, description); defaults start ticked and unticking one leaves it out; Add skills adds to the store and ticks them; Create sends the picks. For the oh-my agents it says This agent can't use skills yet.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
@@ -903,6 +911,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <label>Permissions</label><div class="field kf"><span class="v">Ask first</span><svg class="b s"><use href="#b-chev"/></svg></div><p class="fhelp">The agent asks before it edits files or runs commands.</p>
       <label>Credentials</label><div class="creds">Uses <span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span> <span class="muted">saved in the app (Settings → Provider keys)</span></div>
       <label class="top">Secrets &amp; variables</label><div class="picker"><div class="gh">Secrets <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New secret</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">GITHUB_TOKEN</span> <span class="chip">default</span></td><td><span class="mono">GITHUB_TOKEN</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr class="picked"><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">work-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr class="hint"><td></td><td colspan="3">Replaces personal-openai for this sandbox</td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">personal-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="miss"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td></tr></tbody></table><div class="gh">Environment <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New variable</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">NODE_ENV</span> <span class="chip">default</span></td><td><span class="mono">NODE_ENV</span></td><td><span class="mono">development</span></td></tr><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">HTTP_PROXY</span> <span class="chip">default</span></td><td><span class="mono">HTTP_PROXY</span></td><td><span class="mono">http://proxy.internal:3128</span></td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">staging-api</span></td><td><span class="mono">API_URL</span></td><td><span class="mono">https://staging.internal</span></td></tr></tbody></table><div class="file"><div class="lab"><span>Env file</span><span class="help">Its variables are read when the sandbox starts.</span></div><span class="btn">Load .env file</span></div></div>
+      <label class="top">Skills</label><div class="picker newsk"><div class="gh">Skills <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div><div class="skl"><div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">code-review <span class="chip">default</span></span><span class="d">Review a diff for bugs, risky changes and missing tests</span></div></div><div class="it"><span class="cbx"></span><div class="lab"><span class="nm">release-notes <span class="chip">default</span></span><span class="d">Write release notes from the merged pull requests</span></div></div><div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">pdf</span><span class="d">Read, split and fill PDF files</span></div></div></div></div>
     </div>
     <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
     <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
@@ -924,6 +933,101 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="picker"><div class="gh">Secrets <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New secret</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">GITHUB_TOKEN</span> <span class="chip">default</span></td><td><span class="mono">GITHUB_TOKEN</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr class="picked"><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">work-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="lk"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td></tr><tr class="hint"><td></td><td colspan="3">Replaces personal-openai for this sandbox</td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">personal-openai</span></td><td><span class="mono">OPENAI_API_KEY</span></td><td><span class="miss"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td></tr></tbody></table><div class="gh">Environment <span class="n">2 of 3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>New variable</span></div><table><colgroup><col style="width:24px"><col style="width:40%"><col style="width:30%"><col></colgroup><thead><tr><th></th><th>Name</th><th>Variable</th><th>Value</th></tr></thead><tbody><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">NODE_ENV</span> <span class="chip">default</span></td><td><span class="mono">NODE_ENV</span></td><td><span class="mono">development</span></td></tr><tr><td class="pk"><span class="cbx on"><svg><use href="#b-check"/></svg></span></td><td><span class="nm">HTTP_PROXY</span> <span class="chip">default</span></td><td><span class="mono">HTTP_PROXY</span></td><td><span class="mono">http://proxy.internal:3128</span></td></tr><tr><td class="pk"><span class="cbx"></span></td><td><span class="nm">staging-api</span></td><td><span class="mono">API_URL</span></td><td><span class="mono">https://staging.internal</span></td></tr></tbody></table><div class="file"><div class="lab"><span>Env file</span><span class="help mono">~/devdone-labs/nanosandbox/.env</span></div><span class="btn">Remove</span></div></div>
     </div>
   </div></div>
+</div>
+</section>
+
+<!-- 3f SANDBOX PANEL · SKILLS -->
+<section class="screen" id="panel-skills" data-note="The sandbox panel's Skills section, below Changed files (nsb-sandbox-skills around the shared picker nsb-skill-picker): the cap Skills with the number of skills the sandbox uses, Add skills (the Add skills sheet in sandbox mode: adds to the store if needed, then ticks them here), and one row per store skill: a checkbox (ticked = the sandbox uses it: a default not unticked, or picked), the name (mono), a default chip for a default for all sandboxes, the description (muted, cut). Unticking a default leaves it out of this sandbox only. Ticks are staged, not saved: the bar N changes not applied with Discard (back to what the sandbox has) and Apply (writes the skill files into the sandbox now). The bar also shows when a skill it uses was edited in the store since it was applied. A sandbox created outside the app lists its skill files read-only, Set by sandbox.yml; an agent without skill files (oh-my-*) says This agent can't use skills yet and the boxes are off. The Sandboxes drawer has the same section as its Skills tab; the New sandbox sheet has the picker as its Skills group (3c).">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the supervisor client
+<span class="g">●</span> Update(client.rs)
+  <span class="d">⎿  Updated with 18 additions, 3 removals</span>
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More: Restart, Stop, Kill, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">nanosandbox · <span class="chip br">⎇ nanosb/a3f9c1</span></div>
+            <div class="counts"><span class="chip">Env 4</span><span class="chip">MCP 2</span><span class="chip">Snapshots 2</span></div>
+          </div>
+          <div class="body">
+            <div class="secthd"><span class="cap">Changed files</span><span class="n">2</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span></div>
+            </div>
+            <div class="secthd" style="margin-top:8px"><span class="cap">Skills</span><span class="n">2</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div class="sks">
+              <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">code-review</span><span class="chip">default</span><span class="d">Review a diff for bugs, risky changes</span></div>
+              <div class="it"><span class="cbx"></span><span class="nm">release-notes</span><span class="chip">default</span><span class="d">Write release notes from merged PRs</span></div>
+              <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">pdf</span><span class="d">Read, split and fill PDF files</span></div>
+              <div class="it"><span class="cbx"></span><span class="nm">sql-style</span><span class="d">Our SQL conventions for migrations</span></div>
+            </div>
+            <div class="pend" role="status"><svg class="b s"><use href="#b-dot"/></svg><span class="msg">2 changes not applied</span><span class="btn">Discard</span><span class="btn primary">Apply</span></div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span><span class="btn"><svg class="b"><use href="#b-term"/></svg>Shell</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3g SANDBOX PANEL · RESTART TO LOAD SKILLS -->
+<section class="screen" id="panel-skills-restart" data-note="Apply on a running sandbox writes the files, then asks (the kit nsb-dialog): Restart claude-a3f9c1 to load 2 skill changes? The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost. Later keeps it running and the section says Restart to load changes with Restart until the sandbox next starts; Restart now runs the panel's Restart (the pane shows its steps and the agent resumes). A stopped sandbox gets no dialog: Skills saved — loads on next start (a notification). A write that fails leaves the last applied skills in force: a dialog names the error and offers Recreate (the sandbox's Recreate) or Cancel.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the supervisor client
+<span class="g">●</span> Update(client.rs)
+  <span class="d">⎿  Updated with 18 additions, 3 removals</span>
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More: Restart, Stop, Kill, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">nanosandbox · <span class="chip br">⎇ nanosb/a3f9c1</span></div>
+            <div class="counts"><span class="chip">Env 4</span><span class="chip">MCP 2</span><span class="chip">Snapshots 2</span></div>
+          </div>
+          <div class="body">
+            <div class="secthd"><span class="cap">Changed files</span><span class="n">2</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span></div>
+            </div>
+            <div class="secthd" style="margin-top:8px"><span class="cap">Skills</span><span class="n">2</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div class="sks">
+              <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">code-review</span><span class="chip">default</span><span class="d">Review a diff for bugs, risky changes</span></div>
+              <div class="it"><span class="cbx"></span><span class="nm">release-notes</span><span class="chip">default</span><span class="d">Write release notes from merged PRs</span></div>
+              <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">pdf</span><span class="d">Read, split and fill PDF files</span></div>
+              <div class="it"><span class="cbx"></span><span class="nm">sql-style</span><span class="d">Our SQL conventions for migrations</span></div>
+            </div>
+            <div class="pend" role="status"><svg class="b s"><use href="#b-dot"/></svg><span class="msg">Restart to load changes</span><span class="btn">Restart</span></div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span><span class="btn"><svg class="b"><use href="#b-term"/></svg>Shell</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg">
+    <header><h3>Restart claude-a3f9c1 to load 2 skill changes?</h3></header>
+    <div class="bd">The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost.</div>
+    <footer><span class="btn">Later</span><span class="btn primary">Restart now</span></footer>
+  </div></div>
+  <div slot="status"></div>
 </div>
 </section>
 

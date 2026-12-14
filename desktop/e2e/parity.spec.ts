@@ -265,6 +265,8 @@ test.describe("parity", () => {
     ["new-env", "new-env-sketch.png"],
     ["new-res", "new-res-sketch.png"],
     ["panel-env", "panel-env-sketch.png"],
+    ["panel-skills", "panel-skills-sketch.png"],
+    ["panel-skills-restart", "panel-skills-restart-sketch.png"],
     ["pal", "pal-sketch.png"],
     ["first", "first-sketch.png"]
   ];
