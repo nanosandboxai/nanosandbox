@@ -523,7 +523,14 @@ fn run_agent(ty: &str) {
     c.ok(
         "the agent user can edit the project and commit",
         rc == "0" && out.contains("agent-edit"),
-        || format!("rc={rc}\n{out}"),
+        || {
+            let d = sh(
+                &tw,
+                "id developer; pwd; ls -lan /home/developer | head -20; ls -lan /home/developer/.git | head; \
+                 tr '\\0' ' ' < /proc/1/cmdline; echo; md5sum /.nanosb/exec-agent",
+            );
+            format!("rc={rc}\n{out}\n--- workspace:\n{}{}", d.out, d.err)
+        },
     );
     for (cmd, needle) in a.commands {
         let (out, rc) = as_agent_user(&tw, cmd);
