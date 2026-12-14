@@ -165,9 +165,9 @@ list (at most 5 MiB) in either shape the built-ins use:
 
 Every skill file is fetched under the same URL rule as the catalog
 (`https://`, or `http://` only on `localhost` / `127.0.0.1`); any other URL
-is refused for that skill. A `sourceUrl` is fetched directly only when it is
-an `https://raw.githubusercontent.com/….md` file; GitHub tree, blob and
-repository URLs are turned into `raw.githubusercontent.com` files. A `path`
+is refused for that skill. A `sourceUrl` ending in `.md` is fetched directly
+(on any host but `github.com`); GitHub tree, blob and repository URLs are
+turned into `raw.githubusercontent.com` files. A `path`
 is resolved (`..` included) and must stay on the base URL's host.
 
 Entries without a `name` are ignored; anything else is refused when the

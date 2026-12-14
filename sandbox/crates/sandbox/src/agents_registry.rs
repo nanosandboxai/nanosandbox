@@ -827,10 +827,10 @@ fn fetch_public_skill_markdown(
     timeout_secs: u64,
 ) -> Result<String, String> {
     let url = check_fetch_url(source_url)?;
-    if url.scheme() == "https"
-        && url.host_str() == Some("raw.githubusercontent.com")
-        && url.path().ends_with(".md")
-    {
+    // A markdown file anywhere but github.com (raw.githubusercontent.com or
+    // a custom catalog's own host) is fetched as is; github.com pages are
+    // rewritten to raw files below.
+    if url.host_str() != Some("github.com") && url.path().ends_with(".md") {
         return fetch_text(url.as_str(), timeout_secs);
     }
 
@@ -1580,26 +1580,34 @@ Use conventional commits.
             assert!(err.contains("Refused"), "{url}: {err}");
         }
 
-        // Containing `raw.githubusercontent.com` is not enough: a local
-        // server's `.md` sourceUrl is not fetched (no request at all).
+        // A direct `.md` sourceUrl on a host other than GitHub that passes
+        // the rule (here a local server) is fetched as is and parsed.
         let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let server = serve_counted(
             vec![(
-                "/raw.githubusercontent.com.md",
-                "# Not\n\nfetched".to_string(),
+                "/tdd/SKILL.md",
+                "---\nname: tdd\ndescription: d\n---\n\n# TDD\n\nfrom a custom host".to_string(),
             )],
             hits.clone(),
         );
         let item = CatalogSkill {
-            name: "x".into(),
+            name: "tdd".into(),
             description: String::new(),
             tags: vec![],
             source: "c".into(),
-            url: Some(format!("{server}/raw.githubusercontent.com.md")),
+            url: Some(format!("{server}/tdd/SKILL.md")),
             local_path: None,
         };
+        let skill = client.fetch_catalog_skill(&item).unwrap();
+        assert!(skill.content.contains("from a custom host"));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // A non-`.md` URL on another host is not guessed at (no request).
+        let item = CatalogSkill {
+            url: Some(format!("{server}/tdd")),
+            ..item
+        };
         assert!(client.fetch_catalog_skill(&item).is_err());
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // A base_url outside the rule is refused for `path` entries.
         let client = AgentsRegistryClient::online_only().with_sources(vec![custom(

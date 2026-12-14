@@ -1270,7 +1270,9 @@ first, then custom sources in the order added.
 - **Built-ins** `nanosandbox` ("Nanosandbox": the local registry index and
   the hosted `skills-local.json`) and `public` ("Public",
   `openskills.space`): their URLs come from the runtime (the
-  `NANOSB_SKILLS_*` overrides apply). They can be switched off but never
+  `NANOSB_SKILLS_*` and `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` overrides apply;
+  skill files are read only from `https://`, or `http://` on
+  `localhost` / `127.0.0.1`). They can be switched off but never
   edited or removed; `settings.json` `skills.catalogs` stores only their
   switch (`{id, enabled, builtin: true}`).
 - **Custom sources** (`skills.catalogs` `{id, name, url, base_url?,
@@ -1285,8 +1287,9 @@ first, then custom sources in the order added.
   (at most 5 MiB; entries without a name are ignored). No auth headers.
   Each skill file it lists is fetched under the same URL rule (the
   sandbox crate refuses any other `sourceUrl`, base URL or resolved
-  `path`; a `path` stays on its base's host, and a `sourceUrl` is fetched
-  directly only as an `https://raw.githubusercontent.com/….md` file).
+  `path`; a `path` stays on its base's host, and a `sourceUrl` ending in
+  `.md` is fetched directly on any host but `github.com`, whose pages are
+  rewritten to raw files).
 - `skill_catalog_save(CatalogSourceInput { id, name, url, base_url })`
   adds (`id: null`) or edits a custom source: the fields are checked, then
   the list is fetched once; a fetch or parse error is returned and nothing
