@@ -248,6 +248,7 @@ pub fn run() {
             commands::skills::skills_add,
             commands::skills::skills_import_scan,
             commands::skills::skill_update,
+            commands::skills::skill_update_preview,
             commands::skills::skill_catalogs,
             commands::skills::skill_catalog_save,
             commands::skills::skill_catalog_set_enabled,

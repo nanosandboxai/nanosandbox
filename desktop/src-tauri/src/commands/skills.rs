@@ -62,6 +62,17 @@ pub struct SkillDetail {
     pub paths: Vec<String>,
 }
 
+/// A catalog skill's current version, fetched without installing it (the
+/// Update dialog's preview).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SkillUpdatePreview {
+    /// The whole `SKILL.md` as an Update would store it.
+    pub body: String,
+    /// Its sha256 (what `content_hash` would become).
+    pub content_hash: String,
+}
+
 /// What deleting a skill changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -705,15 +716,17 @@ pub fn import_scan(
     Ok(out)
 }
 
-/// Download catalog skill `id` again and replace its content (same id and
-/// default). Refused when its catalog source was removed or is off.
-pub fn update(
+/// Catalog skill `id`'s current version from its source: the entry, the
+/// source id, the catalog's url for it and the downloaded definition.
+/// Refused when it is not a catalog skill, or its source was removed, is
+/// off, no longer lists it or can't be reached.
+fn fetch_current(
     settings: &SettingsStore,
     home: &Path,
     base: &AgentsRegistryClient,
     id: &str,
     now: u64,
-) -> Result<SkillEntry, ApiError> {
+) -> Result<(String, Option<String>, SkillDef), ApiError> {
     let conflict = |m: String| ApiError::new(ApiErrorCode::Conflict, m);
     let entry = skill_store::list(settings)
         .into_iter()
@@ -751,16 +764,42 @@ pub fn update(
         .find(|s| s.name == entry.name && s.source == cat)
         .ok_or_else(|| conflict(format!("{} is no longer in the catalog", entry.name)))?;
     let def = fetch(&client, skill).map_err(conflict)?;
+    Ok((cat, skill.url.clone(), def))
+}
+
+/// Download catalog skill `id` again and replace its content (same id and
+/// default). Refused when its catalog source was removed or is off.
+pub fn update(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+    id: &str,
+    now: u64,
+) -> Result<SkillEntry, ApiError> {
+    let (cat, url, def) = fetch_current(settings, home, base, id, now)?;
     skill_store::replace_def(
         settings,
         home,
         id,
         def,
-        SkillSource::Catalog {
-            catalog: cat,
-            url: skill.url.clone(),
-        },
+        SkillSource::Catalog { catalog: cat, url },
     )
+}
+
+/// Catalog skill `id`'s current `SKILL.md` and its hash, fetched like
+/// [`update`] but never stored.
+pub fn update_preview(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+    id: &str,
+    now: u64,
+) -> Result<SkillUpdatePreview, ApiError> {
+    let (_, _, def) = fetch_current(settings, home, base, id, now)?;
+    Ok(SkillUpdatePreview {
+        body: skill_store::rendered_text(&def)?,
+        content_hash: skill_store::rendered_hash(&def)?,
+    })
 }
 
 // ── Catalog sources ───────────────────────────────────────────────────────
@@ -1059,6 +1098,24 @@ pub async fn skill_update(app: AppHandle, id: String) -> Result<SkillEntry, ApiE
             settings_changed(&app);
         }
         result
+    })
+    .await
+}
+
+/// Catalog skill `id`'s current version, not installed ([`update_preview`]).
+#[tauri::command]
+pub async fn skill_update_preview(
+    app: AppHandle,
+    id: String,
+) -> Result<SkillUpdatePreview, ApiError> {
+    blocking(move || {
+        update_preview(
+            &app.state::<SettingsStore>(),
+            &home(),
+            &AgentsRegistryClient::load_default(),
+            &id,
+            now_ms(),
+        )
     })
     .await
 }

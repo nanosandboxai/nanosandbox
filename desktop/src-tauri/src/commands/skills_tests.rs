@@ -396,6 +396,18 @@ fn update_available_when_hash_differs() {
     let list = catalog(&settings, home, &c, false, NOW + 2 * HOUR_MS);
     assert!(list.items[0].update_available);
 
+    // The preview shows the new content and stores nothing.
+    let preview = update_preview(&settings, home, &c, &installed.id, NOW + 2 * HOUR_MS).unwrap();
+    assert!(preview.body.contains("v2"));
+    assert!(preview.body.starts_with("---\n") && preview.body.contains("alpha"));
+    assert_ne!(preview.content_hash, installed.content_hash);
+    let before = skill_store::content(home, &installed.id).unwrap();
+    assert!(!before.content.contains("v2"));
+    assert_eq!(
+        skill_store::list(&settings)[0].content_hash,
+        installed.content_hash
+    );
+
     // Update replaces the content and keeps the id; no more offer.
     let updated = update(&settings, home, &c, &installed.id, NOW + 2 * HOUR_MS).unwrap();
     assert_eq!(updated.id, installed.id);
@@ -418,6 +430,8 @@ fn update_available_when_hash_differs() {
     )
     .unwrap();
     let err = update(&settings, home, &c, &custom.id, NOW).unwrap_err();
+    assert_eq!(err.message, "mine is not from a catalog");
+    let err = update_preview(&settings, home, &c, &custom.id, NOW).unwrap_err();
     assert_eq!(err.message, "mine is not from a catalog");
 }
 
@@ -984,6 +998,8 @@ fn removed_source_keeps_installed_skill() {
     );
     assert!(list.items.iter().all(|i| !i.update_available));
     let err = update(&settings, home, &c, &one.id, NOW + HOUR_MS).unwrap_err();
+    assert_eq!(err.message, "The catalog of one was removed");
+    let err = update_preview(&settings, home, &c, &one.id, NOW + HOUR_MS).unwrap_err();
     assert_eq!(err.message, "The catalog of one was removed");
     assert!(skill_store::content(home, &one.id)
         .unwrap()

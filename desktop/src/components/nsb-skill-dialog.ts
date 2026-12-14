@@ -4,7 +4,7 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { RULES, fieldRules, problem } from "../validation";
-import { skillGet, skillSave } from "../ipc/skills";
+import { skillGet, skillSave, skillSetDefault } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import type { SkillInput } from "../ipc/bindings/SkillInput";
 import { SKILLS_SOURCE, inputChanged, joinList, splitList } from "../skills";
@@ -61,8 +61,9 @@ function toInput(f: Form): SkillInput {
  * them without asking), Paths (comma separated globs), the SKILL.md body
  * and *Default for all sandboxes*. Editing a catalog skill warns that
  * saving makes it the user's own (no more catalog updates), and an edit
- * that changes nothing calls nothing (so it stays a catalog skill). It
- * saves through `skill_save`; on success it closes, notifies and fires
+ * that changes nothing calls nothing (so it stays a catalog skill); one
+ * that changes only the default calls `skill_set_default` (it stays a
+ * catalog skill too). Anything else saves through `skill_save`; on success it closes, notifies and fires
  * `nsb-skill-saved`; a refusal stays inside it.
  */
 export class NsbSkillDialog extends LitElement {
@@ -158,7 +159,9 @@ export class NsbSkillDialog extends LitElement {
     }
     this.busy = true;
     try {
-      const entry = await skillSave(input);
+      // Only the default changed: no save, so a catalog skill keeps its source.
+      const defaultOnly = this.was !== null && input.id !== null && !inputChanged({ ...this.was, default: input.default }, input);
+      const entry = defaultOnly && input.id !== null ? await skillSetDefault(input.id, input.default) : await skillSave(input);
       this.open = false;
       notify({ tone: "success", title: `${entry.name} ${input.id === null ? "added" : "saved"}`, source: SKILLS_SOURCE });
       this.dispatchEvent(new CustomEvent<SkillSavedDetail>("nsb-skill-saved", { detail: { entry }, bubbles: true, composed: true }));

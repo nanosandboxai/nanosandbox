@@ -374,6 +374,11 @@ pub fn rendered_hash(def: &SkillDef) -> Result<String, ApiError> {
     Ok(sha256_hex(&render(def)?))
 }
 
+/// The `SKILL.md` text `def` would be stored as.
+pub fn rendered_text(def: &SkillDef) -> Result<String, ApiError> {
+    Ok(String::from_utf8_lossy(&render(def)?).into_owned())
+}
+
 /// Write `def` for skill `id` (a new one when `None`) and its entry; the
 /// content file first, put back as it was when `settings.json` can't be
 /// saved. `source` is the new skill's; for an edit, `None` keeps it (a

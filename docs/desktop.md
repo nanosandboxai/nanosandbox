@@ -1253,6 +1253,10 @@ async runtime, as catalog calls are blocking network I/O):
   the folder's; other files next to it are ignored. `error` names a file
   that can't be read or parsed, is over 252 KiB, has an invalid name, or is
   already installed.
+- `skill_update_preview(id)` → `SkillUpdatePreview { body, content_hash }`:
+  the catalog skill's current `SKILL.md` as an Update would store it,
+  fetched with the same source lookup, URL rules and cache as
+  `skill_update`, with the same refusals, but never stored.
 - `skill_update(id)` downloads a catalog skill again and replaces its
   content, keeping its id and default ("<name> is not from a catalog" for
   any other; "The catalog of <name> was removed" / "… is switched off"
@@ -1281,19 +1285,20 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   of updates), or a warning when a source could not be reached. The page
   reads the cached catalog on open, so *Update* chips from the last Refresh
   show without fetching.
-- **Update** (an interactive chip) opens a dialog with the catalog's
-  description of the new version; **Update** there calls `skill_update` and
-  replaces the skill (same id and default). The dialog shows the catalog
-  entry's description, not the new `SKILL.md` text: no command returns a
-  catalog skill's content without installing it.
+- **Update** (an interactive chip) opens a dialog that fetches the new
+  version with `skill_update_preview` (not installed) and shows its whole
+  `SKILL.md` (monospace, scrolling); **Update** there calls `skill_update`
+  and replaces the skill (same id and default). A source that was removed,
+  is off or can't be reached is notified and the dialog closes.
 - **New skill** / *Edit* open the skill editor (`nsb-skill-dialog`): Name
   (`RULES.skillName`), Description, When to use, Allowed tools (comma
   separated; caution "Tools listed here run without asking in Claude."),
   Paths (comma separated globs), Body (the Markdown, several lines) and
   *Default for all sandboxes*. Editing a catalog skill says "Saving turns
-  this into your own skill; it will no longer get catalog updates." first,
-  and an edit that changes nothing calls nothing (the skill stays a catalog
-  skill). `skill_save`'s refusal (a taken name, a file over 252 KiB) stays in
+  this into your own skill; it will no longer get catalog updates." first;
+  an edit that changes nothing calls nothing and one that changes only the
+  default calls `skill_set_default` (either way it stays a catalog skill);
+  any other change saves through `skill_save`. `skill_save`'s refusal (a taken name, a file over 252 KiB) stays in
   the dialog.
 - **Add skills** opens the Add skills sheet (`nsb-skill-add-sheet`): a
   search box over tabs **Installed** (the store; already there, so no

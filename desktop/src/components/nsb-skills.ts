@@ -3,7 +3,8 @@ import { live } from "lit/directives/live.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { skillCatalogs, skillDelete, skillSetDefault, skillUpdate, skillsCatalog, skillsList } from "../ipc/skills";
+import { skillCatalogs, skillDelete, skillSetDefault, skillUpdate, skillUpdatePreview, skillsCatalog, skillsList } from "../ipc/skills";
+import type { SkillUpdatePreview } from "../ipc/bindings/SkillUpdatePreview";
 import type { CatalogItem } from "../ipc/bindings/CatalogItem";
 import type { CatalogList } from "../ipc/bindings/CatalogList";
 import type { CatalogSourceEntry } from "../ipc/bindings/CatalogSourceEntry";
@@ -14,6 +15,7 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/switch";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import { drawerStyles } from "./drawer.styles";
@@ -50,8 +52,8 @@ function catalogItemOf(skill: SkillEntry, items: readonly CatalogItem[]): Catalo
  * Description, Source (the catalog's name, Custom, Imported, or "Source
  * removed" when its catalog is gone), Default (a switch that saves at once;
  * a refusal is notified and the switch goes back), then **Update** (when the
- * last Refresh found a newer catalog version: a preview, then it replaces
- * on confirm), Edit (`nsb-skill-dialog`) and Delete (danger confirm) — with
+ * last Refresh found a newer catalog version: the new SKILL.md from
+ * `skill_update_preview`, then `skill_update` replaces it on confirm), Edit (`nsb-skill-dialog`) and Delete (danger confirm) — with
  * bulk delete. Toolbar: Refresh (fetches every enabled catalog and checks
  * for updates; a spinner while it runs), Catalogs (`nsb-skill-catalogs`),
  * New skill and Add skills (`nsb-skill-add-sheet`). Every result is a
@@ -69,6 +71,7 @@ export class NsbSkills extends LitElement {
     switching: { state: true },
     refreshing: { state: true },
     updating: { state: true },
+    preview: { state: true },
     updateBusy: { state: true }
   };
 
@@ -86,6 +89,8 @@ export class NsbSkills extends LitElement {
   refreshing = false;
   /** The skill whose Update preview is open. */
   updating: SkillEntry | null = null;
+  /** The new version of {@link updating} (null while it is fetched). */
+  preview: SkillUpdatePreview | null = null;
   updateBusy = false;
 
   static styles = css`
@@ -177,6 +182,24 @@ export class NsbSkills extends LitElement {
     .preview .lbl {
       font-size: 11.5px;
       color: var(--text-muted);
+    }
+    .preview pre.body {
+      margin: 0;
+      max-height: 320px;
+      overflow: auto;
+      padding: 8px 10px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      background: var(--bg-input);
+      font: 11.5px/1.5 var(--mono);
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .preview .loading {
+      display: flex;
+      justify-content: center;
+      padding: 24px 0;
     }
   `;
 
@@ -280,10 +303,23 @@ export class NsbSkills extends LitElement {
     }
   }
 
+  /** Open Update on `skill` and fetch its new version (not installed); a failure is notified. */
+  async openUpdate(skill: SkillEntry): Promise<void> {
+    this.updating = skill;
+    this.preview = null;
+    try {
+      const preview = await skillUpdatePreview(skill.id);
+      if (this.updating?.id === skill.id) this.preview = preview;
+    } catch (err) {
+      if (this.updating?.id === skill.id) this.updating = null;
+      notifyError(`Could not read the new version of ${skill.name}`, err, { source: SKILLS_SOURCE });
+    }
+  }
+
   /** Replace `skill` with the catalog's version (after the preview). */
   async applyUpdate(): Promise<void> {
     const skill = this.updating;
-    if (!skill || this.updateBusy) return;
+    if (!skill || this.updateBusy || this.preview === null) return;
     this.updateBusy = true;
     try {
       const next = await skillUpdate(skill.id);
@@ -380,7 +416,7 @@ export class NsbSkills extends LitElement {
       <td>
         <span class="rowact">
           ${this.updateAvailable(s)
-            ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => (this.updating = s)}>Update</nsb-chip>`
+            ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => void this.openUpdate(s)}>Update</nsb-chip>`
             : nothing}
           <nsb-icon-button label="Edit ${s.name}" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
           <nsb-icon-button label="Delete ${s.name}" @click=${() => this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
@@ -411,16 +447,17 @@ export class NsbSkills extends LitElement {
 
   private renderUpdate() {
     const s = this.updating;
-    const item = s ? catalogItemOf(s, this.catalog?.items ?? []) : undefined;
     const chip = s ? sourceChip(s, this.catalogs) : null;
     return html`<nsb-dialog class="update" heading=${s ? `Update ${s.name}?` : ""} ?persistent=${this.updateBusy} .open=${live(s !== null)} @close=${(e: Event) => e.target === e.currentTarget && !this.updateBusy && (this.updating = null)}>
       Replaces your copy with the version in ${chip?.label ?? "the catalog"}. Sandboxes that use it load it when their skills are applied.
       <div slot="body" class="preview">
-        <span class="lbl">New description</span>
-        <span>${item?.description ?? ""}</span>
+        <span class="lbl">New SKILL.md</span>
+        ${this.preview === null
+          ? html`<div class="loading"><nsb-progress circular size="16" label="Fetching the new version"></nsb-progress></div>`
+          : html`<pre class="body" tabindex="0" aria-label="New SKILL.md">${this.preview.body}</pre>`}
       </div>
       <nsb-button slot="actions" data-close="cancel" ?disabled=${this.updateBusy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" class="confirm-update" ?loading=${this.updateBusy} @click=${() => void this.applyUpdate()}>Update</nsb-button>
+      <nsb-button slot="actions" variant="filled" class="confirm-update" ?loading=${this.updateBusy} ?disabled=${this.preview === null} @click=${() => void this.applyUpdate()}>Update</nsb-button>
     </nsb-dialog>`;
   }
 

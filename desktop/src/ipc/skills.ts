@@ -11,6 +11,7 @@ import type { SkillDeleteResult } from "./bindings/SkillDeleteResult";
 import type { SkillDetail } from "./bindings/SkillDetail";
 import type { SkillEntry } from "./bindings/SkillEntry";
 import type { SkillInput } from "./bindings/SkillInput";
+import type { SkillUpdatePreview } from "./bindings/SkillUpdatePreview";
 
 // ── the store ───────────────────────────────────────────────────────────
 
@@ -38,6 +39,11 @@ export function skillSetDefault(id: string, on: boolean): Promise<SkillEntry> {
 /** Download catalog skill `id` again and replace its content. */
 export function skillUpdate(id: string): Promise<SkillEntry> {
   return call<SkillEntry>("skill_update", { id });
+}
+
+/** Catalog skill `id`'s current SKILL.md, fetched without installing it (the Update preview). */
+export function skillUpdatePreview(id: string): Promise<SkillUpdatePreview> {
+  return call<SkillUpdatePreview>("skill_update_preview", { id });
 }
 
 // ── the catalog ─────────────────────────────────────────────────────────

@@ -137,6 +137,11 @@ export class SkillsStub {
         this.skills = this.skills.map((s) => (s.id === args.id ? { ...s, default: args.on === true } : s));
         return this.skills.find((s) => s.id === args.id);
       }
+      case "skill_update_preview": {
+        const s = this.skills.find((e) => e.id === args.id);
+        if (!s || s.source.kind !== "catalog") throw err("Conflict", `${s?.name ?? String(args.id)} is not from a catalog`);
+        return { body: `---\nname: ${s.name}\ndescription: ${s.description}\n---\n# ${s.name}\n\nVersion 2: also checks the tests.\n`, content_hash: `${s.content_hash}-2` };
+      }
       case "skill_update": {
         const s = this.skills.find((e) => e.id === args.id);
         if (!s) throw err("NotFound", `skill ${String(args.id)} no longer exists`);

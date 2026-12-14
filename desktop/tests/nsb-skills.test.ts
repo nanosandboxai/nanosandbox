@@ -245,6 +245,22 @@ describe("nsb-skill-dialog", () => {
     expect((save?.[1].input as SkillInput).body).toBe("# Review v2\n");
     expect((save?.[1].input as SkillInput).allowed_tools).toEqual(["Read"]);
   });
+
+  it("a_default_only_change_calls_skill_set_default_and_keeps_the_catalog_source", async () => {
+    const calls = stub({ skill_get: () => DETAIL, skill_save: () => SKILLS[0] });
+    const el = await mountDialog();
+    await el.openEdit("s1");
+    await settle(el);
+    const sw = q<HTMLElement & { checked: boolean }>(el, "nsb-switch")!;
+    sw.checked = false;
+    sw.dispatchEvent(new Event("change"));
+    await settle(el);
+    await el.submit();
+    await settle(el);
+    expect(calls.some(([c]) => c === "skill_save")).toBe(false);
+    expect(calls.find(([c]) => c === "skill_set_default")?.[1]).toEqual({ id: "s1", on: false });
+    expect(el.open).toBe(false);
+  });
 });
 
 describe("nsb-skills", () => {
@@ -274,5 +290,23 @@ describe("nsb-skills", () => {
     sw.dispatchEvent(new Event("change"));
     await settle(el);
     expect(calls.find(([c]) => c === "skill_set_default")?.[1]).toEqual({ id: "s3", on: true });
+  });
+
+  it("update_previews_the_new_content_and_replaces_on_confirm", async () => {
+    const calls = stub({
+      skills_catalog: () => ({ items: ITEMS.map((i) => (i.name === "code-review" ? { ...i, update_available: true } : i)), fetched_ms: 1, offline: false }),
+      skill_update_preview: () => ({ body: "---\nname: code-review\n---\n# Review v2\n", content_hash: "h2" }),
+      skill_update: () => ({ ...SKILLS[0], content_hash: "h2" })
+    });
+    const el = await mountPage();
+    const chip = row(el, "code-review").querySelector<HTMLElement>("nsb-chip.update")!;
+    chip.click();
+    await settle(el);
+    expect(calls.find(([c]) => c === "skill_update_preview")?.[1]).toEqual({ id: "s1" });
+    expect(calls.some(([c]) => c === "skill_update")).toBe(false);
+    expect(q(el, "nsb-dialog.update pre.body")?.textContent).toContain("# Review v2");
+    q<HTMLElement>(el, "nsb-dialog.update nsb-button.confirm-update")!.click();
+    await settle(el);
+    expect(calls.find(([c]) => c === "skill_update")?.[1]).toEqual({ id: "s1" });
   });
 });

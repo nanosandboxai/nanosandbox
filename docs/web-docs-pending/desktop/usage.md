@@ -517,11 +517,11 @@ rows to delete them at once (see *Bulk delete*).
   When to use, Allowed tools (comma separated — tools listed here run
   without asking in Claude), Paths and the Markdown body. Saving a skill
   that came from a catalog makes it your own: it no longer gets catalog
-  updates (the editor says so first; closing without changes keeps it a
-  catalog skill).
+  updates (the editor says so first; closing without changes, or changing
+  only *Default*, keeps it a catalog skill).
 - **Refresh** fetches every catalog again and checks your catalog skills
   for newer versions; a skill with one shows **Update**, which shows the
-  catalog's description and replaces your copy when you confirm.
+  new `SKILL.md` and replaces your copy when you confirm.
 - **Catalogs** lists where skills come from: the built-in *Nanosandbox* and
   *Public* catalogs (they can be switched off) and your own. *Add catalog*
   takes a name and an `https://` URL (`http://` only for `localhost`) of a

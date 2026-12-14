@@ -133,3 +133,15 @@ test("a_catalog_that_cannot_be_fetched_is_not_saved", async ({ page }) => {
   await expect(sheet.getByRole("dialog", { name: "Add catalog" })).toBeVisible();
   await expect(sheet.locator(".item")).toHaveCount(2);
 });
+
+test("update_shows_the_new_skill_md_and_replaces_on_confirm", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await row(view, "code-review").locator("nsb-chip.update").click();
+  const dialog = view.getByRole("dialog", { name: "Update code-review?" });
+  await expect(dialog).toBeVisible();
+  await expect(view.locator("nsb-dialog.update pre.body")).toContainText("Version 2: also checks the tests.");
+  await view.locator("nsb-dialog.update nsb-button.confirm-update").click();
+  await expect(dialog).toBeHidden();
+  await expect(toasts(page)).toContainText("code-review updated");
+});
