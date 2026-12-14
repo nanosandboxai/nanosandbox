@@ -19,6 +19,7 @@ pub mod runtime;
 pub mod sandboxes;
 pub mod secret_store;
 pub mod settings;
+pub mod skills;
 pub mod snapshots;
 pub mod start;
 pub mod volumes;

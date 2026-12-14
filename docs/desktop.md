@@ -198,7 +198,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
-| `skill_store` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, and a sandbox's skills (`effective`) |
+| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_set_default`, `skills_catalog` with the catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`) |
 | `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
@@ -1205,6 +1205,44 @@ same `{picked, excluded}` shape as the Env picks). A damaged or hand-edited
 `skills.entries` item (not a skill, bad id or name, an id or a name listed
 twice) is dropped with a settings notice; `settings_set` can't change
 `skills.entries`.
+
+**Commands** (`desktop/src-tauri/src/commands/skills.rs`; each runs off the
+async runtime, as catalog calls are blocking network I/O):
+
+- `skills_list`, `skill_get` (`SkillDetail`: the entry plus `body`,
+  `when_to_use`, `allowed_tools`, `paths`), `skill_save` (a `SkillInput`),
+  `skill_set_default`, `skill_delete` (`SkillDeleteResult`; its
+  `sandboxes_updated` stays empty until per-sandbox picks exist).
+- `skills_catalog(refresh)` → `CatalogList { items, fetched_ms, offline }`,
+  each `CatalogItem { name, description, tags, source: "nanosandbox" |
+  "public", installed_id, update_available }`. The merged catalog
+  (`AgentsRegistryClient::list_catalog_with_errors`: the local registry
+  index, the hosted nanosandbox catalog, the public one) is cached in
+  `$NANOSB_HOME/desktop/skills-catalog.json` `{fetched_ms, items, updates}`
+  and used while younger than 24 h; Refresh always fetches. When any
+  catalog can't be fetched or parsed, the cached list comes back with
+  `offline: true` and its own `fetched_ms` (0 and what could be read when
+  there is no cache). `installed_id` is the store's skill of that name.
+  Only a Refresh downloads each installed catalog skill: `updates` keeps the
+  hash its catalog content had then, and `update_available` holds while that
+  differs from the skill's `content_hash`.
+- `skills_add(items)` adds each item on its own (one failure never stops
+  the others) and answers one `AddSkillResult { key, ok, error }` per item,
+  `key` being `catalog:<name>`, `installed:<id>` or `file:<path>`:
+  `{"kind": "catalog", "name"}` downloads it (from the cached catalog;
+  "Not in the catalog: <name>"; a name the store has is "Already installed:
+  <name>" unless it is that same catalog skill, which is returned as is);
+  `{"kind": "installed", "id"}` returns that entry; `{"kind": "file",
+  "path"}` imports a `SKILL.md` as `imported`.
+- `skills_import_scan(path)` → `ImportCandidate { path, name, error }` for
+  a skill file, or for a folder: its own `SKILL.md` and each direct
+  subfolder holding one (by name). The name is the frontmatter `name`, else
+  the folder's; other files next to it are ignored. `error` names a file
+  that can't be read or parsed, is over 252 KiB, has an invalid name, or is
+  already installed.
+- `skill_update(id)` downloads a catalog skill again and replaces its
+  content, keeping its id and default ("<name> is not from a catalog" for
+  any other).
 
 #### Secret store
 

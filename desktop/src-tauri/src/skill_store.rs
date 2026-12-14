@@ -298,9 +298,43 @@ pub fn add_def(
     put(settings, home, None, def, Some(source), false)
 }
 
+/// Replace skill `id`'s content with `def` (a catalog update), keeping its
+/// id and default; its source becomes `source`. Checked like [`save`].
+pub fn replace_def(
+    settings: &SettingsStore,
+    home: &Path,
+    id: &str,
+    def: SkillDef,
+    source: SkillSource,
+) -> Result<SkillEntry, ApiError> {
+    check_skill_name(&def.name).map_err(conflict)?;
+    let default = settings
+        .get()
+        .skills
+        .entries
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| not_found(id))?
+        .default;
+    put(
+        settings,
+        home,
+        Some(id.to_string()),
+        def,
+        Some(source),
+        default,
+    )
+}
+
+/// The `content_hash` `def` would be stored with.
+pub fn rendered_hash(def: &SkillDef) -> Result<String, ApiError> {
+    Ok(sha256_hex(&render(def)?))
+}
+
 /// Write `def` for skill `id` (a new one when `None`) and its entry; the
 /// content file first, put back as it was when `settings.json` can't be
-/// saved. `source` is the new skill's (`None` for an edit: see [`save`]).
+/// saved. `source` is the new skill's; for an edit, `None` keeps it (a
+/// catalog skill becomes custom: see [`save`]) and `Some` replaces it.
 fn put(
     settings: &SettingsStore,
     home: &Path,
@@ -338,9 +372,12 @@ fn put(
                 SkillEntry {
                     name: def.name.clone(),
                     description: def.description.clone(),
-                    source: match old.source {
-                        SkillSource::Catalog { url, .. } => SkillSource::Custom { from: url },
-                        other => other,
+                    source: match (source.clone(), old.source) {
+                        (Some(new), _) => new,
+                        (None, SkillSource::Catalog { url, .. }) => {
+                            SkillSource::Custom { from: url }
+                        }
+                        (None, other) => other,
                     },
                     default,
                     content_hash: hash.clone(),

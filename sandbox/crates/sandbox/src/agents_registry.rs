@@ -339,7 +339,14 @@ impl AgentsRegistryClient {
     /// nanosandbox catalog, then the public one. Deduplicated by name, the
     /// first occurrence wins. A catalog that cannot be fetched is skipped.
     pub fn list_catalog(&self) -> Vec<CatalogSkill> {
-        let remote = self.load_remote_skill_catalog();
+        self.list_catalog_with_errors().0
+    }
+
+    /// [`list_catalog`](Self::list_catalog) and why each remote catalog
+    /// that could not be fetched or parsed was skipped (empty when every
+    /// configured catalog was read; an empty URL is no catalog).
+    pub fn list_catalog_with_errors(&self) -> (Vec<CatalogSkill>, Vec<String>) {
+        let (remote, errors) = self.load_remote_skill_catalog_checked();
         let mut seen = std::collections::HashSet::new();
         // Local index names first, then remote names in catalog order; each
         // name shows the entry `resolve_skill` would install.
@@ -351,7 +358,7 @@ impl AgentsRegistryClient {
             .chain(remote.iter().map(|e| e.name.clone()))
             .filter(|n| !n.trim().is_empty())
             .collect();
-        names
+        let list = names
             .into_iter()
             .filter(|n| seen.insert(n.clone()))
             .filter_map(|n| {
@@ -369,7 +376,8 @@ impl AgentsRegistryClient {
                 url: e.source_url,
                 local_path: e.local_path,
             })
-            .collect()
+            .collect();
+        (list, errors)
     }
 
     /// Download one catalog skill's markdown and parse it.
@@ -520,80 +528,83 @@ impl AgentsRegistryClient {
     }
 
     fn load_remote_skill_catalog(&self) -> Vec<SkillCatalogEntry> {
+        self.load_remote_skill_catalog_checked().0
+    }
+
+    /// The hosted nanosandbox catalog then the public one, and one message
+    /// per catalog that could not be fetched or parsed (each is also
+    /// logged). An empty URL is skipped without an error.
+    fn load_remote_skill_catalog_checked(&self) -> (Vec<SkillCatalogEntry>, Vec<String>) {
         let mut entries = Vec::new();
+        let mut errors = Vec::new();
 
-        let remote_local_raw = match fetch_text(
-            &self.remote_local_skills_catalog_url,
-            self.http_timeout_secs,
-        ) {
-            Ok(raw) => raw,
-            Err(e) => {
-                warn!(
-                    "Failed to fetch remote local skills catalog {}: {}",
-                    self.remote_local_skills_catalog_url, e
-                );
-                String::new()
-            }
-        };
-        if !remote_local_raw.is_empty() {
-            match serde_json::from_str::<Vec<RemoteLocalSkillCatalogEntry>>(&remote_local_raw) {
-                Ok(remote_local_entries) => {
-                    for skill in remote_local_entries {
-                        if skill.name.trim().is_empty() {
-                            continue;
+        let url = &self.remote_local_skills_catalog_url;
+        if !url.is_empty() {
+            match fetch_text(url, self.http_timeout_secs) {
+                Ok(raw) => match serde_json::from_str::<Vec<RemoteLocalSkillCatalogEntry>>(&raw) {
+                    Ok(remote_local_entries) => {
+                        for skill in remote_local_entries {
+                            if skill.name.trim().is_empty() {
+                                continue;
+                            }
+                            entries.push(SkillCatalogEntry {
+                                name: skill.name,
+                                source: SkillSource::Local,
+                                description: skill.description,
+                                tags: skill.tags,
+                                local_path: skill.path,
+                                source_url: None,
+                            });
                         }
-                        entries.push(SkillCatalogEntry {
-                            name: skill.name,
-                            source: SkillSource::Local,
-                            description: skill.description,
-                            tags: skill.tags,
-                            local_path: skill.path,
-                            source_url: None,
-                        });
                     }
+                    Err(e) => {
+                        let msg = format!("Failed to parse remote local skills catalog {url}: {e}");
+                        warn!("{msg}");
+                        errors.push(msg);
+                    }
+                },
+                Err(e) => {
+                    let msg = format!("Failed to fetch remote local skills catalog {url}: {e}");
+                    warn!("{msg}");
+                    errors.push(msg);
                 }
-                Err(e) => warn!(
-                    "Failed to parse remote local skills catalog {}: {}",
-                    self.remote_local_skills_catalog_url, e
-                ),
             }
         }
 
-        let public_raw = match fetch_text(&self.public_skills_catalog_url, self.http_timeout_secs) {
-            Ok(raw) => raw,
-            Err(e) => {
-                warn!(
-                    "Failed to fetch public skills catalog {}: {}",
-                    self.public_skills_catalog_url, e
-                );
-                String::new()
-            }
-        };
-        if !public_raw.is_empty() {
-            match parse_public_skill_catalog(&public_raw) {
-                Some(public_entries) => {
-                    for skill in public_entries {
-                        if skill.name.trim().is_empty() {
-                            continue;
+        let url = &self.public_skills_catalog_url;
+        if !url.is_empty() {
+            match fetch_text(url, self.http_timeout_secs) {
+                Ok(raw) => match parse_public_skill_catalog(&raw) {
+                    Some(public_entries) => {
+                        for skill in public_entries {
+                            if skill.name.trim().is_empty() {
+                                continue;
+                            }
+                            entries.push(SkillCatalogEntry {
+                                name: skill.name,
+                                source: SkillSource::Public,
+                                description: skill.description,
+                                tags: skill.tags,
+                                local_path: None,
+                                source_url: skill.source_url,
+                            });
                         }
-                        entries.push(SkillCatalogEntry {
-                            name: skill.name,
-                            source: SkillSource::Public,
-                            description: skill.description,
-                            tags: skill.tags,
-                            local_path: None,
-                            source_url: skill.source_url,
-                        });
                     }
+                    None => {
+                        let msg = format!("Failed to parse public skills catalog {url}");
+                        warn!("{msg}");
+                        errors.push(msg);
+                    }
+                },
+                Err(e) => {
+                    let msg = format!("Failed to fetch public skills catalog {url}: {e}");
+                    warn!("{msg}");
+                    errors.push(msg);
                 }
-                None => warn!(
-                    "Failed to parse public skills catalog {}",
-                    self.public_skills_catalog_url
-                ),
             }
         }
 
-        entries
+        (entries, errors)
     }
 
     fn resolve_local_skill_from_catalog_entry(
@@ -1180,6 +1191,39 @@ Use conventional commits.
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].source, CatalogSource::Public);
         assert_eq!(list[0].url.as_deref(), Some("https://example.com/s"));
+    }
+
+    #[test]
+    fn list_catalog_with_errors_names_each_failed_catalog() {
+        let server = serve(vec![
+            (
+                "/local.json",
+                r#"[{"name":"ok","description":"d","path":"skills/ok.md"}]"#.to_string(),
+            ),
+            ("/broken.json", "not json".to_string()),
+        ]);
+        // The public catalog is missing (404); the local one works.
+        let client = AgentsRegistryClient::online_only().with_catalog_urls(
+            &format!("{server}/missing.json"),
+            &format!("{server}/local.json"),
+            &server,
+        );
+        let (list, errors) = client.list_catalog_with_errors();
+        assert_eq!(list.len(), 1);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("missing.json"), "{errors:?}");
+        // A catalog that does not parse is an error too.
+        let client = AgentsRegistryClient::online_only().with_catalog_urls(
+            &format!("{server}/broken.json"),
+            &format!("{server}/local.json"),
+            &server,
+        );
+        let (_, errors) = client.list_catalog_with_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        // An empty URL is no catalog, not an error.
+        let client = AgentsRegistryClient::online_only().with_catalog_urls("", "", "");
+        let (list, errors) = client.list_catalog_with_errors();
+        assert!(list.is_empty() && errors.is_empty(), "{errors:?}");
     }
 
     #[test]
