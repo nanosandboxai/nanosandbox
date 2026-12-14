@@ -642,8 +642,18 @@ fn check_target(file: &Path, rel: &str, bytes: &[u8], written: &[String]) -> Res
         Ok(m) if m.file_type().is_symlink() => Err(conflict(format!(
             "{rel} in the sandbox is a link, so the app does not write it. Remove it or recreate the sandbox."
         ))),
+        // A folder, FIFO, socket or device: never opened (a FIFO would
+        // block the read) and never replaced.
+        Ok(m) if !m.is_file() => Err(conflict(format!(
+            "{rel} in the sandbox is not a regular file, so the app does not write it. Remove it or recreate the sandbox."
+        ))),
         Ok(_) if is_whole_file(rel) || written.iter().any(|w| w == rel) => Ok(()),
-        Ok(m) if m.is_file() && std::fs::read(file).is_ok_and(|b| b == bytes) => Ok(()),
+        // Read only when the length already matches.
+        Ok(m) if m.len() == bytes.len() as u64
+            && std::fs::read(file).is_ok_and(|b| b == bytes) =>
+        {
+            Ok(())
+        }
         Ok(_) => Err(conflict(format!(
             "Skill {}: {rel} already exists in the sandbox and was not added by the app. Rename the store skill or remove that file, then try again.",
             skill_of(rel)

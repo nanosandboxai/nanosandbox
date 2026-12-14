@@ -2,6 +2,7 @@ use super::*;
 use crate::new_agent::{prepare, EnvLayers, NewAgentReq};
 use crate::settings_store::SettingsStore;
 use crate::skill_store::{self, SkillInput};
+use std::os::unix::fs::FileTypeExt;
 
 fn settings_in(home: &Path) -> SettingsStore {
     SettingsStore::open(crate::settings_store::settings_file(home))
@@ -1080,4 +1081,53 @@ fn view_clears_restart_pending_after_a_start_outside_the_app() {
             .restart_pending
     );
     assert!(!load(home, "sb").unwrap().unwrap().restart_pending);
+}
+
+#[test]
+fn a_fifo_at_a_skill_path_is_refused_without_reading_it() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "claude", "sb", &EntryPicks::default());
+    let fifo = dir.join("state/.claude/skills/tdd/SKILL.md");
+    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
+    let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+    let p = picks(&[&tdd.id], &[]);
+    let entries = skill_store::list(&settings);
+    // Listed or not, a FIFO is refused up front (a read would block).
+    for written in [Vec::new(), vec![".claude/skills/tdd/SKILL.md".to_string()]] {
+        save(
+            home,
+            "sb",
+            &SandboxSkills {
+                written,
+                ..SandboxSkills::default()
+            },
+        )
+        .unwrap();
+        let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap_err();
+        assert!(
+            err.message
+                .contains(".claude/skills/tdd/SKILL.md in the sandbox is not a regular file"),
+            "{}",
+            err.message
+        );
+    }
+    assert!(std::fs::symlink_metadata(&fifo)
+        .unwrap()
+        .file_type()
+        .is_fifo());
+    // A folder in its place too.
+    std::fs::remove_file(&fifo).unwrap();
+    std::fs::create_dir_all(&fifo).unwrap();
+    let mut config = prepared_config("claude", "sb", p.clone());
+    prepare_create(home, &entries, &p, &mut config).unwrap();
+    let err = check_recreate(&dir, &[], &config).unwrap_err();
+    assert!(
+        err.message.contains("not a regular file"),
+        "{}",
+        err.message
+    );
 }
