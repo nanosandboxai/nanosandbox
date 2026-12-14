@@ -135,6 +135,20 @@ pub fn seed_from_env(owner: Option<(u32, u32)>) -> Result<(), String> {
         std::fs::create_dir_all(&plan.target)
             .map_err(|e| format!("create {}: {e}", plan.target))?;
         run(&git(Some(&plan.target), &["init", "-q"]))?;
+        // As the Unix host does for its clones: git skips the agent-state
+        // directories in the workspace home.
+        let info = std::path::Path::new(&plan.target).join(".git/info");
+        std::fs::create_dir_all(&info)
+            .and_then(|()| {
+                let exclude = info.join("exclude");
+                let mut body = std::fs::read_to_string(&exclude).unwrap_or_default();
+                if !body.is_empty() && !body.ends_with('\n') {
+                    body.push('\n');
+                }
+                body.push_str(runtime_config::AGENT_STATE_EXCLUDES);
+                std::fs::write(&exclude, body)
+            })
+            .map_err(|e| format!("write {}/exclude: {e}", info.display()))?;
     }
     run(&fetch_host(&plan))?;
     if fresh {
@@ -232,6 +246,8 @@ mod tests {
             std::fs::read_to_string(target.join("a.txt")).unwrap(),
             "one\n"
         );
+        let exclude = std::fs::read_to_string(target.join(".git/info/exclude")).unwrap();
+        assert!(exclude.contains(".nanosandbox/"), "{exclude}");
         let head = run(&git(Some(&p.target), &["symbolic-ref", "HEAD"])).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&head.stdout).trim(),

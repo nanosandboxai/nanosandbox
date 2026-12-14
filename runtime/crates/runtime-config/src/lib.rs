@@ -1318,6 +1318,33 @@ fn default_project_mount_point() -> String {
     "/home/developer".to_string()
 }
 
+/// Agent-state directories that are nested virtiofs mounts inside the guest
+/// home (the workspace). Git must never walk them: they hold large caches,
+/// logs and SQLite databases and can stall or hang a `git add`/`status`/`commit`
+/// running over the workspace home. The Unix host writes this block into its
+/// clone's `.git/info/exclude`; on Windows the guest writes it into the clone
+/// it seeds.
+pub const AGENT_STATE_EXCLUDES: &str = "\
+# nanosandbox: keep git out of the agent-state mounts nested in the workspace home
+.claude/
+.codex/
+.agents/
+.cursor/
+.aider/
+.gemini/
+.nanosandbox/
+.config/cursor/
+.config/goose/
+.config/opencode/
+.config/crush/
+.local/share/goose/
+.local/share/opencode/
+.local/share/crush/
+.local/state/goose/
+.local/state/opencode/
+.cache/opencode/
+";
+
 /// Default OCI registry for agent images.
 pub const DEFAULT_AGENTS_REGISTRY: &str = "ghcr.io/nanosandboxai/nanosandbox";
 
