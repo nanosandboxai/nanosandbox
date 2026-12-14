@@ -144,3 +144,15 @@ Also: the **Catalogs…** sheet (list, switch, Add catalog with check, Remove cu
 ### After the plan
 
 Live check on a real VM (Claude and Goose): Apply while running → Restart now → the agent lists the new skill; Later → next Start loads it.
+
+## Follow-ups after the final review (2026-12-14)
+
+All tasks are done (branch `claude/skills-store`). Left open on purpose:
+
+- **Security — Apply race:** writes/deletes under the guest-writable `state/` re-resolve paths by name; a guest swapping a folder for a link during an Apply can redirect a fixed-name file (`SKILL.md`, `nanosb-*.mdc`, `.goosehints`, `CONVENTIONS.md`). Fix: `openat`/`renameat`/`unlinkat` from an `O_DIRECTORY|O_NOFOLLOW` handle (`cap-std` / `rustix`).
+- **Security — `materialize_plan` (pre-existing, `crates/host`):** on a recreate that keeps `state/`, non-skill config files (MCP configs, `CLAUDE.md`, `settings.json`) are written through links. Harden in `crates/host` so the CLI, TUI and desktop share the fix; state the CLI impact.
+- **Release note:** the CLI now refuses `http://` skill URLs except `localhost`/`127.0.0.1`, and fetches a `.md` `sourceUrl` on any https host directly. Add the `NANOSB_SKILLS_*` env vars to the web docs env page.
+- **Minor:** a managed sandbox whose agent can't be determined shows "This agent can't use skills yet" instead of the Apply refusal message.
+- **Minor:** `import.rs` `recreate_check` skips the link check when the previous record is damaged; use `load_for_recreate` there.
+- **Minor:** an old app-created headless Goose/Aider record whose saved request names no known agent is regenerated with an empty prompt.
+- **Not verified live:** Apply + Restart now / Later on a real VM (Claude and Goose); the plan's "After the plan" check.
