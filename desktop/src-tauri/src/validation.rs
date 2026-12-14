@@ -285,6 +285,30 @@ pub fn entry_variable(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A skill's name: at most this many characters.
+pub const SKILL_NAME_MAX: usize = 64;
+
+/// A skill's Name (`RULES.skillName`, `skillNameError`): filled in, at most
+/// [`SKILL_NAME_MAX`] characters, lowercase letters, digits and `-`,
+/// starting with a letter or digit (`^[a-z0-9][a-z0-9-]{0,63}$`: it becomes
+/// a folder name in the guest). Unique in the store is checked by the store.
+pub fn skill_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    max_chars(v, SKILL_NAME_MAX)?;
+    if !v
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err("Lowercase letters, digits and - only".into());
+    }
+    if v.starts_with('-') {
+        return Err("Start with a letter or digit".into());
+    }
+    Ok(())
+}
+
 /// A headless prompt: not blank, at most 32 KiB.
 pub fn prompt(v: &str) -> Result<(), String> {
     if v.trim().is_empty() {
@@ -441,6 +465,7 @@ mod tests {
             "project" => project_path(value),
             "entry_name" => entry_name(value),
             "entry_variable" => entry_variable(value),
+            "skill_name" => skill_name(value),
             other => panic!("no Rust rule for {other}"),
         })
     }

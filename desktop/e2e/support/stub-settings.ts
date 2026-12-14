@@ -42,7 +42,7 @@ function withDefaults(value: Json): Settings {
   const d = defaultSettings();
   const v = isObject(value) ? value : {};
   const section = <K extends keyof Settings>(k: K): Settings[K] => ({ ...(d[k] as object), ...(isObject(v[k]) ? v[k] : {}) }) as Settings[K];
-  return { version: 1, defaults: section("defaults"), keys: section("keys"), env: section("env"), secrets: section("secrets"), terminal: section("terminal"), appearance: section("appearance"), shortcuts: {} };
+  return { version: 1, defaults: section("defaults"), keys: section("keys"), env: section("env"), secrets: section("secrets"), skills: section("skills"), terminal: section("terminal"), appearance: section("appearance"), shortcuts: {} };
 }
 
 /** settings_store.rs `valid_binding`: modifiers in order, then one key code. */

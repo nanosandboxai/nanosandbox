@@ -110,6 +110,16 @@ export function wholeSecondsError(v: string, unitSecs: number): string {
   return Number.isInteger(Number(secs.toFixed(6))) ? "" : "Use a value that comes to whole seconds";
 }
 
+/** A skill's name: at most this many characters (validation.rs `SKILL_NAME_MAX`). */
+export const SKILL_NAME_MAX = 64;
+
+/** Why a skill's Name cannot be saved ("" when it can); `RULES.skillName` runs it after the kit's checks, mirrored by validation.rs `skill_name`. */
+export function skillNameError(v: string): string {
+  if (!/^[a-z0-9-]*$/.test(v)) return "Lowercase letters, digits and - only";
+  if (v.startsWith("-")) return "Start with a letter or digit";
+  return "";
+}
+
 /** The rule table: one entry per kind of field. */
 export const RULES = {
   /** vCPUs: integer 1 … host CPUs. */
@@ -150,6 +160,8 @@ export const RULES = {
   entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
   /** A store entry's Variable: the environment variable it sets. */
   entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
+  /** A skill's Name: lowercase letters, digits and -, 1–64 (a folder name in the guest), unique in the store. */
+  skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
   /** An environment key passed by name (`--use-env`). */
   useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
   /** Environment variable value. */

@@ -20,6 +20,7 @@ export function defaultSettings(): Settings {
     keys: { import_login_shell: false, custom: [] },
     env: { entries: [] },
     secrets: { entries: [] },
+    skills: { entries: [] },
     terminal: { font_size: 12, scrollback: 5000, cursor_style: "block", cursor_blink: true },
     appearance: { theme: "dark", default_layout: "tabs", theme_migrated: false },
     shortcuts: {}

@@ -31,6 +31,7 @@ pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod sessions;
 pub mod settings_store;
+pub mod skill_store;
 pub mod startup;
 pub mod stopped;
 pub mod stopping;

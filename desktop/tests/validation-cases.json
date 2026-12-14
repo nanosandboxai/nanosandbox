@@ -77,6 +77,15 @@
   {"field": "entry_variable", "value": "MY-KEY", "error": "Letters, digits and _ only"},
   {"field": "entry_variable", "value": "PATH", "error": "PATH is reserved for the sandbox or the runtime"},
   {"field": "entry_variable", "value": "NANOSB_X", "error": "NANOSB_X is reserved for the sandbox or the runtime"},
-  {"field": "entry_variable", "value": "A", "error": "Use at most 128 characters", "repeat": 129}
+  {"field": "entry_variable", "value": "A", "error": "Use at most 128 characters", "repeat": 129},
+  {"field": "skill_name", "value": "tdd", "error": ""},
+  {"field": "skill_name", "value": "git-workflow-2", "error": ""},
+  {"field": "skill_name", "value": "0day", "error": ""},
+  {"field": "skill_name", "value": "", "error": "Fill in this field."},
+  {"field": "skill_name", "value": "Bad Name", "error": "Lowercase letters, digits and - only"},
+  {"field": "skill_name", "value": "my_skill", "error": "Lowercase letters, digits and - only"},
+  {"field": "skill_name", "value": "-tdd", "error": "Start with a letter or digit"},
+  {"field": "skill_name", "value": "a", "error": "", "repeat": 64},
+  {"field": "skill_name", "value": "a", "error": "Use at most 64 characters", "repeat": 65}
  ]
 }

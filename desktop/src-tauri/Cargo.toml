@@ -44,6 +44,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The conversation picker (`sessions.rs`) reads agents' SQLite stores
 # (OpenCode, Goose, Crush, Cursor) read-only. Bundled C SQLite, not libkrun.
 rusqlite = { version = "0.40", features = ["bundled"] }
+# The Skills store's `content_hash` (`skill_store.rs`); already in the tree
+# through nanosb-host and sandbox.
+sha2 = "0.11"
 
 # The app's own secret store (`vault.rs`): XChaCha20-Poly1305 from RustCrypto
 # (shares `aead`/`chacha20` with the gateway's tree), random nonces and keys

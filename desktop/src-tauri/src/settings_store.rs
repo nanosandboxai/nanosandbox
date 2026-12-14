@@ -30,6 +30,7 @@ use ts_rs::TS;
 use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::PersistedWorkspace;
+use crate::skill_store::SkillEntry;
 use crate::store::Layout;
 
 /// The settings file under `$NANOSB_HOME/desktop`.
@@ -187,6 +188,20 @@ pub struct SecretSettings {
     pub extra: Map<String, Value>,
 }
 
+/// The Skills store ([`crate::skill_store`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SkillSettings {
+    /// The entries, in the order they were added (never a skill's content).
+    pub entries: Vec<SkillEntry>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
 /// One environment variable as stored: a name, and a value only when it is
 /// not secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -257,6 +272,20 @@ fn tolerant_secrets(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<
     let mut secrets = saved?.clone();
     tolerant_entries("secrets", &mut secrets, notices);
     Some(secrets)
+}
+
+/// `skills` with only the `entries` items that read as a [`SkillEntry`] (a
+/// newer or hand-edited file), one notice each.
+fn tolerant_skills(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut skills = saved?.clone();
+    if let Some(Value::Array(items)) = skills.get_mut("entries") {
+        let before = items.len();
+        items.retain(|i| serde_json::from_value::<SkillEntry>(i.clone()).is_ok());
+        for _ in items.len()..before {
+            notices.push("skills.entries: an item is not a skill; it is ignored".into());
+        }
+    }
+    Some(skills)
 }
 
 /// xterm's cursor shapes.
@@ -342,6 +371,9 @@ pub struct Settings {
     pub env: EnvSettings,
     /// The Secrets store's entries (never a value).
     pub secrets: SecretSettings,
+    /// The Skills store's entries ([`crate::skill_store`]; their content is
+    /// in `desktop/skills/<id>/SKILL.md`).
+    pub skills: SkillSettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
     /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
@@ -365,6 +397,7 @@ impl Default for Settings {
             keys: KeySettings::default(),
             env: EnvSettings::default(),
             secrets: SecretSettings::default(),
+            skills: SkillSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -633,6 +666,7 @@ impl Settings {
             &mut self.env.entries,
             &mut self.secrets.entries,
         ));
+        out.extend(crate::skill_store::sanitize(&mut self.skills.entries));
 
         self.shortcuts.retain(|action, binding| {
             let ok = binding.as_deref().is_none_or(valid_binding);
@@ -702,6 +736,7 @@ const SECTION_KEYS: &[&str] = &[
     "keys",
     "env",
     "secrets",
+    "skills",
     "terminal",
     "appearance",
     "shortcuts",
@@ -724,6 +759,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         secrets: {
             let secrets = tolerant_secrets(value.get("secrets"), &mut notices);
             lenient("secrets", secrets.as_ref(), &mut notices)
+        },
+        skills: {
+            let skills = tolerant_skills(value.get("skills"), &mut notices);
+            lenient("skills", skills.as_ref(), &mut notices)
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
@@ -897,8 +936,10 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 /// `patch` for `settings_set`: added provider keys (`keys.custom`) change
 /// only through `key_add` / `key_delete`, which keep the key resolver in
 /// step, the earlier app-wide variables (`env.vars`) only through the
-/// one-time move into the stores ([`crate::entry_migrate`]), and store entries (`env.entries`, `secrets.entries`) only
-/// through [`crate::entry_store`], which keep the secret store in step; a
+/// one-time move into the stores ([`crate::entry_migrate`]), store entries (`env.entries`, `secrets.entries`) only
+/// through [`crate::entry_store`], which keep the secret store in step, and
+/// skills (`skills.entries`) only through [`crate::skill_store`], which keeps
+/// their content files in step; a
 /// generic patch that would change any of them is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
     let next = patched(current, patch)?;
@@ -918,6 +959,12 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "store entries change through the Secrets and Environment pages, not settings_set",
+        ));
+    }
+    if next.skills.entries != current.skills.entries {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "skills change through the Skills page, not settings_set",
         ));
     }
     Ok(patch.clone())

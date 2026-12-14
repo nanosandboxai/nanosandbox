@@ -4,6 +4,7 @@ import type { EnvSettings } from "./EnvSettings";
 import type { KeySettings } from "./KeySettings";
 import type { SandboxDefaults } from "./SandboxDefaults";
 import type { SecretSettings } from "./SecretSettings";
+import type { SkillSettings } from "./SkillSettings";
 import type { TerminalSettings } from "./TerminalSettings";
 
 /**
@@ -18,7 +19,12 @@ env: EnvSettings,
 /**
  * The Secrets store's entries (never a value).
  */
-secrets: SecretSettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
+secrets: SecretSettings, 
+/**
+ * The Skills store's entries ([`crate::skill_store`]; their content is
+ * in `desktop/skills/<id>/SKILL.md`).
+ */
+skills: SkillSettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
 /**
  * Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
  * binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`

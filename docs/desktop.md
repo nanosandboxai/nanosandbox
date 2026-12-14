@@ -198,6 +198,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
+| `skill_store` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, and a sandbox's skills (`effective`) |
 | `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
@@ -1167,6 +1168,40 @@ reads the file again in Rust on save; **the values of the other rows are sent
 to the WebView** so the preview can show them — a secret under an ordinary
 name is shown there until its *Add to Secrets* box is ticked. Tests use the
 in-memory store and temp dirs only.
+
+#### Skills store
+
+Reusable agent skills, kept like the Secrets and Environment entries
+(`desktop/src-tauri/src/skill_store.rs`; the page, picker and Apply come
+later). Each skill is a `settings.json` `skills.entries` item
+`{id, name, description, source, default, content_hash, changed_ms}`:
+
+- **id** — 16 lowercase hex characters from the same generator as the
+  other stores, never changed.
+- **name** — lowercase letters, digits and `-`, 1–64 characters, starting
+  with a letter or digit, unique in the store (it becomes a folder name in
+  the guest). The UI's rule is `RULES.skillName` (`desktop/src/validation.ts`),
+  checked again by `validation::skill_name` with the same messages (shared
+  cases in `desktop/tests/validation-cases.json`, field `skill_name`).
+- **source** — `{"kind": "catalog", "catalog": "public" | "nanosandbox", "url"}`,
+  `{"kind": "custom"}` or `{"kind": "imported", "from"}`. Editing a catalog
+  skill turns it into `custom` (no more update offers); an imported or
+  custom skill keeps its source.
+- **content_hash** — lowercase hex sha256 of the stored `SKILL.md`;
+  **changed_ms** rises when the content or the default changes.
+
+The content lives in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` (temp file
++ rename), never in `settings.json`: YAML frontmatter (`name`,
+`description`, and `version`, `tags`, `when_to_use`, `allowed_tools`,
+`user_invocable`, `paths` when set) and the markdown body, at most 256 KiB
+(the runtime's per-file limit). It is read back with the sandbox crate's
+`parse_skill_markdown`, the parser the runtime uses. Deleting a skill
+removes its entry, then its folder. A sandbox uses every default skill it
+does not exclude plus every skill it picks (`skill_store::effective`, the
+same `{picked, excluded}` shape as the Env picks). A damaged or hand-edited
+`skills.entries` item (not a skill, bad id or name, an id or a name listed
+twice) is dropped with a settings notice; `settings_set` can't change
+`skills.entries`.
 
 #### Secret store
 
