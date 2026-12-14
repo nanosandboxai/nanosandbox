@@ -69,7 +69,9 @@ pub use crate::project::{
 };
 
 // Re-exports from this crate
-pub use agents_registry::AgentsRegistryClient;
+pub use agents_registry::{
+    parse_skill_markdown, AgentsRegistryClient, CatalogSkill, CatalogSource,
+};
 pub use config::{
     agent_compute_for, agent_defaults_path, load_agent_defaults, normalize_image,
     AgentComputeDefaults, AgentDefinition, AgentMcpRef, AgentSandboxConfig,

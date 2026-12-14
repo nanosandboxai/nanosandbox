@@ -5,7 +5,7 @@
 
 use crate::config::file::expand_env_vars_with;
 use crate::config::{AgentDefinition, AgentMcpRef, McpServerConfig, ResolvedAgentConfig, SkillDef};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,6 +51,29 @@ pub struct RegistrySkillEntry {
     #[serde(default)]
     pub tags: Vec<String>,
     pub path: String,
+}
+
+/// Where a catalog skill comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CatalogSource {
+    /// The nanosandbox registry (local `index.json` or the hosted
+    /// `skills-local.json`).
+    Nanosandbox,
+    /// The public catalog (`openskills.space`).
+    Public,
+}
+
+/// One entry of the merged skill catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSkill {
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub source: CatalogSource,
+    /// Public skills: the upstream source URL.
+    pub url: Option<String>,
+    /// Nanosandbox skills: the path inside the registry.
+    pub local_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -296,6 +319,66 @@ impl AgentsRegistryClient {
                 .collect(),
             tags: agent_yaml.metadata.tags,
         })
+    }
+
+    /// Override the catalog and raw-file URLs (the defaults come from the
+    /// `NANOSB_SKILLS_*` environment variables).
+    pub fn with_catalog_urls(
+        mut self,
+        public_catalog: &str,
+        local_catalog: &str,
+        local_raw_base: &str,
+    ) -> Self {
+        self.public_skills_catalog_url = public_catalog.to_string();
+        self.remote_local_skills_catalog_url = local_catalog.to_string();
+        self.local_skills_raw_base_url = local_raw_base.to_string();
+        self
+    }
+
+    /// Every catalog entry: the local index first, then the hosted
+    /// nanosandbox catalog, then the public one. Deduplicated by name, the
+    /// first occurrence wins. A catalog that cannot be fetched is skipped.
+    pub fn list_catalog(&self) -> Vec<CatalogSkill> {
+        let local = self
+            .index
+            .skills
+            .iter()
+            .filter_map(|s| self.local_catalog_entry_for(&s.name));
+        let mut seen = std::collections::HashSet::new();
+        local
+            .chain(self.load_remote_skill_catalog())
+            .filter(|e| seen.insert(e.name.clone()))
+            .map(|e| CatalogSkill {
+                name: e.name,
+                description: e.description,
+                tags: e.tags,
+                source: match e.source {
+                    SkillSource::Local => CatalogSource::Nanosandbox,
+                    SkillSource::Public => CatalogSource::Public,
+                },
+                url: e.source_url,
+                local_path: e.local_path,
+            })
+            .collect()
+    }
+
+    /// Download one catalog skill's markdown and parse it.
+    pub fn fetch_catalog_skill(&self, skill: &CatalogSkill) -> Result<SkillDef, String> {
+        let entry = SkillCatalogEntry {
+            name: skill.name.clone(),
+            source: match skill.source {
+                CatalogSource::Nanosandbox => SkillSource::Local,
+                CatalogSource::Public => SkillSource::Public,
+            },
+            description: skill.description.clone(),
+            tags: skill.tags.clone(),
+            local_path: skill.local_path.clone(),
+            source_url: skill.url.clone(),
+        };
+        match entry.source {
+            SkillSource::Local => self.resolve_local_skill_from_catalog_entry(&entry),
+            SkillSource::Public => self.resolve_public_skill_from_catalog_entry(&entry),
+        }
     }
 
     /// Resolve a skill by name using skill catalog metadata.
@@ -767,7 +850,7 @@ fn github_repo_to_raw_base(url: &str) -> Option<String> {
 ///
 /// # Markdown content here
 /// ```
-fn parse_skill_markdown(fallback_name: &str, content: &str) -> Result<SkillDef, String> {
+pub fn parse_skill_markdown(fallback_name: &str, content: &str) -> Result<SkillDef, String> {
     let trimmed = content.trim();
     if !trimmed.starts_with("---") {
         // No frontmatter — treat entire content as the skill body
@@ -968,6 +1051,122 @@ Use conventional commits.
         fs::write(base.join("skills/git-workflow.md"), git_md).unwrap();
 
         (dir, base)
+    }
+
+    /// Serve `routes` (path -> body) on localhost; 404 for anything else.
+    fn serve(routes: Vec<(&'static str, String)>) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body) = match routes.iter().find(|(p, _)| *p == path) {
+                    Some((_, b)) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", String::new()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn list_catalog_merges_and_dedupes() {
+        let (_dir, base) = create_test_registry();
+        let server = serve(vec![
+            (
+                "/local.json",
+                r#"[{"name":"tdd","description":"remote tdd","path":"skills/tdd.md"},
+                    {"name":"remote-only","description":"r","path":"skills/r.md"}]"#
+                    .to_string(),
+            ),
+            (
+                "/public.json",
+                r#"{"skills":[{"name":"git-workflow","description":"pub","tags":["git"],"sourceUrl":"https://example.com/x"},
+                    {"name":"tdd","description":"pub tdd"}]}"#
+                    .to_string(),
+            ),
+        ]);
+        let client = AgentsRegistryClient::from_path(&base)
+            .unwrap()
+            .with_catalog_urls(
+                &format!("{server}/public.json"),
+                &format!("{server}/local.json"),
+                &server,
+            );
+        let list = client.list_catalog();
+        let names: Vec<&str> = list.iter().map(|s| s.name.as_str()).collect();
+        // Local index first (tdd, git-workflow), then remote-only; public dupes dropped.
+        assert_eq!(names, vec!["tdd", "git-workflow", "remote-only"]);
+        let tdd = &list[0];
+        assert_eq!(tdd.source, CatalogSource::Nanosandbox);
+        assert_eq!(tdd.description, "TDD workflow");
+        assert_eq!(tdd.local_path.as_deref(), Some("skills/tdd.md"));
+        assert_eq!(list[1].source, CatalogSource::Nanosandbox);
+    }
+
+    #[test]
+    fn list_catalog_includes_public_entries() {
+        let server = serve(vec![
+            ("/local.json", "[]".to_string()),
+            (
+                "/public.json",
+                r#"[{"name":"pub-skill","description":"d","tags":["a"],"sourceUrl":"https://example.com/s"}]"#
+                    .to_string(),
+            ),
+        ]);
+        let client = AgentsRegistryClient::online_only().with_catalog_urls(
+            &format!("{server}/public.json"),
+            &format!("{server}/local.json"),
+            &server,
+        );
+        let list = client.list_catalog();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].source, CatalogSource::Public);
+        assert_eq!(list[0].url.as_deref(), Some("https://example.com/s"));
+    }
+
+    #[test]
+    fn fetch_catalog_skill_reads_local_path() {
+        let (_dir, base) = create_test_registry();
+        let client = AgentsRegistryClient::from_path(&base).unwrap();
+        let entry = client
+            .list_catalog()
+            .into_iter()
+            .find(|s| s.name == "tdd")
+            .unwrap();
+        let skill = client.fetch_catalog_skill(&entry).unwrap();
+        assert!(skill
+            .content
+            .contains("Follow the Red-Green-Refactor cycle."));
+        assert_eq!(skill.name, "tdd");
+    }
+
+    #[test]
+    fn fetch_catalog_skill_fetches_remote_registry_path() {
+        let server = serve(vec![("/skills/r.md", "# Remote\n\nbody text".to_string())]);
+        let client = AgentsRegistryClient::online_only().with_catalog_urls("", "", &server);
+        let entry = CatalogSkill {
+            name: "r".into(),
+            description: String::new(),
+            tags: vec![],
+            source: CatalogSource::Nanosandbox,
+            url: None,
+            local_path: Some("skills/r.md".into()),
+        };
+        let skill = client.fetch_catalog_skill(&entry).unwrap();
+        assert!(skill.content.contains("body text"));
     }
 
     #[test]
