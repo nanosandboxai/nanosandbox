@@ -339,15 +339,25 @@ impl AgentsRegistryClient {
     /// nanosandbox catalog, then the public one. Deduplicated by name, the
     /// first occurrence wins. A catalog that cannot be fetched is skipped.
     pub fn list_catalog(&self) -> Vec<CatalogSkill> {
-        let local = self
+        let remote = self.load_remote_skill_catalog();
+        let mut seen = std::collections::HashSet::new();
+        // Local index names first, then remote names in catalog order; each
+        // name shows the entry `resolve_skill` would install.
+        let names: Vec<String> = self
             .index
             .skills
             .iter()
-            .filter_map(|s| self.local_catalog_entry_for(&s.name));
-        let mut seen = std::collections::HashSet::new();
-        local
-            .chain(self.load_remote_skill_catalog())
-            .filter(|e| seen.insert(e.name.clone()))
+            .map(|s| s.name.clone())
+            .chain(remote.iter().map(|e| e.name.clone()))
+            .filter(|n| !n.trim().is_empty())
+            .collect();
+        names
+            .into_iter()
+            .filter(|n| seen.insert(n.clone()))
+            .filter_map(|n| {
+                self.local_catalog_entry_for(&n)
+                    .or_else(|| select_skill_entry(&n, &remote))
+            })
             .map(|e| CatalogSkill {
                 name: e.name,
                 description: e.description,
@@ -1117,6 +1127,41 @@ Use conventional commits.
     }
 
     #[test]
+    fn list_catalog_duplicate_name_matches_resolve_skill_choice() {
+        let server = serve(vec![
+            (
+                "/local.json",
+                r#"[{"name":"dup","description":"x","path":"a.md"},
+                    {"name":"dup","description":"a much longer description","path":"b.md"},
+                    {"name":"  ","description":"blank","path":"c.md"}]"#
+                    .to_string(),
+            ),
+            ("/public.json", "[]".to_string()),
+        ]);
+        let client = AgentsRegistryClient::online_only().with_catalog_urls(
+            &format!("{server}/public.json"),
+            &format!("{server}/local.json"),
+            &server,
+        );
+        let list = client.list_catalog();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].local_path.as_deref(), Some("b.md"));
+    }
+
+    #[test]
+    fn list_catalog_skips_blank_local_index_names() {
+        let (_dir, base) = create_test_registry();
+        let idx = fs::read_to_string(base.join("index.json")).unwrap();
+        let idx = idx.replacen(r#""name": "tdd""#, r#""name": " ""#, 1);
+        fs::write(base.join("index.json"), idx).unwrap();
+        let client = AgentsRegistryClient::from_path(&base)
+            .unwrap()
+            .with_catalog_urls("", "", "");
+        let names: Vec<String> = client.list_catalog().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["git-workflow"]);
+    }
+
+    #[test]
     fn list_catalog_includes_public_entries() {
         let server = serve(vec![
             ("/local.json", "[]".to_string()),
@@ -1140,7 +1185,9 @@ Use conventional commits.
     #[test]
     fn fetch_catalog_skill_reads_local_path() {
         let (_dir, base) = create_test_registry();
-        let client = AgentsRegistryClient::from_path(&base).unwrap();
+        let client = AgentsRegistryClient::from_path(&base)
+            .unwrap()
+            .with_catalog_urls("", "", "");
         let entry = client
             .list_catalog()
             .into_iter()
