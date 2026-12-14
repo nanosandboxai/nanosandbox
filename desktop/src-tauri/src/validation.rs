@@ -309,6 +309,59 @@ pub fn skill_name(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A skill catalog's name: at most this many characters.
+pub const CATALOG_NAME_MAX: usize = 64;
+
+/// A skill catalog's Name (`RULES.catalogName`): filled in, at most
+/// [`CATALOG_NAME_MAX`] characters. Unique among the catalogs (any case) is
+/// checked by the store.
+pub fn catalog_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    max_chars(v, CATALOG_NAME_MAX)
+}
+
+/// What a catalog URL that is not `https://` (or `http://` on this
+/// computer) is told.
+pub const CATALOG_URL_RULE: &str = "Use an https:// address (http:// only for localhost)";
+
+/// A skill catalog's URL (`RULES.catalogUrl`, `catalogUrlError`; the kit's
+/// `url` kind first: no spaces, `http(s)://` and a host): `https://` with
+/// any host, or `http://` only to `localhost` / `127.0.0.1` (any port).
+pub fn catalog_url(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    if v.chars().any(char::is_whitespace) {
+        return Err("No spaces".into());
+    }
+    let (secure, rest) = match (v.strip_prefix("https://"), v.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        (None, None) => return Err("Enter a full URL (https://…)".into()),
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("Enter a full URL (https://…)".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let ok = if secure {
+        !authority.is_empty()
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        (host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1")
+            && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(CATALOG_URL_RULE.into())
+    }
+}
+
 /// A headless prompt: not blank, at most 32 KiB.
 pub fn prompt(v: &str) -> Result<(), String> {
     if v.trim().is_empty() {
@@ -466,6 +519,8 @@ mod tests {
             "entry_name" => entry_name(value),
             "entry_variable" => entry_variable(value),
             "skill_name" => skill_name(value),
+            "catalog_name" => catalog_name(value),
+            "catalog_url" => catalog_url(value),
             other => panic!("no Rust rule for {other}"),
         })
     }

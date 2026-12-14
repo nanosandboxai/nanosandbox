@@ -5,9 +5,14 @@
  */
 export type CatalogItem = { name: string, description: string, tags: Array<string>, 
 /**
- * `"nanosandbox"` or `"public"` (as [`SkillSource::Catalog`] names it).
+ * The catalog source's id (`"nanosandbox"`, `"public"` or a custom
+ * source's; as [`SkillSource::Catalog`] names it).
  */
-source: string, 
+source_id: string, 
+/**
+ * The catalog source's name (the row's chip).
+ */
+source_name: string, 
 /**
  * The store's skill of this name, if any.
  */

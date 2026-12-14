@@ -1,18 +1,27 @@
 //! The Skills store over IPC ([`crate::skill_store`]): the page (list, get,
 //! save, delete, default), the catalog with its cache, adding many skills
-//! at once (catalog, installed, file), import scans and catalog updates.
+//! at once (catalog, installed, file), import scans, catalog updates, and
+//! the catalog sources (the two built-ins and the user's own).
+//!
+//! **Catalog sources.** The built-ins (`nanosandbox`, `public`: name and
+//! URL from the runtime, `NANOSB_SKILLS_*` overrides included) are always
+//! listed and can only be switched off; custom sources
+//! (`settings.json` `skills.catalogs`) are checked by fetching their list
+//! once before they are saved. Only switched-on sources are listed.
 //!
 //! **Catalog cache.** `$NANOSB_HOME/desktop/skills-catalog.json`
-//! (`{ fetched_ms, failed_ms, items, updates }`) holds the merged catalog
-//! ([`AgentsRegistryClient::list_catalog_with_errors`]). It is used while
-//! younger than [`CATALOG_MAX_AGE_MS`], else fetched again; Refresh always
-//! fetches. When a catalog fails, the catalogs that answered are merged
-//! with the failed one's cached items and returned with `offline: true`;
-//! `failed_ms` records the attempt, and for [`CATALOG_RETRY_MS`] after it
-//! calls without Refresh use the cache. `updates` maps an installed
-//! catalog skill's id to the hash its catalog content had at the last
-//! Refresh: only a Refresh downloads every installed catalog skill, and an
-//! update is available while that hash differs from the stored one.
+//! (`{ sources: {<id>: { fetched_ms, failed_ms, error, items }}, updates }`)
+//! keeps each source's list ([`AgentsRegistryClient::list_catalog_with_errors`]).
+//! A source is fetched again when its list is older than
+//! [`CATALOG_MAX_AGE_MS`], or when its last fetch failed and
+//! [`CATALOG_RETRY_MS`] have passed since (even when its list is fresh);
+//! Refresh fetches every source. A source that fails keeps its cached
+//! items, so one failing source never hides the others; the list is then
+//! `offline`. A cache file of another shape (the earlier two-catalog file)
+//! reads as empty and is fetched again. `updates` maps an installed catalog
+//! skill's id to the hash its catalog content had at the last Refresh:
+//! only a Refresh downloads every installed catalog skill, and an update is
+//! available while that hash differs from the stored one.
 //!
 //! Catalog calls are blocking network I/O: every command runs off the
 //! async runtime ([`blocking`]).
@@ -20,7 +29,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use sandbox::{AgentsRegistryClient, CatalogSkill, CatalogSource, SkillDef};
+use sandbox::{AgentsRegistryClient, CatalogSkill, CatalogSourceConfig, SkillDef};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use ts_rs::TS;
@@ -28,7 +37,9 @@ use ts_rs::TS;
 use super::sandboxes::blocking;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::SettingsStore;
-use crate::skill_store::{self, SkillEntry, SkillInput, SkillSource, SKILL_FILE, SKILL_FILE_MAX};
+use crate::skill_store::{
+    self, entry_catalog_id, SkillEntry, SkillInput, SkillSource, SKILL_FILE, SKILL_FILE_MAX,
+};
 
 /// The catalog cache's file name in `$NANOSB_HOME/desktop`.
 pub const CATALOG_FILE: &str = "skills-catalog.json";
@@ -67,8 +78,11 @@ pub struct CatalogItem {
     pub name: String,
     pub description: String,
     pub tags: Vec<String>,
-    /// `"nanosandbox"` or `"public"` (as [`SkillSource::Catalog`] names it).
-    pub source: String,
+    /// The catalog source's id (`"nanosandbox"`, `"public"` or a custom
+    /// source's; as [`SkillSource::Catalog`] names it).
+    pub source_id: String,
+    /// The catalog source's name (the row's chip).
+    pub source_name: String,
     /// The store's skill of this name, if any.
     pub installed_id: Option<String>,
     /// The installed catalog skill differs from the catalog (known after a
@@ -81,10 +95,11 @@ pub struct CatalogItem {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct CatalogList {
     pub items: Vec<CatalogItem>,
-    /// When the list was fetched (ms since the epoch; 0: never).
+    /// When the oldest listed source was fetched (ms since the epoch; 0:
+    /// never).
     #[ts(type = "number")]
     pub fetched_ms: u64,
-    /// The fetch failed: `items` is the cached list (or what could be read).
+    /// A source's last fetch failed: its items are the cached ones (or none).
     pub offline: bool,
 }
 
@@ -93,8 +108,13 @@ pub struct CatalogList {
 #[serde(tag = "kind", rename_all = "lowercase")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum AddSkill {
-    /// Download a catalog skill by name.
-    Catalog { name: String },
+    /// Download a catalog skill by name, from catalog source `source` (its
+    /// id; `null`: the first source listing it).
+    Catalog {
+        name: String,
+        #[serde(default)]
+        source: Option<String>,
+    },
     /// A skill the store has (the caller picks it).
     Installed { id: String },
     /// Import a `SKILL.md` file (a path from [`import_scan`]).
@@ -102,10 +122,15 @@ pub enum AddSkill {
 }
 
 impl AddSkill {
-    /// `catalog:<name>`, `installed:<id>` or `file:<path>`.
+    /// `catalog:<name>` (`catalog:<source>/<name>` with a source),
+    /// `installed:<id>` or `file:<path>`.
     fn key(&self) -> String {
         match self {
-            Self::Catalog { name } => format!("catalog:{name}"),
+            Self::Catalog { name, source: None } => format!("catalog:{name}"),
+            Self::Catalog {
+                name,
+                source: Some(src),
+            } => format!("catalog:{src}/{name}"),
             Self::Installed { id } => format!("installed:{id}"),
             Self::File { path } => format!("file:{path}"),
         }
@@ -120,6 +145,42 @@ pub struct AddSkillResult {
     pub key: String,
     pub ok: Option<SkillEntry>,
     pub error: Option<String>,
+    /// `ok` is a skill this call added (not one the store already had).
+    pub added: bool,
+}
+
+/// A catalog source as the Catalogs sheet lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CatalogSourceEntry {
+    /// `"nanosandbox"`, `"public"` or a custom source's id.
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub base_url: Option<String>,
+    pub enabled: bool,
+    /// Built-in: can be switched off, never edited or removed.
+    pub builtin: bool,
+    /// How many skills its last good fetch listed (`None`: never fetched).
+    pub count: Option<u32>,
+    /// Why its last fetch failed (`None`: it did not).
+    pub last_error: Option<String>,
+    /// Its last good fetch (ms since the epoch; 0: never).
+    #[ts(type = "number")]
+    pub fetched_ms: u64,
+}
+
+/// A custom catalog source as the Add / Edit catalog form sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CatalogSourceInput {
+    /// `None` adds a source; `Some` edits that custom source.
+    pub id: Option<String>,
+    pub name: String,
+    pub url: String,
+    /// Where `path` entries are read from (`None` or empty: the URL's
+    /// folder).
+    pub base_url: Option<String>,
 }
 
 /// A `SKILL.md` an import scan found.
@@ -143,14 +204,31 @@ pub fn catalog_file(home: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct CatalogCache {
-    /// The last fetch every catalog answered (0: never).
-    fetched_ms: u64,
-    /// The last fetch some catalog failed (0: none since `fetched_ms`).
-    failed_ms: u64,
-    items: Vec<CatalogSkill>,
+    /// Catalog source id → its list.
+    sources: BTreeMap<String, SourceCache>,
     /// Installed skill id → the hash its catalog content had at the last
     /// Refresh.
     updates: BTreeMap<String, String>,
+}
+
+/// One catalog source's cached list.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct SourceCache {
+    /// The last fetch it answered (0: never).
+    fetched_ms: u64,
+    /// The last fetch it failed (0: none since `fetched_ms`).
+    failed_ms: u64,
+    /// Why that fetch failed.
+    error: Option<String>,
+    /// Its skills as last fetched.
+    items: Vec<CatalogSkill>,
+}
+
+impl SourceCache {
+    fn failed(&self) -> bool {
+        self.failed_ms > self.fetched_ms
+    }
 }
 
 fn read_cache(home: &Path) -> Option<CatalogCache> {
@@ -175,67 +253,102 @@ fn write_cache(home: &Path, cache: &CatalogCache) {
     }
 }
 
-/// The catalog list (cached while fresh unless `refresh`) and whether a
-/// fetch failed.
-fn load_catalog(home: &Path, client: &AgentsRegistryClient, refresh: bool, now: u64) -> Loaded {
-    if let Some(c) = read_cache(home) {
-        let fresh = now.saturating_sub(c.fetched_ms) < CATALOG_MAX_AGE_MS;
-        let backing_off = now.saturating_sub(c.failed_ms) < CATALOG_RETRY_MS;
-        if !refresh && (fresh || backing_off) {
-            let offline = c.failed_ms > c.fetched_ms;
-            return Loaded {
-                unavailable: offline && c.fetched_ms == 0,
-                cache: c,
-                offline,
-            };
+/// The source must be fetched: Refresh, never fetched, a list older than
+/// [`CATALOG_MAX_AGE_MS`], or a failed last fetch [`CATALOG_RETRY_MS`] ago
+/// or more (whatever the age of its list).
+fn is_due(c: Option<&SourceCache>, refresh: bool, now: u64) -> bool {
+    match c {
+        _ if refresh => true,
+        None => true,
+        Some(c) if c.failed() => now.saturating_sub(c.failed_ms) >= CATALOG_RETRY_MS,
+        Some(c) => now.saturating_sub(c.fetched_ms) >= CATALOG_MAX_AGE_MS,
+    }
+}
+
+/// Record source `id`'s fetch: its items, or (failed) the error, keeping
+/// its cached items.
+fn record(
+    cache: &mut CatalogCache,
+    id: &str,
+    items: &[CatalogSkill],
+    errors: &[(String, String)],
+    now: u64,
+) {
+    let entry = cache.sources.entry(id.to_string()).or_default();
+    match errors.iter().find(|(e, _)| e == id) {
+        Some((_, msg)) => {
+            entry.failed_ms = now;
+            entry.error = Some(msg.clone());
+        }
+        None => {
+            entry.fetched_ms = now;
+            entry.failed_ms = 0;
+            entry.error = None;
+            entry.items = items.iter().filter(|i| i.source == id).cloned().collect();
         }
     }
-    let (items, errors) = client.list_catalog_with_errors();
-    let _lock = cache_lock();
-    // Read again under the lock: another command may have written it.
-    let cached = read_cache(home);
-    let cache = if errors.is_empty() {
-        CatalogCache {
-            fetched_ms: now,
-            failed_ms: 0,
-            items,
-            updates: cached.map(|c| c.updates).unwrap_or_default(),
-        }
+}
+
+/// The catalog of `client`'s sources (each cached while fresh unless
+/// `refresh`; only the due ones are fetched).
+fn load_catalog(home: &Path, client: &AgentsRegistryClient, refresh: bool, now: u64) -> Loaded {
+    let sources = client.sources().to_vec();
+    let cached = read_cache(home).unwrap_or_default();
+    let due: Vec<CatalogSourceConfig> = sources
+        .iter()
+        .filter(|s| is_due(cached.sources.get(&s.id), refresh, now))
+        .cloned()
+        .collect();
+    let cache = if due.is_empty() {
+        cached
     } else {
-        // The catalogs that answered, fresh; the failed ones as cached.
-        let failed: Vec<CatalogSource> = errors.iter().map(|(src, _)| *src).collect();
-        let old = cached.unwrap_or_default();
-        let mut merged = items;
-        let kept: Vec<CatalogSkill> = old
-            .items
-            .into_iter()
-            .filter(|s| failed.contains(&s.source) && !merged.iter().any(|m| m.name == s.name))
-            .collect();
-        merged.extend(kept);
-        CatalogCache {
-            fetched_ms: old.fetched_ms,
-            failed_ms: now,
-            items: merged,
-            updates: old.updates,
+        let (items, errors) = client
+            .clone()
+            .with_sources(due.clone())
+            .list_catalog_with_errors();
+        let _lock = cache_lock();
+        // Read again under the lock: another command may have written it.
+        let mut cache = read_cache(home).unwrap_or_default();
+        for s in &due {
+            record(&mut cache, &s.id, &items, &errors, now);
         }
+        write_cache(home, &cache);
+        cache
     };
-    write_cache(home, &cache);
-    let offline = !errors.is_empty();
+    let mine: Vec<&SourceCache> = sources
+        .iter()
+        .filter_map(|s| cache.sources.get(&s.id))
+        .collect();
     Loaded {
-        unavailable: offline && cache.fetched_ms == 0,
-        cache,
-        offline,
+        items: mine.iter().flat_map(|c| c.items.iter().cloned()).collect(),
+        failed: sources
+            .iter()
+            .filter(|s| cache.sources.get(&s.id).is_some_and(SourceCache::failed))
+            .map(|s| s.id.clone())
+            .collect(),
+        unavailable: mine.iter().any(|c| c.failed() && c.fetched_ms == 0),
+        fetched_ms: mine
+            .iter()
+            .map(|c| c.fetched_ms)
+            .filter(|f| *f > 0)
+            .min()
+            .unwrap_or(0),
+        updates: cache.updates.clone(),
     }
 }
 
 /// A catalog list as [`load_catalog`] found it.
 struct Loaded {
-    cache: CatalogCache,
-    /// Some catalog failed (now or within the backoff).
-    offline: bool,
-    /// It failed and no full list was ever fetched: a missing name may
-    /// just be unreachable.
+    /// The listed sources' items, source by source.
+    items: Vec<CatalogSkill>,
+    /// The sources whose last fetch failed (now or within the backoff).
+    failed: Vec<String>,
+    /// One of them was never fetched: a missing name may just be
+    /// unreachable.
     unavailable: bool,
+    /// The oldest good fetch of a listed source (0: none).
+    fetched_ms: u64,
+    updates: BTreeMap<String, String>,
 }
 
 /// Serializes the cache's read-modify-write (one process: the app).
@@ -244,20 +357,62 @@ fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// `"nanosandbox"` or `"public"`.
-fn catalog_name(source: CatalogSource) -> &'static str {
-    match source {
-        CatalogSource::Nanosandbox => "nanosandbox",
-        CatalogSource::Public => "public",
-    }
+/// A catalog source as configured.
+struct SourceRow {
+    config: CatalogSourceConfig,
+    enabled: bool,
+    builtin: bool,
 }
 
-/// The catalog `entry` was added from, if it was.
-fn entry_catalog(entry: &SkillEntry) -> Option<&str> {
-    match &entry.source {
-        SkillSource::Catalog { catalog, .. } => Some(catalog),
-        _ => None,
-    }
+/// Every catalog source in listing order: `base`'s built-ins (with their
+/// switches from `skills.catalogs`), then the custom sources in the order
+/// added.
+fn source_rows(settings: &SettingsStore, base: &AgentsRegistryClient) -> Vec<SourceRow> {
+    let stored = skill_store::catalog_settings(settings);
+    let mut rows: Vec<SourceRow> = base
+        .sources()
+        .iter()
+        .filter(|s| skill_store::is_builtin_catalog(&s.id))
+        .map(|s| SourceRow {
+            config: s.clone(),
+            enabled: skill_store::catalog_enabled(&stored, &s.id).unwrap_or(true),
+            builtin: true,
+        })
+        .collect();
+    rows.extend(
+        stored
+            .into_iter()
+            .filter(|c| !c.builtin)
+            .map(|c| SourceRow {
+                config: CatalogSourceConfig {
+                    id: c.id,
+                    name: c.name,
+                    url: c.url,
+                    base_url: c.base_url,
+                },
+                enabled: c.enabled,
+                builtin: false,
+            }),
+    );
+    rows
+}
+
+/// `base` listing the switched-on sources of `rows`.
+fn client_for(base: &AgentsRegistryClient, rows: &[SourceRow]) -> AgentsRegistryClient {
+    base.clone().with_sources(
+        rows.iter()
+            .filter(|r| r.enabled)
+            .map(|r| r.config.clone())
+            .collect(),
+    )
+}
+
+/// The name of source `id` (the id itself when it has none).
+fn source_name(rows: &[SourceRow], id: &str) -> String {
+    rows.iter()
+        .find(|r| r.config.id == id)
+        .map(|r| r.config.name.clone())
+        .unwrap_or_else(|| id.to_string())
 }
 
 /// Download `skill`, named as the catalog names it.
@@ -267,33 +422,41 @@ fn fetch(client: &AgentsRegistryClient, skill: &CatalogSkill) -> Result<SkillDef
     Ok(def)
 }
 
-/// The catalog: cached unless stale or `refresh`. A Refresh also downloads
-/// each installed catalog skill to find updates.
+/// The catalog of the switched-on sources: cached unless stale or
+/// `refresh`. A Refresh also downloads each installed catalog skill whose
+/// source answered, to find updates.
 pub fn catalog(
     settings: &SettingsStore,
     home: &Path,
-    client: &AgentsRegistryClient,
+    base: &AgentsRegistryClient,
     refresh: bool,
     now: u64,
 ) -> CatalogList {
-    let Loaded {
-        mut cache, offline, ..
-    } = load_catalog(home, client, refresh, now);
+    let rows = source_rows(settings, base);
+    let client = client_for(base, &rows);
+    let mut loaded = load_catalog(home, &client, refresh, now);
     let entries = skill_store::list(settings);
-    if refresh && !offline {
+    if refresh {
         let mut updates = BTreeMap::new();
         for e in &entries {
-            let Some(cat) = entry_catalog(e) else {
+            let Some(cat) = entry_catalog_id(e) else {
                 continue;
             };
-            let Some(skill) = cache
+            if loaded.failed.iter().any(|f| f == cat) {
+                // Its source did not answer: keep what the last Refresh found.
+                if let Some(h) = loaded.updates.get(&e.id) {
+                    updates.insert(e.id.clone(), h.clone());
+                }
+                continue;
+            }
+            let Some(skill) = loaded
                 .items
                 .iter()
-                .find(|s| s.name == e.name && catalog_name(s.source) == cat)
+                .find(|s| s.name == e.name && s.source == cat)
             else {
                 continue;
             };
-            let hash = fetch(client, skill)
+            let hash = fetch(&client, skill)
                 .and_then(|def| skill_store::rendered_hash(&def).map_err(|e| e.message));
             match hash {
                 Ok(h) => {
@@ -304,20 +467,19 @@ pub fn catalog(
         }
         let _lock = cache_lock();
         // Only `updates` changes: keep what another command wrote.
-        if let Some(mut current) = read_cache(home) {
-            current.updates = updates.clone();
-            write_cache(home, &current);
-        }
-        cache.updates = updates;
+        let mut current = read_cache(home).unwrap_or_default();
+        current.updates = updates.clone();
+        write_cache(home, &current);
+        loaded.updates = updates;
     }
-    let items = cache
+    let items = loaded
         .items
         .iter()
         .map(|s| {
             let installed = entries.iter().find(|e| e.name == s.name);
             let update_available = installed.is_some_and(|e| {
-                entry_catalog(e) == Some(catalog_name(s.source))
-                    && cache
+                entry_catalog_id(e) == Some(s.source.as_str())
+                    && loaded
                         .updates
                         .get(&e.id)
                         .is_some_and(|h| *h != e.content_hash)
@@ -326,7 +488,8 @@ pub fn catalog(
                 name: s.name.clone(),
                 description: s.description.clone(),
                 tags: s.tags.clone(),
-                source: catalog_name(s.source).to_string(),
+                source_id: s.source.clone(),
+                source_name: source_name(&rows, &s.source),
                 installed_id: installed.map(|e| e.id.clone()),
                 update_available,
             }
@@ -334,8 +497,8 @@ pub fn catalog(
         .collect();
     CatalogList {
         items,
-        fetched_ms: cache.fetched_ms,
-        offline,
+        fetched_ms: loaded.fetched_ms,
+        offline: !loaded.failed.is_empty(),
     }
 }
 
@@ -347,63 +510,75 @@ fn already_installed(name: &str) -> String {
 pub fn add(
     settings: &SettingsStore,
     home: &Path,
-    client: &AgentsRegistryClient,
+    base: &AgentsRegistryClient,
     items: Vec<AddSkill>,
     now: u64,
 ) -> Vec<AddSkillResult> {
+    let client = client_for(base, &source_rows(settings, base));
     let mut catalog: Option<Loaded> = None;
     items
         .into_iter()
         .map(|item| {
             let key = item.key();
             let result = match item {
-                AddSkill::Catalog { name } => {
+                AddSkill::Catalog { name, source } => {
                     let loaded =
-                        catalog.get_or_insert_with(|| load_catalog(home, client, false, now));
-                    add_catalog(settings, home, client, loaded, &name)
+                        catalog.get_or_insert_with(|| load_catalog(home, &client, false, now));
+                    add_catalog(settings, home, &client, loaded, &name, source.as_deref())
                 }
                 AddSkill::Installed { id } => skill_store::list(settings)
                     .into_iter()
                     .find(|e| e.id == id)
+                    .map(|e| (e, false))
                     .ok_or_else(|| format!("skill {id} no longer exists")),
-                AddSkill::File { path } => add_file(settings, home, Path::new(&path)),
+                AddSkill::File { path } => {
+                    add_file(settings, home, Path::new(&path)).map(|e| (e, true))
+                }
             };
             match result {
-                Ok(e) => AddSkillResult {
+                Ok((e, added)) => AddSkillResult {
                     key,
                     ok: Some(e),
                     error: None,
+                    added,
                 },
                 Err(m) => AddSkillResult {
                     key,
                     ok: None,
                     error: Some(m),
+                    added: false,
                 },
             }
         })
         .collect()
 }
 
+/// Add catalog skill `name` (from `source`, else the first source listing
+/// it): the skill and whether it was added (`false`: the store had it).
 fn add_catalog(
     settings: &SettingsStore,
     home: &Path,
     client: &AgentsRegistryClient,
     loaded: &Loaded,
     name: &str,
-) -> Result<SkillEntry, String> {
-    let skill = loaded.cache.items.iter().find(|s| s.name == name);
+    source: Option<&str>,
+) -> Result<(SkillEntry, bool), String> {
+    let skill = loaded
+        .items
+        .iter()
+        .find(|s| s.name == name && source.is_none_or(|src| s.source == src));
     if let Some(e) = skill_store::list(settings)
         .into_iter()
         .find(|e| e.name == name)
     {
         // The same catalog skill is already there: that one.
-        let same = match (entry_catalog(&e), skill) {
-            (Some(cat), Some(s)) => cat == catalog_name(s.source),
-            (Some(_), None) => true,
+        let same = match (entry_catalog_id(&e), skill) {
+            (Some(cat), Some(s)) => cat == s.source,
+            (Some(cat), None) => source.is_none_or(|src| src == cat),
             (None, _) => false,
         };
         return if same {
-            Ok(e)
+            Ok((e, false))
         } else {
             Err(already_installed(name))
         };
@@ -421,10 +596,11 @@ fn add_catalog(
         home,
         def,
         SkillSource::Catalog {
-            catalog: catalog_name(skill.source).to_string(),
+            catalog: skill.source.clone(),
             url: skill.url.clone(),
         },
     )
+    .map(|e| (e, true))
     .map_err(|e| e.message)
 }
 
@@ -530,11 +706,11 @@ pub fn import_scan(
 }
 
 /// Download catalog skill `id` again and replace its content (same id and
-/// default).
+/// default). Refused when its catalog source was removed or is off.
 pub fn update(
     settings: &SettingsStore,
     home: &Path,
-    client: &AgentsRegistryClient,
+    base: &AgentsRegistryClient,
     id: &str,
     now: u64,
 ) -> Result<SkillEntry, ApiError> {
@@ -548,16 +724,33 @@ pub fn update(
                 format!("skill {id} no longer exists"),
             )
         })?;
-    let cat = entry_catalog(&entry)
+    let cat = entry_catalog_id(&entry)
         .ok_or_else(|| conflict(format!("{} is not from a catalog", entry.name)))?
         .to_string();
-    let cache = load_catalog(home, client, false, now).cache;
-    let skill = cache
+    let rows = source_rows(settings, base);
+    match rows.iter().find(|r| r.config.id == cat) {
+        None => {
+            return Err(conflict(format!(
+                "The catalog of {} was removed",
+                entry.name
+            )))
+        }
+        Some(r) if !r.enabled => {
+            return Err(conflict(format!(
+                "The catalog of {} ({}) is switched off",
+                entry.name, r.config.name
+            )))
+        }
+        Some(_) => {}
+    }
+    let client = client_for(base, &rows);
+    let loaded = load_catalog(home, &client, false, now);
+    let skill = loaded
         .items
         .iter()
-        .find(|s| s.name == entry.name && catalog_name(s.source) == cat)
+        .find(|s| s.name == entry.name && s.source == cat)
         .ok_or_else(|| conflict(format!("{} is no longer in the catalog", entry.name)))?;
-    let def = fetch(client, skill).map_err(conflict)?;
+    let def = fetch(&client, skill).map_err(conflict)?;
     skill_store::replace_def(
         settings,
         home,
@@ -568,6 +761,135 @@ pub fn update(
             url: skill.url.clone(),
         },
     )
+}
+
+// ── Catalog sources ───────────────────────────────────────────────────────
+
+fn source_entry(row: &SourceRow, cached: Option<&SourceCache>) -> CatalogSourceEntry {
+    CatalogSourceEntry {
+        id: row.config.id.clone(),
+        name: row.config.name.clone(),
+        url: row.config.url.clone(),
+        base_url: row.config.base_url.clone(),
+        enabled: row.enabled,
+        builtin: row.builtin,
+        count: cached
+            .filter(|c| c.fetched_ms > 0)
+            .map(|c| u32::try_from(c.items.len()).unwrap_or(u32::MAX)),
+        last_error: cached.filter(|c| c.failed()).and_then(|c| c.error.clone()),
+        fetched_ms: cached.map(|c| c.fetched_ms).unwrap_or(0),
+    }
+}
+
+/// Every catalog source: the built-ins, then the custom ones in the order
+/// added, each with its count or last error from the cache.
+pub fn catalogs(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+) -> Vec<CatalogSourceEntry> {
+    let cache = read_cache(home).unwrap_or_default();
+    source_rows(settings, base)
+        .iter()
+        .map(|r| source_entry(r, cache.sources.get(&r.config.id)))
+        .collect()
+}
+
+/// The id a source being checked is fetched under (not a built-in's, so
+/// the custom size limit applies).
+const CHECK_ID: &str = "check";
+
+/// Add (`input.id == None`) or edit a custom catalog source. It is checked
+/// ([`skill_store::check_catalog`]), then its list is fetched once; a
+/// source whose list can't be fetched or read is not saved (the error
+/// says why). Saved, its list is cached at once.
+pub fn catalog_save(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+    input: CatalogSourceInput,
+    now: u64,
+) -> Result<CatalogSourceEntry, ApiError> {
+    let name = input.name.trim();
+    let url = input.url.trim();
+    let base_url = input
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    let id = input.id.as_deref();
+    skill_store::check_catalog(settings, id, name, url, base_url)?;
+    let check = CatalogSourceConfig {
+        id: CHECK_ID.to_string(),
+        name: name.to_string(),
+        url: url.to_string(),
+        base_url: base_url.map(str::to_string),
+    };
+    let (items, errors) = base
+        .clone()
+        .with_sources(vec![check])
+        .list_catalog_with_errors();
+    if let Some((_, msg)) = errors.into_iter().next() {
+        return Err(ApiError::new(ApiErrorCode::Conflict, msg));
+    }
+    let saved = skill_store::put_catalog(settings, id, name, url, base_url)?;
+    let items: Vec<CatalogSkill> = items
+        .into_iter()
+        .map(|mut i| {
+            i.source = saved.id.clone();
+            i
+        })
+        .collect();
+    let cached = SourceCache {
+        fetched_ms: now,
+        items,
+        ..SourceCache::default()
+    };
+    {
+        let _lock = cache_lock();
+        let mut cache = read_cache(home).unwrap_or_default();
+        cache.sources.insert(saved.id.clone(), cached.clone());
+        write_cache(home, &cache);
+    }
+    let row = SourceRow {
+        config: CatalogSourceConfig {
+            id: saved.id,
+            name: saved.name,
+            url: saved.url,
+            base_url: saved.base_url,
+        },
+        enabled: saved.enabled,
+        builtin: false,
+    };
+    Ok(source_entry(&row, Some(&cached)))
+}
+
+/// Switch catalog source `id` (built-in or custom) on or off.
+pub fn catalog_set_enabled(
+    settings: &SettingsStore,
+    home: &Path,
+    base: &AgentsRegistryClient,
+    id: &str,
+    on: bool,
+) -> Result<CatalogSourceEntry, ApiError> {
+    skill_store::set_catalog_enabled(settings, id, on)?;
+    catalogs(settings, home, base)
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| ApiError::internal("the catalog was not saved"))
+}
+
+/// Remove custom catalog source `id` and its cached list; skills added
+/// from it stay (with no more updates).
+pub fn catalog_delete(settings: &SettingsStore, home: &Path, id: &str) -> Result<(), ApiError> {
+    skill_store::delete_catalog(settings, id)?;
+    let _lock = cache_lock();
+    if let Some(mut cache) = read_cache(home) {
+        if cache.sources.remove(id).is_some() {
+            write_cache(home, &cache);
+        }
+    }
+    Ok(())
 }
 
 /// Skill `id` with its content, for the editor.
@@ -705,7 +1027,7 @@ pub async fn skills_add(
             items,
             now_ms(),
         );
-        if out.iter().any(|r| r.ok.is_some()) {
+        if out.iter().any(|r| r.added) {
             settings_changed(&app);
         }
         Ok(out)
@@ -733,6 +1055,78 @@ pub async fn skill_update(app: AppHandle, id: String) -> Result<SkillEntry, ApiE
             &id,
             now_ms(),
         );
+        if result.is_ok() {
+            settings_changed(&app);
+        }
+        result
+    })
+    .await
+}
+
+/// The catalog sources: built-ins, then custom ([`catalogs`]).
+#[tauri::command]
+pub async fn skill_catalogs(app: AppHandle) -> Result<Vec<CatalogSourceEntry>, ApiError> {
+    blocking(move || {
+        Ok(catalogs(
+            &app.state::<SettingsStore>(),
+            &home(),
+            &AgentsRegistryClient::load_default(),
+        ))
+    })
+    .await
+}
+
+/// Add or edit a custom catalog source, after fetching its list once
+/// ([`catalog_save`]).
+#[tauri::command]
+pub async fn skill_catalog_save(
+    app: AppHandle,
+    input: CatalogSourceInput,
+) -> Result<CatalogSourceEntry, ApiError> {
+    blocking(move || {
+        let result = catalog_save(
+            &app.state::<SettingsStore>(),
+            &home(),
+            &AgentsRegistryClient::load_default(),
+            input,
+            now_ms(),
+        );
+        if result.is_ok() {
+            settings_changed(&app);
+        }
+        result
+    })
+    .await
+}
+
+/// Switch catalog source `id` on or off.
+#[tauri::command]
+pub async fn skill_catalog_set_enabled(
+    app: AppHandle,
+    id: String,
+    on: bool,
+) -> Result<CatalogSourceEntry, ApiError> {
+    blocking(move || {
+        let result = catalog_set_enabled(
+            &app.state::<SettingsStore>(),
+            &home(),
+            &AgentsRegistryClient::load_default(),
+            &id,
+            on,
+        );
+        if result.is_ok() {
+            settings_changed(&app);
+        }
+        result
+    })
+    .await
+}
+
+/// Remove custom catalog source `id` (its skills stay).
+#[tauri::command]
+pub async fn skill_catalog_delete(app: AppHandle, id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        let result = catalog_delete(&app.state::<SettingsStore>(), &home(), &id);
         if result.is_ok() {
             settings_changed(&app);
         }

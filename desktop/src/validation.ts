@@ -120,6 +120,25 @@ export function skillNameError(v: string): string {
   return "";
 }
 
+/** A skill catalog's name: at most this many characters (validation.rs `CATALOG_NAME_MAX`). */
+export const CATALOG_NAME_MAX = 64;
+
+/** What a catalog URL that is not https:// (or http:// on this computer) is told (validation.rs `CATALOG_URL_RULE`). */
+export const CATALOG_URL_RULE = "Use an https:// address (http:// only for localhost)";
+
+/** Why a catalog URL cannot be saved ("" when it can), after the kit's `url` kind: https:// with any host, http:// only to localhost / 127.0.0.1 (any port); mirrored by validation.rs `catalog_url`. */
+export function catalogUrlError(v: string): string {
+  const m = /^(https?):\/\/([^/?#]*)/.exec(v);
+  if (!m) return "";
+  const authority = m[2];
+  if (m[1] === "https") return authority === "" ? CATALOG_URL_RULE : "";
+  const i = authority.lastIndexOf(":");
+  const host = i < 0 ? authority : authority.slice(0, i);
+  const port = i < 0 ? null : authority.slice(i + 1);
+  const hostOk = host.toLowerCase() === "localhost" || host === "127.0.0.1";
+  return hostOk && (port === null || /^\d+$/.test(port)) ? "" : CATALOG_URL_RULE;
+}
+
 /** The rule table: one entry per kind of field. */
 export const RULES = {
   /** vCPUs: integer 1 … host CPUs. */
@@ -162,6 +181,10 @@ export const RULES = {
   entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
   /** A skill's Name: lowercase letters, digits and -, 1–64 (a folder name in the guest), unique in the store. */
   skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
+  /** A skill catalog's Name: 1–64 characters, unique among the catalogs (any case; the store checks). */
+  catalogName: { maxlength: CATALOG_NAME_MAX, required: true } satisfies FieldRules,
+  /** A skill catalog's URL: https://, or http:// to localhost / 127.0.0.1 only. */
+  catalogUrl: { kind: "url", required: true, validate: catalogUrlError } satisfies FieldRules,
   /** An environment key passed by name (`--use-env`). */
   useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
   /** Environment variable value. */

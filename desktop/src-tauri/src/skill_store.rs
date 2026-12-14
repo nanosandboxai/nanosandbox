@@ -56,8 +56,10 @@ fn not_found(id: &str) -> ApiError {
 #[serde(tag = "kind", rename_all = "lowercase")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum SkillSource {
-    /// Added from a catalog (`"public"` or `"nanosandbox"`), content pinned
-    /// as it was then; `url` is where it was downloaded from.
+    /// Added from a catalog, content pinned as it was then: `catalog` is
+    /// the catalog source's id (the built-ins `"nanosandbox"` and
+    /// `"public"`, or a custom source's id, which may since have been
+    /// removed); `url` is where it was downloaded from.
     Catalog {
         catalog: String,
         url: Option<String>,
@@ -101,6 +103,46 @@ pub struct SkillEntry {
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: Map<String, Value>,
+}
+
+/// A skill catalog as `settings.json` `skills.catalogs` stores it: a custom
+/// source (`builtin: false`, a random id, its name and URL), or only the
+/// `enabled` switch of a built-in (`builtin: true`, id `nanosandbox` or
+/// `public`; their name and URL come from the runtime).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CatalogSetting {
+    pub id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// Where the list's `path` entries are read from (default: the URL's
+    /// folder).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    pub enabled: bool,
+    pub builtin: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for CatalogSetting {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            url: String::new(),
+            base_url: None,
+            enabled: true,
+            builtin: false,
+            extra: Map::new(),
+        }
+    }
 }
 
 /// A skill as the UI sends it (New / Edit).
@@ -225,10 +267,11 @@ fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// A new id no entry of any store has.
+/// A new id no entry of any store (or catalog) has.
 fn new_id(s: &Settings) -> Result<String, ApiError> {
     random_id(&|id| {
         s.skills.entries.iter().any(|e| e.id == id)
+            || s.skills.catalogs.iter().any(|c| c.id == id)
             || s.env
                 .entries
                 .iter()
@@ -502,6 +545,181 @@ pub fn set_default(settings: &SettingsStore, id: &str, on: bool) -> Result<Skill
     saved.ok_or_else(|| ApiError::internal("the skill was not saved"))
 }
 
+/// The catalog source `entry` was added from, if it was.
+pub fn entry_catalog_id(entry: &SkillEntry) -> Option<&str> {
+    match &entry.source {
+        SkillSource::Catalog { catalog, .. } => Some(catalog),
+        _ => None,
+    }
+}
+
+// ── Catalog sources ───────────────────────────────────────────────────────
+
+/// The built-in catalogs' ids and names, in listing order.
+pub const BUILTIN_CATALOGS: [(&str, &str); 2] = [
+    (sandbox::BUILTIN_CATALOG_NANOSANDBOX, "Nanosandbox"),
+    (sandbox::BUILTIN_CATALOG_PUBLIC, "Public"),
+];
+
+/// `id` is a built-in catalog's.
+pub fn is_builtin_catalog(id: &str) -> bool {
+    BUILTIN_CATALOGS.iter().any(|(b, _)| *b == id)
+}
+
+fn catalogs_patch(list: &[CatalogSetting]) -> Value {
+    serde_json::json!({ "skills": { "catalogs": list } })
+}
+
+fn catalog_not_found(id: &str) -> ApiError {
+    ApiError::new(
+        ApiErrorCode::NotFound,
+        format!("catalog {id} no longer exists"),
+    )
+}
+
+/// The stored catalog rows (custom sources in the order added, and the
+/// built-ins' switches).
+pub fn catalog_settings(settings: &SettingsStore) -> Vec<CatalogSetting> {
+    settings.get().skills.catalogs
+}
+
+/// Whether catalog `id` (built-in or custom) is switched on (`None`: no
+/// such catalog).
+pub fn catalog_enabled(stored: &[CatalogSetting], id: &str) -> Option<bool> {
+    match stored.iter().find(|c| c.id == id) {
+        Some(c) => Some(c.enabled),
+        None => is_builtin_catalog(id).then_some(true),
+    }
+}
+
+/// A catalog's Name as the field checks it, unique among the catalogs in
+/// any case (`except`: the one being edited).
+fn check_catalog_name(cur: &Settings, name: &str, except: Option<&str>) -> Result<(), ApiError> {
+    crate::validation::field_error("Name", crate::validation::catalog_name(name))?;
+    let taken = BUILTIN_CATALOGS
+        .iter()
+        .map(|(_, n)| n.to_string())
+        .chain(
+            cur.skills
+                .catalogs
+                .iter()
+                .filter(|c| !c.builtin && Some(c.id.as_str()) != except)
+                .map(|c| c.name.clone()),
+        )
+        .any(|n| n.to_lowercase() == name.to_lowercase());
+    if taken {
+        return Err(conflict(format!("Name: A catalog named {name} exists")));
+    }
+    Ok(())
+}
+
+/// Check a custom catalog before it is fetched: its name (filled in, ≤ 64,
+/// unique in any case), its URL and base URL
+/// ([`crate::validation::catalog_url`]); `id` must be a custom source's.
+pub fn check_catalog(
+    settings: &SettingsStore,
+    id: Option<&str>,
+    name: &str,
+    url: &str,
+    base_url: Option<&str>,
+) -> Result<(), ApiError> {
+    let cur = settings.get();
+    if let Some(id) = id {
+        if is_builtin_catalog(id) {
+            return Err(conflict("A built-in catalog can't be changed"));
+        }
+        if !cur.skills.catalogs.iter().any(|c| c.id == id && !c.builtin) {
+            return Err(catalog_not_found(id));
+        }
+    }
+    check_catalog_name(&cur, name, id)?;
+    crate::validation::field_error("URL", crate::validation::catalog_url(url))?;
+    if let Some(b) = base_url {
+        crate::validation::field_error("Base URL", crate::validation::catalog_url(b))?;
+    }
+    Ok(())
+}
+
+/// Add (`id == None`) or edit a custom catalog (checked again under the
+/// store's lock) and return it as saved; an edit keeps its switch.
+pub fn put_catalog(
+    settings: &SettingsStore,
+    id: Option<&str>,
+    name: &str,
+    url: &str,
+    base_url: Option<&str>,
+) -> Result<CatalogSetting, ApiError> {
+    check_catalog(settings, id, name, url, base_url)?;
+    let mut saved = None;
+    settings.update_with(|cur| {
+        check_catalog_name(cur, name, id)?;
+        let mut list = cur.skills.catalogs.clone();
+        let row = match id {
+            Some(id) => {
+                let row = list
+                    .iter_mut()
+                    .find(|c| c.id == id && !c.builtin)
+                    .ok_or_else(|| catalog_not_found(id))?;
+                row.name = name.to_string();
+                row.url = url.to_string();
+                row.base_url = base_url.map(str::to_string);
+                row.clone()
+            }
+            None => {
+                let row = CatalogSetting {
+                    id: new_id(cur)?,
+                    name: name.to_string(),
+                    url: url.to_string(),
+                    base_url: base_url.map(str::to_string),
+                    ..CatalogSetting::default()
+                };
+                list.push(row.clone());
+                row
+            }
+        };
+        saved = Some(row);
+        Ok(catalogs_patch(&list))
+    })?;
+    saved.ok_or_else(|| ApiError::internal("the catalog was not saved"))
+}
+
+/// Switch catalog `id` (built-in or custom) on or off.
+pub fn set_catalog_enabled(settings: &SettingsStore, id: &str, on: bool) -> Result<(), ApiError> {
+    settings.update_with(|cur| {
+        let mut list = cur.skills.catalogs.clone();
+        match list.iter_mut().find(|c| c.id == id) {
+            Some(row) => row.enabled = on,
+            None if is_builtin_catalog(id) => list.push(CatalogSetting {
+                id: id.to_string(),
+                enabled: on,
+                builtin: true,
+                ..CatalogSetting::default()
+            }),
+            None => return Err(catalog_not_found(id)),
+        }
+        Ok(catalogs_patch(&list))
+    })?;
+    Ok(())
+}
+
+/// Remove custom catalog `id` (its installed skills stay).
+pub fn delete_catalog(settings: &SettingsStore, id: &str) -> Result<(), ApiError> {
+    if is_builtin_catalog(id) {
+        return Err(conflict(
+            "A built-in catalog can't be removed; switch it off",
+        ));
+    }
+    settings.update_with(|cur| {
+        let list = &cur.skills.catalogs;
+        if !list.iter().any(|c| c.id == id) {
+            return Err(catalog_not_found(id));
+        }
+        let keep: Vec<CatalogSetting> = list.iter().filter(|c| c.id != id).cloned().collect();
+        Ok(catalogs_patch(&keep))
+    })?;
+    Ok(())
+}
+
 // ── A sandbox's set ───────────────────────────────────────────────────────
 
 /// The skills a sandbox with `picks` uses, in store order: every default it
@@ -541,6 +759,50 @@ pub fn sanitize(entries: &mut Vec<SkillEntry>) -> Vec<String> {
         }
         ids.insert(e.id.clone());
         names.insert(e.name.clone());
+        true
+    });
+    out
+}
+
+/// Drop `skills.catalogs` rows a hand-edited or damaged `settings.json`
+/// holds: one message each. Dropped: a built-in row whose id is not a
+/// built-in's, a custom row with a bad id, name or URL, an id seen before,
+/// a custom name seen before (any case, built-ins' included).
+pub fn sanitize_catalogs(rows: &mut Vec<CatalogSetting>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut names: BTreeSet<String> = BUILTIN_CATALOGS
+        .iter()
+        .map(|(_, n)| n.to_lowercase())
+        .collect();
+    rows.retain(|c| {
+        let problem = if c.builtin {
+            (!is_builtin_catalog(&c.id)).then(|| format!("'{}' is not a built-in catalog", c.id))
+        } else if !valid_id(&c.id) {
+            Some(format!("'{}' has no valid id", c.name))
+        } else if let Err(why) = crate::validation::catalog_name(&c.name) {
+            Some(format!("'{}': Name: {why}", c.name))
+        } else if let Err(why) = crate::validation::catalog_url(&c.url) {
+            Some(format!("{}: URL: {why}", c.name))
+        } else if let Some(Err(why)) = c.base_url.as_deref().map(crate::validation::catalog_url) {
+            Some(format!("{}: Base URL: {why}", c.name))
+        } else if names.contains(&c.name.to_lowercase()) {
+            Some(format!("{} is listed twice", c.name))
+        } else {
+            None
+        };
+        let problem = problem.or_else(|| {
+            ids.contains(&c.id)
+                .then(|| format!("the id of {} is listed twice", c.id))
+        });
+        if let Some(why) = problem {
+            out.push(format!("skills.catalogs: {why}; the entry is ignored"));
+            return false;
+        }
+        ids.insert(c.id.clone());
+        if !c.builtin {
+            names.insert(c.name.to_lowercase());
+        }
         true
     });
     out

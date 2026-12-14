@@ -86,6 +86,23 @@
   {"field": "skill_name", "value": "my_skill", "error": "Lowercase letters, digits and - only"},
   {"field": "skill_name", "value": "-tdd", "error": "Start with a letter or digit"},
   {"field": "skill_name", "value": "a", "error": "", "repeat": 64},
-  {"field": "skill_name", "value": "a", "error": "Use at most 64 characters", "repeat": 65}
+  {"field": "skill_name", "value": "a", "error": "Use at most 64 characters", "repeat": 65},
+  {"field": "catalog_name", "value": "Team skills", "error": ""},
+  {"field": "catalog_name", "value": "", "error": "Fill in this field."},
+  {"field": "catalog_name", "value": "a", "error": "", "repeat": 64},
+  {"field": "catalog_name", "value": "a", "error": "Use at most 64 characters", "repeat": 65},
+  {"field": "catalog_url", "value": "https://skills.example.com/list.json", "error": ""},
+  {"field": "catalog_url", "value": "http://localhost:8080/x.json", "error": ""},
+  {"field": "catalog_url", "value": "http://127.0.0.1/x.json", "error": ""},
+  {"field": "catalog_url", "value": "http://LOCALHOST:3000", "error": ""},
+  {"field": "catalog_url", "value": "", "error": "Fill in this field."},
+  {"field": "catalog_url", "value": "http://example.com", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "http://localhost.example.com/x", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "http://localhost@evil.example/x", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "http://localhost:/x", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "https://?x", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "ftp://example.com", "error": "Enter a full URL (https://…)"},
+  {"field": "catalog_url", "value": "https://", "error": "Enter a full URL (https://…)"},
+  {"field": "catalog_url", "value": "https://a b", "error": "No spaces"}
  ]
 }

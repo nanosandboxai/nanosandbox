@@ -70,7 +70,8 @@ pub use crate::project::{
 
 // Re-exports from this crate
 pub use agents_registry::{
-    parse_skill_markdown, AgentsRegistryClient, CatalogSkill, CatalogSource,
+    parse_skill_markdown, AgentsRegistryClient, CatalogSkill, CatalogSourceConfig,
+    BUILTIN_CATALOG_NANOSANDBOX, BUILTIN_CATALOG_PUBLIC, CUSTOM_CATALOG_MAX_BYTES,
 };
 pub use config::{
     agent_compute_for, agent_defaults_path, load_agent_defaults, normalize_image,

@@ -30,7 +30,7 @@ use ts_rs::TS;
 use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::PersistedWorkspace;
-use crate::skill_store::SkillEntry;
+use crate::skill_store::{CatalogSetting, SkillEntry};
 use crate::store::Layout;
 
 /// The settings file under `$NANOSB_HOME/desktop`.
@@ -195,6 +195,9 @@ pub struct SecretSettings {
 pub struct SkillSettings {
     /// The entries, in the order they were added (never a skill's content).
     pub entries: Vec<SkillEntry>,
+    /// The custom skill catalogs (in the order added) and the built-ins'
+    /// on/off switches ([`crate::skill_store::CatalogSetting`]).
+    pub catalogs: Vec<CatalogSetting>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
     #[serde(flatten)]
@@ -283,6 +286,13 @@ fn tolerant_skills(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<V
         items.retain(|i| serde_json::from_value::<SkillEntry>(i.clone()).is_ok());
         for _ in items.len()..before {
             notices.push("skills.entries: an item is not a skill; it is ignored".into());
+        }
+    }
+    if let Some(Value::Array(items)) = skills.get_mut("catalogs") {
+        let before = items.len();
+        items.retain(|i| serde_json::from_value::<CatalogSetting>(i.clone()).is_ok());
+        for _ in items.len()..before {
+            notices.push("skills.catalogs: an item is not a catalog; it is ignored".into());
         }
     }
     Some(skills)
@@ -667,6 +677,9 @@ impl Settings {
             &mut self.secrets.entries,
         ));
         out.extend(crate::skill_store::sanitize(&mut self.skills.entries));
+        out.extend(crate::skill_store::sanitize_catalogs(
+            &mut self.skills.catalogs,
+        ));
 
         self.shortcuts.retain(|action, binding| {
             let ok = binding.as_deref().is_none_or(valid_binding);
@@ -961,7 +974,9 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
             "store entries change through the Secrets and Environment pages, not settings_set",
         ));
     }
-    if next.skills.entries != current.skills.entries {
+    if next.skills.entries != current.skills.entries
+        || next.skills.catalogs != current.skills.catalogs
+    {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "skills change through the Skills page, not settings_set",

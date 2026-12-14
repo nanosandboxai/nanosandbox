@@ -38,6 +38,10 @@ function rule(field: string): FieldRules {
       return RULES.entryVariable;
     case "skill_name":
       return RULES.skillName;
+    case "catalog_name":
+      return RULES.catalogName;
+    case "catalog_url":
+      return RULES.catalogUrl;
     default:
       throw new Error(`no rule for ${field}`);
   }

@@ -198,7 +198,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
-| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_set_default`, `skills_catalog` with the catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`) |
+| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_set_default`, `skills_catalog` with the per-source catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`, the catalog sources `skills.catalogs` with `skill_catalogs`, `skill_catalog_save`, `skill_catalog_set_enabled`, `skill_catalog_delete`) |
 | `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
@@ -1214,32 +1214,38 @@ async runtime, as catalog calls are blocking network I/O):
   `skill_set_default`, `skill_delete` (`SkillDeleteResult`; its
   `sandboxes_updated` stays empty until per-sandbox picks exist).
 - `skills_catalog(refresh)` → `CatalogList { items, fetched_ms, offline }`,
-  each `CatalogItem { name, description, tags, source: "nanosandbox" |
-  "public", installed_id, update_available }`. The merged catalog
-  (`AgentsRegistryClient::list_catalog_with_errors`: the local registry
-  index, the hosted nanosandbox catalog, the public one) is cached in
+  each `CatalogItem { name, description, tags, source_id, source_name,
+  installed_id, update_available }`. The list holds the switched-on
+  [catalog sources](#skill-catalog-sources), source by source (the
+  nanosandbox source starts with the local registry index); the same name
+  in two sources is two rows. Each source's list is cached in
   `$NANOSB_HOME/desktop/skills-catalog.json`
-  `{fetched_ms, failed_ms, items, updates}` and used while younger than
-  24 h; Refresh always fetches. When a catalog can't be fetched or parsed,
-  the list merges the catalogs that answered (fresh) with the failed one's
-  cached items, `offline: true` marks it, `fetched_ms` stays the last full
-  fetch (0: never) and `failed_ms` records the attempt: for 10 minutes
-  after it, calls without Refresh (the list, `skills_add`, `skill_update`)
-  use the cache instead of trying again. A catalog add while offline with
-  no full list ever fetched says "Catalog unavailable — try again when
-  online". Writes to the cache are serialized. `installed_id` is the
-  store's skill of that name.
-  Only a Refresh downloads each installed catalog skill: `updates` keeps the
-  hash its catalog content had then, and `update_available` holds while that
-  differs from the skill's `content_hash`.
+  `{sources: {<id>: {fetched_ms, failed_ms, error, items}}, updates}`
+  (an older file of another shape reads as empty and is fetched again). A
+  source is fetched again when its list is older than 24 h, or when its
+  last fetch failed and 10 minutes have passed (even if its list is
+  fresh); Refresh fetches every source. A source that can't be fetched or
+  parsed keeps its cached items and marks the list `offline`; one failing
+  source never hides the others. `fetched_ms` is the oldest good fetch of
+  a listed source (0: never). A catalog add while a source was never
+  fetched says "Catalog unavailable — try again when online". Writes to
+  the cache are serialized. `installed_id` is the store's skill of that
+  name. Only a Refresh downloads each installed catalog skill whose source
+  answered: `updates` keeps the hash its catalog content had then, and
+  `update_available` holds while that differs from the skill's
+  `content_hash`. A skill whose source was removed gets no updates.
 - `skills_add(items)` adds each item on its own (one failure never stops
-  the others) and answers one `AddSkillResult { key, ok, error }` per item,
-  `key` being `catalog:<name>`, `installed:<id>` or `file:<path>`:
-  `{"kind": "catalog", "name"}` downloads it (from the cached catalog;
-  "Not in the catalog: <name>"; a name the store has is "Already installed:
-  <name>" unless it is that same catalog skill, which is returned as is);
-  `{"kind": "installed", "id"}` returns that entry; `{"kind": "file",
-  "path"}` imports a `SKILL.md` as `imported`.
+  the others) and answers one `AddSkillResult { key, ok, error, added }`
+  per item (`added`: this call added it; the settings broadcast is sent
+  only when one was), `key` being `catalog:<name>`
+  (`catalog:<source>/<name>` with a source), `installed:<id>` or
+  `file:<path>`: `{"kind": "catalog", "name", "source"}` downloads it from
+  that source (`null`: the first listing it; "Not in the catalog:
+  <name>"; a name the store has is "Already installed: <name>" unless it
+  is that same catalog skill, which is returned as is) and stores the
+  source id as `source.catalog`; `{"kind": "installed", "id"}` returns
+  that entry; `{"kind": "file", "path"}` imports a `SKILL.md` as
+  `imported`.
 - `skills_import_scan(path)` → `ImportCandidate { path, name, error }` for
   a skill file, or for a folder: its own `SKILL.md` and each direct
   subfolder holding one (by name). The name is the frontmatter `name`, else
@@ -1248,7 +1254,50 @@ async runtime, as catalog calls are blocking network I/O):
   already installed.
 - `skill_update(id)` downloads a catalog skill again and replaces its
   content, keeping its id and default ("<name> is not from a catalog" for
-  any other).
+  any other; "The catalog of <name> was removed" / "… is switched off"
+  when its source is gone or off).
+- `skill_catalogs()`, `skill_catalog_save(input)`,
+  `skill_catalog_set_enabled(id, on)`, `skill_catalog_delete(id)`: the
+  [catalog sources](#skill-catalog-sources).
+
+#### Skill catalog sources
+
+The catalogs the Add skills sheet lists. `skill_catalogs()` →
+`CatalogSourceEntry { id, name, url, base_url, enabled, builtin, count,
+last_error, fetched_ms }` (count and error from the cache), built-ins
+first, then custom sources in the order added.
+
+- **Built-ins** `nanosandbox` ("Nanosandbox": the local registry index and
+  the hosted `skills-local.json`) and `public` ("Public",
+  `openskills.space`): their URLs come from the runtime (the
+  `NANOSB_SKILLS_*` overrides apply). They can be switched off but never
+  edited or removed; `settings.json` `skills.catalogs` stores only their
+  switch (`{id, enabled, builtin: true}`).
+- **Custom sources** (`skills.catalogs` `{id, name, url, base_url?,
+  enabled}`, `id` random like store ids): a Name unique among all catalogs
+  in any case, 1–64 characters (`RULES.catalogName`,
+  `validation::catalog_name`), and a URL that is `https://` (any host) or
+  `http://` only to `localhost` / `127.0.0.1` (`RULES.catalogUrl`,
+  `validation::catalog_url`: "Use an https:// address (http:// only for
+  localhost)"; shared cases `catalog_name` / `catalog_url` in
+  `desktop/tests/validation-cases.json`). The list must be one of the
+  formats in [`registries/README.md`](../registries/README.md#custom-skill-catalogs)
+  (at most 5 MiB; entries without a name are ignored). No auth headers.
+- `skill_catalog_save(CatalogSourceInput { id, name, url, base_url })`
+  adds (`id: null`) or edits a custom source: the fields are checked, then
+  the list is fetched once; a fetch or parse error is returned and nothing
+  is saved. Saved, its list is cached at once and `count` is the number of
+  skills found.
+- `skill_catalog_set_enabled(id, on)`: a switched-off source is not listed
+  and its skills can't be added or updated.
+- `skill_catalog_delete(id)` (custom only) removes the source and its
+  cached list; skills added from it stay in the store (their
+  `source.catalog` names a source that no longer exists: "Source removed",
+  no updates).
+- `settings_set` can't change `skills.catalogs`; a damaged row is dropped
+  with a settings notice.
+- The CLI/TUI keep resolving `sandbox.yml` skills through the built-ins
+  only.
 
 #### Secret store
 

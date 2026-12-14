@@ -6,10 +6,11 @@ import type { CatalogItem } from "./CatalogItem";
  */
 export type CatalogList = { items: Array<CatalogItem>, 
 /**
- * When the list was fetched (ms since the epoch; 0: never).
+ * When the oldest listed source was fetched (ms since the epoch; 0:
+ * never).
  */
 fetched_ms: number, 
 /**
- * The fetch failed: `items` is the cached list (or what could be read).
+ * A source's last fetch failed: its items are the cached ones (or none).
  */
 offline: boolean, };

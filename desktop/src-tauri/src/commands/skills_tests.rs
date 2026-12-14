@@ -99,7 +99,10 @@ fn settings_in(dir: &Path) -> SettingsStore {
 }
 
 fn catalog_item(name: &str) -> AddSkill {
-    AddSkill::Catalog { name: name.into() }
+    AddSkill::Catalog {
+        name: name.into(),
+        source: None,
+    }
 }
 
 #[test]
@@ -133,6 +136,8 @@ fn add_many_partial_failure() {
         ]
     );
     let alpha = out[0].ok.as_ref().expect("alpha added");
+    assert!(out[0].added);
+    assert!(!out[1].added);
     assert_eq!(alpha.name, "alpha");
     assert_eq!(
         alpha.source,
@@ -190,6 +195,8 @@ fn add_many_partial_failure() {
         NOW + HOUR_MS,
     );
     assert_eq!(out[0].ok.as_ref().map(|e| &e.id), Some(&alpha.id));
+    // Nothing was added: no settings broadcast for this call.
+    assert!(out.iter().all(|r| !r.added), "{out:?}");
     assert_eq!(out[1].error.as_deref(), Some("Already installed: nope"));
     assert_eq!(out[2].key, format!("installed:{}", custom.id));
     assert_eq!(out[2].ok.as_ref().map(|e| &e.id), Some(&custom.id));
@@ -208,7 +215,8 @@ fn catalog_cache_used_when_fresh() {
     assert_eq!(first.fetched_ms, NOW);
     let names: Vec<&str> = first.items.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["alpha", "beta"]);
-    assert_eq!(first.items[0].source, "nanosandbox");
+    assert_eq!(first.items[0].source_id, "nanosandbox");
+    assert_eq!(first.items[0].source_name, "Nanosandbox");
     assert!(catalog_file(home).is_file());
 
     // A fresh cache is used as is: the catalog is not fetched again.
@@ -469,7 +477,7 @@ fn set(r: &Routes, path: &str, body: Option<String>) {
 fn names(list: &CatalogList) -> Vec<(String, String)> {
     list.items
         .iter()
-        .map(|i| (i.name.clone(), i.source.clone()))
+        .map(|i| (i.name.clone(), i.source_id.clone()))
         .collect()
 }
 
@@ -546,5 +554,486 @@ fn catalog_failure_backs_off_unless_refresh() {
     catalog(&settings, home, &c, false, NOW + 8 * MIN_MS + 9 * MIN_MS);
     assert_eq!(n(), 4);
     catalog(&settings, home, &c, false, NOW + 8 * MIN_MS + 11 * MIN_MS);
+    // Only the failed catalog: the other one is fresh.
+    assert_eq!(n(), 5);
+}
+
+// ── Catalog sources ───────────────────────────────────────────────────────
+
+fn source_input(name: &str, url: String) -> CatalogSourceInput {
+    CatalogSourceInput {
+        id: None,
+        name: name.into(),
+        url,
+        base_url: None,
+    }
+}
+
+/// `names` as a Nanosandbox-shape list at `path` (skills under
+/// `/<dir>/skills/<n>.md`, where `<dir>` is `path`'s folder).
+fn put_custom(r: &Routes, path: &str, names: &[&str]) {
+    let dir = &path[..path.rfind('/').unwrap()];
+    let items: Vec<String> = names
+        .iter()
+        .map(|n| format!(r#"{{"name":"{n}","description":"custom {n}","path":"skills/{n}.md"}}"#))
+        .collect();
+    set(r, path, Some(format!("[{}]", items.join(","))));
+    for n in names {
+        set(
+            r,
+            &format!("{dir}/skills/{n}.md"),
+            Some(md(n, &format!("# {n}\n\ncustom"))),
+        );
+    }
+}
+
+fn ids(list: &[CatalogSourceEntry]) -> Vec<String> {
+    list.iter().map(|s| s.id.clone()).collect()
+}
+
+#[test]
+fn builtins_always_present_and_not_deletable() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let c = client(&dead_url());
+    let list = catalogs(&settings, home, &c);
+    assert_eq!(ids(&list), ["nanosandbox", "public"]);
+    assert_eq!(list[0].name, "Nanosandbox");
+    assert_eq!(list[1].name, "Public");
+    assert!(list.iter().all(|s| s.builtin && s.enabled));
+    assert!(list.iter().all(|s| s.count.is_none() && s.fetched_ms == 0));
+
+    // Not removable, not editable.
+    let err = catalog_delete(&settings, home, "public").unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        CatalogSourceInput {
+            id: Some("public".into()),
+            ..source_input("Mine", "https://example.invalid/x.json".into())
+        },
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    // Their names are taken (any case).
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("PUBLIC", "https://example.invalid/x.json".into()),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, "Name: A catalog named PUBLIC exists");
+
+    // Switched off: still listed, stored as an override only.
+    let off = catalog_set_enabled(&settings, home, &c, "public", false).unwrap();
+    assert!(!off.enabled && off.builtin);
+    let list = catalogs(&settings, home, &c);
+    assert_eq!(ids(&list), ["nanosandbox", "public"]);
+    assert!(!list[1].enabled);
+    let stored = settings.get().skills.catalogs;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, "public");
+    assert!(stored[0].builtin && !stored[0].enabled);
+    assert!(catalog_set_enabled(&settings, home, &c, "nope", true).is_err());
+    // A generic settings patch can't change them.
+    let err = crate::settings_store::generic_patch(
+        &settings.get(),
+        &serde_json::json!({ "skills": { "catalogs": [] } }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+}
+
+#[test]
+fn save_refuses_unreachable_or_bad_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = routes(&["alpha"], &[]);
+    let base = serve(r.clone());
+    let c = client(&base);
+    set(&r, "/bad.json", Some("<html>not json</html>".into()));
+    set(&r, "/obj.json", Some(r#"{"items":[]}"#.into()));
+    put_custom(&r, "/team/skills.json", &["one", "two"]);
+
+    // Unreachable: refused with the fetch error, nothing stored.
+    let dead = dead_url();
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", format!("{dead}/skills.json")),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(err.message.contains("Failed to fetch"), "{}", err.message);
+    // Not a list: refused with the parse error.
+    for path in ["/bad.json", "/obj.json", "/missing.json"] {
+        let err = catalog_save(
+            &settings,
+            home,
+            &c,
+            source_input("Team", format!("{base}{path}")),
+            NOW,
+        )
+        .unwrap_err();
+        assert!(err.message.contains(path), "{}", err.message);
+    }
+    assert!(settings.get().skills.catalogs.is_empty());
+
+    // A list: saved, with its count, listed after the built-ins.
+    let saved = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", format!("{base}/team/skills.json")),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(saved.count, Some(2));
+    assert!(!saved.builtin && saved.enabled);
+    assert_eq!(saved.fetched_ms, NOW);
+    let list = catalogs(&settings, home, &c);
+    assert_eq!(ids(&list), ["nanosandbox", "public", saved.id.as_str()]);
+    assert_eq!(list[2].count, Some(2));
+    // Its skills are in the catalog right away.
+    let cat = catalog(&settings, home, &c, false, NOW);
+    let got: Vec<(String, String)> = cat
+        .items
+        .iter()
+        .map(|i| (i.name.clone(), i.source_name.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("alpha".to_string(), "Nanosandbox".to_string()),
+            ("one".to_string(), "Team".to_string()),
+            ("two".to_string(), "Team".to_string()),
+        ]
+    );
+    // A second source of the same name (any case) is refused.
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("team", format!("{base}/team/skills.json")),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, "Name: A catalog named team exists");
+
+    // Editing to a bad URL is refused and keeps the source as it was.
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        CatalogSourceInput {
+            id: Some(saved.id.clone()),
+            ..source_input("Team", format!("{base}/bad.json"))
+        },
+        NOW,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("bad.json"));
+    let stored = &settings.get().skills.catalogs[0];
+    assert_eq!(stored.url, format!("{base}/team/skills.json"));
+    // Editing the name keeps its id.
+    let renamed = catalog_save(
+        &settings,
+        home,
+        &c,
+        CatalogSourceInput {
+            id: Some(saved.id.clone()),
+            ..source_input("Team skills", format!("{base}/team/skills.json"))
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(renamed.id, saved.id);
+    assert_eq!(renamed.name, "Team skills");
+}
+
+#[test]
+fn url_rule() {
+    use crate::validation::catalog_url;
+    assert!(catalog_url("https://skills.example.com/list.json").is_ok());
+    assert!(catalog_url("http://localhost:8080/x.json").is_ok());
+    assert!(catalog_url("http://127.0.0.1/x.json").is_ok());
+    let msg = "Use an https:// address (http:// only for localhost)";
+    for bad in [
+        "http://example.com",
+        "http://localhost.example.com/x",
+        "http://localhost@evil.example/x",
+        "https://?x",
+    ] {
+        assert_eq!(catalog_url(bad).unwrap_err(), msg, "{bad}");
+    }
+    assert_eq!(
+        catalog_url("ftp://example.com").unwrap_err(),
+        "Enter a full URL (https://…)"
+    );
+
+    // Saving checks it before any fetch.
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let c = client(&dead_url());
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", "http://example.com/x.json".into()),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, format!("URL: {msg}"));
+    let err = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("", "https://x.test/a".into()),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, "Name: Fill in this field.");
+}
+
+#[test]
+fn disabled_source_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = two_catalogs(&["alpha"], &["pub-one"]);
+    let base = serve(r.clone());
+    let c = client(&base);
+    put_custom(&r, "/team/skills.json", &["one"]);
+    let team = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", format!("{base}/team/skills.json")),
+        NOW,
+    )
+    .unwrap();
+    let all = catalog(&settings, home, &c, false, NOW);
+    assert_eq!(all.items.len(), 3);
+
+    catalog_set_enabled(&settings, home, &c, &team.id, false).unwrap();
+    catalog_set_enabled(&settings, home, &c, "public", false).unwrap();
+    let list = catalog(&settings, home, &c, false, NOW);
+    assert_eq!(
+        names(&list),
+        [("alpha".to_string(), "nanosandbox".to_string())]
+    );
+    // Its skills can't be added while it is off.
+    let out = add(
+        &settings,
+        home,
+        &c,
+        vec![AddSkill::Catalog {
+            name: "one".into(),
+            source: Some(team.id.clone()),
+        }],
+        NOW,
+    );
+    assert!(out[0].ok.is_none(), "{out:?}");
+
+    // On again: listed again.
+    catalog_set_enabled(&settings, home, &c, &team.id, true).unwrap();
+    let list = catalog(&settings, home, &c, false, NOW);
+    assert_eq!(
+        names(&list),
+        [
+            ("alpha".to_string(), "nanosandbox".to_string()),
+            ("one".to_string(), team.id.clone()),
+        ]
+    );
+}
+
+#[test]
+fn same_name_two_sources_two_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = routes(&["alpha"], &[]);
+    let base = serve(r.clone());
+    let c = client(&base);
+    put_custom(&r, "/team/skills.json", &["alpha"]);
+    let team = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", format!("{base}/team/skills.json")),
+        NOW,
+    )
+    .unwrap();
+    let list = catalog(&settings, home, &c, false, NOW);
+    let rows: Vec<(&str, &str, &str)> = list
+        .items
+        .iter()
+        .map(|i| {
+            (
+                i.name.as_str(),
+                i.source_id.as_str(),
+                i.source_name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("alpha", "nanosandbox", "Nanosandbox"),
+            ("alpha", team.id.as_str(), "Team")
+        ]
+    );
+
+    // Added from the custom source: its content and its source id.
+    let out = add(
+        &settings,
+        home,
+        &c,
+        vec![AddSkill::Catalog {
+            name: "alpha".into(),
+            source: Some(team.id.clone()),
+        }],
+        NOW,
+    );
+    assert_eq!(out[0].key, format!("catalog:{}/alpha", team.id));
+    let e = out[0].ok.clone().expect("added");
+    assert!(out[0].added);
+    assert_eq!(
+        e.source,
+        SkillSource::Catalog {
+            catalog: team.id.clone(),
+            url: None
+        }
+    );
+    assert!(skill_store::content(home, &e.id)
+        .unwrap()
+        .content
+        .contains("custom"));
+    // The store name stays unique: the other row says it is taken.
+    let out = add(
+        &settings,
+        home,
+        &c,
+        vec![AddSkill::Catalog {
+            name: "alpha".into(),
+            source: Some("nanosandbox".into()),
+        }],
+        NOW,
+    );
+    assert_eq!(out[0].error.as_deref(), Some("Already installed: alpha"));
+    let list = catalog(&settings, home, &c, false, NOW);
+    assert!(list
+        .items
+        .iter()
+        .all(|i| i.installed_id.as_deref() == Some(e.id.as_str())));
+}
+
+#[test]
+fn removed_source_keeps_installed_skill() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = routes(&["alpha"], &[]);
+    let base = serve(r.clone());
+    let c = client(&base);
+    put_custom(&r, "/team/skills.json", &["one"]);
+    let team = catalog_save(
+        &settings,
+        home,
+        &c,
+        source_input("Team", format!("{base}/team/skills.json")),
+        NOW,
+    )
+    .unwrap();
+    let out = add(&settings, home, &c, vec![catalog_item("one")], NOW);
+    let one = out[0].ok.clone().expect("added");
+    assert_eq!(skill_store::entry_catalog_id(&one), Some(team.id.as_str()));
+    // The source changes, then is removed.
+    set(
+        &r,
+        "/team/skills/one.md",
+        Some(md("one", "# one\n\nchanged")),
+    );
+    catalog_delete(&settings, home, &team.id).unwrap();
+    assert_eq!(
+        ids(&catalogs(&settings, home, &c)),
+        ["nanosandbox", "public"]
+    );
+    assert!(catalog_delete(&settings, home, &team.id).is_err());
+
+    // The skill stays; its source's items are gone; no update is offered.
+    let kept: Vec<String> = skill_store::list(&settings)
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(kept, std::slice::from_ref(&one.id));
+    let list = catalog(&settings, home, &c, true, NOW + HOUR_MS);
+    assert_eq!(
+        names(&list),
+        [("alpha".to_string(), "nanosandbox".to_string())]
+    );
+    assert!(list.items.iter().all(|i| !i.update_available));
+    let err = update(&settings, home, &c, &one.id, NOW + HOUR_MS).unwrap_err();
+    assert_eq!(err.message, "The catalog of one was removed");
+    assert!(skill_store::content(home, &one.id)
+        .unwrap()
+        .content
+        .contains("custom"));
+}
+
+#[test]
+fn failed_refresh_retried_on_next_refresh_even_if_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = two_catalogs(&["alpha"], &["pub-one"]);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let c = client(&serve_counted(r.clone(), hits.clone()));
+    let n = || hits.load(Ordering::SeqCst);
+
+    let ok = catalog(&settings, home, &c, false, NOW);
+    assert!(!ok.offline);
+    assert_eq!(n(), 2);
+    // A Refresh fails for the public catalog (the cache is fresh).
+    set(&r, "/public.json", None);
+    let failed = catalog(&settings, home, &c, true, NOW + HOUR_MS);
+    assert!(failed.offline);
+    assert_eq!(n(), 4);
+    let src = catalogs(&settings, home, &c);
+    assert!(src[1]
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("public.json"));
+    assert_eq!(src[1].count, Some(1));
+    assert!(src[0].last_error.is_none());
+    // The next Refresh tries again at once (inside the backoff, cache fresh).
+    set(&r, "/public.json", Some("[]".into()));
+    let again = catalog(&settings, home, &c, true, NOW + HOUR_MS + MIN_MS);
     assert_eq!(n(), 6);
+    assert!(!again.offline);
+    assert!(catalogs(&settings, home, &c)[1].last_error.is_none());
+
+    // A failed Refresh is also retried by a plain list once the backoff
+    // has passed, though the cache is fresh (only the failed catalog).
+    set(&r, "/public.json", None);
+    catalog(&settings, home, &c, true, NOW + 2 * HOUR_MS);
+    assert_eq!(n(), 8);
+    let within = catalog(&settings, home, &c, false, NOW + 2 * HOUR_MS + 5 * MIN_MS);
+    assert!(within.offline);
+    assert_eq!(n(), 8);
+    set(&r, "/public.json", Some("[]".into()));
+    let after = catalog(&settings, home, &c, false, NOW + 2 * HOUR_MS + 11 * MIN_MS);
+    assert_eq!(n(), 9);
+    assert!(!after.offline);
 }

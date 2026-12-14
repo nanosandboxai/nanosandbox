@@ -141,6 +141,32 @@ sandboxes:
     skills: [git-workflow, tdd]
 ```
 
+### Custom skill catalogs
+
+Nanosandbox Desktop can list skills from catalogs the user adds next to the
+two built-ins (`nanosandbox`, `public`). A custom catalog is a URL —
+`https://`, or `http://` only on `localhost` / `127.0.0.1` — serving a JSON
+list (at most 5 MiB) in either shape the built-ins use:
+
+- **Nanosandbox shape** — each `path` is read relative to the catalog's
+  base URL (by default the folder of the list's URL):
+
+  ```json
+  [{ "name": "tdd", "description": "Test-driven development", "tags": ["testing"], "path": "skills/tdd/SKILL.md" }]
+  ```
+
+- **Public shape** — each `sourceUrl` points at the skill's source (a
+  GitHub tree/blob URL or a repository), bare or wrapped as
+  `{"skills": [...]}`:
+
+  ```json
+  {"skills": [{ "name": "git-workflow", "description": "Git workflow", "tags": ["git"], "sourceUrl": "https://github.com/org/repo/tree/main/skills/git-workflow" }]}
+  ```
+
+Entries without a `name` are ignored; anything else is refused when the
+catalog is added. No auth headers are sent. The CLI and TUI resolve
+`sandbox.yml` skills through the built-in catalogs only.
+
 ## Docker Images
 
 This directory also contains the Docker images for running agents inside nanosandbox VMs.

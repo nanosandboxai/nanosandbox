@@ -8,4 +8,8 @@ export type AddSkillResult = {
 /**
  * The item's key ([`AddSkill`]: `catalog:<name>` …).
  */
-key: string, ok: SkillEntry | null, error: string | null, };
+key: string, ok: SkillEntry | null, error: string | null, 
+/**
+ * `ok` is a skill this call added (not one the store already had).
+ */
+added: boolean, };

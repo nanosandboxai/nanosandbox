@@ -3,4 +3,4 @@
 /**
  * One skill to add.
  */
-export type AddSkill = { "kind": "catalog", name: string, } | { "kind": "installed", id: string, } | { "kind": "file", path: string, };
+export type AddSkill = { "kind": "catalog", name: string, source: string | null, } | { "kind": "installed", id: string, } | { "kind": "file", path: string, };
