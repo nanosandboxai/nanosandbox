@@ -1184,17 +1184,20 @@ later). Each skill is a `settings.json` `skills.entries` item
   checked again by `validation::skill_name` with the same messages (shared
   cases in `desktop/tests/validation-cases.json`, field `skill_name`).
 - **source** — `{"kind": "catalog", "catalog": "public" | "nanosandbox", "url"}`,
-  `{"kind": "custom"}` or `{"kind": "imported", "from"}`. Editing a catalog
-  skill turns it into `custom` (no more update offers); an imported or
-  custom skill keeps its source.
+  `{"kind": "custom", "from"}` or `{"kind": "imported", "from"}`. Editing a
+  catalog skill turns it into `custom` with its catalog url as `from` (no
+  more update offers; an older `{"kind": "custom"}` without `from` still
+  loads); an imported or custom skill keeps its source.
 - **content_hash** — lowercase hex sha256 of the stored `SKILL.md`;
   **changed_ms** rises when the content or the default changes.
 
 The content lives in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` (temp file
 + rename), never in `settings.json`: YAML frontmatter (`name`,
 `description`, and `version`, `tags`, `when_to_use`, `allowed_tools`,
-`user_invocable`, `paths` when set) and the markdown body, at most 256 KiB
-(the runtime's per-file limit). It is read back with the sandbox crate's
+`user_invocable`, `paths` when set) and the markdown body; the whole file is
+at most 252 KiB ("Skill is too large: at most 252 KiB"), the runtime's
+256 KiB per-file limit minus 4 KiB for per-agent wrapping such as Cursor's
+`.mdc` header. It is read back with the sandbox crate's
 `parse_skill_markdown`, the parser the runtime uses. Deleting a skill
 removes its entry, then its folder. A sandbox uses every default skill it
 does not exclude plus every skill it picks (`skill_store::effective`, the

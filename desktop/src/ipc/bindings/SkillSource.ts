@@ -3,4 +3,4 @@
 /**
  * Where a skill came from.
  */
-export type SkillSource = { "kind": "catalog", catalog: string, url: string | null, } | { "kind": "custom" } | { "kind": "imported", from: string, };
+export type SkillSource = { "kind": "catalog", catalog: string, url: string | null, } | { "kind": "custom", from: string | null, } | { "kind": "imported", from: string, };

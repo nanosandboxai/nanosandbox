@@ -13,7 +13,7 @@
 //! **Content.** Each skill's `SKILL.md` (YAML frontmatter + markdown body,
 //! read back with [`sandbox::parse_skill_markdown`]) lives in
 //! `$NANOSB_HOME/desktop/skills/<id>/SKILL.md`, written to a temp file and
-//! renamed. The body is at most [`SKILL_BODY_MAX`] bytes.
+//! renamed. The whole file is at most [`SKILL_FILE_MAX`] bytes.
 //!
 //! **Rules.** Editing a catalog skill turns it into [`SkillSource::Custom`]
 //! (no more update offers); an imported or custom skill keeps its source.
@@ -32,9 +32,10 @@ use crate::entry_store::{random_id, valid_id, EntryPicks};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::{Settings, SettingsStore};
 
-/// The longest skill body (bytes): the runtime's limit for one agent
-/// config file (`MAX_AGENT_CONFIG_FILE_BYTES`, 256 KiB).
-pub const SKILL_BODY_MAX: usize = 256 * 1024;
+/// The largest stored `SKILL.md` (bytes): the runtime's limit for one
+/// agent config file (`MAX_AGENT_CONFIG_FILE_BYTES`, 256 KiB) minus 4 KiB
+/// for the per-agent wrapping (e.g. Cursor's `.mdc` header).
+pub const SKILL_FILE_MAX: usize = 252 * 1024;
 
 /// A skill's content file name.
 pub const SKILL_FILE: &str = "SKILL.md";
@@ -51,7 +52,7 @@ fn not_found(id: &str) -> ApiError {
 }
 
 /// Where a skill came from.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum SkillSource {
@@ -61,11 +62,20 @@ pub enum SkillSource {
         catalog: String,
         url: Option<String>,
     },
-    /// Created or edited in the app.
-    #[default]
-    Custom,
+    /// Created or edited in the app; `from` is the catalog url of a
+    /// catalog skill that was edited (absent in older files).
+    Custom {
+        #[serde(default)]
+        from: Option<String>,
+    },
     /// Imported from a file or folder (`from`: its path).
     Imported { from: String },
+}
+
+impl Default for SkillSource {
+    fn default() -> Self {
+        Self::Custom { from: None }
+    }
 }
 
 /// A skill as `settings.json` stores it (never its content).
@@ -107,7 +117,8 @@ pub struct SkillInput {
     pub allowed_tools: Vec<String>,
     /// Glob patterns it attaches to.
     pub paths: Vec<String>,
-    /// The markdown body (at most [`SKILL_BODY_MAX`] bytes).
+    /// The markdown body (the whole `SKILL.md` at most [`SKILL_FILE_MAX`]
+    /// bytes).
     pub body: String,
     pub default: bool,
 }
@@ -138,11 +149,11 @@ pub fn check_skill_name(name: &str) -> Result<(), String> {
     crate::validation::skill_name(name).map_err(|m| format!("Name: {m}"))
 }
 
-fn check_body(body: &str) -> Result<(), ApiError> {
-    if body.len() > SKILL_BODY_MAX {
+fn check_size(bytes: &[u8]) -> Result<(), ApiError> {
+    if bytes.len() > SKILL_FILE_MAX {
         return Err(conflict(format!(
-            "Body: The text is longer than {} KiB",
-            SKILL_BODY_MAX / 1024
+            "Skill is too large: at most {} KiB",
+            SKILL_FILE_MAX / 1024
         )));
     }
     Ok(())
@@ -240,22 +251,27 @@ pub fn list(settings: &SettingsStore) -> Vec<SkillEntry> {
 /// Add (`input.id == None`) or edit a skill and return it as saved.
 ///
 /// Refused (`Conflict`): an invalid name (the field's message), a name the
-/// store already has, a body over [`SKILL_BODY_MAX`]; an edit of an id the
+/// store already has, a `SKILL.md` over [`SKILL_FILE_MAX`]; an edit of an id the
 /// store does not have is `NotFound`. An edit keeps what the editor does
 /// not show (`version`, `tags`, `user_invocable`) and turns a catalog skill
-/// into a custom one.
+/// into a custom one that keeps its url as `from`. A stored file that can't
+/// be read is an error (not silently replaced).
 pub fn save(
     settings: &SettingsStore,
     home: &Path,
     input: SkillInput,
 ) -> Result<SkillEntry, ApiError> {
     check_skill_name(&input.name).map_err(conflict)?;
-    check_body(&input.body)?;
-    let kept = input
-        .id
-        .as_deref()
-        .filter(|id| valid_id(id))
-        .and_then(|id| content(home, id).ok());
+    // What the editor does not show, from the stored file (none yet, or an
+    // id the store lacks, which `put` refuses as NotFound).
+    let kept = match input.id.as_deref().filter(|id| valid_id(id)) {
+        Some(id) => match content(home, id) {
+            Ok(def) => Some(def),
+            Err(e) if e.code == ApiErrorCode::NotFound => None,
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
     let def = SkillDef {
         name: input.name,
         description: input.description,
@@ -279,7 +295,6 @@ pub fn add_def(
     source: SkillSource,
 ) -> Result<SkillEntry, ApiError> {
     check_skill_name(&def.name).map_err(conflict)?;
-    check_body(&def.content)?;
     put(settings, home, None, def, Some(source), false)
 }
 
@@ -295,6 +310,7 @@ fn put(
     default: bool,
 ) -> Result<SkillEntry, ApiError> {
     let bytes = render(&def)?;
+    check_size(&bytes)?;
     let hash = sha256_hex(&bytes);
     // What the file held before, to undo a failed save.
     let mut undo: Option<(PathBuf, Option<Vec<u8>>)> = None;
@@ -323,7 +339,7 @@ fn put(
                     name: def.name.clone(),
                     description: def.description.clone(),
                     source: match old.source {
-                        SkillSource::Catalog { .. } => SkillSource::Custom,
+                        SkillSource::Catalog { url, .. } => SkillSource::Custom { from: url },
                         other => other,
                     },
                     default,

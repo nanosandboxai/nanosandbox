@@ -21,6 +21,7 @@ allowed_tools: Array<string>,
  */
 paths: Array<string>, 
 /**
- * The markdown body (at most [`SKILL_BODY_MAX`] bytes).
+ * The markdown body (the whole `SKILL.md` at most [`SKILL_FILE_MAX`]
+ * bytes).
  */
 body: string, default: boolean, };
