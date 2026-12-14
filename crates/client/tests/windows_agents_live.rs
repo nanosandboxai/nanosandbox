@@ -187,11 +187,7 @@ const AGENTS: &[Agent] = &[
         image: "oh-my-openagent",
         bin: "omo",
         commands: &[],
-        first_screen: &[
-            "Invalid API key",
-            "invalid x-api-key",
-            "authentication_error",
-        ],
+        first_screen: &["Welcome to OmO", "OmO Native"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
         answer: ("", b"", &[]),
         gate_key: Some(ANTHROPIC),
