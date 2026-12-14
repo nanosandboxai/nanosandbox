@@ -753,7 +753,9 @@ impl WhpRuntime {
             guest_bin_env,
             &[&self.deps_dir, exe_dir],
         );
+        let t_start = std::time::Instant::now();
         disk_image::create_boot_disk(&boot_disk, &agent)?;
+        let t_boot_disk = t_start.elapsed();
         // The writable disk enforces the disk quota by its size (WIN-31).
         // It lives in the supervisor's sandbox dir when there is one, so
         // stop/start keeps it and snapshots copy it.
@@ -775,6 +777,7 @@ impl WhpRuntime {
         if !rw_disk.exists() {
             disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
         }
+        let t_rw_disk = t_start.elapsed();
 
         let run_dir = sb.bundle.join("run");
         std::fs::create_dir_all(&run_dir)?;
@@ -837,6 +840,7 @@ impl WhpRuntime {
             });
         }
 
+        let t_plan = t_start.elapsed();
         // Network: one gvproxy per sandbox.
         if let Some(gv) = sb.gvproxy.take() {
             let _ = gv.stop();
@@ -861,6 +865,7 @@ impl WhpRuntime {
             None
         };
 
+        let t_net = t_start.elapsed();
         let mut cmd = VmCommand::new(spec).boot_exe(&self.boot_exe);
         match &console {
             Some(c) => {
@@ -885,6 +890,14 @@ impl WhpRuntime {
             .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
         let pid = handle.pid() as i32;
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+        info!(
+            "WHP start of '{id}' (ms since start): boot disk {}, writable disk {}, plan {}, network {}, VM ready {}",
+            t_boot_disk.as_millis(),
+            t_rw_disk.as_millis(),
+            t_plan.as_millis(),
+            t_net.as_millis(),
+            t_start.elapsed().as_millis()
+        );
 
         if let Some(gv) = &gvproxy {
             for pm in &config.network.port_mappings {
