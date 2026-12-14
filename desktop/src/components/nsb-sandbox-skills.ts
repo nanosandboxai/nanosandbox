@@ -216,6 +216,8 @@ export class NsbSandboxSkills extends LitElement {
       // A dialog belongs to the sandbox it was opened for.
       this.asking = null;
       this.failure = null;
+      // An Apply or restart still running belongs to the sandbox it was for.
+      this.busy = false;
       void this.load(true);
     } else if (changed.has("status") || (changed.has("active") && this.active && changed.get("active") === false)) {
       void this.load(false);
@@ -244,7 +246,9 @@ export class NsbSandboxSkills extends LitElement {
     try {
       const [view, skills] = await Promise.all([sandboxSkillsGet(sandbox), skillsList()]);
       if (sandbox !== this.sandbox || seq !== this.loadSeq) return;
-      const keep = !reset && this.view !== null && stagedChanges(this.skills, this.view.picks, this.staged) > 0;
+      // Against the list just read: ticks staged for skills added meanwhile
+      // (the Add sheet, whose store-change event may come first) are kept.
+      const keep = !reset && this.view !== null && stagedChanges(skills, this.view.picks, this.staged) > 0;
       this.view = view;
       this.skills = skills;
       if (!keep) this.staged = view.picks;

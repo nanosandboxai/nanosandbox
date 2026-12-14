@@ -236,6 +236,19 @@ describe("nsb-sandbox-skills", () => {
     expect(calls.filter(([c]) => c === "sandbox_action").map(([, a]) => a.name)).toEqual(["claude-a3f9c1"]);
   });
 
+  it("an_apply_still_running_does_not_hold_the_next_sandbox", async () => {
+    stub({ view: view() }, { sandbox_skills_apply: () => new Promise(() => undefined) });
+    const el = await mount();
+    await toggle(el, "c");
+    button(el.shadowRoot!.querySelector(".unapplied"), "Apply")!.click();
+    await settle(el);
+    expect(el.busy).toBe(true);
+    el.sandbox = "codex-7be210";
+    await settle(el);
+    expect(el.busy).toBe(false);
+    expect(box(el, "a")!.disabled).toBe(false);
+  });
+
   it("an_apply_elsewhere_reloads_this_copy_and_drops_its_staged_ticks", async () => {
     const state = { view: view() };
     stub(state);
@@ -309,6 +322,58 @@ describe("nsb-sandbox-skills", () => {
 });
 
 describe("nsb-skill-add-sheet in sandbox mode", () => {
+  it("a_reload_keeps_ticks_staged_for_skills_it_had_not_listed_yet", async () => {
+    // A store-change reload that answers after the Add sheet ticked two new skills (whatever the order).
+    const store = [...SKILLS];
+    stub({ view: view() }, { skills_list: () => [...store] });
+    const el = await mount();
+    store.push(skill("e", "docx"), skill("f", "brainstorming"));
+    el.staged = { picked: ["e", "f"], excluded: [] };
+    await el.load(false);
+    await settle(el);
+    expect(el.staged).toEqual({ picked: ["e", "f"], excluded: [] });
+    expect(text(q(el, ".unapplied"))).toContain("2 changes not applied");
+  });
+
+  it("two_skills_added_to_the_store_from_the_sheet_both_end_up_ticked_and_staged", async () => {
+    const store = [...SKILLS];
+    let lists = 0;
+    const added = [skill("e", "docx"), skill("f", "brainstorming")];
+    const catalog = (name: string) => ({ name, description: name, tags: [], source_id: "public", source_name: "Public", installed_id: null, update_available: false });
+    stub(
+      { view: view() },
+      {
+        // The picker's own re-read after the add answers late: the store-change reload answers first.
+        skills_list: () => (store.length > SKILLS.length && ++lists > 1 ? new Promise((r) => setTimeout(() => r([...store]), 30)) : [...store]),
+        skills_catalog: () => ({ items: [catalog("docx"), catalog("brainstorming")], fetched_ms: 1, offline: false }),
+        skill_catalogs: () => [],
+        skills_add: (a) =>
+          (a.items as { name: string }[]).map((i) => {
+            const entry = added.find((x) => x.name === i.name)!;
+            store.push(entry);
+            return { key: `catalog:public/${i.name}`, ok: entry, error: null, added: true };
+          })
+      }
+    );
+    const el = await mount();
+    const p = picker(el);
+    button(p.shadowRoot, "Add skills")!.click();
+    await settle(el);
+    const sheet = q<HTMLElement & { updateComplete: Promise<unknown> }>(p, "nsb-skill-add-sheet")!;
+    for (const key of ["catalog:public/docx", "catalog:public/brainstorming"]) {
+      const row = sheet.shadowRoot!.querySelector<NsbCheckbox>(`.item[data-key="${key}"] nsb-checkbox`)!;
+      row.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
+      await settle(sheet);
+    }
+    sheet.shadowRoot!.querySelector<HTMLElement>("nsb-button.add")!.click();
+    await settle(el);
+    await new Promise((r) => setTimeout(r, 60));
+    await settle(el);
+    expect(el.staged).toEqual({ picked: ["e", "f"], excluded: [] });
+    expect(ticked(el)).toEqual(["a", "b", "e", "f"]);
+    expect(text(q(el, ".unapplied"))).toContain("2 changes not applied");
+  });
+
   it("lets_a_stored_skill_be_ticked_and_the_picker_ticks_what_was_added", async () => {
     stub(
       { view: view() },
