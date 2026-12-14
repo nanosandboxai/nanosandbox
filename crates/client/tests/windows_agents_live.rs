@@ -47,6 +47,9 @@ struct Agent {
     /// The panel shows one of these once the agent is up (its sign-in or
     /// first-run screen).
     first_screen: &'static [&'static str],
+    /// After the first screen, Enter (its default answer) leads to one of
+    /// these (empty: no such step).
+    after_enter: &'static [&'static str],
     /// Credential variables: when any is set, it goes to the headless
     /// sandbox and the prompt must succeed.
     creds: &'static [&'static str],
@@ -73,6 +76,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("claude mcp list", "mcp")],
         first_screen: &["Choose the text style"],
         creds: &[ANTHROPIC, "CLAUDE_CODE_OAUTH_TOKEN"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["Not logged in", "/login", "Invalid API key"],
@@ -88,6 +92,7 @@ const AGENTS: &[Agent] = &[
             "Provide your own API key",
         ],
         creds: &[OPENAI, "CODEX_API_KEY"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["401 Unauthorized", "Not logged in", "OPENAI_API_KEY"],
@@ -99,6 +104,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("goose info", "config")],
         first_screen: &["No provider configured"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GOOGLE_API_KEY"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["No provider configured"],
@@ -110,6 +116,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("cursor-agent status", "Not logged in")],
         first_screen: &["Press any key", "Not logged in", "Log in", "Login"],
         creds: &["CURSOR_API_KEY"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["Authentication required"],
@@ -121,6 +128,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("opencode auth list", "integrations")],
         first_screen: &["Ask anything", "ctrl+p", "tab agents"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
+        after_enter: &[],
         gate_key: None,
         works_keyless: true,
         missing_creds: &[],
@@ -130,8 +138,9 @@ const AGENTS: &[Agent] = &[
         image: "aider",
         bin: "aider",
         commands: &[],
-        first_screen: &["No LLM model was specified", "Login to OpenRouter"],
+        first_screen: &["Add .aider* to .gitignore", "No LLM model was specified"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GEMINI_API_KEY"],
+        after_enter: &["No LLM model was specified", "OpenRouter"],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["No LLM model was specified and no API keys were provided"],
@@ -147,6 +156,7 @@ const AGENTS: &[Agent] = &[
             "Get started",
         ],
         creds: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["auth method", "GEMINI_API_KEY"],
@@ -163,6 +173,7 @@ const AGENTS: &[Agent] = &[
             "Find your fave",
         ],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GEMINI_API_KEY"],
+        after_enter: &[],
         gate_key: None,
         works_keyless: false,
         missing_creds: &["provider", "API key"],
@@ -178,6 +189,7 @@ const AGENTS: &[Agent] = &[
             "authentication_error",
         ],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
+        after_enter: &[],
         gate_key: Some(ANTHROPIC),
         works_keyless: false,
         missing_creds: &["API key", "provider", "auth"],
@@ -189,6 +201,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("codex login status", "Not logged in")],
         first_screen: &["OpenAI Codex", "To get started"],
         creds: &[OPENAI, "CODEX_API_KEY"],
+        after_enter: &[],
         gate_key: Some(OPENAI),
         works_keyless: false,
         missing_creds: &["401 Unauthorized", "Not logged in", "OPENAI_API_KEY"],
@@ -200,6 +213,7 @@ const AGENTS: &[Agent] = &[
         commands: &[("claude --version", "Claude Code")],
         first_screen: &["Choose the text style", "Detected a custom API key"],
         creds: &[ANTHROPIC, "CLAUDE_CODE_OAUTH_TOKEN"],
+        after_enter: &[],
         gate_key: Some(ANTHROPIC),
         works_keyless: false,
         missing_creds: &["Not logged in", "/login", "Invalid API key"],
@@ -485,6 +499,16 @@ fn run_agent(ty: &str) {
             )
         },
     );
+    if shown && !a.after_enter.is_empty() {
+        t.send(ENTER);
+        let (next, s2) = wait_screen(&t, 120, |s| a.after_enter.iter().any(|n| s.contains(n)));
+        c.ok("Enter takes the agent to its sign-in step", next, || {
+            format!(
+                "{s2}\n--- raw output (plain text, tail):\n{}",
+                tail(&plain(&t.raw()), 3000)
+            )
+        });
+    }
     let bad = broken_in(&screen);
     c.ok("panel shows no crash or OS error", bad.is_empty(), || {
         format!("{bad:?}")
