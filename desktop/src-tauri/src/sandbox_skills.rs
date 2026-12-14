@@ -370,6 +370,42 @@ pub fn prepare_create(
     })
 }
 
+/// [`prepare_create`] for the app's recreate of a sandbox with the record
+/// `saved`: its picks with the store's current content, generated with the
+/// agent name and prompt the record keeps (an imported sandbox's; a
+/// sandbox created in the app has none and is unchanged), which the new
+/// record keeps too, so a later Apply makes the same whole file. The
+/// request's own prompt, when it has one, is what the deploy plan uses, so
+/// the record then names that one. A read-only imported sandbox has no
+/// record, so it is never given one here.
+pub fn prepare_recreate(
+    home: &Path,
+    entries: &[SkillEntry],
+    saved: &SandboxSkills,
+    config: &mut sandbox::AgentSandboxConfig,
+) -> Result<SandboxSkills, ApiError> {
+    let mut prompt = saved.prompt.clone();
+    if saved.agent_name.is_some() || saved.prompt.is_some() {
+        let mut agent = nanosb_host::agent::resolved_or_default(config);
+        if let Some(name) = &saved.agent_name {
+            agent.agent_name = name.clone();
+        }
+        if let Some(p) = &saved.prompt {
+            agent.prompt = p.clone();
+        }
+        if let Some(own) = config.prompt.clone().filter(|p| !p.is_empty()) {
+            prompt = Some(own);
+        }
+        config.resolved_agent = Some(agent);
+    }
+    let record = prepare_create(home, entries, &saved.picks, config)?;
+    Ok(SandboxSkills {
+        agent_name: saved.agent_name.clone(),
+        prompt,
+        ..record
+    })
+}
+
 /// [`prepare_create`] for an Import sandbox.yml entry (`picks`: the store
 /// skills its `skills:` names map to; the store's other defaults
 /// excluded): the store skills join the agent config the registry resolved

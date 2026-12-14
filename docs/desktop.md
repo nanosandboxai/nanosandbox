@@ -1572,7 +1572,9 @@ did not change (the others show as not applied;
 `prompt` (the resolved agent's name and the entry's `prompt`, else the
 agent's), which Apply then generates with instead of `default` and the
 saved request's prompt, so Goose's `.goosehints` and Aider's
-`CONVENTIONS.md` come out the same. A Goose or Aider **registry agent
+`CONVENTIONS.md` come out the same; the app's recreate generates with them
+too and carries them into the new record (`sandbox_skills::prepare_recreate`;
+the request's own prompt, when it has one, wins, as in the deploy plan). A Goose or Aider **registry agent
 with skills of its own** gets no record: those skills share the whole file
 with the store's and Apply could not rebuild them, so its skills are
 read-only in the app ("Set by sandbox.yml"; a recreate by import drops an

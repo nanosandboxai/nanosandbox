@@ -405,10 +405,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         )?
     };
     let skills = match &saved_skills {
-        Some(saved) => Some(crate::sandbox_skills::prepare_create(
+        Some(saved) => Some(crate::sandbox_skills::prepare_recreate(
             &home,
             &app.state::<SettingsStore>().get().skills.entries,
-            &saved.picks,
+            saved,
             &mut prepared.config,
         )?),
         None => None,

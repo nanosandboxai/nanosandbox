@@ -1029,3 +1029,62 @@ fn failed_import_lists_the_files_it_wrote() {
         other.id
     );
 }
+
+#[test]
+fn recreated_imported_goose_keeps_its_whole_file() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    let c = client(&dead_url());
+    let file = agent_manifest(
+        home,
+        "goose",
+        "    auto_mode: true\n    prompt: \"Fix the build\"\n",
+        &["known"],
+    );
+    import_web(home, &file, &c, &settings);
+    let dir = home.join("sandboxes/web");
+    let hints = dir.join("state/.config_goose/.goosehints");
+    let imported = std::fs::read(&hints).unwrap();
+    let saved = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+
+    // The app's recreate (`commands::env::recreate`): a config built again
+    // without the file's prompt, then the record's agent and prompt.
+    let mut config = load_for_apply(&file, Some(&c)).unwrap().remove(0);
+    config.prompt = None;
+    let entries = crate::skill_store::list(&settings);
+    let record =
+        crate::sandbox_skills::prepare_recreate(home, &entries, &saved, &mut config).unwrap();
+    assert_eq!(record.prompt.as_deref(), Some("Fix the build"));
+    assert_eq!(record.agent_name.as_deref(), Some("default"));
+    let plan = nanosb_host::apply::plan_apply(&config, &dir, true).unwrap();
+    nanosb_host::agent::materialize_plan(&dir, &plan.plan).unwrap();
+    crate::sandbox_skills::finish_recreate(home, &dir, "web", &saved.written, record, 9).unwrap();
+    assert_eq!(
+        std::fs::read(&hints).unwrap(),
+        imported,
+        "the recreate's own file"
+    );
+
+    // Then Apply with the same picks: still byte for byte.
+    let after = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(
+        after.prompt.as_deref(),
+        Some("Fix the build"),
+        "carried over"
+    );
+    crate::sandbox_skills::apply(
+        home,
+        &dir,
+        "web",
+        &entries,
+        &after.picks,
+        &crate::sandbox_skills::Target::of(None, Some("goose")),
+        false,
+        10,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&hints).unwrap(), imported, "byte for byte");
+}
