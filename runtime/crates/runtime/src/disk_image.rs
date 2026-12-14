@@ -71,7 +71,18 @@ pub fn writable_disk_bytes(quota_mb: u64) -> u64 {
 }
 
 #[cfg(windows)]
-pub use build::{build_base_image, create_boot_disk, create_writable_disk};
+pub use build::{
+    build_base_image, create_boot_disk, create_writable_disk, make_spare_writable_disk,
+    take_spare_writable_disk,
+};
+
+/// The spare empty writable disk of `bytes` kept in `dir`. Every empty
+/// writable disk of a size is the same file, and building one costs about
+/// 16 ms per GiB (a 16 GiB disk: ~0.3 s), so one is built ahead of time
+/// and a sandbox start renames it into place.
+pub fn spare_writable_disk_path(dir: &Path, bytes: u64) -> PathBuf {
+    dir.join(format!("spare-rw-{}m.ext4", bytes >> 20))
+}
 
 /// Copy a sandbox disk, keeping it sparse (snapshots, WIN-31).
 #[cfg(windows)]
@@ -176,6 +187,58 @@ mod build {
         Ok(())
     }
 
+    /// Move the spare empty writable disk of `bytes` from `spare_dir` to
+    /// `path`. False when there is none (or it is not on `path`'s volume):
+    /// the caller builds the disk itself.
+    pub fn take_spare_writable_disk(spare_dir: &Path, bytes: u64, path: &Path) -> bool {
+        let spare = super::spare_writable_disk_path(spare_dir, bytes);
+        if !std::fs::metadata(&spare).is_ok_and(|m| m.len() == bytes) {
+            return false;
+        }
+        std::fs::rename(&spare, path).is_ok()
+    }
+
+    /// Build the spare empty writable disk of `bytes` in `spare_dir` if
+    /// there is none. Built under a unique name and renamed when complete,
+    /// so a killed build never leaves a partial spare; leftovers of such
+    /// builds older than ten minutes are removed.
+    pub fn make_spare_writable_disk(spare_dir: &Path, bytes: u64) -> Result<()> {
+        let spare = super::spare_writable_disk_path(spare_dir, bytes);
+        if spare.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(spare_dir)?;
+        if let Ok(entries) = std::fs::read_dir(spare_dir) {
+            for e in entries.flatten() {
+                let stale = e.file_name().to_string_lossy().contains(".partial-")
+                    && e.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() > 600);
+                if stale {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = spare.with_extension(format!("partial-{}-{n}", std::process::id()));
+        let mut opts = ImageOptions::new(bytes);
+        opts.label = b"nanosb-rw".to_vec();
+        let built = ImageBuilder::create(&tmp, opts)
+            .and_then(|b| b.finish())
+            .map_err(|e| ext4_err("spare disk", e));
+        if let Err(e) = built {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        std::fs::rename(&tmp, &spare).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+        Ok(())
+    }
+
     /// Size of the per-boot disk: the agent plus metadata.
     const BOOT_DISK_BYTES: u64 = 32 << 20;
 
@@ -244,6 +307,12 @@ mod tests {
         let big = initial_base_size(1 << 30);
         assert!(big >= 6 << 30);
         assert_eq!(big % (1 << 20), 0);
+    }
+
+    #[test]
+    fn the_spare_writable_disk_is_named_by_its_size() {
+        let p = spare_writable_disk_path(Path::new("/h/ext4"), 16 << 30);
+        assert_eq!(p, Path::new("/h/ext4/spare-rw-16384m.ext4"));
     }
 
     #[test]

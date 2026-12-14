@@ -774,7 +774,14 @@ impl WhpRuntime {
         if (config.fresh_rootfs || stale) && rw_disk.exists() {
             std::fs::remove_file(&rw_disk)?;
         }
-        if !rw_disk.exists() {
+        // Spare empty writable disks live next to the base images (same
+        // volume as the sandboxes, so taking one is a rename).
+        let spare_dir = sb.base.parent().map(Path::to_path_buf);
+        if !rw_disk.exists()
+            && !spare_dir
+                .as_deref()
+                .is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
+        {
             disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
         }
         let t_rw_disk = t_start.elapsed();
@@ -890,6 +897,14 @@ impl WhpRuntime {
             .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
         let pid = handle.pid() as i32;
         info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+        // The next start of this size takes a spare instead of building one.
+        if let Some(dir) = spare_dir {
+            std::thread::spawn(move || {
+                if let Err(e) = disk_image::make_spare_writable_disk(&dir, rw_bytes) {
+                    debug!("spare writable disk: {e}");
+                }
+            });
+        }
         info!(
             "WHP start of '{id}' (ms since start): boot disk {}, writable disk {}, plan {}, network {}, VM ready {}",
             t_boot_disk.as_millis(),
