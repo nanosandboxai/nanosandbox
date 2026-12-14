@@ -1102,7 +1102,7 @@ mod cli {
             if std::time::Instant::now() > deadline {
                 return false;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
 
@@ -1608,7 +1608,7 @@ mod cli {
                     break;
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
 
         if json_mode {

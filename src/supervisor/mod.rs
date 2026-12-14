@@ -618,7 +618,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // Short: the VM's exit is noticed here (and reported to `nanosb run`).
+        std::thread::sleep(Duration::from_millis(25));
     }
 
     // Cleanup

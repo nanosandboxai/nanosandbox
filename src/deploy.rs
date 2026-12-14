@@ -185,7 +185,7 @@ pub async fn wait_supervisor_running(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
 
@@ -653,7 +653,7 @@ pub fn restart_sandbox(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
 }
 
