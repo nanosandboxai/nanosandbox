@@ -80,7 +80,23 @@
 - [ ] Tests: `add_many_partial_failure` (one bad catalog name → that result has error, others ok), `catalog_cache_used_when_fresh`, `catalog_offline_returns_cache_flag`, `import_scan_folder_lists_each_skill`, `update_available_when_hash_differs`.
 - [ ] Commit `feat(desktop): skill commands and catalog cache`.
 
+### Task 3b: User-managed catalog sources
+
+Spec: "Catalog sources (added 2026-12-14)".
+
+**Files:** Modify `sandbox/crates/sandbox/src/agents_registry.rs` (a list of sources instead of two fixed URLs), `desktop/src-tauri/src/commands/skills.rs`, `skill_store.rs` / `settings_store.rs` (`skills.catalogs`), `validation.rs` + `validation.ts` + `validation-cases.json` (kind `catalog-url`).
+
+**Interfaces — Produces:**
+- sandbox: `CatalogSourceConfig { id: String, name: String, url: String, base_url: Option<String> }`; `AgentsRegistryClient::with_sources(Vec<CatalogSourceConfig>) -> Self`; `CatalogSkill.source` becomes the source id (`String`); `list_catalog_with_errors` errors keyed by source id; built-in defaults unchanged for `resolve_skill` / CLI.
+- desktop: `CatalogSourceEntry { id, name, url, base_url, enabled, builtin, count: Option<u32>, last_error: Option<String>, fetched_ms }`; commands `skill_catalogs() -> Vec<CatalogSourceEntry>`, `skill_catalog_save(input: CatalogSourceInput { id: Option<String>, name, url, base_url: Option<String> }) -> CatalogSourceEntry` (fetches once; refuses on failure), `skill_catalog_set_enabled(id, on)`, `skill_catalog_delete(id)` (custom only); `CatalogItem` gains `source_id`, `source_name`.
+
+- [ ] Tests: `builtins_always_present_and_not_deletable`, `custom_source_both_formats_parse` (Nanosandbox and public shapes, wrapped `{skills}`), `save_refuses_unreachable_or_bad_json`, `url_rule` (`http://example.com` refused, `http://localhost:8080/x.json` ok, `https://…` ok), `disabled_source_not_listed`, `same_name_two_sources_two_rows`, `removed_source_keeps_installed_skill`, `failed_refresh_retried_on_next_refresh_even_if_fresh` (carried from Task 3 re-review), `cli_resolve_unchanged` (default client still resolves via built-ins).
+- [ ] Docs: docs/desktop.md (catalog sources), registries/README.md (catalog formats a custom source must serve).
+- [ ] Commit `feat(desktop): user-managed skill catalog sources`.
+
 ### Task 4: Skills page and Add skills sheet (UI)
+
+Also: the **Catalogs…** sheet (list, switch, Add catalog with check, Remove custom) and the source filter + source chip in the Add skills sheet's Catalog tab (spec "Catalog sources").
 
 **Files:** Sketch in `desktop/design/sketches/index.html` first (page, sheet, editor); create `desktop/src/components/{nsb-skills,nsb-skill-add-sheet,nsb-skill-dialog}.ts`; modify `nsb-rail.ts` (`ViewKey` `"skills"`, after Environment), `shell-pages.ts`; parity screenshots in `desktop/design/parity/`.
 

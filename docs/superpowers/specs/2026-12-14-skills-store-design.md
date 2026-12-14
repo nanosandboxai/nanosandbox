@@ -107,6 +107,38 @@ sandbox, and changes applied to a running sandbox without recreating it.
   hash differs from `content_hash`. Update shows the new content and replaces
   on confirm; sandboxes using it then show "1 change not applied".
 
+### Catalog sources (added 2026-12-14)
+
+The user can add their own skill registries next to the built-in ones.
+
+- `settings.json` `skills.catalogs`: `[{ id, name, url, base_url, enabled,
+  builtin }]`. Two built-ins are always listed and can be switched off but not
+  removed or edited: **Nanosandbox** (`skills-local.json` in
+  `nanosandbox-ai`) and **Public** (`openskills.space`). The
+  `NANOSB_SKILLS_*` env overrides still replace the built-in URLs.
+- A custom source is a name (unique, 1–64 chars) and an `https://` URL
+  (`http://` only for `localhost` / `127.0.0.1`) returning a JSON list in
+  either format the built-ins use: the Nanosandbox shape
+  `[{name, description, tags, path}]` (`path` relative to `base_url`, which
+  defaults to the URL's folder) or the public shape
+  `[{name, description, tags, sourceUrl}]` (also wrapped as
+  `{skills: [...]}`). No auth headers in this version.
+- Adding or changing a source fetches it once and shows "N skills found" or
+  the error; a source that fails that check is not saved.
+- Order: built-ins first, then custom sources in the order added. The same
+  name in two sources shows as two rows, each with its source chip; the store
+  name stays unique ("Already installed: <name>").
+- `SkillSource::Catalog.catalog` holds the source id; removing a source
+  keeps installed skills (they show "Source removed" and get no updates).
+- The cache keeps items, `fetched_ms` and `failed_ms` per source; one
+  failing source never hides the others. A failed Refresh is retried on the
+  next Refresh even when the cache is fresh.
+- UI: Skills page toolbar **Catalogs…** opens a sheet: rows (name, URL,
+  skill count or last error, switch, Remove for custom), **Add catalog**
+  (name + URL, checked before save). The Add skills sheet's Catalog tab has a
+  source filter.
+- The CLI/TUI keep using the built-ins only (unchanged).
+
 ### Per sandbox
 
 - `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json` v1:
