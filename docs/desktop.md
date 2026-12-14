@@ -510,7 +510,7 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `sandbox-env/<sandbox>.json` | Version 2: the store entries a sandbox picks and the defaults it excludes, its env file and creation request (see [Environment variables](#environment-variables)); no values; deleted with the sandbox. Only sandboxes created in the app have one |
-| `sandbox-skills/<sandbox>.json` | Version 1: the store skills a sandbox picks and the defaults it excludes, the skill files the app wrote under its `state/` (`written`), each skill's applied hash, `restart_pending`, `applied_ms` (see [Skills at create](#skills-at-create)); deleted with the sandbox. Only sandboxes created in the app have one |
+| `sandbox-skills/<sandbox>.json` | Version 1: the store skills a sandbox picks and the defaults it excludes, the skill files the app wrote under its `state/` (`written`), each skill's applied hash, `restart_pending`, `applied_ms`, and for an imported sandbox `agent_name` and `prompt` (see [Skills at create](#skills-at-create), [Skills from sandbox.yml](#skills-from-sandboxyml)); deleted with the sandbox. Only sandboxes created or imported in the app have one |
 | `store.migrating`, `store.migrated` | The [move into the stores](#moving-to-the-stores): its journal while it runs (ids and account names only) and the marker written once it is done |
 | `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and the Secrets store's values (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
 | `secrets.migrated` | The one-time Keychain import's outcome (names imported and names that could not be read, never a value), 0600 |
@@ -1552,25 +1552,39 @@ the names). At Apply, for every selected entry (all names mapped once):
   downloaded or stored is "<name>: <reason>" ("Catalog unavailable — try
   again when online" when a source was never fetched).
 
-The mapped skills are the sandbox's picks; it also gets the store's
-defaults, as a new sandbox does. Their stored `SKILL.md` goes into the
-agent config the deploy plan uses (`sandbox_skills::prepare_import`: a
-registry agent's own skills stay, a store skill of the same name replaces
-one), so the files the import writes into `state/` are the store's. The
-sandbox gets a sandbox-skills file, so the app manages its skills from
-then on: *created* → `written` lists the store skills' files (never a
-registry agent's own) and `applied_hashes` their hashes; *recreated* →
-the same, after deleting the previous record's files it no longer writes
-(`finish_recreate`); *started* or *skipped* writes no file, so only the
-picks are saved (they show as changes not applied until Apply). A failed
-entry saves nothing.
+The mapped skills are the sandbox's picks, and only they: every store
+default the file does not name is recorded in `excluded` (a sandbox.yml
+says which skills it wants). Their stored `SKILL.md` goes into the agent
+config the deploy plan uses (`sandbox_skills::prepare_import`: a registry
+agent's own skills stay, a store skill of the same name replaces one), so
+the files the import writes into `state/` are the store's. The sandbox
+gets a sandbox-skills file, so the app manages its skills from then on:
+*created* → `written` lists the store skills' files (never a registry
+agent's own: an Apply never deletes them) and `applied_hashes` their
+hashes; *recreated* → the same, after deleting the previous record's files
+it no longer writes (`finish_recreate`); *started* or *skipped* writes no
+file, so only the picks are saved (they show as changes not applied until
+Apply). A *created* or *recreated* entry whose start then failed may
+already have written its files: its record lists the previous `written`
+plus the new files, and `applied_hashes` keeps only the skills whose hash
+did not change (the others show as not applied;
+`sandbox_skills::record_failed`). The record also keeps `agent_name` and
+`prompt` (the resolved agent's name and the entry's `prompt`, else the
+agent's), which Apply then generates with instead of `default` and the
+saved request's prompt, so Goose's `.goosehints` and Aider's
+`CONVENTIONS.md` come out the same. A Goose or Aider **registry agent
+with skills of its own** gets no record: those skills share the whole file
+with the store's and Apply could not rebuild them, so its skills are
+read-only in the app ("Set by sandbox.yml"; a recreate by import drops an
+earlier record).
 
 None of this fails the import. Each entry's result row lists what it did
 not get (`ImportResult.skill_problems`, also "The list of its skills was
 not saved: …" when the file can't be written), shown in the sheet as
-"Skills not added: …", and one warning notification per import names
-them all ("N skills were not added", `desktop/src/import.ts`
-`skillsNotice`). The Skills page is told when the import added a skill.
+"Skills not added: …". When the sheet closes, one warning notification
+names them all ("N skills were not added", `desktop/src/import.ts`
+`skillsNotice`), so it never sits over the sheet's Done button. The
+Skills page is told when the import added a skill.
 
 #### Secret store
 
@@ -2560,8 +2574,9 @@ apply:
   [Views](#views)); the projects they mount become recent projects.
 - **Skills come from the Skills store.** Each entry's `skills:` names map
   to store skills (fetched from a catalog source and added when missing);
-  a name that maps to none is listed in its row and in one notification,
-  never failing the import. See [Skills from sandbox.yml](#skills-from-sandboxyml).
+  the sandbox gets only those (store defaults it does not name are
+  excluded). A name that maps to none is listed in its row and, once the
+  sheet closes, in one notification, never failing the import. See [Skills from sandbox.yml](#skills-from-sandboxyml).
 - The app adds the New sandbox labels (`nanosb.agent`, `nanosb.model`,
   `nanosb.project`) so the Sandboxes view shows them. `nanosb.*` labels and
   the env are not part of the config hash (one shared function,

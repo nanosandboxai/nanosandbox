@@ -14,10 +14,12 @@
 //! **Skills.** The registry resolves agents only ([`resolve_registry`]): an
 //! entry's `skills:` names map to the app's Skills store instead
 //! ([`ImportEnv::map_skills`]: the store skill of that name, else fetched
-//! from a catalog source and added). The mapped skills, plus the store's
-//! defaults, are written from the store like a New sandbox's
-//! ([`crate::sandbox_skills::prepare_import`]), and the sandbox gets a
-//! sandbox-skills file, so its skills can be changed in the app. A name
+//! from a catalog source and added). Only the mapped skills (the store's
+//! other defaults are excluded) are written from the store like a New
+//! sandbox's ([`crate::sandbox_skills::prepare_import`]), and the sandbox
+//! gets a sandbox-skills file, so its skills can be changed in the app
+//! (not a Goose or Aider registry agent with skills of its own: read-only).
+//! A name
 //! that maps to nothing never fails the import: it is listed in the
 //! entry's result (`skill_problems`).
 
@@ -492,14 +494,25 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig, created: bool)
     id
 }
 
+/// What an entry's skills record becomes once it is applied.
+enum EntrySkills {
+    /// Save it ([`record_skills`]).
+    Record(SandboxSkills),
+    /// The app can't manage its skills
+    /// ([`sandbox_skills::prepare_import`] `None`): no record.
+    ReadOnly,
+    /// A store skill can't be read: nothing is saved.
+    Unreadable,
+}
+
 /// Each of `chosen`'s skills (its `skills:` names mapped to the store
-/// once for all of them, plus the store's defaults), put into its agent
-/// config before it is planned: the record to save once it is applied (none
-/// when a store skill can't be read) and the names it does not get.
+/// once for all of them; every store default it does not name is
+/// excluded), put into its agent config before it is planned: what to
+/// save once it is applied and the names it does not get.
 fn prepare_skills(
     env: &ImportEnv<'_>,
     chosen: &mut [sandbox::AgentSandboxConfig],
-) -> Vec<(Option<SandboxSkills>, Vec<String>)> {
+) -> Vec<(EntrySkills, Vec<String>)> {
     let mut names: Vec<String> = Vec::new();
     for n in chosen.iter().flat_map(|c| &c.skills) {
         if !names.contains(n) {
@@ -523,16 +536,22 @@ fn prepare_skills(
                     }
                 }
             }
-            let picks = EntryPicks {
-                picked,
-                excluded: Vec::new(),
-            };
+            // Only the file's skills: the defaults it does not name are
+            // excluded.
+            let excluded = mapped
+                .entries
+                .iter()
+                .filter(|e| e.default && !picked.contains(&e.id))
+                .map(|e| e.id.clone())
+                .collect();
+            let picks = EntryPicks { picked, excluded };
             let record = match sandbox_skills::prepare_import(&env.home, &mapped.entries, &picks, c)
             {
-                Ok(r) => Some(r),
+                Ok(Some(r)) => EntrySkills::Record(r),
+                Ok(None) => EntrySkills::ReadOnly,
                 Err(e) => {
                     problems.push(e.message);
-                    None
+                    EntrySkills::Unreadable
                 }
             };
             (record, problems)
@@ -540,18 +559,35 @@ fn prepare_skills(
         .collect()
 }
 
-/// Save the skills record of `name`, applied with `action`: what a create
-/// or recreate wrote (a recreate first deletes the previous record's files
-/// it no longer writes); a start writes nothing, so only the picks are
-/// saved (they then show as not applied). The message when it can't be.
+/// Save the skills record of `name`, applied with `action` (`ok`: it
+/// started): what a create or recreate wrote (a recreate first deletes the
+/// previous record's files it no longer writes); a start writes nothing,
+/// so only the picks are saved (they then show as not applied). A create
+/// or recreate that failed may have written its files before the start
+/// failed: they are added to the listed ones
+/// ([`sandbox_skills::record_failed`]). A read-only entry
+/// ([`EntrySkills::ReadOnly`]) created or recreated drops a previous
+/// record. The message when it can't be saved.
 fn record_skills(
     env: &ImportEnv<'_>,
     name: &str,
     action: ApplyAction,
-    record: SandboxSkills,
+    ok: bool,
+    skills: EntrySkills,
 ) -> Result<(), String> {
     let home = &env.home;
+    let writes = matches!(action, ApplyAction::Created | ApplyAction::Recreated);
+    let record = match skills {
+        EntrySkills::Record(r) => r,
+        EntrySkills::ReadOnly if ok && writes => {
+            return sandbox_skills::forget(home, name)
+                .map_err(|e| format!("Its old list of skills was not removed: {}", e.message));
+        }
+        EntrySkills::ReadOnly | EntrySkills::Unreadable => return Ok(()),
+    };
     let saved = match action {
+        _ if !ok && !writes => return Ok(()),
+        _ if !ok => sandbox_skills::record_failed(home, name, record, env.now_ms),
         ApplyAction::Created => sandbox_skills::record_created(home, name, record, env.now_ms),
         ApplyAction::Recreated => {
             let previous = sandbox_skills::load(home, name)
@@ -653,10 +689,8 @@ pub fn run_import(
                     let created = matches!(p.action, ApplyAction::Created | ApplyAction::Recreated);
                     Some(pane_for(env, c, created))
                 };
-                if let Some(record) = record {
-                    if let Err(m) = record_skills(env, &name, p.action, record) {
-                        skill_problems.push(m);
-                    }
+                if let Err(m) = record_skills(env, &name, p.action, true, record) {
+                    skill_problems.push(m);
                 }
                 ImportResult {
                     name,
@@ -670,6 +704,9 @@ pub fn run_import(
                 let mut detail = format!("{:#}", f.error);
                 if let Some(pid) = f.spawned {
                     detail.push_str(&format!(" (its supervisor, pid {pid}, is still running)"));
+                }
+                if let Err(m) = record_skills(env, &name, p.action, false, record) {
+                    skill_problems.push(m);
                 }
                 ImportResult {
                     name,

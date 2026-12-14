@@ -42,13 +42,12 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(sheet).toContainText("2 created · 1 skipped · 1 failed");
   // A sandbox.yml skill in no catalog never fails the import: its row and one notification name it.
   await expect(sheet.locator(".entry").filter({ hasText: "claude-fullstack" }).locator(".warn")).toHaveText("Skills not added: Unknown skill: web-research");
-  const toast = page.locator("nsb-toaster nsb-toast").filter({ hasText: "1 skill was not added" });
-  await expect(toast).toContainText("claude-fullstack: Unknown skill: web-research");
-  // A warning stays until dismissed (it sits over the sheet's footer).
-  await toast.getByRole("button", { name: "Dismiss" }).click();
 
+  // The notification comes when the sheet closes, so nothing covers Done.
+  await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
   await sheet.getByRole("button", { name: "Done" }).click();
   await expect(sheet).toBeHidden();
+  await expect(page.locator("nsb-toaster nsb-toast").filter({ hasText: "1 skill was not added" })).toContainText("claude-fullstack: Unknown skill: web-research");
   // The created sandboxes have Workspace panes; the failed one has none.
   await page.getByRole("button", { name: /Workspace/ }).first().click();
   // The pane is labelled with the id after the agent prefix (`claude-fullstack` → `fullstack`).

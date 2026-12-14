@@ -221,8 +221,11 @@ describe("nsb-import-sheet", () => {
     expect(row?.querySelector(".warn")?.textContent).toContain("Unknown skill: web-research");
     expect(row?.textContent).toContain("broken: Not in the catalog: broken");
     expect(el.shadowRoot?.querySelectorAll(".entry")[1]?.querySelector(".warn")).toBeNull();
-    // The import itself succeeded; one notification names what is missing.
+    // The import itself succeeded; one notification names what is missing,
+    // once the sheet closes (never over its Done button).
     expect(text(el)).toContain("2 created");
+    expect(noticeStore.items).toHaveLength(0);
+    buttons(el)[0].click();
     const notes = noticeStore.items;
     expect(notes).toHaveLength(1);
     expect(notes[0].tone).toBe("warning");

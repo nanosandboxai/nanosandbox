@@ -435,12 +435,14 @@ applied, as with the CLI.
 
 The file's `skills:` come from your **Skills** page: a skill you already
 have of that name is used; otherwise the app looks it up in the catalogs you
-have switched on, downloads it and adds it to the page. The sandbox also
-gets your *Default* skills, and you can change its skills afterwards in its
-sandbox panel like any sandbox made in the app. A name no catalog has
-("Unknown skill: web-research"), or one that can't be downloaded, never
-stops the import: its row says "Skills not added: …" and one notification
-lists them all.
+have switched on, downloads it and adds it to the page. The sandbox gets
+exactly the file's skills (your *Default* skills only when the file names
+them), and you can change its skills afterwards in its sandbox panel like
+any sandbox made in the app — except a Goose or Aider registry `agent:`
+that brings skills of its own, whose skills stay as the file set them. A
+name no catalog has ("Unknown skill: web-research"), or one that can't be
+downloaded, never stops the import: its row says "Skills not added: …",
+and one notification lists them all when you close the sheet.
 
 ## Images and Volumes
 
@@ -594,7 +596,8 @@ the Workspace panel has unapplied ticks), the other place shows the new
 skills and says "Skills changed elsewhere — review again". A sandbox started from the TUI or the CLI
 (`nanosb apply` included) shows its skill files read-only ("Set by
 sandbox.yml"); one imported with *Import sandbox.yml* is the app's, so its
-skills can be changed here.
+skills can be changed here (not a Goose or Aider registry agent with skills
+of its own).
 
 ## Bulk delete
 

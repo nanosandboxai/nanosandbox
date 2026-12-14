@@ -55,7 +55,7 @@ fn serve_counted(routes: Routes, hits: Arc<AtomicUsize>) -> String {
 }
 
 /// A URL nothing listens on (the connection is refused).
-fn dead_url() -> String {
+pub(crate) fn dead_url() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     drop(l);

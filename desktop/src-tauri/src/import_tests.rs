@@ -610,11 +610,17 @@ fn import_started_is_not_created() {
 
 /// A manifest with one Claude sandbox listing `skills`.
 fn skills_manifest(dir: &Path, skills: &[&str]) -> PathBuf {
+    agent_manifest(dir, "claude", "    interactive: true\n", skills)
+}
+
+/// A manifest with one `agent` sandbox (`extra`: more of its YAML lines)
+/// listing `skills`.
+fn agent_manifest(dir: &Path, agent: &str, extra: &str, skills: &[&str]) -> PathBuf {
     let file = dir.join("sandbox.yml");
     std::fs::write(
         &file,
         format!(
-            "sandboxes:\n  web:\n    image: claude\n    type: claude\n    interactive: true\n    skills: [{}]\n",
+            "sandboxes:\n  web:\n    image: {agent}\n    type: {agent}\n{extra}    skills: [{}]\n",
             skills.join(", ")
         ),
     )
@@ -629,6 +635,19 @@ fn import_web(
     file: &Path,
     client: &sandbox::AgentsRegistryClient,
     settings: &crate::settings_store::SettingsStore,
+) -> ImportResult {
+    import_web_with(home, file, client, settings, false, &|_| {})
+}
+
+/// [`import_web`]; `fail`: the start fails after the plan was materialized;
+/// `edit` changes the loaded config first (a registry agent's resolution).
+fn import_web_with(
+    home: &Path,
+    file: &Path,
+    client: &sandbox::AgentsRegistryClient,
+    settings: &crate::settings_store::SettingsStore,
+    fail: bool,
+    edit: &dyn Fn(&mut sandbox::AgentSandboxConfig),
 ) -> ImportResult {
     use crate::commands::skills::tests::NOW;
     let ws = Workspace::default();
@@ -647,12 +666,19 @@ fn import_web(
     let root = home.join("sandboxes");
     let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
         nanosb_host::agent::materialize_plan(&p.sandbox_dir, &p.plan).unwrap();
+        if fail {
+            return Err(ApplyFailure {
+                error: anyhow::anyhow!("sandbox failed to start"),
+                spawned: None,
+            });
+        }
         write_state(&root, &p.name, "h");
         Ok(Some(9))
     };
     // The registry resolves agents only: skills that it doesn't know never
     // refuse the file.
-    let configs = load_for_apply(file, Some(client)).unwrap();
+    let mut configs = load_for_apply(file, Some(client)).unwrap();
+    configs.iter_mut().for_each(edit);
     let mut results = run_import(
         &env,
         file,
@@ -681,6 +707,18 @@ fn import_maps_known_and_fetches_missing() {
             name: "known".into(),
             description: "mine".into(),
             body: "my own".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // A store default the file does not name: the sandbox does not get it.
+    let dflt = crate::skill_store::save(
+        &settings,
+        home,
+        crate::skill_store::SkillInput {
+            name: "dflt".into(),
+            body: "everywhere".into(),
+            default: true,
             ..Default::default()
         },
     )
@@ -722,7 +760,7 @@ fn import_maps_known_and_fetches_missing() {
             url: None
         }
     );
-    assert_eq!(entries.len(), 2, "known was not fetched again: {entries:?}");
+    assert_eq!(entries.len(), 3, "known was not fetched again: {entries:?}");
 
     // The sandbox is the app's: its picks and the files the import wrote.
     let rec = crate::sandbox_skills::load(home, "web")
@@ -733,7 +771,14 @@ fn import_maps_known_and_fetches_missing() {
     let mut want = vec![known.id.clone(), fetched.id.clone()];
     want.sort();
     assert_eq!(picked, want);
-    assert!(rec.picks.excluded.is_empty());
+    assert_eq!(
+        rec.picks.excluded,
+        vec![dflt.id.clone()],
+        "only the file's skills"
+    );
+    assert!(!home
+        .join("sandboxes/web/state/.claude/skills/dflt")
+        .exists());
     assert_eq!(
         rec.written,
         [
@@ -788,4 +833,199 @@ fn import_reports_unknown_skill() {
     let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
     assert_eq!(rec.picks.picked.len(), 1);
     assert_eq!(rec.written, [".claude/skills/alpha/SKILL.md"]);
+}
+
+/// A store skill `name` (body `body`).
+fn store_skill(
+    settings: &crate::settings_store::SettingsStore,
+    home: &Path,
+    name: &str,
+    body: &str,
+) -> crate::skill_store::SkillEntry {
+    crate::skill_store::save(
+        settings,
+        home,
+        crate::skill_store::SkillInput {
+            name: name.into(),
+            description: format!("{name} skill"),
+            body: body.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+/// A registry skill (an agent definition's own).
+fn registry_skill(name: &str) -> sandbox::SkillDef {
+    sandbox::SkillDef {
+        name: name.into(),
+        description: "from the registry".into(),
+        content: format!("# {name}"),
+        version: String::new(),
+        tags: Vec::new(),
+        when_to_use: String::new(),
+        allowed_tools: Vec::new(),
+        user_invocable: None,
+        paths: Vec::new(),
+    }
+}
+
+/// The resolved registry agent `reviewer` with its own skill `review`.
+fn registry_agent(c: &mut sandbox::AgentSandboxConfig) {
+    let mut agent = nanosb_host::agent::resolved_or_default(c);
+    agent.agent_name = "reviewer".into();
+    agent.skills = vec![registry_skill("review")];
+    c.agent = Some("reviewer".into());
+    c.resolved_agent = Some(agent);
+}
+
+#[test]
+fn imported_goose_apply_rebuilds_the_same_whole_file() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    let known = store_skill(&settings, home, "known", "my own");
+    let c = client(&dead_url());
+    let file = agent_manifest(
+        home,
+        "goose",
+        "    auto_mode: true\n    prompt: \"Fix the build\"\n",
+        &["known"],
+    );
+    let result = import_web(home, &file, &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    assert!(result.skill_problems.is_empty(), "{result:?}");
+    let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(rec.written, [".config_goose/.goosehints"]);
+    assert_eq!(rec.prompt.as_deref(), Some("Fix the build"));
+    assert_eq!(rec.agent_name.as_deref(), Some("default"));
+    let hints = home.join("sandboxes/web/state/.config_goose/.goosehints");
+    let imported = std::fs::read(&hints).unwrap();
+    assert!(String::from_utf8_lossy(&imported).contains("Fix the build"));
+
+    // Apply with the same picks (the panel has no saved request: an empty
+    // prompt) writes the very same file.
+    crate::sandbox_skills::apply(
+        home,
+        &home.join("sandboxes/web"),
+        "web",
+        &crate::skill_store::list(&settings),
+        &rec.picks,
+        &crate::sandbox_skills::Target::of(None, Some("goose")),
+        false,
+        8,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&hints).unwrap(), imported, "byte for byte");
+    let after = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(after.prompt.as_deref(), Some("Fix the build"), "kept");
+    assert_eq!(
+        after.applied_hashes.get(&known.id),
+        Some(&known.content_hash)
+    );
+}
+
+#[test]
+fn imported_registry_agent_skills_stay_out_of_the_apps_hands() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    let c = client(&dead_url());
+
+    // Per-file agent (Claude): the registry skill's file is written but
+    // not listed, so an Apply never deletes it.
+    let file = skills_manifest(home, &["known"]);
+    let result = import_web_with(home, &file, &c, &settings, false, &registry_agent);
+    assert!(result.skill_problems.is_empty(), "{result:?}");
+    let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(rec.written, [".claude/skills/known/SKILL.md"]);
+    assert_eq!(rec.agent_name.as_deref(), Some("reviewer"));
+    let state = home.join("sandboxes/web/state");
+    assert!(state.join(".claude/skills/review/SKILL.md").is_file());
+
+    // Whole-file agent (Goose) with skills of its own: written, but the
+    // app does not manage its skills (no record: read-only in the panel).
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    let file = agent_manifest(
+        home,
+        "goose",
+        "    auto_mode: true\n    prompt: \"Review\"\n",
+        &["known"],
+    );
+    let result = import_web_with(home, &file, &c, &settings, false, &registry_agent);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    assert!(result.skill_problems.is_empty(), "{result:?}");
+    assert_eq!(crate::sandbox_skills::load(home, "web").unwrap(), None);
+    let hints = std::fs::read_to_string(home.join("sandboxes/web/state/.config_goose/.goosehints"))
+        .unwrap();
+    assert!(
+        hints.contains("review") && hints.contains("known"),
+        "{hints}"
+    );
+}
+
+#[test]
+fn failed_import_lists_the_files_it_wrote() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    let known = store_skill(&settings, home, "known", "my own");
+    let c = client(&dead_url());
+    let file = skills_manifest(home, &["known"]);
+
+    // The plan was materialized, then the start failed.
+    let result = import_web_with(home, &file, &c, &settings, true, &|_| {});
+    assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");
+    let rec = crate::sandbox_skills::load(home, "web")
+        .unwrap()
+        .expect("what it wrote is listed");
+    assert_eq!(rec.written, [".claude/skills/known/SKILL.md"]);
+    assert!(home
+        .join("sandboxes/web/state/.claude/skills/known/SKILL.md")
+        .is_file());
+    assert_eq!(rec.picks.picked, vec![known.id.clone()]);
+    assert!(
+        rec.applied_hashes.is_empty(),
+        "not confirmed: shown as pending"
+    );
+
+    // A previous record's files stay listed; a skill whose hash is the same
+    // in both stays applied.
+    let other = store_skill(&settings, home, "other", "second");
+    crate::sandbox_skills::save(
+        home,
+        "web",
+        &crate::sandbox_skills::SandboxSkills {
+            written: vec![".claude/skills/gone/SKILL.md".into()],
+            applied_hashes: [(known.id.clone(), known.content_hash.clone())].into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::fs::remove_dir_all(home.join("sandboxes")).unwrap();
+    let file = skills_manifest(home, &["known", "other"]);
+    let result = import_web_with(home, &file, &c, &settings, true, &|_| {});
+    assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");
+    let rec = crate::sandbox_skills::load(home, "web").unwrap().unwrap();
+    assert_eq!(
+        rec.written,
+        [
+            ".claude/skills/gone/SKILL.md",
+            ".claude/skills/known/SKILL.md",
+            ".claude/skills/other/SKILL.md"
+        ]
+    );
+    assert_eq!(
+        rec.applied_hashes,
+        [(known.id.clone(), known.content_hash.clone())].into(),
+        "{} is not confirmed",
+        other.id
+    );
 }

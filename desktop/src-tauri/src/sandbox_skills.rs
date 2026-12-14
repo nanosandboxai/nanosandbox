@@ -73,6 +73,15 @@ pub struct SandboxSkills {
     pub restart_pending: bool,
     /// When the files were last written (epoch ms).
     pub applied_ms: u64,
+    /// The agent name the skill files are generated with (an imported
+    /// sandbox's resolved agent; `None`: the deploy plan's `default`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// The agent prompt they are generated with (an imported sandbox's
+    /// `prompt`; `None`: the saved request's): part of Goose's and Aider's
+    /// whole file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 impl Default for SandboxSkills {
@@ -84,6 +93,8 @@ impl Default for SandboxSkills {
             applied_hashes: BTreeMap::new(),
             restart_pending: false,
             applied_ms: 0,
+            agent_name: None,
+            prompt: None,
         }
     }
 }
@@ -360,18 +371,25 @@ pub fn prepare_create(
 }
 
 /// [`prepare_create`] for an Import sandbox.yml entry (`picks`: the store
-/// skills its `skills:` names map to, plus the store's defaults): the
-/// store skills join the agent config the registry resolved (a registry
-/// agent's own skills stay; a store skill of the same name replaces one).
-/// `written` lists only the store skills' files (and Goose's or Aider's
-/// whole file), the files a later Apply may rewrite or delete: a registry
-/// agent's own skill files are never the app's to remove.
+/// skills its `skills:` names map to; the store's other defaults
+/// excluded): the store skills join the agent config the registry resolved
+/// (a registry agent's own skills stay; a store skill of the same name
+/// replaces one). `written` lists only the store skills' files (and
+/// Goose's or Aider's whole file), the files a later Apply may rewrite or
+/// delete: a registry agent's own skill files are never the app's to
+/// remove. The record keeps the agent name and prompt the files are made
+/// with, so Apply makes the same whole file.
+///
+/// `Ok(None)`: the app can't manage this sandbox's skills — a Goose or
+/// Aider registry agent with skills of its own, which live in the same
+/// whole file as the store's and which Apply can't rebuild. Its skills are
+/// still written now; the sandbox gets no record (read-only in the app).
 pub fn prepare_import(
     home: &Path,
     entries: &[SkillEntry],
     picks: &EntryPicks,
     config: &mut sandbox::AgentSandboxConfig,
-) -> Result<SandboxSkills, ApiError> {
+) -> Result<Option<SandboxSkills>, ApiError> {
     let resolved = resolve(home, entries, picks)?;
     let applied_hashes: BTreeMap<String, String> = resolved
         .iter()
@@ -379,26 +397,72 @@ pub fn prepare_import(
         .collect();
     let skills: Vec<SkillDef> = resolved.into_iter().map(|(_, def)| def).collect();
     let mut agent = nanosb_host::agent::resolved_or_default(config);
+    agent
+        .skills
+        .retain(|s| !skills.iter().any(|k| k.name == s.name));
+    let own_skills = !agent.skills.is_empty();
     if !skills.is_empty() {
-        agent
-            .skills
-            .retain(|s| !skills.iter().any(|k| k.name == s.name));
         agent.skills.extend(skills.iter().cloned());
         config.resolved_agent = Some(agent.clone());
     }
+    // The prompt the deploy plan uses: the entry's own, else the agent's.
+    let prompt = config
+        .prompt
+        .clone()
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(|| agent.prompt.clone());
     let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
-    let written = state_paths(&skill_paths(&SkillsGenerator::generate_all(
-        &skills,
-        &agent_type,
-        &agent.agent_name,
-        &agent.prompt,
-    )));
-    Ok(SandboxSkills {
+    let generated = |list: &[SkillDef]| {
+        state_paths(&skill_paths(&SkillsGenerator::generate_all(
+            list,
+            &agent_type,
+            &agent.agent_name,
+            &prompt,
+        )))
+    };
+    if own_skills && generated(&[probe_skill()]).iter().any(|p| is_whole_file(p)) {
+        return Ok(None);
+    }
+    Ok(Some(SandboxSkills {
         picks: picks.clone(),
-        written,
+        written: generated(&skills),
         applied_hashes,
+        agent_name: Some(agent.agent_name.clone()),
+        prompt: Some(prompt),
         ..SandboxSkills::default()
-    })
+    }))
+}
+
+/// Save the record of an imported `sandbox` whose create or recreate
+/// failed after it may have written `record`'s files: `written` is the
+/// previous record's plus `record`'s (nothing the app may have written is
+/// left unlisted), and `applied_hashes` keeps only the skills whose hash
+/// is the same in both (the others show as not applied).
+pub fn record_failed(
+    home: &Path,
+    sandbox: &str,
+    record: SandboxSkills,
+    now_ms: u64,
+) -> Result<(), ApiError> {
+    let _g = guard();
+    let old = load(home, sandbox).ok().flatten().unwrap_or_default();
+    let applied_hashes = record
+        .applied_hashes
+        .iter()
+        .filter(|(id, h)| old.applied_hashes.get(*id) == Some(*h))
+        .map(|(id, h)| (id.clone(), h.clone()))
+        .collect();
+    save(
+        home,
+        sandbox,
+        &SandboxSkills {
+            written: union(&old.written, &record.written),
+            applied_hashes,
+            applied_ms: now_ms,
+            restart_pending: false,
+            ..record
+        },
+    )
 }
 
 /// The skill files the deploy plan generates for `config` (its default
@@ -544,8 +608,18 @@ impl Target {
     /// The skill-bearing files for `skills`: (path relative to `state/`,
     /// content), sorted by path.
     fn files(&self, skills: &[SkillDef]) -> Vec<(String, Vec<u8>)> {
-        let all =
-            SkillsGenerator::generate_all(skills, &self.agent_type, PLAN_AGENT_NAME, &self.prompt);
+        self.files_as(skills, PLAN_AGENT_NAME, &self.prompt)
+    }
+
+    /// [`Self::files`] made with `agent_name` and `prompt` (an imported
+    /// sandbox's record).
+    fn files_as(
+        &self,
+        skills: &[SkillDef],
+        agent_name: &str,
+        prompt: &str,
+    ) -> Vec<(String, Vec<u8>)> {
+        let all = SkillsGenerator::generate_all(skills, &self.agent_type, agent_name, prompt);
         let mut out: Vec<(String, Vec<u8>)> = skill_paths(&all)
             .into_iter()
             .filter_map(|f| {
@@ -788,7 +862,13 @@ pub fn apply(
         .collect();
     let skills: Vec<SkillDef> = resolved.into_iter().map(|(_, def)| def).collect();
     let state = sandbox_dir.join("state");
-    let files = target.files(&skills);
+    // An imported sandbox's record names the agent and prompt its files
+    // were made with.
+    let files = target.files_as(
+        &skills,
+        old.agent_name.as_deref().unwrap_or(PLAN_AGENT_NAME),
+        old.prompt.as_deref().unwrap_or(&target.prompt),
+    );
     let produced: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
     let to_remove = stale(&old.written, &produced);
     // Every path is checked before anything changes.
@@ -840,6 +920,8 @@ pub fn apply(
             applied_hashes,
             restart_pending: running,
             applied_ms: now_ms,
+            agent_name: old.agent_name.clone(),
+            prompt: old.prompt.clone(),
         },
     )?;
     Ok(ApplyResult {

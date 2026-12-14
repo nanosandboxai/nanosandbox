@@ -13,7 +13,7 @@ import type { ImportEvent } from "../ipc/bindings/ImportEvent";
 import type { ImportPreview } from "../ipc/bindings/ImportPreview";
 import type { ImportResult } from "../ipc/bindings/ImportResult";
 import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, isSelected, outcomeLabel, resultSummary, skillsNotice } from "../import";
-import { notify } from "../notices";
+import { notify, type NotifyOptions } from "../notices";
 import { barIcon, barIconStyles } from "./icons";
 
 /** Ask for a sandbox.yml (null when cancelled). */
@@ -75,6 +75,7 @@ export class NsbImportSheet extends LitElement {
   applying: string | null = null;
   results: Record<string, ImportResult> = {};
   error: string | null = null;
+  private missingSkills: NotifyOptions | null = null;
 
   private seq = 0;
   private readonly onKey = (e: KeyboardEvent) => {
@@ -298,6 +299,7 @@ export class NsbImportSheet extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.flushNotice();
     window.removeEventListener("keydown", this.onKey, true);
   }
 
@@ -319,7 +321,15 @@ export class NsbImportSheet extends LitElement {
     }
   }
 
+  /** The skills the import did not add, notified once the sheet closes. */
+  private flushNotice(): void {
+    const missing = this.missingSkills;
+    this.missingSkills = null;
+    if (missing) notify(missing);
+  }
+
   private close(): void {
+    this.flushNotice();
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
@@ -348,8 +358,9 @@ export class NsbImportSheet extends LitElement {
     try {
       const rows = await importApply(p.file, this.force, [...this.selected], (ev) => this.onEvent(ev));
       this.results = Object.fromEntries(rows.map((r) => [r.name, r]));
-      const missing = skillsNotice(rows);
-      if (missing) notify(missing);
+      // The rows name them now; the one notification comes when the sheet
+      // closes, so it never sits over the sheet's Done button.
+      this.missingSkills = skillsNotice(rows);
     } catch (err) {
       this.error = errorText(err);
     } finally {
