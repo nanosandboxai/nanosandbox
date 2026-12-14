@@ -1008,6 +1008,45 @@ impl ImageManager {
         Ok(pulled)
     }
 
+    /// The image for a sandbox start: the cached copy when the registry
+    /// confirmed its tag less than [`cached_tag_max_age`] ago (every
+    /// successful [`Self::pull`] rewrites the record), otherwise
+    /// [`Self::pull`]. Saves the registry round trip (about 1 s) on
+    /// repeated starts; `nanosb pull` always asks the registry.
+    pub async fn pull_for_start(&self, image: &str) -> Result<PulledImage> {
+        let image_ref = ImageRef::parse(image)?;
+        let max_age = cached_tag_max_age();
+        if let Some(cached) = self.confirmed_cached_pull(&image_ref, max_age) {
+            info!(
+                "Image {} confirmed by the registry less than {} s ago; using the cached copy",
+                image_ref.full_ref(),
+                max_age.as_secs()
+            );
+            return Ok(cached);
+        }
+        self.pull(image).await
+    }
+
+    /// [`Self::cached_pull`], when the registry confirmed the tag less than
+    /// `max_age` ago (the record's modification time).
+    fn confirmed_cached_pull(
+        &self,
+        image_ref: &ImageRef,
+        max_age: std::time::Duration,
+    ) -> Option<PulledImage> {
+        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
+        let age = fs::metadata(manifest_path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?;
+        if age >= max_age {
+            return None;
+        }
+        self.cached_pull(image_ref)
+    }
+
     /// The cached image for `image_ref`, if its manifest record and every
     /// layer blob are in the cache. Used when the registry cannot be reached.
     fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
@@ -1804,6 +1843,16 @@ pub struct PulledImage {
     pub image_config_digest: Option<String>,
 }
 
+/// How long a sandbox start trusts a cached image tag without asking the
+/// registry: `NANOSB_IMAGE_MAX_AGE_SECS` (0 = always ask), default one hour.
+pub fn cached_tag_max_age() -> std::time::Duration {
+    let secs = std::env::var("NANOSB_IMAGE_MAX_AGE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(3600);
+    std::time::Duration::from_secs(secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2411,6 +2460,39 @@ mod tests {
         assert_eq!(cached.layers, pulled.layers);
         assert_eq!(cached.config_digest, "sha256:manifest");
         assert_eq!(cached.env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
+    #[test]
+    fn a_start_trusts_a_cached_tag_only_while_it_is_freshly_confirmed() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
+        let image_ref = ImageRef::parse("localhost:5050/test/fresh:v1").unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        assert!(
+            manager.confirmed_cached_pull(&image_ref, hour).is_none(),
+            "no record"
+        );
+        std::fs::create_dir_all(manager.blobs_dir()).unwrap();
+        std::fs::write(manager.blobs_dir().join("aaa"), b"layer").unwrap();
+        let pulled = PulledImage {
+            reference: image_ref.clone(),
+            layers: vec!["sha256:aaa".to_string()],
+            config_digest: "sha256:manifest".to_string(),
+            size: 5,
+            env: Default::default(),
+            image_config_digest: None,
+        };
+        manager.save_manifest(&pulled).unwrap();
+        let got = manager
+            .confirmed_cached_pull(&image_ref, hour)
+            .expect("just confirmed");
+        assert_eq!(got.config_digest, "sha256:manifest");
+        assert!(
+            manager
+                .confirmed_cached_pull(&image_ref, std::time::Duration::ZERO)
+                .is_none(),
+            "max age 0 always asks the registry"
+        );
     }
 
     #[tokio::test]

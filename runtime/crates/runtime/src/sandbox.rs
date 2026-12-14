@@ -141,7 +141,7 @@ impl Sandbox {
             // Pull image and create OCI bundle (all platforms use libkrun)
             progress("Pulling image...");
             debug!("Pulling image: {}", config.image);
-            let pulled = image_manager.pull(&config.image).await?;
+            let pulled = image_manager.pull_for_start(&config.image).await?;
             // Adopt the image's own ENV (notably PATH: agent CLIs install under
             // dirs like /root/.opencode/bin). Sandbox config wins on conflict.
             for (key, value) in &pulled.env {
@@ -237,7 +237,7 @@ impl Sandbox {
                 // Pull the image
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);
-                let pulled_image = image_manager.pull(&config.image).await?;
+                let pulled_image = image_manager.pull_for_start(&config.image).await?;
                 for (key, value) in &pulled_image.env {
                     config
                         .env
