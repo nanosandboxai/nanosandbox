@@ -1280,6 +1280,30 @@ pub async fn sandbox_skills_get(
     .await
 }
 
+/// Save `picks` as `sandbox`'s skills without writing its files
+/// ([`crate::sandbox_skills::save_picks`]): the panel's error dialog runs
+/// it before a Recreate, which then creates the sandbox with them.
+#[tauri::command]
+pub async fn sandbox_skills_save_picks(
+    app: AppHandle,
+    sandbox: String,
+    picks: crate::entry_store::EntryPicks,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let home = home();
+        if !managed(&app, &home, &sandbox)? {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox}'s skills are set by its sandbox.yml; the app can't change them."
+                ),
+            ));
+        }
+        crate::sandbox_skills::save_picks(&home, &sandbox, &picks)
+    })
+    .await
+}
+
 /// Write `picks` into `sandbox`'s `state/` folder now
 /// ([`crate::sandbox_skills::apply`]), running or stopped. `running` in
 /// the result: the agent loads them after a restart (the caller asks

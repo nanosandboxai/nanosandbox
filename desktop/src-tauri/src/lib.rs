@@ -257,6 +257,7 @@ pub fn run() {
             commands::skills::skill_catalog_delete,
             commands::skills::sandbox_skills_get,
             commands::skills::sandbox_skills_apply,
+            commands::skills::sandbox_skills_save_picks,
             commands::env::store_list,
             commands::env::store_save,
             commands::env::store_delete,

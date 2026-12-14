@@ -1375,8 +1375,8 @@ can't be read is skipped and the delete's notification names its sandbox
 #### Applying skills to a sandbox
 
 `sandbox_skills_get(sandbox)` → `SandboxSkillsView { sandbox, managed,
-supported, effective, picks, pending_changes, restart_pending,
-readonly_files }`: `managed` follows `SandboxEnv.managed` (created or
+supported, effective, picks, pending_changes, pending_ids, restart_pending,
+readonly_files }` (`pending_ids`: the pending skills' ids, sorted): `managed` follows `SandboxEnv.managed` (created or
 imported in the app, or a sandbox-skills file); `supported` is false for
 an agent that gets no skill files (the oh-my agents); `pending_changes`
 counts the skills whose pick or `content_hash` differs from
@@ -1441,8 +1441,9 @@ group uses too. It reads `sandbox_skills_get` and the store
 - Ticks are staged, never saved by themselves: the bar "N changes not
   applied" with **Discard** (back to the sandbox's picks; off when only the
   store changed) and **Apply**. The bar also shows when a skill it uses
-  changed in the store since it was applied (`pending_changes`, added to
-  the count).
+  changed in the store since it was applied, or its picks were saved but
+  not applied (`pending_ids`); the count is the distinct skills staged or
+  pending.
 - **Apply** calls `sandbox_skills_apply` with the staged picks. A running
   sandbox then asks (kit `nsb-dialog`): "Restart <name> to load N skill
   changes?" — "The agent restarts and continues your last conversation.
@@ -1453,14 +1454,27 @@ group uses too. It reads `sandbox_skills_get` and the store
   A stopped sandbox gets no dialog, only the notification "Skills saved —
   loads on next start". A failed Apply opens a dialog naming the error
   ("Could not apply the skills of <name>"; the skills it had stay in force)
-  with **Recreate** (`sandbox_recreate`) and Cancel; the ticks stay staged.
-  Recreate uses the sandbox's saved picks (the last applied), so Apply the
-  staged ones again after it.
+  with **Recreate** and Cancel; the ticks stay staged. Recreate first saves
+  the staged picks without writing any file
+  (`sandbox_skills_save_picks` → `sandbox_skills::save_picks`: the record's
+  `written`, `applied_hashes` and `applied_ms` stay, so they count as
+  pending), then runs `sandbox_recreate`, which creates the sandbox with
+  them. The restart and error dialogs act on the sandbox the Apply ran for
+  and close when the panel follows another pane; an Apply that ends after
+  the panel moved on only notifies.
 - A sandbox the app did not create lists its skill files read-only, "Set
   by sandbox.yml". An agent with no skill files (the oh-my agents) says
   "This agent can't use skills yet" and its boxes and Add skills are off.
 - The section reads the view again when the pane's status changes (a
-  restart clears "Restart to load changes"); staged ticks are kept then.
+  restart clears "Restart to load changes") or the Workspace is shown
+  again; staged ticks are kept then.
+- Copies stay in step (`desktop/src/skills-sync.ts`, window event
+  `nsb-sandbox-skills-changed`): after an Apply or a picks save, every other
+  copy of that sandbox's skills (the panel stays mounted while Sandboxes
+  shows its drawer tab) reads it again and drops its staged ticks with the
+  notification "Skills changed elsewhere — review again"; a change to the
+  store (`skill_save`, `skill_delete`, `skill_set_default`, `skill_update`,
+  `skills_add` adding one) makes every copy read again, keeping its ticks.
 
 The New sandbox sheet's **Skills** group (after Secrets & variables) is
 the same picker on `NewAgentReq.skills` (Create sends its picks; the `/add`

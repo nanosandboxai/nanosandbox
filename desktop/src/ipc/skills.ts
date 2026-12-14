@@ -1,6 +1,7 @@
 // Typed wrappers for the skill store, the skill catalog and its sources
 // (commands/skills.rs). Only names, descriptions and SKILL.md text travel.
 import { call } from "./client";
+import { announceSkillsChanged } from "../skills-sync";
 import type { AddSkill } from "./bindings/AddSkill";
 import type { ApplyResult } from "./bindings/ApplyResult";
 import type { EntryPicks } from "./bindings/EntryPicks";
@@ -27,12 +28,16 @@ export function skillGet(id: string): Promise<SkillDetail> {
 }
 
 /** Add (`input.id: null`) or edit a skill (an edit of a catalog skill makes it custom). */
-export function skillSave(input: SkillInput): Promise<SkillEntry> {
-  return call<SkillEntry>("skill_save", { input });
+export async function skillSave(input: SkillInput): Promise<SkillEntry> {
+  const out = await call<SkillEntry>("skill_save", { input });
+  announceSkillsChanged(null);
+  return out;
 }
 
-export function skillDelete(id: string): Promise<SkillDeleteResult> {
-  return call<SkillDeleteResult>("skill_delete", { id });
+export async function skillDelete(id: string): Promise<SkillDeleteResult> {
+  const out = await call<SkillDeleteResult>("skill_delete", { id });
+  announceSkillsChanged(null);
+  return out;
 }
 
 /** The sandboxes that use skill `id` (picked, or a default they don't exclude): the delete confirm's count. */
@@ -40,13 +45,17 @@ export function skillUsage(id: string): Promise<string[]> {
   return call<string[]>("skill_usage", { id });
 }
 
-export function skillSetDefault(id: string, on: boolean): Promise<SkillEntry> {
-  return call<SkillEntry>("skill_set_default", { id, on });
+export async function skillSetDefault(id: string, on: boolean): Promise<SkillEntry> {
+  const out = await call<SkillEntry>("skill_set_default", { id, on });
+  announceSkillsChanged(null);
+  return out;
 }
 
 /** Download catalog skill `id` again and replace its content. */
-export function skillUpdate(id: string): Promise<SkillEntry> {
-  return call<SkillEntry>("skill_update", { id });
+export async function skillUpdate(id: string): Promise<SkillEntry> {
+  const out = await call<SkillEntry>("skill_update", { id });
+  announceSkillsChanged(null);
+  return out;
 }
 
 /** Catalog skill `id`'s current SKILL.md, fetched without installing it (the Update preview). */
@@ -62,8 +71,10 @@ export function skillsCatalog(refresh: boolean): Promise<CatalogList> {
 }
 
 /** Add each item independently: one result per item, in order. */
-export function skillsAdd(items: AddSkill[]): Promise<AddSkillResult[]> {
-  return call<AddSkillResult[]>("skills_add", { items });
+export async function skillsAdd(items: AddSkill[]): Promise<AddSkillResult[]> {
+  const out = await call<AddSkillResult[]>("skills_add", { items });
+  if (out.some((r) => r.added)) announceSkillsChanged(null);
+  return out;
 }
 
 /** The SKILL.md files a file or folder holds. */
@@ -97,7 +108,19 @@ export function sandboxSkillsGet(sandbox: string): Promise<SandboxSkillsView> {
   return call<SandboxSkillsView>("sandbox_skills_get", { sandbox });
 }
 
-/** Write `picks` into the sandbox's state folder now; `running` in the result: a restart loads them. */
-export function sandboxSkillsApply(sandbox: string, picks: EntryPicks): Promise<ApplyResult> {
-  return call<ApplyResult>("sandbox_skills_apply", { sandbox, picks });
+/**
+ * Write `picks` into the sandbox's state folder now; `running` in the
+ * result: a restart loads them. `origin` (the copy that applied) is told
+ * apart from the other copies of the sandbox's skills, which read it again.
+ */
+export async function sandboxSkillsApply(sandbox: string, picks: EntryPicks, origin: unknown = null): Promise<ApplyResult> {
+  const out = await call<ApplyResult>("sandbox_skills_apply", { sandbox, picks });
+  announceSkillsChanged(sandbox, origin);
+  return out;
+}
+
+/** Save `picks` as the sandbox's skills without writing its files (before a Recreate, which then uses them). */
+export async function sandboxSkillsSavePicks(sandbox: string, picks: EntryPicks, origin: unknown = null): Promise<void> {
+  await call<null>("sandbox_skills_save_picks", { sandbox, picks });
+  announceSkillsChanged(sandbox, origin);
 }

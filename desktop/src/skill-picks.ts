@@ -45,26 +45,35 @@ export function tickSkill(skills: readonly SkillEntry[], picks: EntryPicks, id: 
   return s.default ? { picked, excluded: [...excluded, id] } : { picked, excluded };
 }
 
-/** How many skills `staged` ticks differently from `saved`. */
-export function stagedChanges(skills: readonly SkillEntry[], saved: EntryPicks, staged: EntryPicks): number {
+/** The skills `staged` ticks differently from `saved` (ids). */
+export function stagedIds(skills: readonly SkillEntry[], saved: EntryPicks, staged: EntryPicks): string[] {
   const a = effectiveSkillIds(skills, saved);
   const b = effectiveSkillIds(skills, staged);
-  return skills.filter((s) => a.has(s.id) !== b.has(s.id)).length;
+  return skills.filter((s) => a.has(s.id) !== b.has(s.id)).map((s) => s.id);
 }
 
-/** The Apply bar: shown for staged ticks or skills changed in the store since they were applied. */
+/** How many skills `staged` ticks differently from `saved`. */
+export function stagedChanges(skills: readonly SkillEntry[], saved: EntryPicks, staged: EntryPicks): number {
+  return stagedIds(skills, saved, staged).length;
+}
+
+/**
+ * The Apply bar: shown for staged ticks or skills changed since they were
+ * applied (`pending_ids`: a store edit, or picks saved but not applied);
+ * each skill counts once.
+ */
 export interface ApplyBar {
   show: boolean;
-  /** "N changes not applied". */
+  /** "N changes not applied": the distinct skills staged or pending. */
   count: number;
   /** The ticks not saved yet (Discard puts them back). */
   staged: number;
 }
 
 export function applyBar(view: SandboxSkillsView, skills: readonly SkillEntry[], staged: EntryPicks): ApplyBar {
-  const n = stagedChanges(skills, view.picks, staged);
-  const total = n + view.pending_changes;
-  return { show: total > 0, count: total, staged: n };
+  const ids = stagedIds(skills, view.picks, staged);
+  const total = new Set([...ids, ...view.pending_ids]).size;
+  return { show: total > 0, count: total, staged: ids.length };
 }
 
 /** "2 changes not applied". */

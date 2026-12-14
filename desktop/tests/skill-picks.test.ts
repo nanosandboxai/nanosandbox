@@ -14,7 +14,7 @@ const SKILLS = [skill("a", "code-review", true), skill("b", "release-notes", tru
 const NONE = { picked: [], excluded: [] };
 
 function view(p: Partial<SandboxSkillsView> = {}): SandboxSkillsView {
-  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: NONE, pending_changes: 0, restart_pending: false, readonly_files: [], ...p };
+  return { sandbox: "claude-a3f9c1", managed: true, supported: true, effective: [], picks: NONE, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [], ...p };
 }
 
 describe("effectiveSkillIds", () => {
@@ -72,11 +72,17 @@ describe("applyBar", () => {
   });
 
   it("shows_for_skills_edited_in_the_store_since_they_were_applied", () => {
-    expect(applyBar(view({ pending_changes: 2 }), SKILLS, NONE)).toEqual({ show: true, count: 2, staged: 0 });
+    expect(applyBar(view({ pending_changes: 2, pending_ids: ["a", "b"] }), SKILLS, NONE)).toEqual({ show: true, count: 2, staged: 0 });
   });
 
   it("adds_staged_ticks_to_the_store_changes", () => {
-    expect(applyBar(view({ pending_changes: 1 }), SKILLS, { picked: ["c"], excluded: [] })).toEqual({ show: true, count: 2, staged: 1 });
+    expect(applyBar(view({ pending_changes: 1, pending_ids: ["a"] }), SKILLS, { picked: ["c"], excluded: [] })).toEqual({ show: true, count: 2, staged: 1 });
+  });
+
+  it("counts_a_skill_both_staged_and_pending_once", () => {
+    // pdf was picked and saved but not applied (pending), and is unticked again here.
+    const v = view({ picks: { picked: ["c"], excluded: [] }, pending_changes: 1, pending_ids: ["c"] });
+    expect(applyBar(v, SKILLS, NONE)).toEqual({ show: true, count: 1, staged: 1 });
   });
 });
 

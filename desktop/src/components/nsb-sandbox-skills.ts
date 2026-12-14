@@ -16,7 +16,8 @@ import {
 } from "../skill-picks";
 import { sandboxAction } from "../ipc/client";
 import { sandboxRecreate } from "../ipc/env";
-import { sandboxSkillsApply, sandboxSkillsGet, skillsList } from "../ipc/skills";
+import { sandboxSkillsApply, sandboxSkillsGet, sandboxSkillsSavePicks, skillsList } from "../ipc/skills";
+import { SKILLS_CHANGED_EVENT, type SkillsChangedDetail } from "../skills-sync";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxSkillsView } from "../ipc/bindings/SandboxSkillsView";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
@@ -28,6 +29,22 @@ import type { RecreatedDetail } from "./nsb-panel-env";
 
 /** Who reported a notification from here. */
 const SOURCE = "sandbox-skills";
+
+/** Another copy applied or saved this sandbox's skills while ticks were staged here (they are dropped). */
+export const CHANGED_ELSEWHERE = "Skills changed elsewhere — review again";
+
+/** The restart dialog: the sandbox an Apply ran for and how many changes it wrote. */
+interface Asking {
+  sandbox: string;
+  n: number;
+}
+
+/** A failed Apply's dialog: its sandbox, the error and the picks Recreate saves first. */
+interface Failure {
+  sandbox: string;
+  error: string;
+  picks: EntryPicks;
+}
 
 /**
  * One sandbox's skills (sketch 3f, 3g): the sandbox panel's section below
@@ -44,8 +61,17 @@ const SOURCE = "sandbox-skills";
  * More → Restart), **Later** leaves "Restart to load changes" with
  * **Restart** until it starts again. A stopped sandbox gets the
  * notification "Skills saved — loads on next start". A failed Apply opens
- * a dialog naming the error, with **Recreate** (`sandbox_recreate`, fires
- * `nsb-recreated`) or Cancel; the ticks stay staged.
+ * a dialog naming the error, with **Recreate** (the staged picks saved
+ * first, `sandbox_skills_save_picks`, then `sandbox_recreate`; fires
+ * `nsb-recreated`) or Cancel; the ticks stay staged. Each dialog acts on
+ * the sandbox its Apply ran for, and closes when the element shows
+ * another sandbox.
+ *
+ * Copies stay in step: after an Apply or a picks save another copy of the
+ * same sandbox (the panel and the drawer tab) reads it again and drops its
+ * own staged ticks, saying "Skills changed elsewhere — review again"; a
+ * store change (`SKILLS_CHANGED_EVENT` with no sandbox) reads it again and
+ * keeps them; so does showing the view again (`active`).
  *
  * A sandbox the app did not create lists its skill files read-only ("Set
  * by sandbox.yml"); an agent with no skill files (the oh-my agents) says
@@ -59,6 +85,7 @@ export class NsbSandboxSkills extends LitElement {
     sandbox: {},
     variant: {},
     status: {},
+    active: { type: Boolean },
     view: { state: true },
     skills: { state: true },
     staged: { state: true },
@@ -71,6 +98,8 @@ export class NsbSandboxSkills extends LitElement {
   sandbox = "";
   variant: "panel" | "drawer" = "panel";
   status = "";
+  /** The view holding it shows (false: hidden); shown again, it reads the sandbox again. */
+  active = true;
   /** What the sandbox has (null until read). */
   view: SandboxSkillsView | null = null;
   /** The store's skills (the picker's rows). */
@@ -80,10 +109,12 @@ export class NsbSandboxSkills extends LitElement {
   loadError: string | null = null;
   /** Apply or a restart runs. */
   busy = false;
-  /** The restart dialog is open: how many changes the Apply wrote. */
-  asking: number | null = null;
-  /** A failed Apply's error (its dialog is open). */
-  failure: string | null = null;
+  /** The restart dialog is open (for its sandbox). */
+  asking: Asking | null = null;
+  /** A failed Apply's dialog is open. */
+  failure: Failure | null = null;
+  /** Bumped by every read: an older answer is dropped. */
+  private loadSeq = 0;
 
   static styles = [
     boxSizing,
@@ -166,31 +197,60 @@ export class NsbSandboxSkills extends LitElement {
     `
   ];
 
+  private readonly onChanged = (e: Event) => this.changedElsewhere((e as CustomEvent<SkillsChangedDetail>).detail);
+
   connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(SKILLS_CHANGED_EVENT, this.onChanged);
     void this.load(true);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(SKILLS_CHANGED_EVENT, this.onChanged);
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (!this.hasUpdated || !this.isConnected) return;
-    if (changed.has("sandbox")) void this.load(true);
-    else if (changed.has("status")) void this.load(false);
+    if (changed.has("sandbox")) {
+      // A dialog belongs to the sandbox it was opened for.
+      this.asking = null;
+      this.failure = null;
+      void this.load(true);
+    } else if (changed.has("status") || (changed.has("active") && this.active && changed.get("active") === false)) {
+      void this.load(false);
+    }
+  }
+
+  /** Another copy changed this sandbox's skills, or the store changed. */
+  private changedElsewhere(d: SkillsChangedDetail): void {
+    if (d.origin === this || (d.sandbox !== null && d.sandbox !== this.sandbox)) return;
+    if (d.sandbox === null) {
+      void this.load(false);
+      return;
+    }
+    const sandbox = this.sandbox;
+    const had = this.view !== null && stagedChanges(this.skills, this.view.picks, this.staged) > 0;
+    void this.load(true).then(() => {
+      if (had && sandbox === this.sandbox) notify({ tone: "info", title: CHANGED_ELSEWHERE, detail: sandbox, source: SOURCE });
+    });
   }
 
   /** Read the sandbox's skills and the store; `reset` (or nothing staged): its picks become the ticks. */
   async load(reset: boolean): Promise<void> {
     const sandbox = this.sandbox;
     if (!sandbox) return;
+    const seq = ++this.loadSeq;
     try {
       const [view, skills] = await Promise.all([sandboxSkillsGet(sandbox), skillsList()]);
-      if (sandbox !== this.sandbox) return;
+      if (sandbox !== this.sandbox || seq !== this.loadSeq) return;
       const keep = !reset && this.view !== null && stagedChanges(this.skills, this.view.picks, this.staged) > 0;
       this.view = view;
       this.skills = skills;
       if (!keep) this.staged = view.picks;
       this.loadError = null;
     } catch (err) {
-      if (sandbox === this.sandbox) this.loadError = errorText(err);
+      if (sandbox === this.sandbox && seq === this.loadSeq) this.loadError = errorText(err);
     }
   }
 
@@ -203,28 +263,32 @@ export class NsbSandboxSkills extends LitElement {
     const view = this.view;
     if (!view || this.busy) return;
     const sandbox = this.sandbox;
-    const n = applyBar(view, this.skills, this.staged).count;
+    const picks = this.staged;
+    const n = applyBar(view, this.skills, picks).count;
     this.busy = true;
     try {
-      const result = await sandboxSkillsApply(sandbox, this.staged);
-      await this.load(true);
-      if (result.running) this.asking = n;
-      else notify({ tone: "success", title: SAVED_FOR_NEXT_START, detail: sandbox, source: SOURCE });
+      const result = await sandboxSkillsApply(sandbox, picks, this);
+      const still = sandbox === this.sandbox;
+      if (still) await this.load(true);
+      if (!result.running) notify({ tone: "success", title: SAVED_FOR_NEXT_START, detail: sandbox, source: SOURCE });
+      else if (still) this.asking = { sandbox, n };
+      // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
+      else notify({ tone: "info", title: `Skills applied to ${sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
     } catch (err) {
-      this.failure = errorText(err);
+      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks };
+      else notifyError(`Could not apply the skills of ${sandbox}`, err, { source: SOURCE });
     } finally {
       this.busy = false;
     }
   }
 
-  /** The sandbox's restart (the panel's More → Restart); it loads the applied skills. */
-  async restart(): Promise<void> {
-    const sandbox = this.sandbox;
+  /** `sandbox`'s restart (the panel's More → Restart); it loads the applied skills. */
+  async restart(sandbox: string = this.sandbox): Promise<void> {
     this.busy = true;
     try {
       await sandboxAction(sandbox, "restart");
       notify({ tone: "info", title: `Restarting ${sandbox}`, source: SOURCE });
-      await this.load(false);
+      if (sandbox === this.sandbox) await this.load(false);
     } catch (err) {
       notifyError(`Could not restart ${sandbox}`, err, { source: SOURCE });
     } finally {
@@ -233,16 +297,20 @@ export class NsbSandboxSkills extends LitElement {
   }
 
   private restartClosed(value: string): void {
+    const asking = this.asking;
     this.asking = null;
     // Later, Esc or the scrim: it keeps running; the section says "Restart to load changes".
-    if (value === "restart") void this.restart();
+    if (asking && value === "restart") void this.restart(asking.sandbox);
   }
 
   private async failureClosed(value: string): Promise<void> {
+    const failure = this.failure;
     this.failure = null;
-    if (value !== "recreate") return;
-    const sandbox = this.sandbox;
+    if (!failure || value !== "recreate") return;
+    const sandbox = failure.sandbox;
     try {
+      // The staged picks first: the recreate creates it with them.
+      await sandboxSkillsSavePicks(sandbox, failure.picks, this);
       const paneId = await sandboxRecreate(sandbox);
       notify({ tone: "success", title: `Recreating ${sandbox}`, source: SOURCE });
       this.dispatchEvent(new CustomEvent<RecreatedDetail>("nsb-recreated", { detail: { sandbox, paneId }, bubbles: true, composed: true }));
@@ -264,7 +332,7 @@ export class NsbSandboxSkills extends LitElement {
   private renderDialogs() {
     return html`<nsb-dialog
         class="restart"
-        heading=${this.asking === null ? "" : restartTitle(this.sandbox, this.asking)}
+        heading=${this.asking === null ? "" : restartTitle(this.asking.sandbox, this.asking.n)}
         .open=${this.asking !== null}
         @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
       >
@@ -274,12 +342,12 @@ export class NsbSandboxSkills extends LitElement {
       </nsb-dialog>
       <nsb-dialog
         class="apply-error"
-        heading="Could not apply the skills of ${this.sandbox}"
+        heading="Could not apply the skills of ${this.failure?.sandbox ?? this.sandbox}"
         .open=${this.failure !== null}
         @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && void this.failureClosed(e.detail.value)}
       >
-        The skills it had stay in force. Recreate it to write its skill files again.
-        <div slot="body"><div class="error" role="alert">${this.failure ?? ""}</div></div>
+        The skills it had stay in force. Recreate creates it again with the skills ticked here.
+        <div slot="body"><div class="error" role="alert">${this.failure?.error ?? ""}</div></div>
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="recreate">Recreate</nsb-button>
       </nsb-dialog>`;

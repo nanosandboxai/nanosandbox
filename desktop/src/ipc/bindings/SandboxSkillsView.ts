@@ -24,6 +24,11 @@ effective: Array<SkillEntry>, picks: EntryPicks,
  */
 pending_changes: number, 
 /**
+ * Their ids, sorted (`pending_changes` of them): the panel counts
+ * each skill once with its own staged ticks.
+ */
+pending_ids: Array<string>, 
+/**
  * Applied while it ran; not restarted since.
  */
 restart_pending: boolean, 

@@ -301,6 +301,19 @@ fn resolve<'a>(
         .collect()
 }
 
+/// Save `picks` as `sandbox`'s choice without writing any file into its
+/// `state/` (the panel's error dialog, before a Recreate: the recreate then
+/// creates it with them). Its `written`, `applied_hashes` and `applied_ms`
+/// stay, so the view counts the change as pending until it is applied or
+/// the sandbox is recreated. A sandbox with no record gets one with just
+/// the picks; a damaged record is refused (as [`load`]).
+pub fn save_picks(home: &Path, sandbox: &str, picks: &EntryPicks) -> Result<(), ApiError> {
+    let _g = guard();
+    let mut file = load(home, sandbox)?.unwrap_or_default();
+    file.picks = picks.clone();
+    save(home, sandbox, &file)
+}
+
 /// The New sandbox sheet's check before Create (`agent_check`): the
 /// message [`prepare_create`] would refuse with when a skill the sandbox
 /// would get (picked, or a default it does not exclude) can't be read,
@@ -550,6 +563,9 @@ pub struct SandboxSkillsView {
     pub picks: EntryPicks,
     /// Skills whose pick or content differs from what was applied.
     pub pending_changes: u32,
+    /// Their ids, sorted (`pending_changes` of them): the panel counts
+    /// each skill once with its own staged ticks.
+    pub pending_ids: Vec<String>,
     /// Applied while it ran; not restarted since.
     pub restart_pending: bool,
     /// An unmanaged sandbox's skill files under its agent's skills folder
@@ -894,6 +910,7 @@ pub fn view(
             effective: Vec::new(),
             picks: EntryPicks::default(),
             pending_changes: 0,
+            pending_ids: Vec::new(),
             restart_pending: false,
             readonly_files: skill_files_in(&sandbox_dir.join("state"), target),
         });
@@ -916,22 +933,27 @@ pub fn view(
         .into_iter()
         .cloned()
         .collect();
-    let changed = effective
+    let mut pending_ids: Vec<String> = effective
         .iter()
         .filter(|e| file.applied_hashes.get(&e.id) != Some(&e.content_hash))
-        .count();
-    let dropped = file
-        .applied_hashes
-        .keys()
-        .filter(|id| !effective.iter().any(|e| &e.id == *id))
-        .count();
+        .map(|e| e.id.clone())
+        .chain(
+            file.applied_hashes
+                .keys()
+                .filter(|id| !effective.iter().any(|e| &e.id == *id))
+                .cloned(),
+        )
+        .collect();
+    pending_ids.sort();
+    pending_ids.dedup();
     Ok(SandboxSkillsView {
         sandbox: sandbox.to_string(),
         managed,
         supported,
         effective,
         picks: file.picks,
-        pending_changes: u32::try_from(changed + dropped).unwrap_or(u32::MAX),
+        pending_changes: u32::try_from(pending_ids.len()).unwrap_or(u32::MAX),
+        pending_ids,
         restart_pending: file.restart_pending,
         readonly_files: Vec::new(),
     })

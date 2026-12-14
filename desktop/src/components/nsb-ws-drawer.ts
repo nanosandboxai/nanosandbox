@@ -153,6 +153,7 @@ export class NsbWsDrawer extends LitElement {
     metrics: { attribute: false },
     width: { type: Number },
     now: { type: Number },
+    active: { type: Boolean },
     files: { state: true },
     filesError: { state: true },
     expanded: { state: true },
@@ -177,6 +178,8 @@ export class NsbWsDrawer extends LitElement {
   width = 340;
   /** Clock for the uptime; 0 = now. */
   now = 0;
+  /** The Workspace shows (false while another view does); shown again, the Skills section reads again. */
+  active = true;
   files: ChangedFile[] = [];
   filesError: string | null = null;
   /** The changed file whose preview shows. */
@@ -707,7 +710,7 @@ export class NsbWsDrawer extends LitElement {
           </div>
           ${this.renderFiles()}
         </section>
-        ${createFailed(pane) ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind}></nsb-sandbox-skills>`}
+        ${createFailed(pane) ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>`}
       </div>
       ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
     `;

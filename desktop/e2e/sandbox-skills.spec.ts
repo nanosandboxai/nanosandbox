@@ -71,9 +71,12 @@ test("an_apply_error_offers_recreate", async ({ page }) => {
   await expect(dialog).toBeVisible();
   await expect(section.locator("nsb-dialog.apply-error")).toContainText("disk full");
   // The ticks stay staged.
+  await expect(section.locator(".unapplied")).toContainText("1 change not applied");
   await section.locator("nsb-dialog.apply-error").getByRole("button", { name: "Recreate" }).click();
   await expect(dialog).toBeHidden();
   await expect(page.locator("nsb-app-toaster")).toContainText("Recreating claude-a3f9c1");
+  // The recreate gets the staged picks: they are saved first.
+  expect(await page.evaluate(() => window.__NSB_SKILL_PICK_SAVES__ ?? [])).toEqual([{ sandbox: "claude-a3f9c1", picks: { picked: ["0000000000000c03"], excluded: [] } }]);
 });
 
 test("an_agent_without_skill_files_says_so", async ({ page }) => {
@@ -129,4 +132,23 @@ test("the_skills_section_is_aligned", async ({ page }) => {
   expect(Math.abs(add!.x + add!.width - (row!.x + row!.width))).toBeLessThan(1);
   const files = await page.locator("nsb-ws-drawer section.files").boundingBox();
   expect(Math.abs(row!.x - files!.x)).toBeLessThan(1);
+});
+
+// The Workspace panel stays mounted while Sandboxes shows: an Apply in the
+// drawer's Skills tab drops the panel's staged ticks and it shows the new picks.
+test("an_apply_in_the_drawer_reaches_the_workspace_panel", async ({ page }) => {
+  const section = await panelSkills(page, { __NSB_SKILL_APPLY_STOPPED__: true });
+  await box(section, "k8s-debug").click();
+  await expect(section.locator(".unapplied")).toContainText("1 change not applied");
+  await page.locator("nsb-rail").getByRole("button", { name: /Sandboxes/ }).click();
+  await page.locator("nsb-sandboxes").getByRole("row", { name: /claude-a3f9c1/ }).click();
+  const tab = page.locator("nsb-sandbox-drawer nsb-sandbox-skills");
+  await page.locator("nsb-sandbox-drawer").getByRole("tab", { name: "Skills" }).click();
+  await box(tab, "sql-conventions").click();
+  await tab.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
+  await expect(page.locator("nsb-app-toaster")).toContainText("Skills changed elsewhere — review again");
+  await page.locator("nsb-rail").getByRole("button", { name: /Workspace/ }).click();
+  await expect(box(section, "sql-conventions")).toBeChecked();
+  await expect(box(section, "k8s-debug")).not.toBeChecked();
+  await expect(section.locator(".unapplied")).toHaveCount(0);
 });

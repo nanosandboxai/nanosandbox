@@ -804,6 +804,55 @@ fn pending_changes_counts_content_update() {
     assert!(v.managed);
     assert_eq!(v.effective.len(), 2);
     assert!(v.readonly_files.is_empty());
+    // The view names them: one id per skill, sorted.
+    let mut want = vec![tdd.id.clone(), other.id.clone()];
+    want.sort();
+    assert_eq!(v.pending_ids, want);
+}
+
+/// Saving picks without applying them (before a Recreate from the panel's
+/// error dialog) keeps the files and the applied record: the view counts
+/// the change as pending, and a recreate reads the new picks.
+#[test]
+fn save_picks_records_the_picks_without_writing_files() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let lint = add(&settings, home, "lint", false);
+    let dir = created(home, &settings, "claude", "sb", &picks(&[&tdd.id], &[]));
+    let before = load(home, "sb").unwrap().unwrap();
+    save_picks(home, "sb", &picks(&[&lint.id], &[])).unwrap();
+    let after = load(home, "sb").unwrap().unwrap();
+    assert_eq!(after.picks, picks(&[&lint.id], &[]));
+    assert_eq!(after.written, before.written);
+    assert_eq!(after.applied_hashes, before.applied_hashes);
+    assert_eq!(after.applied_ms, before.applied_ms);
+    // No skill file was written or deleted.
+    assert!(dir.join("state/.claude/skills/tdd/SKILL.md").is_file());
+    assert!(!dir.join("state/.claude/skills/lint").exists());
+    let v = view(
+        home,
+        &dir,
+        "sb",
+        &skill_store::list(&settings),
+        true,
+        &claude(),
+    )
+    .unwrap();
+    let mut want = vec![tdd.id.clone(), lint.id.clone()];
+    want.sort();
+    assert_eq!(v.pending_ids, want);
+    assert_eq!(v.pending_changes, 2);
+    assert_eq!(
+        load_for_recreate(home, "sb").unwrap().unwrap().picks,
+        picks(&[&lint.id], &[])
+    );
+    // A sandbox with no record gets one with just the picks.
+    save_picks(home, "fresh", &picks(&[&tdd.id], &[])).unwrap();
+    let fresh = load(home, "fresh").unwrap().unwrap();
+    assert_eq!(fresh.picks, picks(&[&tdd.id], &[]));
+    assert!(fresh.written.is_empty());
 }
 
 #[test]

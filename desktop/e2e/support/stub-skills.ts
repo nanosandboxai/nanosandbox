@@ -24,6 +24,8 @@ declare global {
     __NSB_SKILLS_UNSUPPORTED__?: boolean;
     /** `sandbox_skills_apply` calls, in order. */
     __NSB_SKILL_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
+    /** `sandbox_skills_save_picks` calls, in order. */
+    __NSB_SKILL_PICK_SAVES__?: { sandbox: string; picks: EntryPicks }[];
   }
 }
 
@@ -133,7 +135,7 @@ export class SkillsStub {
   private sandboxView(sandbox: string): SandboxSkillsView {
     const mine = this.sandboxes.get(sandbox) ?? { picks: { picked: [], excluded: [] }, restart: false };
     const effective = this.skills.filter((s) => mine.picks.picked.includes(s.id) || (s.default && !mine.picks.excluded.includes(s.id)));
-    return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, restart_pending: mine.restart, readonly_files: [] };
+    return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, pending_ids: [], restart_pending: mine.restart, readonly_files: [] };
   }
 
   private applySkills(sandbox: string, picks: EntryPicks): { written: number; removed: number; running: boolean } {
@@ -201,6 +203,13 @@ export class SkillsStub {
         return this.sandboxView(String(args.sandbox));
       case "sandbox_skills_apply":
         return this.applySkills(String(args.sandbox), args.picks as EntryPicks);
+      case "sandbox_skills_save_picks": {
+        const sandbox = String(args.sandbox);
+        const picks = args.picks as EntryPicks;
+        (window.__NSB_SKILL_PICK_SAVES__ ??= []).push({ sandbox, picks });
+        this.sandboxes.set(sandbox, { picks, restart: this.sandboxes.get(sandbox)?.restart ?? false });
+        return null;
+      }
       case "skill_catalog_delete":
         this.sources = this.sources.filter((s) => s.id !== args.id);
         return null;

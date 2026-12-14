@@ -106,6 +106,31 @@ afterEach(() => {
 });
 
 describe("nsb-ws-drawer", () => {
+  it("keeps_the_skills_sections_staged_ticks_across_workspace_snapshots", async () => {
+    const skill = (id: string, name: string, on: boolean) => ({ id, name, description: name, source: { kind: "custom" as const, from: null }, default: on, content_hash: id, changed_ms: 0 });
+    const view = { sandbox: PANE.sandbox, managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, readonly_files: [] };
+    const el = await mount({}, { sandbox_skills_get: () => view, skills_list: () => [skill("a", "code-review", true), skill("c", "pdf", false)] });
+    const section = () => root(el).querySelector<HTMLElement & { staged: unknown; updateComplete: Promise<unknown> }>("nsb-sandbox-skills")!;
+    await vi.waitFor(() => expect(section().shadowRoot?.querySelector("nsb-skill-picker")).not.toBeNull());
+    const picker = section().shadowRoot!.querySelector("nsb-skill-picker")!;
+    await (picker as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    const box = picker.shadowRoot!.querySelector<HTMLElement & { checked: boolean }>('.it[data-id="c"] nsb-checkbox')!;
+    box.checked = true;
+    box.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
+    await section().updateComplete;
+    expect(section().staged).toEqual({ picked: ["c"], excluded: [] });
+    // Workspace snapshots replace the pane object: the same pane, then a restart (Loading) and back.
+    for (const status of [{ kind: "Connected" }, { kind: "Loading", step: "Image" }, { kind: "Connected" }] as Pane["status"][]) {
+      el.pane = { ...PANE, status };
+      await el.updateComplete;
+      await new Promise((r) => setTimeout(r, 0));
+      await section().updateComplete;
+    }
+    expect(section()).toBe(root(el).querySelector("nsb-sandbox-skills"));
+    expect(section().staged).toEqual({ picked: ["c"], excluded: [] });
+    expect(text(section().shadowRoot!.querySelector(".unapplied"))).toContain("1 change not applied");
+  });
+
   it("summarises_the_sandbox", async () => {
     const el = await mount({ metrics: { name: "claude-3cf31efa", cpu_pct: 38.4, mem_bytes: 1.2 * 1024 ** 3, mem_total_bytes: 4 * 1024 ** 3, disk_bytes: 0 } });
     const r = root(el);

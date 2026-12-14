@@ -592,6 +592,7 @@ export class NsbWorkspace extends LitElement {
       .metrics=${pane ? (this.metrics[pane.sandbox] ?? null) : null}
       .capabilities=${this.runtime?.capabilities ?? []}
       .width=${width}
+      .active=${this.active}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
       @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}

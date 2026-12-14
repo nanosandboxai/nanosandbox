@@ -562,7 +562,10 @@ running and the section says "Restart to load changes" with a *Restart*
 button until it next starts. A stopped sandbox loads them when it starts
 ("Skills saved — loads on next start"). If the files can't be written the
 app names the error; the skills it had stay in force, and *Recreate*
-creates the sandbox again. A sandbox started from the TUI, the CLI or a
+creates the sandbox again with the skills ticked there. When the same
+sandbox's skills are applied in another place (the Sandboxes drawer while
+the Workspace panel has unapplied ticks), the other place shows the new
+skills and says "Skills changed elsewhere — review again". A sandbox started from the TUI, the CLI or a
 `sandbox.yml` shows its skill files read-only ("Set by sandbox.yml").
 
 ## Bulk delete
