@@ -91,7 +91,10 @@ fn run(argv: &[String]) -> Result<std::process::Output, String> {
 }
 
 /// Give root-owned entries under `root` (not following symlinks, not
-/// leaving its file system) to `owner` (`uid`, `gid`).
+/// entering directories mounted from another file system) to `owner`
+/// (`uid`, `gid`). Only directories are compared by device: on the guest's
+/// overlay root a regular file reports the device of the layer it lives on,
+/// not the overlay's.
 #[cfg(target_os = "linux")]
 fn give_tree(root: &std::path::Path, owner: (u32, u32)) -> std::io::Result<()> {
     use std::os::unix::fs::MetadataExt;
@@ -99,7 +102,7 @@ fn give_tree(root: &std::path::Path, owner: (u32, u32)) -> std::io::Result<()> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(p) = stack.pop() {
         let m = std::fs::symlink_metadata(&p)?;
-        if m.dev() != dev || m.file_type().is_symlink() {
+        if m.file_type().is_symlink() || (m.is_dir() && m.dev() != dev) {
             continue;
         }
         if m.uid() == 0 && m.gid() == 0 {
