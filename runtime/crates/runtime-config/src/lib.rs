@@ -1343,6 +1343,9 @@ pub const AGENT_STATE_EXCLUDES: &str = "\
 .local/state/goose/
 .local/state/opencode/
 .cache/opencode/
+.omo/
+.omc/
+.config/claude-omc/
 ";
 
 /// Default OCI registry for agent images.
