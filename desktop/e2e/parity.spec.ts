@@ -85,6 +85,30 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/panel-env-app.png" });
   });
 
+  // Sketch 3f: the panel's Skills section with two staged ticks; 3g: Apply
+  // on the running sandbox (the restart dialog over "Restart to load changes").
+  async function panelSkillsApp(page: Page, file: string, apply: boolean): Promise<void> {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws");
+    const section = page.locator("nsb-workspace nsb-ws-drawer nsb-sandbox-skills");
+    await section.getByRole("checkbox", { name: "Use release-notes", exact: true }).click();
+    await section.getByRole("checkbox", { name: "Use sql-conventions", exact: true }).click();
+    if (apply) {
+      await section.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
+      await page.getByRole("dialog", { name: /^Restart claude-a3f9c1/ }).waitFor();
+    }
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: `design/parity/${file}` });
+  }
+
+  test("parity_panel_skills_app", async ({ page }) => {
+    await panelSkillsApp(page, "panel-skills-app.png", false);
+  });
+
+  test("parity_panel_skills_restart_app", async ({ page }) => {
+    await panelSkillsApp(page, "panel-skills-restart-app.png", true);
+  });
+
   test("parity_ws_tabs_app", async ({ page }) => {
     await openScreen(page, "ws");
     await page.waitForTimeout(1200);

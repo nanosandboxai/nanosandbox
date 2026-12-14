@@ -554,8 +554,8 @@ and the empty Workspace show it); Settings sits at its bottom.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card, changed files with an inline diff preview, actions bar: Diff, **Upload**, Env, Shell). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
-| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card, changed files with an inline diff preview, [skills](#skills-in-the-sandbox-panel), actions bar: Diff, **Upload**, Env, Shell). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
+| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
@@ -1419,6 +1419,56 @@ brings it back (`sandbox_skills::mark_started`, in
 the sandbox's `state.json` `started_at` is at or after `applied_ms` (a
 start in the TUI, the CLI or while the app was closed).
 
+#### Skills in the sandbox panel
+
+The sandbox panel's **Skills** section, below Changed files, and the
+Sandboxes drawer's **Skills** tab are one component
+(`desktop/src/components/nsb-sandbox-skills.ts`, sketch 3f / 3g) around the
+skill picker (`nsb-skill-picker.ts`), which the New sandbox sheet's Skills
+group uses too. It reads `sandbox_skills_get` and the store
+(`skills_list`):
+
+- Every store skill is a row: a checkbox (ticked = the sandbox uses it: a
+  default it does not exclude, or one it picks), the name, a `default`
+  chip, the description. The head counts the ticked ones ("Skills 2").
+  Unticking a default records it in `excluded`; ticking a skill that is no
+  default records it in `picked` (`desktop/src/skill-picks.ts`, the TS
+  mirror of `skill_store::effective`; Rust stays authoritative).
+- **Add skills** opens the Add skills sheet in sandbox mode: a skill the
+  store has can be ticked (Installed tab, or its catalog row), the others
+  are added to the store first; every skill it answers is ticked here
+  (staged). Its one notification says "Picked N skills".
+- Ticks are staged, never saved by themselves: the bar "N changes not
+  applied" with **Discard** (back to the sandbox's picks; off when only the
+  store changed) and **Apply**. The bar also shows when a skill it uses
+  changed in the store since it was applied (`pending_changes`, added to
+  the count).
+- **Apply** calls `sandbox_skills_apply` with the staged picks. A running
+  sandbox then asks (kit `nsb-dialog`): "Restart <name> to load N skill
+  changes?" — "The agent restarts and continues your last conversation.
+  Text typed in the terminal and not sent is lost." **Restart now** runs
+  the sandbox's restart (`sandbox_action restart`, as the panel's More →
+  Restart: the pane shows its steps and the agent resumes); **Later**
+  leaves "Restart to load changes" with **Restart** until it next starts.
+  A stopped sandbox gets no dialog, only the notification "Skills saved —
+  loads on next start". A failed Apply opens a dialog naming the error
+  ("Could not apply the skills of <name>"; the skills it had stay in force)
+  with **Recreate** (`sandbox_recreate`) and Cancel; the ticks stay staged.
+  Recreate uses the sandbox's saved picks (the last applied), so Apply the
+  staged ones again after it.
+- A sandbox the app did not create lists its skill files read-only, "Set
+  by sandbox.yml". An agent with no skill files (the oh-my agents) says
+  "This agent can't use skills yet" and its boxes and Add skills are off.
+- The section reads the view again when the pane's status changes (a
+  restart clears "Restart to load changes"); staged ticks are kept then.
+
+The New sandbox sheet's **Skills** group (after Secrets & variables) is
+the same picker on `NewAgentReq.skills` (Create sends its picks; the `/add`
+line note names "skills picked here"); for an oh-my agent it says "This
+agent can't use skills yet" and its boxes are off. The sheet's check
+before Create (`agent_check`) lists a skill it would get that can't be
+read, in Create's own words (`sandbox_skills::check_picks`).
+
 #### Skill catalog sources
 
 The catalogs the Add skills sheet lists. `skill_catalogs()` →
@@ -1683,6 +1733,8 @@ splitter's 260–560 px:
   pane with no project clone says so; a [Folder](#project-as-git-repo-or-folder) pane says "Works
   directly in the folder: nothing to review." (no list, no refresh; its
   summary shows a `folder` chip instead of a branch, and **Diff** is off).
+- **Skills** — below Changed files: the [Skills section](#skills-in-the-sandbox-panel)
+  (not for a create that failed).
 - **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
   Workspace's output area), **Upload** (above), **Env** (the Env sheet) and
   **Shell** (focuses the pane's terminal: the desktop has no separate shell
@@ -1902,6 +1954,11 @@ through it too) with the same words:
   the sandbox again. The sheet reads both stores each time it opens and
   removes a prefilled pick of a deleted entry, with a note under the picker
   ("1 picked entry no longer exists and was removed").
+- **Skills**: a skill the sandbox would get (picked, or a default it does
+  not exclude) whose stored `SKILL.md` can't be read: "Skill <name> can't be
+  read, so the sandbox can't get it: … Edit or delete it on the Skills
+  page." (`agent_check` → `sandbox_skills::check_picks`, the same words as
+  `prepare_create`), listed above the buttons.
 - **Permissions**: "Permissions: Use default, accept-edits or allow-all".
 - **vCPUs / Memory** over what running sandboxes leave of the admission
   budget (`nanosb_host::capacity`: budget minus live usage): a note under the

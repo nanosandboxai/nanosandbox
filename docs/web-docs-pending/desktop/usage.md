@@ -178,6 +178,8 @@ tab):
   list again. A sandbox that works directly in its folder (*Folder*, below)
   has nothing to review: the panel says "Works directly in the folder:
   nothing to review." and shows a `folder` chip instead of a branch.
+- **Skills** — the skills of the Skills page this sandbox uses (see
+  *Skills in a sandbox* under Skills).
 - **Actions bar** — *Diff* (the whole diff in the output area), *Upload*
   (copies host files into the sandbox at `/home/developer/.uploads`, the same
   folder as the TUI's uploads, created if missing; 100 MB per file, symlinks
@@ -226,7 +228,7 @@ in 0.5 GB steps) shows the reason under the field, and **Create** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
 The sheet is in groups, top to bottom: **Agent**, **Project**, **Run**,
-**Resources**, **Credentials** and **Secrets & variables**. Resources show
+**Resources**, **Credentials**, **Secrets & variables** and **Skills**. Resources show
 as one line ("2 vCPU · 2 GB · no timeout") with **Edit**; they open by
 themselves when a value is wrong or differs from your defaults.
 
@@ -404,7 +406,8 @@ row opens the drawer:
   copy host files in (symlinks are skipped, 100 MB per file);
 - **Snapshots** — create, restore, fork, remove;
 - **Env** — the variables the sandbox uses from the Secrets and Environment
-  pages (secret values are never shown), and its env file.
+  pages (secret values are never shown), and its env file;
+- **Skills** — the same as the Workspace panel's Skills section.
 
 Tabs the runtime does not support are hidden. *Open terminal* sends the
 sandbox to the Workspace.
@@ -533,10 +536,34 @@ rows to delete them at once (see *Bulk delete*).
   sandboxes stop choosing it; a running one keeps its files until its
   skills are applied.
 
-A new sandbox gets every **Default** skill, plus the ones it picks. The
+A new sandbox gets every **Default** skill, plus the ones it picks in the
+New sandbox sheet's **Skills** group (defaults come ticked; untick one to
+leave it out; *Add skills* adds skills to the store and ticks them). The
 skills come from the store, so creating a sandbox never downloads them;
-a skill whose file can't be read stops the create and names the skill.
-Oh My OpenAgent, Oh My Codex and Oh My Claude get no skill files.
+a skill whose file can't be read is named above the buttons and Create
+stays off. Oh My OpenAgent, Oh My Codex and Oh My Claude get no skill
+files: the group says "This agent can't use skills yet".
+
+### Skills in a sandbox
+
+The Workspace's sandbox panel has a **Skills** section below Changed
+files (the Sandboxes drawer has the same as its **Skills** tab). Every
+skill of the Skills page is a row with a checkbox: ticked means the
+sandbox uses it. A tick changes nothing yet: the section says "N changes
+not applied" with *Discard* and *Apply* (it also shows when a skill the
+sandbox uses was edited or updated on the Skills page). *Add skills* adds
+skills to the store if needed and ticks them here.
+
+*Apply* writes the skill files into the sandbox at once. When it is
+running, the app asks "Restart <name> to load N skill changes?": the agent
+restarts and continues your last conversation, and text typed in the
+terminal but not sent is lost. *Restart now* restarts it; *Later* keeps it
+running and the section says "Restart to load changes" with a *Restart*
+button until it next starts. A stopped sandbox loads them when it starts
+("Skills saved — loads on next start"). If the files can't be written the
+app names the error; the skills it had stay in force, and *Recreate*
+creates the sandbox again. A sandbox started from the TUI, the CLI or a
+`sandbox.yml` shows its skill files read-only ("Set by sandbox.yml").
 
 ## Bulk delete
 
