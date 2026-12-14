@@ -82,8 +82,28 @@ impl Run {
     }
     #[track_caller]
     pub fn ok(self) -> Self {
+        if self.code != 0 {
+            self.print_supervisor_log();
+        }
         assert_eq!(self.code, 0, "nanosb {} failed: {self:#?}", self.args);
         self
+    }
+    /// A start that fails points at the sandbox's supervisor.log, which the
+    /// test's cleanup removes: print it first.
+    fn print_supervisor_log(&self) {
+        let mut words = self.args.split(' ');
+        let Some(name) = words.find(|w| *w == "--name").and_then(|_| words.next()) else {
+            return;
+        };
+        let log = home()
+            .join("sandboxes")
+            .join(name)
+            .join("logs")
+            .join("supervisor.log");
+        match std::fs::read_to_string(&log) {
+            Ok(text) => eprintln!("--- {}:\n{text}", log.display()),
+            Err(e) => eprintln!("--- {}: {e}", log.display()),
+        }
     }
     #[track_caller]
     pub fn code(self, want: i32) -> Self {
