@@ -3,13 +3,13 @@ import { live } from "lit/directives/live.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { skillCatalogs, skillDelete, skillSetDefault, skillUpdate, skillUpdatePreview, skillsCatalog, skillsList } from "../ipc/skills";
+import { skillCatalogs, skillDelete, skillSetDefault, skillUsage, skillUpdate, skillUpdatePreview, skillsCatalog, skillsList } from "../ipc/skills";
 import type { SkillUpdatePreview } from "../ipc/bindings/SkillUpdatePreview";
 import type { CatalogItem } from "../ipc/bindings/CatalogItem";
 import type { CatalogList } from "../ipc/bindings/CatalogList";
 import type { CatalogSourceEntry } from "../ipc/bindings/CatalogSourceEntry";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
-import { bulkNotice, count, keepShown, runBulk, shortList } from "../bulk";
+import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
 import { SKILL, SKILLS_SOURCE, sourceChip } from "../skills";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
@@ -30,6 +30,8 @@ import "./nsb-skill-dialog";
 import type { NsbSkillDialog } from "./nsb-skill-dialog";
 
 /** Column widths (%) of the sketch's Skills table (5i): checkbox, Name, Description, Source, Default, actions. */
+const SANDBOX: Noun = ["sandbox", "sandboxes"];
+
 export const SKILL_COLUMNS = [2.5, 20, 37.5, 14, 8, 18] as const;
 
 /** What the empty Skills page says. */
@@ -335,11 +337,13 @@ export class NsbSkills extends LitElement {
     }
   }
 
-  /** Delete one skill, after the danger confirm. */
-  requestDelete(skill: SkillEntry): void {
+  /** Delete one skill, after the danger confirm (which says how many sandboxes use it, when it can tell). */
+  async requestDelete(skill: SkillEntry): Promise<void> {
+    const users = await skillUsage(skill.id).catch(() => [] as string[]);
+    const used = users.length > 0 ? `Used by ${count(users.length, SANDBOX)}. ` : "";
     this.confirm = {
       title: `Delete ${skill.name}?`,
-      body: `Removes ${skill.name} from the store and from the sandboxes that chose it. Running sandboxes keep its files until their skills are applied.`,
+      body: `${used}Removes ${skill.name} from the store and from the sandboxes that chose it. Running sandboxes keep its files until their skills are applied.`,
       label: "Delete",
       run: async () => {
         await skillDelete(skill.id);
@@ -419,7 +423,7 @@ export class NsbSkills extends LitElement {
             ? html`<nsb-chip class="update" tone="info" interactive haspopup="dialog" title="A newer version is in the catalog" @click=${() => void this.openUpdate(s)}>Update</nsb-chip>`
             : nothing}
           <nsb-icon-button label="Edit ${s.name}" @click=${() => this.openEdit(s)}>${barIcon("edit")}</nsb-icon-button>
-          <nsb-icon-button label="Delete ${s.name}" @click=${() => this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
+          <nsb-icon-button label="Delete ${s.name}" @click=${() => void this.requestDelete(s)}>${barIcon("x")}</nsb-icon-button>
         </span>
       </td>
     </tr>`;

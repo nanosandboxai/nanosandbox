@@ -309,4 +309,29 @@ describe("nsb-skills", () => {
     await settle(el);
     expect(calls.find(([c]) => c === "skill_update")?.[1]).toEqual({ id: "s1" });
   });
+
+  it("the_delete_confirm_says_how_many_sandboxes_use_the_skill", async () => {
+    const calls = stub({ skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a"] }) });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    expect(calls.find(([c]) => c === "skill_usage")?.[1]).toEqual({ id: "s1" });
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by 2 sandboxes.");
+    // One nobody uses: no count.
+    (el as HTMLElement & { confirm: unknown }).confirm = null;
+    await settle(el);
+    row(el, "release-notes").querySelector<HTMLElement>('nsb-icon-button[label="Delete release-notes"]')!.click();
+    await settle(el);
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes release-notes");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+  });
+
+  it("the_delete_confirm_still_opens_when_the_usage_cant_be_read", async () => {
+    stub({ skill_usage: () => { throw { code: "Internal", message: "boom" }; } });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes code-review");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+  });
 });

@@ -129,6 +129,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     use_env: [],
     env_file: null,
     picks: { picked: [], excluded: [] },
+    skills: { picked: [], excluded: [] },
     image: null,
     tag: null,
     run_as_root: false

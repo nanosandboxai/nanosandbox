@@ -32,6 +32,11 @@ export function skillDelete(id: string): Promise<SkillDeleteResult> {
   return call<SkillDeleteResult>("skill_delete", { id });
 }
 
+/** The sandboxes that use skill `id` (picked, or a default they don't exclude): the delete confirm's count. */
+export function skillUsage(id: string): Promise<string[]> {
+  return call<string[]>("skill_usage", { id });
+}
+
 export function skillSetDefault(id: string, on: boolean): Promise<SkillEntry> {
   return call<SkillEntry>("skill_set_default", { id, on });
 }

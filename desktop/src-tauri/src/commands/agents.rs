@@ -21,6 +21,7 @@ use crate::new_agent::{
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
+use crate::sandbox_skills;
 use crate::settings_store::SettingsStore;
 
 /// One credential key an agent accepts, and whether agent creation can find
@@ -155,7 +156,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
-    let (prepared, status) = prepare_create(app, &req, None)?;
+    let (prepared, status, skills) = prepare_create(app, &req, None)?;
     let ws = app.state::<Workspace>();
     // The name was free when checked; claim it with the pane under the
     // Workspace lock (another create may have claimed it since).
@@ -171,7 +172,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     ws.keep_request(id, req.clone());
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, started_ms)
+        created(app, id, name, ok, &req, skills, started_ms)
     })?;
     Ok(id)
 }
@@ -182,12 +183,22 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
 /// sandbox folder with state, no other pane; [`name_taken`]), picks that
 /// name existing entries, one per variable
 /// ([`entry_store::check_picks`]), and passes [`check_new`]. `own` is a
-/// Retry's pane and sandbox (its own name is no clash).
+/// Retry's pane and sandbox (its own name is no clash). The skills it
+/// picks (and the store's defaults) are read from the store into its
+/// agent config ([`sandbox_skills::prepare_create`]; a skill that can't be
+/// read is refused); the returned record is saved once it is created.
 fn prepare_create(
     app: &AppHandle,
     req: &NewAgentReq,
     own: Option<(u32, &str)>,
-) -> Result<(Prepared, crate::runtime_mgr::RuntimeStatus), ApiError> {
+) -> Result<
+    (
+        Prepared,
+        crate::runtime_mgr::RuntimeStatus,
+        sandbox_skills::SandboxSkills,
+    ),
+    ApiError,
+> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
     {
@@ -215,6 +226,13 @@ fn prepare_create(
         )?
     };
     check_new(req, &panes, own.map(|(id, _)| id))?;
+    let mut prepared = prepared;
+    let skills = sandbox_skills::prepare_create(
+        &nanosb_host::supervisor::nanosb_home(),
+        &app.state::<SettingsStore>().get().skills.entries,
+        &req.skills,
+        &mut prepared.config,
+    )?;
     // A leftover version 1 file under this name still holds variables the
     // one-time move has not moved: creating would replace it.
     if let Some(name) = &req.name {
@@ -229,17 +247,27 @@ fn prepare_create(
         ));
     }
     refuse_missing_files(app, &prepared)?;
-    Ok((prepared, status))
+    Ok((prepared, status, skills))
 }
 
 /// A create (or Retry) of pane `id` ended: on success its request is no
 /// longer kept, and the sandbox's picks, env file and request are saved
-/// ([`env_vars::SandboxEnvStore::record_created`]).
-fn created(app: &AppHandle, id: u32, name: &str, ok: bool, req: &NewAgentReq, started_ms: u64) {
+/// ([`env_vars::SandboxEnvStore::record_created`]), and its skills
+/// ([`sandbox_skills::record_created`]).
+fn created(
+    app: &AppHandle,
+    id: u32,
+    name: &str,
+    ok: bool,
+    req: &NewAgentReq,
+    skills: sandbox_skills::SandboxSkills,
+    started_ms: u64,
+) {
     if !ok {
         return;
     }
     app.state::<Workspace>().forget_request(id);
+    record_skills(app, name, skills, started_ms);
     let keys = app.state::<super::keys::Keys>();
     if let Err(e) = app.state::<env_vars::SandboxEnvStore>().record_created(
         keys.secrets(),
@@ -251,6 +279,30 @@ fn created(app: &AppHandle, id: u32, name: &str, ok: bool, req: &NewAgentReq, st
             app,
             format!(
                 "Sandbox {name} was created, but its environment variables were not saved: {}",
+                e.message
+            ),
+        );
+    }
+}
+
+/// Save the skills of the created `name` ([`sandbox_skills::record_created`]);
+/// a failure is a notice (the sandbox already has the files).
+pub(crate) fn record_skills(
+    app: &AppHandle,
+    name: &str,
+    skills: sandbox_skills::SandboxSkills,
+    started_ms: u64,
+) {
+    if let Err(e) = sandbox_skills::record_created(
+        &nanosb_host::supervisor::nanosb_home(),
+        name,
+        skills,
+        started_ms,
+    ) {
+        super::app::notify(
+            app,
+            format!(
+                "Sandbox {name} was created with its skills, but the list of them was not saved: {}",
                 e.message
             ),
         );
@@ -285,7 +337,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
     let req = retry_req(record.req, &sandbox, branch);
-    let (mut prepared, status) =
+    let (mut prepared, status, skills) =
         prepare_create(app, &req, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
     prepared.resume_branch = true;
     if record.leftover {
@@ -304,7 +356,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     );
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, started_ms)
+        created(app, id, name, ok, &req, skills, started_ms)
     })
 }
 

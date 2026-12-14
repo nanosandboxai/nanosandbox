@@ -77,8 +77,8 @@ pub struct SkillUpdatePreview {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SkillDeleteResult {
-    /// The sandboxes whose picks dropped it (per-sandbox picks arrive with
-    /// Task 5, which fills this; empty until then).
+    /// The sandboxes whose picks or excludes dropped it (their skill files
+    /// stay until their skills are applied).
     pub sandboxes_updated: Vec<String>,
 }
 
@@ -959,7 +959,29 @@ pub fn delete(
     id: &str,
 ) -> Result<SkillDeleteResult, ApiError> {
     skill_store::delete(settings, home, id)?;
-    Ok(SkillDeleteResult::default())
+    let sandboxes_updated = crate::sandbox_skills::drop_skill(home, id).map_err(|e| {
+        ApiError::new(
+            e.code,
+            format!(
+                "Deleted, but the sandboxes that chose it could not be updated: {}",
+                e.message
+            ),
+        )
+    })?;
+    Ok(SkillDeleteResult { sandboxes_updated })
+}
+
+/// The sandboxes using skill `id` (`NotFound`: the store has no such
+/// skill): the delete confirm's count.
+pub fn usage(settings: &SettingsStore, home: &Path, id: &str) -> Result<Vec<String>, ApiError> {
+    let entries = skill_store::list(settings);
+    if !entries.iter().any(|e| e.id == id) {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("skill {id} no longer exists"),
+        ));
+    }
+    Ok(crate::sandbox_skills::usage(home, &entries, id))
 }
 
 fn now_ms() -> u64 {
@@ -1017,6 +1039,12 @@ pub async fn skill_delete(app: AppHandle, id: String) -> Result<SkillDeleteResul
         result
     })
     .await
+}
+
+/// The sandboxes using skill `id` ([`usage`]), for the delete confirm.
+#[tauri::command]
+pub async fn skill_usage(app: AppHandle, id: String) -> Result<Vec<String>, ApiError> {
+    blocking(move || usage(&app.state::<SettingsStore>(), &home(), &id)).await
 }
 
 /// Turn skill `id`'s default on or off.

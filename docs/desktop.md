@@ -198,7 +198,8 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
-| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_set_default`, `skills_catalog` with the per-source catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`, the catalog sources `skills.catalogs` with `skill_catalogs`, `skill_catalog_save`, `skill_catalog_set_enabled`, `skill_catalog_delete`) |
+| `sandbox_skills` | A sandbox's [skills at create](#skills-at-create): `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json` (picks, `written`, `applied_hashes`), resolving picks from the store into the agent config (`prepare_create`), `skill_paths`, and dropping a deleted skill from every sandbox (`drop_skill`, `usage`) |
+| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_usage`, `skill_set_default`, `skills_catalog` with the per-source catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`, the catalog sources `skills.catalogs` with `skill_catalogs`, `skill_catalog_save`, `skill_catalog_set_enabled`, `skill_catalog_delete`) |
 | `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
@@ -509,6 +510,7 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `sandbox-env/<sandbox>.json` | Version 2: the store entries a sandbox picks and the defaults it excludes, its env file and creation request (see [Environment variables](#environment-variables)); no values; deleted with the sandbox. Only sandboxes created in the app have one |
+| `sandbox-skills/<sandbox>.json` | Version 1: the store skills a sandbox picks and the defaults it excludes, the skill files the app wrote under its `state/` (`written`), each skill's applied hash, `restart_pending`, `applied_ms` (see [Skills at create](#skills-at-create)); deleted with the sandbox. Only sandboxes created in the app have one |
 | `store.migrating`, `store.migrated` | The [move into the stores](#moving-to-the-stores): its journal while it runs (ids and account names only) and the marker written once it is done |
 | `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and the Secrets store's values (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
 | `secrets.migrated` | The one-time Keychain import's outcome (names imported and names that could not be read, never a value), 0600 |
@@ -1174,7 +1176,7 @@ in-memory store and temp dirs only.
 
 Reusable agent skills, kept like the Secrets and Environment entries
 (`desktop/src-tauri/src/skill_store.rs`; the [Skills page](#skills-page)
-manages them; the per-sandbox picker and Apply come later). Each skill is a `settings.json` `skills.entries` item
+manages them; a new sandbox gets its [skills at create](#skills-at-create); the per-sandbox picker and Apply come later). Each skill is a `settings.json` `skills.entries` item
 `{id, name, description, source, default, content_hash, changed_ms}`:
 
 - **id** — 16 lowercase hex characters from the same generator as the
@@ -1212,8 +1214,12 @@ async runtime, as catalog calls are blocking network I/O):
 
 - `skills_list`, `skill_get` (`SkillDetail`: the entry plus `body`,
   `when_to_use`, `allowed_tools`, `paths`), `skill_save` (a `SkillInput`),
-  `skill_set_default`, `skill_delete` (`SkillDeleteResult`; its
-  `sandboxes_updated` stays empty until per-sandbox picks exist).
+  `skill_set_default`, `skill_delete` (`SkillDeleteResult`: its
+  `sandboxes_updated` names the sandboxes whose picks or excludes dropped
+  it; their files in `state/` stay until their skills are applied),
+  `skill_usage(id)` (the sandboxes that use it: picked, or a default they
+  don't exclude; the Skills page's delete confirm says "Used by N
+  sandboxes").
 - `skills_catalog(refresh)` → `CatalogList { items, fetched_ms, offline }`,
   each `CatalogItem { name, description, tags, source_id, source_name,
   installed_id, update_available }`. The list holds the switched-on
@@ -1278,7 +1284,9 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   `skill_set_default`; a refusal is notified and the switch goes back),
   then *Update*, *Edit* and *Delete*. [Bulk delete](#bulk-delete) deletes
   through `skill_delete`, one skill at a time, with one result notification.
-  Delete asks first in the danger dialog.
+  Delete asks first in the danger dialog, which starts "Used by N
+  sandboxes." when `skill_usage` names any (left out when none does or it
+  can't be read).
 - **Refresh** runs `skills_catalog(refresh: true)` (every enabled source is
   fetched and installed catalog skills are checked; it can take a while, the
   button spins meanwhile) and notifies "Catalogs refreshed" (with the number
@@ -1322,6 +1330,35 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   refused by the field and Save stays off); Save calls
   `skill_catalog_save`, which fetches the list once — "Catalog <name> added —
   N skills", or its reason under the URL field and nothing saved.
+
+#### Skills at create
+
+`NewAgentReq.skills` (`EntryPicks`, ids only; no `/add` flag, like
+`picks`) chooses the store skills a new sandbox gets, on top of the
+defaults it does not exclude (`skill_store::effective`). Before the pane
+appears, `prepare_create` reads each one's stored `SKILL.md` (no network:
+the catalog is never fetched at create) and puts them into the agent
+config the deploy plan uses (`nanosb_host::agent::resolved_or_default`
+plus the skills; `desktop/src-tauri/src/sandbox_skills.rs`). A skill that
+can't be read refuses the create: "Skill <name> can't be read, so the
+sandbox can't get it: … Edit or delete it on the Skills page." The create
+then writes the agent's skill files into `<sandbox>/state/` with the rest
+of its generated config (Claude `.claude/skills/<name>/SKILL.md`, Codex
+`.agents/skills/…`, opencode, Gemini and Crush likewise, Cursor
+`.cursor/rules/nanosb-<name>.mdc`, Goose `.goosehints` and Aider
+`CONVENTIONS.md` with every skill in one file). The oh-my agents get no
+skill files: their create goes on and the picks are still recorded.
+
+Once created, `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json`
+(version 1, temp file + rename) records `{version, picks, written,
+applied_hashes, restart_pending, applied_ms}`: `written` lists only the
+skill files (`sandbox_skills::skill_paths`: `*/skills/<name>/SKILL.md`,
+`cursor/rules/nanosb-*.mdc`, and the whole files `goose/.goosehints`,
+`aider/CONVENTIONS.md`; never a prompt file such as `CLAUDE.md`),
+relative to `state/`, and `applied_hashes` each skill's `content_hash`.
+A Retry saves the same; a recreate of a sandbox with a file uses its saved
+picks with the store's current content. The file is deleted with the
+sandbox's saved environment.
 
 #### Skill catalog sources
 

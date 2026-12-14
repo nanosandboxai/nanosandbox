@@ -130,6 +130,8 @@ export class SkillsStub {
       }
       case "skill_save":
         return this.save(args.input as SkillInput);
+      case "skill_usage":
+        return [];
       case "skill_delete":
         this.skills = this.skills.filter((s) => s.id !== args.id);
         return { sandboxes_updated: [] };

@@ -529,6 +529,14 @@ rows to delete them at once (see *Bulk delete*).
   found ("Catalog Team skills added — 12 skills"), or why it could not use
   it, and saves nothing then. *Remove* (your own catalogs only) keeps the
   skills you installed from it.
+- *Delete* asks first and says how many sandboxes use the skill. Those
+  sandboxes stop choosing it; a running one keeps its files until its
+  skills are applied.
+
+A new sandbox gets every **Default** skill, plus the ones it picks. The
+skills come from the store, so creating a sandbox never downloads them;
+a skill whose file can't be read stops the create and names the skill.
+Oh My OpenAgent, Oh My Codex and Oh My Claude get no skill files.
 
 ## Bulk delete
 

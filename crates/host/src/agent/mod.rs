@@ -17,7 +17,10 @@ use std::path::PathBuf;
 
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
-pub use plan::{deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan};
+pub use plan::{
+    deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan,
+    resolved_or_default,
+};
 pub use project::{
     create_project_mount, create_project_mount_resuming_each, is_plain_folder, setup_project_mount,
     setup_project_mount_with, works_in_folder,

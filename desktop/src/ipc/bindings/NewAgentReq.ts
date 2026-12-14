@@ -40,4 +40,10 @@ use_env: Array<string>, env_file: string | null,
  * (ids only, never a value). Not expressible in `/add`. Saved per
  * sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).
  */
-picks: EntryPicks, image: string | null, tag: string | null, run_as_root: boolean, };
+picks: EntryPicks, 
+/**
+ * The store skills the sandbox picks and the default skills it
+ * excludes (ids only). Not expressible in `/add`. Saved per sandbox
+ * once it exists ([`crate::sandbox_skills::SandboxSkills`]).
+ */
+skills: EntryPicks, image: string | null, tag: string | null, run_as_root: boolean, };

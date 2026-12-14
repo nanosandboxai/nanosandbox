@@ -74,6 +74,11 @@ pub struct NewAgentReq {
     /// sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).
     #[serde(default)]
     pub picks: EntryPicks,
+    /// The store skills the sandbox picks and the default skills it
+    /// excludes (ids only). Not expressible in `/add`. Saved per sandbox
+    /// once it exists ([`crate::sandbox_skills::SandboxSkills`]).
+    #[serde(default)]
+    pub skills: EntryPicks,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
@@ -83,8 +88,8 @@ impl NewAgentReq {
     /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
-    /// the rest of the line. `picks` (the store entries it uses) has no flag
-    /// either and is left out. A leading `~/` in the project is expanded (as
+    /// the rest of the line. `picks` (the store entries it uses) and `skills`
+    /// (the store skills it uses) have no flag either and are left out. A leading `~/` in the project is expanded (as
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
     /// written: that returns [`Unrepresentable`] instead of a broken line.
@@ -192,6 +197,7 @@ impl NewAgentReq {
             use_env,
             env_file: env_file.map(PathBuf::from),
             picks: EntryPicks::default(),
+            skills: EntryPicks::default(),
             image,
             tag,
             run_as_root,
@@ -1603,6 +1609,19 @@ mod tests {
         for r in &cases {
             assert_eq!(&roundtrip(r), r, "{:?}", r.to_add_command());
         }
+        // Skills have no flag: left out of the line, as picks are.
+        let with_skills = NewAgentReq {
+            skills: EntryPicks {
+                picked: vec!["s1".into()],
+                excluded: vec!["s2".into()],
+            },
+            ..cases[1].clone()
+        };
+        assert_eq!(
+            with_skills.to_add_command().unwrap(),
+            cases[1].to_add_command().unwrap()
+        );
+        assert_eq!(roundtrip(&with_skills), cases[1]);
         assert_eq!(
             cases[1].to_add_command().unwrap(),
             format!(

@@ -202,29 +202,36 @@ pub fn deploy_plan_with_clone(
     )
 }
 
+/// The agent config a deploy plan uses: `config.resolved_agent` when set
+/// (a registry agent, or skills the caller resolved), else one built from
+/// the config's own fields with no skills (the desktop and `nanosb run`
+/// path). The desktop sets `resolved_agent` to this plus its store's skills.
+pub fn resolved_or_default(config: &sandbox::AgentSandboxConfig) -> sandbox::ResolvedAgentConfig {
+    config
+        .resolved_agent
+        .clone()
+        .unwrap_or_else(|| sandbox::ResolvedAgentConfig {
+            agent_name: config
+                .agent
+                .clone()
+                .unwrap_or_else(|| "default".to_string()),
+            prompt: config.prompt.clone().unwrap_or_default(),
+            skills: Vec::new(),
+            mcp_servers: config.mcp_servers.clone(),
+            auto_mode: config.auto_mode,
+            interactive: config.interactive,
+            permissions: config.permissions,
+            agent_type: config.agent_type,
+            claude_settings: config.claude_settings.clone(),
+        })
+}
+
 fn deploy_plan_with_workspace(
     config: &sandbox::AgentSandboxConfig,
     sandbox_dir: &std::path::Path,
     workspace: Option<&std::path::Path>,
 ) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
-    let mut resolved =
-        config
-            .resolved_agent
-            .clone()
-            .unwrap_or_else(|| sandbox::ResolvedAgentConfig {
-                agent_name: config
-                    .agent
-                    .clone()
-                    .unwrap_or_else(|| "default".to_string()),
-                prompt: config.prompt.clone().unwrap_or_default(),
-                skills: Vec::new(),
-                mcp_servers: config.mcp_servers.clone(),
-                auto_mode: config.auto_mode,
-                interactive: config.interactive,
-                permissions: config.permissions,
-                agent_type: config.agent_type,
-                claude_settings: config.claude_settings.clone(),
-            });
+    let mut resolved = resolved_or_default(config);
     // The sandbox.yml `prompt` is authoritative. Registry resolution (skills-only
     // or an agent definition) can leave the resolved prompt empty, which would
     // boot a headless agent with no task and no `--print` input.
@@ -591,6 +598,47 @@ mod tests {
             assert_eq!(state_mode, 0o700, "{name}: state root must be 0700");
             let _ = std::fs::remove_dir_all(&sandbox_dir);
         }
+    }
+
+    #[test]
+    fn resolved_or_default_matches_previous() {
+        // No resolved agent: built from the config's own fields, no skills.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "resolved-default".to_string();
+        config.agent = Some("reviewer".to_string());
+        config.prompt = Some("review it".to_string());
+        config.auto_mode = true;
+        config.interactive = true;
+        config.permissions = sandbox::Permissions::AllowAll;
+        config.agent_type = Some(sandbox::AgentType::Codex);
+        config.mcp_servers.insert(
+            "fetch".to_string(),
+            sandbox::McpServerConfig {
+                command: "uvx".to_string(),
+                args: vec![],
+                env: std::collections::HashMap::new(),
+                enabled: true,
+            },
+        );
+        let r = resolved_or_default(&config);
+        assert_eq!(r.agent_name, "reviewer");
+        assert_eq!(r.prompt, "review it");
+        assert!(r.skills.is_empty());
+        assert!(r.mcp_servers.contains_key("fetch"));
+        assert!(r.auto_mode && r.interactive);
+        assert_eq!(r.permissions, sandbox::Permissions::AllowAll);
+        assert_eq!(r.agent_type, Some(sandbox::AgentType::Codex));
+
+        // No agent name or prompt: "default" and an empty prompt.
+        let bare = resolved_or_default(&sandbox::AgentSandboxConfig::default());
+        assert_eq!(bare.agent_name, "default");
+        assert_eq!(bare.prompt, "");
+
+        // A resolved agent is returned as it is.
+        let mut set = r.clone();
+        set.agent_name = "from-registry".to_string();
+        config.resolved_agent = Some(set);
+        assert_eq!(resolved_or_default(&config).agent_name, "from-registry");
     }
 
     #[test]

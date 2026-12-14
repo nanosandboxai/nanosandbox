@@ -29,6 +29,7 @@ pub mod restart;
 pub mod resume;
 pub mod runtime_mgr;
 pub mod runtime_sup;
+pub mod sandbox_skills;
 pub mod sessions;
 pub mod settings_store;
 pub mod skill_store;
@@ -243,6 +244,7 @@ pub fn run() {
             commands::skills::skill_get,
             commands::skills::skill_save,
             commands::skills::skill_delete,
+            commands::skills::skill_usage,
             commands::skills::skill_set_default,
             commands::skills::skills_catalog,
             commands::skills::skills_add,

@@ -465,6 +465,56 @@ fn detail_and_delete() {
     assert!(detail(&settings, home, &e.id).is_err());
 }
 
+/// Deleting a skill drops it from the sandboxes that pick or exclude it
+/// and names them; `usage` names who uses it before (the confirm's count).
+#[test]
+fn delete_names_the_sandboxes_it_drops_from() {
+    use crate::entry_store::EntryPicks;
+    use crate::sandbox_skills::{self, SandboxSkills};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let input = |name: &str, default: bool| SkillInput {
+        name: name.into(),
+        description: "d".into(),
+        body: "# Body".into(),
+        default,
+        ..Default::default()
+    };
+    let tdd = skill_store::save(&settings, home, input("tdd", false)).unwrap();
+    let review = skill_store::save(&settings, home, input("review", true)).unwrap();
+    let with = |picked: &[&str], excluded: &[&str]| SandboxSkills {
+        picks: EntryPicks {
+            picked: picked.iter().map(|s| s.to_string()).collect(),
+            excluded: excluded.iter().map(|s| s.to_string()).collect(),
+        },
+        ..SandboxSkills::default()
+    };
+    sandbox_skills::save(home, "a", &with(&[&tdd.id], &[])).unwrap();
+    sandbox_skills::save(home, "b", &with(&[], &[&review.id])).unwrap();
+    sandbox_skills::save(home, "c", &with(&[], &[])).unwrap();
+
+    assert_eq!(usage(&settings, home, &tdd.id).unwrap(), ["a"]);
+    assert_eq!(usage(&settings, home, &review.id).unwrap(), ["a", "c"]);
+    assert!(usage(&settings, home, "nope").is_err());
+
+    assert_eq!(
+        delete(&settings, home, &tdd.id).unwrap().sandboxes_updated,
+        ["a"]
+    );
+    // A default only `b` excludes: `c` uses it but has nothing to drop.
+    assert_eq!(
+        delete(&settings, home, &review.id)
+            .unwrap()
+            .sandboxes_updated,
+        ["b"]
+    );
+    for name in ["a", "b", "c"] {
+        let f = sandbox_skills::load(home, name).unwrap().unwrap();
+        assert_eq!(f.picks, EntryPicks::default(), "{name}");
+    }
+}
+
 /// The hosted nanosandbox catalog with `local`, the public one with
 /// `public` (metadata only).
 fn two_catalogs(local: &[&str], public: &[&str]) -> Routes {

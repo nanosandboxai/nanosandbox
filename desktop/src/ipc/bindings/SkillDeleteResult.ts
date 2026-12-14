@@ -5,7 +5,7 @@
  */
 export type SkillDeleteResult = { 
 /**
- * The sandboxes whose picks dropped it (per-sandbox picks arrive with
- * Task 5, which fills this; empty until then).
+ * The sandboxes whose picks or excludes dropped it (their skill files
+ * stay until their skills are applied).
  */
 sandboxes_updated: Array<string>, };

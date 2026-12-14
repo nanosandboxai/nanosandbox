@@ -111,6 +111,13 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
             e.message
         );
     }
+    if let Err(e) = crate::sandbox_skills::forget(&nanosb_host::supervisor::nanosb_home(), sandbox)
+    {
+        eprintln!(
+            "nanosb-desktop: could not delete the saved skills of {sandbox}: {}",
+            e.message
+        );
+    }
 }
 
 // ── Store pages ───────────────────────────────────────────────────────────
@@ -373,6 +380,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         repos.as_deref(),
     )?;
     let layers = env_layers(app, &saved.picks)?;
+    let home = nanosb_host::supervisor::nanosb_home();
+    // Its skills (a sandbox created in the app has a file) come back with
+    // their current store content.
+    let saved_skills = crate::sandbox_skills::load(&home, sandbox)?;
     let auto_sync = match &pane {
         Some(p) => ws.auto_sync(p.id),
         None => sandbox::UserSettings::load().gitsync.auto_sync,
@@ -386,6 +397,15 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             auto_sync,
             &layers,
         )?
+    };
+    let skills = match &saved_skills {
+        Some(saved) => Some(crate::sandbox_skills::prepare_create(
+            &home,
+            &app.state::<SettingsStore>().get().skills.entries,
+            &saved.picks,
+            &mut prepared.config,
+        )?),
+        None => None,
     };
     // The new clone starts where the old one's work was saved: each
     // sub-repo of a multi-repo project on its own recorded branch.
@@ -478,6 +498,9 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                 ),
             );
             return;
+        }
+        if let Some(skills) = skills {
+            super::agents::record_skills(app, name, skills, started_ms);
         }
         if let Err(e) = app
             .state::<SandboxEnvStore>()
