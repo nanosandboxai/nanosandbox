@@ -311,7 +311,7 @@ describe("nsb-skills", () => {
   });
 
   it("the_delete_confirm_says_how_many_sandboxes_use_the_skill", async () => {
-    const calls = stub({ skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a"] }) });
+    const calls = stub({ skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a"], sandboxes_unreadable: [] }) });
     const el = await mountPage();
     row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
     await settle(el);
@@ -324,6 +324,20 @@ describe("nsb-skills", () => {
     await settle(el);
     expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes release-notes");
     expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+  });
+
+  it("a_delete_names_the_sandboxes_whose_skills_file_cant_be_read", async () => {
+    stub({ skill_usage: () => ["sb-a", "sb-b"], skill_delete: () => ({ sandboxes_updated: ["sb-a"], sandboxes_unreadable: ["sb-b"] }) });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    const notes = noticeStore.items;
+    expect(notes).toHaveLength(1);
+    expect(notes[0].tone).toBe("warning");
+    expect(notes[0].title).toBe("code-review deleted");
+    expect(notes[0].detail).toContain("sb-b");
   });
 
   it("the_delete_confirm_still_opens_when_the_usage_cant_be_read", async () => {

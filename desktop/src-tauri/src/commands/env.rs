@@ -383,7 +383,13 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
     // their current store content.
-    let saved_skills = crate::sandbox_skills::load(&home, sandbox)?;
+    let saved_skills = crate::sandbox_skills::load_for_recreate(&home, sandbox)?;
+    // The files the previous record lists: the ones the new one no longer
+    // has are removed from the kept state/ folder once it is created.
+    let previous_written = saved_skills
+        .as_ref()
+        .map(|s| s.written.clone())
+        .unwrap_or_default();
     let auto_sync = match &pane {
         Some(p) => ws.auto_sync(p.id),
         None => sandbox::UserSettings::load().gitsync.auto_sync,
@@ -500,7 +506,23 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             return;
         }
         if let Some(skills) = skills {
-            super::agents::record_skills(app, name, skills, started_ms);
+            let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+            if let Err(e) = crate::sandbox_skills::finish_recreate(
+                &nanosb_host::supervisor::nanosb_home(),
+                &dir,
+                name,
+                &previous_written,
+                skills,
+                started_ms,
+            ) {
+                super::app::notify(
+                    app,
+                    format!(
+                        "Sandbox {name} was recreated with its skills, but its old skill files were not all removed: {}",
+                        e.message
+                    ),
+                );
+            }
         }
         if let Err(e) = app
             .state::<SandboxEnvStore>()

@@ -2,6 +2,9 @@
 // (commands/skills.rs). Only names, descriptions and SKILL.md text travel.
 import { call } from "./client";
 import type { AddSkill } from "./bindings/AddSkill";
+import type { ApplyResult } from "./bindings/ApplyResult";
+import type { EntryPicks } from "./bindings/EntryPicks";
+import type { SandboxSkillsView } from "./bindings/SandboxSkillsView";
 import type { AddSkillResult } from "./bindings/AddSkillResult";
 import type { CatalogList } from "./bindings/CatalogList";
 import type { CatalogSourceEntry } from "./bindings/CatalogSourceEntry";
@@ -85,4 +88,16 @@ export function skillCatalogSetEnabled(id: string, on: boolean): Promise<Catalog
 
 export function skillCatalogDelete(id: string): Promise<void> {
   return call<void>("skill_catalog_delete", { id });
+}
+
+// ── per sandbox ─────────────────────────────────────────────────────────
+
+/** A sandbox's skills for its side panel: what it uses, changes not applied, a restart owed. */
+export function sandboxSkillsGet(sandbox: string): Promise<SandboxSkillsView> {
+  return call<SandboxSkillsView>("sandbox_skills_get", { sandbox });
+}
+
+/** Write `picks` into the sandbox's state folder now; `running` in the result: a restart loads them. */
+export function sandboxSkillsApply(sandbox: string, picks: EntryPicks): Promise<ApplyResult> {
+  return call<ApplyResult>("sandbox_skills_apply", { sandbox, picks });
 }

@@ -1356,9 +1356,57 @@ skill files (`sandbox_skills::skill_paths`: `*/skills/<name>/SKILL.md`,
 `cursor/rules/nanosb-*.mdc`, and the whole files `goose/.goosehints`,
 `aider/CONVENTIONS.md`; never a prompt file such as `CLAUDE.md`),
 relative to `state/`, and `applied_hashes` each skill's `content_hash`.
-A Retry saves the same; a recreate of a sandbox with a file uses its saved
-picks with the store's current content. The file is deleted with the
-sandbox's saved environment.
+Goose's and Aider's whole file is listed even with no skills (Apply
+rewrites it). A Retry saves the same; a recreate of a sandbox with a file
+uses its saved picks with the store's current content, and then deletes
+the files of the previous `written` it no longer produces from the kept
+`state/` folder (`sandbox_skills::finish_recreate`), so skills that were
+un-picked don't linger; a path it can't delete stays listed and is named in
+a notification. A damaged file refuses the recreate: "… can't be read: ….
+Delete it, or pick the sandbox's skills again and Apply them, then
+recreate." The file is deleted with the sandbox's saved environment.
+Deleting a store skill drops its id from every file's picks; a file that
+can't be read is skipped and the delete's notification names its sandbox
+(`SkillDeleteResult.sandboxes_unreadable`).
+
+#### Applying skills to a sandbox
+
+`sandbox_skills_get(sandbox)` → `SandboxSkillsView { sandbox, managed,
+supported, effective, picks, pending_changes, restart_pending,
+readonly_files }`: `managed` follows `SandboxEnv.managed` (created or
+imported in the app, or a sandbox-skills file); `supported` is false for
+an agent that gets no skill files (the oh-my agents); `pending_changes`
+counts the skills whose pick or `content_hash` differs from
+`applied_hashes` (a store edit or catalog update counts); an unmanaged
+sandbox gets only `readonly_files`, the skill names found in its agent's
+skills folder under `state/` ("Set by sandbox.yml").
+
+`sandbox_skills_apply(sandbox, picks)` → `ApplyResult { written, removed,
+running }` updates a running or stopped sandbox in place
+(`sandbox_skills::apply`): the skills are read from the store (no
+network), generated with `SkillsGenerator` for the sandbox's agent and
+prompt (its saved request, else its pane's agent), and only the skill
+files are kept (prompt files are never rewritten). Each is written into
+`state/` through `merged_config_path` (temp file + rename), then every
+path of the previous `written` that is no longer produced is deleted
+(with its skill folder when empty). Nothing `written` does not list is
+ever deleted, so an agent's or the user's own skills there stay; Goose's
+`.goosehints` and Aider's `CONVENTIONS.md` are rewritten without skills
+too and never deleted. Every path must stay inside `state/`: a `..` path
+or a link among its folders (the guest can write `state/`) refuses the
+Apply before anything changes. A write or delete error stops it and names
+the path; the file then keeps its old record plus the paths already
+written, so nothing the app wrote is left unlisted (the panel offers
+Recreate). A file that can't be read is replaced (none of the paths it
+listed is deleted). A sandbox still being created, or one the app does not
+manage, is refused.
+
+Applied while the sandbox runs, the file is `restart_pending` (the panel
+asks before restarting); a stopped sandbox just loads the files on its
+next start. The pending restart is cleared once a restart or Start (a
+pane's Start runs the same restart) requested at or after `applied_ms`
+brings it back (`sandbox_skills::mark_started`, in
+`commands/sandboxes.rs` `run_action`).
 
 #### Skill catalog sources
 

@@ -8,4 +8,9 @@ export type SkillDeleteResult = {
  * The sandboxes whose picks or excludes dropped it (their skill files
  * stay until their skills are applied).
  */
-sandboxes_updated: Array<string>, };
+sandboxes_updated: Array<string>, 
+/**
+ * The sandboxes whose skills file can't be read or saved: left as
+ * they are (an id the store no longer has is ignored there).
+ */
+sandboxes_unreadable: Array<string>, };

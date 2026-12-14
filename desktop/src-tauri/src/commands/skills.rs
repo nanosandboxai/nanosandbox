@@ -23,6 +23,10 @@
 //! only a Refresh downloads every installed catalog skill, and an update is
 //! available while that hash differs from the stored one.
 //!
+//! **Per sandbox.** [`sandbox_skills_get`] and [`sandbox_skills_apply`]
+//! ([`crate::sandbox_skills::view`], [`crate::sandbox_skills::apply`]):
+//! the side panel's skills and Apply (no network: the store's content).
+//!
 //! Catalog calls are blocking network I/O: every command runs off the
 //! async runtime ([`blocking`]).
 
@@ -80,6 +84,9 @@ pub struct SkillDeleteResult {
     /// The sandboxes whose picks or excludes dropped it (their skill files
     /// stay until their skills are applied).
     pub sandboxes_updated: Vec<String>,
+    /// The sandboxes whose skills file can't be read or saved: left as
+    /// they are (an id the store no longer has is ignored there).
+    pub sandboxes_unreadable: Vec<String>,
 }
 
 /// One catalog skill as the Add skills sheet lists it.
@@ -959,7 +966,7 @@ pub fn delete(
     id: &str,
 ) -> Result<SkillDeleteResult, ApiError> {
     skill_store::delete(settings, home, id)?;
-    let sandboxes_updated = crate::sandbox_skills::drop_skill(home, id).map_err(|e| {
+    let dropped = crate::sandbox_skills::drop_skill(home, id).map_err(|e| {
         ApiError::new(
             e.code,
             format!(
@@ -968,7 +975,10 @@ pub fn delete(
             ),
         )
     })?;
-    Ok(SkillDeleteResult { sandboxes_updated })
+    Ok(SkillDeleteResult {
+        sandboxes_updated: dropped.updated,
+        sandboxes_unreadable: dropped.unreadable,
+    })
 }
 
 /// The sandboxes using skill `id` (`NotFound`: the store has no such
@@ -1216,6 +1226,108 @@ pub async fn skill_catalog_delete(app: AppHandle, id: String) -> Result<(), ApiE
             settings_changed(&app);
         }
         result
+    })
+    .await
+}
+
+// ── Per sandbox ───────────────────────────────────────────────────────────
+
+/// Whether the app manages `sandbox`'s skills: created or imported in the
+/// app (the rule of `SandboxEnv.managed`: a sandbox-env file, or a create
+/// running in the app), or it has a sandbox-skills file.
+fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<bool, ApiError> {
+    let ws = app.state::<super::workspace::Workspace>();
+    Ok(app
+        .state::<crate::env_vars::SandboxEnvStore>()
+        .has_file(sandbox)
+        || ws.creating_in_app(sandbox)
+        || crate::sandbox_skills::path(home, sandbox)?.is_file())
+}
+
+/// The agent `sandbox`'s skill files are made for: its saved request,
+/// else its pane's agent.
+fn target_of(app: &AppHandle, sandbox: &str) -> crate::sandbox_skills::Target {
+    let req = app
+        .state::<crate::env_vars::SandboxEnvStore>()
+        .load(sandbox)
+        .ok()
+        .and_then(|f| f.request);
+    let label = app
+        .state::<super::workspace::Workspace>()
+        .pane_of(sandbox)
+        .and_then(|p| p.agent);
+    crate::sandbox_skills::Target::of(req.as_ref(), label.as_deref())
+}
+
+/// `sandbox`'s skills for its side panel ([`crate::sandbox_skills::view`]).
+#[tauri::command]
+pub async fn sandbox_skills_get(
+    app: AppHandle,
+    sandbox: String,
+) -> Result<crate::sandbox_skills::SandboxSkillsView, ApiError> {
+    blocking(move || {
+        let home = home();
+        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        crate::sandbox_skills::view(
+            &home,
+            &dir,
+            &sandbox,
+            &skill_store::list(&app.state::<SettingsStore>()),
+            managed(&app, &home, &sandbox)?,
+            &target_of(&app, &sandbox),
+        )
+    })
+    .await
+}
+
+/// Write `picks` into `sandbox`'s `state/` folder now
+/// ([`crate::sandbox_skills::apply`]), running or stopped. `running` in
+/// the result: the agent loads them after a restart (the caller asks
+/// first). An error names the path; Recreate is the way out.
+#[tauri::command]
+pub async fn sandbox_skills_apply(
+    app: AppHandle,
+    sandbox: String,
+    picks: crate::entry_store::EntryPicks,
+) -> Result<crate::sandbox_skills::ApplyResult, ApiError> {
+    blocking(move || {
+        let home = home();
+        if !managed(&app, &home, &sandbox)? {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox}'s skills are set by its sandbox.yml; the app can't change them."
+                ),
+            ));
+        }
+        if app
+            .state::<super::workspace::Workspace>()
+            .creating_in_app(&sandbox)
+        {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!("{sandbox} is still being created. Apply its skills once it is."),
+            ));
+        }
+        let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+        if !dir.join("state").is_dir() {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("{sandbox} has no state folder; recreate it to give it skills."),
+            ));
+        }
+        let running =
+            nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running();
+        crate::sandbox_skills::apply(
+            &home,
+            &dir,
+            &sandbox,
+            &skill_store::list(&app.state::<SettingsStore>()),
+            &picks,
+            &target_of(&app, &sandbox),
+            running,
+            now_ms(),
+        )
     })
     .await
 }

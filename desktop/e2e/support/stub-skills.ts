@@ -134,7 +134,7 @@ export class SkillsStub {
         return [];
       case "skill_delete":
         this.skills = this.skills.filter((s) => s.id !== args.id);
-        return { sandboxes_updated: [] };
+        return { sandboxes_updated: [], sandboxes_unreadable: [] };
       case "skill_set_default": {
         this.skills = this.skills.map((s) => (s.id === args.id ? { ...s, default: args.on === true } : s));
         return this.skills.find((s) => s.id === args.id);

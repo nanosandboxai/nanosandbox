@@ -18,19 +18,36 @@
 //! or delete.
 //!
 //! **Delete.** Deleting a store skill drops its id from every file's picks
-//! ([`drop_skill`]); the files already in `state/` stay until the
-//! sandbox's skills are applied.
+//! ([`drop_skill`]; a file that can't be read is skipped and named); the
+//! files already in `state/` stay until the sandbox's skills are applied.
+//!
+//! **Apply.** [`apply`] writes a sandbox's skills into its `state/` folder
+//! while it runs or is stopped: the skill files [`SkillsGenerator`] makes
+//! for its agent ([`Target`]: the saved request's agent and prompt), each
+//! through `merged_config_path`, temp file + rename; then every path of
+//! the previous `written` that is no longer produced is deleted. Nothing
+//! that `written` does not list is ever deleted; Goose's `.goosehints` and
+//! Aider's `CONVENTIONS.md` are always rewritten (without skills too),
+//! never deleted. Every path must stay inside `state/` (no `..`, no link
+//! among its folders). On an error it stops and names the path; the file
+//! then keeps the old record plus what was already written, so nothing the
+//! app wrote is left unlisted. Applied to a running sandbox it is
+//! `restart_pending` until a start or restart asked for after it
+//! ([`mark_started`]). A recreate removes the previous record's files it
+//! no longer produces the same way ([`finish_recreate`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use sandbox::deploy::ConfigFile;
-use sandbox::SkillDef;
+use sandbox::deploy::{ConfigFile, SkillsGenerator};
+use sandbox::{AgentType, SkillDef};
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::new_agent::NewAgentReq;
 use crate::skill_store::{self, SkillEntry};
 
 /// The folder under `$NANOSB_HOME/desktop` holding one file per sandbox.
@@ -111,6 +128,16 @@ pub fn load(home: &Path, sandbox: &str) -> Result<Option<SandboxSkills>, ApiErro
     serde_json::from_str(&text)
         .map(Some)
         .map_err(|e| conflict(format!("{} can't be read: {e}", file.display())))
+}
+
+/// [`load`] for a recreate: a damaged file is refused with the way out.
+pub fn load_for_recreate(home: &Path, sandbox: &str) -> Result<Option<SandboxSkills>, ApiError> {
+    load(home, sandbox).map_err(|e| {
+        conflict(format!(
+            "{}. Delete it, or pick the sandbox's skills again and Apply them, then recreate.",
+            e.message
+        ))
+    })
 }
 
 /// Write `sandbox`'s file (temp file + rename) as version 1.
@@ -275,11 +302,9 @@ pub fn prepare_create(
         &agent.agent_name,
         &agent.prompt,
     );
-    let written = if agent.skills.is_empty() {
-        Vec::new()
-    } else {
-        state_paths(&skill_paths(&files))
-    };
+    // Goose's and Aider's whole file is listed without skills too: Apply
+    // rewrites it.
+    let written = state_paths(&skill_paths(&files));
     Ok(SandboxSkills {
         picks: picks.clone(),
         written,
@@ -308,25 +333,43 @@ pub fn record_created(
     )
 }
 
+/// What [`drop_skill`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Dropped {
+    /// The sandboxes whose file changed.
+    pub updated: Vec<String>,
+    /// The sandboxes whose file can't be read or saved (left as they are;
+    /// an id the store no longer has is ignored there anyway).
+    pub unreadable: Vec<String>,
+}
+
 /// Remove skill `id` (deleted from the store) from every sandbox's picks
-/// and excludes; returns the names of the sandboxes whose file changed.
-/// Their files in `state/` are left for Apply.
-pub fn drop_skill(home: &Path, id: &str) -> Result<Vec<String>, ApiError> {
+/// and excludes. A file that can't be read or saved is skipped and named;
+/// the others are still updated. Their files in `state/` are left for
+/// Apply.
+pub fn drop_skill(home: &Path, id: &str) -> Result<Dropped, ApiError> {
     let _g = guard();
-    let mut updated = Vec::new();
+    let mut out = Dropped::default();
     for name in sandboxes(home) {
-        let Some(mut file) = load(home, &name)? else {
-            continue;
+        let mut file = match load(home, &name) {
+            Ok(Some(f)) => f,
+            Ok(None) => continue,
+            Err(_) => {
+                out.unreadable.push(name);
+                continue;
+            }
         };
         let before = file.picks.clone();
         file.picks.picked.retain(|p| p != id);
         file.picks.excluded.retain(|p| p != id);
         if file.picks != before {
-            save(home, &name, &file)?;
-            updated.push(name);
+            match save(home, &name, &file) {
+                Ok(()) => out.updated.push(name),
+                Err(_) => out.unreadable.push(name),
+            }
         }
     }
-    Ok(updated)
+    Ok(out)
 }
 
 /// The sandboxes whose skills include `id`: picked, or a default
@@ -342,6 +385,424 @@ pub fn usage(home: &Path, entries: &[SkillEntry], id: &str) -> Vec<String> {
             })
         })
         .collect()
+}
+
+// ── Apply ─────────────────────────────────────────────────────────────────
+
+/// The agent name the desktop's deploy plan uses (`config.agent` unset:
+/// `nanosb_host::agent::resolved_or_default`).
+const PLAN_AGENT_NAME: &str = "default";
+
+/// The agent a sandbox's skill files are generated for, as its create did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub agent_type: AgentType,
+    /// The agent prompt (a headless request's prompt, else empty): part of
+    /// Goose's and Aider's whole file.
+    pub prompt: String,
+}
+
+impl Target {
+    /// From the sandbox's saved request, else its pane's agent label;
+    /// an agent that is not known (a custom image) is Claude, as the
+    /// deploy plan's default.
+    pub fn of(req: Option<&NewAgentReq>, agent_label: Option<&str>) -> Self {
+        let agent = req.map(|r| r.agent.as_str()).or(agent_label);
+        Self {
+            agent_type: agent
+                .and_then(|a| a.parse::<AgentType>().ok())
+                .unwrap_or(AgentType::Claude),
+            prompt: req
+                .and_then(|r| r.headless_prompt.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The skill-bearing files for `skills`: (path relative to `state/`,
+    /// content), sorted by path.
+    fn files(&self, skills: &[SkillDef]) -> Vec<(String, Vec<u8>)> {
+        let all =
+            SkillsGenerator::generate_all(skills, &self.agent_type, PLAN_AGENT_NAME, &self.prompt);
+        let mut out: Vec<(String, Vec<u8>)> = skill_paths(&all)
+            .into_iter()
+            .filter_map(|f| {
+                sandbox::deploy::merged_config_path(&f.relative_path).map(|p| (p, f.content))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out.dedup_by(|a, b| a.0 == b.0);
+        out
+    }
+
+    /// Whether the agent gets skill files at all (the oh-my agents don't).
+    pub fn supported(&self) -> bool {
+        !self.files(&[probe_skill()]).is_empty()
+    }
+}
+
+fn probe_skill() -> SkillDef {
+    SkillDef {
+        name: PROBE.into(),
+        description: String::new(),
+        content: String::new(),
+        version: String::new(),
+        tags: Vec::new(),
+        when_to_use: String::new(),
+        allowed_tools: Vec::new(),
+        user_invocable: None,
+        paths: Vec::new(),
+    }
+}
+
+const PROBE: &str = "x";
+
+/// What [`apply`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ApplyResult {
+    /// Files written (each rewritten, changed or not).
+    pub written: u32,
+    /// Files deleted (written before, no longer produced).
+    pub removed: u32,
+    /// The sandbox runs: its agent loads them after a restart.
+    pub running: bool,
+}
+
+/// A sandbox's skills for its side panel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxSkillsView {
+    pub sandbox: String,
+    /// Created or imported in the app (as `SandboxEnv.managed`): its
+    /// skills can be changed. Others show `readonly_files`.
+    pub managed: bool,
+    /// Its agent gets skill files (`false` for the oh-my agents).
+    pub supported: bool,
+    /// The store skills it uses now (defaults not excluded + picked).
+    pub effective: Vec<SkillEntry>,
+    pub picks: EntryPicks,
+    /// Skills whose pick or content differs from what was applied.
+    pub pending_changes: u32,
+    /// Applied while it ran; not restarted since.
+    pub restart_pending: bool,
+    /// An unmanaged sandbox's skill files under its agent's skills folder
+    /// in `state/` (names only).
+    pub readonly_files: Vec<String>,
+}
+
+/// Whether `rel` is a whole file Apply rewrites but never deletes.
+fn is_whole_file(rel: &str) -> bool {
+    rel == ".config_goose/.goosehints" || rel == ".aider/CONVENTIONS.md"
+}
+
+/// `rel` under `state`, refused (`Conflict`, naming it) unless it is a
+/// plain relative path (no `..`, `.`, root) and no folder on the way
+/// (`state` included) is a link: the guest can write `state/`, and a link
+/// there must not lead the app's writes or deletes out of it.
+fn inside(state: &Path, rel: &str) -> Result<PathBuf, ApiError> {
+    use std::path::Component;
+    let refused = |why: &str| {
+        conflict(format!(
+            "{rel} {why}, so the sandbox's skills were not changed. Recreate the sandbox to start from clean files."
+        ))
+    };
+    let p = Path::new(rel);
+    if rel.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(refused("is not a path inside the sandbox's state folder"));
+    }
+    let mut cur = state.to_path_buf();
+    let folders: Vec<_> = p
+        .parent()
+        .map(|d| d.components().collect())
+        .unwrap_or_default();
+    for (i, c) in std::iter::once(None)
+        .chain(folders.into_iter().map(Some))
+        .enumerate()
+    {
+        if let Some(c) = c {
+            cur.push(c);
+        }
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                let shown = if i == 0 {
+                    "state".to_string()
+                } else {
+                    cur.strip_prefix(state)
+                        .unwrap_or(&cur)
+                        .display()
+                        .to_string()
+                };
+                return Err(conflict(format!(
+                    "{shown} in the sandbox's state folder is a link, so {rel} was not written or deleted. Recreate the sandbox to start from clean files."
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(conflict(format!("could not check {rel}: {e}"))),
+        }
+    }
+    Ok(state.join(p))
+}
+
+fn write_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    write_atomic(file, bytes)
+}
+
+/// Delete `rel` (gone already is fine) and, for a `<x>/skills/<name>/SKILL.md`,
+/// its folder when that is now empty.
+fn remove(state: &Path, rel: &str) -> Result<(), ApiError> {
+    let file = inside(state, rel)?;
+    match std::fs::remove_file(&file) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(conflict(format!("could not delete {rel}: {e}"))),
+    }
+    if rel.ends_with("/SKILL.md") && rel.contains("/skills/") {
+        if let Some(dir) = file.parent() {
+            // Only an empty folder goes; anything else in it stays.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    Ok(())
+}
+
+/// `a` ∪ `b`, sorted.
+fn union(a: &[String], b: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = a.iter().chain(b).cloned().collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Of `previous` (a record's `written`), the paths `now` does not list,
+/// whole files excepted.
+fn stale(previous: &[String], now: &[String]) -> Vec<String> {
+    previous
+        .iter()
+        .filter(|p| !now.contains(p) && !is_whole_file(p))
+        .cloned()
+        .collect()
+}
+
+/// Apply `picks` to `sandbox` (its folder `sandbox_dir`) for `target`: see
+/// the module doc. `running`: the sandbox runs now (`restart_pending`).
+/// A file that can't be read is replaced: the paths it listed can't be
+/// known, so none of them is deleted.
+#[allow(clippy::too_many_arguments)]
+pub fn apply(
+    home: &Path,
+    sandbox_dir: &Path,
+    sandbox: &str,
+    entries: &[SkillEntry],
+    picks: &EntryPicks,
+    target: &Target,
+    running: bool,
+    now_ms: u64,
+) -> Result<ApplyResult, ApiError> {
+    let _g = guard();
+    let old = load(home, sandbox).ok().flatten().unwrap_or_default();
+    let resolved = resolve(home, entries, picks)?;
+    let applied_hashes: BTreeMap<String, String> = resolved
+        .iter()
+        .map(|(e, _)| (e.id.clone(), e.content_hash.clone()))
+        .collect();
+    let skills: Vec<SkillDef> = resolved.into_iter().map(|(_, def)| def).collect();
+    let state = sandbox_dir.join("state");
+    let files = target.files(&skills);
+    let produced: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let to_remove = stale(&old.written, &produced);
+    // Every path is checked before anything changes.
+    let mut targets = Vec::with_capacity(files.len());
+    for (rel, bytes) in &files {
+        targets.push((inside(&state, rel)?, rel, bytes));
+    }
+    for rel in &to_remove {
+        inside(&state, rel)?;
+    }
+    let keep_listed = |written: Vec<String>| SandboxSkills {
+        written,
+        ..old.clone()
+    };
+    let mut done: Vec<String> = Vec::new();
+    for (file, rel, bytes) in targets {
+        if let Err(e) = write_file(&file, bytes) {
+            save(home, sandbox, &keep_listed(union(&old.written, &done)))?;
+            return Err(conflict(format!("could not write {rel}: {e}")));
+        }
+        done.push(rel.clone());
+    }
+    // Every file is written: the old ones are listed until deleted.
+    save(home, sandbox, &keep_listed(union(&old.written, &produced)))?;
+    for (i, rel) in to_remove.iter().enumerate() {
+        if let Err(e) = remove(&state, rel) {
+            save(
+                home,
+                sandbox,
+                &keep_listed(union(&produced, &to_remove[i..])),
+            )?;
+            return Err(e);
+        }
+    }
+    let kept: Vec<String> = old
+        .written
+        .iter()
+        .filter(|p| is_whole_file(p))
+        .cloned()
+        .collect();
+    save(
+        home,
+        sandbox,
+        &SandboxSkills {
+            version: SANDBOX_SKILLS_VERSION,
+            picks: picks.clone(),
+            written: union(&produced, &kept),
+            applied_hashes,
+            restart_pending: running,
+            applied_ms: now_ms,
+        },
+    )?;
+    Ok(ApplyResult {
+        written: u32::try_from(produced.len()).unwrap_or(u32::MAX),
+        removed: u32::try_from(to_remove.len()).unwrap_or(u32::MAX),
+        running,
+    })
+}
+
+/// After a recreate of `sandbox` (`state/` kept) created with `record`
+/// ([`prepare_create`]): delete the files of the previous record
+/// (`previous`, its `written`) that it no longer produces, then save
+/// `record`, applied at `now_ms`. A path that can't be deleted stays
+/// listed and the first error is returned (after the save).
+pub fn finish_recreate(
+    home: &Path,
+    sandbox_dir: &Path,
+    sandbox: &str,
+    previous: &[String],
+    record: SandboxSkills,
+    now_ms: u64,
+) -> Result<(), ApiError> {
+    let _g = guard();
+    let state = sandbox_dir.join("state");
+    let mut kept = Vec::new();
+    let mut first = None;
+    for rel in stale(previous, &record.written) {
+        if let Err(e) = remove(&state, &rel) {
+            kept.push(rel);
+            first.get_or_insert(e);
+        }
+    }
+    let written = union(&record.written, &kept);
+    save(
+        home,
+        sandbox,
+        &SandboxSkills {
+            written,
+            applied_ms: now_ms,
+            restart_pending: false,
+            ..record
+        },
+    )?;
+    first.map_or(Ok(()), Err)
+}
+
+/// `sandbox` started (or restarted) from a request made at `started_ms`:
+/// a pending restart applied before then is done. `true` when it cleared
+/// one.
+pub fn mark_started(home: &Path, sandbox: &str, started_ms: u64) -> Result<bool, ApiError> {
+    let _g = guard();
+    let Some(mut file) = load(home, sandbox)? else {
+        return Ok(false);
+    };
+    if !file.restart_pending || started_ms < file.applied_ms {
+        return Ok(false);
+    }
+    file.restart_pending = false;
+    save(home, sandbox, &file)?;
+    Ok(true)
+}
+
+/// The skill folders of `target`'s agent under `state`: the names of the
+/// skills in them (`<root>/<name>/SKILL.md`; Cursor: its rule files but
+/// the app's prompt rule), sorted.
+fn skill_files_in(state: &Path, target: &Target) -> Vec<String> {
+    let mut out = Vec::new();
+    for (rel, _) in target.files(&[probe_skill()]) {
+        let dir_form = format!("/{PROBE}/SKILL.md");
+        if let Some(root) = rel.strip_suffix(&dir_form) {
+            let Ok(entries) = std::fs::read_dir(state.join(root)) else {
+                continue;
+            };
+            out.extend(entries.flatten().filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                e.path().join("SKILL.md").is_file().then_some(name)
+            }));
+        } else if let Some(root) = rel.strip_suffix(&format!("/nanosb-{PROBE}.mdc")) {
+            let Ok(entries) = std::fs::read_dir(state.join(root)) else {
+                continue;
+            };
+            out.extend(entries.flatten().filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name.ends_with(".mdc") && name != "nanosandbox-agent.mdc").then_some(name)
+            }));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `sandbox`'s skills for its panel. `managed`: created or imported in
+/// the app (its picks can change); else its skill files are listed
+/// read-only. A file that can't be read is an error.
+pub fn view(
+    home: &Path,
+    sandbox_dir: &Path,
+    sandbox: &str,
+    entries: &[SkillEntry],
+    managed: bool,
+    target: &Target,
+) -> Result<SandboxSkillsView, ApiError> {
+    path(home, sandbox)?;
+    let supported = target.supported();
+    if !managed {
+        return Ok(SandboxSkillsView {
+            sandbox: sandbox.to_string(),
+            managed,
+            supported,
+            effective: Vec::new(),
+            picks: EntryPicks::default(),
+            pending_changes: 0,
+            restart_pending: false,
+            readonly_files: skill_files_in(&sandbox_dir.join("state"), target),
+        });
+    }
+    let file = load(home, sandbox)?.unwrap_or_default();
+    let effective: Vec<SkillEntry> = skill_store::effective(entries, &file.picks)
+        .into_iter()
+        .cloned()
+        .collect();
+    let changed = effective
+        .iter()
+        .filter(|e| file.applied_hashes.get(&e.id) != Some(&e.content_hash))
+        .count();
+    let dropped = file
+        .applied_hashes
+        .keys()
+        .filter(|id| !effective.iter().any(|e| &e.id == *id))
+        .count();
+    Ok(SandboxSkillsView {
+        sandbox: sandbox.to_string(),
+        managed,
+        supported,
+        effective,
+        picks: file.picks,
+        pending_changes: u32::try_from(changed + dropped).unwrap_or(u32::MAX),
+        restart_pending: file.restart_pending,
+        readonly_files: Vec::new(),
+    })
 }
 
 #[cfg(test)]

@@ -29,9 +29,9 @@ import type { NsbSkillCatalogs } from "./nsb-skill-catalogs";
 import "./nsb-skill-dialog";
 import type { NsbSkillDialog } from "./nsb-skill-dialog";
 
-/** Column widths (%) of the sketch's Skills table (5i): checkbox, Name, Description, Source, Default, actions. */
 const SANDBOX: Noun = ["sandbox", "sandboxes"];
 
+/** Column widths (%) of the sketch's Skills table (5i): checkbox, Name, Description, Source, Default, actions. */
 export const SKILL_COLUMNS = [2.5, 20, 37.5, 14, 8, 18] as const;
 
 /** What the empty Skills page says. */
@@ -346,9 +346,19 @@ export class NsbSkills extends LitElement {
       body: `${used}Removes ${skill.name} from the store and from the sandboxes that chose it. Running sandboxes keep its files until their skills are applied.`,
       label: "Delete",
       run: async () => {
-        await skillDelete(skill.id);
+        const result = await skillDelete(skill.id);
         this.skills = this.skills.filter((s) => s.id !== skill.id);
-        notify({ tone: "success", title: `${skill.name} deleted`, source: SKILLS_SOURCE });
+        const skipped = result.sandboxes_unreadable;
+        notify(
+          skipped.length === 0
+            ? { tone: "success", title: `${skill.name} deleted`, source: SKILLS_SOURCE }
+            : {
+                tone: "warning",
+                title: `${skill.name} deleted`,
+                detail: `The skills of ${shortList(skipped)} could not be updated: their saved skills file can't be read.`,
+                source: SKILLS_SOURCE
+              }
+        );
       }
     };
   }

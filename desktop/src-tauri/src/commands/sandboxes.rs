@@ -178,6 +178,8 @@ pub(crate) fn run_action(
             // timeout than a call's 30 s.
             let state_of = SupervisorClient::at(dir);
             let before = state_of.read_state().map(|s| s.started_at);
+            // Skills applied before this request load in the run it starts.
+            let asked_ms = super::agents::now_ms();
             let restarter = client
                 .clone()
                 .with_timeout(crate::restart::RESTART_WAIT)
@@ -210,6 +212,18 @@ pub(crate) fn run_action(
                 },
             )?;
             watch_restart_in_background(app, name, before, panes);
+            // The reply comes once it runs again: its pending skills are
+            // loaded (a pane's Start runs this restart too).
+            if let Err(e) = crate::sandbox_skills::mark_started(
+                &nanosb_host::supervisor::nanosb_home(),
+                name,
+                asked_ms,
+            ) {
+                eprintln!(
+                    "nanosb-desktop: could not update the saved skills of {name}: {}",
+                    e.message
+                );
+            }
         }
         // Never a bare `remove`: a sandbox that is not stopped is stopped
         // and waited for first, and its project work saved (crate::remove).
