@@ -172,7 +172,9 @@ is resolved (`..` included) and must stay on the base URL's host.
 
 Entries without a `name` are ignored; anything else is refused when the
 catalog is added. No auth headers are sent. The CLI and TUI resolve
-`sandbox.yml` skills through the built-in catalogs only.
+`sandbox.yml` skills through the built-in catalogs only; the desktop's
+*Import sandbox.yml* maps them to its Skills store, looking a missing name
+up in every switched-on catalog, custom ones included.
 
 ## Docker Images
 

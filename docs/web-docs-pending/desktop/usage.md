@@ -433,6 +433,15 @@ Apply shows a result row per sandbox (failures with the reason) and opens a
 Workspace pane for each one it starts. A file with an invalid entry cannot be
 applied, as with the CLI.
 
+The file's `skills:` come from your **Skills** page: a skill you already
+have of that name is used; otherwise the app looks it up in the catalogs you
+have switched on, downloads it and adds it to the page. The sandbox also
+gets your *Default* skills, and you can change its skills afterwards in its
+sandbox panel like any sandbox made in the app. A name no catalog has
+("Unknown skill: web-research"), or one that can't be downloaded, never
+stops the import: its row says "Skills not added: …" and one notification
+lists them all.
+
 ## Images and Volumes
 
 **Images** lists the shared image cache with the sandboxes using each image,
@@ -536,6 +545,23 @@ rows to delete them at once (see *Bulk delete*).
   sandboxes stop choosing it; a running one keeps its files until its
   skills are applied.
 
+### Where catalogs are fetched from
+
+The built-in catalogs' addresses can be changed with environment variables
+(set them where the app is started; the CLI and TUI read the same ones):
+
+| Variable | What it sets |
+|---|---|
+| `NANOSB_SKILLS_LOCAL_CATALOG_URL` | The *Nanosandbox* catalog's list (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
+| `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | The *Public* catalog's list (default: `https://openskills.space/api/skills`; empty: none) |
+| `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` | Where the *Nanosandbox* catalog's skill files are read from (default: the nanosandbox repository's `registries/` on `raw.githubusercontent.com`) |
+| `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout of each catalog or skill file request, in seconds (default: 10) |
+
+Catalogs and skill files are only fetched over `https://` (`http://` only
+from `localhost` / `127.0.0.1`); a skill under any other address is
+refused. Each catalog's list is kept for 24 hours (after a failed fetch the
+app waits 10 minutes before trying again, unless you press *Refresh*).
+
 A new sandbox gets every **Default** skill, plus the ones it picks in the
 New sandbox sheet's **Skills** group (defaults come ticked; untick one to
 leave it out; *Add skills* adds skills to the store and ticks them). The
@@ -565,8 +591,10 @@ app names the error; the skills it had stay in force, and *Recreate*
 creates the sandbox again with the skills ticked there. When the same
 sandbox's skills are applied in another place (the Sandboxes drawer while
 the Workspace panel has unapplied ticks), the other place shows the new
-skills and says "Skills changed elsewhere — review again". A sandbox started from the TUI, the CLI or a
-`sandbox.yml` shows its skill files read-only ("Set by sandbox.yml").
+skills and says "Skills changed elsewhere — review again". A sandbox started from the TUI or the CLI
+(`nanosb apply` included) shows its skill files read-only ("Set by
+sandbox.yml"); one imported with *Import sandbox.yml* is the app's, so its
+skills can be changed here.
 
 ## Bulk delete
 

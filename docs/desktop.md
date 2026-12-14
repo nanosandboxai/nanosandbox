@@ -1176,7 +1176,11 @@ in-memory store and temp dirs only.
 
 Reusable agent skills, kept like the Secrets and Environment entries
 (`desktop/src-tauri/src/skill_store.rs`; the [Skills page](#skills-page)
-manages them; a new sandbox gets its [skills at create](#skills-at-create); the per-sandbox picker and Apply come later). Each skill is a `settings.json` `skills.entries` item
+manages them; a new sandbox gets its [skills at create](#skills-at-create),
+a running or stopped one changes them in [the sandbox panel](#skills-in-the-sandbox-panel)
+and [Apply](#applying-skills-to-a-sandbox), and
+[Import sandbox.yml](#skills-from-sandboxyml) maps a manifest's `skills:`
+names to it). Each skill is a `settings.json` `skills.entries` item
 `{id, name, description, source, default, content_hash, changed_ms}`:
 
 - **id** — 16 lowercase hex characters from the same generator as the
@@ -1462,8 +1466,8 @@ group uses too. It reads `sandbox_skills_get` and the store
   them. The restart and error dialogs act on the sandbox the Apply ran for
   and close when the panel follows another pane; an Apply that ends after
   the panel moved on only notifies.
-- A sandbox the app did not create lists its skill files read-only, "Set
-  by sandbox.yml". An agent with no skill files (the oh-my agents) says
+- A sandbox the app did not create or import (TUI, CLI, `nanosb apply`)
+  lists its skill files read-only, "Set by sandbox.yml". An agent with no skill files (the oh-my agents) says
   "This agent can't use skills yet" and its boxes and Add skills are off.
 - The section reads the view again when the pane's status changes (a
   restart clears "Restart to load changes") or the Workspace is shown
@@ -1528,6 +1532,45 @@ first, then custom sources in the order added.
   with a settings notice.
 - The CLI/TUI keep resolving `sandbox.yml` skills through the built-ins
   only.
+
+#### Skills from sandbox.yml
+
+[Import sandbox.yml](#import-sandboxyml) resolves registry agents as
+`nanosb apply` does but not an entry's `skills:` names: those map to the
+Skills store (`desktop/src-tauri/src/import.rs` `resolve_registry`,
+`prepare_skills`; `commands/skills.rs` `map_names`), so a name the
+registry does not know never refuses the file (the preview still counts
+the names). At Apply, for every selected entry (all names mapped once):
+
+- a store skill of that name is used, whatever its source;
+- else the switched-on [catalog sources](#skill-catalog-sources) are
+  searched (the cached lists under the usual 24 h / 10 min rules; when no
+  source lists the name, the lists are fetched again once for the whole
+  import) and the first source listing it is downloaded and added to the
+  store, as *Add skills* adds a catalog skill;
+- a name no source lists is "Unknown skill: <name>"; one that can't be
+  downloaded or stored is "<name>: <reason>" ("Catalog unavailable — try
+  again when online" when a source was never fetched).
+
+The mapped skills are the sandbox's picks; it also gets the store's
+defaults, as a new sandbox does. Their stored `SKILL.md` goes into the
+agent config the deploy plan uses (`sandbox_skills::prepare_import`: a
+registry agent's own skills stay, a store skill of the same name replaces
+one), so the files the import writes into `state/` are the store's. The
+sandbox gets a sandbox-skills file, so the app manages its skills from
+then on: *created* → `written` lists the store skills' files (never a
+registry agent's own) and `applied_hashes` their hashes; *recreated* →
+the same, after deleting the previous record's files it no longer writes
+(`finish_recreate`); *started* or *skipped* writes no file, so only the
+picks are saved (they show as changes not applied until Apply). A failed
+entry saves nothing.
+
+None of this fails the import. Each entry's result row lists what it did
+not get (`ImportResult.skill_problems`, also "The list of its skills was
+not saved: …" when the file can't be written), shown in the sheet as
+"Skills not added: …", and one warning notification per import names
+them all ("N skills were not added", `desktop/src/import.ts`
+`skillsNotice`). The Skills page is told when the import added a skill.
 
 #### Secret store
 
@@ -2515,6 +2558,10 @@ apply:
   The pane is *headless* — `nanosb apply` boots the agent as the VM's command
   with no exec PTY — so it follows the sandbox's logs read-only (see
   [Views](#views)); the projects they mount become recent projects.
+- **Skills come from the Skills store.** Each entry's `skills:` names map
+  to store skills (fetched from a catalog source and added when missing);
+  a name that maps to none is listed in its row and in one notification,
+  never failing the import. See [Skills from sandbox.yml](#skills-from-sandboxyml).
 - The app adds the New sandbox labels (`nanosb.agent`, `nanosb.model`,
   `nanosb.project`) so the Sandboxes view shows them. `nanosb.*` labels and
   the env are not part of the config hash (one shared function,
