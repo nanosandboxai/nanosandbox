@@ -151,22 +151,56 @@ pub fn save(home: &Path, sandbox: &str, skills: &SandboxSkills) -> Result<(), Ap
         .map_err(|e| ApiError::internal(format!("could not save {}: {e}", file.display())))
 }
 
-fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Write `file` through a new temp file beside it and a rename. The temp
+/// file has a random name and is opened with `O_CREAT|O_EXCL|O_NOFOLLOW`:
+/// an entry already there (a link planted in a folder the guest can
+/// write) is never opened, let alone followed. A `file` that is a link is
+/// refused, not replaced.
+pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
+    refuse_link(file)?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut tries = 0;
+    let (tmp, mut f) = loop {
+        let suffix = crate::entry_store::random_id(&|_| false)
+            .map_err(|e| std::io::Error::other(e.message))?;
+        let tmp = parent.join(format!(".{name}.{suffix}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)
+        {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
     let result = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        refuse_link(file)?;
         std::fs::rename(&tmp, file)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// An error when `file` is a link.
+fn refuse_link(file: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => Err(std::io::Error::other(format!(
+            "{} is a link; it is not written through",
+            file.display()
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Delete `sandbox`'s file (the sandbox is gone); none is fine.
@@ -292,25 +326,50 @@ pub fn prepare_create(
         agent.skills = skills;
         config.resolved_agent = Some(agent);
     }
-    // The files the deploy plan generates for this agent (its default
-    // agent type, as the plan's).
-    let agent = nanosb_host::agent::resolved_or_default(config);
-    let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
-    let files = sandbox::deploy::SkillsGenerator::generate_all(
-        &agent.skills,
-        &agent_type,
-        &agent.agent_name,
-        &agent.prompt,
-    );
     // Goose's and Aider's whole file is listed without skills too: Apply
     // rewrites it.
-    let written = state_paths(&skill_paths(&files));
+    let written = state_paths(&skill_paths(&plan_skill_files(config)));
     Ok(SandboxSkills {
         picks: picks.clone(),
         written,
         applied_hashes,
         ..SandboxSkills::default()
     })
+}
+
+/// The skill files the deploy plan generates for `config` (its default
+/// agent type, as the plan's).
+fn plan_skill_files(config: &sandbox::AgentSandboxConfig) -> Vec<ConfigFile> {
+    let agent = nanosb_host::agent::resolved_or_default(config);
+    let agent_type = config.agent_type.unwrap_or(sandbox::AgentType::Claude);
+    skill_paths(&SkillsGenerator::generate_all(
+        &agent.skills,
+        &agent_type,
+        &agent.agent_name,
+        &agent.prompt,
+    ))
+}
+
+/// Before a recreate of the sandbox at `sandbox_dir` (its `state/` kept)
+/// writes the skill files of `config` ([`prepare_create`] ran on it): the
+/// create writes them following links, so each must stay inside `state/`
+/// with no link on the way or at the file, and must not be a file the
+/// app did not write (`previous`, the old record's `written`) unless it
+/// has the same bytes. Run it again once the old sandbox stopped (its
+/// guest can't change `state/` then).
+pub fn check_recreate(
+    sandbox_dir: &Path,
+    previous: &[String],
+    config: &sandbox::AgentSandboxConfig,
+) -> Result<(), ApiError> {
+    let state = sandbox_dir.join("state");
+    for f in plan_skill_files(config) {
+        let Some(rel) = sandbox::deploy::merged_config_path(&f.relative_path) else {
+            continue;
+        };
+        check_target(&inside(&state, &rel)?, &rel, &f.content, previous)?;
+    }
+    Ok(())
 }
 
 /// Save `record` ([`prepare_create`]) for the created `sandbox`, applied
@@ -544,11 +603,52 @@ fn inside(state: &Path, rel: &str) -> Result<PathBuf, ApiError> {
     Ok(state.join(p))
 }
 
-fn write_file(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Write `rel` under `state`: its folders are created, then the path is
+/// checked again ([`inside`]: a folder swapped for a link meanwhile is
+/// refused) right before [`write_atomic`].
+fn write_file(state: &Path, rel: &str, bytes: &[u8]) -> Result<(), ApiError> {
+    let file = inside(state, rel)?;
     if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| conflict(format!("could not write {rel}: {e}")))?;
     }
-    write_atomic(file, bytes)
+    let file = inside(state, rel)?;
+    write_atomic(&file, bytes).map_err(|e| conflict(format!("could not write {rel}: {e}")))
+}
+
+/// The store skill a skill path is for (`.claude/skills/<name>/SKILL.md`,
+/// `.cursor/rules/nanosb-<name>.mdc`), else the path.
+fn skill_of(rel: &str) -> &str {
+    let parts: Vec<&str> = rel.split('/').collect();
+    match parts.as_slice() {
+        [.., "skills", name, "SKILL.md"] => name,
+        [.., file] => file
+            .strip_prefix("nanosb-")
+            .and_then(|f| f.strip_suffix(".mdc"))
+            .unwrap_or(rel),
+        [] => rel,
+    }
+}
+
+/// Before anything is written: `rel` (at `file`, generated as `bytes`)
+/// may be written. A link is refused. A file the app did not write
+/// (`written` does not list it) is refused unless it already has exactly
+/// `bytes` (then it is taken back); Goose's and Aider's whole files are
+/// the app's (the deploy plan made them).
+fn check_target(file: &Path, rel: &str, bytes: &[u8], written: &[String]) -> Result<(), ApiError> {
+    match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(conflict(format!("could not check {rel}: {e}"))),
+        Ok(m) if m.file_type().is_symlink() => Err(conflict(format!(
+            "{rel} in the sandbox is a link, so the app does not write it. Remove it or recreate the sandbox."
+        ))),
+        Ok(_) if is_whole_file(rel) || written.iter().any(|w| w == rel) => Ok(()),
+        Ok(m) if m.is_file() && std::fs::read(file).is_ok_and(|b| b == bytes) => Ok(()),
+        Ok(_) => Err(conflict(format!(
+            "Skill {}: {rel} already exists in the sandbox and was not added by the app. Rename the store skill or remove that file, then try again.",
+            skill_of(rel)
+        ))),
+    }
 }
 
 /// Delete `rel` (gone already is fine) and, for a `<x>/skills/<name>/SKILL.md`,
@@ -617,7 +717,8 @@ pub fn apply(
     // Every path is checked before anything changes.
     let mut targets = Vec::with_capacity(files.len());
     for (rel, bytes) in &files {
-        targets.push((inside(&state, rel)?, rel, bytes));
+        check_target(&inside(&state, rel)?, rel, bytes, &old.written)?;
+        targets.push((rel, bytes));
     }
     for rel in &to_remove {
         inside(&state, rel)?;
@@ -627,10 +728,10 @@ pub fn apply(
         ..old.clone()
     };
     let mut done: Vec<String> = Vec::new();
-    for (file, rel, bytes) in targets {
-        if let Err(e) = write_file(&file, bytes) {
+    for (rel, bytes) in targets {
+        if let Err(e) = write_file(&state, rel, bytes) {
             save(home, sandbox, &keep_listed(union(&old.written, &done)))?;
-            return Err(conflict(format!("could not write {rel}: {e}")));
+            return Err(e);
         }
         done.push(rel.clone());
     }
@@ -779,7 +880,20 @@ pub fn view(
             readonly_files: skill_files_in(&sandbox_dir.join("state"), target),
         });
     }
-    let file = load(home, sandbox)?.unwrap_or_default();
+    let mut file = load(home, sandbox)?.unwrap_or_default();
+    // A start since the Apply (in the app or not: the TUI, the CLI, a start
+    // while the app was closed) loaded the files.
+    if file.restart_pending {
+        let started =
+            nanosb_host::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf())
+                .read_state()
+                .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at));
+        if let Some(ms) = started {
+            if mark_started(home, sandbox, ms)? {
+                file.restart_pending = false;
+            }
+        }
+    }
     let effective: Vec<SkillEntry> = skill_store::effective(entries, &file.picks)
         .into_iter()
         .cloned()

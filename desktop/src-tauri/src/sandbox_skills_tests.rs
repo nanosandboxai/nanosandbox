@@ -653,10 +653,11 @@ fn apply_error_keeps_manifest_complete() {
     let zz = add(&settings, home, "zz", false);
     let old_picks = picks(&[&review.id], &[]);
     let dir = created(home, &settings, "claude", "sb", &old_picks);
-    // zz's file can't be written: a folder (with content) is in its way.
-    let blocker = dir.join("state/.claude/skills/zz/SKILL.md/keep");
-    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
-    std::fs::write(&blocker, "x").unwrap();
+    // zz's file can't be written: its folder is read-only.
+    use std::os::unix::fs::PermissionsExt;
+    let blocked = dir.join("state/.claude/skills/zz");
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     let err = apply(
         home,
@@ -692,7 +693,8 @@ fn apply_error_keeps_manifest_complete() {
     assert!(dir
         .join("state/.claude/skills/code-review/SKILL.md")
         .is_file());
-    assert!(blocker.is_file());
+    assert_eq!(std::fs::read_dir(&blocked).unwrap().count(), 0);
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[test]
@@ -874,4 +876,208 @@ fn a_damaged_file_on_recreate_says_what_to_do() {
     .unwrap();
     assert_eq!(r.removed, 0);
     assert_eq!(load(home, "sb").unwrap().unwrap().applied_ms, 3);
+}
+
+// ── Fix round: links, foreign files, starts outside the app ─────────────
+
+#[test]
+fn a_planted_link_at_the_temp_or_target_path_is_never_followed() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "claude", "sb", &EntryPicks::default());
+    let outside = home.join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    let folder = dir.join("state/.claude/skills/tdd");
+    std::fs::create_dir_all(&folder).unwrap();
+    // The temp name an earlier build used (`.<name>.<pid>.tmp`).
+    let old_tmp = folder.join(format!(".SKILL.md.{}.tmp", std::process::id()));
+    std::os::unix::fs::symlink(&outside, &old_tmp).unwrap();
+    let entries = skill_store::list(&settings);
+    let p = picks(&[&tdd.id], &[]);
+    apply(home, &dir, "sb", &entries, &p, &claude(), false, 1).unwrap();
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    let written = folder.join("SKILL.md");
+    assert!(!std::fs::symlink_metadata(&written)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // The target itself replaced by a link: refused, naming it.
+    std::fs::remove_file(&written).unwrap();
+    std::os::unix::fs::symlink(&outside, &written).unwrap();
+    let err = apply(home, &dir, "sb", &entries, &p, &claude(), false, 2).unwrap_err();
+    assert!(
+        err.message.contains(".claude/skills/tdd/SKILL.md"),
+        "{}",
+        err.message
+    );
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    assert_eq!(load(home, "sb").unwrap().unwrap().applied_ms, 1);
+}
+
+#[test]
+fn write_atomic_refuses_a_link_at_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    std::fs::write(&outside, "keep").unwrap();
+    let target = root.path().join("t");
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+    assert!(write_atomic(&target, b"new").is_err());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+    // No temp file is left behind.
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn apply_refuses_a_skill_the_sandbox_already_has() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let aa = add(&settings, home, "aa", false);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "claude", "sb", &EntryPicks::default());
+    let mine = dir.join("state/.claude/skills/tdd/SKILL.md");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, "mine").unwrap();
+    let before = load(home, "sb").unwrap().unwrap();
+    let err = apply(
+        home,
+        &dir,
+        "sb",
+        &skill_store::list(&settings),
+        &picks(&[&aa.id, &tdd.id], &[]),
+        &claude(),
+        false,
+        5,
+    )
+    .unwrap_err();
+    assert!(
+        err.message.contains(
+            ".claude/skills/tdd/SKILL.md already exists in the sandbox and was not added by the app"
+        ),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("tdd"), "{}", err.message);
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    // Nothing was written, the record is unchanged.
+    assert!(!dir.join("state/.claude/skills/aa").exists());
+    assert_eq!(load(home, "sb").unwrap().unwrap(), before);
+}
+
+#[test]
+fn apply_adopts_an_identical_file_it_did_not_list() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let p = picks(&[&tdd.id], &[]);
+    let dir = created(home, &settings, "claude", "sb", &p);
+    // The record lost its list (a replaced file): the app's own file has
+    // exactly the bytes Apply makes, so it is taken back.
+    save(home, "sb", &SandboxSkills::default()).unwrap();
+    let r = apply(
+        home,
+        &dir,
+        "sb",
+        &skill_store::list(&settings),
+        &p,
+        &claude(),
+        false,
+        6,
+    )
+    .unwrap();
+    assert_eq!(r.written, 1);
+    assert_eq!(
+        load(home, "sb").unwrap().unwrap().written,
+        [".claude/skills/tdd/SKILL.md"]
+    );
+}
+
+#[test]
+fn recreate_refuses_a_foreign_skill_or_a_link() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let review = add(&settings, home, "code-review", false);
+    let dir = created(home, &settings, "claude", "sb", &picks(&[&tdd.id], &[]));
+    let previous = load(home, "sb").unwrap().unwrap().written;
+    let p = picks(&[&tdd.id, &review.id], &[]);
+    let config = |p: &EntryPicks| {
+        let mut config = prepared_config("claude", "sb", p.clone());
+        prepare_create(home, &skill_store::list(&settings), p, &mut config).unwrap();
+        config
+    };
+    // Its own files, and a new skill with no file yet: fine.
+    check_recreate(&dir, &previous, &config(&p)).unwrap();
+    // The sandbox's own code-review skill: refused, naming it.
+    let mine = dir.join("state/.claude/skills/code-review/SKILL.md");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, "mine").unwrap();
+    let err = check_recreate(&dir, &previous, &config(&p)).unwrap_err();
+    assert!(
+        err.message
+            .contains(".claude/skills/code-review/SKILL.md already exists in the sandbox"),
+        "{}",
+        err.message
+    );
+    std::fs::remove_file(&mine).unwrap();
+    // A listed file replaced by a link: refused (the create writes through
+    // links).
+    let outside = home.join("outside.txt");
+    std::fs::write(&outside, "keep").unwrap();
+    let tdd_file = dir.join("state/.claude/skills/tdd/SKILL.md");
+    std::fs::remove_file(&tdd_file).unwrap();
+    std::os::unix::fs::symlink(&outside, &tdd_file).unwrap();
+    let err = check_recreate(&dir, &previous, &config(&p)).unwrap_err();
+    assert!(err.message.contains("is a link"), "{}", err.message);
+}
+
+#[test]
+fn view_clears_restart_pending_after_a_start_outside_the_app() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let dir = home.join("sandboxes/sb");
+    std::fs::create_dir_all(&dir).unwrap();
+    let applied_ms = 1_700_000_000_000u64;
+    save(
+        home,
+        "sb",
+        &SandboxSkills {
+            restart_pending: true,
+            applied_ms,
+            ..SandboxSkills::default()
+        },
+    )
+    .unwrap();
+    let state = |at: &str| {
+        let json = format!(
+            r#"{{"sandbox_name":"sb","state":"running","pid":null,"exit_code":null,"started_at":"{at}","config_hash":"h"}}"#
+        );
+        std::fs::write(dir.join("state.json"), json).unwrap();
+    };
+    let rfc = |ms: u64| {
+        chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap())
+            .unwrap()
+            .to_rfc3339()
+    };
+    // Started before the Apply: still owed.
+    state(&rfc(applied_ms - 5_000));
+    assert!(
+        view(home, &dir, "sb", &[], true, &claude())
+            .unwrap()
+            .restart_pending
+    );
+    assert!(load(home, "sb").unwrap().unwrap().restart_pending);
+    // Started after it (the TUI, the CLI, a start while the app was closed).
+    state(&rfc(applied_ms + 5_000));
+    assert!(
+        !view(home, &dir, "sb", &[], true, &claude())
+            .unwrap()
+            .restart_pending
+    );
+    assert!(!load(home, "sb").unwrap().unwrap().restart_pending);
 }

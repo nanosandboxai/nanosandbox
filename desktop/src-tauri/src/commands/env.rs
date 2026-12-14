@@ -413,6 +413,17 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         )?),
         None => None,
     };
+    // The create writes the skill files into the kept state/ following
+    // links: refused up front when one would land on a link or on a skill
+    // the sandbox has of its own.
+    let sandbox_dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let check_skills = |prepared: &Prepared| match &saved_skills {
+        Some(_) => {
+            crate::sandbox_skills::check_recreate(&sandbox_dir, &previous_written, &prepared.config)
+        }
+        None => Ok(()),
+    };
+    check_skills(&prepared)?;
     // The new clone starts where the old one's work was saved: each
     // sub-repo of a multi-repo project on its own recorded branch.
     prepared.resume_branch = true;
@@ -473,7 +484,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // already saved). The host setup refuses too, so in the short window
     // left after this check a change only fails the create, never resumes
     // a guessed branch.
-    if let Err(e) = recheck_after_stop(&req, &prepared) {
+    // Checked again now its guest can't change state/ any more.
+    if let Err(e) = recheck_after_stop(&req, &prepared).and_then(|()| check_skills(&prepared)) {
         let msg = format!("{} {AFTER_STOP_NOTE}", e.message);
         if let Some(p) = &pane {
             ws.set_status(p.id, crate::store::PaneStatus::Error { msg: msg.clone() });

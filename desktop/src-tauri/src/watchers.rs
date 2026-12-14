@@ -70,7 +70,7 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
 
 /// `started_at` is an RFC 3339 timestamp (`chrono::Utc::now().to_rfc3339()` in
 /// the supervisor); anything else (e.g. `"now"`) is unknown.
-fn parse_started_at_ms(s: &str) -> Option<u64> {
+pub(crate) fn parse_started_at_ms(s: &str) -> Option<u64> {
     let ts = chrono::DateTime::parse_from_rfc3339(s)
         .ok()?
         .timestamp_millis();

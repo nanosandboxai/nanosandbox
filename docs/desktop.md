@@ -1358,7 +1358,10 @@ skill files (`sandbox_skills::skill_paths`: `*/skills/<name>/SKILL.md`,
 relative to `state/`, and `applied_hashes` each skill's `content_hash`.
 Goose's and Aider's whole file is listed even with no skills (Apply
 rewrites it). A Retry saves the same; a recreate of a sandbox with a file
-uses its saved picks with the store's current content, and then deletes
+uses its saved picks with the store's current content (refused, before
+and again after the old sandbox stops, when a skill file would land on a
+link or on a skill the sandbox has of its own: the create writes through
+links; `sandbox_skills::check_recreate`), and then deletes
 the files of the previous `written` it no longer produces from the kept
 `state/` folder (`sandbox_skills::finish_recreate`), so skills that were
 un-picked don't linger; a path it can't delete stays listed and is named in
@@ -1393,8 +1396,14 @@ path of the previous `written` that is no longer produced is deleted
 ever deleted, so an agent's or the user's own skills there stay; Goose's
 `.goosehints` and Aider's `CONVENTIONS.md` are rewritten without skills
 too and never deleted. Every path must stay inside `state/`: a `..` path
-or a link among its folders (the guest can write `state/`) refuses the
-Apply before anything changes. A write or delete error stops it and names
+or a link among its folders or at the file (the guest can write `state/`)
+refuses the Apply before anything changes, and each write goes through a
+temp file with a random name opened `O_CREAT|O_EXCL|O_NOFOLLOW`, the path
+checked again after its folders are created. A skill file that already
+exists but is not in `written` is refused up front ("Skill <name>: <path>
+already exists in the sandbox and was not added by the app. …") unless it
+already has exactly the bytes Apply would write (then it is taken back);
+Goose's and Aider's whole files are the app's. A write or delete error stops it and names
 the path; the file then keeps its old record plus the paths already
 written, so nothing the app wrote is left unlisted (the panel offers
 Recreate). A file that can't be read is replaced (none of the paths it
@@ -1406,7 +1415,9 @@ asks before restarting); a stopped sandbox just loads the files on its
 next start. The pending restart is cleared once a restart or Start (a
 pane's Start runs the same restart) requested at or after `applied_ms`
 brings it back (`sandbox_skills::mark_started`, in
-`commands/sandboxes.rs` `run_action`).
+`commands/sandboxes.rs` `run_action`), and by `sandbox_skills_get` when
+the sandbox's `state.json` `started_at` is at or after `applied_ms` (a
+start in the TUI, the CLI or while the app was closed).
 
 #### Skill catalog sources
 
