@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sandbox::AgentsRegistryClient;
@@ -7,6 +8,7 @@ use super::*;
 use crate::skill_store::{self, SkillInput, SkillSource};
 
 const HOUR_MS: u64 = 3_600_000;
+const MIN_MS: u64 = 60_000;
 const NOW: u64 = 1_000 * HOUR_MS;
 
 type Routes = Arc<Mutex<Vec<(String, String)>>>;
@@ -14,6 +16,11 @@ type Routes = Arc<Mutex<Vec<(String, String)>>>;
 /// Serve `routes` (path -> body, changeable while it runs) on localhost;
 /// 404 for anything else.
 fn serve(routes: Routes) -> String {
+    serve_counted(routes, Arc::new(AtomicUsize::new(0)))
+}
+
+/// [`serve`], counting requests for the catalog lists in `hits`.
+fn serve_counted(routes: Routes, hits: Arc<AtomicUsize>) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -24,6 +31,9 @@ fn serve(routes: Routes) -> String {
             let n = stream.read(&mut buf).unwrap_or(0);
             let req = String::from_utf8_lossy(&buf[..n]);
             let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+            if path.ends_with("local.json") || path.ends_with("public.json") {
+                hits.fetch_add(1, Ordering::SeqCst);
+            }
             let found = routes
                 .lock()
                 .unwrap()
@@ -232,10 +242,21 @@ fn catalog_offline_returns_cache_flag() {
     assert!(none.offline);
     assert!(none.items.is_empty());
     assert_eq!(none.fetched_ms, 0);
-    assert!(!catalog_file(home).exists());
+    // A catalog add then says the catalog can't be reached.
+    let out = add(
+        &settings,
+        home,
+        &client(&dead),
+        vec![catalog_item("alpha")],
+        NOW,
+    );
+    assert_eq!(
+        out[0].error.as_deref(),
+        Some("Catalog unavailable — try again when online")
+    );
 
     let base = serve(routes(&["alpha"], &[]));
-    catalog(&settings, home, &client(&base), false, NOW);
+    catalog(&settings, home, &client(&base), true, NOW);
     // Refresh while offline: the cached list, with its date.
     let off = catalog(&settings, home, &client(&dead), true, NOW + HOUR_MS);
     assert!(off.offline);
@@ -420,4 +441,110 @@ fn detail_and_delete() {
     let res = delete(&settings, home, &e.id).unwrap();
     assert!(res.sandboxes_updated.is_empty());
     assert!(detail(&settings, home, &e.id).is_err());
+}
+
+/// The hosted nanosandbox catalog with `local`, the public one with
+/// `public` (metadata only).
+fn two_catalogs(local: &[&str], public: &[&str]) -> Routes {
+    let r = routes(local, &[]);
+    let items: Vec<String> = public
+        .iter()
+        .map(|n| {
+            format!(r#"{{"name":"{n}","description":"p","sourceUrl":"https://example.test/{n}"}}"#)
+        })
+        .collect();
+    set(&r, "/public.json", Some(format!("[{}]", items.join(","))));
+    r
+}
+
+/// Serve `body` at `path` (`None`: 404).
+fn set(r: &Routes, path: &str, body: Option<String>) {
+    let mut r = r.lock().unwrap();
+    r.retain(|(p, _)| p != path);
+    if let Some(b) = body {
+        r.push((path.to_string(), b));
+    }
+}
+
+fn names(list: &CatalogList) -> Vec<(String, String)> {
+    list.items
+        .iter()
+        .map(|i| (i.name.clone(), i.source.clone()))
+        .collect()
+}
+
+#[test]
+fn catalog_partial_failure_merges_cached_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = two_catalogs(&["alpha"], &["pub-one"]);
+    let c = client(&serve(r.clone()));
+    let first = catalog(&settings, home, &c, false, NOW);
+    assert!(!first.offline);
+
+    // The public catalog fails; the nanosandbox one has a new skill.
+    set(&r, "/public.json", None);
+    let local = r#"[{"name":"alpha","description":"a","path":"skills/alpha.md"},
+        {"name":"beta","description":"b","path":"skills/beta.md"}]"#;
+    set(&r, "/local.json", Some(local.to_string()));
+    let merged = catalog(&settings, home, &c, true, NOW + HOUR_MS);
+    assert!(merged.offline);
+    assert_eq!(
+        names(&merged),
+        [
+            ("alpha".to_string(), "nanosandbox".to_string()),
+            ("beta".to_string(), "nanosandbox".to_string()),
+            ("pub-one".to_string(), "public".to_string()),
+        ]
+    );
+    // The merge is cached: within the backoff it comes back as is.
+    let again = catalog(&settings, home, &c, false, NOW + HOUR_MS + MIN_MS);
+    assert!(again.offline);
+    assert_eq!(names(&again), names(&merged));
+
+    // Both answer again: fresh, not offline.
+    set(&r, "/public.json", Some("[]".to_string()));
+    let ok = catalog(&settings, home, &c, true, NOW + 2 * HOUR_MS);
+    assert!(!ok.offline);
+    assert_eq!(ok.fetched_ms, NOW + 2 * HOUR_MS);
+    assert_eq!(ok.items.len(), 2);
+}
+
+#[test]
+fn catalog_failure_backs_off_unless_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let settings = settings_in(home);
+    let r = two_catalogs(&["alpha"], &[]);
+    set(&r, "/public.json", None);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let c = client(&serve_counted(r.clone(), hits.clone()));
+    let n = || hits.load(Ordering::SeqCst);
+
+    let first = catalog(&settings, home, &c, false, NOW);
+    assert!(first.offline);
+    assert_eq!(n(), 2);
+    // Within the backoff: no fetch for a list, an add or an update.
+    let list = catalog(&settings, home, &c, false, NOW + 5 * MIN_MS);
+    assert!(list.offline);
+    assert_eq!(list.items.len(), 1);
+    let out = add(
+        &settings,
+        home,
+        &c,
+        vec![catalog_item("alpha")],
+        NOW + 6 * MIN_MS,
+    );
+    let id = out[0].ok.as_ref().expect("added from the cache").id.clone();
+    update(&settings, home, &c, &id, NOW + 7 * MIN_MS).unwrap();
+    assert_eq!(n(), 2);
+    // Refresh always tries.
+    catalog(&settings, home, &c, true, NOW + 8 * MIN_MS);
+    assert_eq!(n(), 4);
+    // After the backoff a plain list tries again.
+    catalog(&settings, home, &c, false, NOW + 8 * MIN_MS + 9 * MIN_MS);
+    assert_eq!(n(), 4);
+    catalog(&settings, home, &c, false, NOW + 8 * MIN_MS + 11 * MIN_MS);
+    assert_eq!(n(), 6);
 }

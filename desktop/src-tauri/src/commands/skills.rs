@@ -3,11 +3,13 @@
 //! at once (catalog, installed, file), import scans and catalog updates.
 //!
 //! **Catalog cache.** `$NANOSB_HOME/desktop/skills-catalog.json`
-//! (`{ fetched_ms, items, updates }`) holds the merged catalog
+//! (`{ fetched_ms, failed_ms, items, updates }`) holds the merged catalog
 //! ([`AgentsRegistryClient::list_catalog_with_errors`]). It is used while
 //! younger than [`CATALOG_MAX_AGE_MS`], else fetched again; Refresh always
-//! fetches. When a fetch fails the cached list is returned with
-//! `offline: true` (and its own `fetched_ms`). `updates` maps an installed
+//! fetches. When a catalog fails, the catalogs that answered are merged
+//! with the failed one's cached items and returned with `offline: true`;
+//! `failed_ms` records the attempt, and for [`CATALOG_RETRY_MS`] after it
+//! calls without Refresh use the cache. `updates` maps an installed
 //! catalog skill's id to the hash its catalog content had at the last
 //! Refresh: only a Refresh downloads every installed catalog skill, and an
 //! update is available while that hash differs from the stored one.
@@ -33,6 +35,10 @@ pub const CATALOG_FILE: &str = "skills-catalog.json";
 
 /// How long the cached catalog is used before it is fetched again (24 h).
 pub const CATALOG_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// After a failed fetch, how long calls without `refresh` use the cache
+/// instead of trying again (10 min).
+pub const CATALOG_RETRY_MS: u64 = 10 * 60 * 1000;
 
 /// A skill as the editor shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -137,7 +143,10 @@ pub fn catalog_file(home: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct CatalogCache {
+    /// The last fetch every catalog answered (0: never).
     fetched_ms: u64,
+    /// The last fetch some catalog failed (0: none since `fetched_ms`).
+    failed_ms: u64,
     items: Vec<CatalogSkill>,
     /// Installed skill id → the hash its catalog content had at the last
     /// Refresh.
@@ -150,6 +159,7 @@ fn read_cache(home: &Path) -> Option<CatalogCache> {
 }
 
 /// Best effort: a cache that can't be written is fetched again next time.
+/// Callers hold [`cache_lock`].
 fn write_cache(home: &Path, cache: &CatalogCache) {
     let file = catalog_file(home);
     let result = (|| {
@@ -167,39 +177,71 @@ fn write_cache(home: &Path, cache: &CatalogCache) {
 
 /// The catalog list (cached while fresh unless `refresh`) and whether a
 /// fetch failed.
-fn load_catalog(
-    home: &Path,
-    client: &AgentsRegistryClient,
-    refresh: bool,
-    now: u64,
-) -> (CatalogCache, bool) {
-    let cached = read_cache(home);
-    if let Some(c) = &cached {
+fn load_catalog(home: &Path, client: &AgentsRegistryClient, refresh: bool, now: u64) -> Loaded {
+    if let Some(c) = read_cache(home) {
         let fresh = now.saturating_sub(c.fetched_ms) < CATALOG_MAX_AGE_MS;
-        if !refresh && fresh {
-            return (c.clone(), false);
+        let backing_off = now.saturating_sub(c.failed_ms) < CATALOG_RETRY_MS;
+        if !refresh && (fresh || backing_off) {
+            let offline = c.failed_ms > c.fetched_ms;
+            return Loaded {
+                unavailable: offline && c.fetched_ms == 0,
+                cache: c,
+                offline,
+            };
         }
     }
     let (items, errors) = client.list_catalog_with_errors();
-    if errors.is_empty() {
-        let cache = CatalogCache {
+    let _lock = cache_lock();
+    // Read again under the lock: another command may have written it.
+    let cached = read_cache(home);
+    let cache = if errors.is_empty() {
+        CatalogCache {
             fetched_ms: now,
+            failed_ms: 0,
             items,
             updates: cached.map(|c| c.updates).unwrap_or_default(),
-        };
-        write_cache(home, &cache);
-        return (cache, false);
+        }
+    } else {
+        // The catalogs that answered, fresh; the failed ones as cached.
+        let failed: Vec<CatalogSource> = errors.iter().map(|(src, _)| *src).collect();
+        let old = cached.unwrap_or_default();
+        let mut merged = items;
+        let kept: Vec<CatalogSkill> = old
+            .items
+            .into_iter()
+            .filter(|s| failed.contains(&s.source) && !merged.iter().any(|m| m.name == s.name))
+            .collect();
+        merged.extend(kept);
+        CatalogCache {
+            fetched_ms: old.fetched_ms,
+            failed_ms: now,
+            items: merged,
+            updates: old.updates,
+        }
+    };
+    write_cache(home, &cache);
+    let offline = !errors.is_empty();
+    Loaded {
+        unavailable: offline && cache.fetched_ms == 0,
+        cache,
+        offline,
     }
-    match cached {
-        Some(c) => (c, true),
-        None => (
-            CatalogCache {
-                items,
-                ..Default::default()
-            },
-            true,
-        ),
-    }
+}
+
+/// A catalog list as [`load_catalog`] found it.
+struct Loaded {
+    cache: CatalogCache,
+    /// Some catalog failed (now or within the backoff).
+    offline: bool,
+    /// It failed and no full list was ever fetched: a missing name may
+    /// just be unreachable.
+    unavailable: bool,
+}
+
+/// Serializes the cache's read-modify-write (one process: the app).
+fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// `"nanosandbox"` or `"public"`.
@@ -234,7 +276,9 @@ pub fn catalog(
     refresh: bool,
     now: u64,
 ) -> CatalogList {
-    let (mut cache, offline) = load_catalog(home, client, refresh, now);
+    let Loaded {
+        mut cache, offline, ..
+    } = load_catalog(home, client, refresh, now);
     let entries = skill_store::list(settings);
     if refresh && !offline {
         let mut updates = BTreeMap::new();
@@ -258,8 +302,13 @@ pub fn catalog(
                 Err(m) => eprintln!("nanosb-desktop: update check of {}: {m}", e.name),
             }
         }
+        let _lock = cache_lock();
+        // Only `updates` changes: keep what another command wrote.
+        if let Some(mut current) = read_cache(home) {
+            current.updates = updates.clone();
+            write_cache(home, &current);
+        }
         cache.updates = updates;
-        write_cache(home, &cache);
     }
     let items = cache
         .items
@@ -302,16 +351,16 @@ pub fn add(
     items: Vec<AddSkill>,
     now: u64,
 ) -> Vec<AddSkillResult> {
-    let mut catalog: Option<Vec<CatalogSkill>> = None;
+    let mut catalog: Option<Loaded> = None;
     items
         .into_iter()
         .map(|item| {
             let key = item.key();
             let result = match item {
                 AddSkill::Catalog { name } => {
-                    let list = catalog
-                        .get_or_insert_with(|| load_catalog(home, client, false, now).0.items);
-                    add_catalog(settings, home, client, list, &name)
+                    let loaded =
+                        catalog.get_or_insert_with(|| load_catalog(home, client, false, now));
+                    add_catalog(settings, home, client, loaded, &name)
                 }
                 AddSkill::Installed { id } => skill_store::list(settings)
                     .into_iter()
@@ -339,10 +388,10 @@ fn add_catalog(
     settings: &SettingsStore,
     home: &Path,
     client: &AgentsRegistryClient,
-    list: &[CatalogSkill],
+    loaded: &Loaded,
     name: &str,
 ) -> Result<SkillEntry, String> {
-    let skill = list.iter().find(|s| s.name == name);
+    let skill = loaded.cache.items.iter().find(|s| s.name == name);
     if let Some(e) = skill_store::list(settings)
         .into_iter()
         .find(|e| e.name == name)
@@ -359,7 +408,13 @@ fn add_catalog(
             Err(already_installed(name))
         };
     }
-    let skill = skill.ok_or_else(|| format!("Not in the catalog: {name}"))?;
+    let skill = skill.ok_or_else(|| {
+        if loaded.unavailable {
+            "Catalog unavailable — try again when online".to_string()
+        } else {
+            format!("Not in the catalog: {name}")
+        }
+    })?;
     let def = fetch(client, skill)?;
     skill_store::add_def(
         settings,
@@ -496,7 +551,7 @@ pub fn update(
     let cat = entry_catalog(&entry)
         .ok_or_else(|| conflict(format!("{} is not from a catalog", entry.name)))?
         .to_string();
-    let (cache, _) = load_catalog(home, client, false, now);
+    let cache = load_catalog(home, client, false, now).cache;
     let skill = cache
         .items
         .iter()
@@ -557,7 +612,8 @@ fn home() -> PathBuf {
     nanosb_host::supervisor::nanosb_home()
 }
 
-/// Broadcast `settings.json` after a change to the store.
+/// Broadcast `settings.json` after a change to the store (only when one
+/// was made).
 fn settings_changed(app: &AppHandle) {
     super::prefs::emit_settings(app);
 }
@@ -581,7 +637,9 @@ pub async fn skill_get(app: AppHandle, id: String) -> Result<SkillDetail, ApiErr
 pub async fn skill_save(app: AppHandle, input: SkillInput) -> Result<SkillEntry, ApiError> {
     blocking(move || {
         let result = skill_store::save(&app.state::<SettingsStore>(), &home(), input);
-        settings_changed(&app);
+        if result.is_ok() {
+            settings_changed(&app);
+        }
         result
     })
     .await
@@ -592,7 +650,9 @@ pub async fn skill_save(app: AppHandle, input: SkillInput) -> Result<SkillEntry,
 pub async fn skill_delete(app: AppHandle, id: String) -> Result<SkillDeleteResult, ApiError> {
     blocking(move || {
         let result = delete(&app.state::<SettingsStore>(), &home(), &id);
-        settings_changed(&app);
+        if result.is_ok() {
+            settings_changed(&app);
+        }
         result
     })
     .await
@@ -607,7 +667,9 @@ pub async fn skill_set_default(
 ) -> Result<SkillEntry, ApiError> {
     blocking(move || {
         let result = skill_store::set_default(&app.state::<SettingsStore>(), &id, on);
-        settings_changed(&app);
+        if result.is_ok() {
+            settings_changed(&app);
+        }
         result
     })
     .await
@@ -643,7 +705,9 @@ pub async fn skills_add(
             items,
             now_ms(),
         );
-        settings_changed(&app);
+        if out.iter().any(|r| r.ok.is_some()) {
+            settings_changed(&app);
+        }
         Ok(out)
     })
     .await
@@ -669,7 +733,9 @@ pub async fn skill_update(app: AppHandle, id: String) -> Result<SkillEntry, ApiE
             &id,
             now_ms(),
         );
-        settings_changed(&app);
+        if result.is_ok() {
+            settings_changed(&app);
+        }
         result
     })
     .await

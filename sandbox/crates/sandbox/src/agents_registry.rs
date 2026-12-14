@@ -342,10 +342,10 @@ impl AgentsRegistryClient {
         self.list_catalog_with_errors().0
     }
 
-    /// [`list_catalog`](Self::list_catalog) and why each remote catalog
-    /// that could not be fetched or parsed was skipped (empty when every
-    /// configured catalog was read; an empty URL is no catalog).
-    pub fn list_catalog_with_errors(&self) -> (Vec<CatalogSkill>, Vec<String>) {
+    /// [`list_catalog`](Self::list_catalog) and, for each remote catalog
+    /// that could not be fetched or parsed, which one and why (empty when
+    /// every configured catalog was read; an empty URL is no catalog).
+    pub fn list_catalog_with_errors(&self) -> (Vec<CatalogSkill>, Vec<(CatalogSource, String)>) {
         let (remote, errors) = self.load_remote_skill_catalog_checked();
         let mut seen = std::collections::HashSet::new();
         // Local index names first, then remote names in catalog order; each
@@ -534,7 +534,9 @@ impl AgentsRegistryClient {
     /// The hosted nanosandbox catalog then the public one, and one message
     /// per catalog that could not be fetched or parsed (each is also
     /// logged). An empty URL is skipped without an error.
-    fn load_remote_skill_catalog_checked(&self) -> (Vec<SkillCatalogEntry>, Vec<String>) {
+    fn load_remote_skill_catalog_checked(
+        &self,
+    ) -> (Vec<SkillCatalogEntry>, Vec<(CatalogSource, String)>) {
         let mut entries = Vec::new();
         let mut errors = Vec::new();
 
@@ -560,13 +562,13 @@ impl AgentsRegistryClient {
                     Err(e) => {
                         let msg = format!("Failed to parse remote local skills catalog {url}: {e}");
                         warn!("{msg}");
-                        errors.push(msg);
+                        errors.push((CatalogSource::Nanosandbox, msg));
                     }
                 },
                 Err(e) => {
                     let msg = format!("Failed to fetch remote local skills catalog {url}: {e}");
                     warn!("{msg}");
-                    errors.push(msg);
+                    errors.push((CatalogSource::Nanosandbox, msg));
                 }
             }
         }
@@ -593,13 +595,13 @@ impl AgentsRegistryClient {
                     None => {
                         let msg = format!("Failed to parse public skills catalog {url}");
                         warn!("{msg}");
-                        errors.push(msg);
+                        errors.push((CatalogSource::Public, msg));
                     }
                 },
                 Err(e) => {
                     let msg = format!("Failed to fetch public skills catalog {url}: {e}");
                     warn!("{msg}");
-                    errors.push(msg);
+                    errors.push((CatalogSource::Public, msg));
                 }
             }
         }
@@ -1211,7 +1213,8 @@ Use conventional commits.
         let (list, errors) = client.list_catalog_with_errors();
         assert_eq!(list.len(), 1);
         assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("missing.json"), "{errors:?}");
+        assert_eq!(errors[0].0, CatalogSource::Public);
+        assert!(errors[0].1.contains("missing.json"), "{errors:?}");
         // A catalog that does not parse is an error too.
         let client = AgentsRegistryClient::online_only().with_catalog_urls(
             &format!("{server}/broken.json"),

@@ -1218,11 +1218,17 @@ async runtime, as catalog calls are blocking network I/O):
   "public", installed_id, update_available }`. The merged catalog
   (`AgentsRegistryClient::list_catalog_with_errors`: the local registry
   index, the hosted nanosandbox catalog, the public one) is cached in
-  `$NANOSB_HOME/desktop/skills-catalog.json` `{fetched_ms, items, updates}`
-  and used while younger than 24 h; Refresh always fetches. When any
-  catalog can't be fetched or parsed, the cached list comes back with
-  `offline: true` and its own `fetched_ms` (0 and what could be read when
-  there is no cache). `installed_id` is the store's skill of that name.
+  `$NANOSB_HOME/desktop/skills-catalog.json`
+  `{fetched_ms, failed_ms, items, updates}` and used while younger than
+  24 h; Refresh always fetches. When a catalog can't be fetched or parsed,
+  the list merges the catalogs that answered (fresh) with the failed one's
+  cached items, `offline: true` marks it, `fetched_ms` stays the last full
+  fetch (0: never) and `failed_ms` records the attempt: for 10 minutes
+  after it, calls without Refresh (the list, `skills_add`, `skill_update`)
+  use the cache instead of trying again. A catalog add while offline with
+  no full list ever fetched says "Catalog unavailable — try again when
+  online". Writes to the cache are serialized. `installed_id` is the
+  store's skill of that name.
   Only a Refresh downloads each installed catalog skill: `updates` keeps the
   hash its catalog content had then, and `update_available` holds while that
   differs from the skill's `content_hash`.
