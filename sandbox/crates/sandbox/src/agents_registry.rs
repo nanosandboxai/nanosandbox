@@ -699,11 +699,24 @@ impl AgentsRegistryClient {
             }
         }
 
-        let raw_url = format!(
+        let base = self.raw_base_for(entry)?;
+        let base_url = check_fetch_url(&base)?;
+        let joined = format!(
             "{}/{}",
-            self.raw_base_for(entry)?.trim_end_matches('/'),
+            base.trim_end_matches('/'),
             local_path.trim_start_matches('/')
         );
+        // Parsed (so `..` is resolved) and kept on the base's host.
+        let url = check_fetch_url(&joined)?;
+        if url.scheme() != base_url.scheme()
+            || url.host_str() != base_url.host_str()
+            || url.port_or_known_default() != base_url.port_or_known_default()
+        {
+            return Err(format!(
+                "Refused {joined}: a skill path must stay on its catalog's host"
+            ));
+        }
+        let raw_url = url.to_string();
         let content = fetch_text(&raw_url, self.http_timeout_secs).map_err(|e| {
             format!(
                 "Failed to fetch local skill '{}' from {}: {}",
@@ -813,8 +826,12 @@ fn fetch_public_skill_markdown(
     skill_name: &str,
     timeout_secs: u64,
 ) -> Result<String, String> {
-    if source_url.contains("raw.githubusercontent.com") && source_url.ends_with(".md") {
-        return fetch_text(source_url, timeout_secs);
+    let url = check_fetch_url(source_url)?;
+    if url.scheme() == "https"
+        && url.host_str() == Some("raw.githubusercontent.com")
+        && url.path().ends_with(".md")
+    {
+        return fetch_text(url.as_str(), timeout_secs);
     }
 
     let mut candidates: Vec<String> = Vec::new();
@@ -854,6 +871,25 @@ fn fetch_public_skill_markdown(
     }
 
     Err("No supported markdown entrypoint found for public skill source".to_string())
+}
+
+/// A URL the app may fetch for a skill, parsed: `https://` with any host,
+/// or `http://` only to `localhost` / `127.0.0.1` (the rule custom catalog
+/// URLs follow); no user info. Anything else is refused.
+fn check_fetch_url(raw: &str) -> Result<url::Url, String> {
+    let refused = || format!("Refused {raw}: use an https:// address (http:// only for localhost)");
+    let url = url::Url::parse(raw).map_err(|_| refused())?;
+    let host = url.host_str().unwrap_or_default();
+    let allowed = match url.scheme() {
+        "https" => !host.is_empty(),
+        "http" => host == "localhost" || host == "127.0.0.1",
+        _ => false,
+    };
+    if allowed && url.username().is_empty() && url.password().is_none() {
+        Ok(url)
+    } else {
+        Err(refused())
+    }
 }
 
 /// Parse `https://github.com/{owner}/{repo}/tree|blob/{branch}/{path}`.
@@ -1464,6 +1500,166 @@ Use conventional commits.
         assert!(list.is_empty());
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].0, "big");
+    }
+
+    /// [`serve`], counting every request in `hits`.
+    fn serve_counted(
+        routes: Vec<(&'static str, String)>,
+        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (status, body) = match routes.iter().find(|(p, _)| *p == path) {
+                    Some((_, b)) => ("200 OK", b.clone()),
+                    None => ("404 Not Found", String::new()),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status,
+                    body.len(),
+                    body
+                );
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn skill_fetch_urls_follow_the_catalog_url_rule() {
+        for bad in [
+            "http://169.254.169.254/x.md",
+            "http://169.254.169.254/latest/raw.githubusercontent.com/x.md",
+            "http://intranet/x.md",
+            "http://192.168.1.1/raw.githubusercontent.com.md",
+            "http://localhost@evil.example/x.md",
+            "file:///etc/passwd",
+            "ftp://example.com/x.md",
+            "not a url",
+        ] {
+            assert!(check_fetch_url(bad).is_err(), "{bad} was accepted");
+        }
+        for ok in [
+            "https://raw.githubusercontent.com/o/r/main/skills/x/SKILL.md",
+            "https://example.com/x.md",
+            "http://localhost:8080/x.md",
+            "http://127.0.0.1/x.md",
+        ] {
+            assert!(check_fetch_url(ok).is_ok(), "{ok} was refused");
+        }
+
+        // A sourceUrl outside the rule is refused before any request.
+        let client = AgentsRegistryClient::online_only().with_sources(vec![custom(
+            "c",
+            "https://example.invalid/list.json".into(),
+            None,
+        )]);
+        for url in [
+            "http://169.254.169.254/latest/raw.githubusercontent.com/x.md",
+            "http://intranet/x.md",
+            "file:///etc/passwd",
+        ] {
+            let item = CatalogSkill {
+                name: "x".into(),
+                description: String::new(),
+                tags: vec![],
+                source: "c".into(),
+                url: Some(url.into()),
+                local_path: None,
+            };
+            let err = client.fetch_catalog_skill(&item).unwrap_err();
+            assert!(err.contains("Refused"), "{url}: {err}");
+        }
+
+        // Containing `raw.githubusercontent.com` is not enough: a local
+        // server's `.md` sourceUrl is not fetched (no request at all).
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = serve_counted(
+            vec![(
+                "/raw.githubusercontent.com.md",
+                "# Not\n\nfetched".to_string(),
+            )],
+            hits.clone(),
+        );
+        let item = CatalogSkill {
+            name: "x".into(),
+            description: String::new(),
+            tags: vec![],
+            source: "c".into(),
+            url: Some(format!("{server}/raw.githubusercontent.com.md")),
+            local_path: None,
+        };
+        assert!(client.fetch_catalog_skill(&item).is_err());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // A base_url outside the rule is refused for `path` entries.
+        let client = AgentsRegistryClient::online_only().with_sources(vec![custom(
+            "d",
+            "https://example.invalid/list.json".into(),
+            Some("http://intranet/skills".into()),
+        )]);
+        let item = CatalogSkill {
+            name: "x".into(),
+            description: String::new(),
+            tags: vec![],
+            source: "d".into(),
+            url: None,
+            local_path: Some("x.md".into()),
+        };
+        let err = client.fetch_catalog_skill(&item).unwrap_err();
+        assert!(err.contains("Refused"), "{err}");
+    }
+
+    #[test]
+    fn skill_path_stays_on_the_base_host() {
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = serve_counted(
+            vec![("/other/x.md", "# X\n\nsame host".to_string())],
+            hits.clone(),
+        );
+        let client = AgentsRegistryClient::online_only().with_sources(vec![custom(
+            "d",
+            format!("{server}/reg/list.json"),
+            None,
+        )]);
+        let item = |path: &str| CatalogSkill {
+            name: "x".into(),
+            description: String::new(),
+            tags: vec![],
+            source: "d".into(),
+            url: None,
+            local_path: Some(path.into()),
+        };
+        // `..` is resolved, on the same host.
+        let skill = client.fetch_catalog_skill(&item("../other/x.md")).unwrap();
+        assert!(skill.content.contains("same host"));
+        let skill = client
+            .fetch_catalog_skill(&item("../../../other/x.md"))
+            .unwrap();
+        assert!(skill.content.contains("same host"));
+        // A path that names another host stays a path on this one.
+        for p in [
+            "//169.254.169.254/x.md",
+            "http://169.254.169.254/x.md",
+            "@169.254.169.254/x.md",
+        ] {
+            let before = hits.load(std::sync::atomic::Ordering::SeqCst);
+            assert!(client.fetch_catalog_skill(&item(p)).is_err(), "{p}");
+            assert_eq!(
+                hits.load(std::sync::atomic::Ordering::SeqCst),
+                before + 1,
+                "{p} went to another host"
+            );
+        }
     }
 
     #[test]

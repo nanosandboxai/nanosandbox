@@ -49,6 +49,7 @@ unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 git2 = { version = "0.21", default-features = false }
 ureq = { version = "3", default-features = true }
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

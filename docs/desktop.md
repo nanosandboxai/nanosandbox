@@ -1283,6 +1283,10 @@ first, then custom sources in the order added.
   `desktop/tests/validation-cases.json`). The list must be one of the
   formats in [`registries/README.md`](../registries/README.md#custom-skill-catalogs)
   (at most 5 MiB; entries without a name are ignored). No auth headers.
+  Each skill file it lists is fetched under the same URL rule (the
+  sandbox crate refuses any other `sourceUrl`, base URL or resolved
+  `path`; a `path` stays on its base's host, and a `sourceUrl` is fetched
+  directly only as an `https://raw.githubusercontent.com/….md` file).
 - `skill_catalog_save(CatalogSourceInput { id, name, url, base_url })`
   adds (`id: null`) or edits a custom source: the fields are checked, then
   the list is fetched once; a fetch or parse error is returned and nothing
