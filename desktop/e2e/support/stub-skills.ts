@@ -6,6 +6,8 @@ import type { AddSkillResult } from "../../src/ipc/bindings/AddSkillResult";
 import type { CatalogItem } from "../../src/ipc/bindings/CatalogItem";
 import type { CatalogSourceEntry } from "../../src/ipc/bindings/CatalogSourceEntry";
 import type { CatalogSourceInput } from "../../src/ipc/bindings/CatalogSourceInput";
+import type { EntryPicks } from "../../src/ipc/bindings/EntryPicks";
+import type { SandboxSkillsView } from "../../src/ipc/bindings/SandboxSkillsView";
 import type { ImportCandidate } from "../../src/ipc/bindings/ImportCandidate";
 import type { SkillEntry } from "../../src/ipc/bindings/SkillEntry";
 import type { SkillInput } from "../../src/ipc/bindings/SkillInput";
@@ -14,6 +16,14 @@ declare global {
   interface Window {
     /** `skills_add` refuses the skill of this name ("Could not download <name>"). */
     __NSB_SKILL_ADD_FAIL__?: string;
+    /** `sandbox_skills_apply` answers that the sandbox is stopped (default: running). */
+    __NSB_SKILL_APPLY_STOPPED__?: boolean;
+    /** `sandbox_skills_apply` refuses with this message. */
+    __NSB_SKILL_APPLY_FAIL__?: string;
+    /** `sandbox_skills_get` says the agent can't use skills (an oh-my agent). */
+    __NSB_SKILLS_UNSUPPORTED__?: boolean;
+    /** `sandbox_skills_apply` calls, in order. */
+    __NSB_SKILL_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
   }
 }
 
@@ -56,6 +66,8 @@ export class SkillsStub {
     catalogSource("public", "Public", "https://openskills.space/api/skills", true)
   ];
   private next = 0x100;
+  /** Each sandbox's applied picks and whether a restart is owed. */
+  private sandboxes = new Map<string, { picks: EntryPicks; restart: boolean }>();
 
   private id(): string {
     return (this.next++).toString(16).padStart(16, "0");
@@ -118,6 +130,26 @@ export class SkillsStub {
     return added;
   }
 
+  private sandboxView(sandbox: string): SandboxSkillsView {
+    const mine = this.sandboxes.get(sandbox) ?? { picks: { picked: [], excluded: [] }, restart: false };
+    const effective = this.skills.filter((s) => mine.picks.picked.includes(s.id) || (s.default && !mine.picks.excluded.includes(s.id)));
+    return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, restart_pending: mine.restart, readonly_files: [] };
+  }
+
+  private applySkills(sandbox: string, picks: EntryPicks): { written: number; removed: number; running: boolean } {
+    (window.__NSB_SKILL_APPLIES__ ??= []).push({ sandbox, picks });
+    if (window.__NSB_SKILL_APPLY_FAIL__) throw err("Conflict", window.__NSB_SKILL_APPLY_FAIL__);
+    const running = window.__NSB_SKILL_APPLY_STOPPED__ !== true;
+    this.sandboxes.set(sandbox, { picks, restart: running });
+    return { written: 1, removed: 0, running };
+  }
+
+  /** `sandbox` (re)started: it loads its applied skills. */
+  started(sandbox: string): void {
+    const mine = this.sandboxes.get(sandbox);
+    if (mine) this.sandboxes.set(sandbox, { ...mine, restart: false });
+  }
+
   /** Answer this module's commands; `undefined` for any other. */
   handle(cmd: string, args: Record<string, unknown>): unknown {
     switch (cmd) {
@@ -165,6 +197,10 @@ export class SkillsStub {
         this.sources = this.sources.map((s) => (s.id === args.id ? { ...s, enabled: args.on === true } : s));
         return this.sources.find((s) => s.id === args.id);
       }
+      case "sandbox_skills_get":
+        return this.sandboxView(String(args.sandbox));
+      case "sandbox_skills_apply":
+        return this.applySkills(String(args.sandbox), args.picks as EntryPicks);
       case "skill_catalog_delete":
         this.sources = this.sources.filter((s) => s.id !== args.id);
         return null;

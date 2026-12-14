@@ -63,19 +63,20 @@ export function addItem(key: string): AddSkill {
 }
 
 /**
- * The one notification for an Add: "Added 3 skills"; a warning naming each
- * failed skill and why when some failed; an error when none was added.
- * `nameOf` turns a result key into the skill's name.
+ * The one notification for an Add: "Added 3 skills" ("Picked 3 skills" from
+ * a sandbox's picker, `verb`); a warning naming each failed skill and why
+ * when some failed; an error when none was added. `nameOf` turns a result
+ * key into the skill's name.
  */
-export function addNotice(results: readonly AddSkillResult[], nameOf: (key: string) => string): NotifyOptions {
+export function addNotice(results: readonly AddSkillResult[], nameOf: (key: string) => string, verb: "Added" | "Picked" = "Added"): NotifyOptions {
   const ok = results.filter((r) => r.ok !== null);
   const failed = results.filter((r) => r.ok === null);
-  if (failed.length === 0) return { tone: "success", title: `Added ${count(ok.length, SKILL)}`, source: SKILLS_SOURCE };
+  if (failed.length === 0) return { tone: "success", title: `${verb} ${count(ok.length, SKILL)}`, source: SKILLS_SOURCE };
   const names = failed.map((r) => nameOf(r.key));
   const detail = failed.map((r, i) => `${names[i]}: ${r.error ?? "not added"}`).join(". ");
   const raw = failed.map((r) => `${r.key}: ${r.error ?? ""}`).join("\n");
   if (ok.length === 0) return { tone: "error", title: `Could not add ${listNames(names)}`, detail, raw, source: SKILLS_SOURCE };
-  return { tone: "warning", title: `Added ${count(ok.length, SKILL)}, could not add ${listNames(names)}`, detail, raw, source: SKILLS_SOURCE };
+  return { tone: "warning", title: `${verb} ${count(ok.length, SKILL)}, could not add ${listNames(names)}`, detail, raw, source: SKILLS_SOURCE };
 }
 
 /** "Read, Grep" / "Read,Grep" → ["Read", "Grep"] (blanks dropped). */

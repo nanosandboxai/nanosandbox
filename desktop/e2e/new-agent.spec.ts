@@ -183,8 +183,11 @@ test("the_sheet_has_no_step_labels", async ({ page }) => {
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
-  await expect(sheet).not.toContainText("Configure");
-  await expect(sheet).not.toContainText("Review");
+  // No stepper in the sheet's head or foot (a skill's description may say "Review").
+  for (const part of ["header", "footer"]) {
+    await expect(sheet.locator(`:scope > ${part}`)).not.toContainText("Configure");
+    await expect(sheet.locator(`:scope > ${part}`)).not.toContainText("Review");
+  }
 });
 
 test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
@@ -456,8 +459,8 @@ test("parity_new_env", async ({ page }) => {
   const picker = page.getByRole("dialog", { name: "New sandbox" }).locator("nsb-entry-picker");
   await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
   await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
-  // The fields scroll inside the sheet: down to its last row, the Env file.
-  await picker.locator(".picker > .file").scrollIntoViewIfNeeded();
+  // The fields scroll inside the sheet: down to its last group, Skills (the Env file above it).
+  await page.getByRole("dialog", { name: "New sandbox" }).locator("section.grp.skills nsb-skill-picker .it").last().scrollIntoViewIfNeeded();
   await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/new-env-app.png" });
 });
@@ -598,7 +601,7 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const host = page.locator("nsb-new-agent");
-  await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
+  await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills"]);
   const res = host.locator("section.grp.resources");
   await expect(res.locator(".rsum")).toContainText("2 vCPU · 2 GB · no timeout");
   await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeHidden();

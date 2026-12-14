@@ -30,6 +30,10 @@ import { storeImportPreview, storeList } from "../ipc/env";
 import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import "./nsb-entry-picker";
+import "./nsb-skill-picker";
+import { skillsList } from "../ipc/skills";
+import type { SkillEntry } from "../ipc/bindings/SkillEntry";
+import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
 import {
   BRANCH_PLACEHOLDER,
   FOLDER_HELP,
@@ -91,7 +95,10 @@ export interface CreatedDetail {
  * Provider keys are key NAMES only (configured ones shown with a filled
  * dot; values never reach the page). Secrets & variables is the sandbox picker
  * (`nsb-entry-picker`, sketch 3c) over the Secrets and Environment stores:
- * Create sends its picks (entry ids, never a value).
+ * Create sends its picks (entry ids, never a value). Skills, the last
+ * group, is the skill picker (`nsb-skill-picker`, as the sandbox panel's):
+ * Create sends its picks as `skills` (an oh-my agent can't use skills: a
+ * note, the boxes off).
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
  */
 export class NsbNewAgent extends LitElement {
@@ -120,6 +127,7 @@ export class NsbNewAgent extends LitElement {
     busy: { state: true },
     allAgents: { state: true },
     envRows: { state: true },
+    skills: { state: true },
     files: { state: true }
   };
 
@@ -178,6 +186,8 @@ export class NsbNewAgent extends LitElement {
   allAgents = false;
   /** Every Secrets and Environment entry, for the picker (Secrets first). */
   envRows: PickRow[] = [];
+  /** The Skills store (the Skills group's rows). */
+  skills: SkillEntry[] = [];
   private envStore = "encrypted secret store";
 
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
@@ -205,6 +215,7 @@ export class NsbNewAgent extends LitElement {
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
     void this.loadStores();
+    void this.loadSkills();
     void this.loadFiles();
     this.stopWatch = watchKeychainImport((importing) => {
       this.importing = importing;
@@ -228,6 +239,32 @@ export class NsbNewAgent extends LitElement {
       // The picker then lists nothing; creation still gives the defaults in Rust.
       console.warn(`nanosb: could not list the secrets and variables: ${toApiError(err).message}`);
     }
+  }
+
+  /** Read the Skills store for the Skills group (also after its Add skills sheet added some). */
+  private async loadSkills(): Promise<void> {
+    try {
+      this.skills = await skillsList();
+    } catch (err) {
+      // The group then lists nothing; creation still gives the default skills in Rust.
+      console.warn(`nanosb: could not list the skills: ${toApiError(err).message}`);
+    }
+  }
+
+  /** The Skills group: the skill picker (as the sandbox panel's), its picks sent as `skills`. */
+  private renderSkills() {
+    const supported = skillsSupported(this.req.agent);
+    return html`<nsb-skill-picker
+      .skills=${this.skills}
+      .picks=${this.req.skills}
+      .note=${supported ? "" : UNSUPPORTED_AGENT}
+      ?disabled=${!supported}
+      @change=${(e: CustomEvent<EntryPicks>) => {
+        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.set({ skills: e.detail });
+      }}
+      @nsb-skills-added=${() => void this.loadSkills()}
+    ></nsb-skill-picker>`;
   }
 
   /**
@@ -971,7 +1008,8 @@ export class NsbNewAgent extends LitElement {
       "env",
       "Secrets & variables",
       html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
-    )}`;
+    )}
+    ${this.group("skills", "Skills", this.renderSkills())}`;
   }
 
   render() {

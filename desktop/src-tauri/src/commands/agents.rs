@@ -552,7 +552,8 @@ pub async fn recent_projects() -> Result<Vec<RecentProject>, ApiError> {
 
 /// The sheet's check before Create of what only the core knows (a name or
 /// branch in use, the env file, the picks, free vCPUs / memory):
-/// [`create_check`].
+/// [`create_check`]; and a skill it would get that can't be read
+/// ([`sandbox_skills::check_picks`]).
 #[tauri::command]
 pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck, ApiError> {
     blocking(move || {
@@ -569,6 +570,17 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 free: FreeResources::detect(),
             },
         );
+        // A skill it would get that can't be read: Create refuses it too.
+        if let Some(message) = sandbox_skills::check_picks(
+            &nanosb_host::supervisor::nanosb_home(),
+            &s.skills.entries,
+            &req.skills,
+        ) {
+            check.errors.push(CheckMessage {
+                field: CheckField::Picks,
+                message,
+            });
+        }
         // The Credentials row and Create's refusal for missing credentials,
         // resolved for the agent, its model and the mode. Values stay in
         // Rust; picks the stores can't resolve have their own message.

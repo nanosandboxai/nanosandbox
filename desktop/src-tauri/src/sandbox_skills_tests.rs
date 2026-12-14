@@ -238,6 +238,24 @@ fn an_unreadable_store_skill_fails_the_create_naming_it() {
     assert!(load(home, "sb-broken").unwrap().is_none());
 }
 
+/// The sheet's pre-Create check (`agent_check`) names an unreadable
+/// picked or default skill, as Create would; a readable one is no problem.
+#[test]
+fn create_check_names_an_unreadable_skill() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let lint = add(&settings, home, "lint", true);
+    let entries = skill_store::list(&settings);
+    assert_eq!(check_picks(home, &entries, &picks(&[&tdd.id], &[])), None);
+    std::fs::remove_file(skill_store::skill_file(home, &lint.id)).unwrap();
+    let message = check_picks(home, &entries, &picks(&[&tdd.id], &[])).unwrap();
+    assert!(message.starts_with("Skill lint can't be read"), "{message}");
+    // Left out: no problem.
+    assert_eq!(check_picks(home, &entries, &picks(&[], &[&lint.id])), None);
+}
+
 #[test]
 fn agents_without_skill_files_still_create_and_record_the_picks() {
     let home = tempfile::tempdir().unwrap();

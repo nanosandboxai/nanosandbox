@@ -6,6 +6,6 @@ exports[`nsb-sandbox-drawer tabs > renders_each_tab > files 1`] = `"/ Upload Nam
 
 exports[`nsb-sandbox-drawer tabs > renders_each_tab > logs 1`] = `"Following · 2 lines Clear 12:01:02 system state starting → running 12:01:03 pty pty session 1 cols=96 rows=28"`;
 
-exports[`nsb-sandbox-drawer tabs > renders_each_tab > overview 1`] = `"claude-a Open terminal claude · opus-4 · nanosb/a3f9c1 Overview Logs Files Snapshots Env CPU— Memory— Disk— imageghcr.io/nanosandboxai/claude:lateststaterunningbranchnanosb/a3f9c1portsnone published Recent logs 12:01:02 system state starting → running 12:01:03 pty pty session 1 cols=96 rows=28 Snapshot Fork Pause Kill"`;
+exports[`nsb-sandbox-drawer tabs > renders_each_tab > overview 1`] = `"claude-a Open terminal claude · opus-4 · nanosb/a3f9c1 Overview Logs Files Snapshots Env Skills CPU— Memory— Disk— imageghcr.io/nanosandboxai/claude:lateststaterunningbranchnanosb/a3f9c1portsnone published Recent logs 12:01:02 system state starting → running 12:01:03 pty pty session 1 cols=96 rows=28 Snapshot Fork Pause Kill"`;
 
 exports[`nsb-sandbox-drawer tabs > renders_each_tab > snapshots 1`] = `"1 snapshot Snapshot now SnapshotCreatedImage a3f9c1-20261… 5m ago img:latest Restore Fork"`;

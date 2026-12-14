@@ -42,6 +42,7 @@ import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
 import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
+import "./nsb-sandbox-skills";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
@@ -132,6 +133,9 @@ export function envCount(env: SandboxEnv): number {
  *   line counts; a click shows the file's first 40 diff lines inline, a
  *   second hides them. A pane that works directly in its folder (no clone)
  *   has nothing to review: the section says so (and Diff is off).
+ * - **Skills** (below Changed files, sketch 3f / 3g): `nsb-sandbox-skills`,
+ *   the skill picker on the sandbox's picks with the staged-change bar,
+ *   Apply and the restart dialog (not for a create that failed).
  * - **Actions bar:** Diff (the workspace output), Upload (into
  *   [`WORKSPACE_UPLOAD_DEST`], the Files tab's upload rules, progress
  *   here), Env (the Env sheet), Shell (focuses the pane's terminal). Under
@@ -695,13 +699,16 @@ export class NsbWsDrawer extends LitElement {
     if (!pane) return html`<p class="note empty">Focus a pane to see its sandbox.</p>`;
     return html`
       ${this.renderSummary(pane)}
-      <section class="body" aria-label="Changed files">
-        <div class="secthd">
-          <span class="cap">Changed files</span>${pane.folder ? nothing : html`<span class="n">${this.files.length}</span>
-                <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>`}
-        </div>
-        ${this.renderFiles()}
-      </section>
+      <div class="body">
+        <section class="files" aria-label="Changed files">
+          <div class="secthd">
+            <span class="cap">Changed files</span>${pane.folder ? nothing : html`<span class="n">${this.files.length}</span>
+                  <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>`}
+          </div>
+          ${this.renderFiles()}
+        </section>
+        ${createFailed(pane) ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind}></nsb-sandbox-skills>`}
+      </div>
       ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
     `;
   }

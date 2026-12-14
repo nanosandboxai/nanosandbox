@@ -28,12 +28,14 @@ export type AddSheetTab = "installed" | "catalog" | "import";
 
 /**
  * Where the sheet adds to. `"store"` (the Skills page): the skill store.
- * Task 7 adds `"sandbox"` (add to the store if needed and pick for one
- * sandbox), through the same {@link NsbSkillAddSheet.submit}.
+ * `"sandbox"` (the skill picker): adds to the store if needed, and the
+ * picker picks every skill it answers for its sandbox (staged, not
+ * applied); a skill the store has can be ticked too (Installed tab, or its
+ * catalog row). Both go through the same {@link NsbSkillAddSheet.submit}.
  */
-export type AddSheetMode = "store";
+export type AddSheetMode = "store" | "sandbox";
 
-/** `nsb-skills-added` (bubbling, composed): the skills an Add put in the store. */
+/** `nsb-skills-added` (bubbling, composed): the skills an Add put in the store (in sandbox mode also the stored ones ticked). */
 export interface SkillsAddedDetail {
   entries: SkillEntry[];
 }
@@ -219,9 +221,10 @@ export class NsbSkillAddSheet extends LitElement {
     return q === "" || name.toLowerCase().includes(q) || description.toLowerCase().includes(q);
   }
 
-  /** In `store` mode a stored skill is already there: no tick. */
+  /** In `store` mode a stored skill is already there: no tick (in `sandbox` mode it can be picked). */
   private installedRows(): Row[] {
-    return this.installed.map((s) => ({ key: installedKey(s.id), name: s.name, description: s.description, blocked: "Installed" }));
+    const stored = this.mode === "store";
+    return this.installed.map((s) => ({ key: installedKey(s.id), name: s.name, description: s.description, ...(stored ? { blocked: "Installed" } : {}) }));
   }
 
   private catalogRows(): Row[] {
@@ -229,13 +232,12 @@ export class NsbSkillAddSheet extends LitElement {
     return (this.catalog?.items ?? [])
       .filter((i) => this.sources.length === 0 || enabled.has(i.source_id))
       .filter((i) => this.sourceFilter === "" || i.source_id === this.sourceFilter)
-      .map((i) => ({
-        key: catalogKey(i),
-        name: i.name,
-        description: i.description,
-        source: i.source_name,
-        ...(i.installed_id !== null ? { blocked: "Installed" } : {})
-      }));
+      .map((i) => {
+        const row = { name: i.name, description: i.description, source: i.source_name };
+        if (i.installed_id === null) return { ...row, key: catalogKey(i) };
+        // Stored already: the store row (sandbox mode picks it; its tick is shared with the Installed tab).
+        return this.mode === "store" ? { ...row, key: catalogKey(i), blocked: "Installed" } : { ...row, key: installedKey(i.installed_id) };
+      });
   }
 
   private importRows(): Row[] {
@@ -297,7 +299,7 @@ export class NsbSkillAddSheet extends LitElement {
     this.busy = true;
     try {
       const results = await skillsAdd(keys.map(addItem));
-      notify(addNotice(results, (key) => names.get(key) ?? key));
+      notify(addNotice(results, (key) => names.get(key) ?? key, this.mode === "sandbox" ? "Picked" : "Added"));
       const failed = new Set(results.filter((r) => r.ok === null).map((r) => r.key));
       this.checked = this.checked.filter((k) => failed.has(k));
       const entries = results.flatMap((r) => (r.ok ? [r.ok] : []));
@@ -366,7 +368,7 @@ export class NsbSkillAddSheet extends LitElement {
   render() {
     const n = this.checked.length;
     const tabs: TabItem[] = (["installed", "catalog", "import"] as const).map((t) => ({ value: t, label: TAB_LABELS[t], count: this.rows(t).length }));
-    return html`<nsb-sheet heading="Add skills" sub="Add skills to the store; choose them per sandbox later" .open=${this.open} ?persistent=${this.busy} @close=${() => (this.open = false)}>
+    return html`<nsb-sheet heading="Add skills" sub=${this.mode === "sandbox" ? "Pick skills for this sandbox; new ones are added to the store" : "Add skills to the store; choose them per sandbox later"} .open=${this.open} ?persistent=${this.busy} @close=${() => (this.open = false)}>
       ${this.open
         ? html`<div class="top">
               <!-- free text: a search matches any typed text -->

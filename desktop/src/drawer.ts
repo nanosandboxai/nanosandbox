@@ -3,7 +3,7 @@ import type { LogLineDto } from "./ipc/bindings/LogLineDto";
 import type { VolumeRow } from "./ipc/bindings/VolumeRow";
 import { bytes } from "./format";
 
-export type DrawerTab = "overview" | "logs" | "files" | "snapshots" | "env";
+export type DrawerTab = "overview" | "logs" | "files" | "snapshots" | "env" | "skills";
 
 export interface TabDef {
   key: DrawerTab;
@@ -19,7 +19,9 @@ export const DRAWER_TABS: readonly TabDef[] = [
   { key: "files", label: "Files", cap: "fs" },
   { key: "snapshots", label: "Snapshots", cap: "snapshots" },
   // The app's own list (the stores and the sandbox's picks): no runtime capability.
-  { key: "env", label: "Env", cap: null }
+  { key: "env", label: "Env", cap: null },
+  // The app's Skills store and the sandbox's picks (nsb-sandbox-skills): no runtime capability.
+  { key: "skills", label: "Skills", cap: null }
 ];
 
 /** The tabs the runtime supports. */

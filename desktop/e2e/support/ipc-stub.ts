@@ -65,6 +65,8 @@ declare global {
     __NSB_STOPPED_PANE__?: boolean | "plain";
     /** A restart's reboot takes 3 s (a Stop can come in meanwhile). */
     __NSB_SLOW_RESTART__?: boolean;
+    /** `sandbox_action` restarts, by sandbox name. */
+    __NSB_RESTARTS__?: string[];
     /** `pane_retry` calls, by pane id. */
     __NSB_RETRIES__?: number[];
     /** `store_save` calls (kind and input), in order. */
@@ -142,7 +144,7 @@ const SCREENS: readonly StubScreen[] = [
   "import"
 ];
 
-const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
+const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env", "skills"];
 
 /** The drawer tab asked for on the `sb` screen (overview by default). */
 export function stubTab(value: string | null): DrawerTab {
@@ -931,7 +933,11 @@ class StubBackend {
           this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
           void this.stopPanes(String(args.name));
         }
-        if (args.action === "restart") void this.restartPanes(String(args.name));
+        if (args.action === "restart") {
+          (window.__NSB_RESTARTS__ ??= []).push(String(args.name));
+          this.skills.started(String(args.name));
+          void this.restartPanes(String(args.name));
+        }
         if (args.action === "kill") {
           this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 137 } : r));
           void this.stopPanes(String(args.name));

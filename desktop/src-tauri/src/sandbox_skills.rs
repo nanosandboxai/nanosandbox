@@ -301,6 +301,14 @@ fn resolve<'a>(
         .collect()
 }
 
+/// The New sandbox sheet's check before Create (`agent_check`): the
+/// message [`prepare_create`] would refuse with when a skill the sandbox
+/// would get (picked, or a default it does not exclude) can't be read,
+/// else `None`.
+pub fn check_picks(home: &Path, entries: &[SkillEntry], picks: &EntryPicks) -> Option<String> {
+    resolve(home, entries, picks).err().map(|e| e.message)
+}
+
 /// Resolve `picks` (plus the store's defaults it does not exclude) for
 /// `config`'s create: their stored content goes into the agent config the
 /// deploy plan uses (`nanosb_host::agent::resolved_or_default` plus the

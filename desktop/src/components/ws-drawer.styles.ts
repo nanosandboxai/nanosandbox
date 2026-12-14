@@ -124,6 +124,16 @@ export const wsDrawerStyles = css`
     flex-direction: column;
     gap: 8px;
   }
+  .files {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .skills {
+    flex: none;
+    margin-top: 8px;
+  }
   .secthd {
     display: flex;
     align-items: center;

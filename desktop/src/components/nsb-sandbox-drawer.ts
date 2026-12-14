@@ -17,6 +17,7 @@ import "./nsb-drawer-files";
 import "./nsb-drawer-logs";
 import type { NsbDrawerLogs } from "./nsb-drawer-logs";
 import "./nsb-drawer-snapshots";
+import "./nsb-sandbox-skills";
 
 /** Detail of `nsb-open-terminal`: the sandbox to open a terminal in. */
 export interface OpenTerminalDetail {
@@ -108,7 +109,7 @@ export const ACTION_ICON: Record<SandboxAction | "open", BarIconName> = {
 /**
  * The 420 px sandbox detail drawer (sketch screen 2 `.drawer`): header with
  * Open terminal and a More menu (Stop, Close), the tabs (Overview · Logs ·
- * Files · Snapshots · Env — each hidden when the runtime lacks its
+ * Files · Snapshots · Env · Skills — each hidden when the runtime lacks its
  * capability), and on Overview the metric cards, facts, recent logs and the
  * Snapshot / Fork / Pause / Kill actions. Fires `nsb-action`,
  * `nsb-open-terminal` and `nsb-close`; tabs fire `nsb-confirm` for
@@ -470,6 +471,8 @@ export class NsbSandboxDrawer extends LitElement {
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
       case "env":
         return html`<nsb-drawer-env .sandbox=${row.name}></nsb-drawer-env>`;
+      case "skills":
+        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state}></nsb-sandbox-skills>`;
     }
   }
 
