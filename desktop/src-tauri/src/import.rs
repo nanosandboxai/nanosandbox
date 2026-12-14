@@ -566,8 +566,8 @@ fn prepare_skills(
 /// or recreate that failed may have written its files before the start
 /// failed: they are added to the listed ones
 /// ([`sandbox_skills::record_failed`]). A read-only entry
-/// ([`EntrySkills::ReadOnly`]) created or recreated drops a previous
-/// record. The message when it can't be saved.
+/// ([`EntrySkills::ReadOnly`]) created or recreated, started or not, drops
+/// a previous record. The message when it can't be saved.
 fn record_skills(
     env: &ImportEnv<'_>,
     name: &str,
@@ -579,7 +579,8 @@ fn record_skills(
     let writes = matches!(action, ApplyAction::Created | ApplyAction::Recreated);
     let record = match skills {
         EntrySkills::Record(r) => r,
-        EntrySkills::ReadOnly if ok && writes => {
+        // Whether or not it started: its files may have been written.
+        EntrySkills::ReadOnly if writes => {
             return sandbox_skills::forget(home, name)
                 .map_err(|e| format!("Its old list of skills was not removed: {}", e.message));
         }
@@ -611,6 +612,27 @@ fn record_skills(
     saved.map_err(|e| format!("The list of its skills was not saved: {}", e.message))
 }
 
+/// Before an entry with a skills record is recreated (its `state/` kept):
+/// the skill files it writes must stay inside `state/`, off links and off
+/// files the app did not write ([`sandbox_skills::check_import_recreate`]).
+/// An entry with no record yet is not checked.
+fn recreate_check(
+    env: &ImportEnv<'_>,
+    name: &str,
+    record: &SandboxSkills,
+    config: &sandbox::AgentSandboxConfig,
+) -> Result<(), ApiError> {
+    let Some(previous) = sandbox_skills::load(&env.home, name).ok().flatten() else {
+        return Ok(());
+    };
+    sandbox_skills::check_import_recreate(
+        &env.sandboxes_root.join(name),
+        &previous.written,
+        record,
+        config,
+    )
+}
+
 /// Apply the `selected` entries of `configs` (from [`load_for_apply`]),
 /// in name order. Every entry is planned first: a planning error refuses
 /// the import before anything is applied. Then each is applied in turn
@@ -618,7 +640,9 @@ fn record_skills(
 /// start failed), reported on `on_event`, and every started sandbox gets a
 /// pane; the projects they mount become recent projects. Each entry's
 /// skills come from the store ([`prepare_skills`]); what it did not get is
-/// in its result.
+/// in its result. A recreated entry whose skill files would land on a link
+/// or on a file the app did not write fails before it is applied
+/// ([`recreate_check`]).
 pub fn run_import(
     env: &ImportEnv<'_>,
     file: &Path,
@@ -662,6 +686,25 @@ pub fn run_import(
     for ((c, p), (record, mut skill_problems)) in chosen.iter().zip(&plans).zip(skills) {
         let name = c.sandbox.name.clone();
         on_event(ImportEvent::Applying { name: name.clone() });
+        let checked = match (&record, p.action) {
+            (EntrySkills::Record(r), ApplyAction::Recreated) => recreate_check(env, &name, r, c),
+            _ => Ok(()),
+        };
+        if let Err(e) = checked {
+            // Refused before anything is stopped: nothing was written.
+            let result = ImportResult {
+                name,
+                outcome: ImportOutcome::Failed,
+                detail: e.message,
+                pane_id: None,
+                skill_problems,
+            };
+            on_event(ImportEvent::Done {
+                result: result.clone(),
+            });
+            results.push(result);
+            continue;
+        }
         let result = match apply(p) {
             Ok(_) => {
                 let (outcome, detail) = match p.action {

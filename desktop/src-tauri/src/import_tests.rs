@@ -1088,3 +1088,61 @@ fn recreated_imported_goose_keeps_its_whole_file() {
     .unwrap();
     assert_eq!(std::fs::read(&hints).unwrap(), imported, "byte for byte");
 }
+
+#[test]
+fn a_failed_read_only_import_drops_the_old_record() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    let c = client(&dead_url());
+    // An earlier, managed import listed the whole file.
+    crate::sandbox_skills::save(
+        home,
+        "web",
+        &crate::sandbox_skills::SandboxSkills {
+            written: vec![".config_goose/.goosehints".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let file = agent_manifest(
+        home,
+        "goose",
+        "    auto_mode: true\n    prompt: \"Review\"\n",
+        &["known"],
+    );
+    let result = import_web_with(home, &file, &c, &settings, true, &registry_agent);
+    assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");
+    assert_eq!(
+        crate::sandbox_skills::load(home, "web").unwrap(),
+        None,
+        "a later Apply must not rebuild the registry agent's file"
+    );
+}
+
+#[test]
+fn a_recreated_import_refuses_a_link_in_state() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    store_skill(&settings, home, "other", "second");
+    let c = client(&dead_url());
+    let result = import_web(home, &skills_manifest(home, &["known"]), &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    // The guest swapped a skill folder for a link out of state/.
+    let outside = tempfile::tempdir().unwrap();
+    let skills = home.join("sandboxes/web/state/.claude/skills");
+    std::os::unix::fs::symlink(outside.path(), skills.join("other")).unwrap();
+    let file = skills_manifest(home, &["known", "other"]);
+    let result = import_web(home, &file, &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");
+    assert!(result.detail.contains("is a link"), "{result:?}");
+    assert!(
+        !outside.path().join("SKILL.md").exists(),
+        "nothing written through the link"
+    );
+}

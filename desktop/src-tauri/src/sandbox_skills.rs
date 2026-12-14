@@ -142,11 +142,12 @@ pub fn load(home: &Path, sandbox: &str) -> Result<Option<SandboxSkills>, ApiErro
         .map_err(|e| conflict(format!("{} can't be read: {e}", file.display())))
 }
 
-/// [`load`] for a recreate: a damaged file is refused with the way out.
+/// [`load`] for a recreate or an Apply: a damaged file is refused with the
+/// way out (its agent, prompt and listed files can't be known).
 pub fn load_for_recreate(home: &Path, sandbox: &str) -> Result<Option<SandboxSkills>, ApiError> {
     load(home, sandbox).map_err(|e| {
         conflict(format!(
-            "{}. Delete it, or pick the sandbox's skills again and Apply them, then recreate.",
+            "{}. Delete it, then pick the sandbox's skills again and Apply them (an imported sandbox: import its sandbox.yml again).",
             e.message
         ))
     })
@@ -536,6 +537,25 @@ pub fn check_recreate(
     Ok(())
 }
 
+/// [`check_recreate`] for an Import sandbox.yml entry recreated with
+/// `record` ([`prepare_import`]; `previous`: the old record's `written`):
+/// the store skills' files must not land on a file the app did not write;
+/// the registry agent's own skill files are the sandbox.yml's to write, so
+/// they are checked for links only. The import stops and recreates in one
+/// step, so this runs once, before it.
+pub fn check_import_recreate(
+    sandbox_dir: &Path,
+    previous: &[String],
+    record: &SandboxSkills,
+    config: &sandbox::AgentSandboxConfig,
+) -> Result<(), ApiError> {
+    let own: Vec<String> = state_paths(&plan_skill_files(config))
+        .into_iter()
+        .filter(|p| !record.written.contains(p))
+        .collect();
+    check_recreate(sandbox_dir, &union(previous, &own), config)
+}
+
 /// Save `record` ([`prepare_create`]) for the created `sandbox`, applied
 /// at `now_ms`.
 pub fn record_created(
@@ -876,8 +896,8 @@ fn stale(previous: &[String], now: &[String]) -> Vec<String> {
 
 /// Apply `picks` to `sandbox` (its folder `sandbox_dir`) for `target`: see
 /// the module doc. `running`: the sandbox runs now (`restart_pending`).
-/// A file that can't be read is replaced: the paths it listed can't be
-/// known, so none of them is deleted.
+/// A file that can't be read is refused (as [`load_for_recreate`]): the
+/// agent name and prompt it keeps, and the paths it lists, can't be known.
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     home: &Path,
@@ -890,7 +910,7 @@ pub fn apply(
     now_ms: u64,
 ) -> Result<ApplyResult, ApiError> {
     let _g = guard();
-    let old = load(home, sandbox).ok().flatten().unwrap_or_default();
+    let old = load_for_recreate(home, sandbox)?.unwrap_or_default();
     let resolved = resolve(home, entries, picks)?;
     let applied_hashes: BTreeMap<String, String> = resolved
         .iter()
@@ -1022,7 +1042,8 @@ pub fn mark_started(home: &Path, sandbox: &str, started_ms: u64) -> Result<bool,
 
 /// The skill folders of `target`'s agent under `state`: the names of the
 /// skills in them (`<root>/<name>/SKILL.md`; Cursor: its rule files but
-/// the app's prompt rule), sorted.
+/// the app's prompt rule; Goose and Aider: their whole file, `.goosehints`
+/// or `CONVENTIONS.md`, when it exists), sorted.
 fn skill_files_in(state: &Path, target: &Target) -> Vec<String> {
     let mut out = Vec::new();
     for (rel, _) in target.files(&[probe_skill()]) {
@@ -1043,6 +1064,11 @@ fn skill_files_in(state: &Path, target: &Target) -> Vec<String> {
                 let name = e.file_name().to_string_lossy().into_owned();
                 (name.ends_with(".mdc") && name != "nanosandbox-agent.mdc").then_some(name)
             }));
+        } else if is_whole_file(&rel) && state.join(&rel).is_file() {
+            // Goose's and Aider's skills live in one whole file.
+            if let Some(name) = Path::new(&rel).file_name() {
+                out.push(name.to_string_lossy().into_owned());
+            }
         }
     }
     out.sort();

@@ -1369,9 +1369,10 @@ links; `sandbox_skills::check_recreate`), and then deletes
 the files of the previous `written` it no longer produces from the kept
 `state/` folder (`sandbox_skills::finish_recreate`), so skills that were
 un-picked don't linger; a path it can't delete stays listed and is named in
-a notification. A damaged file refuses the recreate: "… can't be read: ….
-Delete it, or pick the sandbox's skills again and Apply them, then
-recreate." The file is deleted with the sandbox's saved environment.
+a notification. A damaged file refuses the recreate and an Apply
+(`sandbox_skills::load_for_recreate`): "… can't be read: …. Delete it,
+then pick the sandbox's skills again and Apply them (an imported sandbox:
+import its sandbox.yml again)." The file is deleted with the sandbox's saved environment.
 Deleting a store skill drops its id from every file's picks; a file that
 can't be read is skipped and the delete's notification names its sandbox
 (`SkillDeleteResult.sandboxes_unreadable`).
@@ -1386,7 +1387,8 @@ an agent that gets no skill files (the oh-my agents); `pending_changes`
 counts the skills whose pick or `content_hash` differs from
 `applied_hashes` (a store edit or catalog update counts); an unmanaged
 sandbox gets only `readonly_files`, the skill names found in its agent's
-skills folder under `state/` ("Set by sandbox.yml").
+skills folder under `state/` (Goose and Aider: their whole file,
+`.goosehints` or `CONVENTIONS.md`, when it exists) ("Set by sandbox.yml").
 
 `sandbox_skills_apply(sandbox, picks)` → `ApplyResult { written, removed,
 running }` updates a running or stopped sandbox in place
@@ -1410,8 +1412,8 @@ already has exactly the bytes Apply would write (then it is taken back);
 Goose's and Aider's whole files are the app's. A write or delete error stops it and names
 the path; the file then keeps its old record plus the paths already
 written, so nothing the app wrote is left unlisted (the panel offers
-Recreate). A file that can't be read is replaced (none of the paths it
-listed is deleted). A sandbox still being created, or one the app does not
+Recreate). A file that can't be read is refused, as by a recreate (the
+agent, prompt and paths it kept can't be known). A sandbox still being created, or one the app does not
 manage, is refused.
 
 Applied while the sandbox runs, the file is `restart_pending` (the panel
@@ -1562,7 +1564,12 @@ gets a sandbox-skills file, so the app manages its skills from then on:
 *created* → `written` lists the store skills' files (never a registry
 agent's own: an Apply never deletes them) and `applied_hashes` their
 hashes; *recreated* → the same, after deleting the previous record's files
-it no longer writes (`finish_recreate`); *started* or *skipped* writes no
+it no longer writes (`finish_recreate`); a recreated entry that already
+has a record is checked first, as the app's recreate is: a skill file
+that would land on a link, or a store skill's file on one the app did not
+write, fails the entry before it is stopped
+(`sandbox_skills::check_import_recreate`; a registry agent's own skill
+files are checked for links only); *started* or *skipped* writes no
 file, so only the picks are saved (they show as changes not applied until
 Apply). A *created* or *recreated* entry whose start then failed may
 already have written its files: its record lists the previous `written`
@@ -1577,8 +1584,8 @@ too and carries them into the new record (`sandbox_skills::prepare_recreate`;
 the request's own prompt, when it has one, wins, as in the deploy plan). A Goose or Aider **registry agent
 with skills of its own** gets no record: those skills share the whole file
 with the store's and Apply could not rebuild them, so its skills are
-read-only in the app ("Set by sandbox.yml"; a recreate by import drops an
-earlier record).
+read-only in the app ("Set by sandbox.yml"; an import that creates or
+recreates it, whether or not it then starts, drops an earlier record).
 
 None of this fails the import. Each entry's result row lists what it did
 not get (`ImportResult.skill_problems`, also "The list of its skills was

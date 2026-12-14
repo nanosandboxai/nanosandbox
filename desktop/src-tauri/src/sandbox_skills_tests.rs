@@ -923,27 +923,11 @@ fn a_damaged_file_on_recreate_says_what_to_do() {
     );
     assert!(
         err.message.ends_with(
-            "Delete it, or pick the sandbox's skills again and Apply them, then recreate."
+            "Delete it, then pick the sandbox's skills again and Apply them (an imported sandbox: import its sandbox.yml again)."
         ),
         "{}",
         err.message
     );
-    // Apply replaces a damaged file (deleting nothing it can't know of).
-    let dir = home.join("sandboxes/sb");
-    std::fs::create_dir_all(dir.join("state")).unwrap();
-    let r = apply(
-        home,
-        &dir,
-        "sb",
-        &[],
-        &EntryPicks::default(),
-        &claude(),
-        false,
-        3,
-    )
-    .unwrap();
-    assert_eq!(r.removed, 0);
-    assert_eq!(load(home, "sb").unwrap().unwrap().applied_ms, 3);
 }
 
 // ── Fix round: links, foreign files, starts outside the app ─────────────
@@ -1197,4 +1181,65 @@ fn a_fifo_at_a_skill_path_is_refused_without_reading_it() {
         "{}",
         err.message
     );
+}
+
+#[test]
+fn apply_refuses_a_damaged_record() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "claude", "sb", &picks(&[&tdd.id], &[]));
+    std::fs::write(path(home, "sb").unwrap(), "{").unwrap();
+    let entries = skill_store::list(&settings);
+    let err = apply(
+        home,
+        &dir,
+        "sb",
+        &entries,
+        &EntryPicks::default(),
+        &claude(),
+        false,
+        5,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, crate::error::ApiErrorCode::Conflict);
+    assert!(err.message.contains("Delete it"), "{}", err.message);
+    // Nothing changed: the file stays damaged, the skill file stays.
+    assert_eq!(
+        std::fs::read_to_string(path(home, "sb").unwrap()).unwrap(),
+        "{"
+    );
+    assert!(dir.join("state/.claude/skills/tdd/SKILL.md").is_file());
+}
+
+#[test]
+fn readonly_whole_file_agents_list_their_file() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let dir = home.join("sandboxes/sb");
+    for (agent_type, rel, name) in [
+        (
+            sandbox::AgentType::Goose,
+            ".config_goose/.goosehints",
+            ".goosehints",
+        ),
+        (
+            sandbox::AgentType::Aider,
+            ".aider/CONVENTIONS.md",
+            "CONVENTIONS.md",
+        ),
+    ] {
+        let target = Target {
+            agent_type,
+            prompt: String::new(),
+        };
+        let v = view(home, &dir, "sb", &[], false, &target).unwrap();
+        assert!(v.readonly_files.is_empty(), "no file yet");
+        let file = dir.join("state").join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "hints").unwrap();
+        let v = view(home, &dir, "sb", &[], false, &target).unwrap();
+        assert_eq!(v.readonly_files, [name]);
+    }
 }
