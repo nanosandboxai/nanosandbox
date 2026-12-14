@@ -490,9 +490,49 @@ into the two pages: app-wide variables become default entries, a sandbox's
 own variables entries ticked for that sandbox, so every sandbox keeps what it
 had. After that, going back to an older version of the app is not supported.
 
+## Skills
+
+The **Skills** page (the book icon in the rail, after Environment) is the
+store of agent skills: `SKILL.md` files an agent reads when a task matches
+their description. Each row shows the skill's **Name**, **Description**,
+**Source** (the catalog it came from, *Custom* for one you wrote or edited,
+*Imported* for one from a file, or *Source removed* when its catalog was
+removed — it then gets no updates) and **Default**: on, every sandbox gets
+it unless it unticks it. *Edit* and *Delete* are on each row; tick several
+rows to delete them at once (see *Bulk delete*).
+
+- **Add skills** opens a sheet with a search box and three tabs:
+  *Installed* (what the store has), *Catalog* (the skills of every catalog
+  you have switched on, with a *Source* filter; a skill you already have
+  says *Installed*) and *Import* (*Choose file* or *Choose folder*; only
+  `SKILL.md` files are used, and one that can't be imported says why).
+  Ticks are kept while you switch tabs or search; the button says how many
+  you add (*Add 3 skills*). One notification gives the result; when some
+  fail it names each one with the reason, the others are added, and the
+  sheet stays open with the failed ones still ticked. When a catalog can't
+  be reached the sheet shows the last list it fetched ("Catalog from
+  <date> — offline").
+- **New skill** and *Edit* open the skill editor: Name (lowercase letters,
+  digits and `-`; it becomes the skill's folder in the sandbox), Description,
+  When to use, Allowed tools (comma separated — tools listed here run
+  without asking in Claude), Paths and the Markdown body. Saving a skill
+  that came from a catalog makes it your own: it no longer gets catalog
+  updates (the editor says so first; closing without changes keeps it a
+  catalog skill).
+- **Refresh** fetches every catalog again and checks your catalog skills
+  for newer versions; a skill with one shows **Update**, which shows the
+  catalog's description and replaces your copy when you confirm.
+- **Catalogs** lists where skills come from: the built-in *Nanosandbox* and
+  *Public* catalogs (they can be switched off) and your own. *Add catalog*
+  takes a name and an `https://` URL (`http://` only for `localhost`) of a
+  JSON list of skills; the app fetches it once and says how many skills it
+  found ("Catalog Team skills added — 12 skills"), or why it could not use
+  it, and saves nothing then. *Remove* (your own catalogs only) keeps the
+  skills you installed from it.
+
 ## Bulk delete
 
-Sandboxes, Images, Volumes, Secrets and Environment have a checkbox in the first column of
+Sandboxes, Images, Volumes, Secrets, Environment and Skills have a checkbox in the first column of
 each row, and one in the header to select every row. While rows are selected the page
 head shows **N selected · Delete · Clear**. Space ticks the focused row and
 ⌘A (Ctrl+A on Linux) selects every row in the table.

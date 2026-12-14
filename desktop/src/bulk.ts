@@ -1,4 +1,4 @@
-// Bulk delete on the Sandboxes, Images, Volumes, Secrets and Environment pages: the
+// Bulk delete on the Sandboxes, Images, Volumes, Secrets, Environment and Skills pages: the
 // selection rules, the sequential remove loop over the existing single-item
 // IPC commands (no protocol verb of its own) and the one result notification.
 import { errorText } from "./errors";

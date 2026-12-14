@@ -403,6 +403,54 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/secrets-delete-app.png" });
   });
 
+  // Skills (sketch 5i), Add skills (5j), the editor (5k) and Catalogs (5l).
+  for (const [id, file] of [
+    ["sk", "skills-sketch.png"],
+    ["sk-add", "skills-add-sketch.png"],
+    ["sk-edit", "skills-edit-sketch.png"],
+    ["sk-cat", "skills-catalogs-sketch.png"]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      await sketch(page, id, file);
+    });
+  }
+
+  test("parity_skills_app", async ({ page }) => {
+    await openScreen(page, "skills");
+    await page.locator("nsb-skills nsb-chip.update").waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/skills-app.png" });
+  });
+
+  test("parity_skills_add_app", async ({ page }) => {
+    await openScreen(page, "skills");
+    const view = page.locator("nsb-skills");
+    await view.getByRole("button", { name: "Add skills" }).click();
+    const sheet = view.locator("nsb-skill-add-sheet");
+    await sheet.locator('.item[data-key="catalog:nanosandbox/brainstorming"] nsb-checkbox').click();
+    await sheet.locator('.item[data-key="catalog:public/docx"] nsb-checkbox').click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/skills-add-app.png" });
+  });
+
+  test("parity_skills_edit_app", async ({ page }) => {
+    await openScreen(page, "skills");
+    const view = page.locator("nsb-skills");
+    await view.getByRole("button", { name: "Edit code-review" }).click();
+    await view.getByRole("dialog", { name: "Edit code-review" }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/skills-edit-app.png" });
+  });
+
+  test("parity_skills_catalogs_app", async ({ page }) => {
+    await openScreen(page, "skills");
+    const view = page.locator("nsb-skills");
+    await view.getByRole("button", { name: "Catalogs" }).click();
+    await view.locator('nsb-skill-catalogs .item[data-id="public"]').waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/skills-catalogs-app.png" });
+  });
+
   // Bulk delete (sketch 2b): three rows ticked, the selection bar, the confirm.
   test("parity_sb_bulk_sketch", async ({ page }) => {
     await sketch(page, "sb-bulk", "sb-bulk-sketch.png");

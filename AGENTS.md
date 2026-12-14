@@ -399,6 +399,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | `nanosb apply` orchestration (plan/action/apply, registry resolution; CLI + desktop import) | `crates/host/src/apply.rs` (called by `src/main.rs` `cmd_apply`); desktop Import sandbox.yml `desktop/src-tauri/src/{import.rs,commands/import.rs}`, `desktop/src/components/nsb-import-sheet.ts` |
 | Hardened host git for sandbox clones | `crates/host/src/gitcmd.rs` (re-exported as `nanosb_cli::gitcmd`) |
 | Clone git workflow + `/disk`/`/gc` (TUI and desktop) | `crates/host/src/{clone_ops,disk}.rs`; desktop handlers `desktop/src-tauri/src/commands/{workflow,inspect,projects_cmd}.rs` |
+| Desktop Skills page (store, Add skills sheet, editor, catalog sources sheet) | `desktop/src/components/{nsb-skills,nsb-skill-add-sheet,nsb-skill-dialog,nsb-skill-catalogs}.ts`, `desktop/src/skills.ts`, `desktop/src/ipc/skills.ts`, `desktop/src-tauri/src/commands/skills.rs`, sketch `desktop/design/sketches/index.html` 5i–5l |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |

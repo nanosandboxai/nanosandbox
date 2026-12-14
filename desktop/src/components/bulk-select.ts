@@ -6,7 +6,7 @@ import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import { selectAllState, toggleId } from "../bulk";
 
 /**
- * Bulk selection on the Sandboxes, Images, Volumes, Secrets and Environment tables (sketch
+ * Bulk selection on the Sandboxes, Images, Volumes, Secrets, Environment and Skills tables (sketch
  * `#sb-bulk`): a kit checkbox in a narrow first column (`th.pk` / `td.pk`),
  * per row and in the header (select all / mixed for some), the selection bar "N selected · Delete
  * · Clear" in the page head while anything is selected, Space on a focused

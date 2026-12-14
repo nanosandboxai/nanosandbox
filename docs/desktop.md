@@ -558,11 +558,12 @@ and the empty Workspace show it); Settings sits at its bottom.
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
 | Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
+| Skills | The [skill store](#skills-page): Name / Description / Source chip / **Default** switch / *Update* (when a Refresh found a newer catalog version) / *Edit* and *Delete*; **Refresh**, **Catalogs**, **New skill**, **Add skills** and [bulk delete](#bulk-delete). The head says "N skills · M default" |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Bulk delete
 
-Sandboxes, Images, Volumes, Secrets and Environment share one pattern (sketch `#sb-bulk`;
+Sandboxes, Images, Volumes, Secrets, Environment and Skills share one pattern (sketch `#sb-bulk`;
 `desktop/src/bulk.ts` for the rules, `desktop/src/components/bulk-select.ts`
 for the controls):
 
@@ -1172,8 +1173,8 @@ in-memory store and temp dirs only.
 #### Skills store
 
 Reusable agent skills, kept like the Secrets and Environment entries
-(`desktop/src-tauri/src/skill_store.rs`; the page, picker and Apply come
-later). Each skill is a `settings.json` `skills.entries` item
+(`desktop/src-tauri/src/skill_store.rs`; the [Skills page](#skills-page)
+manages them; the per-sandbox picker and Apply come later). Each skill is a `settings.json` `skills.entries` item
 `{id, name, description, source, default, content_hash, changed_ms}`:
 
 - **id** — 16 lowercase hex characters from the same generator as the
@@ -1259,6 +1260,63 @@ async runtime, as catalog calls are blocking network I/O):
 - `skill_catalogs()`, `skill_catalog_save(input)`,
   `skill_catalog_set_enabled(id, on)`, `skill_catalog_delete(id)`: the
   [catalog sources](#skill-catalog-sources).
+
+#### Skills page
+
+The **Skills** rail view (after Environment, book icon; sketch 5i–5l;
+`desktop/src/components/nsb-skills.ts`, rules in `desktop/src/skills.ts`,
+IPC wrappers in `desktop/src/ipc/skills.ts`):
+
+- **Table**: checkbox, Name, Description, **Source** (a chip: the catalog
+  source's name, *Custom*, *Imported*, or *Source removed* when the skill's
+  catalog source is no longer listed by `skill_catalogs` — it gets no
+  updates), **Default** (a switch that saves at once through
+  `skill_set_default`; a refusal is notified and the switch goes back),
+  then *Update*, *Edit* and *Delete*. [Bulk delete](#bulk-delete) deletes
+  through `skill_delete`, one skill at a time, with one result notification.
+  Delete asks first in the danger dialog.
+- **Refresh** runs `skills_catalog(refresh: true)` (every enabled source is
+  fetched and installed catalog skills are checked; it can take a while, the
+  button spins meanwhile) and notifies "Catalogs refreshed" (with the number
+  of updates), or a warning when a source could not be reached. The page
+  reads the cached catalog on open, so *Update* chips from the last Refresh
+  show without fetching.
+- **Update** (an interactive chip) opens a dialog with the catalog's
+  description of the new version; **Update** there calls `skill_update` and
+  replaces the skill (same id and default). The dialog shows the catalog
+  entry's description, not the new `SKILL.md` text: no command returns a
+  catalog skill's content without installing it.
+- **New skill** / *Edit* open the skill editor (`nsb-skill-dialog`): Name
+  (`RULES.skillName`), Description, When to use, Allowed tools (comma
+  separated; caution "Tools listed here run without asking in Claude."),
+  Paths (comma separated globs), Body (the Markdown, several lines) and
+  *Default for all sandboxes*. Editing a catalog skill says "Saving turns
+  this into your own skill; it will no longer get catalog updates." first,
+  and an edit that changes nothing calls nothing (the skill stays a catalog
+  skill). `skill_save`'s refusal (a taken name, a file over 252 KiB) stays in
+  the dialog.
+- **Add skills** opens the Add skills sheet (`nsb-skill-add-sheet`): a
+  search box over tabs **Installed** (the store; already there, so no
+  tick), **Catalog** (the enabled sources' skills with a *Source* filter,
+  All sources or one; each row has its source chip, the same name in two
+  sources is two rows; a row the store has says *Installed* and has no
+  tick; when a source could not be fetched, "Catalog from <date> — offline"
+  above the cached rows) and **Import** (*Choose file* / *Choose folder*,
+  then `skills_import_scan`: each `SKILL.md` found, one that can't be
+  imported shows why and has no tick; only `SKILL.md` is used). Ticks are
+  kept across tabs and searches; the footer button says *Add skill*,
+  *Add N skills*, and is off at 0. Add sends one `skills_add` call and shows
+  one notification: "Added N skills", or a warning naming each skill that
+  failed with its reason (an error when none was added). The sheet closes
+  only when every skill was added; the failed ones stay ticked.
+- **Catalogs** opens the catalog sources sheet (`nsb-skill-catalogs`): one
+  row per source (name, URL, "N skills" or its last error), an enabled
+  switch (`skill_catalog_set_enabled`, instant) and, for a custom source,
+  *Remove* (asks first; `skill_catalog_delete`). **Add catalog** opens Name
+  (`RULES.catalogName`) and URL (`RULES.catalogUrl`: `http://example.com` is
+  refused by the field and Save stays off); Save calls
+  `skill_catalog_save`, which fetches the list once — "Catalog <name> added —
+  N skills", or its reason under the URL field and nothing saved.
 
 #### Skill catalog sources
 
