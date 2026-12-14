@@ -340,6 +340,25 @@ describe("nsb-skills", () => {
     expect(notes[0].detail).toContain("sb-b");
   });
 
+  it("the_bulk_delete_confirm_says_how_many_sandboxes_use_the_skills", async () => {
+    const used: Record<string, string[]> = { s1: ["sb-a", "sb-b"], s2: ["sb-b", "sb-c"] };
+    const calls = stub({ skill_usage: (a) => used[a.id as string] ?? [] });
+    const el = (await mountPage()) as Awaited<ReturnType<typeof mountPage>> & { picked: string[]; requestBulkDelete(): Promise<void> | void };
+    el.picked = ["s1", "s2"];
+    await el.requestBulkDelete();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "skill_usage").map(([, a]) => a.id)).toEqual(["s1", "s2"]);
+    // Each sandbox once: sb-b uses both.
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by 3 sandboxes.");
+    // None used, or the usage can't be read: no count.
+    (el as HTMLElement & { confirm: unknown }).confirm = null;
+    stub({ skill_usage: () => { throw { code: "Internal", message: "boom" }; } });
+    await el.requestBulkDelete();
+    await settle(el);
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes code-review and k8s-debug");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+  });
+
   it("the_delete_confirm_still_opens_when_the_usage_cant_be_read", async () => {
     stub({ skill_usage: () => { throw { code: "Internal", message: "boom" }; } });
     const el = await mountPage();

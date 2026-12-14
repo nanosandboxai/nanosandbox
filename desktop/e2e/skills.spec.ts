@@ -71,6 +71,9 @@ test("a_failed_skill_is_named_and_the_sheet_stays_open", async ({ page }) => {
 });
 
 test("bulk_delete_removes_the_ticked_skills_with_one_notification", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_SKILL_USAGE__ = { "release-notes": ["sb-a", "sb-b"], "k8s-debug": ["sb-b"] };
+  });
   await openScreen(page, "skills");
   const view = page.locator("nsb-skills");
   await row(view, "release-notes").getByRole("checkbox").click();
@@ -79,6 +82,8 @@ test("bulk_delete_removes_the_ticked_skills_with_one_notification", async ({ pag
   await view.locator(".selbar").getByRole("button", { name: "Delete" }).click();
   const confirm = view.getByRole("alertdialog", { name: "Delete 2 skills?" });
   await expect(confirm).toBeVisible();
+  // Each sandbox counted once.
+  await expect(view.locator("nsb-dialog.confirm[open]")).toContainText("Used by 2 sandboxes.");
   await view.locator("nsb-dialog.confirm nsb-button", { hasText: "Delete" }).click();
   await expect(rows(view)).toHaveCount(2);
   await expect(toasts(page)).toContainText("2 skills removed");

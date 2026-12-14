@@ -367,13 +367,19 @@ export class NsbSkills extends LitElement {
     this.picked = next;
   };
 
-  /** Confirm, then delete every ticked skill one by one; one notification says how it went. */
-  requestBulkDelete(): void {
+  /**
+   * Confirm (saying how many sandboxes use any of them, each counted once, when it can tell),
+   * then delete every ticked skill one by one; one notification says how it went.
+   */
+  async requestBulkDelete(): Promise<void> {
     const skills = this.skills.filter((s) => this.picked.includes(s.id));
     if (skills.length === 0) return;
+    const users = new Set<string>();
+    for (const s of skills) for (const sandbox of await skillUsage(s.id).catch(() => [] as string[])) users.add(sandbox);
+    const used = users.size > 0 ? `Used by ${count(users.size, SANDBOX)}. ` : "";
     this.confirm = {
       title: `Delete ${count(skills.length, SKILL)}?`,
-      body: `Removes ${shortList(skills.map((s) => s.name))} from the store and from the sandboxes that chose them.`,
+      body: `${used}Removes ${shortList(skills.map((s) => s.name))} from the store and from the sandboxes that chose them.`,
       label: "Delete",
       run: async () => {
         this.picked = [];
@@ -482,7 +488,7 @@ export class NsbSkills extends LitElement {
         <h2>Skills</h2>
         ${read ? html`<span class="sub">${skillsSummary(this.skills)}</span>` : nothing}
         <div class="r">
-          ${read ? renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = [])) : nothing}
+          ${read ? renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = [])) : nothing}
           ${read && this.skills.length > 0 ? this.renderActions() : nothing}
         </div>
       </div>

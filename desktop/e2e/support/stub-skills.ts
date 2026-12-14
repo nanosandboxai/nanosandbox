@@ -24,6 +24,8 @@ declare global {
     __NSB_SKILLS_UNSUPPORTED__?: boolean;
     /** `sandbox_skills_get` says the app can't recreate it (an imported sandbox). */
     __NSB_SKILLS_NO_RECREATE__?: boolean;
+    /** `skill_usage`: the sandboxes using each skill, by skill name. */
+    __NSB_SKILL_USAGE__?: Record<string, string[]>;
     /** `sandbox_skills_apply` calls, in order. */
     __NSB_SKILL_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
     /** `sandbox_skills_save_picks` calls, in order. */
@@ -167,7 +169,7 @@ export class SkillsStub {
       case "skill_save":
         return this.save(args.input as SkillInput);
       case "skill_usage":
-        return [];
+        return window.__NSB_SKILL_USAGE__?.[this.skills.find((s) => s.id === args.id)?.name ?? ""] ?? [];
       case "skill_delete":
         this.skills = this.skills.filter((s) => s.id !== args.id);
         return { sandboxes_updated: [], sandboxes_unreadable: [] };

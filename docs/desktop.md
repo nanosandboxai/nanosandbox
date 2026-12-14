@@ -1222,8 +1222,8 @@ async runtime, as catalog calls are blocking network I/O):
   `sandboxes_updated` names the sandboxes whose picks or excludes dropped
   it; their files in `state/` stay until their skills are applied),
   `skill_usage(id)` (the sandboxes that use it: picked, or a default they
-  don't exclude; the Skills page's delete confirm says "Used by N
-  sandboxes").
+  don't exclude; the Skills page's delete confirm, and its bulk delete
+  confirm for the ticked skills together, says "Used by N sandboxes").
 - `skills_catalog(refresh)` → `CatalogList { items, fetched_ms, offline }`,
   each `CatalogItem { name, description, tags, source_id, source_name,
   installed_id, update_available }`. The list holds the switched-on
@@ -1290,7 +1290,8 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   through `skill_delete`, one skill at a time, with one result notification.
   Delete asks first in the danger dialog, which starts "Used by N
   sandboxes." when `skill_usage` names any (left out when none does or it
-  can't be read).
+  can't be read); the bulk delete's confirm does the same for the ticked
+  skills, each sandbox counted once.
 - **Refresh** runs `skills_catalog(refresh: true)` (every enabled source is
   fetched and installed catalog skills are checked; it can take a while, the
   button spins meanwhile) and notifies "Catalogs refreshed" (with the number
