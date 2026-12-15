@@ -224,6 +224,38 @@ pub fn expand_env_vars(input: &str) -> Result<String, String> {
     Ok(result)
 }
 
+/// Expand `${VAR}` references that are set in the host environment and leave
+/// the others as written.
+///
+/// Used for MCP `env`, `headers` and `url`: before expansion existed these
+/// values reached the agent's config verbatim, and several agents expand
+/// `${VAR}` themselves from the guest environment, so an unset host variable
+/// must not become an error.
+pub fn expand_env_vars_lenient(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        result.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(val) if !name.is_empty() => result.push_str(&val),
+                    _ => result.push_str(&rest[start..start + 2 + end + 1]),
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                result.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    result.push_str(rest);
+    result
+}
+
 /// Load environment variables from a .env file.
 ///
 /// Lines are parsed as KEY=VALUE. Empty lines and lines starting with `#` are
@@ -523,6 +555,15 @@ pub fn resolve_sandbox_configs(
         if let Some(ref def_mcp) = def.mcp {
             for (k, v) in def_mcp {
                 mcp.insert(k.clone(), v.clone());
+            }
+        }
+        for (name, srv) in mcp.iter_mut() {
+            srv.validate(name)?;
+            for v in srv.env.values_mut().chain(srv.headers.values_mut()) {
+                *v = expand_env_vars_lenient(v);
+            }
+            if let Some(url) = srv.url.as_mut() {
+                *url = expand_env_vars_lenient(url);
             }
         }
         agent_config.mcp_servers = mcp;
@@ -2010,6 +2051,111 @@ sandboxes:
 "#;
         let err = parse_sandbox_file(yaml).unwrap_err();
         assert!(err.contains("memroy"), "got: {err}");
+    }
+
+    #[test]
+    fn test_resolve_remote_mcp_server() {
+        std::env::set_var("NANOSB_TEST_MCP_TOKEN", "tok-123");
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      linear:
+        type: http
+        url: https://mcp.linear.app/mcp
+        headers:
+          Authorization: "Bearer ${NANOSB_TEST_MCP_TOKEN}"
+      legacy:
+        type: sse
+        url: https://example.com/sse
+      fetch:
+        command: uvx
+        args: [mcp-server-fetch]
+        env:
+          KEEP: "${NANOSB_TEST_MCP_UNSET_VAR}"
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        let mcp = &configs[0].1.mcp_servers;
+        assert_eq!(mcp["linear"].transport, crate::config::McpTransport::Http);
+        assert_eq!(
+            mcp["linear"].url.as_deref(),
+            Some("https://mcp.linear.app/mcp")
+        );
+        assert_eq!(mcp["linear"].headers["Authorization"], "Bearer tok-123");
+        assert_eq!(mcp["legacy"].transport, crate::config::McpTransport::Sse);
+        assert_eq!(mcp["fetch"].transport, crate::config::McpTransport::Stdio);
+        // An unset host variable stays as written for the agent to expand.
+        assert_eq!(mcp["fetch"].env["KEEP"], "${NANOSB_TEST_MCP_UNSET_VAR}");
+    }
+
+    #[test]
+    fn test_stdio_mcp_args_optional() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      memory:
+        command: mcp-memory
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        assert!(configs[0].1.mcp_servers["memory"].args.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_rejects_mismatched_mcp_fields() {
+        for (server, want) in [
+            ("type: http", "needs a url"),
+            (
+                "type: http\n        url: ftp://x",
+                "must start with https://",
+            ),
+            (
+                "type: http\n        url: https://x\n        command: npx",
+                "not command",
+            ),
+            ("args: [x]", "needs a command"),
+            (
+                "command: npx\n        url: https://x",
+                "need type http or sse",
+            ),
+        ] {
+            let yaml = format!(
+                "sandboxes:\n  s:\n    image: alpine\n    mcp:\n      bad:\n        {server}\n"
+            );
+            let file = parse_sandbox_file(&yaml).unwrap();
+            let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+            assert!(
+                err.contains("'bad'") && err.contains(want),
+                "{server}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_mcp_type() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      x:
+        type: websocket
+        url: https://x
+"#;
+        assert!(parse_sandbox_file(yaml).is_err());
+    }
+
+    #[test]
+    fn test_expand_env_vars_lenient() {
+        std::env::set_var("NANOSB_TEST_LENIENT", "v");
+        assert_eq!(
+            expand_env_vars_lenient("a ${NANOSB_TEST_LENIENT} ${NANOSB_TEST_NOPE_42} ${} ${x"),
+            "a v ${NANOSB_TEST_NOPE_42} ${} ${x"
+        );
     }
 
     #[test]

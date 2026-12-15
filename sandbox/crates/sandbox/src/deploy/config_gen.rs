@@ -13,8 +13,12 @@
 //! | Gemini   | JSON   | ~/.gemini/settings.json          |
 //! | Crush    | JSON   | ~/.config/crush/crush.json       |
 //! | Aider    | —      | (no native MCP support)          |
+//!
+//! Remote servers (`type: http` / `sse`) are written in each agent's own
+//! remote shape. Codex and Goose have no SSE transport, so an `sse` server is
+//! left out for them with a warning.
 
-use crate::config::{AgentType, McpServerConfig};
+use crate::config::{AgentType, McpServerConfig, McpTransport};
 use std::collections::HashMap;
 use tracing::warn;
 
@@ -52,6 +56,36 @@ impl From<AgentType> for McpConfigFormat {
     }
 }
 
+impl McpConfigFormat {
+    /// Whether this agent reads MCP servers at all.
+    pub fn has_mcp(self) -> bool {
+        !matches!(
+            self,
+            McpConfigFormat::Aider
+                | McpConfigFormat::OhMyOpenAgent
+                | McpConfigFormat::OhMyCodex
+                | McpConfigFormat::OhMyClaude
+        )
+    }
+
+    /// Whether this agent can reach a server over `transport`.
+    pub fn supports(self, transport: McpTransport) -> bool {
+        match transport {
+            McpTransport::Stdio => true,
+            McpTransport::Http => self.has_mcp(),
+            // Codex has only stdio and Streamable HTTP; Goose removed SSE;
+            // OpenCode's `remote` is Streamable HTTP only.
+            McpTransport::Sse => matches!(
+                self,
+                McpConfigFormat::Claude
+                    | McpConfigFormat::Cursor
+                    | McpConfigFormat::Gemini
+                    | McpConfigFormat::Crush
+            ),
+        }
+    }
+}
+
 /// A config file to be written to the host-side config directory.
 #[derive(Debug, Clone)]
 pub struct ConfigFile {
@@ -67,13 +101,32 @@ pub struct ConfigGenerator;
 impl ConfigGenerator {
     /// Generate all MCP config files for a given agent type.
     ///
-    /// `servers` is the map of MCP server name → config.
+    /// `servers` is the map of MCP server name → config. Servers with
+    /// `enabled: false` are left out for every agent.
     /// Returns a list of config files to write.
     pub fn generate_all(
         servers: &HashMap<String, McpServerConfig>,
         agent_type: &AgentType,
     ) -> Vec<ConfigFile> {
         let format = McpConfigFormat::from(*agent_type);
+        let enabled: HashMap<String, McpServerConfig> = servers
+            .iter()
+            .filter(|(_, srv)| srv.enabled)
+            .filter(|(name, srv)| {
+                let ok = format.supports(srv.transport);
+                if !ok && format.has_mcp() {
+                    warn!(
+                        server = name.as_str(),
+                        agent = ?agent_type,
+                        transport = srv.transport.as_str(),
+                        "MCP server left out: this agent does not support the transport"
+                    );
+                }
+                ok
+            })
+            .map(|(name, srv)| (name.clone(), srv.clone()))
+            .collect();
+        let servers = &enabled;
         let mut files = Vec::new();
 
         match format {
@@ -182,10 +235,44 @@ impl ConfigGenerator {
         serde_json::Value::Object(entry)
     }
 
+    /// Build the remote entry for one MCP server: `url`, `headers`, and
+    /// `"type": "http" | "sse"` when `with_type` (Claude, Gemini and Crush need
+    /// it; Cursor negotiates the transport from the URL).
+    fn remote_entry(srv: &McpServerConfig, with_type: bool) -> serde_json::Value {
+        let mut entry = serde_json::Map::new();
+        if with_type {
+            entry.insert(
+                "type".to_string(),
+                serde_json::Value::String(srv.transport.as_str().to_string()),
+            );
+        }
+        entry.insert(
+            "url".to_string(),
+            serde_json::Value::String(srv.url.clone().unwrap_or_default()),
+        );
+        let headers = Self::non_empty_map(&srv.headers);
+        if !headers.is_empty() {
+            entry.insert("headers".to_string(), serde_json::Value::Object(headers));
+        }
+        serde_json::Value::Object(entry)
+    }
+
+    /// The entries of `map` with a value, as a JSON object.
+    fn non_empty_map(map: &HashMap<String, String>) -> serde_json::Map<String, serde_json::Value> {
+        map.iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
+            .collect()
+    }
+
     /// Build a sorted `mcpServers`/`mcp` object for a set of servers.
-    fn stdio_server_map(
+    ///
+    /// `with_type` adds `"type": "stdio"` to local entries; `remote_type` adds
+    /// `"type": "http" | "sse"` to remote ones.
+    fn server_map(
         servers: &HashMap<String, McpServerConfig>,
         with_type: bool,
+        remote_type: bool,
     ) -> serde_json::Map<String, serde_json::Value> {
         let mut entries = serde_json::Map::new();
         let mut names: Vec<&String> = servers.keys().collect();
@@ -193,7 +280,13 @@ impl ConfigGenerator {
         for name in names {
             let srv = &servers[name];
             warn_inline_secrets(name, &srv.env);
-            entries.insert(name.clone(), Self::stdio_entry(srv, with_type));
+            warn_inline_secrets(name, &srv.headers);
+            let entry = if srv.transport.is_remote() {
+                Self::remote_entry(srv, remote_type)
+            } else {
+                Self::stdio_entry(srv, with_type)
+            };
+            entries.insert(name.clone(), entry);
         }
         entries
     }
@@ -208,7 +301,7 @@ impl ConfigGenerator {
         if !servers.is_empty() {
             doc.insert(
                 "mcpServers".to_string(),
-                serde_json::Value::Object(Self::stdio_server_map(servers, false)),
+                serde_json::Value::Object(Self::server_map(servers, false, true)),
             );
         }
         doc.insert(
@@ -232,8 +325,18 @@ impl ConfigGenerator {
         for name in names {
             let srv = &servers[name];
             warn_inline_secrets(name, &srv.env);
+            warn_inline_secrets(name, &srv.headers);
             output.push('\n');
             output.push_str(&format!("[mcp_servers.{}]\n", name));
+            if srv.transport.is_remote() {
+                // Streamable HTTP; Codex rejects args/env next to a url.
+                output.push_str(&format!(
+                    "url = {:?}\n",
+                    srv.url.as_deref().unwrap_or_default()
+                ));
+                output.push_str(&Self::toml_inline_table("http_headers", &srv.headers));
+                continue;
+            }
             output.push_str(&format!("command = {:?}\n", srv.command));
 
             output.push_str("args = [");
@@ -245,23 +348,29 @@ impl ConfigGenerator {
             }
             output.push_str("]\n");
 
-            let non_empty_env: HashMap<_, _> =
-                srv.env.iter().filter(|(_, v)| !v.is_empty()).collect();
-            if !non_empty_env.is_empty() {
-                output.push_str("env = { ");
-                let mut env_keys: Vec<&String> = non_empty_env.keys().copied().collect();
-                env_keys.sort();
-                for (j, k) in env_keys.iter().enumerate() {
-                    if j > 0 {
-                        output.push_str(", ");
-                    }
-                    output.push_str(&format!("{:?} = {:?}", k, non_empty_env[*k]));
-                }
-                output.push_str(" }\n");
-            }
+            output.push_str(&Self::toml_inline_table("env", &srv.env));
         }
 
         output
+    }
+
+    /// `key = { "K" = "V", ... }` for the non-empty values of `map`, sorted, or
+    /// nothing when there are none.
+    fn toml_inline_table(key: &str, map: &HashMap<String, String>) -> String {
+        let mut keys: Vec<&String> = map
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, _)| k)
+            .collect();
+        if keys.is_empty() {
+            return String::new();
+        }
+        keys.sort();
+        let items: Vec<String> = keys
+            .iter()
+            .map(|k| format!("{:?} = {:?}", k, map[*k]))
+            .collect();
+        format!("{} = {{ {} }}\n", key, items.join(", "))
     }
 
     /// Generate Goose MCP config (YAML-like key-value format).
@@ -280,6 +389,14 @@ impl ConfigGenerator {
     ///     envs:
     ///       GITHUB_TOKEN: "..."
     ///     type: stdio
+    ///     enabled: true
+    ///     timeout: 300
+    ///   linear:
+    ///     name: linear
+    ///     type: streamable_http
+    ///     uri: "https://mcp.linear.app/mcp"
+    ///     headers:
+    ///       Authorization: "Bearer ..."
     ///     enabled: true
     ///     timeout: 300
     /// ```
@@ -305,6 +422,18 @@ impl ConfigGenerator {
             let srv = &servers[name];
             output.push_str(&format!("  {}:\n", name));
             output.push_str(&format!("    name: {}\n", name));
+            if srv.transport.is_remote() {
+                warn_inline_secrets(name, &srv.headers);
+                output.push_str("    type: streamable_http\n");
+                output.push_str(&format!(
+                    "    uri: {:?}\n",
+                    srv.url.as_deref().unwrap_or_default()
+                ));
+                output.push_str(&Self::yaml_map("headers", &srv.headers));
+                output.push_str("    enabled: true\n");
+                output.push_str("    timeout: 300\n");
+                continue;
+            }
             output.push_str(&format!("    cmd: {}\n", srv.command));
 
             if !srv.args.is_empty() {
@@ -314,17 +443,8 @@ impl ConfigGenerator {
                 }
             }
 
-            let non_empty_env: HashMap<_, _> =
-                srv.env.iter().filter(|(_, v)| !v.is_empty()).collect();
-            if !non_empty_env.is_empty() {
-                warn_inline_secrets(name, &srv.env);
-                output.push_str("    envs:\n");
-                let mut env_keys: Vec<&String> = non_empty_env.keys().copied().collect();
-                env_keys.sort();
-                for k in env_keys {
-                    output.push_str(&format!("      {}: {:?}\n", k, non_empty_env[k]));
-                }
-            }
+            warn_inline_secrets(name, &srv.env);
+            output.push_str(&Self::yaml_map("envs", &srv.env));
 
             output.push_str("    type: stdio\n");
             output.push_str("    enabled: true\n");
@@ -334,13 +454,34 @@ impl ConfigGenerator {
         Some(output.into_bytes())
     }
 
-    /// Cursor `~/.cursor/mcp.json` — `mcpServers` with explicit `type: stdio`.
+    /// A Goose extension sub-map (`    key:` then `      K: "V"` lines) for the
+    /// non-empty values of `map`, sorted, or nothing when there are none.
+    fn yaml_map(key: &str, map: &HashMap<String, String>) -> String {
+        let mut keys: Vec<&String> = map
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, _)| k)
+            .collect();
+        if keys.is_empty() {
+            return String::new();
+        }
+        keys.sort();
+        let mut out = format!("    {}:\n", key);
+        for k in keys {
+            out.push_str(&format!("      {}: {:?}\n", k, map[k]));
+        }
+        out
+    }
+
+    /// Cursor `~/.cursor/mcp.json` — `mcpServers`; local entries carry an explicit
+    /// `type: stdio`, remote ones only `url`/`headers` (Cursor negotiates the
+    /// transport).
     fn generate_cursor(servers: &HashMap<String, McpServerConfig>) -> Option<Vec<u8>> {
         if servers.is_empty() {
             return None;
         }
         let doc = serde_json::json!({
-            "mcpServers": serde_json::Value::Object(Self::stdio_server_map(servers, true))
+            "mcpServers": serde_json::Value::Object(Self::server_map(servers, true, false))
         });
         serde_json::to_string_pretty(&doc)
             .ok()
@@ -358,10 +499,19 @@ impl ConfigGenerator {
     ///       "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
     ///       "enabled": true,
     ///       "environment": { "GITHUB_TOKEN": "..." }
+    ///     },
+    ///     "linear": {
+    ///       "type": "remote",
+    ///       "url": "https://mcp.linear.app/mcp",
+    ///       "enabled": true,
+    ///       "headers": { "Authorization": "Bearer ..." }
     ///     }
     ///   }
     /// }
     /// ```
+    ///
+    /// This is the `mcp.<name>` layout with `enabled`; disabled servers are
+    /// already left out, so every entry is `enabled: true`.
     fn generate_opencode(servers: &HashMap<String, McpServerConfig>) -> Option<Vec<u8>> {
         if servers.is_empty() {
             return None;
@@ -374,6 +524,24 @@ impl ConfigGenerator {
         for name in names {
             let srv = &servers[name];
             let mut entry = serde_json::Map::new();
+            if srv.transport.is_remote() {
+                warn_inline_secrets(name, &srv.headers);
+                entry.insert(
+                    "type".to_string(),
+                    serde_json::Value::String("remote".to_string()),
+                );
+                entry.insert(
+                    "url".to_string(),
+                    serde_json::Value::String(srv.url.clone().unwrap_or_default()),
+                );
+                entry.insert("enabled".to_string(), serde_json::Value::Bool(true));
+                let headers = Self::non_empty_map(&srv.headers);
+                if !headers.is_empty() {
+                    entry.insert("headers".to_string(), serde_json::Value::Object(headers));
+                }
+                entries.insert(name.clone(), serde_json::Value::Object(entry));
+                continue;
+            }
             entry.insert(
                 "type".to_string(),
                 serde_json::Value::String("local".to_string()),
@@ -387,10 +555,7 @@ impl ConfigGenerator {
                         .collect(),
                 ),
             );
-            entry.insert(
-                "disabled".to_string(),
-                serde_json::Value::Bool(!srv.enabled),
-            );
+            entry.insert("enabled".to_string(), serde_json::Value::Bool(true));
             if !srv.env.is_empty() {
                 warn_inline_secrets(name, &srv.env);
                 let env_map: serde_json::Map<String, _> = srv
@@ -420,7 +585,7 @@ impl ConfigGenerator {
             return None;
         }
         let doc = serde_json::json!({
-            "mcpServers": serde_json::Value::Object(Self::stdio_server_map(servers, false))
+            "mcpServers": serde_json::Value::Object(Self::server_map(servers, false, true))
         });
         serde_json::to_string_pretty(&doc)
             .ok()
@@ -434,7 +599,7 @@ impl ConfigGenerator {
             return None;
         }
         let doc = serde_json::json!({
-            "mcp": serde_json::Value::Object(Self::stdio_server_map(servers, true))
+            "mcp": serde_json::Value::Object(Self::server_map(servers, true, true))
         });
         serde_json::to_string_pretty(&doc)
             .ok()
@@ -496,6 +661,7 @@ mod tests {
                 ],
                 env: [("GITHUB_TOKEN".to_string(), "test-token".to_string())].into(),
                 enabled: true,
+                ..Default::default()
             },
         );
         m.insert(
@@ -508,6 +674,7 @@ mod tests {
                 ],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         m
@@ -591,7 +758,7 @@ mod tests {
         let content = String::from_utf8(files[0].content.clone()).unwrap();
         assert!(content.contains("\"mcp\""));
         assert!(content.contains("\"type\": \"local\""));
-        assert!(content.contains("\"disabled\": false"));
+        assert!(content.contains("\"enabled\": true"));
         assert!(content.contains("github"));
         assert!(content.contains("npx"));
         assert!(content.contains("GITHUB_TOKEN"));
@@ -650,6 +817,151 @@ mod tests {
         assert!(content.contains("github"));
     }
 
+    fn remote(transport: McpTransport) -> McpServerConfig {
+        McpServerConfig {
+            transport,
+            url: Some("https://mcp.example.com/mcp".to_string()),
+            headers: [("Authorization".to_string(), "Bearer tok".to_string())].into(),
+            ..Default::default()
+        }
+    }
+
+    fn one(name: &str, srv: McpServerConfig) -> HashMap<String, McpServerConfig> {
+        [(name.to_string(), srv)].into()
+    }
+
+    fn json_of(agent: AgentType, servers: &HashMap<String, McpServerConfig>) -> serde_json::Value {
+        let files = ConfigGenerator::generate_all(servers, &agent);
+        serde_json::from_slice(&files[0].content).unwrap()
+    }
+
+    #[test]
+    fn test_remote_http_json_agents() {
+        let servers = one("linear", remote(McpTransport::Http));
+        let want_headers = serde_json::json!({ "Authorization": "Bearer tok" });
+        for (agent, key, with_type) in [
+            (AgentType::Claude, "mcpServers", true),
+            (AgentType::Gemini, "mcpServers", true),
+            (AgentType::Crush, "mcp", true),
+            (AgentType::Cursor, "mcpServers", false),
+        ] {
+            let doc = json_of(agent, &servers);
+            let entry = &doc[key]["linear"];
+            assert_eq!(entry["url"], "https://mcp.example.com/mcp", "{agent:?}");
+            assert_eq!(entry["headers"], want_headers, "{agent:?}");
+            assert!(entry.get("command").is_none(), "{agent:?}");
+            if with_type {
+                assert_eq!(entry["type"], "http", "{agent:?}");
+            } else {
+                assert!(entry.get("type").is_none(), "{agent:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_remote_sse_where_supported() {
+        let servers = one("legacy", remote(McpTransport::Sse));
+        for (agent, key) in [
+            (AgentType::Claude, "mcpServers"),
+            (AgentType::Gemini, "mcpServers"),
+            (AgentType::Crush, "mcp"),
+        ] {
+            assert_eq!(json_of(agent, &servers)[key]["legacy"]["type"], "sse");
+        }
+        assert_eq!(
+            json_of(AgentType::Cursor, &servers)["mcpServers"]["legacy"]["url"],
+            "https://mcp.example.com/mcp"
+        );
+        // Codex, Goose and OpenCode have no SSE transport: the server is left out.
+        let codex = ConfigGenerator::generate_all(&servers, &AgentType::Codex);
+        assert!(!String::from_utf8_lossy(&codex[0].content).contains("legacy"));
+        let goose = ConfigGenerator::generate_all(&servers, &AgentType::Goose);
+        assert!(!String::from_utf8_lossy(&goose[0].content).contains("legacy"));
+        assert!(ConfigGenerator::generate_all(&servers, &AgentType::Opencode).is_empty());
+    }
+
+    #[test]
+    fn test_remote_http_codex() {
+        let servers = one("linear", remote(McpTransport::Http));
+        let files = ConfigGenerator::generate_all(&servers, &AgentType::Codex);
+        let content = String::from_utf8(files[0].content.clone()).unwrap();
+        assert!(content.contains(
+            "[mcp_servers.linear]\nurl = \"https://mcp.example.com/mcp\"\nhttp_headers = { \"Authorization\" = \"Bearer tok\" }\n"
+        ), "{content}");
+        assert!(!content.contains("command ="), "{content}");
+        assert!(!content.contains("args ="), "{content}");
+    }
+
+    #[test]
+    fn test_remote_http_goose() {
+        let servers = one("linear", remote(McpTransport::Http));
+        let files = ConfigGenerator::generate_all(&servers, &AgentType::Goose);
+        let content = String::from_utf8(files[0].content.clone()).unwrap();
+        assert!(content.contains(
+            "  linear:\n    name: linear\n    type: streamable_http\n    uri: \"https://mcp.example.com/mcp\"\n    headers:\n      Authorization: \"Bearer tok\"\n    enabled: true\n    timeout: 300\n"
+        ), "{content}");
+        assert!(!content.contains("cmd:"), "{content}");
+    }
+
+    #[test]
+    fn test_remote_http_opencode() {
+        let servers = one("linear", remote(McpTransport::Http));
+        let entry = &json_of(AgentType::Opencode, &servers)["mcp"]["linear"];
+        assert_eq!(entry["type"], "remote");
+        assert_eq!(entry["url"], "https://mcp.example.com/mcp");
+        assert_eq!(entry["enabled"], true);
+        assert_eq!(entry["headers"]["Authorization"], "Bearer tok");
+    }
+
+    #[test]
+    fn test_remote_left_out_for_agents_without_mcp() {
+        let servers = one("linear", remote(McpTransport::Http));
+        for agent in [AgentType::Aider, AgentType::OhMyClaude] {
+            assert!(ConfigGenerator::generate_all(&servers, &agent).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_disabled_server_left_out_for_every_agent() {
+        let mut servers = sample_servers();
+        servers.get_mut("github").unwrap().enabled = false;
+        for agent_type in [
+            AgentType::Claude,
+            AgentType::Codex,
+            AgentType::Goose,
+            AgentType::Cursor,
+            AgentType::Opencode,
+            AgentType::Gemini,
+            AgentType::Crush,
+        ] {
+            let files = ConfigGenerator::generate_all(&servers, &agent_type);
+            assert_eq!(files.len(), 1, "{:?} still writes its file", agent_type);
+            let content = String::from_utf8(files[0].content.clone()).unwrap();
+            assert!(
+                !content.contains("github"),
+                "{:?} must leave out a disabled server",
+                agent_type
+            );
+            assert!(
+                content.contains("filesystem"),
+                "{:?} keeps the enabled server",
+                agent_type
+            );
+        }
+    }
+
+    #[test]
+    fn test_all_disabled_writes_no_optional_file() {
+        let mut servers = sample_servers();
+        for srv in servers.values_mut() {
+            srv.enabled = false;
+        }
+        for agent_type in [AgentType::Cursor, AgentType::Gemini, AgentType::Crush] {
+            let files = ConfigGenerator::generate_all(&servers, &agent_type);
+            assert!(files.is_empty(), "{:?} gets no MCP file", agent_type);
+        }
+    }
+
     #[test]
     fn test_generate_empty_servers() {
         let servers = HashMap::new();
@@ -695,6 +1007,7 @@ mod tests {
                 args: vec!["mcp-server-fetch".to_string()],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         let files = ConfigGenerator::generate_all(&servers, &AgentType::Goose);
@@ -715,6 +1028,7 @@ mod tests {
                 args: vec![],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         servers.insert(
@@ -724,6 +1038,7 @@ mod tests {
                 args: vec![],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         let files = ConfigGenerator::generate_all(&servers, &AgentType::Claude);

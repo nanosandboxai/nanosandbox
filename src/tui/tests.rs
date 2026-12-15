@@ -406,6 +406,50 @@ async fn sandbox_and_mcp_sidebars_are_mutually_exclusive() {
     assert!(!app.show_mcp_sidebar);
 }
 
+#[tokio::test]
+async fn mcp_list_shows_local_command_and_remote_url() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    let mut config = sandbox::SandboxConfig::builder().image("claude").build();
+    config.mcp_servers.insert(
+        "fetch".to_string(),
+        sandbox::McpServerConfig {
+            command: "uvx".to_string(),
+            args: vec!["mcp-server-fetch".to_string()],
+            ..Default::default()
+        },
+    );
+    config.mcp_servers.insert(
+        "linear".to_string(),
+        sandbox::McpServerConfig {
+            transport: sandbox::McpTransport::Http,
+            url: Some("https://mcp.linear.app/mcp".to_string()),
+            enabled: false,
+            ..Default::default()
+        },
+    );
+    panel.original_config = Some(config);
+    app.panels.push(panel);
+    app.focused_panel = 0;
+
+    handle_command(&mut app, Command::McpList, &tx).await;
+
+    let text = app
+        .system_messages
+        .last()
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    assert!(
+        text.contains("fetch [enabled]  uvx mcp-server-fetch"),
+        "{text}"
+    );
+    assert!(
+        text.contains("linear [disabled]  https://mcp.linear.app/mcp (http)"),
+        "{text}"
+    );
+}
+
 #[test]
 fn frame_focus_border() {
     let mut app = App::new();

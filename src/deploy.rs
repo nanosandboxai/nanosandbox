@@ -794,6 +794,7 @@ mod tests {
                 ],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         )]);
         let ws = tempfile::tempdir().unwrap();
