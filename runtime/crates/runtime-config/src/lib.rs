@@ -261,6 +261,11 @@ pub struct SandboxConfig {
     /// Docker-in-VM configuration (Epic 7 D5). None means disabled and changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerConfig>,
+
+    /// Activity-monitoring configuration. None means defaults, i.e. monitoring
+    /// on (see [`SandboxConfig::monitor_effective`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorConfig>,
 }
 
 fn default_security_profile() -> String {
@@ -326,6 +331,7 @@ impl Default for SandboxConfig {
             security_profile: default_security_profile(),
             rlimits: Vec::new(),
             docker: None,
+            monitor: None,
         }
     }
 }
@@ -1028,6 +1034,94 @@ impl Default for DockerConfig {
     }
 }
 
+/// Activity-monitoring source (`monitor.require` entries).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorSource {
+    Net,
+    Fs,
+    Proc,
+}
+
+/// Default per-sandbox activity-log cap (256 MiB).
+pub const MONITOR_DEFAULT_MAX_SIZE_BYTES: u64 = 268_435_456;
+/// Smallest accepted `max_size_bytes` (one 16 MiB segment).
+pub const MONITOR_MIN_MAX_SIZE_BYTES: u64 = 16_777_216;
+
+fn default_true() -> bool {
+    true
+}
+
+/// Activity-monitoring configuration (mirrors the protocol type of the same
+/// name; duplicated like [`DockerConfig`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// `None` = decided by the front door (see [`FrontDoor`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pty: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require: Vec<MonitorSource>,
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redact_extra_patterns: Vec<String>,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pty: None,
+            require: Vec::new(),
+            keep: false,
+            max_size_bytes: None,
+            redact_extra_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Which front door built the config; it decides the `pty` default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrontDoor {
+    /// Local CLI / TUI.
+    Local,
+    /// Spec handed to `nanosb supervise` by the node agent or the shim.
+    Supervised,
+}
+
+/// Sandbox-requested monitoring values after defaults are applied. The host
+/// policy floor is applied on top of this later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveMonitor {
+    pub enabled: bool,
+    pub pty: bool,
+    pub require: Vec<MonitorSource>,
+    pub keep: bool,
+    pub max_size_bytes: u64,
+    pub redact_extra_patterns: Vec<String>,
+}
+
+impl SandboxConfig {
+    /// Resolve the monitor block: `None` means defaults (on); `pty` falls
+    /// back to `true` for [`FrontDoor::Local`] and `false` for
+    /// [`FrontDoor::Supervised`].
+    pub fn monitor_effective(&self, door: FrontDoor) -> EffectiveMonitor {
+        let m = self.monitor.clone().unwrap_or_default();
+        EffectiveMonitor {
+            enabled: m.enabled,
+            pty: m.pty.unwrap_or(door == FrontDoor::Local),
+            require: m.require,
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes.unwrap_or(MONITOR_DEFAULT_MAX_SIZE_BYTES),
+            redact_extra_patterns: m.redact_extra_patterns,
+        }
+    }
+}
+
 pub const DAEMON_JSON_ALLOWED_KEYS: &[&str] = &[
     "log-driver",
     "log-level",
@@ -1313,6 +1407,55 @@ fn default_project_mount_point() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_none_means_defaults_on() {
+        let cfg = SandboxConfig::default();
+        assert!(cfg.monitor.is_none());
+        let local = cfg.monitor_effective(FrontDoor::Local);
+        let sup = cfg.monitor_effective(FrontDoor::Supervised);
+        assert!(local.enabled && local.pty && sup.enabled && !sup.pty);
+        assert_eq!(local.max_size_bytes, 268_435_456);
+        assert!(local.require.is_empty() && !local.keep);
+    }
+
+    #[test]
+    fn monitor_explicit_values_win_over_front_door() {
+        let cfg = SandboxConfig {
+            monitor: Some(MonitorConfig {
+                enabled: false,
+                pty: Some(true),
+                require: vec![MonitorSource::Proc],
+                keep: true,
+                max_size_bytes: Some(33_554_432),
+                redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            }),
+            ..Default::default()
+        };
+        let e = cfg.monitor_effective(FrontDoor::Supervised);
+        assert!(!e.enabled && e.pty && e.keep);
+        assert_eq!(e.require, vec![MonitorSource::Proc]);
+        assert_eq!(e.max_size_bytes, 33_554_432);
+        assert_eq!(e.redact_extra_patterns, vec!["ACME-[0-9]+".to_string()]);
+    }
+
+    #[test]
+    fn monitor_config_serde_defaults_and_roundtrip() {
+        let m: MonitorConfig = serde_json::from_str(r#"{"require":["net","fs"]}"#).unwrap();
+        assert!(m.enabled && m.pty.is_none() && !m.keep);
+        assert_eq!(m.require, vec![MonitorSource::Net, MonitorSource::Fs]);
+        let cfg = SandboxConfig {
+            monitor: Some(m.clone()),
+            ..Default::default()
+        };
+        let back: SandboxConfig =
+            serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.monitor, Some(m));
+        let none: SandboxConfig =
+            serde_json::from_str(&serde_json::to_string(&SandboxConfig::default()).unwrap())
+                .unwrap();
+        assert!(none.monitor.is_none());
+    }
 
     #[test]
     fn test_sandbox_config_with_project() {

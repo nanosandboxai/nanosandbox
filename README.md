@@ -363,6 +363,14 @@ sandboxes:
       data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
       network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
       socket: /var/run/docker.sock  # must be under /run or /var/run
+    monitor:           # status: accepted and validated in this release; capture arrives with the host-capture release
+      enabled: true       # activity monitoring (default on)
+      pty: true           # record redacted terminal output (default: on locally, off via node agent / shim)
+      require: []         # sources that must be available: net | fs | proc
+      keep: false         # keep the activity log after the sandbox is removed
+      max_size_bytes: 268435456  # minimum 16777216 (16 MiB)
+      redact:
+        extra_patterns: []  # extra regexes, applied to terminal output only; overly broad ones are rejected
     mounts:
       - host: ./data
         container: /data

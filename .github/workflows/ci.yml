@@ -86,7 +86,7 @@ jobs:
         run: cargo test -p nanosb-cli
 
       - name: Unit tests (sandbox SDK + gateway)
-        run: cargo test -p sandbox -p gateway
+        run: cargo test -p sandbox -p gateway -p nanosb-monitor
 
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib

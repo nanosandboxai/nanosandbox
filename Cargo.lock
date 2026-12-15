@@ -2217,10 +2217,29 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "libc",
+ "nanosb-monitor",
  "nanosb-protocol",
  "runtime-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nanosb-monitor"
+version = "0.3.0"
+dependencies = [
+ "aho-corasick",
+ "base64 0.23.1",
+ "chrono",
+ "getrandom 0.4.3",
+ "hex",
+ "libc",
+ "percent-encoding",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
 ]
 
 [[package]]
@@ -3331,6 +3350,7 @@ dependencies = [
  "dirs 7.0.0",
  "gateway",
  "git2",
+ "nanosb-monitor",
  "runtime",
  "runtime-config",
  "serde",

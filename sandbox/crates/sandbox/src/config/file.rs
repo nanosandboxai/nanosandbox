@@ -64,6 +64,8 @@ pub struct SandboxDefaults {
     /// Host project sharing mode (`isolated` default, `shared` legacy).
     pub workspace: Option<WorkspaceDef>,
     pub docker: Option<DockerDef>,
+    /// Activity monitoring (per-sandbox REPLACES defaults).
+    pub monitor: Option<MonitorDef>,
     /// Working directory for the guest command (default: the guest home).
     pub workdir: Option<String>,
     /// Inline agent-native config files (guest-relative keys, verbatim bodies).
@@ -116,6 +118,8 @@ pub struct SandboxDefinition {
     /// Host project sharing mode (`isolated` default, `shared` legacy).
     pub workspace: Option<WorkspaceDef>,
     pub docker: Option<DockerDef>,
+    /// Activity monitoring (per-sandbox REPLACES defaults).
+    pub monitor: Option<MonitorDef>,
     /// Working directory for the guest command (default: the guest home).
     pub workdir: Option<String>,
     /// Inline agent-native config files (guest-relative keys, verbatim bodies).
@@ -155,6 +159,26 @@ pub struct DockerDef {
     pub preload_images: Option<Vec<String>>,
     pub rootless: Option<bool>,
     pub socket: Option<String>,
+}
+
+/// Activity-monitoring configuration in YAML. No export destination can be
+/// set here (spec 10A.1): unknown fields are rejected.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorDef {
+    pub enabled: Option<bool>,
+    pub pty: Option<bool>,
+    pub require: Option<Vec<runtime::config::MonitorSource>>,
+    pub keep: Option<bool>,
+    pub max_size_bytes: Option<u64>,
+    pub redact: Option<MonitorRedactDef>,
+}
+
+/// `monitor.redact` in YAML.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorRedactDef {
+    pub extra_patterns: Option<Vec<String>>,
 }
 
 /// Mount definition in YAML.
@@ -491,6 +515,42 @@ pub fn resolve_sandbox_configs(
                 .validate()
                 .map_err(|e| format!("Sandbox '{}': {}", key, e))?;
             config.docker = Some(docker);
+        }
+
+        // Monitor: per-sandbox REPLACES defaults (same rule as docker). Absent
+        // stays None, which means "defaults" (monitoring on).
+        if let Some(md) = def.monitor.as_ref().or(defaults.monitor.as_ref()) {
+            let mut monitor = runtime::config::MonitorConfig::default();
+            if let Some(enabled) = md.enabled {
+                monitor.enabled = enabled;
+            }
+            monitor.pty = md.pty;
+            if let Some(ref require) = md.require {
+                monitor.require = require.clone();
+            }
+            if let Some(keep) = md.keep {
+                monitor.keep = keep;
+            }
+            let patterns: &[String] = md
+                .redact
+                .as_ref()
+                .and_then(|r| r.extra_patterns.as_deref())
+                .unwrap_or(&[]);
+            nanosb_monitor::validate_monitor(md.max_size_bytes, patterns).map_err(|e| match e {
+                nanosb_monitor::MonitorConfigError::MaxSizeTooSmall { min } => format!(
+                    "Sandbox '{}': monitor.max_size_bytes must be at least {} (one 16 MiB segment)",
+                    key, min,
+                ),
+                nanosb_monitor::MonitorConfigError::Pattern { index, reason } => format!(
+                    "Sandbox '{}': monitor.redact.extra_patterns[{}]: {}",
+                    key, index, reason
+                ),
+            })?;
+            monitor.max_size_bytes = md.max_size_bytes;
+            if let Some(p) = md.redact.as_ref().and_then(|r| r.extra_patterns.as_ref()) {
+                monitor.redact_extra_patterns = p.clone();
+            }
+            config.monitor = Some(monitor);
         }
 
         // Mounts: per-sandbox REPLACES defaults
@@ -1741,6 +1801,105 @@ sandboxes:
         assert_eq!(docker.preload_images.as_ref().unwrap().len(), 2);
         assert_eq!(docker.rootless, Some(true));
         assert_eq!(docker.socket.as_deref(), Some("/run/docker.sock"));
+    }
+
+    fn resolve_monitor_yaml(yaml: &str) -> Result<runtime::SandboxConfig, String> {
+        let file = parse_sandbox_file(yaml)?;
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp"))?;
+        Ok(configs
+            .into_iter()
+            .find(|(k, _)| k == "a")
+            .expect("sandbox a")
+            .1
+            .sandbox)
+    }
+
+    #[test]
+    fn monitor_block_parses_and_resolves() {
+        let cfg = resolve_monitor_yaml(
+            r#"
+sandboxes:
+  a:
+    image: alpine
+    monitor:
+      pty: false
+      require: [net]
+      max_size_bytes: 33554432
+      redact: { extra_patterns: ["ACME-[0-9]{6}"] }
+"#,
+        )
+        .unwrap();
+        let m = cfg.monitor.clone().unwrap();
+        assert!(m.enabled && m.pty == Some(false));
+        assert_eq!(m.require, vec![runtime::config::MonitorSource::Net]);
+        assert_eq!(m.max_size_bytes, Some(33_554_432));
+        assert_eq!(m.redact_extra_patterns, vec!["ACME-[0-9]{6}".to_string()]);
+    }
+
+    #[test]
+    fn monitor_absent_resolves_to_none_meaning_default_on() {
+        let cfg = resolve_monitor_yaml("sandboxes:\n  a:\n    image: alpine\n").unwrap();
+        assert!(cfg.monitor.is_none());
+        let local = cfg.monitor_effective(runtime::config::FrontDoor::Local);
+        let cloud = cfg.monitor_effective(runtime::config::FrontDoor::Supervised);
+        assert!(local.enabled && local.pty && cloud.enabled && !cloud.pty);
+        assert_eq!(local.max_size_bytes, 268_435_456);
+    }
+
+    #[test]
+    fn monitor_per_sandbox_replaces_defaults() {
+        let cfg = resolve_monitor_yaml(
+            r#"
+defaults:
+  monitor: { keep: true, pty: true }
+sandboxes:
+  a:
+    image: alpine
+    monitor: { require: [fs] }
+"#,
+        )
+        .unwrap();
+        let m = cfg.monitor.unwrap();
+        assert!(!m.keep && m.pty.is_none());
+        assert_eq!(m.require, vec![runtime::config::MonitorSource::Fs]);
+        let inherited = resolve_monitor_yaml(
+            "defaults:\n  monitor: { keep: true }\nsandboxes:\n  a:\n    image: alpine\n",
+        )
+        .unwrap();
+        assert!(inherited.monitor.unwrap().keep);
+    }
+
+    #[test]
+    fn monitor_rejects_bad_values() {
+        let small = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: { max_size_bytes: 1024 }\n",
+        )
+        .unwrap_err();
+        assert!(small.contains("monitor.max_size_bytes"), "{small}");
+        let bad = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: { redact: { extra_patterns: [\"(\"] } }\n",
+        )
+        .unwrap_err();
+        assert!(bad.contains("monitor.redact.extra_patterns[0]"), "{bad}");
+        let broad = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: { redact: { extra_patterns: [\".+\"] } }\n",
+        )
+        .unwrap_err();
+        assert!(
+            broad.contains("monitor.redact.extra_patterns[0]"),
+            "{broad}"
+        );
+        let unknown = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: { destination: \"http://x\" }\n",
+        );
+        assert!(
+            unknown.is_err(),
+            "sandbox.yml must not be able to set export destinations (spec 10A.1)"
+        );
+        let unknown_nested = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: { redact: { destination: x } }\n",
+        );
+        assert!(unknown_nested.is_err());
     }
 
     #[test]

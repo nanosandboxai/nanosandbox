@@ -44,6 +44,7 @@
         "security_profile": { "enum": ["default", "restricted"] },
         "security": { "$ref": "#/$defs/SecurityContext" },
         "docker": { "$ref": "#/$defs/DockerConfig" },
+        "monitor": { "$ref": "#/$defs/MonitorConfig" },
         "agent_config": { "type": "object", "additionalProperties": { "type": "string" } }
       },
       "required": ["image"],
@@ -189,6 +190,19 @@
         "apparmor_profile": { "type": "string" },
         "no_new_privileges": { "type": "boolean" },
         "run_as_user": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "MonitorConfig": {
+      "description": "Activity-monitoring configuration. Absent on the spec = defaults (monitoring on). Accepted and validated in this release; capture arrives with the host-capture release. An older runtime silently ignores this block.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "pty": { "type": "boolean", "description": "Record redacted terminal output. Absent = decided by the front door (on for the local CLI/TUI, off for node agent / shim)." },
+        "require": { "type": "array", "items": { "enum": ["net", "fs", "proc"] } },
+        "keep": { "type": "boolean", "default": false },
+        "max_size_bytes": { "type": "integer", "minimum": 16777216, "description": "Per-sandbox log cap; default 268435456 when absent." },
+        "redact_extra_patterns": { "type": "array", "items": { "type": "string" }, "description": "Extra regexes applied to terminal output only; empty-matching or overly broad patterns are rejected." }
       },
       "additionalProperties": false
     },

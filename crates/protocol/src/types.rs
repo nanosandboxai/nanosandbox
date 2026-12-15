@@ -640,6 +640,51 @@ fn default_docker_socket() -> String {
     "/var/run/docker.sock".to_string()
 }
 
+/// Activity-monitoring source (`monitor.require` entries).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MonitorSource {
+    Net,
+    Fs,
+    Proc,
+}
+
+/// Activity-monitoring configuration. Absent on the spec means defaults
+/// (monitoring on). In this release the block is accepted and validated; host
+/// capture arrives later. See `docs/protocol/sandbox-spec.md`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// `None` = decided by the front door: on for the local CLI/TUI, off for
+    /// the node agent / shim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pty: Option<bool>,
+    /// Sources that must be available.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub require: Vec<MonitorSource>,
+    /// Keep the activity log after the sandbox is removed.
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redact_extra_patterns: Vec<String>,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pty: None,
+            require: Vec::new(),
+            keep: false,
+            max_size_bytes: None,
+            redact_extra_patterns: Vec::new(),
+        }
+    }
+}
+
 /// A full sandbox creation specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SandboxSpec {
@@ -718,6 +763,9 @@ pub struct SandboxSpec {
     /// Docker-in-VM configuration (Epic 7 D5). Absent means disabled; no runtime change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerConfig>,
+    /// Activity-monitoring configuration. Absent means defaults (monitoring on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<MonitorConfig>,
     /// Inline agent-native config files. Keys are guest-relative to the guest
     /// home (e.g. `.omo/omo.jsonc`); values are the raw file body. The host
     /// layer writes each file and mounts it at `<home>/<key>`.
@@ -758,6 +806,7 @@ impl SandboxSpec {
             security_profile: SecurityProfile::default(),
             security: None,
             docker: None,
+            monitor: None,
             agent_config: HashMap::new(),
         }
     }
@@ -1059,6 +1108,14 @@ mod tests {
             enabled: true,
             ..Default::default()
         });
+        spec.monitor = Some(MonitorConfig {
+            enabled: true,
+            pty: Some(true),
+            require: vec![MonitorSource::Net],
+            keep: true,
+            max_size_bytes: Some(33_554_432),
+            redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+        });
         spec
     }
 
@@ -1130,6 +1187,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn monitor_absent_is_none_and_not_serialized() {
+        let spec: SandboxSpec = serde_json::from_str(r#"{"image":"x"}"#).unwrap();
+        assert_eq!(spec.monitor, None);
+        assert!(!serde_json::to_string(&spec).unwrap().contains("monitor"));
+    }
+
+    #[test]
+    fn monitor_defaults_fill_in() {
+        let spec: SandboxSpec =
+            serde_json::from_str(r#"{"image":"x","monitor":{"require":["net","proc"]}}"#).unwrap();
+        let m = spec.monitor.unwrap();
+        assert!(m.enabled && m.pty.is_none() && !m.keep);
+        assert_eq!(m.require, vec![MonitorSource::Net, MonitorSource::Proc]);
+    }
+
+    #[test]
+    fn monitor_round_trips() {
+        let m = MonitorConfig {
+            enabled: false,
+            pty: Some(false),
+            require: vec![MonitorSource::Fs],
+            keep: true,
+            max_size_bytes: Some(33_554_432),
+            redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<MonitorConfig>(&json).unwrap(), m);
+    }
+
+    #[test]
+    fn monitor_config_schema_properties_match_struct() {
+        let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
+        let props = schema["$defs"]["MonitorConfig"]["properties"]
+            .as_object()
+            .expect("MonitorConfig def in schema");
+        let full = MonitorConfig {
+            enabled: true,
+            pty: Some(true),
+            require: vec![MonitorSource::Net],
+            keep: true,
+            max_size_bytes: Some(1),
+            redact_extra_patterns: vec!["x".into()],
+        };
+        let json = serde_json::to_value(full).unwrap();
+        let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut declared: Vec<&String> = props.keys().collect();
+        emitted.sort();
+        declared.sort();
+        assert_eq!(
+            emitted, declared,
+            "MonitorConfig schema drifted from the struct"
+        );
+        assert_eq!(
+            schema["$defs"]["SandboxSpec"]["properties"]["monitor"]["$ref"],
+            "#/$defs/MonitorConfig"
+        );
     }
 
     #[test]

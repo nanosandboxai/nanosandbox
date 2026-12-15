@@ -16,6 +16,7 @@ tooling.
 | `crates/protocol` | Versioned NDJSON protocol types (source of truth for the wire) |
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
+| `crates/monitor` | Activity monitoring core: event schema, secret redaction, tamper-evident log (`nanosb-monitor`; no TUI, no FFI) |
 | `crates/host` | Thin host layer: supervisor client + state (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
@@ -43,11 +44,11 @@ cargo build --release -p nanosb-cli
 # TUI + CLI tests (no TTY, no VM) — runs in CI
 #   nanosb-cli includes the headless TUI suite (src/tui/tests.rs, ratatui TestBackend)
 cargo test -p nanosb-cli
-cargo test -p sandbox -p gateway
+cargo test -p sandbox -p gateway -p nanosb-monitor
 cargo test -p runtime --lib
 
 # Workspace checks (what CI runs)
-cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
+cargo check -p nanosb-cli -p sandbox -p gateway -p runtime -p nanosb-monitor
 
 # Format and lint
 cargo fmt --all
@@ -363,6 +364,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Concern | Source of truth |
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
+| Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |

@@ -15,7 +15,7 @@ projects onto.
   (JSON Schema, draft 2020-12), guarded against drift by a Rust test in
   `crates/protocol`.
 - **Unknown keys**: the schema is strict (`additionalProperties: false` on
-  `SandboxSpec` and its nested objects, including `docker`): clients must send
+  `SandboxSpec` and its nested objects, including `docker` and `monitor`): clients must send
   only declared keys. The helper's serde decoding ignores unknown keys, so an
   older helper tolerates a newer client's additions instead of rejecting the
   create. Both rules apply to every spec object alike.
@@ -68,6 +68,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `security_profile` | `SecurityProfile` | `security_profile` | `default` | no | — | `default` \| `restricted`. |
 | `security` | `Option<SecurityContext>` | `security` | `None` (skip) | no | — | See [`SecurityContext`](#securitycontext). |
 | `docker` | `Option<DockerConfig>` | `docker` | `None` (skip) | no | — | Docker-in-VM. Absent (or `enabled: false`) means no Docker and no runtime change. See [`DockerConfig`](#dockerconfig). |
+| `monitor` | `Option<MonitorConfig>` | `monitor` | `None` (skip) | no | — | Activity monitoring. Absent means defaults (monitoring on). See [`MonitorConfig`](#monitorconfig). |
 | `agent_config` | `HashMap<String,String>` | `agent_config` | `{}` (skip) | no | — | Inline agent-native config files. Keys are guest-relative to the guest home (e.g. `.omo/omo.jsonc`); values are the raw file body. The host layer writes each file to `<sandbox_dir>/agent-config/<key>` and mounts it at `<home>/<key>` (read-write, single-file). Keys must be relative, non-empty, NUL-free, and contain no `..`, `.`, or empty components; limits are 32 files / 256 KiB each / 1 MiB total; symlinked host parents or targets are rejected. |
 
 ## `MountSpec`
@@ -241,6 +242,33 @@ sandbox whose VM is not running reports no `docker` field.
 
 The guest writes the status atomically to `/run/nanosb/docker-status.json`.
 Example: `{"type":"status","state":"running","pid":4242,"docker":{"state":"ready","restarts":0,"updated_ms":1765280000000}}`.
+
+## `MonitorConfig`
+
+Activity-monitoring configuration. Absent (`monitor` omitted) means defaults:
+monitoring **on**. Every field has a default, so `{"require":["net"]}` is a
+complete block. The same fields back the `monitor:` block in `sandbox.yml`
+(where `redact.extra_patterns` is flattened into `redact_extra_patterns`).
+
+> **Status:** in this release the block is accepted and validated (identically for `sandbox.yml` and for a `SandboxSpec` passed to `nanosb supervise`, which rejects an invalid block with an error naming the field), but no
+> capture happens yet; capture arrives with the host-capture release.
+>
+> **Older runtimes fail open.** `SandboxSpec` is decoded without
+> `deny_unknown_fields`, so a runtime that predates this block silently ignores
+> `monitor`, including `require`. Consumers must not treat `require` as enforced
+> until the `activity_host` capability (added with host capture) is advertised.
+
+| Field | Rust type | JSON key | Default | Required | Unit | Notes |
+|---|---|---|---|---|---|---|
+| `enabled` | `bool` | `enabled` | `true` | no | — | Turn monitoring off for this sandbox. |
+| `pty` | `Option<bool>` | `pty` | `None` (skip) | no | — | Record redacted terminal output. Absent: decided by the front door (on for the local CLI/TUI, off for the node agent / shim). |
+| `require` | `Vec<MonitorSource>` | `require` | `[]` (skip) | no | — | Sources that must be available: `net` \| `fs` \| `proc`. |
+| `keep` | `bool` | `keep` | `false` | no | — | Keep the activity log after the sandbox is removed. |
+| `max_size_bytes` | `Option<u64>` | `max_size_bytes` | `None` (skip; effective `268435456`, 256 MiB) | no | bytes | Per-sandbox log cap. Minimum `16777216` (one 16 MiB segment); smaller values are rejected. |
+| `redact_extra_patterns` | `Vec<String>` | `redact_extra_patterns` | `[]` (skip) | no | — | Extra regexes applied to terminal output only. A pattern that does not compile, matches the empty string, or is broad enough to match ordinary text is rejected. |
+
+`MonitorSource` is `net` \| `fs` \| `proc` (lowercase). There is no export
+destination field: a spec cannot choose where activity data is sent.
 
 ## `SecretEntry`
 

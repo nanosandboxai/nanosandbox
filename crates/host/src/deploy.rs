@@ -360,6 +360,32 @@ pub fn wire_exec_agent(
     Ok(plan_exec_agent(config, sandbox_dir))
 }
 
+/// Config -> wire `monitor` block (inverse of the mapping in
+/// [`crate::spec::spec_to_config`]). Helper for builders that turn a
+/// `SandboxConfig` into a `SandboxSpec`, so the block reaches `nanosb
+/// supervise` intact. No production builder exists in this repo today (the
+/// cloud node agent and shim build specs in their own repositories).
+pub fn monitor_spec_from_config(
+    c: &runtime_config::SandboxConfig,
+) -> Option<nanosb_protocol::MonitorConfig> {
+    c.monitor.as_ref().map(|m| nanosb_protocol::MonitorConfig {
+        enabled: m.enabled,
+        pty: m.pty,
+        require: m
+            .require
+            .iter()
+            .map(|s| match s {
+                runtime_config::MonitorSource::Net => nanosb_protocol::MonitorSource::Net,
+                runtime_config::MonitorSource::Fs => nanosb_protocol::MonitorSource::Fs,
+                runtime_config::MonitorSource::Proc => nanosb_protocol::MonitorSource::Proc,
+            })
+            .collect(),
+        keep: m.keep,
+        max_size_bytes: m.max_size_bytes,
+        redact_extra_patterns: m.redact_extra_patterns.clone(),
+    })
+}
+
 /// What [`plan_docker`] decided; feed it to [`materialize_docker`].
 #[derive(Debug, Clone, Default)]
 pub struct DockerWiring {
@@ -817,6 +843,35 @@ mod tests {
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn monitor_spec_from_config_round_trips_through_spec_to_config() {
+        assert_eq!(
+            monitor_spec_from_config(&runtime_config::SandboxConfig::default()),
+            None
+        );
+        let cfg = runtime_config::SandboxConfig {
+            monitor: Some(runtime_config::MonitorConfig {
+                enabled: false,
+                pty: Some(false),
+                require: vec![runtime_config::MonitorSource::Fs],
+                keep: true,
+                max_size_bytes: Some(33_554_432),
+                redact_extra_patterns: vec!["ACME-[0-9]+".into()],
+            }),
+            ..Default::default()
+        };
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.monitor = monitor_spec_from_config(&cfg);
+        let m = spec.monitor.clone().unwrap();
+        assert_eq!(m.pty, Some(false));
+        assert!(!m.enabled && m.keep);
+        let back = crate::spec::spec_to_config(&spec).unwrap();
+        assert_eq!(back.monitor, cfg.monitor);
+        // The helper's output is what prepare_supervisor_spawn forwards.
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains("\"monitor\""));
     }
 
     #[test]
