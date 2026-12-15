@@ -11,11 +11,15 @@ export type SessionList = {
 sessions: Array<AgentSession>, 
 /**
  * The conversation the pane's agent runs, best effort: the one it
- * resumed, else the newest once it continued or started one.
+ * resumed, else the newest.
  */
 current: string | null, 
 /**
  * The pane's agent can resume a conversation by id
  * ([`crate::resume::can_resume_by_id`]); `false`: nothing is listed.
  */
-supported: boolean, };
+supported: boolean, 
+/**
+ * The store could be read (`false`: [`Unreadable`]; nothing listed).
+ */
+readable: boolean, };

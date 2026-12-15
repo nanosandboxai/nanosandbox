@@ -23,7 +23,7 @@ use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pty_bridge::{Bridge, PtyItem, PtySink};
-use crate::resume::{Conversation, Opened};
+use crate::resume::{Conversation, Opened, Refusal};
 use crate::sessions::{AgentSession, SessionList};
 use crate::store::PaneStatus;
 
@@ -313,15 +313,14 @@ struct Pane {
 }
 
 /// The conversation a pane's agent runs, as far as the app knows
-/// ([`PtyPanes::current_session`]).
+/// ([`PtyPanes::current_session`]). The host never compares its clock with
+/// the store's: it is the id the pane opened, or the newest in store order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CurrentSession {
     /// It resumed this one.
     Id(String),
-    /// It continued its latest one.
+    /// It continued its latest one, or started a new one (then the newest).
     Latest,
-    /// It started a new one at this epoch ms (the newest changed since).
-    Since(i64),
 }
 
 impl CurrentSession {
@@ -330,12 +329,18 @@ impl CurrentSession {
         match self {
             CurrentSession::Id(id) => Some(id.clone()),
             CurrentSession::Latest => sessions.first().map(|s| s.id.clone()),
-            CurrentSession::Since(at) => sessions
-                .first()
-                .filter(|s| s.updated_ms >= *at)
-                .map(|s| s.id.clone()),
         }
     }
+}
+
+/// The pending conversation requests, with the order they were made in.
+#[derive(Default)]
+struct Requests {
+    /// Each pane's pending request and its number.
+    pending: HashMap<u32, (u64, Conversation)>,
+    /// The number of each pane's latest request (pending or taken).
+    latest: HashMap<u32, u64>,
+    next: u64,
 }
 
 /// Every open terminal pane, by the WebView's pane id.
@@ -345,20 +350,28 @@ pub struct PtyPanes {
     next_generation: AtomicU64,
     /// Panes whose next open starts a conversation other than the latest
     /// ([`PtyPanes::request`]): a new one, or one chosen by id.
-    requests: Mutex<HashMap<u32, Conversation>>,
+    requests: Mutex<Requests>,
     /// The conversation each pane's last open started its agent on.
     current: Mutex<HashMap<u32, CurrentSession>>,
 }
 
 impl PtyPanes {
-    fn requests(&self) -> MutexGuard<'_, HashMap<u32, Conversation>> {
+    fn requests(&self) -> MutexGuard<'_, Requests> {
         self.requests.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Pane `pane_id`'s next open starts its agent on `conv`, once (it
-    /// replaces an earlier request).
+    /// replaces an earlier request; [`Conversation::Continue`] clears it).
     pub fn request(&self, pane_id: u32, conv: Conversation) {
-        self.requests().insert(pane_id, conv);
+        let mut r = self.requests();
+        r.next += 1;
+        let n = r.next;
+        r.latest.insert(pane_id, n);
+        if conv == Conversation::Continue {
+            r.pending.remove(&pane_id);
+        } else {
+            r.pending.insert(pane_id, (n, conv));
+        }
     }
 
     /// Pane `pane_id`'s next open starts its agent on a new conversation
@@ -370,25 +383,41 @@ impl PtyPanes {
     /// The conversation pane `pane_id`'s next open starts (the latest one
     /// unless something else was asked for).
     pub fn requested(&self, pane_id: u32) -> Conversation {
-        self.requests().get(&pane_id).cloned().unwrap_or_default()
+        self.requests()
+            .pending
+            .get(&pane_id)
+            .map(|(_, c)| c.clone())
+            .unwrap_or_default()
     }
 
-    /// Drop pane `pane_id`'s request: an open used it, a start failed, its
-    /// terminal closed, or a chosen conversation can't be opened.
+    /// Take pane `pane_id`'s request for an open (with its number).
+    fn take_request(&self, pane_id: u32) -> Option<(u64, Conversation)> {
+        self.requests().pending.remove(&pane_id)
+    }
+
+    /// Put back a request an open took and could not use, unless a newer
+    /// one was made meanwhile (which wins).
+    fn restore_request(&self, pane_id: u32, n: u64, conv: Conversation) {
+        let mut r = self.requests();
+        if r.latest.get(&pane_id) == Some(&n) && !r.pending.contains_key(&pane_id) {
+            r.pending.insert(pane_id, (n, conv));
+        }
+    }
+
+    /// Drop pane `pane_id`'s request: a start failed, its terminal closed.
     pub fn clear_request(&self, pane_id: u32) {
-        self.requests().remove(&pane_id);
+        self.requests().pending.remove(&pane_id);
     }
 
     fn currents(&self) -> MutexGuard<'_, HashMap<u32, CurrentSession>> {
         self.current.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Record what pane `pane_id`'s open started its agent on (`now`: epoch ms).
-    pub fn set_current(&self, pane_id: u32, opened: &Opened, now: i64) {
+    /// Record what pane `pane_id`'s open started its agent on.
+    pub fn set_current(&self, pane_id: u32, opened: &Opened) {
         let current = match opened {
             Opened::Resumed(id) => CurrentSession::Id(id.clone()),
-            Opened::Continued => CurrentSession::Latest,
-            Opened::AsIs => CurrentSession::Since(now),
+            Opened::Continued | Opened::AsIs => CurrentSession::Latest,
         };
         self.currents().insert(pane_id, current);
     }
@@ -621,27 +650,34 @@ pub fn open_command(
     conv: &Conversation,
     folder: bool,
     sandbox_dir: &Path,
-) -> Result<(PaneCommand, Opened), String> {
+) -> Result<(PaneCommand, Opened), Refusal> {
     let agent = if is_shell(&cmd) { None } else { agent };
     crate::resume::launch_command(cmd, agent, conv, folder, sandbox_dir)
 }
 
 /// Run an open of pane `pane_id` with the conversation asked for
-/// ([`PtyPanes::request`]). The open that reaches the agent uses the
-/// request up; one that fails keeps it, so an automatic reconnect (a lost
-/// terminal, a runtime restart) still opens what was asked for. A failed
-/// start, `pty_close` and a chosen conversation that can't be opened drop
-/// it.
+/// ([`PtyPanes::request`]), taken for this open. The open that reaches the
+/// agent uses it up. One that fails with `keep` (the sandbox, a store that
+/// could not be read) puts it back, unless a newer request was made
+/// meanwhile, so an automatic reconnect (a lost terminal, a runtime
+/// restart) still opens what was asked for; a chosen conversation that can
+/// never be opened is dropped. A failed start and `pty_close` drop it too.
 pub fn with_request<T, E>(
     panes: &PtyPanes,
     pane_id: u32,
-    open: impl FnOnce(&Conversation) -> Result<T, E>,
+    open: impl FnOnce(&Conversation) -> Result<T, (E, bool)>,
 ) -> Result<T, E> {
-    let res = open(&panes.requested(pane_id));
-    if res.is_ok() {
-        panes.clear_request(pane_id);
+    let taken = panes.take_request(pane_id);
+    let conv = taken.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
+    match open(&conv) {
+        Ok(v) => Ok(v),
+        Err((e, keep)) => {
+            if let (true, Some((n, conv))) = (keep, taken) {
+                panes.restore_request(pane_id, n, conv);
+            }
+            Err(e)
+        }
     }
-    res
 }
 
 fn open_session(
@@ -668,23 +704,19 @@ fn open_session(
     // sandbox is not running, not that the runtime is unreachable.
     let on_sandbox =
         |e| ApiError::from_sandbox(&sandbox, "its terminal opens only while it runs", e);
+    let kept = |e| (on_sandbox(e), true);
     let (opened, mut reader, writer) = with_request(&panes, pane_id, |conv| {
         let (cmd, opened) = open_command(cmd, pane_agent.as_deref(), conv, folder, &sandbox_dir)
-            .map_err(|why| {
-                // A chosen conversation that can't be opened never will be:
-                // the next open continues the latest one again.
-                panes.clear_request(pane_id);
-                ApiError::new(ApiErrorCode::NotFound, why)
-            })?;
-        let client = SandboxClient::for_sandbox(&sandbox).map_err(on_sandbox)?;
+            .map_err(refusal_error)?;
+        let client = SandboxClient::for_sandbox(&sandbox).map_err(kept)?;
         let session = client
             .sandbox(sandbox.clone())
             .exec_pty(pane_request(cmd, cols, rows))
-            .map_err(on_sandbox)?;
-        let (reader, writer) = session.split().map_err(on_sandbox)?;
-        Ok::<_, ApiError>((opened, reader, writer))
+            .map_err(kept)?;
+        let (reader, writer) = session.split().map_err(kept)?;
+        Ok::<_, (ApiError, bool)>((opened, reader, writer))
     })?;
-    panes.set_current(pane_id, &opened, super::agents::now_ms() as i64);
+    panes.set_current(pane_id, &opened);
     let resumed = opened != Opened::AsIs;
     let resumed_by_id = matches!(opened, Opened::Resumed(_));
 
@@ -804,6 +836,16 @@ pub fn pane_new_conversation(panes: State<'_, PtyPanes>, id: u32) {
     panes.request_fresh(id);
 }
 
+/// A chosen conversation's [`Refusal`] as the open's error, and whether its
+/// request is kept: [`Refusal::Gone`] (`NotFound`) never will be opened and
+/// is dropped; [`Refusal::Retry`] (`Conflict`) is kept for the next open.
+pub fn refusal_error(r: Refusal) -> (ApiError, bool) {
+    match r {
+        Refusal::Gone(m) => (ApiError::new(ApiErrorCode::NotFound, m), false),
+        Refusal::Retry(m) => (ApiError::new(ApiErrorCode::Conflict, m), true),
+    }
+}
+
 /// The pane's next open resumes the saved conversation `session_id` (the
 /// pane's *Conversations*); the WebView then reopens the terminal. The id
 /// is checked against the agent's store when the terminal opens.
@@ -821,7 +863,7 @@ pub fn request_resume(panes: &PtyPanes, id: u32, session_id: String) -> Result<(
     if !crate::sessions::valid_session_id(&session_id) {
         return Err(ApiError::new(
             ApiErrorCode::NotFound,
-            "That conversation id is not valid.",
+            crate::resume::INVALID_ID,
         ));
     }
     panes.request(id, Conversation::Resume(session_id));
@@ -872,7 +914,13 @@ pub fn session_list(
         return SessionList::default();
     };
     let clone = crate::resume::clone_dir(sandbox_dir);
-    let sessions = crate::sessions::list_sessions(agent, sandbox_dir, clone.as_deref());
+    let Ok(sessions) = crate::sessions::read_sessions(agent, sandbox_dir, clone.as_deref()) else {
+        return SessionList {
+            supported: true,
+            readable: false,
+            ..SessionList::default()
+        };
+    };
     let current = current
         .and_then(|c| c.resolve(&sessions))
         .filter(|id| sessions.iter().any(|s| &s.id == id));
@@ -880,6 +928,7 @@ pub fn session_list(
         sessions,
         current,
         supported: true,
+        readable: true,
     }
 }
 
@@ -948,13 +997,14 @@ mod tests {
     #[test]
     fn a_requested_conversation_is_consumed_by_the_open_that_works() {
         let panes = PtyPanes::default();
-        let asked = |c: &Conversation| Ok::<_, ()>(c.clone());
+        let asked = |c: &Conversation| Ok::<_, ((), bool)>(c.clone());
+        let fails = |keep: bool| move |c: &Conversation| Err::<(), _>((c.clone(), keep));
         assert_eq!(with_request(&panes, 7, asked), Ok(Conversation::Continue));
         panes.request_fresh(7);
         assert_eq!(panes.requested(8), Conversation::Continue, "per pane");
-        // The open fails: kept for the next one.
+        // The open fails (the sandbox): kept for the next one.
         assert_eq!(
-            with_request(&panes, 7, |c| Err::<(), _>(c.clone())),
+            with_request(&panes, 7, fails(true)),
             Err(Conversation::Fresh)
         );
         assert_eq!(panes.requested(7), Conversation::Fresh);
@@ -969,16 +1019,58 @@ mod tests {
         panes.request_fresh(7);
         request_resume(&panes, 7, "abc".into()).unwrap();
         assert_eq!(panes.requested(7), Conversation::Resume("abc".into()));
+        // One that can never be opened is dropped.
+        assert!(with_request(&panes, 7, fails(false)).is_err());
+        assert_eq!(panes.requested(7), Conversation::Continue);
+        request_resume(&panes, 7, "abc".into()).unwrap();
         panes.clear_request(7);
         assert_eq!(panes.requested(7), Conversation::Continue);
         // An id resume by id never accepts is refused at once.
         assert!(request_resume(&panes, 7, "a b".into()).is_err());
+        assert!(request_resume(&panes, 7, "-x".into()).is_err());
+        assert_eq!(panes.requested(7), Conversation::Continue);
+        // Continue clears a request left behind (Start's Continue last conversation).
+        panes.request_fresh(7);
+        panes.request(7, Conversation::Continue);
         assert_eq!(panes.requested(7), Conversation::Continue);
     }
 
+    /// A request made while an open runs is never wiped by that open's
+    /// outcome: its success does not consume it, its failure does not
+    /// put the older one back over it.
+    #[test]
+    fn a_newer_request_made_during_an_open_wins() {
+        let panes = PtyPanes::default();
+        panes.request_fresh(3);
+        let got = with_request(&panes, 3, |c: &Conversation| {
+            request_resume(&panes, 3, "new".into()).unwrap();
+            Ok::<_, ((), bool)>(c.clone())
+        });
+        assert_eq!(got, Ok(Conversation::Fresh));
+        assert_eq!(panes.requested(3), Conversation::Resume("new".into()));
+        let failed = with_request(&panes, 3, |_c: &Conversation| {
+            panes.request_fresh(3);
+            Err::<(), _>(((), true))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            panes.requested(3),
+            Conversation::Fresh,
+            "the newer one stays"
+        );
+        // A newer request made and used up meanwhile: the old one is not restored.
+        request_resume(&panes, 3, "x".into()).unwrap();
+        let failed = with_request(&panes, 3, |_c: &Conversation| {
+            panes.request_fresh(3);
+            let _ = with_request(&panes, 3, |c: &Conversation| Ok::<_, ((), bool)>(c.clone()));
+            Err::<(), _>(((), true))
+        });
+        assert!(failed.is_err());
+        assert_eq!(panes.requested(3), Conversation::Continue);
+    }
+
     /// What a pane's agent runs, for *Conversations*' Current: the id it
-    /// resumed, the newest once it continued, the newest changed since a
-    /// new one started.
+    /// resumed, else the newest in store order (no clock compared).
     #[test]
     fn the_current_conversation_is_resolved_best_effort() {
         let s = |id: &str, at: i64| AgentSession {
@@ -990,23 +1082,22 @@ mod tests {
         let list = [s("new", 200), s("old", 100)];
         let panes = PtyPanes::default();
         assert_eq!(panes.current_session(1), None);
-        panes.set_current(1, &Opened::Resumed("old".into()), 0);
+        panes.set_current(1, &Opened::Resumed("old".into()));
         assert_eq!(
             panes.current_session(1).unwrap().resolve(&list).as_deref(),
             Some("old")
         );
-        panes.set_current(1, &Opened::Continued, 0);
+        panes.set_current(1, &Opened::Continued);
         assert_eq!(
             panes.current_session(1).unwrap().resolve(&list).as_deref(),
             Some("new")
         );
-        panes.set_current(1, &Opened::AsIs, 150);
+        panes.set_current(1, &Opened::AsIs);
         assert_eq!(
             panes.current_session(1).unwrap().resolve(&list).as_deref(),
             Some("new")
         );
-        panes.set_current(1, &Opened::AsIs, 300);
-        assert_eq!(panes.current_session(1).unwrap().resolve(&list), None);
+        assert_eq!(panes.current_session(1).unwrap().resolve(&[]), None);
     }
 
     /// `pane_sessions`: listed for an agent pane that can resume by id;

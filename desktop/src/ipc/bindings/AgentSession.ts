@@ -13,7 +13,7 @@ id: string,
  */
 title: string, 
 /**
- * When it last changed (epoch ms).
+ * When it last changed (epoch ms, the store's own clock).
  */
 updated_ms: number, 
 /**

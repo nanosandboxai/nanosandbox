@@ -2,6 +2,7 @@
 //! (never the real HOME).
 
 use super::*;
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 fn write(path: &Path, text: &str) {
@@ -114,7 +115,7 @@ fn claude_lists_titles_prompts_and_counts_newest_first() {
     assert_eq!(list[2].title, "My name");
     assert!(list[0].updated_ms > list[1].updated_ms);
     assert_eq!(list_sessions("oh-my-claude", d, None), list);
-    assert!(any_session("claude", d, None));
+    assert_eq!(any_session("claude", d, None), Ok(true));
 }
 
 #[test]
@@ -343,12 +344,13 @@ fn opencode_with_only_sessions_without_messages_has_none() {
          INSERT INTO session_v2 VALUES ('ses_a', NULL, '/home/developer', 'New', 1);",
     );
     assert!(list_sessions("opencode", d, None).is_empty());
-    assert!(!any_session("opencode", d, None));
-    // A file that is no database, or one without the tables: nothing, no error.
+    assert_eq!(any_session("opencode", d, None), Ok(false));
+    // A file that is no database: unreadable (never "no conversation").
     write(
         &d.join("state/.local_share_opencode/opencode.db"),
         "not sqlite",
     );
+    assert_eq!(read_sessions("opencode", d, None), Err(Unreadable));
     assert!(list_sessions("opencode", d, None).is_empty());
 }
 
@@ -418,16 +420,31 @@ fn cursor_reads_chat_folders_and_their_meta_name() {
     let hex: String = meta.bytes().map(|b| format!("{b:02x}")).collect();
     sqlite(
         &chats.join("chat-1/store.db"),
-        &format!("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('0', '{hex}');"),
+        &format!(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('0', '{hex}');
+             CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB); INSERT INTO blobs VALUES ('b1', x'00');"
+        ),
+    );
+    // An empty chat (no blob): not listed. One it can't read: skipped.
+    sqlite(
+        &chats.join("chat-3/store.db"),
+        "CREATE TABLE meta (key TEXT, value TEXT); CREATE TABLE blobs (id TEXT, data BLOB);",
     );
     write(&chats.join("chat-2/store.db"), "not sqlite");
     age(&chats.join("chat-2/store.db"), 600);
     std::fs::create_dir_all(chats.join("no-store")).unwrap();
     let list = list_sessions("cursor", d, None);
-    assert_eq!(ids(&list), ["chat-1", "chat-2"]);
+    assert_eq!(ids(&list), ["chat-1"]);
     assert_eq!(list[0].title, "Cursor chat");
-    assert_eq!(list[1].title, UNTITLED);
     assert_eq!(list[0].messages, None);
+    assert_eq!(
+        find_session("cursor", d, None, "chat-1")
+            .unwrap()
+            .map(|s| s.id),
+        Some("chat-1".into())
+    );
+    assert_eq!(find_session("cursor", d, None, "chat-3"), Ok(None));
+    assert_eq!(find_session("cursor", d, None, "chat-2"), Err(Unreadable));
 }
 
 #[test]
@@ -463,4 +480,227 @@ fn ids_resume_by_id_refuses_are_not_listed() {
         &claude_line("user", r#""message":{"content":"hi"}"#),
     );
     assert!(list_sessions("claude", dir.path(), None).is_empty());
+}
+
+/// The guest's database files are never opened: only copies are read, so
+/// the store, its `-wal` and its `-shm` stay byte- and mtime-unchanged while
+/// the agent (a writer holding the WAL open) keeps working.
+#[test]
+fn the_guests_database_files_are_never_touched() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let db = d.join("state/.local_share_opencode/opencode.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let writer = Connection::open(&db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+             CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER);
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);
+             INSERT INTO session_v2 VALUES ('ses_w', NULL, '/home/developer', 'In the WAL', 5);
+             INSERT INTO session_message VALUES ('1', 'ses_w', 'user');",
+        )
+        .unwrap();
+    let side = |ext: &str| {
+        let mut p = db.as_os_str().to_owned();
+        p.push(ext);
+        PathBuf::from(p)
+    };
+    let snap = |p: &Path| {
+        let m = std::fs::metadata(p).unwrap();
+        (std::fs::read(p).unwrap(), m.modified().unwrap(), m.len())
+    };
+    let files = [db.clone(), side("-wal"), side("-shm")];
+    for f in &files {
+        assert!(f.is_file(), "{f:?}");
+    }
+    let before: Vec<_> = files.iter().map(|f| snap(f)).collect();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // Read through every path: the list, the continue check, the lookup.
+    let list = list_sessions("opencode", d, None);
+    assert_eq!(ids(&list), ["ses_w"], "rows still in the WAL are read");
+    assert_eq!(any_session("opencode", d, None), Ok(true));
+    assert!(find_session("opencode", d, None, "ses_w")
+        .unwrap()
+        .is_some());
+    let after: Vec<_> = files.iter().map(|f| snap(f)).collect();
+    assert!(before == after, "the guest's files changed");
+    drop(writer);
+}
+
+/// A malformed store never fails the UI: unreadable (SQLite) or skipped
+/// (JSON lines), never a panic; a view where a table is expected is refused.
+#[test]
+fn malformed_stores_are_unreadable_or_skipped() {
+    let opencode = "state/.local_share_opencode/opencode.db";
+    let goose = "state/.local_share_goose/sessions/sessions.db";
+    let cases: Vec<(&str, &str, &str)> = vec![
+        ("opencode", opencode, "CREATE TABLE other (x);"),
+        (
+            "opencode",
+            opencode,
+            "CREATE TABLE real (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER);
+             CREATE VIEW session_v2 AS SELECT * FROM real;
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);",
+        ),
+        (
+            "opencode",
+            opencode,
+            "CREATE TABLE session_v2 (id TEXT); CREATE TABLE session_message (id TEXT);",
+        ),
+        ("goose", goose, "CREATE TABLE sessions (id TEXT);"),
+    ];
+    for (agent, path, sql) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        sqlite(&dir.path().join(path), sql);
+        assert_eq!(
+            read_sessions(agent, dir.path(), None),
+            Err(Unreadable),
+            "{agent}: {sql}"
+        );
+    }
+    // A folder or a symlink where the database should be: unreadable.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(opencode)).unwrap();
+    assert_eq!(read_sessions("opencode", dir.path(), None), Err(Unreadable));
+    // JSON lines: truncated, invalid UTF-8, not objects: skipped lines.
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join(CLAUDE_DIR).join("m-1.jsonl");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let mut bytes = b"[1,2]\n\"str\"\n\xff\xfe\n{\"type\":\"user\",\"message\":{\"content\":\"ok\"}}\n{\"type\":\"us".to_vec();
+    bytes.extend_from_slice(b"\n");
+    std::fs::write(&p, bytes).unwrap();
+    let list = list_sessions("claude", dir.path(), None);
+    assert_eq!(ids(&list), ["m-1"]);
+    assert_eq!(list[0].title, "ok");
+}
+
+/// Only regular files are read: a FIFO or a symlink in the guest's state
+/// never blocks or redirects a read.
+#[cfg(unix)]
+#[test]
+fn special_files_are_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let proj = d.join("state/.gemini/tmp/developer");
+    std::fs::create_dir_all(proj.join("chats")).unwrap();
+    // A FIFO as `.project_root` and as the Codex index: never opened.
+    let fifo = |p: &Path| {
+        let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    };
+    fifo(&proj.join(".project_root"));
+    assert_eq!(read_sessions("gemini", d, None), Ok(vec![]));
+    std::fs::create_dir_all(d.join("state/.codex")).unwrap();
+    fifo(&d.join("state/.codex/session_index.jsonl"));
+    assert_eq!(read_sessions("codex", d, None), Ok(vec![]));
+    // A symlinked transcript is not followed.
+    let outside = d.join("outside.jsonl");
+    write(
+        &outside,
+        &claude_line("user", r#""message":{"content":"hi"}"#),
+    );
+    std::fs::create_dir_all(d.join(CLAUDE_DIR)).unwrap();
+    std::os::unix::fs::symlink(&outside, d.join(CLAUDE_DIR).join("ln.jsonl")).unwrap();
+    assert!(list_sessions("claude", d, None).is_empty());
+    assert_eq!(find_session("claude", d, None, "ln"), Ok(None));
+}
+
+/// Claude: a sub-agent's sidechain, sidechain lines and a compaction
+/// summary are not conversations to resume.
+#[test]
+fn claude_skips_sidechains_and_compaction_summaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join(CLAUDE_DIR);
+    write(
+        &p.join("agent-1a2b.jsonl"),
+        &claude_line("user", r#""message":{"content":"task"}"#),
+    );
+    write(
+        &p.join("side-1.jsonl"),
+        &claude_line("user", r#""isSidechain":true,"message":{"content":"sub"}"#),
+    );
+    write(
+        &p.join("main-1.jsonl"),
+        &[
+            claude_line("user", r#""isCompactSummary":true,"message":{"content":"This session is being continued"}"#),
+            claude_line("user", r#""message":{"content":"Real prompt"}"#),
+        ]
+        .join("\n"),
+    );
+    let list = list_sessions("claude", dir.path(), None);
+    assert_eq!(ids(&list), ["main-1"]);
+    assert_eq!(list[0].title, "Real prompt");
+    assert_eq!(list[0].messages, Some(1));
+}
+
+/// One id is looked up by its file or row, and only a listed one is found.
+#[test]
+fn find_session_looks_up_one_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let p = d.join(CLAUDE_DIR);
+    write(
+        &p.join("a-1.jsonl"),
+        &claude_line("user", r#""message":{"content":"one"}"#),
+    );
+    write(&p.join("b-2.jsonl"), r#"{"type":"summary","summary":"x"}"#);
+    assert_eq!(
+        find_session("claude", d, None, "a-1")
+            .unwrap()
+            .unwrap()
+            .title,
+        "one"
+    );
+    assert_eq!(
+        find_session("claude", d, None, "b-2"),
+        Ok(None),
+        "no user message"
+    );
+    assert_eq!(find_session("claude", d, None, "zz"), Ok(None));
+    assert_eq!(find_session("claude", d, None, "--help"), Ok(None));
+    let s = d.join("state/.codex/sessions/2026/12/13");
+    write(
+        &s.join("rollout-2026-12-13T10-00-00-0199-aaaa.jsonl"),
+        &[
+            r#"{"type":"session_meta","payload":{"git":{"id":"not-this"},"id":"0199-aaaa","cwd":"/home/developer"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Go"}}"#,
+        ]
+        .join("\n"),
+    );
+    assert_eq!(
+        find_session("codex", d, None, "0199-aaaa")
+            .unwrap()
+            .map(|s| s.id),
+        Some("0199-aaaa".into()),
+        "the id is the meta's payload.id"
+    );
+    sqlite(
+        &d.join("state/.local_share_goose/sessions/sessions.db"),
+        "CREATE TABLE sessions (id TEXT, name TEXT, description TEXT, session_type TEXT, working_dir TEXT, updated_at TEXT, archived_at TEXT);
+         CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT);
+         INSERT INTO sessions VALUES ('g1', 'One', '', 'user', '/home/developer', '2026-12-12 10:00:00', NULL);
+         INSERT INTO sessions VALUES ('g2', 'Two', '', 'user', '/home/developer', '2026-12-12 11:00:00', NULL);
+         INSERT INTO messages (session_id, role, content_json) VALUES ('g1', 'user', '[]'), ('g2', 'user', '[]');",
+    );
+    assert_eq!(
+        find_session("goose", d, None, "g1").unwrap().unwrap().title,
+        "One"
+    );
+    assert_eq!(find_session("goose", d, None, "g3"), Ok(None));
+}
+
+/// Gemini: a whole-JSON chat larger than the cap is skipped, not read.
+#[test]
+fn an_oversize_gemini_json_chat_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let proj = d.join("state/.gemini/tmp/developer");
+    write(&proj.join(".project_root"), "/home/developer");
+    let big = format!(
+        r#"{{"sessionId":"big-1","pad":"{}","messages":[{{"type":"user","content":"hi"}}]}}"#,
+        "x".repeat(MAX_FILE_BYTES as usize)
+    );
+    write(&proj.join("chats/session-big.json"), &big);
+    assert!(list_sessions("gemini", d, None).is_empty());
 }

@@ -184,6 +184,30 @@ pub fn start_conversation(
     }
 }
 
+/// Refuse a Start on conversation `sid` that its pane can't open, with the
+/// real cause: a headless pane, a pane command that can't be read, a pane
+/// that can't resume by id, an id no longer saved, or a store that could
+/// not be read (try again).
+pub fn check_chosen(pane: &crate::store::Pane, sid: &str) -> Result<(), ApiError> {
+    if pane.mode != PaneMode::Interactive {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "A headless pane runs no agent terminal, so it has no conversation to open.",
+        ));
+    }
+    let dir = nanosb_client::sandbox_dir(&pane.sandbox);
+    let cmd = super::pty::pane_command(&dir)?;
+    let agent = pane
+        .agent
+        .as_deref()
+        .filter(|_| !super::pty::is_shell(&cmd))
+        .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, crate::resume::CANT_RESUME))?;
+    let clone = crate::resume::clone_dir(&dir);
+    crate::resume::resume_by_id(agent, &cmd, sid, pane.folder, &dir, clone.as_deref())
+        .map(|_| ())
+        .map_err(|r| super::pty::refusal_error(r).0)
+}
+
 fn start(app: &AppHandle, id: u32, conv: Conversation) -> Result<(), ApiError> {
     let ws = app.state::<Workspace>();
     let pane = ws.snapshot().panes.into_iter().find(|p| p.id == id);
@@ -192,23 +216,15 @@ fn start(app: &AppHandle, id: u32, conv: Conversation) -> Result<(), ApiError> {
         .is_some_and(|p| p.mode == PaneMode::Interactive);
     // A chosen conversation must still be saved before the sandbox starts.
     if let (Conversation::Resume(sid), Some(p)) = (&conv, &pane) {
-        let dir = nanosb_client::sandbox_dir(&p.sandbox);
-        let list = super::pty::session_list(p.agent.as_deref(), p.folder, &dir, None);
-        if !list.sessions.iter().any(|s| &s.id == sid) {
-            return Err(ApiError::new(
-                ApiErrorCode::NotFound,
-                "That conversation is no longer saved in this sandbox.",
-            ));
-        }
+        check_chosen(p, sid)?;
     }
     let now = super::agents::now_ms();
     let (sandbox, mode) = ws.begin_start(id, StartupProgress::for_start(interactive, now))?;
     // The old session (if any) is over; the terminal reopens on attach.
     let panes = app.state::<super::pty::PtyPanes>();
     panes.close(id);
-    if conv != Conversation::Continue {
-        panes.request(id, conv);
-    }
+    // Always set: Continue clears a request an earlier action left behind.
+    panes.request(id, conv);
     emit(app);
     let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
     let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());

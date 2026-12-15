@@ -171,16 +171,55 @@ pub fn omo_session_key(cwd: &str) -> String {
 /// Whether the agent `agent` (its `/add` name) of the sandbox at
 /// `sandbox_dir` has a conversation to continue in its working folder:
 /// one the conversation picker lists ([`crate::sessions::any_session`]: of
-/// this folder, with a user message). `clone_dir`: the folder mounted at
-/// its workdir (crush keeps its store there). Goose's store is only a hint:
-/// its wrapper asks goose itself ([`continue_command`]), so its file is
-/// enough.
+/// this folder, with a user message). When its reader can't tell (an
+/// unreadable store, a format it does not recognise), the existence check
+/// it had before the readers decides ([`store_exists`]), so continuing
+/// never regresses. `clone_dir`: the folder mounted at its workdir (crush
+/// keeps its store there). Goose's store is only a hint: its wrapper asks
+/// goose itself ([`continue_command`]), so its file is enough.
 pub fn has_conversation(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> bool {
     match agent {
         "goose" => sandbox_dir
             .join("state/.local_share_goose/sessions/sessions.db")
             .is_file(),
-        _ => crate::sessions::any_session(agent, sandbox_dir, clone_dir),
+        _ => crate::sessions::any_session(agent, sandbox_dir, clone_dir)
+            .unwrap_or_else(|_| store_exists(agent, sandbox_dir, clone_dir)),
+    }
+}
+
+/// How much of a conversation file [`store_exists`] reads.
+const EXISTS_FILES: usize = 20;
+
+/// The existence check continue used before the session readers: a store
+/// (file, folder or a rollout of this folder) is there. Used only when a
+/// reader answers [`crate::sessions::Unreadable`].
+pub fn store_exists(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> bool {
+    let state = sandbox_dir.join("state");
+    let cwd = workdir(sandbox_dir);
+    let mut found = Vec::new();
+    let non_empty = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some());
+    match agent {
+        "codex" | "oh-my-codex" => {
+            let pick = |n: &str| n.starts_with("rollout-") && n.ends_with(".jsonl");
+            files(&state.join(".codex/sessions"), 4, &pick, &mut found);
+            found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            found
+                .iter()
+                .take(EXISTS_FILES)
+                .any(|p| rollout_in(&peek(p), &cwd))
+        }
+        "opencode" => state.join(".local_share_opencode/opencode.db").is_file(),
+        "cursor" => non_empty(&state.join(".cursor/chats").join(md5_hex(cwd.as_bytes()))),
+        "crush" => clone_dir.is_some_and(|c| c.join(".crush/crush.db").is_file()),
+        "oh-my-openagent" => {
+            let dir = state
+                .join(".omo/agent/sessions")
+                .join(omo_session_key(&cwd));
+            files(&dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
+            !found.is_empty()
+        }
+        // Claude and Gemini are read whole (never unreadable).
+        _ => false,
     }
 }
 
@@ -372,22 +411,43 @@ pub fn resume_by_id(
     folder: bool,
     sandbox_dir: &Path,
     clone_dir: Option<&Path>,
-) -> Result<PaneCommand, String> {
+) -> Result<PaneCommand, Refusal> {
     if !crate::sessions::valid_session_id(id) {
-        return Err("That conversation id is not valid.".into());
+        return Err(Refusal::Gone(INVALID_ID.into()));
     }
     if !can_resume_by_id(agent, cmd, folder) {
-        return Err("This pane can't open a saved conversation.".into());
+        return Err(Refusal::Gone(CANT_RESUME.into()));
     }
-    let saved = crate::sessions::list_sessions(agent, sandbox_dir, clone_dir)
-        .iter()
-        .any(|s| s.id == id);
-    if !saved {
-        return Err("That conversation is no longer saved in this sandbox.".into());
+    match crate::sessions::find_session(agent, sandbox_dir, clone_dir, id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(Refusal::Gone(NOT_SAVED.into())),
+        Err(_) => return Err(Refusal::Retry(UNREADABLE.into())),
     }
-    resume_by_id_command(agent, cmd, id)
-        .ok_or_else(|| "This pane can't open a saved conversation.".into())
+    resume_by_id_command(agent, cmd, id).ok_or_else(|| Refusal::Gone(CANT_RESUME.into()))
 }
+
+/// Why a chosen conversation can't be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// It never will be (gone, an invalid id, a pane that can't resume):
+    /// the request is dropped.
+    Gone(String),
+    /// Not now (its store could not be read): the request is kept, try again.
+    Retry(String),
+}
+
+impl Refusal {
+    pub fn message(&self) -> &str {
+        match self {
+            Refusal::Gone(m) | Refusal::Retry(m) => m,
+        }
+    }
+}
+
+pub const INVALID_ID: &str = "That conversation id is not valid.";
+pub const CANT_RESUME: &str = "This pane can't open a saved conversation.";
+pub const NOT_SAVED: &str = "That conversation is no longer saved in this sandbox.";
+pub const UNREADABLE: &str = "Couldn't read the agent's saved conversations. Try again.";
 
 /// Whether a pane of `agent` running `cmd` can continue a conversation at
 /// all (the agent has a continue flag and `cmd` is its own pane command;
@@ -446,12 +506,12 @@ pub fn launch_command(
     conv: &Conversation,
     folder: bool,
     sandbox_dir: &Path,
-) -> Result<(PaneCommand, Opened), String> {
+) -> Result<(PaneCommand, Opened), Refusal> {
     match conv {
         Conversation::Fresh => Ok((cmd, Opened::AsIs)),
         Conversation::Resume(id) => {
             let Some(agent) = agent else {
-                return Err("This pane can't open a saved conversation.".into());
+                return Err(Refusal::Gone(CANT_RESUME.into()));
             };
             let clone = clone_dir(sandbox_dir);
             resume_by_id(agent, &cmd, id, folder, sandbox_dir, clone.as_deref())
@@ -719,16 +779,61 @@ mod tests {
             Ok(cmd("claude", &["--resume", "abc-1", "--model", "opus"]))
         );
         let err = |id: &str| resume_by_id("claude", &pane, id, false, d, None).unwrap_err();
-        assert_eq!(
-            err("gone-2"),
-            "That conversation is no longer saved in this sandbox."
-        );
-        assert_eq!(err("a;b"), "That conversation id is not valid.");
-        assert_eq!(err(""), "That conversation id is not valid.");
+        let gone = |m: &str| Refusal::Gone(m.into());
+        assert_eq!(err("gone-2"), gone(NOT_SAVED));
+        assert_eq!(err("a;b"), gone(INVALID_ID));
+        assert_eq!(err(""), gone(INVALID_ID));
+        assert_eq!(err("-abc"), gone(INVALID_ID), "never read as a flag");
         assert_eq!(
             resume_by_id("aider", &cmd("aider", &[]), "abc-1", false, d, None).unwrap_err(),
-            "This pane can't open a saved conversation."
+            gone(CANT_RESUME)
         );
+        // A store that can't be read: try again (the request is kept), never "gone".
+        let db = d.join("state/.local_share_opencode/opencode.db");
+        write(&db, "not a database");
+        assert_eq!(
+            resume_by_id("opencode", &cmd("opencode", &[]), "ses_a", false, d, None).unwrap_err(),
+            Refusal::Retry(UNREADABLE.into())
+        );
+    }
+
+    /// A reader that can't tell (an unreadable store, a format it does not
+    /// know) leaves continue to the existence check it had before the
+    /// readers, so an unverified reader never stops an agent continuing.
+    #[test]
+    fn an_unreadable_store_falls_back_to_the_existence_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        // OpenCode: a database it can't read.
+        write(
+            &d.join("state/.local_share_opencode/opencode.db"),
+            "garbage",
+        );
+        assert!(has_conversation("opencode", d, None));
+        // Oh My OpenAgent: a session whose user lines it doesn't recognise.
+        write(
+            &d.join("state/.omo/agent/sessions/--home-developer--/t_s1.jsonl"),
+            "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/home/developer\"}\n{\"type\":\"turn\",\"who\":\"me\"}",
+        );
+        assert!(has_conversation("oh-my-openagent", d, None));
+        // Codex: a rollout of this folder in a layout it doesn't know.
+        write(
+            &d.join("state/.codex/sessions/2026/rollout-x.jsonl"),
+            &format!("{CODEX_META}\n{{\"kind\":\"prompt\",\"text\":\"hi\"}}"),
+        );
+        assert!(has_conversation("codex", d, None));
+        // Cursor: a chat whose store it can't read.
+        write(
+            &d.join("state/.cursor/chats")
+                .join(md5_hex(b"/home/developer"))
+                .join("c/store.db"),
+            "x",
+        );
+        assert!(has_conversation("cursor", d, None));
+        // Crush: an unreadable store in the clone.
+        let clone = d.join("clone");
+        write(&clone.join(".crush/crush.db"), "x");
+        assert!(has_conversation("crush", d, Some(&clone)));
     }
 
     /// Goose: its real wrapper gets the in-guest check before its script;
@@ -1006,12 +1111,14 @@ mod tests {
             &d.join("state/.codex/sessions/2026/rollout-y.jsonl"),
             &CODEX_ROLLOUT.replace("/home/developer", "/work/other"),
         );
-        // A rollout of this folder without a prompt.
+        assert!(!has_conversation("codex", d, None));
+        // A rollout of this folder without a prompt the (unverified) reader
+        // knows: it can't tell, so the old existence check continues.
         write(
             &d.join("state/.codex/sessions/2026/rollout-z.jsonl"),
             CODEX_META,
         );
-        assert!(!has_conversation("codex", d, None));
+        assert!(has_conversation("codex", d, None));
         // Gemini: another project's chats; this project without chats.
         write(
             &d.join("state/.gemini/tmp/other/.project_root"),
@@ -1268,12 +1375,18 @@ mod tests {
             launch_command(pane.clone(), Some("cursor"), &cont, false, d),
             Ok((pane.clone(), Opened::AsIs))
         );
-        write(
-            &d.join("state/.cursor/chats")
-                .join(md5_hex(b"/home/developer"))
-                .join("c/store.db"),
-            "x",
-        );
+        let store = d
+            .join("state/.cursor/chats")
+            .join(md5_hex(b"/home/developer"))
+            .join("c/store.db");
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE meta (key TEXT, value TEXT); CREATE TABLE blobs (id TEXT, data BLOB);
+                 INSERT INTO blobs VALUES ('b', x'00');",
+            )
+            .unwrap();
         assert_eq!(
             launch_command(pane.clone(), Some("cursor"), &cont, false, d),
             Ok((
