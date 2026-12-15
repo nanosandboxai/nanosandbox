@@ -169,7 +169,8 @@ tab):
 
 - **Summary** — the sandbox's status, name, model and uptime; its project and
   branch; CPU and RAM meters (when the runtime reports metrics); and the
-  counts **Env**, **MCP** and **Snapshots**: click one to open it in a sheet.
+  counts **Env**, **MCP** and **Snapshots**: click one to open it in a sheet
+  (*MCP* is where you pick the sandbox's MCP servers).
   **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
   first), *Open in Sandboxes* and *Copy name*.
 - **Changed files** — what the agent changed in its project clone, with the
@@ -407,7 +408,8 @@ row opens the drawer:
 - **Snapshots** — create, restore, fork, remove;
 - **Env** — the variables the sandbox uses from the Secrets and Environment
   pages (secret values are never shown), and its env file;
-- **Skills** — the same as the Workspace panel's Skills section.
+- **Skills** — the same as the Workspace panel's Skills section;
+- **MCP** — the sandbox's MCP servers (see *MCP servers in a sandbox*).
 
 Tabs the runtime does not support are hidden. *Open terminal* sends the
 sandbox to the Workspace.
@@ -606,6 +608,46 @@ skills and says "Skills changed elsewhere — review again". A sandbox started f
 sandbox.yml"); one imported with *Import sandbox.yml* is the app's, so its
 skills can be changed here (not a Goose or Aider registry agent with skills
 of its own).
+
+
+## MCP servers
+
+The **MCP servers** page (the plug icon in the rail, after Skills) is the
+store of MCP servers your agents can use. Each row shows the server's
+**Name** (its key in the agent's config), **Description**, **Transport**
+(*Local*: a command the agent starts inside the sandbox, such as `npx` or
+`uvx`; *Remote*: a URL, *Remote · SSE* for the older transport), **Source**
+(the catalog it came from, *Custom* or *Imported*) and a **Default** switch:
+a default server is given to every sandbox that doesn't untick it.
+
+- **Add servers** — tabs *Installed*, *Catalog* and *Import*. *Catalog*
+  searches the official MCP registry (and any registry you add under
+  **Catalogs…**); a server that needs a value such as an API key opens the
+  server dialog with that row empty. *Import* reads the servers of a config
+  you already have: a project's `.mcp.json`, Claude Desktop's
+  `claude_desktop_config.json`, Cursor's `mcp.json` or Codex's
+  `config.toml`.
+- **New server** / **Edit** — name, description, *Local* (command,
+  arguments, environment variables) or *Remote* (URL, headers). Tick
+  **Secret** on a variable or header to keep its value in the app's
+  encrypted secret store instead of `settings.json`; editing shows it empty
+  (leave it empty to keep it). A Remote server has **Test connection**: the
+  app asks the server who it is and how many tools it has, or shows why it
+  failed. A Local server is never run on your computer.
+- **Catalogs…** — the official registry is built in; add another registry
+  by name and URL (it must serve the MCP registry API).
+
+**MCP servers in a sandbox.** Open the panel's **MCP** count (or the
+Sandboxes drawer's **MCP** tab, or the *MCP servers* group of New sandbox)
+and tick the servers the sandbox should use. Ticks wait until **Apply**,
+which changes only the MCP part of the agent's config file (the agent's own
+settings stay); a running sandbox then asks to restart so the agent loads
+them. Servers set by an imported `sandbox.yml` are shown read-only. Aider
+and the oh-my agents can't use MCP servers; Codex, Goose and OpenCode skip
+*Remote · SSE* servers, and the row says so.
+
+A secret value is written into the agent's config file inside the sandbox
+when it is created or applied; that file is readable only by you.
 
 ## Bulk delete
 

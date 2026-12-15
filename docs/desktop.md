@@ -555,12 +555,13 @@ and the empty Workspace show it); Settings sits at its bottom.
 | View | What it does |
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card, changed files with an inline diff preview, [skills](#skills-in-the-sandbox-panel), actions bar: Diff, **Upload**, Env, Shell). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
-| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel), and [Import sandbox.yml](#import-sandboxyml) |
+| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
 | Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
 | Skills | The [skill store](#skills-page): Name / Description / Source chip / **Default** switch / *Update* (when a Refresh found a newer catalog version) / *Edit* and *Delete*; **Refresh**, **Catalogs**, **New skill**, **Add skills** and [bulk delete](#bulk-delete). The head says "N skills · M default" |
+| MCP servers | The [MCP store](#mcp-store): Name / Description / Transport chip (Local, Remote) / Source chip / **Default** switch / *Edit* and *Delete*; **Refresh**, **Catalogs…**, **New server**, **Add servers** and [bulk delete](#bulk-delete) |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Bulk delete
@@ -1620,6 +1621,144 @@ names them all ("N skills were not added", `desktop/src/import.ts`
 `skillsNotice`), so it never sits over the sheet's Done button. The
 Skills page is told when the import added a skill.
 
+#### MCP store
+
+MCP servers are managed like skills (plan
+`docs/superpowers/plans/2026-12-15-mcp-store.md`): their own rail entry
+(**MCP servers**, the plug icon) and page, a store with **Default for all
+sandboxes**, catalogs, picks per sandbox with Apply and a restart, and an
+**MCP servers** group in the New sandbox sheet.
+
+**Store** (`desktop/src-tauri/src/mcp_store.rs`). Each server is a
+`settings.json` `mcp.entries` item `{id, name, description, source,
+transport, default, changed_ms}`; `settings_set` refuses any change under
+`mcp` (only the page's commands change it).
+
+- **name** — letters, digits, `-` and `_`, 1–64 characters, starting with a
+  letter or digit, unique in the store: it becomes the server's key in the
+  agent's config (a bare TOML key in Codex's `[mcp_servers.<name>]`). Rule
+  `RULES.mcpName` / `validation::mcp_name` (shared cases `mcp_name`).
+- **transport** — `{"kind": "stdio", "command", "args", "env"}` (Local: a
+  command the agent starts **inside the sandbox**, e.g. `npx`/`uvx` in the
+  guest), `{"kind": "http", "url", "headers"}` (Remote, Streamable HTTP) or
+  `{"kind": "sse", "url", "headers"}` (the older HTTP + SSE transport).
+  A URL is `http://` or `https://` with any host (`mcp_url`); header names
+  are letters, digits and `-` (`mcp_header`); env names follow the
+  `--use-env` rule.
+- **env / header items** — `{key, value, secret_id}`. A row ticked
+  **Secret** keeps no value in `settings.json`: the value is in the app's
+  encrypted store (account `mcp:<secret_id>`, see [Secret store](#secret-store))
+  and is read back only when a sandbox's config is written. Editing a
+  server shows a stored secret empty; leaving it empty keeps the value.
+- **source** — `{"kind": "catalog", "catalog", "server", "version"}`,
+  `{"kind": "custom", "from"}` or `{"kind": "imported", "from"}`. Editing a
+  catalog server makes it custom (the dialog says so).
+- **changed_ms** rises when anything the agent's config gets from it
+  changes (transport, items, a secret's value) or its default: a sandbox
+  using it then shows the change as not applied.
+
+**Secret values in the sandbox.** At create and Apply the vault value is
+written **in plain text** into the agent's config file under the sandbox's
+`state/` folder (that is the only way every agent can read it). That file
+is made owner-only (0600; the guest user has the host user's uid, so the
+agent still reads it). Anything that can read your files can read it, as
+with the agent's own login tokens there. The sandbox crate's "inline
+secret" log warning does not reach the app's log.
+
+**Page** (`nsb-mcp`). Toolbar Refresh, Catalogs…, New server, Add servers;
+rows with the Transport chip (Local / Remote / Remote · SSE), the Source
+chip, the Default switch, Edit and Delete (the confirm names the sandboxes
+using it; they drop it from their picks, their config keeps it until
+Apply); bulk delete. **New / Edit** (`nsb-mcp-dialog`): Name, Description,
+Local/Remote, command and args or URL, env or header rows each with a
+Secret toggle, Default for all sandboxes. **Test connection** (Remote only,
+`mcp_test`): the app sends MCP `initialize` (then `tools/list`) to the URL
+with the headers, secrets resolved from the store, within 8 s, and shows
+the server's name, version and tool count, or the error (unreachable,
+HTTP 401/403 "refused the credentials", "not an MCP endpoint"). Nothing is
+stored, and a Local server is never started on the host.
+
+**Add servers** (`nsb-mcp-add-sheet`): tabs Installed / Catalog / Import,
+ticks kept across tabs, one result notification naming any failure.
+
+- **Catalog** — the [catalogs](#mcp-catalogs)' servers, searched by name.
+  A server can have several ways to run it (Remote, Remote (SSE), npm →
+  `npx -y <id>@<version>`, PyPI → `uvx <id>==<version>`, OCI →
+  `docker run -i --rm <id>:<version>`, else the package's `runtimeHint`);
+  one whose required env variable or header has no value (an API key) opens
+  the dialog filled in, with those rows empty.
+- **Import** — reads another tool's config: `mcpServers` in a project's
+  `.mcp.json`, Claude Desktop's `claude_desktop_config.json`, Cursor's
+  `~/.cursor/mcp.json` (also VS Code's `servers`), or `[mcp_servers.*]` in
+  Codex's `~/.codex/config.toml` (the ones found are offered as buttons;
+  any file can be chosen). Values of keys that look like secrets
+  (`TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `AUTH`, an `Authorization`
+  header) come in ticked Secret.
+
+##### MCP catalogs
+
+The official MCP registry (`https://registry.modelcontextprotocol.io`) is
+the only built-in catalog; `NANOSB_MCP_REGISTRY_URL` replaces its URL. The
+**Catalogs…** sheet switches it off or removes it (adding its URL lists it
+again) and adds other registries by name and URL (`https://`, or `http://`
+to localhost), which must serve the same registry API; a new catalog is
+fetched once and refused when that fails. The app reads
+`GET <url>/v0.1/servers?version=latest&limit=100` (a search adds
+`search=<text>`), whose items are `{server: {name, description, title,
+version, websiteUrl, packages[], remotes[]}, _meta}`. Each catalog's first
+page is cached in `$NANOSB_HOME/desktop/mcp-catalog.json` for 24 h (a
+failed fetch is tried again after 10 min or on Refresh, the cached page is
+used meanwhile and the sheet says it is offline); a search asks the
+registries and filters the cached pages when one can't be reached
+(`desktop/src-tauri/src/mcp_catalog.rs`).
+
+##### MCP servers per sandbox
+
+`desktop/src-tauri/src/sandbox_mcp.rs`; the record is
+`$NANOSB_HOME/desktop/sandbox-mcp/<sandbox>.json` (version 1) `{picks,
+written, file, applied_hashes, restart_pending, applied_ms, agent_type,
+yml}` for every sandbox created or imported in the app. A sandbox uses
+its picked servers plus every default it does not exclude.
+
+- **Create / recreate** — the New sandbox sheet's MCP servers group sends
+  its picks (`NewAgentReq.mcp`); `prepare_create` resolves them (secret
+  values from the store; a value that can't be read refuses the create,
+  and `agent_check` says so first) into the agent config the deploy plan
+  writes, next to the skills. A recreate does the same with the saved
+  picks and the store's current settings.
+- **Apply** (`sandbox_mcp_apply`, running or stopped) never rewrites the
+  agent's file: Claude's `.claude/.claude.json` also holds the agent's own
+  state. It reads the file under `state/` and changes only the MCP section
+  — `mcpServers` (Claude, Cursor, Gemini), `mcp` (OpenCode, Crush),
+  `[mcp_servers.<name>]` in Codex's `config.toml` (formatting and comments
+  kept) or `extensions` in Goose's `config.yaml` — removing only the server
+  names the app wrote before (`written`) and adding the picked ones. A
+  server the app did not write (from `sandbox.yml`, or one the agent or
+  you added) is never changed; a store server whose name the file already
+  uses with other settings is refused ("…already has a server named X that
+  the app did not add"). The file is written through a temp file and a
+  rename, mode 0600, with the skills' path guards (no `..`, no links). A
+  running sandbox then gets "Restart <name> to load N MCP changes?"
+  (Later / Restart now); a stopped one "MCP servers saved — loads on next
+  start". A failed Apply offers Recreate with the ticked servers.
+- **Agents** — Aider and the oh-my agents read no MCP servers ("This agent
+  can't use MCP servers."). Codex, Goose and OpenCode have no SSE
+  transport: an `sse` server is left out of their config and its row says
+  so.
+- **sandbox.yml** — an imported sandbox keeps its `sandbox.yml` servers as
+  read-only rows ("sandbox.yml" chip) and the store's defaults excluded; a
+  store server with the same name as one of them can't be ticked and is
+  refused. A sandbox not created in the app shows only its sandbox.yml
+  servers.
+- Deleting a sandbox deletes its record; a restart or start after an Apply
+  clears "Restart to load changes".
+
+The panel: the sandbox panel's **MCP N** chip opens the MCP sheet
+(`nsb-sandbox-mcp`, replacing the earlier read-only "from sandbox.yml"
+list); the Sandboxes drawer has an **MCP** tab; both and the New sandbox
+group use the same picker (`nsb-mcp-picker`) and stay in step through the
+`nsb-sandbox-mcp-changed` window event.
+
 #### Secret store
 
 Provider key values and the Secrets store's values (account `secret:<id>`;
@@ -1815,11 +1954,12 @@ splitter's 260–560 px:
   size alone). The meters are hidden when the runtime lacks the `metrics`
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. Last, the counts **Env N** (the sandbox's own and inherited
-  variables, each name once; `sandbox_env_get`), **MCP N** (`sandbox.yml`,
-  `pane_mcp`) and **Snapshots N** (`snapshot_list`; only with the
+  variables, each name once; `sandbox_env_get`), **MCP N** (the store servers it uses plus its
+  `sandbox.yml`'s, `sandbox_mcp_get`) and **Snapshots N** (`snapshot_list`; only with the
   `snapshots` capability), each the kit's interactive chip
-  (`nsb-chip interactive`, a button) opening an `nsb-sheet`: Env (below), the MCP
-  servers (name, command, enabled), and the Sandboxes drawer's Snapshots tab
+  (`nsb-chip interactive`, a button) opening an `nsb-sheet`: Env (below), the
+  sandbox's [MCP servers](#mcp-servers-per-sandbox) (the MCP picker with
+  Apply), and the Sandboxes drawer's Snapshots tab
   (its Restore and delete confirm in the panel; "Loading…" until the
   sandbox's row, and so its state, is known).
 - **Changed files** — `pane_changed_files`: `git status --porcelain -z` (raw,

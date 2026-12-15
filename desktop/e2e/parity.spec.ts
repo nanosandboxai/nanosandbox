@@ -441,6 +441,36 @@ test.describe("parity", () => {
     });
   }
 
+  // MCP servers (sketch 5m), Add servers (5n), the dialog (5o), Catalogs (5p) and the panel's MCP sheet (3h).
+  for (const [id, file] of [
+    ["mcp", "mcp-sketch.png"],
+    ["mcp-add", "mcp-add-sketch.png"],
+    ["mcp-edit", "mcp-edit-sketch.png"],
+    ["mcp-cat", "mcp-catalogs-sketch.png"],
+    ["panel-mcp", "panel-mcp-sketch.png"]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      await sketch(page, id, file);
+    });
+  }
+
+  test("parity_mcp_app", async ({ page }) => {
+    await openScreen(page, "mcp");
+    await page.locator("nsb-mcp").getByText("legacy-docs").waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/mcp-app.png" });
+  });
+
+  test("parity_panel_mcp_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 });
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    await drawer.locator(".counts").getByRole("button", { name: /^MCP/ }).click();
+    await drawer.locator("nsb-sheet.mcp-sheet nsb-mcp-picker .it").first().waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/panel-mcp-app.png" });
+  });
+
   test("parity_skills_app", async ({ page }) => {
     await openScreen(page, "skills");
     await page.locator("nsb-skills nsb-chip.update").waitFor();

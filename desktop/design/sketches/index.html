@@ -374,6 +374,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="panel-env">3d · Sandbox Env sheet</button>
   <button data-s="panel-skills">3f · Sandbox panel: Skills</button>
   <button data-s="panel-skills-restart">3g · Restart to load skills</button>
+  <button data-s="panel-mcp">3h · Sandbox panel: MCP servers</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -387,6 +388,10 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="sk-add">5j · Add skills</button>
   <button data-s="sk-edit">5k · Edit skill</button>
   <button data-s="sk-cat">5l · Catalogs</button>
+  <button data-s="mcp">5m · MCP servers</button>
+  <button data-s="mcp-add">5n · Add servers</button>
+  <button data-s="mcp-edit">5o · Edit server</button>
+  <button data-s="mcp-cat">5p · MCP catalogs</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
@@ -434,6 +439,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
   <symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/></symbol>
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 11.5h5"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 2v5M15 2v5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v5"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 </svg>
@@ -447,6 +453,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <a data-k="sec" title="Secrets"><svg><use href="#i-key"/></svg></a>
     <a data-k="env" title="Environment"><svg><use href="#i-braces"/></svg></a>
     <a data-k="sk" title="Skills"><svg><use href="#i-book"/></svg></a>
+    <a data-k="mcp" title="MCP servers"><svg><use href="#i-plug"/></svg></a>
     <span class="sp"></span>
     <a data-k="set" title="Settings"><svg><use href="#i-gear"/></svg></a>
   </nav>
@@ -981,6 +988,59 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
+<!-- 3h SANDBOX PANEL · MCP SERVERS -->
+<section class="screen" id="panel-mcp" data-note="The sandbox panel's MCP N chip opens the MCP servers sheet (nsb-sandbox-mcp around the shared picker nsb-mcp-picker; the Sandboxes drawer has it as its MCP tab, the New sandbox sheet as its MCP servers group): one row per store server — a checkbox (ticked = the sandbox uses it), the name (mono), Local / Remote and default chips, the description — then the sandbox.yml's own servers, read-only with a sandbox.yml chip. A store server named like one of them can't be ticked. Rows an agent skips say so (SSE on Codex, Goose, OpenCode); Aider and the oh-my agents: This agent can't use MCP servers, boxes off. Ticks are staged: N changes not applied with Discard and Apply (only the MCP section of the agent's config changes; the agent's own settings stay). Running: Restart claude-a3f9c1 to load N MCP changes? (Later / Restart now); stopped: MCP servers saved — loads on next start.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the supervisor client
+<span class="g">●</span> Update(client.rs)
+  <span class="d">⎿  Updated with 18 additions, 3 removals</span>
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More: Restart, Stop, Kill, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">nanosandbox · <span class="chip br">⎇ nanosb/a3f9c1</span></div>
+            <div class="counts"><span class="chip">Env 4</span><span class="chip">MCP 3</span><span class="chip">Snapshots 2</span></div>
+          </div>
+          <div class="body">
+            <div class="secthd"><span class="cap">Changed files</span><span class="n">2</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span></div>
+            </div>
+            <div class="secthd" style="margin-top:8px"><span class="cap">Skills</span><span class="n">2</span></div>
+          </div>
+<div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span><span class="btn"><svg class="b"><use href="#b-term"/></svg>Shell</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div class="scrim side-scrim"><div class="sidesheet">
+    <header><h3>MCP servers</h3><span class="ib" title="Close"><svg class="b"><use href="#b-x"/></svg></span></header>
+    <div class="sub">claude-a3f9c1 · changes apply after a restart</div>
+    <div class="bd">
+      <div class="secthd"><span class="cap">MCP servers</span><span class="n">3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+      <div class="sks">
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">github</span><span class="chip">Local</span><span class="chip">default</span><span class="d">Repositories, issues and pull requests</span></div>
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">sentry</span><span class="chip">Remote</span><span class="d">Errors and performance issues</span></div>
+        <div class="it"><span class="cbx"></span><span class="nm">postgres</span><span class="chip">Local</span><span class="d">Read-only SQL on the dev database</span></div>
+        <div class="it"><span class="cbx"></span><span class="nm">legacy-docs</span><span class="chip">Remote · SSE</span><span class="d">Docs search over SSE</span></div>
+        <div class="it dis"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="nm">fs</span><span class="chip">Local</span><span class="chip">sandbox.yml</span><span class="d">mcp-server-filesystem /workspace</span></div>
+      </div>
+      <div class="pend" role="status"><svg class="b s"><use href="#b-dot"/></svg><span class="msg">1 change not applied</span><span class="btn">Discard</span><span class="btn primary">Apply</span></div>
+    </div>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <!-- 3g SANDBOX PANEL · RESTART TO LOAD SKILLS -->
 <section class="screen" id="panel-skills-restart" data-note="Apply on a running sandbox writes the files, then asks (the kit nsb-dialog): Restart claude-a3f9c1 to load 2 skill changes? The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost. Later keeps it running and the section says Restart to load changes with Restart until the sandbox next starts; Restart now runs the panel's Restart (the pane shows its steps and the agent resumes). A stopped sandbox gets no dialog: Skills saved — loads on next start (a notification). A write that fails leaves the last applied skills in force: a dialog names the error and offers Recreate (the sandbox's Recreate) or Cancel.">
 <div class="win" data-rail="ws">
@@ -1383,6 +1443,129 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="catl">
         <div class="it"><div class="lab"><span class="nm">Public</span><span class="u">https://openskills.space/api/skills</span><span class="c">80 skills</span></div><span class="tog on"></span><span class="btn ghost danger" style="padding:3px 8px;font-size:11.5px">Remove</span></div>
         <div class="it"><div class="lab"><span class="nm">Team skills</span><span class="u">https://skills.example.com/index.json</span><span class="c e">Could not reach skills.example.com</span></div><span class="tog on"></span><span class="btn ghost danger" style="padding:3px 8px;font-size:11.5px">Remove</span></div>
+      </div>
+    </div>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5m MCP SERVERS -->
+<section class="screen" id="mcp" data-note="MCP servers (rail, after Skills; plug icon): the store of MCP servers. A table like Skills: a checkbox column (bulk delete), Name (mono; its key in the agent's config), Description, Transport (Local: a command the agent starts inside the sandbox; Remote: a URL, Remote · SSE for the older transport), Source (the catalog's name, Custom, Imported, or Catalog removed), Default (a switch, saves at once: every sandbox gets it unless it unticks it), Edit and Delete (danger confirm naming the sandboxes that use it). Toolbar: Refresh (the catalogs), Catalogs… (5p), New server (5o), Add servers (5n). Empty: what an MCP server is, with Add servers and New server.">
+<div class="win" data-rail="mcp">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>MCP servers</h2><span class="sub">4 servers · 1 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs…</span><span class="btn">New server</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add servers</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:16%"><col style="width:33.5%"><col style="width:12%"><col style="width:14%"><col style="width:8%"><col style="width:14%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Transport</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">github</td><td><span class="desc">Repositories, issues and pull requests</span></td><td><span class="chip">Local</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sentry</td><td><span class="desc">Errors and performance issues</span></td><td><span class="chip">Remote</span></td><td><span class="chip">Official MCP registry</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">postgres</td><td><span class="desc">Read-only SQL on the dev database</span></td><td><span class="chip">Local</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">legacy-docs</td><td><span class="desc">Docs search over SSE</span></td><td><span class="chip">Remote · SSE</span></td><td><span class="chip">Custom</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5n MCP · ADD SERVERS -->
+<section class="screen" id="mcp-add" data-note="Add servers (nsb-mcp-add-sheet, a kit side sheet): search, tabs Installed / Catalog / Import; ticks kept across tabs; footer Add N servers. Catalog: the official MCP registry (and any catalog added in 5p), searched by name; each row the server's title, its registry name (mono, muted), description, the catalog chip and how it runs (Remote, npm, PyPI, Docker; a small select when there are several). A server that needs an API key or another required value opens the New server dialog (5o) filled in, with that row empty. Import: buttons for the configs found (Claude Desktop, Cursor, Codex, a project's .mcp.json) and Choose file…; rows that can't be added (a taken name) say why in red. One notification for the result, naming each failure.">
+<div class="win" data-rail="mcp">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>MCP servers</h2><span class="sub">4 servers · 1 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs…</span><span class="btn">New server</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add servers</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:16%"><col style="width:33.5%"><col style="width:12%"><col style="width:14%"><col style="width:8%"><col style="width:14%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Transport</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">github</td><td><span class="desc">Repositories, issues and pull requests</span></td><td><span class="chip">Local</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sentry</td><td><span class="desc">Errors and performance issues</span></td><td><span class="chip">Remote</span></td><td><span class="chip">Official MCP registry</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">postgres</td><td><span class="desc">Read-only SQL on the dev database</span></td><td><span class="chip">Local</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">legacy-docs</td><td><span class="desc">Docs search over SSE</span></td><td><span class="chip">Remote · SSE</span></td><td><span class="chip">Custom</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim side-scrim"><div class="sidesheet wide">
+    <header><h3>Add servers</h3><span class="ib" title="Close"><svg class="b"><use href="#b-x"/></svg></span></header>
+    <div class="sub">Add MCP servers to the store; choose them per sandbox later</div>
+    <div class="bd">
+      <span class="field" style="min-width:0;width:var(--nsb-control-width);display:flex;align-items:center;gap:6px"><svg class="b s"><use href="#b-search"/></svg>Search servers…</span>
+      <div class="tabs"><span>Installed<span class="n">4</span></span><span class="on">Catalog<span class="n">100</span></span><span>Import<span class="n">0</span></span></div>
+      <div class="skl">
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">Linear <span class="d">com.linear/linear</span></span><span class="d">Issues, projects and cycles in Linear</span></div><span class="chip">Remote</span><span class="chip">Official MCP registry</span></div>
+        <div class="it"><span class="cbx"></span><div class="lab"><span class="nm">Weather <span class="d">io.github.acme/weather</span></span><span class="d">Forecasts and alerts · needs WEATHER_API_KEY</span></div><span class="chip">npm</span><span class="chip">Official MCP registry</span></div>
+        <div class="it"><span class="cbx on"><svg><use href="#b-check"/></svg></span><div class="lab"><span class="nm">Filesystem <span class="d">io.github.modelcontextprotocol/filesystem</span></span><span class="d">Read and write files in the workspace</span></div><span class="chip">npm</span><span class="chip">Official MCP registry</span></div>
+        <div class="it dis"><span class="cbx"></span><div class="lab"><span class="nm">Sentry <span class="d">io.sentry/sentry</span></span><span class="d">Errors and performance issues</span></div><span class="chip">Installed</span><span class="chip">Official MCP registry</span></div>
+      </div>
+    </div>
+    <div class="sfoot"><span class="btn ghost">Cancel</span><span class="btn primary">Add 2 servers</span></div>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5o MCP · EDIT SERVER -->
+<section class="screen" id="mcp-edit" data-note="New server / Edit (nsb-mcp-dialog, a kit dialog): Name (letters, digits, - and _; its key in the agent's config; unique), Description, a Local / Remote switch. Local: Command and its arguments, Environment rows. Remote: URL, Streamable HTTP or SSE, Header rows. Each row: name, value and a Secret toggle — a secret's value goes to the app's encrypted store, never settings.json; editing shows it empty (Stored — leave empty to keep). At create and Apply the value is written into the agent's config file in the sandbox (owner-only). Remote has Test connection: MCP initialize with these headers, then the server's name, version and tool count, or why it failed (refused credentials, not an MCP endpoint, unreachable); nothing is stored and a Local server is never run on this computer. Default for all sandboxes. Editing a catalog server warns it becomes your own.">
+<div class="win" data-rail="mcp">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>MCP servers</h2><span class="sub">4 servers · 1 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs…</span><span class="btn">New server</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add servers</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:16%"><col style="width:33.5%"><col style="width:12%"><col style="width:14%"><col style="width:8%"><col style="width:14%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Transport</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">github</td><td><span class="desc">Repositories, issues and pull requests</span></td><td><span class="chip">Local</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sentry</td><td><span class="desc">Errors and performance issues</span></td><td><span class="chip">Remote</span></td><td><span class="chip">Official MCP registry</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">postgres</td><td><span class="desc">Read-only SQL on the dev database</span></td><td><span class="chip">Local</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">legacy-docs</td><td><span class="desc">Docs search over SSE</span></td><td><span class="chip">Remote · SSE</span></td><td><span class="chip">Custom</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim" style="padding-top:24px"><div class="dlg" style="width:640px">
+    <header><h3>Edit sentry</h3><p>An MCP server the agent connects to: a command it starts in the sandbox, or a remote URL.</p></header>
+    <div class="bd">
+      <div class="warnbox">Saving turns this into your own server; it is no longer linked to its catalog entry.</div>
+      <div class="row"><div class="lab"><label>Name</label><span class="help">Letters, digits, - and _; its key in the agent's config</span></div><span class="field mono">sentry</span></div>
+      <div class="row"><div class="lab"><label>Description</label><span class="help">Optional</span></div><span class="field">Errors and performance issues</span></div>
+      <div class="row"><div class="lab"><label>Runs</label><span class="help">Local: a command in the sandbox · Remote: a URL</span></div><span class="seg"><span>Local</span><span class="on">Remote</span></span></div>
+      <div class="row"><div class="lab"><label>URL</label><span class="help">Streamable HTTP</span></div><span class="field mono">https://mcp.sentry.dev/mcp</span></div>
+      <div class="row top"><div class="lab"><label>Headers</label><span class="help">Secret values are kept in the encrypted store</span></div><span><span class="field mono">Authorization</span> <span class="field mono">Stored — leave empty to keep</span> <span class="chip">Secret</span></span></div>
+      <div class="row"><div class="lab"><label>Test connection</label><span class="help ok">Connected: sentry-mcp 1.2.0 · 14 tools</span></div><span class="btn">Test connection</span></div>
+      <div class="row"><div class="lab"><label>Default for all sandboxes</label><span class="help">Every sandbox gets it unless it unticks it</span></div><span><span class="tog"></span></span></div>
+    </div>
+    <footer><span class="btn">Cancel</span><span class="btn primary">Save</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5p MCP · CATALOGS -->
+<section class="screen" id="mcp-cat" data-note="Catalogs (nsb-mcp-catalogs, a kit side sheet from the MCP servers toolbar): the official MCP registry (built in) first, then yours: name, URL (mono), N servers or the last error (red), the enabled switch, Remove (asks first; installed servers stay and show Catalog removed; the official registry comes back by adding its URL). Add catalog on the heading line: Name + URL of a registry that serves the MCP registry API (https://, or http:// for localhost); Save fetches it once and says why when it can't.">
+<div class="win" data-rail="mcp">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>MCP servers</h2><span class="sub">4 servers · 1 default</span><div class="r"><span class="btn ghost"><svg class="b"><use href="#b-refresh"/></svg>Refresh</span><span class="btn">Catalogs…</span><span class="btn">New server</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add servers</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:16%"><col style="width:33.5%"><col style="width:12%"><col style="width:14%"><col style="width:8%"><col style="width:14%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Description</th><th>Transport</th><th>Source</th><th>Default</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">github</td><td><span class="desc">Repositories, issues and pull requests</span></td><td><span class="chip">Local</span></td><td><span class="chip">Custom</span></td><td><span class="tog on"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">sentry</td><td><span class="desc">Errors and performance issues</span></td><td><span class="chip">Remote</span></td><td><span class="chip">Official MCP registry</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">postgres</td><td><span class="desc">Read-only SQL on the dev database</span></td><td><span class="chip">Local</span></td><td><span class="chip">Imported</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">legacy-docs</td><td><span class="desc">Docs search over SSE</span></td><td><span class="chip">Remote · SSE</span></td><td><span class="chip">Custom</span></td><td><span class="tog"></span></td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim side-scrim"><div class="sidesheet">
+    <header><h3>Catalogs</h3><div class="hact"><span class="btn" style="padding:3px 8px;font-size:11.5px"><svg class="b"><use href="#b-plus"/></svg>Add catalog</span><span class="ib" title="Close"><svg class="b"><use href="#b-x"/></svg></span></div></header>
+    <div class="sub">Where Add servers finds MCP servers</div>
+    <div class="bd">
+      <div class="catl">
+        <div class="it"><div class="lab"><span class="nm">Official MCP registry</span><span class="u">https://registry.modelcontextprotocol.io</span><span class="c">100 servers</span></div><span class="tog on"></span><span class="btn ghost danger" style="padding:3px 8px;font-size:11.5px">Remove</span></div>
+        <div class="it"><div class="lab"><span class="nm">Team registry</span><span class="u">https://mcp.example.com</span><span class="c e">Could not reach mcp.example.com</span></div><span class="tog on"></span><span class="btn ghost danger" style="padding:3px 8px;font-size:11.5px">Remove</span></div>
       </div>
     </div>
   </div></div>
