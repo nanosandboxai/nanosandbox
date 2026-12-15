@@ -76,8 +76,8 @@ pub use agents_registry::{
 pub use config::{
     agent_compute_for, agent_defaults_path, load_agent_defaults, normalize_image,
     AgentComputeDefaults, AgentDefinition, AgentMcpRef, AgentSandboxConfig,
-    AgentSandboxConfigBuilder, AgentType, McpServerConfig, Permissions, ResolvedAgentConfig,
-    SkillDef,
+    AgentSandboxConfigBuilder, AgentType, McpServerConfig, McpTransport, Permissions,
+    ResolvedAgentConfig, SkillDef,
 };
 // SandboxConfig at the nanosandbox level = the agent-aware config (includes agent, skills, mcp etc.)
 pub use config::file::{

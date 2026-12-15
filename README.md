@@ -418,9 +418,17 @@ sandboxes:
     model: claude-sonnet-4
     permissions: accept-edits
     mcp:
-      github:
+      github:                 # local (type: stdio, the default): runs in the VM
         command: npx
         args: ["-y", "@modelcontextprotocol/server-github"]
+        env:
+          GITHUB_TOKEN: ${GITHUB_TOKEN}
+      linear:                 # remote: type http (Streamable HTTP) or sse
+        type: http
+        url: https://mcp.linear.app/mcp
+        headers:
+          Authorization: "Bearer ${LINEAR_API_KEY}"
+        enabled: true         # false leaves the server out
     network:
       enabled: true
       mode: tsi             # tsi (default) | bridge
@@ -534,6 +542,15 @@ servers, `network`, `mounts`, `project`, `claude`, `workspace`), unknown
 `skills` are rejected when an agents registry is available, and an unknown or
 invalid `model` fails fast with a clear error. The model catalog is compiled
 into the binary and can be overridden at `~/.nanosandbox/models.json`.
+
+MCP servers are local (`type: stdio`, the default: `command`, optional `args`
+and `env`) or remote (`type: http` or `sse`: `url`, optional `headers`); mixing
+the two sets of fields is rejected. Codex, Goose and OpenCode have no SSE
+transport and skip `sse` servers with a warning; Aider and the `oh-my-*` agents
+get no MCP config. `${VAR}` in MCP `env`, `headers` and `url` is filled in from
+the host environment when set and left as written otherwise. See
+[sandbox/README.md](sandbox/README.md#per-agent-config-formats) for each agent's
+format.
 
 `agent_config` injects agent-native config files inline, so a sandbox can run
 with a different model or provider set without editing host state dirs or

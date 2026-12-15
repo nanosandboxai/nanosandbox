@@ -264,6 +264,7 @@ mod tests {
                 ],
                 env: [("GITHUB_TOKEN".to_string(), "${GITHUB_TOKEN}".to_string())].into(),
                 enabled: true,
+                ..Default::default()
             },
         );
 

@@ -1092,6 +1092,7 @@ fn resolve_mcp_ref(
         args,
         env,
         enabled: true,
+        ..Default::default()
     })
 }
 
