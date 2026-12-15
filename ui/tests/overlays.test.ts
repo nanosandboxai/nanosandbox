@@ -206,7 +206,20 @@ describe("nsb-sheet", () => {
     expect(el.open).toBe(false);
     const bare = await mount("nsb-sheet", (s) => (s.placement = "bottom"));
     expect(part(bare, "footer").hidden).toBe(true);
+    expect(part(bare, ".actions").hidden).toBe(true);
     expect(bare.getAttribute("placement")).toBe("bottom");
+  });
+
+  it("puts actions on the heading's line, before the close button", async () => {
+    const el = await mount("nsb-sheet", (s) => {
+      s.heading = "Catalogs";
+      s.innerHTML = `<button slot="actions" id="add">Add catalog</button><p>list</p>`;
+    });
+    await open(el);
+    const actions = part(el, "header .actions");
+    expect(actions.hidden).toBe(false);
+    expect(actions.nextElementSibling?.tagName.toLowerCase()).toBe("nsb-icon-button");
+    expect(part<HTMLSlotElement>(el, "header slot[name=actions]").assignedElements()[0]?.id).toBe("add");
   });
 });
 

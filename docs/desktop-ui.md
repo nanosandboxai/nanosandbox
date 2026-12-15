@@ -214,6 +214,14 @@ and one e2e per form.
 Creating or editing something opens a dialog (`nsb-dialog`, short) or a sheet
 (`nsb-sheet`, more room). A form never appears inline above a list.
 
+## List buttons on the title's line
+
+A button that acts on a list or table (*Add catalog*, *Add skills*, *New
+conversation*) sits on the title's line above it, at the right end: in a
+sheet the kit's `actions` slot (before Close), in a page the page head, in
+a panel or drawer section its heading row. Never a button row under the list
+items. A sheet's `footer` holds only the buttons of its form (Cancel / Save).
+
 ## Icons
 
 Icons are SVGs from the shared sets, never text characters. A ⟳, ✕, ＋, ▾, ⌕,

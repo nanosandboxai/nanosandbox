@@ -908,6 +908,7 @@ function dialogContent(): TemplateResult {
 
 function sheetContent(): TemplateResult {
   return html`<nsb-chip slot="meta" variant="soft">api-refactor</nsb-chip>
+    <nsb-button slot="actions" size="sm">Add variable</nsb-button>
     <nsb-row label="Env file" help="Loaded first."><nsb-button size="sm">Choose file</nsb-button></nsb-row>
     <nsb-row label="Login shell" help="Import known keys."><nsb-switch checked></nsb-switch></nsb-row>
     <nsb-row label="Permissions"

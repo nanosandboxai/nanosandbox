@@ -66,7 +66,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-skeleton` first loads over 300 ms, shaped like the content.
 - `nsb-dialog` short modal decision, above all a destructive confirm (`tone="danger"`); a view's destructive confirm uses `renderConfirmDialog` (`desktop/src/components/confirm-dialog.ts`), never a hand-rolled scrim.
 - `nsb-menu` row actions and overflow lists anchored to a button.
-- `nsb-sheet` forms and detail needing more room than a dialog (side or bottom).
+- `nsb-sheet` forms and detail needing more room than a dialog (side or bottom); list buttons (*Add …*) in its `actions` slot, the form's buttons in `footer`.
 - `nsb-tabs` views of one thing (Overview / Logs / Files).
 - `nsb-nav-list` / `nsb-nav-item` places in the app: main rail (`variant="rail"`), Settings sidebar.
 - `nsb-table` records with columns, selection and row actions.
@@ -94,6 +94,14 @@ and `desktop/e2e/settings.spec.ts`.
 **Create and edit open a dialog or sheet.** A create or edit flow opens an
 `nsb-dialog` (short) or `nsb-sheet` (more room), never a form that appears
 inline above a list.
+
+**List buttons sit on the title's line.** A button that acts on a list or
+table (*Add catalog*, *Add skills*, *New conversation*) goes on the same
+line as the title above it, at the right end: in a sheet the kit's
+`actions` slot (before Close), in a page the page head, in a panel or
+drawer section its heading row. Never a button row under the list items,
+where it moves as the list grows. A sheet's `footer` is only for the
+buttons of the form it holds (Cancel / Save).
 
 Right:
 

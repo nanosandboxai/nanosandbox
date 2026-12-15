@@ -12,7 +12,9 @@ const SHEET_LEAVE_MS = 220;
  * more room than a dialog while the page stays in view. `placement="end"`
  * (default, a 320 px side panel; `--sheet-width`) or `"bottom"`. Slots:
  * default (scrolling content, usually `nsb-row`s), `meta` (next to the
- * heading, e.g. a chip) and `footer` (buttons). A close button is built in.
+ * heading, e.g. a chip), `actions` (buttons that act on the list below, e.g.
+ * Add: on the heading's line, at its right end, before the close button)
+ * and `footer` (the form's buttons). A close button is built in.
  * Modal like `nsb-dialog`: focus trapped and returned, Esc / scrim close
  * unless `persistent`, `close` with the `data-close` value. Slides 24 px
  * and fades in (slow, emphasized), out at base speed.
@@ -78,8 +80,20 @@ export class NsbSheet extends OverlayElement {
         gap: 8px;
         padding: 14px 12px 10px 16px;
       }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-left: auto;
+      }
+      .actions[hidden] {
+        display: none;
+      }
       header nsb-icon-button {
         margin-left: auto;
+      }
+      .actions:not([hidden]) + nsb-icon-button {
+        margin-left: 0;
       }
       .sub {
         padding: 0 16px 10px;
@@ -108,6 +122,7 @@ export class NsbSheet extends OverlayElement {
       <header>
         <h3 id="${this.ids}-h">${this.heading}</h3>
         <slot name="meta"></slot>
+        <div class="actions" ?hidden=${!this.slotted.has("actions")}><slot name="actions"></slot></div>
         <nsb-icon-button label="Close" @click=${() => this.close()}>${icons.x()}</nsb-icon-button>
       </header>
       ${this.sub ? html`<div class="sub">${this.sub}</div>` : nothing}
