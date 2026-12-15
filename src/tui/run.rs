@@ -6190,13 +6190,7 @@ async fn handle_mcp_list(app: &mut App) {
         sorted.sort_by_key(|(n, _)| n.as_str());
         for (name, cfg) in sorted {
             let status = if cfg.enabled { "enabled" } else { "disabled" };
-            lines.push(format!(
-                "  {} [{}]  {} {}",
-                name,
-                status,
-                cfg.command,
-                cfg.args.join(" "),
-            ));
+            lines.push(format!("  {} [{}]  {}", name, status, cfg.summary()));
         }
         lines.push(String::new());
         lines.push("Changes require redeploy: edit sandbox.yml and run nanosb apply.".to_string());

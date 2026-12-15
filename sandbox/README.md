@@ -188,6 +188,19 @@ into the guest:
 | Oh-My-Codex | — (deferred) | — (deferred) |
 | Oh-My-Claude | — (deferred) | — (deferred) |
 
+An MCP server is local by default (`type: stdio`: `command`, optional `args`
+and `env`, started by the agent inside the guest) or remote (`type: http` for
+Streamable HTTP, `type: sse` for the older SSE transport: `url`, optional
+`headers`). Mixing the two sets of fields is rejected. Remote servers are
+written in each agent's own shape: `type`/`url`/`headers` for Claude, Gemini
+and Crush; `url`/`headers` for Cursor; `url` + `http_headers` for Codex;
+`type: streamable_http` + `uri` + `headers` for Goose; `type: remote` +
+`url` + `headers` for OpenCode. Codex, Goose and OpenCode have no SSE
+transport, so an `sse` server is left out for them with a warning. A server
+with `enabled: false` is left out for every agent. `${VAR}` in `env`,
+`headers` and `url` is filled in from the host environment (including
+`env_file`) when the variable is set and left as written otherwise.
+
 MCP and skills delivery is **deferred** for the three `oh-my-*` agents: they
 receive no generated MCP config and no generated skills/prompt files. For any
 agent, `agent_config` (see above) is the general escape hatch for supplying

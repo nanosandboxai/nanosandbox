@@ -815,6 +815,7 @@ fn resolve_mcp_ref(mcp_ref: &AgentMcpRef) -> Result<McpServerConfig, String> {
         args,
         env,
         enabled: true,
+        ..Default::default()
     })
 }
 
