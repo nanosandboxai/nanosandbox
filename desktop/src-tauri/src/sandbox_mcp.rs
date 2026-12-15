@@ -286,6 +286,13 @@ fn merge(
     fresh: &[u8],
     previous: &[String],
 ) -> Result<Vec<u8>, ApiError> {
+    // Some generators write no file at all without servers (Cursor,
+    // Gemini, OpenCode, Crush): that is an empty section, so every server
+    // the app wrote is removed.
+    let fresh: &[u8] = match (fresh.is_empty(), sec) {
+        (true, Section::Json(_) | Section::Yaml) => b"{}",
+        _ => fresh,
+    };
     match sec {
         Section::Json(key) => merge_json(key, rel, current, fresh, previous),
         Section::Toml => merge_toml(rel, current, fresh, previous),

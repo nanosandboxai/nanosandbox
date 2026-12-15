@@ -488,3 +488,197 @@ fn drop_usage_mark_started_forget() {
     assert_eq!(sandboxes(&e.home), vec!["b"]);
     assert!(path(&e.home, "../x").is_err());
 }
+
+/// Final check across every agent: create (the real deploy plan writes the
+/// agent's own file), then Apply twice on top (add a server, then remove
+/// the store's), with a server the agent added itself in between. Each
+/// agent's file must parse, carry the right section and key shape, keep
+/// the agent's own server, and skip what the agent can't use.
+#[test]
+fn every_agent_create_then_apply_round_trip() {
+    use sandbox::AgentType::*;
+    // (agent, file under state/, how to read the server names, a foreign server to plant)
+    type Names = fn(&str) -> Vec<String>;
+    fn json_names(key: &'static str) -> impl Fn(&str) -> Vec<String> {
+        move |t: &str| {
+            let v: serde_json::Value = serde_json::from_str(t).expect("JSON parses");
+            let mut n: Vec<String> = v
+                .get(key)
+                .and_then(|m| m.as_object())
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            n.sort();
+            n
+        }
+    }
+    let toml_names: Names = |t| {
+        let d: toml_edit::DocumentMut = t.parse().expect("TOML parses");
+        let mut n: Vec<String> = d
+            .get("mcp_servers")
+            .and_then(|i| i.as_table())
+            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
+            .unwrap_or_default();
+        n.sort();
+        n
+    };
+    let yaml_names: Names = |t| {
+        let v: serde_yaml::Value = serde_yaml::from_str(t).expect("YAML parses");
+        let mut n: Vec<String> = v
+            .get("extensions")
+            .and_then(|m| m.as_mapping())
+            .map(|m| {
+                m.keys()
+                    .filter_map(|k| k.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        n.sort();
+        n
+    };
+    type Case = (
+        AgentType,
+        &'static str,
+        Box<dyn Fn(&str) -> Vec<String>>,
+        bool,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            Claude,
+            ".claude/.claude.json",
+            Box::new(json_names("mcpServers")),
+            true,
+        ),
+        (
+            Cursor,
+            ".cursor/mcp.json",
+            Box::new(json_names("mcpServers")),
+            true,
+        ),
+        (
+            Gemini,
+            ".gemini/settings.json",
+            Box::new(json_names("mcpServers")),
+            true,
+        ),
+        (
+            Opencode,
+            ".config_opencode/opencode.json",
+            Box::new(json_names("mcp")),
+            false,
+        ),
+        (
+            Crush,
+            ".config_crush/crush.json",
+            Box::new(json_names("mcp")),
+            true,
+        ),
+        (Codex, ".codex/config.toml", Box::new(toml_names), false),
+        (
+            Goose,
+            ".config_goose/config.yaml",
+            Box::new(yaml_names),
+            false,
+        ),
+    ];
+    for (agent, rel, names, sse_ok) in cases {
+        let e = env();
+        // Create: gh picked, linear a default, the SSE server picked too.
+        let mut config = sandbox::AgentSandboxConfig {
+            agent_type: Some(agent),
+            ..Default::default()
+        };
+        config.sandbox.name = "sb".into();
+        let rec =
+            prepare_create(&entries(), &picks(&[ID_GH, ID_SSE]), &store(), &mut config).unwrap();
+        let (plan, _) = nanosb_host::agent::deploy_plan_for(&config, &e.dir).unwrap();
+        nanosb_host::agent::materialize_plan(&e.dir, &plan).unwrap();
+        record_created(&e.home, &e.dir, "sb", rec.clone(), 1).unwrap();
+        assert_eq!(rec.file.as_deref(), Some(rel), "{agent:?}");
+        let text = read(&e, rel);
+        let mut want = vec!["gh", "linear"];
+        if sse_ok {
+            want.push("old");
+        }
+        want.sort();
+        assert_eq!(names(&text), want, "{agent:?} after create:\n{text}");
+        assert!(
+            text.contains("ghp_vault"),
+            "{agent:?}: the vault value is written"
+        );
+        let mode = std::fs::metadata(e.dir.join("state").join(rel))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{agent:?}: owner-only");
+
+        // The agent adds a server of its own (a JSON/TOML/YAML edit as it would).
+        let path = e.dir.join("state").join(rel);
+        let own = match agent {
+            Codex => format!("{text}\n[mcp_servers.mine]\ncommand = \"mine\"\n"),
+            Goose => text.replacen(
+                "extensions:\n",
+                "extensions:\n  mine:\n    name: mine\n    type: builtin\n",
+                1,
+            ),
+            _ => {
+                let key = if matches!(agent, Opencode | Crush) {
+                    "mcp"
+                } else {
+                    "mcpServers"
+                };
+                let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                v[key]["mine"] = serde_json::json!({"command": "mine"});
+                serde_json::to_string_pretty(&v).unwrap()
+            }
+        };
+        std::fs::write(&path, own).unwrap();
+
+        // Apply: drop gh and the default, keep only the SSE server.
+        let only_sse = EntryPicks {
+            picked: vec![ID_SSE.into()],
+            excluded: vec![ID_LIN.into()],
+        };
+        let r = apply(
+            &e.home,
+            &e.dir,
+            "sb",
+            &entries(),
+            &only_sse,
+            &store(),
+            None,
+            true,
+            2,
+        )
+        .unwrap();
+        let text = read(&e, rel);
+        let mut want = vec!["mine"];
+        if sse_ok {
+            want.push("old");
+        } else {
+            assert_eq!(r.skipped, vec!["old"], "{agent:?} skips SSE");
+        }
+        want.sort();
+        assert_eq!(names(&text), want, "{agent:?} after Apply:\n{text}");
+        let rec = load(&e.home, "sb").unwrap().unwrap();
+        assert!(rec.restart_pending, "{agent:?}");
+        // Goose keeps its telemetry line; Codex its trust table.
+        if agent == Goose {
+            assert!(text.contains("GOOSE_TELEMETRY_ENABLED"), "{text}");
+        }
+        if agent == Codex {
+            assert!(text.contains("trust_level"), "{text}");
+        }
+    }
+    // Agents with no MCP: create writes nothing for them, Apply refuses.
+    for agent in [Aider, OhMyOpenAgent, OhMyCodex, OhMyClaude] {
+        let e = env();
+        let mut config = sandbox::AgentSandboxConfig {
+            agent_type: Some(agent),
+            ..Default::default()
+        };
+        let rec = prepare_create(&entries(), &picks(&[ID_GH]), &store(), &mut config).unwrap();
+        assert!(rec.written.is_empty() && rec.file.is_none(), "{agent:?}");
+        let err = apply_as(&e, agent, &picks(&[ID_GH]), false).unwrap_err();
+        assert!(err.message.contains("can't use MCP servers"), "{agent:?}");
+    }
+}
