@@ -130,7 +130,8 @@ export const wsDrawerStyles = css`
     gap: 8px;
     min-width: 0;
   }
-  .skills {
+  .skills,
+  .mcp {
     flex: none;
     margin-top: 8px;
   }

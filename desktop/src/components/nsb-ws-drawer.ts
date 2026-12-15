@@ -135,6 +135,9 @@ export function envCount(env: SandboxEnv): number {
  *   line counts; a click shows the file's first 40 diff lines inline, a
  *   second hides them. A pane that works directly in its folder (no clone)
  *   has nothing to review: the section says so (and Diff is off).
+ * - **MCP servers** (below Skills, sketch 3h): `nsb-sandbox-mcp`, the MCP
+ *   picker on the sandbox's store servers and its sandbox.yml's, with the
+ *   staged-change bar, Apply and the restart dialog (as the MCP sheet).
  * - **Skills** (below Changed files, sketch 3f / 3g): `nsb-sandbox-skills`,
  *   the skill picker on the sandbox's picks with the staged-change bar,
  *   Apply and the restart dialog (not for a create that failed).
@@ -709,6 +712,7 @@ export class NsbWsDrawer extends LitElement {
           ${this.renderFiles()}
         </section>
         ${createFailed(pane) ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>`}
+        ${createFailed(pane) ? nothing : html`<nsb-sandbox-mcp class="mcp" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
       </div>
       ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
     `;

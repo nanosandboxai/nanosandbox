@@ -132,6 +132,17 @@ describe("nsb-ws-drawer", () => {
     expect(text(section().shadowRoot!.querySelector(".unapplied"))).toContain("1 change not applied");
   });
 
+  it("shows_the_mcp_servers_section_below_skills", async () => {
+    const el = await mount();
+    const body = root(el).querySelector(".body")!;
+    const sections = [...body.children].map((c) => c.localName);
+    expect(sections.indexOf("nsb-sandbox-mcp")).toBe(sections.indexOf("nsb-sandbox-skills") + 1);
+    const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string }>("nsb-sandbox-mcp")!;
+    expect([mcp.sandbox, mcp.variant]).toEqual([PANE.sandbox, "panel"]);
+    // Its sandbox.yml server, read-only, under the panel's MCP servers cap.
+    await vi.waitFor(() => expect(text(mcp.shadowRoot?.querySelector("nsb-mcp-picker")?.shadowRoot?.querySelector(".it.yml"))).toContain("github"));
+  });
+
   it("summarises_the_sandbox", async () => {
     const el = await mount({ metrics: { name: "claude-3cf31efa", cpu_pct: 38.4, mem_bytes: 1.2 * 1024 ** 3, mem_total_bytes: 4 * 1024 ** 3, disk_bytes: 0 } });
     const r = root(el);

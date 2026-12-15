@@ -1780,8 +1780,10 @@ its picked servers plus every default it does not exclude.
 - Deleting a sandbox deletes its record; a restart or start after an Apply
   clears "Restart to load changes".
 
-The panel: the sandbox panel's **MCP N** chip opens the MCP sheet
-(`nsb-sandbox-mcp`, replacing the earlier read-only "from sandbox.yml"
+The panel: the sandbox panel lists the sandbox's MCP servers in its own
+**MCP servers** section below Skills (`nsb-sandbox-mcp`, the same staged
+ticks, Apply and restart dialog), and its **MCP N** chip opens the same
+section in a sheet (replacing the earlier read-only "from sandbox.yml"
 list); the Sandboxes drawer has an **MCP** tab; both and the New sandbox
 group use the same picker (`nsb-mcp-picker`) and stay in step through the
 `nsb-sandbox-mcp-changed` window event.

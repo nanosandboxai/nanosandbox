@@ -99,3 +99,21 @@ test("the_new_sandbox_sheet_sends_its_mcp_picks", async ({ page }) => {
   expect(reqs).toHaveLength(1);
   expect(reqs[0].mcp).toEqual({ picked: ["0000000000000d02"], excluded: ["0000000000000d01"] });
 });
+
+// The panel also lists the sandbox's MCP servers inline, below Skills
+// (the same section as the MCP sheet); an Apply there stages and applies alike.
+test("the_sandbox_panel_lists_mcp_servers_below_skills", async ({ page }) => {
+  await page.addInitScript(() => Object.assign(window, { __NSB_MCP_APPLY_STOPPED__: true }));
+  await openScreen(page, "ws");
+  const section = page.locator("nsb-workspace nsb-ws-drawer .body > nsb-sandbox-mcp");
+  await expect(section.locator("nsb-mcp-picker .cap")).toHaveText("MCP servers");
+  await expect(section.locator("nsb-mcp-picker .it[data-id]")).toHaveCount(4);
+  await expect(section.locator("nsb-mcp-picker .it.yml")).toContainText("fs");
+  await box(section, "postgres").click();
+  await section.locator(".unapplied").getByRole("button", { name: "Apply" }).click();
+  await expect(page.locator("nsb-app-toaster")).toContainText("MCP servers saved — loads on next start");
+  // The Skills section comes first.
+  const skills = await page.locator("nsb-workspace nsb-ws-drawer .body > nsb-sandbox-skills").boundingBox();
+  const mcp = await section.boundingBox();
+  expect(skills!.y).toBeLessThan(mcp!.y);
+});
