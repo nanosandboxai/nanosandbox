@@ -397,9 +397,7 @@ pub fn save(
                     (_, Some(v)) if v.is_empty() => {
                         return Err(conflict(format!("Type a value for {}", i.key)))
                     }
-                    (None, None) => {
-                        return Err(conflict(format!("Type a value for {}", i.key)))
-                    }
+                    (None, None) => return Err(conflict(format!("Type a value for {}", i.key))),
                     (Some(id), Some(_)) => id,
                     (None, Some(_)) => {
                         let id = new_id(&current, &fresh)?;

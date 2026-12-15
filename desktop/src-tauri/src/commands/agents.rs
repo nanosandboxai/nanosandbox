@@ -156,7 +156,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
-    let (prepared, status, skills) = prepare_create(app, &req, None)?;
+    let (prepared, status, skills, mcp) = prepare_create(app, &req, None)?;
     let ws = app.state::<Workspace>();
     // The name was free when checked; claim it with the pane under the
     // Workspace lock (another create may have claimed it since).
@@ -172,7 +172,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     ws.keep_request(id, req.clone());
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, skills, started_ms)
+        created(app, id, name, ok, &req, (skills, mcp), started_ms)
     })?;
     Ok(id)
 }
@@ -196,6 +196,7 @@ fn prepare_create(
         Prepared,
         crate::runtime_mgr::RuntimeStatus,
         sandbox_skills::SandboxSkills,
+        crate::sandbox_mcp::SandboxMcp,
     ),
     ApiError,
 > {
@@ -233,6 +234,14 @@ fn prepare_create(
         &req.skills,
         &mut prepared.config,
     )?;
+    // Its MCP servers (picked, and the store's defaults), secret values
+    // read from the secret store, join the same agent config.
+    let mcp = crate::sandbox_mcp::prepare_create(
+        &app.state::<SettingsStore>().get().mcp.entries,
+        &req.mcp,
+        keys.secrets(),
+        &mut prepared.config,
+    )?;
     // A leftover version 1 file under this name still holds variables the
     // one-time move has not moved: creating would replace it.
     if let Some(name) = &req.name {
@@ -247,7 +256,7 @@ fn prepare_create(
         ));
     }
     refuse_missing_files(app, &prepared)?;
-    Ok((prepared, status, skills))
+    Ok((prepared, status, skills, mcp))
 }
 
 /// A create (or Retry) of pane `id` ended: on success its request is no
@@ -260,7 +269,10 @@ fn created(
     name: &str,
     ok: bool,
     req: &NewAgentReq,
-    skills: sandbox_skills::SandboxSkills,
+    (skills, mcp): (
+        sandbox_skills::SandboxSkills,
+        crate::sandbox_mcp::SandboxMcp,
+    ),
     started_ms: u64,
 ) {
     if !ok {
@@ -268,6 +280,7 @@ fn created(
     }
     app.state::<Workspace>().forget_request(id);
     record_skills(app, name, skills, started_ms);
+    record_mcp(app, name, mcp, started_ms);
     let keys = app.state::<super::keys::Keys>();
     if let Err(e) = app.state::<env_vars::SandboxEnvStore>().record_created(
         keys.secrets(),
@@ -279,6 +292,31 @@ fn created(
             app,
             format!(
                 "Sandbox {name} was created, but its environment variables were not saved: {}",
+                e.message
+            ),
+        );
+    }
+}
+
+/// Save the MCP servers of the created `name`
+/// ([`crate::sandbox_mcp::record_created`]); a failure is a notice.
+pub(crate) fn record_mcp(
+    app: &AppHandle,
+    name: &str,
+    mcp: crate::sandbox_mcp::SandboxMcp,
+    started_ms: u64,
+) {
+    if let Err(e) = crate::sandbox_mcp::record_created(
+        &nanosb_host::supervisor::nanosb_home(),
+        &nanosb_host::supervisor::sandboxes_root().join(name),
+        name,
+        mcp,
+        started_ms,
+    ) {
+        super::app::notify(
+            app,
+            format!(
+                "Sandbox {name} was created with its MCP servers, but the list of them was not saved: {}",
                 e.message
             ),
         );
@@ -337,7 +375,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
     let req = retry_req(record.req, &sandbox, branch);
-    let (mut prepared, status, skills) =
+    let (mut prepared, status, skills, mcp) =
         prepare_create(app, &req, Some((id, sandbox.as_str()))).map_err(retry_refusal)?;
     prepared.resume_branch = true;
     if record.leftover {
@@ -356,7 +394,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     );
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        created(app, id, name, ok, &req, skills, started_ms)
+        created(app, id, name, ok, &req, (skills, mcp), started_ms)
     })
 }
 
@@ -575,6 +613,17 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
             &nanosb_host::supervisor::nanosb_home(),
             &s.skills.entries,
             &req.skills,
+        ) {
+            check.errors.push(CheckMessage {
+                field: CheckField::Picks,
+                message,
+            });
+        }
+        // An MCP server it would get whose secret can't be read.
+        if let Some(message) = crate::sandbox_mcp::check_picks(
+            &s.mcp.entries,
+            &req.mcp,
+            app.state::<super::keys::Keys>().secrets(),
         ) {
             check.errors.push(CheckMessage {
                 field: CheckField::Picks,

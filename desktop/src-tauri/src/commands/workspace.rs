@@ -1722,6 +1722,24 @@ fn pane_config(project: &Path, names: &[&str]) -> Result<sandbox::SandboxConfig,
     ))
 }
 
+/// The MCP servers the `sandbox.yml` of `sandbox`'s pane sets (none when
+/// it has no pane or no sandbox.yml): the read-only rows of its MCP panel.
+pub(crate) fn sandbox_yml_mcp(ws: &Workspace, sandbox: &str) -> Vec<crate::sandbox_mcp::YmlServer> {
+    let Some(p) = ws.pane_of(sandbox) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<crate::sandbox_mcp::YmlServer> = config_for(ws, p.id)
+        .map(|c| {
+            c.mcp_servers
+                .iter()
+                .map(|(n, s)| crate::sandbox_mcp::YmlServer::of(n, s))
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows
+}
+
 fn mcp_rows(cfg: &sandbox::SandboxConfig) -> Vec<McpServer> {
     let mut rows: Vec<McpServer> = cfg
         .mcp_servers

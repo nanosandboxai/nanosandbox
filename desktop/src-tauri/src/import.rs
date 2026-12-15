@@ -35,6 +35,7 @@ use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::sandbox_mcp::{self, SandboxMcp};
 use crate::sandbox_skills::{self, SandboxSkills};
 use crate::store::{NewPane, PaneMode};
 
@@ -612,6 +613,37 @@ fn record_skills(
     saved.map_err(|e| format!("The list of its skills was not saved: {}", e.message))
 }
 
+/// Save the MCP record of `name`, applied with `action`: a create or
+/// recreate saves the sandbox.yml's servers and the excluded defaults; a
+/// start keeps the picks a record already has. The message when it can't
+/// be saved.
+fn record_mcp(
+    env: &ImportEnv<'_>,
+    name: &str,
+    action: ApplyAction,
+    record: SandboxMcp,
+) -> Result<(), String> {
+    let home = &env.home;
+    let saved = match action {
+        ApplyAction::Created | ApplyAction::Recreated => sandbox_mcp::record_created(
+            home,
+            &env.sandboxes_root.join(name),
+            name,
+            record,
+            env.now_ms,
+        ),
+        ApplyAction::Started | ApplyAction::Unchanged => {
+            let picks = sandbox_mcp::load(home, name)
+                .ok()
+                .flatten()
+                .map(|r| r.picks)
+                .unwrap_or_else(|| record.picks.clone());
+            sandbox_mcp::save_picks(home, name, &picks, Some(&record))
+        }
+    };
+    saved.map_err(|e| format!("The list of its MCP servers was not saved: {}", e.message))
+}
+
 /// Before an entry with a skills record is recreated (its `state/` kept):
 /// the skill files it writes must stay inside `state/`, off links and off
 /// files the app did not write ([`sandbox_skills::check_import_recreate`]).
@@ -673,6 +705,16 @@ pub fn run_import(
         .collect();
     chosen.sort_by(|a, b| a.sandbox.name.cmp(&b.sandbox.name));
     let skills = prepare_skills(env, &mut chosen);
+    // Each entry's MCP servers are its sandbox.yml's (read-only in the
+    // app); the store's defaults are excluded ([`sandbox_mcp::prepare_import`]).
+    let mcp_entries = crate::settings_store::load(&crate::settings_store::settings_file(&env.home))
+        .settings
+        .mcp
+        .entries;
+    let mcp: Vec<SandboxMcp> = chosen
+        .iter()
+        .map(|c| sandbox_mcp::prepare_import(&mcp_entries, c))
+        .collect();
     let plans = chosen
         .iter()
         .map(|c| {
@@ -683,7 +725,9 @@ pub fn run_import(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut results = Vec::new();
-    for ((c, p), (record, mut skill_problems)) in chosen.iter().zip(&plans).zip(skills) {
+    for (((c, p), (record, mut skill_problems)), mcp) in
+        chosen.iter().zip(&plans).zip(skills).zip(mcp)
+    {
         let name = c.sandbox.name.clone();
         on_event(ImportEvent::Applying { name: name.clone() });
         let checked = match (&record, p.action) {
@@ -733,6 +777,9 @@ pub fn run_import(
                     Some(pane_for(env, c, created))
                 };
                 if let Err(m) = record_skills(env, &name, p.action, true, record) {
+                    skill_problems.push(m);
+                }
+                if let Err(m) = record_mcp(env, &name, p.action, mcp) {
                     skill_problems.push(m);
                 }
                 ImportResult {

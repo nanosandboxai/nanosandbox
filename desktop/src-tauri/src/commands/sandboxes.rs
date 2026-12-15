@@ -224,6 +224,16 @@ pub(crate) fn run_action(
                     e.message
                 );
             }
+            if let Err(e) = crate::sandbox_mcp::mark_started(
+                &nanosb_host::supervisor::nanosb_home(),
+                name,
+                asked_ms,
+            ) {
+                eprintln!(
+                    "nanosb-desktop: could not update the saved MCP servers of {name}: {}",
+                    e.message
+                );
+            }
         }
         // Never a bare `remove`: a sandbox that is not stopped is stopped
         // and waited for first, and its project work saved (crate::remove).

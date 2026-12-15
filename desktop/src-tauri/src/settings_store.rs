@@ -29,8 +29,8 @@ use ts_rs::TS;
 
 use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::persist::PersistedWorkspace;
 use crate::mcp_store::McpEntry;
+use crate::persist::PersistedWorkspace;
 use crate::skill_store::{CatalogSetting, SkillEntry};
 use crate::store::Layout;
 

@@ -30,6 +30,7 @@ pub mod restart;
 pub mod resume;
 pub mod runtime_mgr;
 pub mod runtime_sup;
+pub mod sandbox_mcp;
 pub mod sandbox_skills;
 pub mod sessions;
 pub mod settings_store;
@@ -260,6 +261,14 @@ pub fn run() {
             commands::skills::sandbox_skills_get,
             commands::skills::sandbox_skills_apply,
             commands::skills::sandbox_skills_save_picks,
+            commands::mcp::mcp_list,
+            commands::mcp::mcp_save,
+            commands::mcp::mcp_delete,
+            commands::mcp::mcp_usage,
+            commands::mcp::mcp_set_default,
+            commands::mcp::sandbox_mcp_get,
+            commands::mcp::sandbox_mcp_save_picks,
+            commands::mcp::sandbox_mcp_apply,
             commands::env::store_list,
             commands::env::store_save,
             commands::env::store_delete,

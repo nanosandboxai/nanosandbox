@@ -179,6 +179,12 @@ pub fn save(home: &Path, sandbox: &str, skills: &SandboxSkills) -> Result<(), Ap
 /// write) is never opened, let alone followed. A `file` that is a link is
 /// refused, not replaced.
 pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_mode(file, bytes, 0o644)
+}
+
+/// [`write_atomic`] with the new file's `mode` (0600 for a file that holds
+/// secret values).
+pub(crate) fn write_atomic_mode(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
@@ -193,7 +199,7 @@ pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o644)
+            .mode(mode)
             .custom_flags(libc::O_NOFOLLOW)
             .open(&tmp)
         {
@@ -736,7 +742,10 @@ pub fn agent_label(sandbox_dir: &Path) -> Option<String> {
 /// The agent a sandbox's skill files are made for: its record's
 /// `agent_type`, else `fallback` (the caller's: [`Target::of`]); its
 /// prompt is the fallback's. `None`: it can't be told.
-fn target_for(record: Option<&SandboxSkills>, fallback: Option<&Target>) -> Option<Target> {
+pub(crate) fn target_for(
+    record: Option<&SandboxSkills>,
+    fallback: Option<&Target>,
+) -> Option<Target> {
     match record.and_then(|r| r.agent_type) {
         Some(agent_type) => Some(Target {
             agent_type,
@@ -812,11 +821,11 @@ fn is_whole_file(rel: &str) -> bool {
 /// plain relative path (no `..`, `.`, root) and no folder on the way
 /// (`state` included) is a link: the guest can write `state/`, and a link
 /// there must not lead the app's writes or deletes out of it.
-fn inside(state: &Path, rel: &str) -> Result<PathBuf, ApiError> {
+pub(crate) fn inside(state: &Path, rel: &str) -> Result<PathBuf, ApiError> {
     use std::path::Component;
     let refused = |why: &str| {
         conflict(format!(
-            "{rel} {why}, so the sandbox's skills were not changed. Recreate the sandbox to start from clean files."
+            "{rel} {why}, so the sandbox's files were not changed. Recreate the sandbox to start from clean files."
         ))
     };
     let p = Path::new(rel);

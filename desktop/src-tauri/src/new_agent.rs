@@ -79,6 +79,11 @@ pub struct NewAgentReq {
     /// once it exists ([`crate::sandbox_skills::SandboxSkills`]).
     #[serde(default)]
     pub skills: EntryPicks,
+    /// The store MCP servers the sandbox picks and the default servers it
+    /// excludes (ids only). Not expressible in `/add`. Saved per sandbox
+    /// once it exists ([`crate::sandbox_mcp::SandboxMcp`]).
+    #[serde(default)]
+    pub mcp: EntryPicks,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
@@ -198,6 +203,7 @@ impl NewAgentReq {
             env_file: env_file.map(PathBuf::from),
             picks: EntryPicks::default(),
             skills: EntryPicks::default(),
+            mcp: EntryPicks::default(),
             image,
             tag,
             run_as_root,

@@ -46,4 +46,10 @@ picks: EntryPicks,
  * excludes (ids only). Not expressible in `/add`. Saved per sandbox
  * once it exists ([`crate::sandbox_skills::SandboxSkills`]).
  */
-skills: EntryPicks, image: string | null, tag: string | null, run_as_root: boolean, };
+skills: EntryPicks, 
+/**
+ * The store MCP servers the sandbox picks and the default servers it
+ * excludes (ids only). Not expressible in `/add`. Saved per sandbox
+ * once it exists ([`crate::sandbox_mcp::SandboxMcp`]).
+ */
+mcp: EntryPicks, image: string | null, tag: string | null, run_as_root: boolean, };

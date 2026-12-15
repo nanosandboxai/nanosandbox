@@ -118,6 +118,12 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
             e.message
         );
     }
+    if let Err(e) = crate::sandbox_mcp::forget(&nanosb_host::supervisor::nanosb_home(), sandbox) {
+        eprintln!(
+            "nanosb-desktop: could not delete the saved MCP servers of {sandbox}: {}",
+            e.message
+        );
+    }
 }
 
 // ── Store pages ───────────────────────────────────────────────────────────
@@ -413,6 +419,17 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         )?),
         None => None,
     };
+    // Its MCP servers (a sandbox created in the app has a file) come back
+    // with the store's current settings and secret values.
+    let mcp = match crate::sandbox_mcp::load(&home, sandbox)? {
+        Some(saved) => Some(crate::sandbox_mcp::prepare_recreate(
+            &app.state::<SettingsStore>().get().mcp.entries,
+            &saved,
+            keys.secrets(),
+            &mut prepared.config,
+        )?),
+        None => None,
+    };
     // The create writes the skill files into the kept state/ following
     // links: refused up front when one would land on a link or on a skill
     // the sandbox has of its own.
@@ -516,6 +533,9 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                 ),
             );
             return;
+        }
+        if let Some(mcp) = mcp {
+            super::agents::record_mcp(app, name, mcp, started_ms);
         }
         if let Some(skills) = skills {
             let dir = nanosb_host::supervisor::sandboxes_root().join(name);

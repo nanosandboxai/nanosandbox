@@ -47,7 +47,10 @@ fn rejects_bad_fields() {
     let settings = settings_in(dir.path());
     let store = MemoryStore::default();
     let cases = [
-        (local("my server", vec![]), "Name: Letters, digits, - and _ only"),
+        (
+            local("my server", vec![]),
+            "Name: Letters, digits, - and _ only",
+        ),
         (local("", vec![]), "Name: Fill in this field."),
         (
             local("gh", vec![item("BAD KEY", Some("x"), false)]),
@@ -135,8 +138,7 @@ fn secret_values_live_in_the_vault_only() {
         Some("ghp_secret")
     );
     assert_eq!(items[1].value.as_deref(), Some("debug"));
-    let file =
-        std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
+    let file = std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
     assert!(!file.contains("ghp_secret"));
     assert!(file.contains("\"mcp\""));
     // Resolved for a sandbox: the value comes back from the vault.
@@ -196,7 +198,10 @@ fn edit_keeps_a_secret_not_retyped_and_drops_a_removed_one() {
         &store,
         McpInput {
             id: Some(first.id.clone()),
-            ..remote("linear", vec![item("Authorization", Some("Bearer a"), true)])
+            ..remote(
+                "linear",
+                vec![item("Authorization", Some("Bearer a"), true)],
+            )
         },
         None,
     )
@@ -207,7 +212,10 @@ fn edit_keeps_a_secret_not_retyped_and_drops_a_removed_one() {
         &store,
         McpInput {
             id: Some(first.id.clone()),
-            ..remote("linear", vec![item("Authorization", Some("Bearer b"), true)])
+            ..remote(
+                "linear",
+                vec![item("Authorization", Some("Bearer b"), true)],
+            )
         },
         None,
     )
@@ -270,7 +278,12 @@ fn delete_removes_secrets() {
     assert_eq!(store.get(&secret_account(&sid)).unwrap(), None);
     // Unknown id: nothing changes.
     let e3 = save(&settings, &store, local("x", vec![]), None).unwrap();
-    let err = delete(&settings, &store, &[e3.id.clone(), "0123456789abcdef".into()]).unwrap_err();
+    let err = delete(
+        &settings,
+        &store,
+        &[e3.id.clone(), "0123456789abcdef".into()],
+    )
+    .unwrap_err();
     assert_eq!(err.code, ApiErrorCode::NotFound);
     assert_eq!(list(&settings).len(), 1);
 }
@@ -386,15 +399,33 @@ fn catalogs_builtin_and_custom() {
         catalog_enabled(&catalog_settings(&settings), OFFICIAL_CATALOG),
         Some(true)
     );
-    let e = put_catalog(&settings, None, "Official MCP registry", "https://x.example").unwrap_err();
+    let e = put_catalog(
+        &settings,
+        None,
+        "Official MCP registry",
+        "https://x.example",
+    )
+    .unwrap_err();
     assert!(e.message.contains("exists"));
     let c = put_catalog(&settings, None, "Team", "https://reg.example").unwrap();
     set_catalog_enabled(&settings, &c.id, false).unwrap();
-    assert_eq!(catalog_enabled(&catalog_settings(&settings), &c.id), Some(false));
+    assert_eq!(
+        catalog_enabled(&catalog_settings(&settings), &c.id),
+        Some(false)
+    );
     delete_catalog(&settings, OFFICIAL_CATALOG).unwrap();
-    assert!(catalog_removed(&catalog_settings(&settings), OFFICIAL_CATALOG));
+    assert!(catalog_removed(
+        &catalog_settings(&settings),
+        OFFICIAL_CATALOG
+    ));
     // Its name is free once removed.
-    put_catalog(&settings, None, "Official MCP registry", "https://y.example").unwrap();
+    put_catalog(
+        &settings,
+        None,
+        "Official MCP registry",
+        "https://y.example",
+    )
+    .unwrap();
     delete_catalog(&settings, &c.id).unwrap();
     assert!(check_catalog(&settings, Some(OFFICIAL_CATALOG), "x", "https://z").is_err());
     assert_eq!(

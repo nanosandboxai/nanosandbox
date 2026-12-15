@@ -10,6 +10,7 @@ pub mod import;
 pub mod inspect;
 pub mod keys;
 pub mod logs;
+pub mod mcp;
 pub mod palette;
 pub mod prefs;
 pub mod project;

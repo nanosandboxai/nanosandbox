@@ -1350,7 +1350,7 @@ pub async fn skill_catalog_delete(app: AppHandle, id: String) -> Result<(), ApiE
 /// Whether the app manages `sandbox`'s skills: created or imported in the
 /// app (the rule of `SandboxEnv.managed`: a sandbox-env file, or a create
 /// running in the app), or it has a sandbox-skills file.
-fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<bool, ApiError> {
+pub(super) fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<bool, ApiError> {
     let ws = app.state::<super::workspace::Workspace>();
     Ok(app
         .state::<crate::env_vars::SandboxEnvStore>()
@@ -1360,7 +1360,10 @@ fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<bool, ApiError
 }
 
 /// `sandbox`'s saved request (created in the app), if any.
-fn saved_request(app: &AppHandle, sandbox: &str) -> Option<crate::new_agent::NewAgentReq> {
+pub(super) fn saved_request(
+    app: &AppHandle,
+    sandbox: &str,
+) -> Option<crate::new_agent::NewAgentReq> {
     app.state::<crate::env_vars::SandboxEnvStore>()
         .load(sandbox)
         .ok()
@@ -1370,7 +1373,7 @@ fn saved_request(app: &AppHandle, sandbox: &str) -> Option<crate::new_agent::New
 /// The agent `sandbox`'s skill files are made for when its record has no
 /// `agent_type`: its saved request, else its `nanosb.agent` label (its
 /// `config.json`, else its pane's); `None` when none names a known agent.
-fn target_of(
+pub(super) fn target_of(
     app: &AppHandle,
     sandbox: &str,
     dir: &Path,
