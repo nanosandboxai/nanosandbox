@@ -35,7 +35,7 @@ declare global {
 
 /** The catalog skills each source lists (name, description). */
 const CATALOG: Record<string, [string, string][]> = {
-  nanosandbox: [
+  acme: [
     ["code-review", "Review a diff for bugs, risky changes and missing tests"],
     ["brainstorming", "Turn a rough idea into a design before coding"]
   ],
@@ -62,14 +62,14 @@ const err = (code: string, message: string) => ({ code, message });
 
 export class SkillsStub {
   private skills: SkillEntry[] = [
-    entry("0000000000000c01", "code-review", CATALOG.nanosandbox[0][1], { kind: "catalog", catalog: "nanosandbox", url: null }, true),
+    entry("0000000000000c01", "code-review", CATALOG.acme[0][1], { kind: "catalog", catalog: "acme", url: null }, true),
     entry("0000000000000c02", "release-notes", "Write release notes from the merged pull requests", { kind: "custom", from: null }, true),
     entry("0000000000000c03", "sql-conventions", "Our SQL conventions for migrations", { kind: "imported", from: "/Users/me/skills/sql/SKILL.md" }),
     entry("0000000000000c04", "k8s-debug", "Find why a pod does not start", { kind: "catalog", catalog: "gone", url: null })
   ];
   private sources: CatalogSourceEntry[] = [
-    catalogSource("nanosandbox", "Nanosandbox", "https://raw.githubusercontent.com/nanosandboxai/nanosandbox-ai/main/skills-local.json", true),
-    catalogSource("public", "Public", "https://openskills.space/api/skills", true)
+    catalogSource("public", "Public", "https://openskills.space/api/skills", true),
+    catalogSource("acme", "Acme", "https://skills.acme.example/index.json", false)
   ];
   private next = 0x100;
   /** Each sandbox's applied picks and whether a restart is owed. */
@@ -92,7 +92,7 @@ export class SkillsStub {
             source_id: s.id,
             source_name: s.name,
             installed_id: installed?.id ?? null,
-            update_available: installed?.id === "0000000000000c01" && s.id === "nanosandbox"
+            update_available: installed?.id === "0000000000000c01" && s.id === "acme"
           };
         })
       );
@@ -193,6 +193,17 @@ export class SkillsStub {
         return { items: this.items(), fetched_ms: Date.UTC(2026, 11, 13), offline: false };
       case "skills_add":
         return (args.items as AddSkill[]).map((i) => this.add(i));
+      case "skill_read_file":
+        return {
+          id: null,
+          name: "notes",
+          description: "Notes from a file",
+          when_to_use: "",
+          allowed_tools: ["Read"],
+          paths: [],
+          body: "# Notes\n\nFrom a file.",
+          default: false
+        };
       case "skills_import_scan":
         return this.scan(String(args.path));
       case "skill_catalogs":

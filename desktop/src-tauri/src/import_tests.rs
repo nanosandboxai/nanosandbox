@@ -729,7 +729,7 @@ fn import_maps_known_and_fetches_missing() {
     crate::commands::skills::catalog(&settings, home, &c, false, NOW);
     set(
         &r,
-        "/local.json",
+        "/public.json",
         Some(
             r#"[{"name":"alpha","description":"a","path":"skills/alpha.md"},
                 {"name":"fetched","description":"f","path":"skills/fetched.md"}]"#
@@ -756,7 +756,7 @@ fn import_maps_known_and_fetches_missing() {
     assert_eq!(
         fetched.source,
         crate::skill_store::SkillSource::Catalog {
-            catalog: "nanosandbox".into(),
+            catalog: "public".into(),
             url: None
         }
     );

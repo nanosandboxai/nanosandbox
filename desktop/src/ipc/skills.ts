@@ -82,6 +82,11 @@ export function skillsImportScan(path: string): Promise<ImportCandidate[]> {
   return call<ImportCandidate[]>("skills_import_scan", { path });
 }
 
+/** A skill file's fields for the New skill form (nothing is stored). */
+export function skillReadFile(path: string): Promise<SkillInput> {
+  return call<SkillInput>("skill_read_file", { path });
+}
+
 // ── catalog sources ─────────────────────────────────────────────────────
 
 export function skillCatalogs(): Promise<CatalogSourceEntry[]> {

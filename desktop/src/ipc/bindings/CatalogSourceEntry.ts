@@ -9,7 +9,7 @@ export type CatalogSourceEntry = {
  */
 id: string, name: string, url: string, base_url: string | null, enabled: boolean, 
 /**
- * Built-in: can be switched off, never edited or removed.
+ * Built-in: can be switched off or removed, never edited.
  */
 builtin: boolean, 
 /**

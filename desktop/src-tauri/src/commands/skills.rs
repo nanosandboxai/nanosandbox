@@ -4,9 +4,10 @@
 //! catalog sources (the two built-ins and the user's own), and mapping an
 //! imported `sandbox.yml`'s `skills:` names to the store ([`map_names`]).
 //!
-//! **Catalog sources.** The built-ins (`nanosandbox`, `public`: name and
-//! URL from the runtime, `NANOSB_SKILLS_*` overrides included) are always
-//! listed and can only be switched off; custom sources
+//! **Catalog sources.** The built-in `public` (name and URL from the
+//! runtime, `NANOSB_SKILLS_PUBLIC_CATALOG_URL` override included) can be
+//! switched off or removed (adding a catalog with its URL lists it again);
+//! the runtime's `nanosandbox` source is not offered. Custom sources
 //! (`settings.json` `skills.catalogs`) are checked by fetching their list
 //! once before they are saved. Only switched-on sources are listed.
 //!
@@ -178,7 +179,7 @@ pub struct CatalogSourceEntry {
     pub url: String,
     pub base_url: Option<String>,
     pub enabled: bool,
-    /// Built-in: can be switched off, never edited or removed.
+    /// Built-in: can be switched off or removed, never edited.
     pub builtin: bool,
     /// How many skills its last good fetch listed (`None`: never fetched).
     pub count: Option<u32>,
@@ -391,7 +392,9 @@ fn source_rows(settings: &SettingsStore, base: &AgentsRegistryClient) -> Vec<Sou
     let mut rows: Vec<SourceRow> = base
         .sources()
         .iter()
-        .filter(|s| skill_store::is_builtin_catalog(&s.id))
+        .filter(|s| {
+            skill_store::is_builtin_catalog(&s.id) && !skill_store::catalog_removed(&stored, &s.id)
+        })
         .map(|s| SourceRow {
             config: s.clone(),
             enabled: skill_store::catalog_enabled(&stored, &s.id).unwrap_or(true),
@@ -723,6 +726,24 @@ fn read_skill_file(file: &Path) -> Result<SkillDef, String> {
     sandbox::parse_skill_markdown(&fallback_name(file), &text)
 }
 
+/// A skill file read into the New skill form (nothing is stored): its
+/// frontmatter fields and body; the name falls back to its folder's (or
+/// the file's stem). `Err`: the file can't be read or parsed, or is over
+/// [`SKILL_FILE_MAX`].
+pub fn read_file(file: &Path) -> Result<SkillInput, ApiError> {
+    let def = read_skill_file(file).map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
+    Ok(SkillInput {
+        id: None,
+        name: def.name,
+        description: def.description,
+        when_to_use: def.when_to_use,
+        allowed_tools: def.allowed_tools,
+        paths: def.paths,
+        body: def.content,
+        default: false,
+    })
+}
+
 fn add_file(settings: &SettingsStore, home: &Path, file: &Path) -> Result<SkillEntry, String> {
     let def = read_skill_file(file)?;
     skill_store::add_def(
@@ -936,6 +957,22 @@ pub fn catalog_save(
         .map(str::trim)
         .filter(|b| !b.is_empty());
     let id = input.id.as_deref();
+    // The URL of a removed built-in lists that built-in again.
+    if id.is_none() {
+        let stored = skill_store::catalog_settings(settings);
+        let builtin = base.sources().iter().find(|s| {
+            skill_store::catalog_removed(&stored, &s.id)
+                && s.url.trim_end_matches('/') == url.trim_end_matches('/')
+        });
+        if let Some(b) = builtin {
+            let bid = b.id.clone();
+            skill_store::restore_builtin(settings, &bid)?;
+            return catalogs(settings, home, base)
+                .into_iter()
+                .find(|c| c.id == bid)
+                .ok_or_else(|| ApiError::internal("the catalog was not saved"));
+        }
+    }
     skill_store::check_catalog(settings, id, name, url, base_url)?;
     let check = CatalogSourceConfig {
         id: CHECK_ID.to_string(),
@@ -997,8 +1034,8 @@ pub fn catalog_set_enabled(
         .ok_or_else(|| ApiError::internal("the catalog was not saved"))
 }
 
-/// Remove custom catalog source `id` and its cached list; skills added
-/// from it stay (with no more updates).
+/// Remove catalog source `id` (custom or built-in) and its cached list;
+/// skills added from it stay (with no more updates).
 pub fn catalog_delete(settings: &SettingsStore, home: &Path, id: &str) -> Result<(), ApiError> {
     skill_store::delete_catalog(settings, id)?;
     let _lock = cache_lock();
@@ -1191,6 +1228,12 @@ pub async fn skills_import_scan(
     path: String,
 ) -> Result<Vec<ImportCandidate>, ApiError> {
     blocking(move || import_scan(&app.state::<SettingsStore>(), Path::new(&path))).await
+}
+
+/// A skill file's fields for the New skill form ([`read_file`]).
+#[tauri::command]
+pub async fn skill_read_file(path: String) -> Result<SkillInput, ApiError> {
+    blocking(move || read_file(Path::new(&path))).await
 }
 
 /// Download catalog skill `id` again and replace it ([`update`]).

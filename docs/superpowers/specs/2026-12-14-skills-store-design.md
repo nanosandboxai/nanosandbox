@@ -138,6 +138,11 @@ The user can add their own skill registries next to the built-in ones.
   (name + URL, checked before save). The Add skills sheet's Catalog tab has a
   source filter.
 - The CLI/TUI keep using the built-ins only (unchanged).
+- **Changed 2026-12-15 (after trying the app):** the app no longer offers
+  the `nanosandbox` built-in (its hosted list 404s); `public` can be
+  removed like any catalog (a `removed` mark; adding its URL lists it
+  again); *Add catalog* moved to the sheet's heading line (kit `nsb-sheet`
+  `actions` slot); New skill gained *From a file* (`skill_read_file`).
 
 ### Per sandbox
 

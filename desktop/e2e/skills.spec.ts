@@ -17,9 +17,9 @@ async function tickThree(view: Locator): Promise<Locator> {
   await expect(sheet.getByRole("heading", { name: "Add skills" })).toBeVisible();
   const item = (key: string) => sheet.locator(`.item[data-key="${key}"] nsb-checkbox`);
   // Already in the store: no tick.
-  await expect(sheet.locator('.item[data-key="catalog:nanosandbox/code-review"]')).toContainText("Installed");
-  await expect(item("catalog:nanosandbox/code-review")).toHaveAttribute("disabled", "");
-  await item("catalog:nanosandbox/brainstorming").click();
+  await expect(sheet.locator('.item[data-key="catalog:acme/code-review"]')).toContainText("Installed");
+  await expect(item("catalog:acme/code-review")).toHaveAttribute("disabled", "");
+  await item("catalog:acme/brainstorming").click();
   await item("catalog:public/docx").click();
   await sheet.getByRole("tab", { name: /Import/ }).click();
   await expect(sheet).toContainText("Only SKILL.md is used");
@@ -38,7 +38,7 @@ test("adds_two_catalog_skills_and_one_import_in_one_go", async ({ page }) => {
   const view = page.locator("nsb-skills");
   await expect(view.getByRole("heading", { name: "Skills" })).toBeVisible();
   await expect(rows(view)).toHaveCount(4);
-  await expect(row(view, "code-review")).toContainText("Nanosandbox");
+  await expect(row(view, "code-review")).toContainText("Acme");
   await expect(row(view, "release-notes")).toContainText("Custom");
   await expect(row(view, "sql-conventions")).toContainText("Imported");
   await expect(row(view, "k8s-debug")).toContainText("Source removed");
@@ -103,8 +103,9 @@ test("add_catalog_checks_the_url_and_reports_its_skills", async ({ page }) => {
   await view.getByRole("button", { name: "Catalogs" }).click();
   const sheet = view.locator("nsb-skill-catalogs");
   await expect(sheet.getByRole("heading", { name: "Catalogs" })).toBeVisible();
-  await expect(sheet.locator('.item[data-id="nanosandbox"]')).toContainText("2 skills");
-  await expect(sheet.locator('.item[data-id="nanosandbox"] nsb-button.remove')).toHaveCount(0);
+  await expect(sheet.locator('.item[data-id="acme"]')).toContainText("2 skills");
+  // Every catalog can be removed, the built-in Public too.
+  await expect(sheet.locator('.item[data-id="public"] nsb-button.remove')).toHaveCount(1);
   await sheet.getByRole("button", { name: "Add catalog" }).click();
   const dialog = sheet.getByRole("dialog", { name: "Add catalog" });
   await expect(dialog).toBeVisible();
@@ -149,4 +150,35 @@ test("update_shows_the_new_skill_md_and_replaces_on_confirm", async ({ page }) =
   await view.locator("nsb-dialog.update nsb-button.confirm-update").click();
   await expect(dialog).toBeHidden();
   await expect(toasts(page)).toContainText("code-review updated");
+});
+
+test("the_built_in_public_catalog_can_be_removed", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await view.getByRole("button", { name: "Catalogs" }).click();
+  const sheet = view.locator("nsb-skill-catalogs");
+  // Add catalog sits on the heading's line, not under the list.
+  await expect(sheet.locator('nsb-button.add-catalog[slot="actions"]')).toHaveCount(1);
+  await sheet.getByRole("button", { name: "Remove Public" }).click();
+  const confirm = sheet.getByRole("alertdialog", { name: "Remove Public?" });
+  await expect(confirm).toBeVisible();
+  await expect(sheet.locator("nsb-dialog.confirm[open]")).toContainText("add a catalog with its URL: https://openskills.space/api/skills");
+  await sheet.locator("nsb-dialog.confirm nsb-button", { hasText: "Remove" }).click();
+  await expect(toasts(page)).toContainText("Catalog Public removed");
+  await expect(sheet.locator('.item[data-id="public"]')).toHaveCount(0);
+  await expect(sheet.locator(".item")).toHaveCount(1);
+});
+
+test("new_skill_fills_its_fields_from_a_skill_file", async ({ page }) => {
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await view.getByRole("button", { name: "New skill" }).click();
+  const dialog = view.locator("nsb-skill-dialog");
+  await expect(dialog.getByRole("dialog", { name: "New skill" })).toBeVisible();
+  await dialog.getByRole("button", { name: "From a file" }).click();
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("notes");
+  await expect(dialog.getByLabel("Description", { exact: true })).toHaveValue("Notes from a file");
+  await dialog.locator("nsb-button.save").click();
+  await expect(toasts(page)).toContainText("notes added");
+  await expect(row(view, "notes")).toHaveCount(1);
 });

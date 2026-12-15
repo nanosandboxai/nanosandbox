@@ -199,7 +199,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
 | `sandbox_skills` | A sandbox's [skills at create](#skills-at-create): `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json` (picks, `written`, `applied_hashes`), resolving picks from the store into the agent config (`prepare_create`), `skill_paths`, and dropping a deleted skill from every sandbox (`drop_skill`, `usage`) |
-| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_usage`, `skill_set_default`, `skills_catalog` with the per-source catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_update`, the catalog sources `skills.catalogs` with `skill_catalogs`, `skill_catalog_save`, `skill_catalog_set_enabled`, `skill_catalog_delete`) |
+| `skill_store`, `commands::skills` | The Skills [store](#skills-store): entries (`settings.json` `skills.entries`), content in `$NANOSB_HOME/desktop/skills/<id>/SKILL.md` with its sha256 `content_hash`, the name rule (`validation::skill_name`), catalog → custom on edit, a sandbox's skills (`effective`), and its commands (`skills_list`, `skill_get`, `skill_save`, `skill_delete`, `skill_usage`, `skill_set_default`, `skills_catalog` with the per-source catalog cache `$NANOSB_HOME/desktop/skills-catalog.json`, `skills_add`, `skills_import_scan`, `skill_read_file`, `skill_update`, the catalog sources `skills.catalogs` with `skill_catalogs`, `skill_catalog_save`, `skill_catalog_set_enabled`, `skill_catalog_delete`) |
 | `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
@@ -1307,7 +1307,10 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   (`RULES.skillName`), Description, When to use, Allowed tools (comma
   separated; caution "Tools listed here run without asking in Claude."),
   Paths (comma separated globs), Body (the Markdown, several lines) and
-  *Default for all sandboxes*. Editing a catalog skill says "Saving turns
+  *Default for all sandboxes*. New skill starts with a **From a file** row:
+  *Choose file* reads a `SKILL.md` (`skill_read_file`, ≤ 252 KiB; nothing
+  is stored) into the fields, the name from its frontmatter or else its
+  folder's, to check before *Add skill*. Editing a catalog skill says "Saving turns
   this into your own skill; it will no longer get catalog updates." first;
   an edit that changes nothing calls nothing and one that changes only the
   default calls `skill_set_default` (either way it stays a catalog skill);
@@ -1329,8 +1332,9 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   only when every skill was added; the failed ones stay ticked.
 - **Catalogs** opens the catalog sources sheet (`nsb-skill-catalogs`): one
   row per source (name, URL, "N skills" or its last error), an enabled
-  switch (`skill_catalog_set_enabled`, instant) and, for a custom source,
-  *Remove* (asks first; `skill_catalog_delete`). **Add catalog** opens Name
+  switch (`skill_catalog_set_enabled`, instant) and *Remove* on every row
+  (asks first; `skill_catalog_delete`). **Add catalog**, on the sheet's
+  heading line (the kit sheet's `actions` slot), opens Name
   (`RULES.catalogName`) and URL (`RULES.catalogUrl`: `http://example.com` is
   refused by the field and Save stays off); Save calls
   `skill_catalog_save`, which fetches the list once — "Catalog <name> added —
@@ -1513,14 +1517,16 @@ The catalogs the Add skills sheet lists. `skill_catalogs()` →
 last_error, fetched_ms }` (count and error from the cache), built-ins
 first, then custom sources in the order added.
 
-- **Built-ins** `nanosandbox` ("Nanosandbox": the local registry index and
-  the hosted `skills-local.json`) and `public` ("Public",
-  `openskills.space`): their URLs come from the runtime (the
-  `NANOSB_SKILLS_*` and `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` overrides apply;
-  skill files are read only from `https://`, or `http://` on
-  `localhost` / `127.0.0.1`). They can be switched off but never
-  edited or removed; `settings.json` `skills.catalogs` stores only their
-  switch (`{id, enabled, builtin: true}`).
+- **Built-in** `public` ("Public", `openskills.space`): its URL comes from
+  the runtime (the `NANOSB_SKILLS_PUBLIC_CATALOG_URL` override applies; skill
+  files are read only from `https://`, or `http://` on `localhost` /
+  `127.0.0.1`). It can be switched off or removed, never edited;
+  `settings.json` `skills.catalogs` stores only its switch
+  (`{id, enabled, builtin: true}`) and, once removed, `removed: true`
+  (not listed; its name is free). Adding a catalog whose URL is the
+  removed built-in's lists it again instead of adding a custom source.
+  The runtime's `nanosandbox` source (the repo's own skills list) is not
+  offered in the app; a stored switch for it is dropped quietly.
 - **Custom sources** (`skills.catalogs` `{id, name, url, base_url?,
   enabled}`, `id` random like store ids): a Name unique among all catalogs
   in any case, 1–64 characters (`RULES.catalogName`,
@@ -1543,14 +1549,14 @@ first, then custom sources in the order added.
   skills found.
 - `skill_catalog_set_enabled(id, on)`: a switched-off source is not listed
   and its skills can't be added or updated.
-- `skill_catalog_delete(id)` (custom only) removes the source and its
-  cached list; skills added from it stay in the store (their
+- `skill_catalog_delete(id)` removes a custom source (a built-in: marks
+  it removed) and its cached list; skills added from it stay in the store (their
   `source.catalog` names a source that no longer exists: "Source removed",
   no updates).
 - `settings_set` can't change `skills.catalogs`; a damaged row is dropped
   with a settings notice.
-- The CLI/TUI keep resolving `sandbox.yml` skills through the built-ins
-  only.
+- The CLI/TUI keep resolving `sandbox.yml` skills through the runtime's
+  built-ins (`nanosandbox` and `public`) only.
 
 #### Skills from sandbox.yml
 

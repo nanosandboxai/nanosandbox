@@ -1,10 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { live } from "lit/directives/live.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { RULES, fieldRules, problem } from "../validation";
-import { skillGet, skillSave, skillSetDefault } from "../ipc/skills";
+import { skillGet, skillReadFile, skillSave, skillSetDefault } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import type { SkillInput } from "../ipc/bindings/SkillInput";
 import { SKILLS_SOURCE, inputChanged, joinList, splitList } from "../skills";
@@ -64,7 +65,9 @@ function toInput(f: Form): SkillInput {
  * that changes nothing calls nothing (so it stays a catalog skill); one
  * that changes only the default calls `skill_set_default` (it stays a
  * catalog skill too). Anything else saves through `skill_save`; on success it closes, notifies and fires
- * `nsb-skill-saved`; a refusal stays inside it.
+ * `nsb-skill-saved`; a refusal stays inside it. New skill also offers
+ * **From a file**: Choose file reads a SKILL.md (`skill_read_file`) into
+ * the fields, to check before Add skill (nothing is stored until then).
  */
 export class NsbSkillDialog extends LitElement {
   static properties = {
@@ -72,7 +75,8 @@ export class NsbSkillDialog extends LitElement {
     form: { state: true },
     busy: { state: true },
     error: { state: true },
-    fromCatalog: { state: true }
+    fromCatalog: { state: true },
+    reading: { state: true }
   };
 
   open = false;
@@ -81,6 +85,8 @@ export class NsbSkillDialog extends LitElement {
   error = "";
   /** The skill being edited comes from a catalog (the warning shows). */
   fromCatalog = false;
+  /** A chosen file is being read. */
+  reading = false;
   /** What was loaded (Edit): Save compares against it. */
   private was: SkillInput | null = null;
 
@@ -137,6 +143,37 @@ export class NsbSkillDialog extends LitElement {
       this.open = true;
     } catch (err) {
       notifyError("Could not open the skill", err, { source: SKILLS_SOURCE });
+    }
+  }
+
+  /** Pick a SKILL.md and fill the form from it (the default switch stays as set). */
+  async chooseFile(): Promise<void> {
+    let picked: unknown;
+    try {
+      picked = await openDialog({ multiple: false, directory: false, title: "Choose a SKILL.md file", filters: [{ name: "Markdown", extensions: ["md", "markdown"] }] });
+    } catch (err) {
+      notifyError("Could not open the file picker", err, { source: SKILLS_SOURCE });
+      return;
+    }
+    const path = typeof picked === "string" ? picked : Array.isArray(picked) && typeof picked[0] === "string" ? picked[0] : null;
+    if (!path) return;
+    this.reading = true;
+    try {
+      const d = await skillReadFile(path);
+      this.form = {
+        ...this.form,
+        name: d.name,
+        description: d.description,
+        when: d.when_to_use,
+        tools: joinList(d.allowed_tools),
+        paths: joinList(d.paths),
+        body: d.body
+      };
+      this.error = "";
+    } catch (err) {
+      notifyError("Could not read the skill file", err, { source: SKILLS_SOURCE });
+    } finally {
+      this.reading = false;
     }
   }
 
@@ -201,6 +238,11 @@ export class NsbSkillDialog extends LitElement {
       A SKILL.md the agent reads when the task matches its description.
       <div slot="body">
         ${this.fromCatalog ? html`<div class="warn" role="note">${CATALOG_EDIT_WARNING}</div>` : nothing}
+        ${add
+          ? html`<nsb-row label="From a file" help="Fill the fields from a SKILL.md, then check them">
+              <nsb-button size="sm" class="from-file" ?loading=${this.reading} ?disabled=${this.reading || this.busy} @click=${() => void this.chooseFile()}>Choose file</nsb-button>
+            </nsb-row>`
+          : nothing}
         <nsb-row label="Name" help="Lowercase letters, digits and -; its folder in the sandbox">
           <nsb-text-field
             class="name"

@@ -107,8 +107,9 @@ pub struct SkillEntry {
 
 /// A skill catalog as `settings.json` `skills.catalogs` stores it: a custom
 /// source (`builtin: false`, a random id, its name and URL), or only the
-/// `enabled` switch of a built-in (`builtin: true`, id `nanosandbox` or
-/// `public`; their name and URL come from the runtime).
+/// `enabled` switch and `removed` mark of the built-in (`builtin: true`,
+/// id `public`; its name and URL come from the runtime). A row for the
+/// former built-in `nanosandbox` is dropped when settings load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -124,6 +125,10 @@ pub struct CatalogSetting {
     pub base_url: Option<String>,
     pub enabled: bool,
     pub builtin: bool,
+    /// A built-in the user removed: not listed until a catalog with its
+    /// URL is added again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
     #[serde(flatten)]
@@ -140,6 +145,7 @@ impl Default for CatalogSetting {
             base_url: None,
             enabled: true,
             builtin: false,
+            removed: false,
             extra: Map::new(),
         }
     }
@@ -560,11 +566,12 @@ pub fn entry_catalog_id(entry: &SkillEntry) -> Option<&str> {
 
 // ── Catalog sources ───────────────────────────────────────────────────────
 
-/// The built-in catalogs' ids and names, in listing order.
-pub const BUILTIN_CATALOGS: [(&str, &str); 2] = [
-    (sandbox::BUILTIN_CATALOG_NANOSANDBOX, "Nanosandbox"),
-    (sandbox::BUILTIN_CATALOG_PUBLIC, "Public"),
-];
+/// The built-in catalogs' ids and names, in listing order. The runtime's
+/// `nanosandbox` source (the repo's own skills list) is not offered here.
+pub const BUILTIN_CATALOGS: [(&str, &str); 1] = [(sandbox::BUILTIN_CATALOG_PUBLIC, "Public")];
+
+/// The former built-in `nanosandbox`: its stored switch is dropped quietly.
+const RETIRED_CATALOG: &str = sandbox::BUILTIN_CATALOG_NANOSANDBOX;
 
 /// `id` is a built-in catalog's.
 pub fn is_builtin_catalog(id: &str) -> bool {
@@ -597,12 +604,33 @@ pub fn catalog_enabled(stored: &[CatalogSetting], id: &str) -> Option<bool> {
     }
 }
 
+/// Built-in catalog `id` was removed by the user.
+pub fn catalog_removed(stored: &[CatalogSetting], id: &str) -> bool {
+    stored.iter().any(|c| c.id == id && c.builtin && c.removed)
+}
+
+/// List removed built-in `id` again, switched on.
+pub fn restore_builtin(settings: &SettingsStore, id: &str) -> Result<(), ApiError> {
+    settings.update_with(|cur| {
+        let list: Vec<CatalogSetting> = cur
+            .skills
+            .catalogs
+            .iter()
+            .filter(|c| c.id != id)
+            .cloned()
+            .collect();
+        Ok(catalogs_patch(&list))
+    })?;
+    Ok(())
+}
+
 /// A catalog's Name as the field checks it, unique among the catalogs in
 /// any case (`except`: the one being edited).
 fn check_catalog_name(cur: &Settings, name: &str, except: Option<&str>) -> Result<(), ApiError> {
     crate::validation::field_error("Name", crate::validation::catalog_name(name))?;
     let taken = BUILTIN_CATALOGS
         .iter()
+        .filter(|(id, _)| !catalog_removed(&cur.skills.catalogs, id))
         .map(|(_, n)| n.to_string())
         .chain(
             cur.skills
@@ -707,12 +735,28 @@ pub fn set_catalog_enabled(settings: &SettingsStore, id: &str, on: bool) -> Resu
     Ok(())
 }
 
-/// Remove custom catalog `id` (its installed skills stay).
+/// Remove catalog `id` (its installed skills stay). A built-in is kept as
+/// a `removed` mark: adding a catalog with its URL lists it again.
 pub fn delete_catalog(settings: &SettingsStore, id: &str) -> Result<(), ApiError> {
     if is_builtin_catalog(id) {
-        return Err(conflict(
-            "A built-in catalog can't be removed; switch it off",
-        ));
+        settings.update_with(|cur| {
+            let mut list: Vec<CatalogSetting> = cur
+                .skills
+                .catalogs
+                .iter()
+                .filter(|c| c.id != id)
+                .cloned()
+                .collect();
+            list.push(CatalogSetting {
+                id: id.to_string(),
+                enabled: false,
+                builtin: true,
+                removed: true,
+                ..CatalogSetting::default()
+            });
+            Ok(catalogs_patch(&list))
+        })?;
+        return Ok(());
     }
     settings.update_with(|cur| {
         let list = &cur.skills.catalogs;
@@ -776,10 +820,17 @@ pub fn sanitize(entries: &mut Vec<SkillEntry>) -> Vec<String> {
 pub fn sanitize_catalogs(rows: &mut Vec<CatalogSetting>) -> Vec<String> {
     let mut out = Vec::new();
     let mut ids: BTreeSet<String> = BTreeSet::new();
+    let removed: Vec<String> = rows
+        .iter()
+        .filter(|c| c.builtin && c.removed)
+        .map(|c| c.id.clone())
+        .collect();
     let mut names: BTreeSet<String> = BUILTIN_CATALOGS
         .iter()
+        .filter(|(id, _)| !removed.iter().any(|r| r == id))
         .map(|(_, n)| n.to_lowercase())
         .collect();
+    rows.retain(|c| c.id != RETIRED_CATALOG || !c.builtin);
     rows.retain(|c| {
         let problem = if c.builtin {
             (!is_builtin_catalog(&c.id)).then(|| format!("'{}' is not a built-in catalog", c.id))

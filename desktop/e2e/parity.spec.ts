@@ -453,7 +453,7 @@ test.describe("parity", () => {
     const view = page.locator("nsb-skills");
     await view.getByRole("button", { name: "Add skills" }).click();
     const sheet = view.locator("nsb-skill-add-sheet");
-    await sheet.locator('.item[data-key="catalog:nanosandbox/brainstorming"] nsb-checkbox').click();
+    await sheet.locator('.item[data-key="catalog:acme/brainstorming"] nsb-checkbox').click();
     await sheet.locator('.item[data-key="catalog:public/docx"] nsb-checkbox').click();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/skills-add-app.png" });

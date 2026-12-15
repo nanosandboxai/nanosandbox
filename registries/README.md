@@ -144,7 +144,8 @@ sandboxes:
 ### Custom skill catalogs
 
 Nanosandbox Desktop can list skills from catalogs the user adds next to the
-two built-ins (`nanosandbox`, `public`). A custom catalog is a URL —
+built-in `public` catalog (the app does not offer the runtime's `nanosandbox`
+list; the CLI and TUI still use both). A custom catalog is a URL —
 `https://`, or `http://` only on `localhost` / `127.0.0.1` — serving a JSON
 list (at most 5 MiB) in either shape the built-ins use:
 
@@ -172,7 +173,7 @@ is resolved (`..` included) and must stay on the base URL's host.
 
 Entries without a `name` are ignored; anything else is refused when the
 catalog is added. No auth headers are sent. The CLI and TUI resolve
-`sandbox.yml` skills through the built-in catalogs only; the desktop's
+`sandbox.yml` skills through the runtime's built-in catalogs only; the desktop's
 *Import sandbox.yml* maps them to its Skills store, looking a missing name
 up in every switched-on catalog, custom ones included.
 

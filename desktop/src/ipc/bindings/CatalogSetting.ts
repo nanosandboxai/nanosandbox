@@ -3,12 +3,18 @@
 /**
  * A skill catalog as `settings.json` `skills.catalogs` stores it: a custom
  * source (`builtin: false`, a random id, its name and URL), or only the
- * `enabled` switch of a built-in (`builtin: true`, id `nanosandbox` or
- * `public`; their name and URL come from the runtime).
+ * `enabled` switch and `removed` mark of the built-in (`builtin: true`,
+ * id `public`; its name and URL come from the runtime). A row for the
+ * former built-in `nanosandbox` is dropped when settings load.
  */
 export type CatalogSetting = { id: string, name: string, url: string, 
 /**
  * Where the list's `path` entries are read from (default: the URL's
  * folder).
  */
-base_url: string | null, enabled: boolean, builtin: boolean, };
+base_url: string | null, enabled: boolean, builtin: boolean, 
+/**
+ * A built-in the user removed: not listed until a catalog with its
+ * URL is added again.
+ */
+removed: boolean, };

@@ -34,10 +34,11 @@ const EMPTY_FORM: AddForm = { name: "", url: "", error: "" };
 
 /**
  * Catalogs (sketch 5l), a kit side sheet from the Skills toolbar: one row
- * per catalog source (built-ins first, then the user's in the order added)
- * with its name, URL, "N skills" or its last error, an enabled switch
- * (instant) and, for the user's own, Remove (asks first; installed skills
- * stay and show "Source removed"). **Add catalog** opens Name + URL
+ * per catalog source (the built-in Public first, then the user's in the
+ * order added) with its name, URL, "N skills" or its last error, an
+ * enabled switch (instant) and Remove (asks first; installed skills stay
+ * and show "Source removed"; a removed Public comes back when a catalog
+ * with its URL is added). **Add catalog**, on the heading's line, opens Name + URL
  * (https://, or http:// for localhost only); Save calls
  * `skill_catalog_save`, which fetches the list once: success notifies
  * "Catalog <name> added — N skills", a refusal shows under the URL and
@@ -112,10 +113,11 @@ export class NsbSkillCatalogs extends LitElement {
       .c.err {
         color: var(--err);
       }
-      .foot {
-        display: flex;
-        justify-content: flex-end;
-        padding: 10px 0;
+      .blank {
+        padding: 24px 0;
+        text-align: center;
+        font-size: 12px;
+        color: var(--text-muted);
       }
       .loading {
         display: flex;
@@ -159,11 +161,12 @@ export class NsbSkillCatalogs extends LitElement {
     }
   }
 
-  /** Remove a custom source, after the danger confirm. */
+  /** Remove a source, after the danger confirm. */
   requestRemove(entry: CatalogSourceEntry): void {
+    const back = entry.builtin ? ` To list it again, add a catalog with its URL: ${entry.url}` : "";
     this.confirm = {
       title: `Remove ${entry.name}?`,
-      body: `Add skills no longer lists its skills. Skills you installed from it stay and show Source removed; they get no updates.`,
+      body: `Add skills no longer lists its skills. Skills you installed from it stay and show Source removed; they get no updates.${back}`,
       label: "Remove",
       run: async () => {
         await skillCatalogDelete(entry.id);
@@ -237,19 +240,15 @@ export class NsbSkillCatalogs extends LitElement {
         ?disabled=${this.switching.includes(c.id)}
         @change=${(e: Event) => void this.setEnabled(c, (e.currentTarget as NsbSwitch).checked)}
       ></nsb-switch>
-      ${c.builtin ? nothing : html`<nsb-button size="sm" variant="danger" class="remove" @click=${() => this.requestRemove(c)}>Remove</nsb-button>`}
+      <nsb-button size="sm" variant="danger" class="remove" label="Remove ${c.name}" @click=${() => this.requestRemove(c)}>Remove</nsb-button>
     </div>`;
   }
 
   private renderBody() {
     if (this.loadError) return html`<div class="notice" role="alert">Could not read the catalogs: ${this.loadError}</div>`;
     if (this.list === null) return html`<div class="loading"><nsb-progress circular size="16" label="Loading the catalogs"></nsb-progress></div>`;
-    return html`<div class="list">${this.list.map((c) => this.renderRow(c))}</div>
-      <div class="foot">
-        <nsb-button class="add-catalog" @click=${() => this.openAdd()}
-          ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add catalog</nsb-button
-        >
-      </div>`;
+    if (this.list.length === 0) return html`<div class="blank">No catalogs. Add one to find skills in Add skills.</div>`;
+    return html`<div class="list">${this.list.map((c) => this.renderRow(c))}</div>`;
   }
 
   private renderAdd() {
@@ -288,6 +287,9 @@ export class NsbSkillCatalogs extends LitElement {
 
   render() {
     return html`<nsb-sheet heading="Catalogs" sub="Where Add skills finds skills" .open=${this.open} @close=${(e: Event) => e.target === e.currentTarget && (this.open = false)}>
+        <nsb-button slot="actions" size="sm" class="add-catalog" @click=${() => this.openAdd()}
+          ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add catalog</nsb-button
+        >
         ${this.open ? this.renderBody() : nothing}
       </nsb-sheet>
       ${this.renderAdd()} ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}`;

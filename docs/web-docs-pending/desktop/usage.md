@@ -532,17 +532,20 @@ rows to delete them at once (see *Bulk delete*).
   without asking in Claude), Paths and the Markdown body. Saving a skill
   that came from a catalog makes it your own: it no longer gets catalog
   updates (the editor says so first; closing without changes, or changing
-  only *Default*, keeps it a catalog skill).
+  only *Default*, keeps it a catalog skill). New skill can also start from
+  a file: *From a file* → *Choose file* fills the fields from a `SKILL.md`,
+  to check before you add it.
 - **Refresh** fetches every catalog again and checks your catalog skills
   for newer versions; a skill with one shows **Update**, which shows the
   new `SKILL.md` and replaces your copy when you confirm.
-- **Catalogs** lists where skills come from: the built-in *Nanosandbox* and
-  *Public* catalogs (they can be switched off) and your own. *Add catalog*
-  takes a name and an `https://` URL (`http://` only for `localhost`) of a
+- **Catalogs** lists where skills come from: the built-in *Public*
+  catalog and your own. Each can be switched off or removed. *Add catalog*
+  (at the top, next to the title) takes a name and an `https://` URL (`http://` only for `localhost`) of a
   JSON list of skills; the app fetches it once and says how many skills it
   found ("Catalog Team skills added — 12 skills"), or why it could not use
-  it, and saves nothing then. *Remove* (your own catalogs only) keeps the
-  skills you installed from it.
+  it, and saves nothing then. *Remove* keeps the skills you installed from
+  it; to get *Public* back after removing it, add a catalog with its
+  address (`https://openskills.space/api/skills`).
 - *Delete* asks first and says how many sandboxes use the skill (deleting
   several ticked skills at once says how many use any of them). Those
   sandboxes stop choosing it; a running one keeps its files until its
@@ -550,14 +553,15 @@ rows to delete them at once (see *Bulk delete*).
 
 ### Where catalogs are fetched from
 
-The built-in catalogs' addresses can be changed with environment variables
-(set them where the app is started; the CLI and TUI read the same ones):
+The built-in catalog's address can be changed with environment variables
+(set them where the app is started; the CLI and TUI read the same ones; the
+*Nanosandbox* list is used by the CLI and TUI only):
 
 | Variable | What it sets |
 |---|---|
-| `NANOSB_SKILLS_LOCAL_CATALOG_URL` | The *Nanosandbox* catalog's list (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
+| `NANOSB_SKILLS_LOCAL_CATALOG_URL` | CLI and TUI only: the *Nanosandbox* catalog's list (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | The *Public* catalog's list (default: `https://openskills.space/api/skills`; empty: none) |
-| `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` | Where the *Nanosandbox* catalog's skill files are read from (default: the nanosandbox repository's `registries/` on `raw.githubusercontent.com`) |
+| `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` | CLI and TUI only: where the *Nanosandbox* catalog's skill files are read from (default: the nanosandbox repository's `registries/` on `raw.githubusercontent.com`) |
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout of each catalog or skill file request, in seconds (default: 10) |
 
 Catalogs and skill files are only fetched over `https://` (`http://` only

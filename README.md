@@ -359,7 +359,7 @@ config and recreates it once.
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_LOG` | Log level for the file log |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
-| `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
+| `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | URL of the built-in public skills catalog list (default: `https://openskills.space/api/skills`; empty: none) |
 | `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` | Base URL the Nanosandbox catalog's skill `path`s are read from (default: this repo's `registries/` on `raw.githubusercontent.com`). Must be `https://` (`http://` only for `localhost` / `127.0.0.1`); skill files under any other URL are refused |
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
