@@ -362,6 +362,65 @@ pub fn catalog_url(v: &str) -> Result<(), String> {
     }
 }
 
+/// An MCP server's name: at most this many characters.
+pub const MCP_NAME_MAX: usize = 64;
+
+/// An MCP server's Name (`RULES.mcpName`, `mcpNameError`): filled in, at
+/// most [`MCP_NAME_MAX`] characters, letters, digits, `-` and `_`, starting
+/// with a letter or digit. It becomes a key in every agent's config (a bare
+/// TOML key in Codex's `[mcp_servers.<name>]`). Unique in the store is
+/// checked by the store.
+pub fn mcp_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    max_chars(v, MCP_NAME_MAX)?;
+    if !v
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Letters, digits, - and _ only".into());
+    }
+    if v.starts_with(['-', '_']) {
+        return Err("Start with a letter or digit".into());
+    }
+    Ok(())
+}
+
+/// A remote MCP server's URL (`RULES.mcpUrl`; the kit's `url` kind): filled
+/// in, no spaces, `http://` or `https://` with a host. Any host: the agent
+/// in the guest connects to it, not the app.
+pub fn mcp_url(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    if v.chars().any(char::is_whitespace) {
+        return Err("No spaces".into());
+    }
+    let rest = v
+        .strip_prefix("https://")
+        .or_else(|| v.strip_prefix("http://"))
+        .ok_or_else(|| "Enter a full URL (https://…)".to_string())?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("Enter a full URL (https://…)".into());
+    }
+    Ok(())
+}
+
+/// An HTTP header name for a remote MCP server (`RULES.mcpHeader`,
+/// `mcpHeaderError`): filled in, at most 128 characters, letters, digits
+/// and `-`.
+pub fn mcp_header(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    max_chars(v, 128)?;
+    if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Letters, digits and - only".into());
+    }
+    Ok(())
+}
+
 /// A headless prompt: not blank, at most 32 KiB.
 pub fn prompt(v: &str) -> Result<(), String> {
     if v.trim().is_empty() {
@@ -521,6 +580,9 @@ mod tests {
             "skill_name" => skill_name(value),
             "catalog_name" => catalog_name(value),
             "catalog_url" => catalog_url(value),
+            "mcp_name" => mcp_name(value),
+            "mcp_url" => mcp_url(value),
+            "mcp_header" => mcp_header(value),
             other => panic!("no Rust rule for {other}"),
         })
     }

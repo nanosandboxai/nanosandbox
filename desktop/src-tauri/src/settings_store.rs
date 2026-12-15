@@ -30,6 +30,7 @@ use ts_rs::TS;
 use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::PersistedWorkspace;
+use crate::mcp_store::McpEntry;
 use crate::skill_store::{CatalogSetting, SkillEntry};
 use crate::store::Layout;
 
@@ -205,6 +206,22 @@ pub struct SkillSettings {
     pub extra: Map<String, Value>,
 }
 
+/// The MCP store ([`crate::mcp_store`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct McpSettings {
+    /// The servers, in the order they were added (never a secret value).
+    pub entries: Vec<McpEntry>,
+    /// The custom MCP catalogs and the built-in registry's switch.
+    pub catalogs: Vec<CatalogSetting>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
 /// One environment variable as stored: a name, and a value only when it is
 /// not secret.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -298,6 +315,27 @@ fn tolerant_skills(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<V
     Some(skills)
 }
 
+/// `mcp` with only the `entries` and `catalogs` items that read as an
+/// [`McpEntry`] / [`CatalogSetting`], one notice each.
+fn tolerant_mcp(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut mcp = saved?.clone();
+    if let Some(Value::Array(items)) = mcp.get_mut("entries") {
+        let before = items.len();
+        items.retain(|i| serde_json::from_value::<McpEntry>(i.clone()).is_ok());
+        for _ in items.len()..before {
+            notices.push("mcp.entries: an item is not an MCP server; it is ignored".into());
+        }
+    }
+    if let Some(Value::Array(items)) = mcp.get_mut("catalogs") {
+        let before = items.len();
+        items.retain(|i| serde_json::from_value::<CatalogSetting>(i.clone()).is_ok());
+        for _ in items.len()..before {
+            notices.push("mcp.catalogs: an item is not a catalog; it is ignored".into());
+        }
+    }
+    Some(mcp)
+}
+
 /// xterm's cursor shapes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -384,6 +422,9 @@ pub struct Settings {
     /// The Skills store's entries ([`crate::skill_store`]; their content is
     /// in `desktop/skills/<id>/SKILL.md`).
     pub skills: SkillSettings,
+    /// The MCP store's servers and catalogs ([`crate::mcp_store`]; secret
+    /// values are in the secret store).
+    pub mcp: McpSettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
     /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
@@ -408,6 +449,7 @@ impl Default for Settings {
             env: EnvSettings::default(),
             secrets: SecretSettings::default(),
             skills: SkillSettings::default(),
+            mcp: McpSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -680,6 +722,8 @@ impl Settings {
         out.extend(crate::skill_store::sanitize_catalogs(
             &mut self.skills.catalogs,
         ));
+        out.extend(crate::mcp_store::sanitize(&mut self.mcp.entries));
+        out.extend(crate::mcp_store::sanitize_catalogs(&mut self.mcp.catalogs));
 
         self.shortcuts.retain(|action, binding| {
             let ok = binding.as_deref().is_none_or(valid_binding);
@@ -750,6 +794,7 @@ const SECTION_KEYS: &[&str] = &[
     "env",
     "secrets",
     "skills",
+    "mcp",
     "terminal",
     "appearance",
     "shortcuts",
@@ -776,6 +821,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         skills: {
             let skills = tolerant_skills(value.get("skills"), &mut notices);
             lenient("skills", skills.as_ref(), &mut notices)
+        },
+        mcp: {
+            let mcp = tolerant_mcp(value.get("mcp"), &mut notices);
+            lenient("mcp", mcp.as_ref(), &mut notices)
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
@@ -952,7 +1001,8 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 /// one-time move into the stores ([`crate::entry_migrate`]), store entries (`env.entries`, `secrets.entries`) only
 /// through [`crate::entry_store`], which keep the secret store in step, and
 /// skills (`skills.entries`) only through [`crate::skill_store`], which keeps
-/// their content files in step; a
+/// their content files in step, and MCP servers (`mcp.*`) only through
+/// [`crate::mcp_store`], which keeps their secret values in step; a
 /// generic patch that would change any of them is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
     let next = patched(current, patch)?;
@@ -980,6 +1030,12 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "skills change through the Skills page, not settings_set",
+        ));
+    }
+    if next.mcp != current.mcp {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "MCP servers change through the MCP servers page, not settings_set",
         ));
     }
     Ok(patch.clone())

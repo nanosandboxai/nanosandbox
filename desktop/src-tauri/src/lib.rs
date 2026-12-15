@@ -18,6 +18,7 @@ pub mod helper_stop;
 pub mod import;
 pub mod keychain_migrate;
 pub mod keys;
+pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
 pub mod preflight;

@@ -103,6 +103,24 @@
   {"field": "catalog_url", "value": "https://?x", "error": "Use an https:// address (http:// only for localhost)"},
   {"field": "catalog_url", "value": "ftp://example.com", "error": "Enter a full URL (https://…)"},
   {"field": "catalog_url", "value": "https://", "error": "Enter a full URL (https://…)"},
-  {"field": "catalog_url", "value": "https://a b", "error": "No spaces"}
+  {"field": "catalog_url", "value": "https://a b", "error": "No spaces"},
+  {"field": "mcp_name", "value": "github", "error": ""},
+  {"field": "mcp_name", "value": "server_GitHub-2", "error": ""},
+  {"field": "mcp_name", "value": "", "error": "Fill in this field."},
+  {"field": "mcp_name", "value": "my server", "error": "Letters, digits, - and _ only"},
+  {"field": "mcp_name", "value": "a.b", "error": "Letters, digits, - and _ only"},
+  {"field": "mcp_name", "value": "_x", "error": "Start with a letter or digit"},
+  {"field": "mcp_name", "value": "a", "error": "", "repeat": 64},
+  {"field": "mcp_name", "value": "a", "error": "Use at most 64 characters", "repeat": 65},
+  {"field": "mcp_url", "value": "https://mcp.linear.app/mcp", "error": ""},
+  {"field": "mcp_url", "value": "http://host.example:8080/mcp", "error": ""},
+  {"field": "mcp_url", "value": "", "error": "Fill in this field."},
+  {"field": "mcp_url", "value": "mcp.linear.app", "error": "Enter a full URL (https://…)"},
+  {"field": "mcp_url", "value": "https://", "error": "Enter a full URL (https://…)"},
+  {"field": "mcp_url", "value": "https://a b", "error": "No spaces"},
+  {"field": "mcp_header", "value": "Authorization", "error": ""},
+  {"field": "mcp_header", "value": "X-Api-Key", "error": ""},
+  {"field": "mcp_header", "value": "", "error": "Fill in this field."},
+  {"field": "mcp_header", "value": "X Api", "error": "Letters, digits and - only"}
  ]
 }

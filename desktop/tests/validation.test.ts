@@ -42,6 +42,12 @@ function rule(field: string): FieldRules {
       return RULES.catalogName;
     case "catalog_url":
       return RULES.catalogUrl;
+    case "mcp_name":
+      return RULES.mcpName;
+    case "mcp_url":
+      return RULES.mcpUrl;
+    case "mcp_header":
+      return RULES.mcpHeader;
     default:
       throw new Error(`no rule for ${field}`);
   }

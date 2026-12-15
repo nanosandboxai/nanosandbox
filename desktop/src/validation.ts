@@ -139,6 +139,21 @@ export function catalogUrlError(v: string): string {
   return hostOk && (port === null || /^\d+$/.test(port)) ? "" : CATALOG_URL_RULE;
 }
 
+/** An MCP server's name: at most this many characters (validation.rs `MCP_NAME_MAX`). */
+export const MCP_NAME_MAX = 64;
+
+/** Why an MCP server's Name cannot be saved ("" when it can); `RULES.mcpName` runs it after the kit's checks, mirrored by validation.rs `mcp_name`. */
+export function mcpNameError(v: string): string {
+  if (!/^[A-Za-z0-9_-]*$/.test(v)) return "Letters, digits, - and _ only";
+  if (/^[-_]/.test(v)) return "Start with a letter or digit";
+  return "";
+}
+
+/** Why a remote MCP server's header name cannot be saved ("" when it can); mirrored by validation.rs `mcp_header`. */
+export function mcpHeaderError(v: string): string {
+  return /^[A-Za-z0-9-]*$/.test(v) ? "" : "Letters, digits and - only";
+}
+
 /** The rule table: one entry per kind of field. */
 export const RULES = {
   /** vCPUs: integer 1 … host CPUs. */
@@ -185,6 +200,12 @@ export const RULES = {
   catalogName: { maxlength: CATALOG_NAME_MAX, required: true } satisfies FieldRules,
   /** A skill catalog's URL: https://, or http:// to localhost / 127.0.0.1 only. */
   catalogUrl: { kind: "url", required: true, validate: catalogUrlError } satisfies FieldRules,
+  /** An MCP server's Name: letters, digits, - and _, 1–64 (a key in the agent's config), unique in the store. */
+  mcpName: { maxlength: MCP_NAME_MAX, required: true, validate: mcpNameError } satisfies FieldRules,
+  /** A remote MCP server's URL: http:// or https:// with any host (the agent in the guest connects to it). */
+  mcpUrl: { kind: "url", required: true } satisfies FieldRules,
+  /** A remote MCP server's header name. */
+  mcpHeader: { maxlength: 128, required: true, validate: mcpHeaderError } satisfies FieldRules,
   /** An environment key passed by name (`--use-env`). */
   useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
   /** Environment variable value. */

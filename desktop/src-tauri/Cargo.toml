@@ -47,6 +47,13 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # The Skills store's `content_hash` (`skill_store.rs`); already in the tree
 # through nanosb-host and sandbox.
 sha2 = "0.11"
+# The MCP store's Apply merges only the MCP section into an agent's own
+# config (Codex TOML keeps its formatting; Goose YAML) — both already in the
+# tree through the sandbox crate and the build tooling. Its catalog client
+# and Test connection use the HTTP client the sandbox crate uses.
+toml_edit = "0.25"
+serde_yaml = { package = "yaml_serde", version = "0.10" }
+ureq = { version = "3", default-features = true }
 
 # The app's own secret store (`vault.rs`): XChaCha20-Poly1305 from RustCrypto
 # (shares `aead`/`chacha20` with the gateway's tree), random nonces and keys
