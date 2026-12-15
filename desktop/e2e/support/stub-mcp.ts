@@ -79,11 +79,23 @@ function catalogItems(): CatalogMcp[] {
       options: [
         opt(
           "npm",
-          { id: null, name: "weather", description: "Forecasts and alerts", transport: { kind: "stdio", command: "npx", args: ["-y", "@acme/weather@2.0.1"], env: [{ key: "WEATHER_API_KEY", value: null, secret: true }] }, default: false },
+          { id: null, name: "weather", description: "Forecasts and alerts", transport: { kind: "stdio", command: "npx", args: ["-y", "@acme/weather@2.0.1"], env: [{ key: "WEATHER_API_KEY", value: null, secret: true, required: true }] }, default: false },
           true,
           { WEATHER_API_KEY: "Your API key from acme.dev" }
         )
       ],
+      installed_id: null
+    },
+    {
+      source_id: OFFICIAL,
+      source_name: "Official MCP registry",
+      server: "io.github.upstash/context7",
+      title: "Context7",
+      description: "Up-to-date library docs",
+      version: "4.9.9",
+      website_url: null,
+      // An optional API key: added without it (left out), set it later in Edit.
+      options: [opt("Remote", { id: null, name: "context7", description: "Up-to-date library docs", transport: { kind: "http", url: "https://mcp.context7.com/mcp", headers: [{ key: "Authorization", value: null, secret: true }] }, default: false }, false, { Authorization: "API key for authentication." })],
       installed_id: null
     },
     {
@@ -100,8 +112,20 @@ function catalogItems(): CatalogMcp[] {
   ];
 }
 
+/** As mcp_store.rs `save`: an item with no value is refused when required, left out when not; a secret with none keeps the stored one. */
 function storedItems(list: McpItemInput[], old: McpItem[]): McpItem[] {
-  return list.map((i) => (i.secret ? { key: i.key, value: null, secret_id: old.find((o) => o.key === i.key)?.secret_id ?? `5ec${Math.random().toString(16).slice(2, 15).padEnd(13, "0")}` } : { key: i.key, value: i.value ?? "", secret_id: null }));
+  const out: McpItem[] = [];
+  for (const i of list) {
+    const typed = i.value !== null && i.value !== "" ? i.value : null;
+    const kept = old.find((o) => o.key === i.key)?.secret_id ?? null;
+    if (typed === null && !(i.secret && kept !== null)) {
+      if (i.required === true) throw err("Conflict", `Type a value for ${i.key}`);
+      continue;
+    }
+    const extra = { ...(i.required === true ? { required: true } : {}), ...(i.format ? { format: i.format } : {}) };
+    out.push(i.secret ? { key: i.key, value: null, secret_id: kept ?? `5ec${Math.random().toString(16).slice(2, 15).padEnd(13, "0")}`, ...extra } : { key: i.key, value: typed, secret_id: null, ...extra });
+  }
+  return out;
 }
 
 export class McpStub {
@@ -125,9 +149,6 @@ export class McpStub {
     if (this.servers.some((s) => s.name === input.name && s.id !== input.id)) throw err("Conflict", `Name: ${input.name} exists`);
     const was = this.servers.find((s) => s.id === input.id);
     const old = was ? (was.transport.kind === "stdio" ? was.transport.env : was.transport.headers) : [];
-    for (const i of input.transport.kind === "stdio" ? input.transport.env : input.transport.headers) {
-      if (i.secret && i.value === null && !old.some((o) => o.key === i.key && o.secret_id !== null)) throw err("Conflict", `Type a value for ${i.key}`);
-    }
     const t = input.transport;
     const transport: McpTransportSetting = t.kind === "stdio" ? { kind: "stdio", command: t.command, args: t.args, env: storedItems(t.env, old) } : { kind: t.kind, url: t.url, headers: storedItems(t.headers, old) };
     const nextSource: McpSource = source ?? (was ? (was.source.kind === "catalog" ? { kind: "custom", from: was.source.server } : was.source) : { kind: "custom", from: null });
@@ -157,9 +178,11 @@ export class McpStub {
 
   private test(input: McpInput): McpTestResult {
     (window.__NSB_MCP_TESTS__ ??= []).push(input);
-    if (input.transport.kind === "stdio") return { ok: false, server_name: null, server_version: null, tools: null, error: "Test connection is for remote servers only." };
-    if (input.transport.url.includes("denied")) return { ok: false, server_name: null, server_version: null, tools: null, error: "The server refused the credentials (HTTP 401). Check the headers." };
-    return { ok: true, server_name: "sentry-mcp", server_version: "1.2.0", tools: 14, error: null };
+    if (input.transport.kind === "stdio") return { ok: false, server_name: null, server_version: null, tools: null, error: "Test connection is for remote servers only.", oauth: false };
+    if (input.transport.url.includes("denied")) return { ok: false, server_name: null, server_version: null, tools: null, error: "The server refused the credentials (HTTP 401). Check the headers.", oauth: false };
+    // A server that signs in with OAuth (Linear, Notion, …): reachable, the agent signs in.
+    if (input.transport.url.includes("oauth") || input.transport.url.includes("linear")) return { ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true };
+    return { ok: true, server_name: "sentry-mcp", server_version: "1.2.0", tools: 14, error: null, oauth: false };
   }
 
   private saveCatalog(input: McpCatalogInput): McpCatalogEntry {

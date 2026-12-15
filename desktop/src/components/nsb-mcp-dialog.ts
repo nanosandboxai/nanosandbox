@@ -9,7 +9,7 @@ import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { McpInput } from "../ipc/bindings/McpInput";
 import type { McpSource } from "../ipc/bindings/McpSource";
 import { MCP_SOURCE, blankInput, inputOf } from "../mcp";
-import { MCP_CATALOG_EDIT_WARNING, STORED_PLACEHOLDER, fieldError, kvItems, kvRows, mcpInputChanged, testLine, type KvRow, type McpField } from "../mcp-page";
+import { MCP_CATALOG_EDIT_WARNING, fieldError, rowHint, rowPlaceholder, kvItems, kvRows, mcpInputChanged, testLine, type KvRow, type McpField } from "../mcp-page";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/dialog";
@@ -240,7 +240,7 @@ export class NsbMcpDialog extends LitElement {
 
   private addRow(): void {
     const key = this.rowsKey();
-    this.patch({ [key]: [...this.form[key], { key: "", value: "", secret: false, stored: false }] } as Partial<Form>);
+    this.patch({ [key]: [...this.form[key], { key: "", value: "", secret: false, required: false, format: null, stored: false }] } as Partial<Form>);
   }
 
   private removeRow(i: number): void {
@@ -352,7 +352,7 @@ export class NsbMcpDialog extends LitElement {
             mono
             type=${r.secret ? "password" : "text"}
             label="Value of ${r.key || `${what} ${i + 1}`}"
-            placeholder=${r.stored ? STORED_PLACEHOLDER : r.secret ? "Secret value" : "Value"}
+            placeholder=${rowPlaceholder(r)}
             ${fieldRules(RULES.envValue)}
             .value=${live(r.value)}
             @input=${(e: CustomEvent<ValueDetail>) => this.patchRow(i, { value: e.detail.value })}
@@ -362,7 +362,7 @@ export class NsbMcpDialog extends LitElement {
             >Secret</nsb-checkbox
           >
           <nsb-icon-button label="Remove ${r.key || `${what} ${i + 1}`}" @click=${() => this.removeRow(i)}>${barIcon("x")}</nsb-icon-button>
-          ${this.notes[r.key] ? html`<span class="note">${this.notes[r.key]}</span>` : nothing}
+          ${rowHint(r, this.notes[r.key]) ? html`<span class="note">${rowHint(r, this.notes[r.key])}</span>` : nothing}
         </div>`
       )}
       ${err ? html`<span class="err" role="alert">${err}</span>` : nothing}

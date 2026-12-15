@@ -634,6 +634,12 @@ a default server is given to every sandbox that doesn't untick it.
   (leave it empty to keep it). A Remote server has **Test connection**: the
   app asks the server who it is and how many tools it has, or shows why it
   failed. A Local server is never run on your computer.
+- **Sign-in** — a server that signs in with OAuth (Linear, Sentry, Notion
+  and most hosted servers) needs nothing here: the agent shows a sign-in
+  link the first time it uses it, and Test connection says so. An API key
+  the catalog marks optional can be left empty (the server is added
+  without it); a required one opens the dialog. When the catalog gives a
+  format such as `Bearer <key>`, type only the key.
 - **Catalogs…** — the official registry is built in; add another registry
   by name and URL (it must serve the MCP registry API).
 

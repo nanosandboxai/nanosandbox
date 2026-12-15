@@ -8,7 +8,8 @@ import type { McpInput } from "../src/ipc/bindings/McpInput";
 import { clearIpc, stubIpc } from "./support/ipc";
 
 const { noticeStore } = await import("../src/notices");
-const { addLabel, addNotice, fieldError, kvItems, testLine } = await import("../src/mcp-page");
+const { OAUTH_TEST_TEXT, addLabel, addNotice, fieldError, kvItems, rowHint, rowPlaceholder, testLine } = await import("../src/mcp-page");
+type KvRow = import("../src/mcp-page").KvRow;
 await import("../src/components/nsb-mcp");
 await import("../src/components/nsb-mcp-add-sheet");
 await import("../src/components/nsb-mcp-dialog");
@@ -104,12 +105,27 @@ describe("mcp-page rules", () => {
   });
 
   it("sends_an_empty_secret_as_null_and_words_the_test_line", () => {
-    expect(kvItems([{ key: "A", value: "", secret: true, stored: true }, { key: "B", value: "x", secret: false, stored: false }])).toEqual([
+    expect(
+      kvItems([
+        { key: "A", value: "", secret: true, required: false, format: null, stored: true },
+        { key: "B", value: "x", secret: false, required: false, format: null, stored: false }
+      ])
+    ).toEqual([
       { key: "A", value: null, secret: true },
       { key: "B", value: "x", secret: false }
     ]);
-    expect(testLine({ ok: true, server_name: "s", server_version: "1.0", tools: 14, error: null }).text).toBe("Connected: s 1.0 · 14 tools");
-    expect(testLine({ ok: false, server_name: null, server_version: null, tools: null, error: "HTTP 401" })).toEqual({ ok: false, text: "HTTP 401" });
+    expect(testLine({ ok: true, server_name: "s", server_version: "1.0", tools: 14, error: null, oauth: false }).text).toBe("Connected: s 1.0 · 14 tools");
+    expect(testLine({ ok: false, server_name: null, server_version: null, tools: null, error: "HTTP 401", oauth: false })).toEqual({ ok: false, text: "HTTP 401" });
+    expect(testLine({ ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true })).toEqual({ ok: true, text: OAUTH_TEST_TEXT });
+  });
+
+  it("marks_required_optional_and_formatted_rows", () => {
+    const row = (p: Partial<KvRow>): KvRow => ({ key: "Authorization", value: "", secret: true, required: false, format: null, stored: false, ...p });
+    expect(rowPlaceholder(row({}))).toBe("Secret value (optional — empty: not sent)");
+    expect(rowPlaceholder(row({ required: true }))).toBe("Secret value (required)");
+    expect(rowPlaceholder(row({ stored: true }))).toBe("Stored — leave empty to keep");
+    expect(rowHint(row({ format: "Bearer {}" }), "Your Smithery key")).toBe("Sent as Bearer <value>. Your Smithery key");
+    expect(kvItems([row({ value: "k", required: true, format: "Bearer {}" })])).toEqual([{ key: "Authorization", value: "k", secret: true, required: true, format: "Bearer {}" }]);
   });
 
   it("names_each_failure_once_in_the_add_notice", () => {

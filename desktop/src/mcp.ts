@@ -77,7 +77,14 @@ export function blankInput(): McpInput {
 
 /** The dialog's input for editing `entry`: secret rows carry no value (left empty keeps the stored one). */
 export function inputOf(entry: McpEntry): McpInput {
-  const rows = (items: McpItem[]) => items.map((i) => ({ key: i.key, value: i.secret_id !== null ? null : (i.value ?? ""), secret: i.secret_id !== null }));
+  const rows = (items: McpItem[]) =>
+    items.map((i) => ({
+      key: i.key,
+      value: i.secret_id !== null ? null : (i.value ?? ""),
+      secret: i.secret_id !== null,
+      ...(i.required === true ? { required: true } : {}),
+      ...(i.format ? { format: i.format } : {})
+    }));
   const t = entry.transport;
   return {
     id: entry.id,

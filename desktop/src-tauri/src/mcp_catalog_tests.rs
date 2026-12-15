@@ -530,6 +530,7 @@ fn test_target_uses_stored_secrets_and_refuses_local() {
                 key: "Authorization".into(),
                 value: None,
                 secret: true,
+                ..Default::default()
             }],
         },
         ..Default::default()
@@ -548,4 +549,119 @@ fn test_target_uses_stored_secrets_and_refuses_local() {
     assert!(test_target(&local, None, &store)
         .unwrap_err()
         .contains("remote servers only"));
+}
+
+#[test]
+fn optional_secrets_templates_and_url_variables() {
+    let page = json!({"servers": [
+        // context7: an optional secret header, an optional secret env var.
+        {"server": {"name": "io.github.upstash/context7", "description": "Docs",
+            "remotes": [{"type": "streamable-http", "url": "https://mcp.context7.com/mcp",
+                "headers": [{"name": "Authorization", "isSecret": true,
+                             "description": "API key for authentication."}]}],
+            "packages": [{"registryType": "npm", "identifier": "@upstash/context7-mcp", "version": "4.9.9",
+                "transport": {"type": "stdio"},
+                "environmentVariables": [{"name": "CONTEXT7_API_KEY", "isSecret": true}]}]}},
+        // A value template with a variable: Bearer {smithery_api_key}.
+        {"server": {"name": "ai.smithery/x", "description": "X",
+            "remotes": [{"type": "streamable-http", "url": "https://{host}/mcp",
+                "variables": {"host": {"default": "server.smithery.ai"}},
+                "headers": [{"name": "Authorization", "value": "Bearer {smithery_api_key}",
+                    "description": "Bearer token"}]}]}},
+        // A URL variable with no default: filled in by the user.
+        {"server": {"name": "x/tenant", "description": "T",
+            "remotes": [{"type": "streamable-http", "url": "https://{tenant}.example.com/mcp",
+                "variables": {"tenant": {"description": "Your tenant", "isRequired": true}}}]}}
+    ], "metadata": {}});
+    let body = page.to_string();
+    let base = serve(Arc::new(move |_r: &Req| {
+        json_resp(serde_json::from_str(&body).unwrap())
+    }));
+    let (items, _) = fetch_page(&base, "official", "Official", None, 10).unwrap();
+
+    let c7 = &items[0];
+    assert!(!c7.options[0].needs_input, "an optional key needs no input");
+    match &c7.options[0].input.transport {
+        McpTransportInput::Http { headers, .. } => {
+            assert!(headers[0].secret && !headers[0].required && headers[0].value.is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!c7.options[1].needs_input);
+
+    let sm = &items[1];
+    let opt = &sm.options[0];
+    assert!(opt.needs_input);
+    match &opt.input.transport {
+        McpTransportInput::Http { url, headers } => {
+            assert_eq!(url, "https://server.smithery.ai/mcp");
+            let h = &headers[0];
+            assert!(h.secret, "a *_api_key placeholder is a secret");
+            assert!(h.required);
+            assert_eq!(h.value, None);
+            assert_eq!(h.format.as_deref(), Some("Bearer {}"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let t = &items[2].options[0];
+    assert!(t.needs_input);
+    assert_eq!(t.notes["{tenant}"], "Your tenant");
+
+    // Added as the catalog gives them (the sheet's bulk add): context7
+    // without its optional key; the smithery one is refused until typed.
+    let dir = tempfile::tempdir().unwrap();
+    let settings = crate::settings_store::SettingsStore::open(
+        crate::settings_store::settings_file(dir.path()),
+    );
+    let store = MemoryStore::default();
+    let saved = mcp_store::save(&settings, &store, c7.options[0].input.clone(), None).unwrap();
+    assert!(saved.transport.items().is_empty());
+    let mut local = c7.options[1].input.clone();
+    local.name = "context7-local".into();
+    let saved = mcp_store::save(&settings, &store, local, None).unwrap();
+    assert!(saved.transport.items().is_empty());
+    let err = mcp_store::save(&settings, &store, opt.input.clone(), None).unwrap_err();
+    assert_eq!(err.message, "Type a value for Authorization");
+}
+
+#[test]
+fn test_connection_tells_an_oauth_server() {
+    // 401 with WWW-Authenticate: Bearer (MCP authorization).
+    let bearer = serve(Arc::new(|_r: &Req| {
+        Resp::Full(
+            401,
+            vec![(
+                "WWW-Authenticate".into(),
+                "Bearer resource_metadata=\"https://x/.well-known/oauth-protected-resource\""
+                    .into(),
+            )],
+            String::new(),
+        )
+    }));
+    let r = test_remote(&format!("{bearer}/mcp"), false, &HashMap::new());
+    assert!(r.ok && r.oauth, "{r:?}");
+    assert_eq!(r.error, None);
+    // With an Authorization header sent, a 401 is refused credentials.
+    let r = test_remote(
+        &format!("{bearer}/mcp"),
+        false,
+        &HashMap::from([("Authorization".to_string(), "Bearer bad".to_string())]),
+    );
+    assert!(!r.ok && !r.oauth);
+    assert!(r.error.unwrap().contains("HTTP 401"));
+    // A bare 401 with protected-resource metadata at the origin.
+    let meta = serve(Arc::new(|r: &Req| {
+        if r.path.starts_with("/.well-known/oauth-protected-resource") {
+            json_resp(json!({"resource": "x", "authorization_servers": ["https://auth.example"]}))
+        } else {
+            Resp::Full(401, vec![], String::new())
+        }
+    }));
+    let r = test_remote(&format!("{meta}/mcp"), false, &HashMap::new());
+    assert!(r.oauth, "{r:?}");
+    // A bare 401 with no metadata: refused.
+    let plain = serve(Arc::new(|_r: &Req| Resp::Full(401, vec![], String::new())));
+    let r = test_remote(&format!("{plain}/mcp"), false, &HashMap::new());
+    assert!(!r.oauth && !r.ok);
 }

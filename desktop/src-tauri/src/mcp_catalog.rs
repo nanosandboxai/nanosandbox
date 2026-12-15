@@ -114,6 +114,8 @@ struct RegRemote {
     kind: String,
     url: Option<String>,
     headers: Vec<KvInput>,
+    /// The URL's `{name}` placeholders.
+    variables: BTreeMap<String, VarInput>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -125,6 +127,52 @@ struct KvInput {
     is_secret: bool,
     default: Option<String>,
     value: Option<String>,
+    /// The value's `{name}` placeholders (`Bearer {api_key}`).
+    variables: BTreeMap<String, VarInput>,
+}
+
+/// A `{name}` placeholder's input.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct VarInput {
+    description: Option<String>,
+    is_required: bool,
+    is_secret: bool,
+    default: Option<String>,
+    value: Option<String>,
+}
+
+/// The `{name}` placeholders in `text`, in order.
+fn placeholders(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i + 1..].find('}') else {
+            break;
+        };
+        let name = &rest[i + 1..i + 1 + j];
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+            && !out.iter().any(|n| n == name)
+        {
+            out.push(name.to_string());
+        }
+        rest = &rest[i + 1 + j + 1..];
+    }
+    out
+}
+
+/// `text` with every placeholder that has a value or default filled in.
+fn fill(text: &str, vars: &BTreeMap<String, VarInput>) -> String {
+    let mut out = text.to_string();
+    for (name, v) in vars {
+        if let Some(val) = v.value.clone().or_else(|| v.default.clone()) {
+            out = out.replace(&format!("{{{name}}}"), &val);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -208,28 +256,89 @@ pub fn store_name(server: &str) -> String {
     }
 }
 
+/// The env variables or headers of a catalog option. Each is one of:
+///
+/// - a fixed value (`value` / `default`, placeholders filled in) — sent as is;
+/// - a value template with one placeholder left (`Bearer {api_key}`): the
+///   user types the placeholder's value and it is sent through `format`
+///   (`Bearer {}`), a secret when the item or the placeholder is, and
+///   required (a template without its value is no use);
+/// - no value: what the user types, required when the catalog says so and
+///   left out when it is not given (an optional API key).
+///
+/// The second value is whether one of them must be typed before it can be
+/// added (the dialog opens).
 fn kv_items(list: &[KvInput], notes: &mut BTreeMap<String, String>) -> (Vec<McpItemInput>, bool) {
     let mut needs = false;
     let items = list
         .iter()
         .filter(|k| !k.name.is_empty())
         .map(|k| {
-            let value = k.value.clone().or_else(|| k.default.clone());
-            if k.is_required && value.as_deref().is_none_or(str::is_empty) {
+            let mut note = k.description.clone().filter(|d| !d.is_empty());
+            let raw = k
+                .value
+                .clone()
+                .or_else(|| k.default.clone())
+                .filter(|v| !v.is_empty());
+            let item = match raw.map(|v| fill(&v, &k.variables)) {
+                None => McpItemInput {
+                    key: k.name.clone(),
+                    value: None,
+                    secret: k.is_secret,
+                    required: k.is_required,
+                    format: None,
+                },
+                Some(v) => match placeholders(&v).as_slice() {
+                    [] => McpItemInput {
+                        key: k.name.clone(),
+                        value: Some(v),
+                        secret: k.is_secret,
+                        required: k.is_required,
+                        format: None,
+                    },
+                    [one] => {
+                        let var = k.variables.get(one);
+                        if let Some(d) = var
+                            .and_then(|x| x.description.clone())
+                            .filter(|d| !d.is_empty())
+                        {
+                            note = Some(d);
+                        }
+                        let looks_secret = {
+                            let n = one.to_ascii_lowercase();
+                            ["key", "token", "secret", "password"]
+                                .iter()
+                                .any(|w| n.contains(w))
+                        };
+                        McpItemInput {
+                            key: k.name.clone(),
+                            value: None,
+                            secret: k.is_secret || var.is_some_and(|x| x.is_secret) || looks_secret,
+                            required: true,
+                            format: Some(v.replacen(&format!("{{{one}}}"), "{}", 1)),
+                        }
+                    }
+                    // Several placeholders: written out for the user to fill in.
+                    _ => McpItemInput {
+                        key: k.name.clone(),
+                        value: Some(v.clone()),
+                        secret: k.is_secret,
+                        required: true,
+                        format: None,
+                    },
+                },
+            };
+            let unfilled = item
+                .value
+                .as_deref()
+                .is_some_and(|v| !placeholders(v).is_empty());
+            if (item.required && item.value.is_none()) || unfilled {
                 needs = true;
             }
-            if let Some(d) = k.description.as_ref().filter(|d| !d.is_empty()) {
-                notes.insert(k.name.clone(), d.clone());
+            if let Some(n) = note {
+                notes.insert(k.name.clone(), n);
             }
-            McpItemInput {
-                key: k.name.clone(),
-                value: if k.is_secret && value.as_deref().is_none_or(str::is_empty) {
-                    None
-                } else {
-                    Some(value.unwrap_or_default())
-                },
-                secret: k.is_secret,
-            }
+            item
         })
         .collect();
     (items, needs)
@@ -260,6 +369,7 @@ fn options_of(s: &RegServer) -> Vec<CatalogOption> {
         let Some(url) = r.url.clone().filter(|u| !u.is_empty()) else {
             continue;
         };
+        let url = fill(&url, &r.variables);
         let (label, sse) = match r.kind.as_str() {
             "streamable-http" | "http" => ("Remote", false),
             "sse" => ("Remote (SSE)", true),
@@ -267,8 +377,15 @@ fn options_of(s: &RegServer) -> Vec<CatalogOption> {
         };
         let mut notes = BTreeMap::new();
         let (headers, mut needs) = kv_items(&r.headers, &mut notes);
-        // A URL with {variables} is filled in by the user.
-        needs |= url.contains('{');
+        // A URL with a {variable} left is filled in by the user.
+        if !placeholders(&url).is_empty() {
+            needs = true;
+            for (n, v) in &r.variables {
+                if let Some(d) = v.description.clone().filter(|d| !d.is_empty()) {
+                    notes.insert(format!("{{{n}}}"), d);
+                }
+            }
+        }
         out.push(CatalogOption {
             label: label.into(),
             input: McpInput {
@@ -772,6 +889,8 @@ fn str_map(v: Option<&Value>) -> Vec<McpItemInput> {
                         other => other.to_string(),
                     }),
                     secret: looks_secret(k),
+                    required: false,
+                    format: None,
                 })
                 .collect()
         })
@@ -920,6 +1039,65 @@ pub struct McpTestResult {
     pub tools: Option<u32>,
     /// Why it failed.
     pub error: Option<String>,
+    /// The server signs in with OAuth (it answered 401 asking for a Bearer
+    /// token, or publishes OAuth metadata) and no Authorization header was
+    /// given: the agent asks the user to sign in in a browser the first
+    /// time it uses it. `ok` is then true (it was reached).
+    pub oauth: bool,
+}
+
+/// What a remote MCP server asks for when it signs in with OAuth.
+pub const OAUTH_NOTE: &str = "Signs in with OAuth: the agent asks you to sign in (a browser link) the first time it uses it.";
+
+/// Whether the server at `url`, which answered `status` with
+/// `www_authenticate`, signs in with OAuth: a 401 asking for a Bearer
+/// token (MCP authorization), or OAuth protected-resource metadata
+/// (RFC 9728) at its origin. Only when no Authorization header was sent.
+fn signs_in_with_oauth(
+    agent: &ureq::Agent,
+    url: &str,
+    status: u16,
+    www_authenticate: Option<&str>,
+    headers: &HashMap<String, String>,
+) -> bool {
+    if status != 401
+        || headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("authorization"))
+    {
+        return false;
+    }
+    if www_authenticate.is_some_and(|w| w.trim_start().to_ascii_lowercase().starts_with("bearer")) {
+        return true;
+    }
+    let Ok(u) = url::Url::parse(url) else {
+        return false;
+    };
+    let path = u.path().trim_end_matches('/');
+    let origin = u.origin().ascii_serialization();
+    [
+        format!("{origin}/.well-known/oauth-protected-resource{path}"),
+        format!("{origin}/.well-known/oauth-protected-resource"),
+    ]
+    .iter()
+    .any(|m| {
+        agent.get(m).call().ok().is_some_and(|mut r| {
+            r.status().as_u16() == 200
+                && r.body_mut()
+                    .read_to_string()
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .is_some_and(|v| v.get("authorization_servers").is_some())
+        })
+    })
+}
+
+fn oauth_result() -> McpTestResult {
+    McpTestResult {
+        ok: true,
+        oauth: true,
+        ..McpTestResult::default()
+    }
 }
 
 impl McpTestResult {
@@ -1069,13 +1247,24 @@ pub fn test_remote(url: &str, sse: bool, headers: &HashMap<String, String>) -> M
     }
 }
 
+/// What a POST to an MCP endpoint answered.
+struct Reply {
+    status: u16,
+    content_type: String,
+    /// `Mcp-Session-Id`.
+    session: Option<String>,
+    body: String,
+    /// `WWW-Authenticate`.
+    www_authenticate: Option<String>,
+}
+
 fn post(
     agent: &ureq::Agent,
     url: &str,
     headers: &HashMap<String, String>,
     session: Option<&str>,
     body: &Value,
-) -> Result<(u16, String, Option<String>, String), String> {
+) -> Result<Reply, String> {
     let mut req = agent
         .post(url)
         .header("Content-Type", "application/json")
@@ -1099,25 +1288,42 @@ fn post(
     };
     let ctype = header("content-type").unwrap_or_default();
     let session = header("mcp-session-id");
+    let www = header("www-authenticate");
     let text = resp
         .body_mut()
         .with_config()
         .limit(4 * 1024 * 1024)
         .read_to_string()
         .unwrap_or_default();
-    Ok((status, ctype, session, text))
+    Ok(Reply {
+        status,
+        content_type: ctype,
+        session,
+        body: text,
+        www_authenticate: www,
+    })
 }
 
 fn test_http(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
     let agent = http_agent(TEST_TIMEOUT);
-    let (status, ctype, session, body) = match post(&agent, url, headers, None, &initialize()) {
+    let first = match post(&agent, url, headers, None, &initialize()) {
         Ok(r) => r,
         Err(e) => return McpTestResult::failed(e),
     };
+    let status = first.status;
+    if signs_in_with_oauth(
+        &agent,
+        url,
+        status,
+        first.www_authenticate.as_deref(),
+        headers,
+    ) {
+        return oauth_result();
+    }
     if !(200..300).contains(&status) {
         return McpTestResult::failed(status_error(status));
     }
-    let Some(msg) = message_with_id(&body, &ctype, 1) else {
+    let Some(msg) = message_with_id(&first.body, &first.content_type, 1) else {
         return McpTestResult::failed(
             "The URL answered, but not as an MCP server (no initialize result).",
         );
@@ -1128,7 +1334,7 @@ fn test_http(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         Err(e) => return McpTestResult::failed(e),
     }
     out.ok = true;
-    let s = session.as_deref();
+    let s = first.session.as_deref();
     let _ = post(
         &agent,
         url,
@@ -1136,10 +1342,11 @@ fn test_http(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         s,
         &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
     );
-    if let Ok((200..=299, ctype, _, body)) =
-        post(&agent, url, headers, s, &rpc(2, "tools/list", json!({})))
-    {
-        out.tools = message_with_id(&body, &ctype, 2)
+    if let Ok(r) = post(&agent, url, headers, s, &rpc(2, "tools/list", json!({}))) {
+        if !(200..300).contains(&r.status) {
+            return out;
+        }
+        out.tools = message_with_id(&r.body, &r.content_type, 2)
             .as_ref()
             .and_then(|m| read_result(m).ok())
             .and_then(count_tools);
@@ -1182,6 +1389,14 @@ fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         Err(e) => return McpTestResult::failed(format!("Can't reach {url}: {e}")),
     };
     let status = resp.status().as_u16();
+    let www = resp
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    if signs_in_with_oauth(&agent, url, status, www.as_deref(), headers) {
+        return oauth_result();
+    }
     if !(200..300).contains(&status) {
         return McpTestResult::failed(status_error(status));
     }
@@ -1215,8 +1430,8 @@ fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         }
     };
     match post(&agent, &post_url, headers, None, &initialize()) {
-        Ok((s, ..)) if (200..300).contains(&s) => {}
-        Ok((s, ..)) => return McpTestResult::failed(status_error(s)),
+        Ok(r) if (200..300).contains(&r.status) => {}
+        Ok(r) => return McpTestResult::failed(status_error(r.status)),
         Err(e) => return McpTestResult::failed(e),
     }
     let Some((_, data)) = next(&by_id(1)) else {

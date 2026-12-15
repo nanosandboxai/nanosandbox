@@ -102,6 +102,10 @@ test("new_remote_server_tests_its_connection", async ({ page }) => {
   await dialog.getByLabel("URL", { exact: true }).fill("https://denied.example/mcp");
   await dialog.getByRole("button", { name: "Test connection" }).click();
   await expect(dialog.locator(".result")).toContainText("HTTP 401");
+  // A server that signs in with OAuth is reachable: the agent signs in.
+  await dialog.getByLabel("URL", { exact: true }).fill("https://mcp.oauth.example/mcp");
+  await dialog.getByRole("button", { name: "Test connection" }).click();
+  await expect(dialog.locator(".result")).toContainText("Signs in with OAuth");
   await dialog.locator("nsb-button.save").click();
   await expect(toasts(page)).toContainText("tracker added");
   await expect(row(view, "tracker")).toContainText("Remote");
@@ -162,4 +166,19 @@ test("catalogs_add_one_and_refuse_an_unreachable_one", async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(toasts(page)).toContainText("Catalog Team added — 0 MCP servers");
   await expect(sheet.locator(".item")).toHaveCount(2);
+});
+
+// context7 (sketch 5n): its API key is optional, so it is added at once,
+// without the key; no dialog opens.
+test("a_catalog_server_with_an_optional_key_is_added_without_it", async ({ page }) => {
+  const view = await openPage(page);
+  await view.getByRole("button", { name: "Add servers" }).click();
+  const sheet = view.locator("nsb-mcp-add-sheet");
+  await sheet.locator('.item[data-key="catalog:official/io.github.upstash/context7"] nsb-checkbox').click();
+  await expect(sheet.locator("nsb-mcp-dialog").getByRole("dialog")).toHaveCount(0);
+  await sheet.locator("nsb-button.add").click();
+  await expect(rows(view)).toHaveCount(5);
+  await expect(row(view, "context7")).toContainText("Remote");
+  const saved = await page.evaluate(() => window.__NSB_MCP_SAVES__ ?? []);
+  expect(saved.at(-1)?.transport).toEqual({ kind: "http", url: "https://mcp.context7.com/mcp", headers: [{ key: "Authorization", value: null, secret: true }] });
 });

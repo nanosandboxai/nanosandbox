@@ -96,6 +96,7 @@ export function fieldError(text: string): { field: McpField | null; message: str
 
 /** What Test connection says: "Connected: sentry-mcp 1.2.0 · 14 tools", or why it failed. */
 export function testLine(r: McpTestResult): { ok: boolean; text: string } {
+  if (r.oauth) return { ok: true, text: OAUTH_TEST_TEXT };
   if (!r.ok) return { ok: false, text: r.error ?? "The server did not answer." };
   const who = [r.server_name, r.server_version].filter((s) => s !== null && s !== "").join(" ");
   const tools = r.tools === null ? "tools not listed" : count(r.tools, ["tool", "tools"]);
@@ -107,18 +108,44 @@ export interface KvRow {
   key: string;
   value: string;
   secret: boolean;
+  /** The server needs it (its catalog says so): left empty, Save is refused. */
+  required: boolean;
+  /** How the value is sent: `{}` stands for it ("Bearer {}"); null: as typed. */
+  format: string | null;
   /** A secret the store keeps (Edit): left empty, it is kept. */
   stored: boolean;
 }
 
 /** The dialog's rows of an input's items (a secret with no value is a stored one when `editing`). */
 export function kvRows(items: readonly McpItemInput[], editing: boolean): KvRow[] {
-  return items.map((i) => ({ key: i.key, value: i.value ?? "", secret: i.secret, stored: editing && i.secret && i.value === null }));
+  return items.map((i) => ({ key: i.key, value: i.value ?? "", secret: i.secret, required: i.required === true, format: i.format ?? null, stored: editing && i.secret && i.value === null }));
 }
 
-/** What the dialog sends for its rows: an empty secret is `value: null` (kept when stored, else refused). */
+/** What the dialog sends for its rows: an empty secret is `value: null` (kept when stored; else refused when required, left out when not). */
 export function kvItems(rows: readonly KvRow[]): McpItemInput[] {
-  return rows.map((r) => ({ key: r.key.trim(), value: r.secret && r.value === "" ? null : r.value, secret: r.secret }));
+  return rows.map((r) => ({
+    key: r.key.trim(),
+    value: r.secret && r.value === "" ? null : r.value,
+    secret: r.secret,
+    ...(r.required ? { required: true } : {}),
+    ...(r.format !== null ? { format: r.format } : {})
+  }));
+}
+
+/** Test connection on a server that signs in with OAuth (mcp_catalog.rs `OAUTH_NOTE`). */
+export const OAUTH_TEST_TEXT = "Reachable. Signs in with OAuth: the agent asks you to sign in (a browser link) the first time it uses it.";
+
+/** A value field's placeholder: kept, required or optional, and how it is sent. */
+export function rowPlaceholder(r: KvRow): string {
+  if (r.stored) return STORED_PLACEHOLDER;
+  const what = r.secret ? "Secret value" : "Value";
+  return r.required ? `${what} (required)` : r.format !== null || r.secret ? `${what} (optional — empty: not sent)` : what;
+}
+
+/** The line under a row: how the value is sent, then the catalog's note. */
+export function rowHint(r: KvRow, note: string | undefined): string {
+  const sent = r.format !== null ? `Sent as ${r.format.replace("{}", "<value>")}.` : "";
+  return [sent, note ?? ""].filter((s) => s !== "").join(" ");
 }
 
 /** Whether saving `next` would change `was` (the editor saves nothing otherwise). */

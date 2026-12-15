@@ -15,4 +15,11 @@ tools: number | null,
 /**
  * Why it failed.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * The server signs in with OAuth (it answered 401 asking for a Bearer
+ * token, or publishes OAuth metadata) and no Authorization header was
+ * given: the agent asks the user to sign in in a browser the first
+ * time it uses it. `ok` is then true (it was reached).
+ */
+oauth: boolean, };

@@ -11,7 +11,13 @@ fn item(key: &str, value: Option<&str>, secret: bool) -> McpItemInput {
         key: key.into(),
         value: value.map(str::to_string),
         secret,
+        ..Default::default()
     }
+}
+
+fn required(mut i: McpItemInput) -> McpItemInput {
+    i.required = true;
+    i
 }
 
 fn local(name: &str, env: Vec<McpItemInput>) -> McpInput {
@@ -89,7 +95,7 @@ fn rejects_bad_fields() {
             "Command: Fill in this field.",
         ),
         (
-            local("gh", vec![item("TOKEN", None, true)]),
+            local("gh", vec![required(item("TOKEN", None, true))]),
             "Type a value for TOKEN",
         ),
     ];
@@ -434,4 +440,57 @@ fn catalogs_builtin_and_custom() {
             .message,
         "URL: Use an https:// address (http:// only for localhost)"
     );
+}
+
+#[test]
+fn optional_items_with_no_value_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    // An optional API key (context7's Authorization) and an optional plain
+    // header, neither given: the server is added without them.
+    let e = save(
+        &settings,
+        &store,
+        remote(
+            "context7",
+            vec![
+                item("Authorization", None, true),
+                item("X-Team", Some(""), false),
+            ],
+        ),
+        None,
+    )
+    .unwrap();
+    assert!(e.transport.items().is_empty());
+    // Required and empty: refused, secret or not.
+    for i in [
+        required(item("K", None, true)),
+        required(item("K", Some(""), false)),
+    ] {
+        let err = save(&settings, &store, local("x", vec![i]), None).unwrap_err();
+        assert_eq!(err.message, "Type a value for K");
+    }
+}
+
+#[test]
+fn a_format_wraps_the_value_when_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let mut auth = required(item("Authorization", Some("sk-1"), true));
+    auth.format = Some("Bearer {}".into());
+    let e = save(&settings, &store, remote("smithery", vec![auth]), None).unwrap();
+    let stored = &e.transport.items()[0];
+    assert_eq!(stored.format.as_deref(), Some("Bearer {}"));
+    assert!(stored.required);
+    assert_eq!(
+        resolve(&e, &store).unwrap().headers["Authorization"],
+        "Bearer sk-1"
+    );
+    // A format without exactly one {} is refused.
+    let mut bad = item("Authorization", Some("x"), false);
+    bad.format = Some("Bearer".into());
+    let err = save(&settings, &store, remote("y", vec![bad]), None).unwrap_err();
+    assert!(err.message.contains("{}"), "{}", err.message);
 }

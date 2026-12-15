@@ -8,4 +8,14 @@ export type McpItemInput = { key: string,
  * The value. For a secret, `None` keeps the stored value of the same
  * key (an edit that did not retype it).
  */
-value: string | null, secret: boolean, };
+value: string | null, secret: boolean, 
+/**
+ * The server needs it: an empty value is refused. An item that is not
+ * required and has no value is left out of the server (an optional
+ * API key not given).
+ */
+required?: boolean, 
+/**
+ * How the value is sent: `{}` stands for it (`Bearer {}`).
+ */
+format?: string, };

@@ -83,6 +83,15 @@ pub struct McpItem {
     pub value: Option<String>,
     /// A secret item's vault id (account `mcp:<id>`); `None`: not secret.
     pub secret_id: Option<String>,
+    /// The server needs it (from its catalog): saving it empty is refused.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub required: bool,
+    /// How the value is sent: `{}` stands for it (`Bearer {}`); `None`:
+    /// as typed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub format: Option<String>,
     /// Fields this app does not know: kept and written back unchanged.
     #[serde(flatten)]
     #[ts(skip)]
@@ -185,6 +194,14 @@ pub struct McpItemInput {
     /// key (an edit that did not retype it).
     pub value: Option<String>,
     pub secret: bool,
+    /// The server needs it: an empty value is refused. An item that is not
+    /// required and has no value is left out of the server (an optional
+    /// API key not given).
+    #[ts(as = "Option<bool>", optional)]
+    pub required: bool,
+    /// How the value is sent: `{}` stands for it (`Bearer {}`).
+    #[ts(optional)]
+    pub format: Option<String>,
 }
 
 /// How an MCP server is reached, as the dialog sends it.
@@ -322,6 +339,14 @@ pub fn check_input(input: &McpInput) -> Result<(), ApiError> {
         if i.value.as_deref().is_some_and(|v| v.contains('\0')) {
             return Err(conflict(format!("{}: the value can't hold a NUL", i.key)));
         }
+        if let Some(f) = &i.format {
+            if f.matches("{}").count() != 1 || f.contains('\0') {
+                return Err(conflict(format!(
+                    "{}: its format must hold {{}} once, where the value goes",
+                    i.key
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -382,33 +407,46 @@ pub fn save(
     // The items as stored, and the vault writes they need.
     let mut fresh: BTreeSet<String> = BTreeSet::new();
     let mut writes: Vec<(String, String)> = Vec::new();
+    // An item with no value: refused when required, else left out (an
+    // optional API key or header not given). A secret with no value keeps
+    // the stored one of the same key.
     let mut items_for = |list: &[McpItemInput]| -> Result<Vec<McpItem>, ApiError> {
-        list.iter()
-            .map(|i| {
-                if !i.secret {
-                    return Ok(McpItem {
+        let mut out = Vec::new();
+        for i in list {
+            let typed = i.value.clone().filter(|v| !v.is_empty());
+            let missing = || conflict(format!("Type a value for {}", i.key));
+            if !i.secret {
+                match typed {
+                    Some(v) => out.push(McpItem {
                         key: i.key.clone(),
-                        value: Some(i.value.clone().unwrap_or_default()),
+                        value: Some(v),
+                        required: i.required,
+                        format: i.format.clone(),
                         ..McpItem::default()
-                    });
+                    }),
+                    None if i.required => return Err(missing()),
+                    None => {}
                 }
-                let id = match (old_secret(&i.key), &i.value) {
-                    (Some(id), None) => return Ok(secret_item(&i.key, id)),
-                    (_, Some(v)) if v.is_empty() => {
-                        return Err(conflict(format!("Type a value for {}", i.key)))
-                    }
-                    (None, None) => return Err(conflict(format!("Type a value for {}", i.key))),
-                    (Some(id), Some(_)) => id,
-                    (None, Some(_)) => {
-                        let id = new_id(&current, &fresh)?;
-                        fresh.insert(id.clone());
-                        id
-                    }
-                };
-                writes.push((id.clone(), i.value.clone().unwrap_or_default()));
-                Ok(secret_item(&i.key, id))
-            })
-            .collect()
+                continue;
+            }
+            let id = match (old_secret(&i.key), &typed) {
+                (Some(id), None) => {
+                    out.push(secret_item(i, id));
+                    continue;
+                }
+                (None, None) if i.required => return Err(missing()),
+                (None, None) => continue,
+                (Some(id), Some(_)) => id,
+                (None, Some(_)) => {
+                    let id = new_id(&current, &fresh)?;
+                    fresh.insert(id.clone());
+                    id
+                }
+            };
+            writes.push((id.clone(), typed.unwrap_or_default()));
+            out.push(secret_item(i, id));
+        }
+        Ok(out)
     };
     let transport = match &input.transport {
         McpTransportInput::Stdio { command, args, env } => McpTransportSetting::Stdio {
@@ -545,11 +583,13 @@ pub fn save(
     }
 }
 
-fn secret_item(key: &str, id: String) -> McpItem {
+fn secret_item(i: &McpItemInput, id: String) -> McpItem {
     McpItem {
-        key: key.to_string(),
+        key: i.key.clone(),
         value: None,
         secret_id: Some(id),
+        required: i.required,
+        format: i.format.clone(),
         extra: Map::new(),
     }
 }
@@ -659,6 +699,10 @@ pub fn resolve(entry: &McpEntry, store: &dyn SecretStore) -> Result<McpServerCon
                                 entry.name, i.key
                             )
                         })?,
+                };
+                let v = match &i.format {
+                    Some(f) => f.replacen("{}", &v, 1),
+                    None => v,
                 };
                 Ok((i.key.clone(), v))
             })

@@ -18,6 +18,7 @@ fn remote(name: &str) -> McpInput {
                 key: "Authorization".into(),
                 value: Some("Bearer t".into()),
                 secret: true,
+                ..Default::default()
             }],
         },
         default: false,

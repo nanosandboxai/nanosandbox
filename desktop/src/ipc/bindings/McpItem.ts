@@ -11,4 +11,13 @@ value: string | null,
 /**
  * A secret item's vault id (account `mcp:<id>`); `None`: not secret.
  */
-secret_id: string | null, };
+secret_id: string | null, 
+/**
+ * The server needs it (from its catalog): saving it empty is refused.
+ */
+required?: boolean, 
+/**
+ * How the value is sent: `{}` stands for it (`Bearer {}`); `None`:
+ * as typed.
+ */
+format?: string, };

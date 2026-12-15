@@ -1695,6 +1695,33 @@ ticks kept across tabs, one result notification naming any failure.
   (`TOKEN`, `KEY`, `SECRET`, `PASSWORD`, `AUTH`, an `Authorization`
   header) come in ticked Secret.
 
+##### MCP authentication
+
+One model covers every server, whatever the catalog gives:
+
+- **No credentials** — sent as is.
+- **OAuth** — most hosted servers (Linear, Sentry, Notion, …) take no
+  header: on first use the agent gets a 401 asking for a Bearer token,
+  finds the server's OAuth metadata and prints a sign-in link, which the
+  app opens on the host. **Test connection** recognises them (a 401 with
+  `WWW-Authenticate: Bearer …`, or `/.well-known/oauth-protected-resource`
+  at the server's origin, when no `Authorization` header is set) and says
+  "Reachable. Signs in with OAuth…" instead of an error.
+- **API key or token** — an env variable (local) or header (remote), each
+  item `{key, value | secret_id, required, format}`:
+  - `required` (from the catalog's `isRequired`, or a value template that
+    needs it): saving it empty is refused ("Type a value for …"), and a
+    catalog server with one opens the dialog instead of being added at once;
+  - not required and left empty: the item is **left out** of the server
+    (context7's optional key: it is added without it, and works without
+    it; Edit adds the key later);
+  - `format`: how the value is sent, `{}` standing for it. A catalog value
+    template with one placeholder (`Bearer {smithery_api_key}`, with its
+    `variables`) becomes `format: "Bearer {}"`: you type the key only, and a
+    placeholder named like a key/token/secret/password is a secret.
+    Placeholders that have a value or default (also in a remote URL) are
+    filled in; a URL placeholder with neither makes the dialog open.
+
 ##### MCP catalogs
 
 The official MCP registry (`https://registry.modelcontextprotocol.io`) is
