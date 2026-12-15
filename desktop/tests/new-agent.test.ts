@@ -104,6 +104,7 @@ describe("new sandbox sheet wording and units", () => {
     expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): vCPUs, memory, secrets & variables picked here");
     // Skills picked or left out here are not in the line either.
     expect(addLineLeavesOut({ ...req, skills: { picked: [], excluded: ["k1"] } }, a)).toEqual(["skills picked here"]);
+    expect(addLineLeavesOut({ ...req, mcp: { picked: ["m1"], excluded: [] } }, a)).toEqual(["MCP servers picked here"]);
   });
 
   it("names_branches_and_headless_in_plain_words", () => {

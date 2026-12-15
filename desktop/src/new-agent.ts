@@ -97,7 +97,7 @@ export function resourcesSummary(cpus: string, memoryGb: string, timeout: string
 /**
  * What the form holds that the `/add` line can't say (it has no flag for
  * it): vCPUs or memory other than the agent's own, and picked or left-out
- * store entries or skills. Empty when the line is the whole request.
+ * store entries, skills or MCP servers. Empty when the line is the whole request.
  */
 export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefined): string[] {
   const out: string[] = [];
@@ -105,6 +105,7 @@ export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefine
   if (agent && req.memory_mb !== null && req.memory_mb !== agent.memory_mb) out.push("memory");
   if (req.picks.picked.length > 0 || req.picks.excluded.length > 0) out.push("secrets & variables picked here");
   if (req.skills.picked.length > 0 || req.skills.excluded.length > 0) out.push("skills picked here");
+  if (req.mcp.picked.length > 0 || req.mcp.excluded.length > 0) out.push("MCP servers picked here");
   return out;
 }
 
@@ -131,6 +132,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     env_file: null,
     picks: { picked: [], excluded: [] },
     skills: { picked: [], excluded: [] },
+    mcp: { picked: [], excluded: [] },
     image: null,
     tag: null,
     run_as_root: false

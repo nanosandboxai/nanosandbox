@@ -601,7 +601,7 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const host = page.locator("nsb-new-agent");
-  await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills"]);
+  await expect(host.locator("section.grp > h4")).toHaveText(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills", "MCP servers"]);
   const res = host.locator("section.grp.resources");
   await expect(res.locator(".rsum")).toContainText("2 vCPU · 2 GB · no timeout");
   await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).toBeHidden();

@@ -31,6 +31,10 @@ import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import "./nsb-entry-picker";
 import "./nsb-skill-picker";
+import "./nsb-mcp-picker";
+import { mcpList } from "../ipc/mcp";
+import type { McpEntry } from "../ipc/bindings/McpEntry";
+import { NO_MCP_TEXT, agentHasMcp } from "../mcp";
 import { skillsList } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
@@ -98,7 +102,9 @@ export interface CreatedDetail {
  * Create sends its picks (entry ids, never a value). Skills, the last
  * group, is the skill picker (`nsb-skill-picker`, as the sandbox panel's):
  * Create sends its picks as `skills` (an oh-my agent can't use skills: a
- * note, the boxes off).
+ * note, the boxes off). MCP servers, after it, is the MCP picker
+ * (`nsb-mcp-picker`): Create sends its picks as `mcp` (Aider and the oh-my
+ * agents can't use MCP servers: a note, the boxes off).
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
  */
 export class NsbNewAgent extends LitElement {
@@ -128,6 +134,7 @@ export class NsbNewAgent extends LitElement {
     allAgents: { state: true },
     envRows: { state: true },
     skills: { state: true },
+    mcpServers: { state: true },
     files: { state: true }
   };
 
@@ -188,6 +195,8 @@ export class NsbNewAgent extends LitElement {
   envRows: PickRow[] = [];
   /** The Skills store (the Skills group's rows). */
   skills: SkillEntry[] = [];
+  /** The MCP store (the MCP servers group's rows). */
+  mcpServers: McpEntry[] = [];
   private envStore = "encrypted secret store";
 
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
@@ -216,6 +225,7 @@ export class NsbNewAgent extends LitElement {
     if (this.catalog.length === 0) void this.loadCatalog();
     void this.loadStores();
     void this.loadSkills();
+    void this.loadMcp();
     void this.loadFiles();
     this.stopWatch = watchKeychainImport((importing) => {
       this.importing = importing;
@@ -249,6 +259,32 @@ export class NsbNewAgent extends LitElement {
       // The group then lists nothing; creation still gives the default skills in Rust.
       console.warn(`nanosb: could not list the skills: ${toApiError(err).message}`);
     }
+  }
+
+  /** Read the MCP store for the MCP servers group (also after its Add servers sheet added some). */
+  private async loadMcp(): Promise<void> {
+    try {
+      this.mcpServers = await mcpList();
+    } catch (err) {
+      // The group then lists nothing; creation still gives the default servers in Rust.
+      console.warn(`nanosb: could not list the MCP servers: ${toApiError(err).message}`);
+    }
+  }
+
+  /** The MCP servers group: the MCP picker, its picks sent as `mcp`. */
+  private renderMcp() {
+    const supported = agentHasMcp(this.req.agent);
+    return html`<nsb-mcp-picker
+      .servers=${this.mcpServers}
+      .picks=${this.req.mcp}
+      .note=${supported ? "" : NO_MCP_TEXT}
+      ?disabled=${!supported}
+      @change=${(e: CustomEvent<EntryPicks>) => {
+        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.set({ mcp: e.detail });
+      }}
+      @nsb-mcp-added=${() => void this.loadMcp()}
+    ></nsb-mcp-picker>`;
   }
 
   /** The Skills group: the skill picker (as the sandbox panel's), its picks sent as `skills`. */
@@ -1009,7 +1045,7 @@ export class NsbNewAgent extends LitElement {
       "Secrets & variables",
       html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
     )}
-    ${this.group("skills", "Skills", this.renderSkills())}`;
+    ${this.group("skills", "Skills", this.renderSkills())} ${this.group("mcp", "MCP servers", this.renderMcp())}`;
   }
 
   render() {

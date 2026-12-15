@@ -3,7 +3,7 @@
 // outside src/, is bundled by e2e/support/global-setup.ts and injected with
 // `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
 // `window.__TAURI_INTERNALS__` before the app boots. Screens:
-// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|skills|import (plus a
+// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|skills|mcp|import (plus a
 // drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
 // fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -41,6 +41,7 @@ import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
 import { RuntimeStub } from "./stub-runtime";
 import { SettingsStub } from "./stub-settings";
+import { McpStub } from "./stub-mcp";
 import { SkillsStub } from "./stub-skills";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
@@ -120,6 +121,7 @@ export type StubScreen =
   | "env"
   | "settings"
   | "skills"
+  | "mcp"
   | "import";
 
 const SCREENS: readonly StubScreen[] = [
@@ -141,10 +143,11 @@ const SCREENS: readonly StubScreen[] = [
   "env",
   "settings",
   "skills",
+  "mcp",
   "import"
 ];
 
-const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env", "skills"];
+const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env", "skills", "mcp"];
 
 /** The drawer tab asked for on the `sb` screen (overview by default). */
 export function stubTab(value: string | null): DrawerTab {
@@ -508,6 +511,7 @@ class StubBackend {
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
   private readonly skills = new SkillsStub();
+  private readonly mcp = new McpStub();
   private readonly volumes: VolumesStub;
 
   constructor(private readonly screen: StubScreen) {
@@ -936,6 +940,7 @@ class StubBackend {
         if (args.action === "restart") {
           (window.__NSB_RESTARTS__ ??= []).push(String(args.name));
           this.skills.started(String(args.name));
+          this.mcp.started(String(args.name));
           void this.restartPanes(String(args.name));
         }
         if (args.action === "kill") {
@@ -1047,6 +1052,8 @@ class StubBackend {
         if (setting !== undefined) return setting;
         const skill = this.skills.handle(cmd, args);
         if (skill !== undefined) return skill;
+        const mcp = this.mcp.handle(cmd, args);
+        if (mcp !== undefined) return mcp;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
         const ch = channelId(args.onLine);
         if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && ch !== null) {
@@ -1090,6 +1097,7 @@ export async function showScreen(shell: NsbShell, screen: StubScreen, tab: Drawe
   if (screen === "env") shell.view = "environment";
   if (screen === "settings") shell.view = "settings";
   if (screen === "skills") shell.view = "skills";
+  if (screen === "mcp") shell.view = "mcp";
   await shell.updateComplete;
   if (screen === "sb") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");

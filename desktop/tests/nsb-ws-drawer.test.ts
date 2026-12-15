@@ -74,7 +74,8 @@ const ALL_CAPS = ["lifecycle", "exec_pty", "metrics", "snapshots", "fs", "fs_wri
 function handlers(over: IpcHandlers = {}): IpcHandlers {
   return {
     pane_changed_files: () => FILES,
-    pane_mcp: () => [{ name: "github", enabled: true, command: "github-mcp" }],
+    sandbox_mcp_get: () => ({ sandbox: "claude-3cf31efa", managed: true, supported: true, agent: "claude", effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, yml: [{ name: "github", summary: "github-mcp", remote: false, enabled: true }], skipped_ids: [], conflict_ids: [], can_recreate: true }),
+    mcp_list: () => [],
     sandbox_env_get: () => ENV,
     store_list: () => ({ entries: [], store: "encrypted secret store" }),
     snapshot_list: () => [
@@ -197,7 +198,7 @@ describe("nsb-ws-drawer", () => {
     chips[1]?.click();
     await el.updateComplete;
     expect(open()).toEqual(["MCP servers"]);
-    expect(text(r.querySelector(".mcp"))).toBe("githubgithub-mcp enabled");
+    expect(r.querySelector<HTMLElement & { sandbox: string; variant: string }>("nsb-sheet.mcp-sheet nsb-sandbox-mcp")?.sandbox).toBe("claude-3cf31efa");
     el.sheet = null;
     chips[2]?.click();
     await el.updateComplete;

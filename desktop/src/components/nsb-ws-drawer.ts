@@ -5,7 +5,8 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { FileDiff } from "../ipc/bindings/FileDiff";
-import type { McpServer } from "../ipc/bindings/McpServer";
+import { sandboxMcpGet } from "../ipc/mcp";
+import "./nsb-sandbox-mcp";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
@@ -17,7 +18,6 @@ import {
   paneChangedFiles,
   paneDiff,
   paneFileDiff,
-  paneMcp,
   sandboxAction,
   snapshotList,
   toApiError
@@ -127,8 +127,10 @@ export function envCount(env: SandboxEnv): number {
  *   `metrics` feed (only with the runtime's `metrics` capability); and the
  *   **Env N**, **MCP N**, **Snapshots N** counts, each opening an
  *   `nsb-sheet` (Env: `nsb-panel-env`, the sandbox picker on what it uses
- *   from the Secrets and Environment stores; Snapshots: the Sandboxes
- *   drawer's tab).
+ *   from the Secrets and Environment stores; MCP: `nsb-sandbox-mcp`, the
+ *   MCP picker on its store servers plus its sandbox.yml's read-only rows,
+ *   with Apply and the restart dialog; Snapshots: the Sandboxes drawer's
+ *   tab).
  * - **Changed files:** `git status` of the pane's project clone with +/−
  *   line counts; a click shows the file's first 40 diff lines inline, a
  *   second hides them. A pane that works directly in its folder (no clone)
@@ -185,7 +187,8 @@ export class NsbWsDrawer extends LitElement {
   /** The changed file whose preview shows. */
   expanded: string | null = null;
   previews: Map<string, Preview> = new Map();
-  mcp: McpServer[] = [];
+  /** The MCP servers the sandbox uses (store servers + its sandbox.yml's; null until read). */
+  mcp: number | null = null;
   /** The sandbox's environment (null until read, or when it cannot be). */
   env: SandboxEnv | null = null;
   store = "encrypted secret store";
@@ -317,7 +320,7 @@ export class NsbWsDrawer extends LitElement {
   /** (Re)load everything the panel shows for the focused pane. */
   async load(): Promise<void> {
     const pane = this.pane;
-    this.mcp = [];
+    this.mcp = null;
     this.env = null;
     this.snapshots = null;
     if (!pane) {
@@ -353,13 +356,13 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
+  /** The MCP count: the store servers it uses (but one its sandbox.yml names) and its sandbox.yml's enabled ones. */
   private async loadMcp(pane: Pane): Promise<void> {
-    if (!pane.project) return;
     try {
-      const mcp = await paneMcp(pane.id);
-      if (this.still(pane.id)) this.mcp = mcp;
+      const v = await sandboxMcpGet(pane.sandbox);
+      const used = v.effective.filter((e) => !v.conflict_ids.includes(e.id)).length;
+      if (this.still(pane.id)) this.mcp = used + v.yml.filter((y) => y.enabled).length;
     } catch (err) {
-      // No sandbox.yml (or no entry for this sandbox) is normal: show none.
       console.info(`nanosb: no MCP servers for pane ${pane.id}: ${toApiError(err).message}`);
     }
   }
@@ -496,6 +499,8 @@ export class NsbWsDrawer extends LitElement {
     this.sheet = null;
     // Snapshots may have been taken or deleted in the sheet.
     if (was === "snapshots" && this.pane) void this.loadSnapshots(this.pane);
+    // MCP servers may have been applied in the sheet.
+    if (was === "mcp" && this.pane) void this.loadMcp(this.pane);
   }
 
   // ── render ──────────────────────────────────────────────────────────────
@@ -563,7 +568,7 @@ export class NsbWsDrawer extends LitElement {
       </div>
       ${this.renderMeters()}
       <div class="counts">
-        ${this.renderCount("env", "Env", this.env ? envCount(this.env) : null)} ${this.renderCount("mcp", "MCP", this.mcp.length)}
+        ${this.renderCount("env", "Env", this.env ? envCount(this.env) : null)} ${this.renderCount("mcp", "MCP", this.mcp)}
         ${this.has("snapshots") ? this.renderCount("snapshots", "Snapshots", this.snapshots) : nothing}
       </div>
     </section>`;
@@ -654,17 +659,10 @@ export class NsbWsDrawer extends LitElement {
             : html`<p class="note">This sandbox's environment could not be read.</p>`
           : nothing}
       </nsb-sheet>
-      <nsb-sheet class="mcp-sheet" heading="MCP servers" sub="${pane.sandbox} · from sandbox.yml" .open=${s === "mcp"} @close=${() => this.closeSheet()}>
-        ${this.mcp.length === 0
-          ? html`<p class="note">None in sandbox.yml.</p>`
-          : html`<div class="mcp">
-              ${this.mcp.map(
-                (m) => html`<div>
-                  <span>${m.name}</span><span class="cmd" title=${m.command}>${m.command}</span>
-                  <nsb-chip tone=${m.enabled ? "ok" : "neutral"}>${m.enabled ? "enabled" : "disabled"}</nsb-chip>
-                </div>`
-              )}
-            </div>`}
+      <nsb-sheet class="mcp-sheet" heading="MCP servers" sub="${pane.sandbox} · changes apply after a restart" .open=${s === "mcp"} @close=${() => this.closeSheet()}>
+        ${createFailed(pane)
+          ? html`<p class="note">This sandbox was not created.</p>`
+          : html`<nsb-sandbox-mcp variant="drawer" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${s === "mcp"}></nsb-sandbox-mcp>`}
       </nsb-sheet>
       ${this.has("snapshots")
         ? html`<nsb-sheet class="snapshots" heading="Snapshots" sub=${pane.sandbox} .open=${s === "snapshots"} @close=${() => this.closeSheet()}>

@@ -10,6 +10,7 @@ import "./nsb-images";
 import "./nsb-secrets";
 import "./nsb-environment";
 import "./nsb-skills";
+import "./nsb-mcp";
 import "./nsb-settings";
 
 /** What the shell hands the non-Workspace pages. */
@@ -51,6 +52,8 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
       return html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`;
     case "skills":
       return html`<nsb-skills></nsb-skills>`;
+    case "mcp":
+      return html`<nsb-mcp></nsb-mcp>`;
     case "settings":
       return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
   }

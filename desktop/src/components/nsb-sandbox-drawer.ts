@@ -17,6 +17,7 @@ import "./nsb-drawer-files";
 import "./nsb-drawer-logs";
 import type { NsbDrawerLogs } from "./nsb-drawer-logs";
 import "./nsb-drawer-snapshots";
+import "./nsb-sandbox-mcp";
 import "./nsb-sandbox-skills";
 
 /** Detail of `nsb-open-terminal`: the sandbox to open a terminal in. */
@@ -473,6 +474,8 @@ export class NsbSandboxDrawer extends LitElement {
         return html`<nsb-drawer-env .sandbox=${row.name}></nsb-drawer-env>`;
       case "skills":
         return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state}></nsb-sandbox-skills>`;
+      case "mcp":
+        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state}></nsb-sandbox-mcp>`;
     }
   }
 

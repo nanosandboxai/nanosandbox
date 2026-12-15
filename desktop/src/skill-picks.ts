@@ -26,8 +26,11 @@ export const UNSUPPORTED_AGENT = "This agent can't use skills yet";
 /** A sandbox the app did not create: its skill files are read-only. */
 export const SET_BY_SANDBOX_YML = "Set by sandbox.yml";
 
+/** What the pick rules read of a store entry (a skill, or an MCP server: `mcp-picks.ts`). */
+export type PickEntry = Pick<SkillEntry, "id" | "default">;
+
 /** The ids a sandbox with `picks` uses: the picked, and every default it does not exclude. */
-export function effectiveSkillIds(skills: readonly SkillEntry[], picks: EntryPicks): Set<string> {
+export function effectiveSkillIds(skills: readonly PickEntry[], picks: EntryPicks): Set<string> {
   return new Set(skills.filter((s) => picks.picked.includes(s.id) || (s.default && !picks.excluded.includes(s.id))).map((s) => s.id));
 }
 
@@ -36,7 +39,7 @@ export function effectiveSkillIds(skills: readonly SkillEntry[], picks: EntryPic
  * `excluded` and unticked by putting it there (and dropping a pick of it);
  * any other skill goes in or out of `picked`. Unknown ids change nothing.
  */
-export function tickSkill(skills: readonly SkillEntry[], picks: EntryPicks, id: string, on: boolean): EntryPicks {
+export function tickSkill(skills: readonly PickEntry[], picks: EntryPicks, id: string, on: boolean): EntryPicks {
   const s = skills.find((x) => x.id === id);
   if (!s) return picks;
   const picked = picks.picked.filter((p) => p !== id);
@@ -46,7 +49,7 @@ export function tickSkill(skills: readonly SkillEntry[], picks: EntryPicks, id: 
 }
 
 /** The skills `staged` ticks differently from `saved` (ids). */
-export function stagedIds(skills: readonly SkillEntry[], saved: EntryPicks, staged: EntryPicks): string[] {
+export function stagedIds(skills: readonly PickEntry[], saved: EntryPicks, staged: EntryPicks): string[] {
   const a = effectiveSkillIds(skills, saved);
   const b = effectiveSkillIds(skills, staged);
   return skills.filter((s) => a.has(s.id) !== b.has(s.id)).map((s) => s.id);

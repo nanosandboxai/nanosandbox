@@ -805,7 +805,7 @@ describe("layout in titled groups (phase 3)", () => {
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
     const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
-    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills"]);
+    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills", "MCP servers"]);
     const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
     expect(ids("agent")).toEqual(["model"]);
     expect(ids("project")).toEqual(["project", "project-mode", "branch"]);

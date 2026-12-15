@@ -186,7 +186,10 @@ test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
   // The MCP chip opens its sheet.
   await summary.locator(".counts").getByRole("button", { name: /^MCP/ }).click();
   await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
-  await expect(drawer.locator("nsb-sheet.mcp-sheet .mcp")).toContainText("context7");
+  // The sandbox's MCP servers: the store's (github, a default) and its sandbox.yml's (fs, read-only).
+  const picker = drawer.locator("nsb-sheet.mcp-sheet nsb-mcp-picker");
+  await expect(picker.locator(".it[data-id]")).toContainText(["github"]);
+  await expect(picker.locator(".it.yml")).toContainText("fs");
 });
 
 // Narrow panel (< 300 px): the actions bar shows icons only, each named.

@@ -166,7 +166,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     const el = await mountDrawer(ALL, { started_at_ms: null });
     await settle(el);
     const tabs = [...(el.shadowRoot?.querySelectorAll(".dtabs button") ?? [])].map((b) => b.textContent?.trim());
-    expect(tabs).toEqual(["Overview", "Logs", "Files", "Snapshots", "Env", "Skills"]);
+    expect(tabs).toEqual(["Overview", "Logs", "Files", "Snapshots", "Env", "Skills", "MCP"]);
     expect(text(el)).toMatchSnapshot("overview");
 
     const logs = await showTab(el, "Logs");
@@ -191,7 +191,7 @@ describe("nsb-sandbox-drawer tabs", () => {
     const el = await mountDrawer(["lifecycle", "fs"]);
     const tabs = [...(el.shadowRoot?.querySelectorAll(".dtabs button") ?? [])].map((b) => b.textContent?.trim());
     // Env is the app's own list: it needs no runtime capability.
-    expect(tabs).toEqual(["Overview", "Files", "Env", "Skills"]);
+    expect(tabs).toEqual(["Overview", "Files", "Env", "Skills", "MCP"]);
     const buttons = [...(el.shadowRoot?.querySelectorAll(".actions .btn") ?? [])].map((b) => b.textContent?.trim());
     expect(buttons).toEqual(["Pause", "Kill"]);
     expect(text(el)).not.toContain("Recent logs");

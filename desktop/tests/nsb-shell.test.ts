@@ -462,14 +462,14 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  // Sketch `tpl-rail`: six items, a spacer, Settings; coral bar on the active
+  // Sketch `tpl-rail`: eight items, a spacer, Settings; coral bar on the active
   // one; the Sandboxes badge counts running sandboxes.
   it("rail_has_the_sketch_items_and_badge", async () => {
     boot.next = bootstrapFixture();
     const el = await mount();
     const rail = el.shadowRoot?.querySelector("nsb-rail");
     const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
-    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Skills", "Settings"]);
+    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Environment", "Skills", "MCP servers", "Settings"]);
     expect(items[0]?.className).toBe("on");
     expect(rail?.shadowRoot?.querySelector(".sp")).not.toBeNull();
     expect(items.every((b) => b.querySelector("svg"))).toBe(true);

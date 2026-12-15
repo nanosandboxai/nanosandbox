@@ -21,6 +21,7 @@ export function defaultSettings(): Settings {
     env: { entries: [] },
     secrets: { entries: [] },
     skills: { entries: [], catalogs: [] },
+    mcp: { entries: [], catalogs: [] },
     terminal: { font_size: 12, scrollback: 5000, cursor_style: "block", cursor_blink: true },
     appearance: { theme: "dark", default_layout: "tabs", theme_migrated: false },
     shortcuts: {}

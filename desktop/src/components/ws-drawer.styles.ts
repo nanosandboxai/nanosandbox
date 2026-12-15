@@ -286,29 +286,5 @@ export const wsDrawerStyles = css`
   nsb-sheet.snapshots {
     --sheet-width: min(520px, 92vw);
   }
-  .mcp {
-    display: flex;
-    flex-direction: column;
-  }
-  .mcp > div {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 0;
-    border-top: 1px solid var(--border-subtle);
-    font-size: 12.5px;
-    min-width: 0;
-  }
-  .mcp > div:first-child {
-    border-top: 0;
-  }
-  .mcp .cmd {
-    font: 11.5px var(--mono);
-    color: var(--text-muted);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-    flex: 1;
-  }
+
 `;
