@@ -112,6 +112,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             Some("none") => NetworkScope::None,
             Some("group") => NetworkScope::Group,
             Some("public") => NetworkScope::Public,
+            Some("private") => NetworkScope::Private,
             Some("any") | None => NetworkScope::Any,
             Some(other) => anyhow::bail!("unknown network scope '{other}'"),
         },
@@ -308,6 +309,28 @@ mod tests {
 
     fn spec(json: &str) -> SandboxSpec {
         serde_json::from_str(json).expect("valid spec json")
+    }
+
+    #[test]
+    fn spec_to_config_maps_every_network_scope() {
+        for (name, want) in [
+            ("none", NetworkScope::None),
+            ("group", NetworkScope::Group),
+            ("public", NetworkScope::Public),
+            ("private", NetworkScope::Private),
+            ("any", NetworkScope::Any),
+        ] {
+            let cfg = spec_to_config(&spec(&format!(
+                r#"{{"name":"t","image":"alpine","network":{{"enabled":true,"scope":"{name}"}}}}"#
+            )))
+            .unwrap();
+            assert_eq!(cfg.network.scope, want, "{name}");
+        }
+        let err = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","network":{"enabled":true,"scope":"lan"}}"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown network scope"), "{err}");
     }
 
     #[test]

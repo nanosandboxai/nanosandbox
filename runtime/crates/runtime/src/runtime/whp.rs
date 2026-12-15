@@ -90,6 +90,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The network scope gvproxy enforces for the sandbox.
+fn gvproxy_scope(scope: crate::config::NetworkScope) -> nanosb_win_net::Scope {
+    use crate::config::NetworkScope as S;
+    match scope {
+        S::Any => nanosb_win_net::Scope::Any,
+        S::Public => nanosb_win_net::Scope::Public,
+        S::Private => nanosb_win_net::Scope::Private,
+        S::Group => nanosb_win_net::Scope::Group,
+        S::None => nanosb_win_net::Scope::None,
+    }
+}
+
 fn unsupported(what: &str) -> Error {
     Error::InvalidConfig(format!("{what} is not supported on Windows yet"))
 }
@@ -668,14 +680,6 @@ impl WhpRuntime {
             publish_protocol(pm)?;
         }
         dns_zones(config)?;
-        if config.network.enabled && config.network.scope != crate::config::NetworkScope::Any {
-            // gvproxy has no outbound filter; a scope it cannot enforce is an
-            // error, not a silent no-op.
-            return Err(unsupported(&format!(
-                "network scope '{:?}' (only 'any' is enforced)",
-                config.network.scope
-            )));
-        }
         let workspace = match (&config.project, config.workspace_mode) {
             (Some(p), WorkspaceMode::Isolated) => {
                 let ws = Workspace::new(p, id, &bundle)?;
@@ -853,11 +857,11 @@ impl WhpRuntime {
             let _ = gv.stop();
         }
         let gvproxy = if config.network.enabled {
-            let gv = Gvproxy::start(&GvproxyConfig::new(
-                self.deps_dir.join("gvproxy.exe"),
-                run_dir.join("net"),
-            ))
-            .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
+            let mut gv_cfg =
+                GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), run_dir.join("net"));
+            gv_cfg.scope = gvproxy_scope(config.network.scope);
+            let gv = Gvproxy::start(&gv_cfg)
+                .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
             for zone in dns_zones(&config)? {
                 gv.api().add_dns_zone(&zone).map_err(|e| {
                     Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))

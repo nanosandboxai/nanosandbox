@@ -229,3 +229,101 @@ fn dns_servers_override_the_gateway() {
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
 }
+
+/// A host server on `addr` that writes `reply` to every connection and
+/// closes it.
+fn line_server(addr: &str, reply: &'static str) -> Option<u16> {
+    let l = std::net::TcpListener::bind(addr).ok()?;
+    let port = l.local_addr().ok()?.port();
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let _ = c.write_all(reply.as_bytes());
+        }
+    });
+    Some(port)
+}
+
+/// The host's first non-loopback IPv4 address (the LAN address).
+fn lan_ipv4() -> Option<std::net::Ipv4Addr> {
+    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    match s.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// Every network scope, enforced by gvproxy on the host: what the guest
+/// reaches over TCP (host loopback, a LAN address, the internet), over UDP
+/// (a public DNS server) and through the gateway's DNS (zones, other names).
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn scopes_limit_where_the_guest_reaches() {
+    let d = start_daemon("scope");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let host_port = line_server("127.0.0.1:0", "host-ok\n").expect("host server");
+    let lan = lan_ipv4().expect("a LAN IPv4 address");
+    let lan_port = line_server(&format!("{lan}:0"), "lan-ok\n").expect("LAN server");
+    eprintln!("host server 127.0.0.1:{host_port}, LAN server {lan}:{lan_port}");
+
+    // Each probe prints its marker only when it gets through. A blocked TCP
+    // connection is reset at once; a blocked UDP query times out.
+    let probes = format!(
+        "nc -w 5 192.168.127.254 {host_port} </dev/null 2>/dev/null | grep -q host-ok && echo HOST;\
+         nc -w 5 {lan} {lan_port} </dev/null 2>/dev/null | grep -q lan-ok && echo LAN;\
+         printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' | nc -w 8 1.1.1.1 80 2>/dev/null | grep -q '^HTTP/' && echo INET_TCP;\
+         nslookup -timeout=3 -retry=1 example.com 1.1.1.1 2>/dev/null | grep -q 'Name:' && echo INET_UDP;\
+         nslookup example.com 2>/dev/null | grep -q 'Name:' && echo DNS_UPSTREAM;\
+         nslookup db.nanosb.test 2>/dev/null | grep -q 10.1.2.3 && echo DNS_ZONE;\
+         true"
+    );
+    let all = [
+        "HOST",
+        "LAN",
+        "INET_TCP",
+        "INET_UDP",
+        "DNS_UPSTREAM",
+        "DNS_ZONE",
+    ];
+    let cases: [(&str, &[&str]); 5] = [
+        ("any", &all),
+        (
+            "public",
+            &["INET_TCP", "INET_UDP", "DNS_UPSTREAM", "DNS_ZONE"],
+        ),
+        ("private", &["HOST", "LAN", "DNS_UPSTREAM", "DNS_ZONE"]),
+        ("group", &["HOST", "DNS_ZONE"]),
+        ("none", &["DNS_ZONE"]),
+    ];
+    let mut failures = Vec::new();
+    for (scope, want) in cases {
+        let mut net = NetworkSpec {
+            scope: Some(scope.into()),
+            ..NetworkSpec::default()
+        };
+        net.dns_zones
+            .insert("db.nanosb.test".into(), "10.1.2.3".into());
+        let sb = client
+            .create_with(
+                SandboxBuilder::new(image())
+                    .name(format!("wscope-{scope}-{}", std::process::id()))
+                    .memory_mb(512)
+                    .network(net),
+            )
+            .unwrap_or_else(|e| panic!("create with scope {scope}: {e}"));
+        let (code, out, err) = sh(&sb, &probes);
+        assert_eq!(code, 0, "{scope}: {out}\n{err}");
+        let got: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|m| out.lines().any(|l| l == *m))
+            .collect();
+        eprintln!("scope {scope}: reaches {got:?}");
+        if got != want {
+            failures.push(format!("scope {scope}: reaches {got:?}, want {want:?}"));
+        }
+        sb.stop(true).unwrap();
+        sb.remove(true).unwrap();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

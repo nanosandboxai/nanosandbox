@@ -503,7 +503,7 @@ impl SandboxConfigBuilder {
         self
     }
 
-    /// Set the TSI network scope (for libkrun direct FFI backend)
+    /// Set where the sandbox's outbound traffic may go (see [`NetworkScope`])
     pub fn network_scope(mut self, scope: NetworkScope) -> Self {
         self.config.network.scope = scope;
         self
@@ -783,8 +783,7 @@ pub struct NetworkConfig {
     #[serde(default = "default_network_mode")]
     pub mode: NetworkMode,
 
-    /// TSI network scope (used by libkrun direct FFI backend)
-    /// Controls what network destinations the VM can reach.
+    /// Where the sandbox's outbound traffic may go (see [`NetworkScope`]).
     #[serde(default = "default_network_scope")]
     pub scope: NetworkScope,
 
@@ -1238,25 +1237,28 @@ pub enum NetworkMode {
 
 /// TSI Network Scope for libkrun
 ///
-/// Controls the level of network access the VM has when using
-/// TSI (Transparent Socket Impersonation) via direct libkrun FFI.
+/// Where the sandbox's outbound traffic may go. "Local networks" are host
+/// loopback, private (RFC 1918), shared (RFC 6598) and link-local addresses.
 ///
-/// libkrun enables TSI networking by default (when no explicit network
-/// device is added). This enum allows configuring the desired scope
-/// for future use with `krun_add_vsock` TSI feature flags.
+/// Windows enforces every scope on the host, in gvproxy, out of the guest's
+/// reach. The libkrun driver on macOS and Linux does not enforce a scope yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkScope {
-    /// No outbound network access
+    /// No outbound traffic. DNS answers only the sandbox's DNS zones.
     None,
 
-    /// Local group only
+    /// The host's loopback only: host services and the ports other sandboxes
+    /// publish. DNS answers only the sandbox's DNS zones.
     Group,
 
-    /// Public internet access
+    /// The internet only: no host loopback, no local networks.
     Public,
 
-    /// Full access including localhost - recommended default
+    /// The host and local networks only: no internet.
+    Private,
+
+    /// Everything, including the host's loopback - the default
     #[default]
     Any,
 }

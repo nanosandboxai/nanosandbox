@@ -45,7 +45,19 @@ Each release (`vX.Y.Z`) carries, next to the macOS and Linux assets:
 | `install.ps1`, `uninstall.ps1` | The per-user installer, also inside the zip |
 | `*.sha256`, `checksums-windows-amd64.sha256`, `checksums.sha256` | SHA-256 checksums |
 
-### With install.ps1
+### One line
+
+In a terminal, as your normal user (no admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.ps1 | iex"
+```
+
+This downloads `nanosb-windows-amd64.zip` from the latest release, checks it
+against its published `.sha256`, then installs it as below. Set
+`$env:NANOSB_VERSION = 'X.Y.Z'` first to install a given release.
+
+### With install.ps1 and a downloaded zip
 
 In PowerShell, as your normal user:
 
@@ -63,6 +75,8 @@ powershell -ExecutionPolicy Bypass -File install.ps1 -Source .\nanosb-windows-am
 
 `install.ps1`:
 
+- without `-Source`, downloads the release zip (the latest, or `-Version` /
+  `$env:NANOSB_VERSION`) and refuses it if it does not match its `.sha256`;
 - verifies every file against `SHA256SUMS` and refuses a modified zip before
   copying anything;
 - copies `bin\` to `%USERPROFILE%\.nanosandbox\bin` (or `$env:NANOSB_HOME\bin`)
@@ -162,8 +176,25 @@ Details and the measured behaviour: [`plans/windows-workspaces.md`](plans/window
 
 Outbound traffic, DNS zones and DNS overrides, TCP/UDP publish and OAuth
 callback forwarding work as on the other platforms through `gvproxy.exe`.
-Published ports bind `127.0.0.1` only. A network `scope` other than `any`
-returns an `unsupported` error on Windows.
+Published ports bind `127.0.0.1` only.
+
+`network.scope` limits where the sandbox's outbound traffic may go. gvproxy
+enforces it on the host, so nothing inside the guest can lift it. "Local
+networks" are host loopback, private (RFC 1918), shared (RFC 6598) and
+link-local addresses.
+
+| `scope` | Host loopback | Local networks | Internet | DNS through the gateway |
+|---|---|---|---|---|
+| `any` (default) | yes | yes | yes | all names |
+| `public` | no | no | yes | all names |
+| `private` | yes | yes | no | all names |
+| `group` | yes | no | no | the sandbox's DNS zones only |
+| `none` | no | no | no | the sandbox's DNS zones only |
+
+The guest reaches the host's loopback at `192.168.127.254`, which includes the
+ports other sandboxes publish. A blocked TCP connection is reset; a blocked
+UDP datagram or ping is dropped. Published ports and port forwards into the
+sandbox work in every scope.
 
 ### Docker in the sandbox
 
