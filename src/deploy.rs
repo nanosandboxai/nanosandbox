@@ -8,9 +8,10 @@
 use crate::supervisor::client::SupervisorClient;
 
 pub use nanosb_host::deploy::{
-    exec_agent_path, extract_boot_env, guest_bin_dir, prepare_supervisor_spawn, stage_exec_agent,
-    wait_for_exec_channel, wait_for_running, Origin, SupervisorSpawn, EXEC_VSOCK_PORT,
-    SUPERVISOR_START_TIMEOUT_SECS,
+    ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
+    plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
+    wait_for_running, wire_docker, wire_exec_agent, DockerWiring, Origin, SupervisorSpawn,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT, SUPERVISOR_START_TIMEOUT_SECS,
 };
 
 pub use nanosb_host::agent::{
@@ -129,6 +130,41 @@ pub use nanosb_host::apply::sha256_hex;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_respawns_only_when_the_request_was_not_delivered() {
+        use nanosb_client::Error;
+        use nanosb_protocol::{ErrorCode, ProtocolError};
+        use std::io::{Error as IoError, ErrorKind};
+
+        // Not delivered / not supported: respawn.
+        assert!(restart_should_respawn(&Error::connect("no socket")));
+        assert!(restart_should_respawn(&Error::Unsupported(
+            "restart".into()
+        )));
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::new(ErrorCode::Unsupported, "restart")
+        )));
+        assert!(restart_should_respawn(&Error::Io(IoError::from(
+            ErrorKind::BrokenPipe
+        ))));
+
+        // Delivered: the in-place restart may still be running.
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
+        }
+        for code in [
+            ErrorCode::InvalidState,
+            ErrorCode::Internal,
+            ErrorCode::Timeout,
+        ] {
+            assert!(!restart_should_respawn(&Error::Protocol(
+                ProtocolError::new(code, "x")
+            )));
+        }
+        assert!(!restart_should_respawn(&Error::unexpected("frame")));
+        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
+    }
 
     fn cfg_with_env(env: &[(&str, &str)]) -> String {
         let mut c = runtime::config::SandboxConfig::builder()
@@ -289,7 +325,7 @@ pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
     let mut env: Vec<(String, String)> = Vec::new();
     if origin.source == "cli" {
         for path in &origin.env_files {
-            env.extend(parse_env_vars(&[], &[path.clone()])?);
+            env.extend(parse_env_vars(&[], std::slice::from_ref(path))?);
         }
         let mut missing: Vec<String> = Vec::new();
         for key in &origin.env_keys {
@@ -317,6 +353,27 @@ pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
     Ok(Some(
         serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
     ))
+}
+
+/// Whether `nanosb restart` should fall back to [`restart_sandbox`] (force-stop
+/// and respawn the supervisor) after the protocol `restart` failed with `err`.
+///
+/// Only when the request could not have been acted on: the endpoint could not
+/// be dialed, the connection broke, or the build does not support `restart`.
+/// A delivered request whose ack failed (protocol error, unexpected frame, or a
+/// read timeout) may still be restarting in place, so respawning would race a
+/// second, concurrent restart; the error is reported instead.
+pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
+    use nanosb_client::Error;
+    match err {
+        Error::Connect(_) | Error::Unsupported(_) => true,
+        Error::Protocol(p) => p.code == nanosb_protocol::ErrorCode::Unsupported,
+        Error::Io(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        Error::Unexpected(_) | Error::Timeout(_) => false,
+    }
 }
 
 /// Start (or restart) a stopped sandbox from its persisted `deploy.json`.
@@ -412,5 +469,62 @@ pub fn restart_sandbox(
             anyhow::bail!("timed out waiting for sandbox to start");
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Render a guest Docker daemon status for `nanosb describe` / `list`.
+pub fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
+    use nanosb_protocol::DockerState;
+    let state = match docker.state {
+        DockerState::Starting => "starting",
+        DockerState::Ready => "ready",
+        DockerState::Restarting => "restarting",
+        DockerState::Failed => "failed",
+        DockerState::Stopped => "stopped",
+    };
+    match &docker.error {
+        Some(err) => format!("{state} ({err})"),
+        None => state.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod docker_status_tests {
+    use super::format_docker_status;
+    use nanosb_protocol::{DockerState, DockerStatus};
+
+    fn status(state: DockerState, error: Option<&str>) -> DockerStatus {
+        DockerStatus {
+            state,
+            error: error.map(String::from),
+            restarts: 0,
+            updated_ms: 0,
+        }
+    }
+
+    #[test]
+    fn formats_every_state_without_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting"),
+            (DockerState::Ready, "ready"),
+            (DockerState::Restarting, "restarting"),
+            (DockerState::Failed, "failed"),
+            (DockerState::Stopped, "stopped"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, None)), want);
+        }
+    }
+
+    #[test]
+    fn formats_every_state_with_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting (x)"),
+            (DockerState::Ready, "ready (x)"),
+            (DockerState::Restarting, "restarting (x)"),
+            (DockerState::Failed, "failed (x)"),
+            (DockerState::Stopped, "stopped (x)"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, Some("x"))), want);
+        }
     }
 }

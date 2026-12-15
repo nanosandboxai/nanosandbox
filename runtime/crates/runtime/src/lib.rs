@@ -44,6 +44,8 @@ pub mod boot_progress;
 pub use runtime_config as config;
 pub mod error;
 pub mod exec;
+mod exec_frame;
+pub mod firmware;
 pub mod image;
 pub mod oci;
 pub mod registry;

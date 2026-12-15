@@ -242,6 +242,8 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
                 exit_code: state.exit_code,
                 started_at: Some(state.started_at),
                 config_hash: Some(state.config_hash),
+                // dockerd starts after the guest does: none while starting.
+                docker: None,
             }
         }
         Request::Stop { force, .. } | Request::Remove { force, .. } => {

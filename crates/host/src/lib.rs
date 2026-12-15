@@ -17,3 +17,8 @@ pub mod lock;
 pub mod mounts;
 pub mod spec;
 pub mod supervisor;
+
+/// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`
+/// (`deploy` and `apply` tests).
+#[cfg(test)]
+pub(crate) static GUEST_BIN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

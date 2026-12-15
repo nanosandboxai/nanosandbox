@@ -33,8 +33,43 @@ fi
 
 # ── Temp directory for test artifacts ───────────────────────────────
 TEST_TMPDIR="$(mktemp -d)"
-cleanup_tmpdir() { rm -rf "$TEST_TMPDIR"; }
+cleanup_tmpdir() {
+  if [[ -n "${TEST_TMPDIR:-}" && -d "$TEST_TMPDIR" ]]; then
+    rm -rf "$TEST_TMPDIR"
+  fi
+}
 trap cleanup_tmpdir EXIT
+
+# ── Scratch home for destructive suites ─────────────────────────────
+# Suites that prune or remove state (cache, cleanup) MUST call this before
+# their first nanosb call. It points HOME and NANOSB_HOME at one directory
+# inside TEST_TMPDIR (removed by the EXIT trap) and cds there, so neither the
+# NANOSB_HOME-aware paths nor the ~-based ones (project clones) can reach the
+# developer's real ~/.nanosandbox. REAL_HOME keeps the original for read-only
+# before/after checks.
+use_scratch_home() {
+  # Keep a relative NANOSB path working after the cd below.
+  if [[ "$NANOSB" == */* && "$NANOSB" != /* ]]; then
+    NANOSB="$PWD/$NANOSB"
+  fi
+  REAL_HOME="$HOME"
+  export HOME="$TEST_TMPDIR/home"
+  export NANOSB_HOME="$HOME/.nanosandbox"
+  mkdir -p "$NANOSB_HOME"
+  cd "$HOME"
+}
+
+# Abort unless NANOSB_HOME and HOME are the scratch home from use_scratch_home.
+# Call right before anything destructive.
+require_scratch_home() {
+  case "${NANOSB_HOME:-}|${HOME:-}" in
+    "$TEST_TMPDIR"/*"|$TEST_TMPDIR"/*) ;;
+    *)
+      echo -e "${RED}ERROR: refusing a destructive test outside the scratch home (NANOSB_HOME='${NANOSB_HOME:-}', HOME='${HOME:-}')${RESET}"
+      exit 1
+      ;;
+  esac
+}
 
 # ── Test lifecycle ──────────────────────────────────────────────────
 

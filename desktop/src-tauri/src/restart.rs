@@ -237,6 +237,7 @@ mod tests {
             supervisor_pid: None,
             boot: None,
             failure: None,
+            exec_ready: false,
         }
     }
 

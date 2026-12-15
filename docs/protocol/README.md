@@ -27,6 +27,11 @@ implementation is the frozen `crates/protocol` crate; these documents mirror it.
   `ttl_seconds`→`timeout_secs`, `command[]`→`command`+`command_args`,
   `working_dir`→`workdir`).
 
+- **[`exec-channel.md`](exec-channel.md)** — the private host ↔ in-guest
+  exec-agent channel: v1 length-prefixed JSON, the negotiated v2 binary
+  framing, persistent PTY sessions with replay, limits and the compatibility
+  matrix.
+
 ## Related
 
 - Epic: [`docs/epics/epic-1-multi-language-sdk.md`](../epics/epic-1-multi-language-sdk.md)

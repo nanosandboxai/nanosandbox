@@ -317,6 +317,7 @@ mod tests {
                 ],
                 env: HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         )]);
         let ws = tempfile::tempdir().unwrap();
@@ -465,6 +466,7 @@ mod tests {
                 args: vec!["mcp-server-fetch".to_string()],
                 env: std::collections::HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         let dir = tempfile::tempdir().unwrap();
@@ -618,6 +620,7 @@ mod tests {
                 args: vec![],
                 env: std::collections::HashMap::new(),
                 enabled: true,
+                ..Default::default()
             },
         );
         let r = resolved_or_default(&config);

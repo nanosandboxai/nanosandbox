@@ -3,7 +3,7 @@
 /// Estimate the inner dimensions (cols, rows) the active agent panel will get
 /// given the terminal size and sidebar state.
 ///
-/// Used to allocate the SSH PTY at the correct size before the first
+/// Used to allocate the agent PTY at the correct size before the first
 /// render cycle, avoiding the resize race where init commands would be
 /// sent at 80×24 while the panel is actually narrower.
 pub fn estimate_panel_inner_size(term_cols: u16, term_rows: u16, has_sidebar: bool) -> (u16, u16) {

@@ -38,14 +38,24 @@ pub struct ExecRequest {
     /// Initial PTY size when `tty` is set.
     #[serde(default)]
     pub rows: u16,
+    /// Run as the sandbox's workload user (`/.nanosb_user.json`) instead of
+    /// the agent's own identity. Only a root agent can drop; otherwise no-op.
+    #[serde(default)]
+    pub workload_user: bool,
 }
 
 /// Host -> guest: control an in-flight session (sent as a subsequent frame).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecControl {
-    /// Write bytes to the process stdin.
-    Stdin { data: String },
+    /// Write bytes to the process stdin. `data_b64`, when present, carries the
+    /// exact bytes (input that is not valid UTF-8); `data` is then a lossy
+    /// copy for agents that predate the field (TTY-6 #294).
+    Stdin {
+        data: String,
+        #[serde(default)]
+        data_b64: Option<String>,
+    },
     /// Close the process stdin (signal EOF to the child).
     StdinClose,
     /// Send a POSIX signal number to the process.

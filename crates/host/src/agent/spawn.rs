@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::deploy::{extract_boot_env, stage_exec_agent, Origin, SupervisorSpawn, EXEC_VSOCK_PORT};
+use crate::deploy::{
+    extract_boot_env, stage_exec_agent, wire_docker, Origin, SupervisorSpawn, EXEC_AGENT_IDLE_ARG,
+    EXEC_VSOCK_PORT,
+};
 
 /// The supervisor executable used when the caller does not supply one:
 /// `NANOSB_BINARY_PATH` when set and non-empty, else the current executable.
@@ -217,10 +220,7 @@ pub fn prepare_agent_spawn(
             .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
         let exec_sock = sandbox_dir.join("exec.sock");
         let _ = std::fs::remove_file(&exec_sock);
-        rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-        rc.vsock_port = Some(EXEC_VSOCK_PORT);
-        rc.command = Some(guest_path);
-        rc.command_args = vec![EXEC_VSOCK_PORT.to_string()];
+        wire_interactive_exec(&mut rc, guest_path, &exec_sock);
         exec_agent_mount = Some(runtime_config::ExtraMount {
             tag: "agent".to_string(),
             host_path: agent_dir.to_string_lossy().to_string(),
@@ -228,6 +228,15 @@ pub fn prepare_agent_spawn(
             readonly: false,
         });
         interactive_exec = Some((program, args));
+    }
+
+    // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
+    // data disk and, when the exec agent is not already PID 1 (interactive),
+    // stages it resident so it can bootstrap dockerd.
+    if let Some(mount) = wire_docker(&mut rc, sandbox_dir)
+        .map_err(|e| anyhow::anyhow!("Failed to set up Docker: {}", e))?
+    {
+        exec_agent_mount = Some(mount);
     }
 
     let config_json = serde_json::to_string(&rc)
@@ -258,6 +267,27 @@ pub fn prepare_agent_spawn(
         exec_pty: interactive_exec
             .map(|(program, args)| (sandbox_dir.join("exec.sock"), program, args)),
     })
+}
+
+/// Wire the runtime config for interactive mode: bridge the exec vsock socket
+/// and launch the exec agent. With Docker the agent runs resident (root, started
+/// by init before the drop to the sandbox user) with an idle workload; otherwise
+/// it is PID 1 serving on the vsock port.
+pub fn wire_interactive_exec(
+    rc: &mut runtime_config::SandboxConfig,
+    guest_path: String,
+    exec_sock: &Path,
+) {
+    rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    rc.vsock_port = Some(EXEC_VSOCK_PORT);
+    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+        rc.exec_agent = Some(guest_path.clone());
+        rc.command = Some(guest_path);
+        rc.command_args = vec![EXEC_AGENT_IDLE_ARG.to_string()];
+    } else {
+        rc.command = Some(guest_path);
+        rc.command_args = vec![EXEC_VSOCK_PORT.to_string()];
+    }
 }
 
 #[cfg(test)]

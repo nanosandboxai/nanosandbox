@@ -16,9 +16,10 @@ use crate::deploy::{extract_boot_env, Origin, SupervisorSpawn, SUPERVISOR_START_
 use crate::supervisor::client::SupervisorClient;
 use crate::supervisor::SandboxState;
 
-/// How long a stopped sandbox gets to reach a terminal state before the
-/// apply goes on anyway (as `nanosb apply`).
-pub const STOP_WAIT_SECS: u64 = 20;
+/// How long a stopped sandbox gets to reach a terminal state; one still
+/// running then is not recreated. The supervisor's `GRACEFUL_STOP_WAIT`:
+/// the worst-case dockerd drain (25 s) plus the normal stop time (20 s).
+pub const STOP_WAIT_SECS: u64 = 45;
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
 pub fn sha256_hex(data: &str) -> String {
@@ -314,6 +315,10 @@ pub struct ApplyPlan {
     pub boot_env_json: String,
     pub extra_mounts_json: String,
     pub action: ApplyAction,
+    /// The Docker wiring planned into `rc` ([`crate::deploy::plan_docker`]);
+    /// its files are created only right before a spawn
+    /// ([`crate::deploy::materialize_docker`]).
+    pub docker: crate::deploy::DockerWiring,
     /// The sandbox's supervisor was alive when planned.
     pub running: bool,
     /// [`recorded_hash`] of `config_json` and the env under the sandbox's
@@ -328,14 +333,23 @@ pub fn plan_apply(
     sandbox_dir: &Path,
     force: bool,
 ) -> anyhow::Result<ApplyPlan> {
-    let (plan, rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
+    let (plan, mut rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
+    let mut extra_mounts = crate::agent::extra_mounts_from_plan(&plan);
+    // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
+    // reports the same action as a real apply.
+    let docker = crate::deploy::plan_docker(&mut rc, sandbox_dir)?;
+    if let Some(agent_mount) = docker.agent_mount.clone() {
+        // The guest init aborts the extra-mount loop on the first failure;
+        // `/agent` always resolves, so mount it first.
+        extra_mounts.insert(0, agent_mount);
+    }
     let config_json_full = serde_json::to_string(&rc)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
     // What the supervisor records for this config_json and env.
     let salt = read_env_salt(sandbox_dir);
     let desired_hash = recorded_hash(&config_json, &rc.env, salt.as_ref());
     let (desired_cfg, desired_env) = split_recorded(&desired_hash);
-    let extra_mounts_json = serde_json::to_string(&crate::agent::extra_mounts_from_plan(&plan))?;
+    let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
@@ -369,6 +383,7 @@ pub fn plan_apply(
         boot_env_json,
         extra_mounts_json,
         action,
+        docker,
         running,
         desired_hash,
     })
@@ -400,9 +415,14 @@ pub struct SupervisorBackend {
 impl ApplyBackend for SupervisorBackend {
     fn stop(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
         let client = SupervisorClient::at(dir.to_path_buf());
-        let stopped = client.stop(true).map_err(|e| anyhow::anyhow!("{}", e));
+        client.stop(true).map_err(|e| anyhow::anyhow!("{}", e))?;
         wait_stopped(&client, STOP_WAIT_SECS);
-        stopped
+        // Never stage files or respawn over a live VM: that would unlink its
+        // exec socket and rewrite its agent.
+        if client.is_running() {
+            anyhow::bail!("sandbox is still running after {STOP_WAIT_SECS}s; not recreating it");
+        }
+        Ok(())
     }
 
     fn materialize(&self, dir: &Path, plan: &sandbox::deploy::DeployPlan) -> anyhow::Result<()> {
@@ -503,6 +523,8 @@ pub fn apply_planned(
     if p.action != ApplyAction::Started {
         backend.materialize(&p.sandbox_dir, &p.plan).map_err(fail)?;
     }
+    // No VM runs now (stopped above, or never started).
+    crate::deploy::materialize_docker(&p.rc, &p.sandbox_dir, &p.docker).map_err(fail)?;
     let origin = Origin::manifest(
         Some(manifest_path.to_string()),
         p.rc.env.keys().cloned().collect(),

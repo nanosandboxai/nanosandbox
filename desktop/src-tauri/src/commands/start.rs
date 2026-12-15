@@ -303,6 +303,7 @@ mod tests {
                 phase: "guest".into(),
                 reason: r.into(),
             }),
+            exec_ready: false,
         }
     }
 

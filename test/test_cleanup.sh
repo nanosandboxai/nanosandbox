@@ -3,8 +3,15 @@
 #
 # Docs covered:
 #   - cli/commands.md (cleanup section — "nanosb cleanup [--project PATH]")
+#
+# `cleanup` removes project clones under ~/.nanosandbox/clones (for the current
+# directory by default), so the suite runs from, and against, a scratch
+# HOME/NANOSB_HOME (see use_scratch_home in lib.sh).
 
 source "$(dirname "$0")/lib.sh"
+
+use_scratch_home
+require_scratch_home
 
 print_suite_header "Cleanup Command"
 

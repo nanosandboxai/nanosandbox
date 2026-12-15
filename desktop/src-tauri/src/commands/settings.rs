@@ -250,11 +250,12 @@ mod tests {
         let put = |dir: &str, bytes: usize| {
             let d = home.path().join(dir);
             std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("f"), vec![0u8; bytes]).unwrap();
+            // Whole 4 KiB blocks of data: sizes count allocated bytes.
+            std::fs::write(d.join("f"), vec![1u8; bytes]).unwrap();
         };
-        put("images", 3000);
-        put("sandboxes", 1000);
-        put("clones", 2000);
+        put("images", 12288);
+        put("sandboxes", 4096);
+        put("clones", 8192);
         std::fs::create_dir_all(home.path().join("desktop")).unwrap();
         let s = storage(home.path(), Some(42));
         let cats: Vec<(&str, u64)> = s
@@ -264,9 +265,9 @@ mod tests {
             .collect();
         assert_eq!(
             cats,
-            vec![("images", 3000), ("clones", 2000), ("sandboxes", 1000)]
+            vec![("images", 12288), ("clones", 8192), ("sandboxes", 4096)]
         );
-        assert_eq!(s.total_bytes, 6000);
+        assert_eq!(s.total_bytes, 24576);
         assert_eq!(s.disk_free_bytes, Some(42));
         let empty = storage(&home.path().join("nope"), None);
         assert!(empty.categories.is_empty());

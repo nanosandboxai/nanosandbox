@@ -266,6 +266,7 @@ mod tests {
                 bytes_total: None,
             }),
             failure: None,
+            exec_ready: false,
         }
     }
 

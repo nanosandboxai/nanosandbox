@@ -44,6 +44,7 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         supervisor_pid: None,
         boot: None,
         failure: None,
+        exec_ready: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
@@ -433,4 +434,76 @@ fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
     c.skills = vec!["tdd".to_string()];
     let ok = resolve_agent_configs(Some(&registry), vec![("s".into(), c)]).unwrap();
     assert!(ok[0].1.resolved_agent.is_some());
+}
+
+fn docker_config() -> sandbox::AgentSandboxConfig {
+    let mut c = config("d");
+    c.sandbox.docker = Some(runtime_config::DockerConfig {
+        enabled: true,
+        data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
+        ..Default::default()
+    });
+    c
+}
+
+/// `nanosb apply` on a running, unchanged Docker sandbox must not touch its
+/// live `exec.sock` (the libkrun listener) or the staged exec-agent the
+/// guest is executing: planning is pure, and the plan carries the Docker
+/// wiring so the hash covers it.
+#[test]
+fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("d");
+    std::fs::create_dir_all(dir.join("agent")).unwrap();
+    std::fs::write(dir.join("exec.sock"), b"live listener").unwrap();
+    std::fs::write(dir.join("agent/exec-agent"), b"running agent").unwrap();
+    let c = docker_config();
+    let first = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(first.rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+    assert!(first
+        .rc
+        .mounts
+        .iter()
+        .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+    assert!(first.docker.agent_mount.is_some());
+    assert!(first.extra_mounts_json.starts_with(r#"[{"tag":"agent""#));
+    write_state(&dir, &first.desired_hash, SandboxState::Running);
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(again.desired_hash, first.desired_hash);
+    assert_eq!(
+        std::fs::read(dir.join("exec.sock")).unwrap(),
+        b"live listener"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("agent/exec-agent")).unwrap(),
+        b"running agent"
+    );
+    assert!(!dir.join("docker-data.img").exists());
+}
+
+/// A real apply creates the Docker files only right before the spawn, and
+/// creating them does not change the plan: a later dry run plans the same
+/// hash.
+#[test]
+fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
+    let _env = crate::GUEST_BIN_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let guest_bin = root.path().join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    let dir = root.path().join("d");
+    let c = docker_config();
+    let first = plan_apply(&c, &dir, false).unwrap();
+    assert_eq!(first.action, ApplyAction::Created);
+    let fake = Fake::default();
+    let res = apply_planned(&first, "/p/sandbox.yml", &fake, false);
+    let dry = plan_apply(&c, &dir, false);
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    assert_eq!(res.unwrap(), Some(42));
+    assert!(dir.join("docker-data.img").exists());
+    assert!(dir.join("agent/exec-agent").exists());
+    assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }

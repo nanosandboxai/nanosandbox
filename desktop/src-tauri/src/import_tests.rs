@@ -71,6 +71,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         supervisor_pid: None,
         boot: None,
         failure: None,
+        exec_ready: false,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }

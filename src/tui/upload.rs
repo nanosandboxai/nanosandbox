@@ -155,6 +155,10 @@ pub async fn fs_upload(
     Ok(local_data.len() as u64)
 }
 
+/// Longest silence tolerated from the guest during an upload before it fails
+/// (a wedged agent must not hang the TUI; TTY-5 #293).
+const UPLOAD_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Upload bytes to the guest over the exec channel (never a host workspace
 /// write). The payload is base64-encoded and piped to `base64 -d` inside the
 /// guest, then stdin is closed to signal EOF. Returns the byte count.
@@ -186,7 +190,7 @@ pub fn exec_upload(sock: &Path, remote_path: &str, data: &[u8]) -> Result<u64, S
         .map_err(|e| format!("exec close stdin: {e}"))?;
     loop {
         match handle
-            .next_event(None)
+            .next_event(Some(UPLOAD_IO_TIMEOUT))
             .map_err(|e| format!("exec event: {e}"))?
         {
             Some(runtime::exec::ExecEvent::Exit { code }) => {
@@ -647,7 +651,16 @@ mod tests {
                 s.flush().unwrap();
             };
 
-            let _req = read_frame(&mut stream).expect("request frame");
+            let mut req = read_frame(&mut stream).expect("request frame");
+            if serde_json::from_slice::<serde_json::Value>(&req).unwrap()["type"] == "hello" {
+                // Answer the v2 offer like a pre-v2 guest agent.
+                write_frame(
+                    &mut stream,
+                    br#"{"type":"error","message":"missing field"}"#,
+                );
+                req = read_frame(&mut stream).expect("request frame");
+            }
+            let _ = req;
             let mut b64 = String::new();
             loop {
                 let Some(frame) = read_frame(&mut stream) else {

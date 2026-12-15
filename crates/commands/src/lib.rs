@@ -5,6 +5,7 @@
 
 /// Parsed slash command.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Exit the TUI.
     Quit,
@@ -72,7 +73,7 @@ pub enum Command {
         /// Panel target: index or name, or None to kill focused panel.
         panel: Option<String>,
     },
-    /// Reconnect SSH terminal for the focused panel.
+    /// Reconnect the focused panel's terminal.
     Reconnect,
     /// Toggle the sandbox sidebar.
     Sandboxes,
@@ -181,6 +182,7 @@ pub enum Command {
 
 /// Result of parsing a slash command.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParseResult {
     /// Successfully parsed command.
     Ok(Command),
@@ -277,7 +279,7 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
     },
     CommandHelpEntry {
         pattern: "/reconnect",
-        description: "Reconnect SSH terminal",
+        description: "Reconnect the panel's terminal",
     },
     CommandHelpEntry {
         pattern: "/branches",
@@ -544,11 +546,11 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/projects" => parse_projects(&parts),
         "/disk" => ParseResult::Ok(Command::Disk),
         "/gc" => {
-            let dry_run = parts.iter().any(|p| *p == "--dry-run");
+            let dry_run = parts.contains(&"--dry-run");
             ParseResult::Ok(Command::Gc { dry_run })
         }
         "/apply" => {
-            let force = parts.iter().any(|p| *p == "--force");
+            let force = parts.contains(&"--force");
             ParseResult::Ok(Command::Apply { force })
         }
         "/project" => {

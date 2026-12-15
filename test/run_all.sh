@@ -13,11 +13,15 @@
 #   global_flags   - Global flags across commands
 #   config         - sandbox.yml configuration parsing
 #   images         - Image listing
-#   cache          - Cache management
-#   cleanup        - Stale clone cleanup
+#   cache          - Cache management (scratch NANOSB_HOME; never prunes ~/.nanosandbox)
+#   cleanup        - Stale clone cleanup (scratch HOME/NANOSB_HOME)
 #   pull           - Image pulling (network required)
 #   ps             - Sandbox listing
 #   lifecycle      - Full sandbox lifecycle (run/exec/stop/rm)
+#   install_replace   - installers replace files with a new inode (no VM/network)
+#   netfilter_overlay - libkrunfw Docker-netfilter overlay scripts (no VM/network)
+#   apply_docker_live - `nanosb apply` of a Docker sandbox.yml (boots a real
+#                    microVM; included only when NANOSB_LIVE=1)
 
 set -euo pipefail
 
@@ -43,7 +47,14 @@ ALL_SUITES=(
   pull
   ps
   lifecycle
+  install_replace
+  netfilter_overlay
 )
+
+# Live suites boot real microVMs: opt-in only.
+if [[ "${NANOSB_LIVE:-0}" == "1" ]]; then
+  ALL_SUITES+=(apply_docker_live)
+fi
 
 # ── Parse arguments ─────────────────────────────────────────────────
 if [[ $# -gt 0 ]]; then

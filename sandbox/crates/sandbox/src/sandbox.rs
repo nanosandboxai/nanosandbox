@@ -148,21 +148,37 @@ impl Sandbox {
     }
 
     /// SSH port for connecting to the sandbox, if available.
+    #[deprecated(
+        since = "0.4.0",
+        note = "legacy runtime mode only: interactive terminals use the vsock exec channel (epic #288, TTY-10 #298)"
+    )]
     pub fn ssh_port(&self) -> Option<u16> {
         self.ssh_port
     }
 
     /// SSH host for connecting to the sandbox.
+    #[deprecated(
+        since = "0.4.0",
+        note = "legacy runtime mode only: interactive terminals use the vsock exec channel (epic #288, TTY-10 #298)"
+    )]
     pub fn ssh_host(&self) -> Option<String> {
         self.ssh_host.clone()
     }
 
     /// Path to the SSH private key for this sandbox, if available.
+    #[deprecated(
+        since = "0.4.0",
+        note = "legacy runtime mode only: interactive terminals use the vsock exec channel (epic #288, TTY-10 #298)"
+    )]
     pub fn ssh_key_path(&self) -> Option<PathBuf> {
         self.ssh_key_path.clone()
     }
 
     /// Build an SSH command string for connecting to the sandbox.
+    #[deprecated(
+        since = "0.4.0",
+        note = "legacy runtime mode only: interactive terminals use the vsock exec channel (epic #288, TTY-10 #298)"
+    )]
     pub fn ssh_command(&self) -> Option<String> {
         let port = self.ssh_port?;
         let key_path = self.ssh_key_path.as_ref()?;
@@ -350,7 +366,7 @@ impl Sandbox {
 
             // Fallback to guest_ip for non-gvproxy backends (e.g. TSI).
             if gateway_addr.is_none() {
-                if let Some(ref rt) = self.inner.runtime_ref() {
+                if let Some(rt) = self.inner.runtime_ref() {
                     if let Some(ip) = rt.guest_ip(self.inner.id()) {
                         gateway_addr = Some(format!("{}:8080", ip));
                         if self.ssh_port.is_none() {

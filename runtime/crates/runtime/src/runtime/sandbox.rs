@@ -20,9 +20,9 @@ pub struct VmSandboxPaths {
     pub rootfs: String,
     /// Declared mounts and extra mounts as `(host_path, read_only)`.
     pub mounts: Vec<(String, bool)>,
-    /// Firmware library directory: `runtime_config::firmware_dir()`
-    /// (`$NANOSB_HOME/libs`, else `~/.nanosandbox/libs`), the one the loader uses.
-    pub firmware_dir: Option<String>,
+    /// Firmware library directories (e.g. `~/.nanosandbox/libs`, plus the
+    /// resolved directory when the firmware is a symlink, as with Homebrew).
+    pub firmware_dirs: Vec<String>,
     /// Host paths that must be writable (gvproxy/vsock sockets, console log).
     pub writable_paths: Vec<String>,
 }
@@ -80,8 +80,8 @@ impl VmSandboxPaths {
             }
         }
 
-        // Firmware directory (libkrunfw dylib).
-        if let Some(dir) = &self.firmware_dir {
+        // Firmware directories (libkrunfw dylib and its symlink target dir).
+        for dir in &self.firmware_dirs {
             p.push_str(&format!("(allow file-read* (subpath \"{}\"))\n", esc(dir)));
         }
 
@@ -132,6 +132,11 @@ impl VmSandboxPaths {
             return;
         }
         let profile = self.to_seatbelt_profile();
+        // Diagnostics: `NANOSB_SEATBELT_DEBUG=1` prints the applied profile to
+        // the VM log, to debug a confinement denial.
+        if std::env::var("NANOSB_SEATBELT_DEBUG").as_deref() == Ok("1") {
+            eprintln!("nanosb-seatbelt: profile:\n{profile}");
+        }
         let c_profile =
             std::ffi::CString::new(profile).expect("seatbelt profile has no interior NUL");
         match unsafe { sandbox_init(c_profile.as_ptr(), 0, std::ptr::null_mut()) } {
@@ -169,13 +174,13 @@ impl VmSandboxPaths {
     pub fn from_parts(
         rootfs: &str,
         mounts: impl Iterator<Item = (String, bool)>,
-        firmware_dir: Option<String>,
+        firmware_dirs: Vec<String>,
         writable: impl Iterator<Item = String>,
     ) -> Self {
         Self {
             rootfs: rootfs.to_string(),
             mounts: mounts.collect(),
-            firmware_dir,
+            firmware_dirs,
             writable_paths: writable.collect(),
         }
     }
@@ -361,7 +366,7 @@ mod landlock {
             let acc = if *readonly { FS_READ } else { handled };
             let _ = add_path_rule(ruleset, p, acc);
         }
-        if let Some(dir) = &paths.firmware_dir {
+        for dir in &paths.firmware_dirs {
             let _ = add_path_rule(ruleset, dir, FS_READ);
         }
         for w in &paths.writable_paths {
@@ -390,7 +395,10 @@ mod tests {
                 ("/tmp/ws".to_string(), false),
                 ("/tmp/ro".to_string(), true),
             ],
-            firmware_dir: Some("/Users/testuser/.nanosandbox/libs".to_string()),
+            firmware_dirs: vec![
+                "/Users/testuser/.nanosandbox/libs".to_string(),
+                "/opt/homebrew/Cellar/libkrunfw/5.6.2/lib".to_string(),
+            ],
             writable_paths: vec!["/tmp/gvproxy.sock".to_string()],
         };
         let p = paths.to_seatbelt_profile();
@@ -404,6 +412,9 @@ mod tests {
         assert!(p.contains("(allow file-read* (subpath \"/tmp/ro\"))"));
         assert!(!p.contains("file-write* (subpath \"/tmp/ro\")"));
         assert!(p.contains("(allow file-read* (subpath \"/Users/testuser/.nanosandbox/libs\"))"));
+        assert!(
+            p.contains("(allow file-read* (subpath \"/opt/homebrew/Cellar/libkrunfw/5.6.2/lib\"))")
+        );
         assert!(p.contains("(allow network*)"));
     }
 }

@@ -77,6 +77,11 @@ pub struct SupervisorState {
     /// readers see no change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<StartFailure>,
+    /// True once the in-guest exec agent answered a handshake on the exec
+    /// socket (not merely once the socket exists). Additive: older state
+    /// files read as `false` (epic #288, TTY-4 #292).
+    #[serde(default)]
+    pub exec_ready: bool,
 }
 
 /// A failed start (`state.json` `failure`).
@@ -214,6 +219,7 @@ mod tests {
             supervisor_pid: Some(7),
             boot,
             failure: None,
+            exec_ready: false,
         }
     }
 

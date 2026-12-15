@@ -1059,14 +1059,17 @@ mod cli {
         Ok(vars)
     }
 
-    async fn wait_supervisor_stopped(
-        client: &crate::supervisor::client::SupervisorClient,
-        timeout_secs: u64,
-    ) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    /// Wait until the sandbox's supervisor reports a terminal state. Returns
+    /// `false` if it is still running at the deadline.
+    ///
+    /// Bounded by [`crate::supervisor::GRACEFUL_STOP_WAIT`]: callers force-stop
+    /// (which skips the dockerd drain), but a graceful stop already in flight
+    /// keeps draining and can hold the sandbox up to that bound.
+    async fn wait_supervisor_stopped(client: &crate::supervisor::client::SupervisorClient) -> bool {
+        let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
         loop {
             match client.read_state() {
-                None => return,
+                None => return true,
                 Some(state)
                     if matches!(
                         state.state,
@@ -1074,12 +1077,12 @@ mod cli {
                             | crate::supervisor::SandboxState::Error
                     ) =>
                 {
-                    return;
+                    return true;
                 }
                 _ => {}
             }
             if std::time::Instant::now() > deadline {
-                return;
+                return false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -1148,8 +1151,8 @@ mod cli {
             anyhow::bail!("manifest not found: {}", path.display());
         }
 
-        let configs =
-            sandbox::load_sandbox_files(&[path.clone()]).map_err(|e| anyhow::anyhow!("{}", e))?;
+        let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
 
         // Resolve agent definitions + skills from the registry so apply materializes
         // skill files (the TUI does the same). Fatal on unknown skill when a registry
@@ -1226,7 +1229,18 @@ mod cli {
                 let client = SupervisorClient::new(&name);
                 if client.is_running() {
                     let _ = client.stop(true);
-                    wait_supervisor_stopped(&client, 20).await;
+                    if !wait_supervisor_stopped(&client).await {
+                        any_error = true;
+                        results.push((
+                            name,
+                            "error".to_string(),
+                            format!(
+                                "still running after {}s; not deleting it",
+                                crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
+                            ),
+                        ));
+                        continue;
+                    }
                 }
                 match std::fs::remove_dir_all(&dir) {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
@@ -1277,6 +1291,11 @@ mod cli {
         let via_engine = nanosb_client::SandboxClient::local()
             .and_then(|client| client.sandbox(sandbox_id).restart());
         if let Err(e) = via_engine {
+            // Respawning while a delivered in-place restart is still running
+            // would race it, so fall back only when the request never landed.
+            if !nanosb_cli::deploy::restart_should_respawn(&e) {
+                anyhow::bail!("restart of '{}' failed: {e}", sandbox_id);
+            }
             eprintln!(
                 "note: restarting '{}' via supervisor respawn (state reset): {e}",
                 sandbox_id
@@ -1307,6 +1326,12 @@ mod cli {
             println!("Exit code: {:?}", state.exit_code);
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
+            if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_for(&dir, &state) {
+                println!(
+                    "docker: {}",
+                    nanosb_cli::deploy::format_docker_status(&docker)
+                );
+            }
         }
 
         if let Ok(raw) = std::fs::read_to_string(dir.join("config.json")) {
@@ -1345,6 +1370,7 @@ mod cli {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
         sandbox_name: &str,
         image: &str,
@@ -1544,6 +1570,7 @@ mod cli {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run(
         image: &str,
         name: Option<String>,
@@ -1897,7 +1924,7 @@ mod cli {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
                 let mut reached = false;
                 loop {
                     if let Some(state) = client.read_state() {
@@ -1917,8 +1944,9 @@ mod cli {
                 }
                 if !reached {
                     anyhow::bail!(
-                        "sandbox '{}' did not reach a terminal state within 20s; it may still be running",
-                        sandbox_id
+                        "sandbox '{}' did not reach a terminal state within {}s; it may still be running",
+                        sandbox_id,
+                        crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
                     );
                 }
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
@@ -2232,10 +2260,7 @@ mod cli {
                 if rows.is_empty() {
                     println!("No sandboxes.");
                 } else {
-                    println!(
-                        "{:<24} {:>5} {:>11}  {}",
-                        "NAME", "CPUS", "MEMORY", "STATUS"
-                    );
+                    println!("{:<24} {:>5} {:>11}  STATUS", "NAME", "CPUS", "MEMORY");
                     for (n, c, m, s) in &rows {
                         println!("{:<24} {:>5} {:>11}  {}", n, c, format!("{m} MiB"), s);
                     }

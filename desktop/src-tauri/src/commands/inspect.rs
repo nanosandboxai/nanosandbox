@@ -222,13 +222,14 @@ mod tests {
     fn disk_lists_the_state_dirs_sizes() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("sandboxes/a")).unwrap();
-        std::fs::write(root.path().join("sandboxes/a/x"), vec![0u8; 1024]).unwrap();
+        // Whole 4 KiB blocks of data: sizes count allocated bytes.
+        std::fs::write(root.path().join("sandboxes/a/x"), vec![1u8; 4096]).unwrap();
         let CommandOutcome::Table { rows, .. } = disk_table(root.path()) else {
             panic!("table")
         };
         assert_eq!(
             rows,
-            vec![vec!["sandboxes".to_string(), "1.0 KiB".to_string()]]
+            vec![vec!["sandboxes".to_string(), "4.0 KiB".to_string()]]
         );
         let CommandOutcome::Table { rows, note, .. } = disk_table(&root.path().join("none")) else {
             panic!("table")

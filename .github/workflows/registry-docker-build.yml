@@ -86,6 +86,57 @@ jobs:
           platforms: linux/amd64,linux/arm64
 
   # ===========================================================================
+  # Build the Docker-enabled base (Docker CE, compose, buildx) on top of base
+  # ===========================================================================
+  build-docker-base:
+    needs: [build-base]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      base-tag: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/docker-base
+          tags: |
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+            type=semver,pattern={{version}}
+            type=sha,prefix=
+            type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
+
+      - name: Build and push docker-base image
+        uses: docker/build-push-action@v7
+        with:
+          context: registries
+          file: registries/docker/Dockerfile.docker-base
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base:${{ needs.build-base.outputs.base-tag }}
+          cache-from: type=gha,scope=docker-base
+          cache-to: type=gha,scope=docker-base,mode=max
+          platforms: linux/amd64,linux/arm64
+
+  # ===========================================================================
   # Compute which agents to build (all, or a single one from dispatch input)
   # ===========================================================================
   setup-matrix:
@@ -95,25 +146,34 @@ jobs:
     steps:
       - name: Determine agent matrix
         id: set-agents
+        env:
+          AGENT_INPUT: ${{ inputs.agent }}
         run: |
-          if [ -n "${{ inputs.agent }}" ]; then
-            echo 'agents=["${{ inputs.agent }}"]' >> "$GITHUB_OUTPUT"
+          # Every agent is built twice: plain (on base) and `<agent>-docker`
+          # (the same Dockerfile on docker-base).
+          if [ -n "$AGENT_INPUT" ]; then
+            agents="[\"$AGENT_INPUT\"]"
           else
-            echo 'agents=["claude","goose","codex","cursor","opencode","aider","gemini","crush","oh-my-openagent","oh-my-codex","oh-my-claude"]' >> "$GITHUB_OUTPUT"
+            agents='["claude","goose","codex","cursor","opencode","aider","gemini","crush","oh-my-openagent","oh-my-codex","oh-my-claude"]'
           fi
+          matrix=$(echo "$agents" | jq -c '[.[] | (
+            {name: ., agent: ., base: "base"},
+            {name: (. + "-docker"), agent: ., base: "docker-base"}
+          )]')
+          echo "agents=$matrix" >> "$GITHUB_OUTPUT"
 
   # ===========================================================================
-  # Build per-agent images in parallel (depend on base)
+  # Build per-agent images in parallel (depend on base / docker-base)
   # ===========================================================================
   build-agent:
-    needs: [build-base, setup-matrix]
+    needs: [build-base, build-docker-base, setup-matrix]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
-        agent: ${{ fromJSON(needs.setup-matrix.outputs.agents) }}
+        include: ${{ fromJSON(needs.setup-matrix.outputs.agents) }}
       fail-fast: false
 
     steps:
@@ -149,7 +209,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.agent }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}
           tags: |
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
             type=semver,pattern={{version}}
@@ -166,7 +226,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base:${{ needs.build-base.outputs.base-tag }}
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.base }}:${{ matrix.base == 'base' && needs.build-base.outputs.base-tag || needs.build-docker-base.outputs.base-tag }}
             CLAUDE_VERSION=${{ steps.versions.outputs.claude }}
             CODEX_VERSION=${{ steps.versions.outputs.codex }}
             GEMINI_VERSION=${{ steps.versions.outputs.gemini }}
@@ -174,8 +234,8 @@ jobs:
             OMO_VERSION=${{ steps.versions.outputs.omo }}
             OMX_VERSION=${{ steps.versions.outputs.omx }}
             OMC_VERSION=${{ steps.versions.outputs.omc }}
-          cache-from: type=gha,scope=${{ matrix.agent }}
-          cache-to: type=gha,scope=${{ matrix.agent }},mode=max
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
           platforms: linux/amd64,linux/arm64
 
       # Run the just-pushed image *from the registry* (not from the local build
@@ -194,15 +254,15 @@ jobs:
             oh-my-codex) bin=omx ;;
             oh-my-claude) bin=omc ;;
           esac
-          image="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.agent }}@${{ steps.build.outputs.digest }}"
+          image="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
           echo "Pulling and running from registry: $image"
           docker pull "$image"
           docker run --rm "$image" "$bin" --version
 
       - name: Generate build summary
         run: |
-          echo "## ${{ matrix.agent }} Agent Image" >> $GITHUB_STEP_SUMMARY
-          echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.agent }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "## ${{ matrix.name }} Agent Image" >> $GITHUB_STEP_SUMMARY
+          echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}\`" >> $GITHUB_STEP_SUMMARY
           echo "**Digest:** \`${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
           echo "### Tags" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY

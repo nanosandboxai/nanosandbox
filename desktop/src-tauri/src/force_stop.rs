@@ -172,6 +172,7 @@ fn record_stopped(dir: &Path, before: &SupervisorState) -> Result<(), ApiError> 
         supervisor_pid: None,
         boot: None,
         failure: None,
+        exec_ready: false,
         ..before.clone()
     };
     let json = serde_json::to_string_pretty(&stopped)

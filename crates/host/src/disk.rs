@@ -15,7 +15,11 @@ pub const DISK_DIRS: &[(&str, &str)] = &[
     ("images", "images"),
 ];
 
-/// Sum the byte size of a directory tree (best-effort).
+/// Sum the on-disk size of a directory tree (best-effort).
+///
+/// On unix this counts allocated blocks, not the apparent length: the sparse
+/// Docker data disk (`docker-data.img`, 20 GiB apparent by default) lives in
+/// the sandbox dir and must only count what the guest has actually written.
 pub fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -28,12 +32,23 @@ pub fn dir_size(path: &Path) -> u64 {
                 if meta.is_dir() {
                     stack.push(e.path());
                 } else {
-                    total += meta.len();
+                    total += allocated_size(&meta);
                 }
             }
         }
     }
     total
+}
+
+#[cfg(unix)]
+fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+#[cfg(not(unix))]
+fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+    meta.len()
 }
 
 /// `1.5 MiB`-style size, as `/disk` prints it.
@@ -535,16 +550,35 @@ mod tests {
         assert!(project_dir.exists(), "not empty: kept");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_counts_allocated_bytes_of_sparse_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+        // 20 GiB apparent, nothing written: must not count.
+        std::fs::File::create(dir.path().join("docker-data.img"))
+            .unwrap()
+            .set_len(20 * 1024 * 1024 * 1024)
+            .unwrap();
+        std::fs::write(dir.path().join("sub/real"), vec![1u8; 64 * 1024]).unwrap();
+        let size = dir_size(dir.path());
+        assert!(size >= 64 * 1024, "{size}");
+        assert!(size < 1024 * 1024 * 1024, "{size}");
+    }
+
     #[test]
     fn usage_reports_existing_state_dirs_only() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("clones/a")).unwrap();
-        std::fs::write(root.path().join("clones/a/f"), vec![0u8; 2048]).unwrap();
+        std::fs::write(root.path().join("clones/a/f"), vec![1u8; 2048]).unwrap();
         std::fs::create_dir_all(root.path().join("images")).unwrap();
         let u = usage(root.path());
-        assert_eq!(u, vec![("clones", 2048), ("images", 0)]);
+        let f = std::fs::metadata(root.path().join("clones/a/f")).unwrap();
+        let on_disk = allocated_size(&f);
+        assert!(on_disk >= 2048, "{on_disk}");
+        assert_eq!(u, vec![("clones", on_disk), ("images", 0)]);
         assert_eq!(
-            usage_lines(&u),
+            usage_lines(&[("clones", 2048), ("images", 0)]),
             vec![
                 "nanosb state disk usage:".to_string(),
                 "  clones     2.0 KiB".to_string(),

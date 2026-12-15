@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::{PROTOCOL_VERSION, PROTOCOL_VERSION_MAX};
+
 /// A protocol capability. Clients gate optional verbs on these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +58,21 @@ pub enum Capability {
     /// registry (older helpers answer "sandbox name is required").
     /// Advertised by the helper only.
     HostVolumes,
+    /// docker-in-VM configuration surface (Epic 7 D5).
+    Docker,
+    /// docker-in-VM bridge networking support (Epic 8 Tier 2).
+    ///
+    /// Advertised when the helper's deps bundle ships a libkrunfw kernel with
+    /// the netfilter/bridge/NAT stack. Clients gate `docker.network: bridge`
+    /// on this capability; without it they must use `host`.
+    DockerBridge,
+    /// A capability this protocol version does not know (sent by a newer
+    /// helper). Deserialization maps any unrecognized string here so older
+    /// clients still complete the handshake. Never advertised, not in
+    /// [`Capability::all`], and [`HelloResponse::supports`] is always false
+    /// for it.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Capability {
@@ -81,6 +98,8 @@ impl Capability {
             Capability::Images,
             Capability::FsWriteRelay,
             Capability::HostVolumes,
+            Capability::Docker,
+            Capability::DockerBridge,
         ]
     }
 
@@ -118,6 +137,9 @@ impl Capability {
             Capability::Images => "images",
             Capability::FsWriteRelay => "fs_write_relay",
             Capability::HostVolumes => "host_volumes",
+            Capability::Docker => "docker",
+            Capability::DockerBridge => "docker_bridge",
+            Capability::Unknown => "unknown",
         }
     }
 }
@@ -158,7 +180,7 @@ impl HelloRequest {
     /// The capabilities to advertise to this client out of `offered`:
     /// everything when it opted in to unknown capabilities, else only those
     /// a 0.3.0 client knows.
-    pub fn negotiate(&self, offered: &[Capability]) -> Vec<Capability> {
+    pub fn offered_capabilities(&self, offered: &[Capability]) -> Vec<Capability> {
         offered
             .iter()
             .copied()
@@ -169,6 +191,28 @@ impl HelloRequest {
     /// Whether this client's range intersects a single server version.
     pub fn accepts(&self, server: &str) -> bool {
         version_in_range(server, &self.protocol_min, &self.protocol_max)
+    }
+
+    /// A hello for this crate's client: it speaks [`PROTOCOL_VERSION`] up to
+    /// [`PROTOCOL_VERSION_MAX`], so it works against helpers of either.
+    pub fn current(client: impl Into<String>) -> Self {
+        Self {
+            client: client.into(),
+            sdk_version: env!("CARGO_PKG_VERSION").to_string(),
+            protocol_min: PROTOCOL_VERSION.to_string(),
+            protocol_max: PROTOCOL_VERSION_MAX.to_string(),
+            // This crate's `HelloResponse` drops unknown capabilities.
+            accept_unknown_capabilities: true,
+        }
+    }
+
+    /// The protocol a helper answers with: the newest version it implements
+    /// ([`PROTOCOL_VERSION_MAX`], then [`PROTOCOL_VERSION`]) that lies in the
+    /// client's range, or `None` when the ranges do not intersect.
+    pub fn negotiate(&self) -> Option<&'static str> {
+        [PROTOCOL_VERSION_MAX, PROTOCOL_VERSION]
+            .into_iter()
+            .find(|v| self.accepts(v))
     }
 }
 
@@ -199,9 +243,27 @@ where
 }
 
 impl HelloResponse {
+    /// Whether the helper advertised `cap`. Always false for
+    /// [`Capability::Unknown`]: an unrecognized capability gates nothing.
     pub fn supports(&self, cap: Capability) -> bool {
-        self.capabilities.contains(&cap)
+        cap != Capability::Unknown && self.capabilities.contains(&cap)
     }
+}
+
+/// The capabilities a helper advertises for a `negotiated` protocol version.
+///
+/// Below 1.1.0 ([`PROTOCOL_VERSION_MAX`]) the `docker` / `docker_bridge` values
+/// are dropped: a 1.0.0 consumer parses `Capability` strictly and would fail
+/// the handshake on them. `Unknown` is never advertised.
+pub fn capabilities_for(negotiated: &str, caps: Vec<Capability>) -> Vec<Capability> {
+    let docker_ok = cmp_version(negotiated, PROTOCOL_VERSION_MAX) != std::cmp::Ordering::Less;
+    caps.into_iter()
+        .filter(|c| match c {
+            Capability::Docker | Capability::DockerBridge => docker_ok,
+            Capability::Unknown => false,
+            _ => true,
+        })
+        .collect()
 }
 
 /// Compare dotted numeric versions. Returns true when `v` is within
@@ -240,6 +302,45 @@ mod tests {
         assert_eq!(cmp_version("1.0.0", "1.0.0"), Ordering::Equal);
         assert_eq!(cmp_version("1.0.0", "1.0.1"), Ordering::Less);
         assert_eq!(cmp_version("1", "1.0.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn negotiate_picks_newest_version_in_client_range() {
+        // A 1.0.0-only peer (pre-Docker consumer, non-Rust SDKs) gets 1.0.0.
+        assert_eq!(HelloRequest::new("old", "1.0.0").negotiate(), Some("1.0.0"));
+        // This crate's client gets 1.1.0.
+        assert_eq!(
+            HelloRequest::current("new").negotiate(),
+            Some(PROTOCOL_VERSION_MAX)
+        );
+        // A peer that only speaks a future major is refused.
+        assert_eq!(HelloRequest::new("future", "2.0.0").negotiate(), None);
+        // This crate's client still works with a 1.0.0-only helper.
+        assert!(HelloRequest::current("new").accepts("1.0.0"));
+    }
+
+    #[test]
+    fn capabilities_for_drops_docker_below_1_1() {
+        let all = vec![
+            Capability::Lifecycle,
+            Capability::ExecPty,
+            Capability::Docker,
+            Capability::DockerBridge,
+            Capability::Unknown,
+        ];
+        assert_eq!(
+            capabilities_for("1.0.0", all.clone()),
+            vec![Capability::Lifecycle, Capability::ExecPty]
+        );
+        assert_eq!(
+            capabilities_for("1.1.0", all),
+            vec![
+                Capability::Lifecycle,
+                Capability::ExecPty,
+                Capability::Docker,
+                Capability::DockerBridge
+            ]
+        );
     }
 
     #[test]
@@ -310,12 +411,15 @@ mod tests {
         .unwrap();
         assert!(!old.accept_unknown_capabilities);
         let offered = [Capability::Lifecycle, Capability::Images];
-        assert_eq!(old.negotiate(&offered), vec![Capability::Lifecycle]);
+        assert_eq!(
+            old.offered_capabilities(&offered),
+            vec![Capability::Lifecycle]
+        );
 
         // Clients built from this crate opt in and see everything.
         let new = HelloRequest::new("nanosb-client", "1.0.0");
         assert!(new.accept_unknown_capabilities);
-        assert_eq!(new.negotiate(&offered), offered.to_vec());
+        assert_eq!(new.offered_capabilities(&offered), offered.to_vec());
         let wire = serde_json::to_string(&new).unwrap();
         assert!(
             wire.contains(r#""accept_unknown_capabilities":true"#),
@@ -324,14 +428,22 @@ mod tests {
 
         // Every capability a 0.3.0 client knew is still sent to it.
         for c in Capability::all() {
-            let added_after_0_3_0 = matches!(
+            // Docker / DockerBridge are newer too, but gated by the
+            // negotiated protocol version instead ([`capabilities_for`]).
+            let opt_in = matches!(
                 c,
                 Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
             );
-            assert_eq!(c.requires_opt_in(), added_after_0_3_0, "{c:?}");
+            assert_eq!(c.requires_opt_in(), opt_in, "{c:?}");
         }
         assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
         assert_eq!(Capability::HostVolumes.as_str(), "host_volumes");
+
+        // Unknown strings are tolerated (forward compatibility), never errors.
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"not_a_capability\"").unwrap(),
+            Capability::Unknown
+        );
     }
 
     #[test]
@@ -340,5 +452,45 @@ mod tests {
         for c in Capability::all() {
             assert!(seen.insert(c.as_str()), "duplicate {}", c.as_str());
         }
+    }
+
+    #[test]
+    fn unknown_capability_deserializes_to_unknown() {
+        let json = r#"{"protocol":"1.0.0","helper_version":"9.9.9",
+            "capabilities":["lifecycle","teleport","docker"]}"#;
+        let h: HelloResponse = serde_json::from_str(json).expect("tolerates unknown caps");
+        // The list drops what this version does not know (`known_capabilities`);
+        // a lone unknown string still parses as `Unknown`.
+        assert_eq!(
+            h.capabilities,
+            vec![Capability::Lifecycle, Capability::Docker]
+        );
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"teleport\"").unwrap(),
+            Capability::Unknown
+        );
+        assert!(h.supports(Capability::Lifecycle));
+        assert!(!h.supports(Capability::Unknown));
+        assert!(!Capability::all().contains(&Capability::Unknown));
+    }
+
+    #[test]
+    fn capability_docker_as_str() {
+        assert_eq!(Capability::Docker.as_str(), "docker");
+        assert!(Capability::all().contains(&Capability::Docker));
+    }
+
+    #[test]
+    fn capability_docker_bridge_as_str() {
+        assert_eq!(Capability::DockerBridge.as_str(), "docker_bridge");
+        assert!(Capability::all().contains(&Capability::DockerBridge));
+    }
+
+    #[test]
+    fn capability_docker_bridge_serde_round_trips() {
+        let json = serde_json::to_string(&Capability::DockerBridge).unwrap();
+        assert_eq!(json, "\"docker_bridge\"");
+        let back: Capability = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, Capability::DockerBridge);
     }
 }
