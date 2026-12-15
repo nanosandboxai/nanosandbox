@@ -2449,11 +2449,13 @@ pane), then one row per conversation from `pane_sessions` (`SessionList`:
 `sessions` newest first, at most 200; `current`; `supported`): its title
 (one line, at most 80 characters; *Untitled* without one), a *Current* chip
 on the one the pane runs (best effort: the id it resumed, else the newest
-once it continued, else the newest changed since a new one started), the
+in the store's order; the app never compares its clock with the store's), the
 time ("3 min ago", "yesterday", "Dec 3") and the message count when the
 store keeps one, and **Resume** at the row's right end (off on the current
 one). It loads with skeleton rows and says "No saved conversations in this
-sandbox yet." when there are none. Resume closes the sheet and reopens the
+sandbox yet." when there are none, or "Couldn't read the agent's saved
+conversations. Try again." when its store could not be read (`SessionList.readable`
+false). Resume closes the sheet and reopens the
 terminal on that conversation (a stopped pane: starts its sandbox on it).
 Titles are your own text: the app shows them and never logs them.
 

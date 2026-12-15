@@ -41,7 +41,8 @@ const LIST: SessionList = {
     { id: "s-old", title: "Untitled", updated_ms: Date.now() - 2 * DAY, messages: null }
   ],
   current: "s-new",
-  supported: true
+  supported: true,
+  readable: true
 };
 
 async function mount(over: Partial<NsbConversations> = {}): Promise<NsbConversations> {
@@ -117,14 +118,19 @@ describe("nsb-conversations", () => {
   });
 
   it("says_when_there_are_none_or_the_agent_cannot_resume_or_the_read_failed", async () => {
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: true }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: true, readable: true }) });
     let el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet."));
     el.remove();
     clearIpc();
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: false }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: false, readable: true }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("This agent can't open a saved conversation."));
+    el.remove();
+    clearIpc();
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: true, readable: false }) });
+    el = await mount();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved conversations. Try again."));
     el.remove();
     clearIpc();
     stubIpc({

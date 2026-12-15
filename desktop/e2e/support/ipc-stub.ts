@@ -663,9 +663,9 @@ class StubBackend {
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, supported: false };
+    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true };
     const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now());
-    return { sessions, current: sessions.length > 0 ? (this.current.get(id) ?? sessions[0].id) : null, supported: true };
+    return { sessions, current: sessions.length > 0 ? (this.current.get(id) ?? sessions[0].id) : null, supported: true, readable: true };
   }
 
   /** `pane_resume_session` (and `pane_start` `sessionId`): the id must be one the stub lists. */
