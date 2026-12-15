@@ -267,11 +267,12 @@ fn scopes_limit_where_the_guest_reaches() {
     eprintln!("host server 127.0.0.1:{host_port}, LAN server {lan}:{lan_port}");
 
     // Each probe prints its marker only when it gets through. A blocked TCP
-    // connection is reset at once; a blocked UDP query times out.
+    // connection is reset at once; a blocked UDP query times out. busybox nc
+    // quits when its input ends, so the HTTP probe keeps it open for the reply.
     let probes = format!(
         "nc -w 5 192.168.127.254 {host_port} </dev/null 2>/dev/null | grep -q host-ok && echo HOST;\
          nc -w 5 {lan} {lan_port} </dev/null 2>/dev/null | grep -q lan-ok && echo LAN;\
-         printf 'HEAD / HTTP/1.0\\r\\n\\r\\n' | nc -w 8 1.1.1.1 80 2>/dev/null | grep -q '^HTTP/' && echo INET_TCP;\
+         (printf 'HEAD / HTTP/1.0\\r\\n\\r\\n'; sleep 4) | nc -w 8 1.1.1.1 80 2>/dev/null | grep -q '^HTTP/' && echo INET_TCP;\
          nslookup -timeout=3 -retry=1 example.com 1.1.1.1 2>/dev/null | grep -q 'Name:' && echo INET_UDP;\
          nslookup example.com 2>/dev/null | grep -q 'Name:' && echo DNS_UPSTREAM;\
          nslookup db.nanosb.test 2>/dev/null | grep -q 10.1.2.3 && echo DNS_ZONE;\
