@@ -43,13 +43,13 @@ guest `exec-agent`, then codesigns the binary on macOS.
 
 ### Windows
 
-Download `nanosb-windows-amd64.zip` and `install.ps1` from the release, then as your normal user:
+As your normal user (no admin):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1 -Source .\nanosb-windows-amd64.zip
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.ps1 | iex"
 ```
 
-This verifies the zip against its `SHA256SUMS`, installs into `%USERPROFILE%\.nanosandbox\bin`, adds
+This downloads `nanosb-windows-amd64.zip` from the latest release, verifies it against its `.sha256` and its `SHA256SUMS`, installs into `%USERPROFILE%\.nanosandbox\bin`, adds
 it to the user `PATH`, checks the machine (`nanosb-win-setup check`) and offers to turn on the Windows
 Hypervisor Platform. Requirements, workspace-mode and Docker differences, and troubleshooting:
 [`docs/windows.md`](docs/windows.md).
@@ -370,7 +370,7 @@ sandboxes:
     network:
       enabled: true
       mode: tsi             # tsi (default) | bridge
-      scope: public         # public (default) | private
+      scope: any            # any (default) | public | private | group | none
       ports: ["8080:80"]
       dns: ["1.1.1.1"]
     docker:
