@@ -218,8 +218,10 @@ Creating or editing something opens a dialog (`nsb-dialog`, short) or a sheet
 
 A button that acts on a list or table (*Add catalog*, *Add skills*, *New
 conversation*) sits on the title's line above it, at the right end: in a
-sheet the kit's `actions` slot (before Close), in a page the page head, in
-a panel or drawer section its heading row. Never a button row under the list
+sheet the kit's `actions` slot (before Close), under tabs the kit tabs'
+`actions` slot (the tabs' line), in a page the page head, in a panel or
+drawer section its heading row. An empty list gets one line of help, not a
+note plus an empty state. Never a button row under the list
 items. A sheet's `footer` holds only the buttons of its form (Cancel / Save).
 
 ## Icons

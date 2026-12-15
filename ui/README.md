@@ -64,7 +64,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`). |
 | `nsb-menu` | Row actions and overflow (`…`) lists anchored to a button. |
 | `nsb-sheet` | Forms and detail that need more room than a dialog, page still in view (side or bottom). Slot `actions` puts list buttons (Add …) on the heading's line; `footer` holds the form's buttons. |
-| `nsb-tabs` | Switching between views of one thing (a sandbox's Overview / Logs / Files). |
+| `nsb-tabs` | Switching between views of one thing (a sandbox's Overview / Logs / Files). Slot `actions` puts the shown panel's buttons on the tabs' line. |
 | `nsb-nav-list` / `nsb-nav-item` | Places in the app: the main rail (`variant="rail"`) and the Settings sidebar. |
 | `nsb-table` | Lists of records with columns, selection and row actions (sandboxes, images). |
 

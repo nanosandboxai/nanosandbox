@@ -30,6 +30,18 @@ describe("nsb-tabs", () => {
     expect(tabs[0].hasAttribute("aria-controls")).toBe(false);
   });
 
+  it("puts actions on the tabs' line, after the tab list, not as a panel", async () => {
+    const el = await mount("nsb-tabs", (t) => {
+      t.tabs = TABS;
+      t.value = "logs";
+      t.innerHTML = `<button slot="actions" id="go">Choose file</button>`;
+    });
+    const bar = part(el, ".bar");
+    expect(bar.firstElementChild?.getAttribute("role")).toBe("tablist");
+    expect(part<HTMLSlotElement>(el, ".bar .actions slot[name=actions]").assignedElements()[0]?.id).toBe("go");
+    expect(parts(el, '[role="tabpanel"]')).toHaveLength(0);
+  });
+
   it("← → move and select (wrapping, skipping disabled), Home/End; change carries the value", async () => {
     const el = await mount("nsb-tabs", (t) => {
       t.tabs = TABS;

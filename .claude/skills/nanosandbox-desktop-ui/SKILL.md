@@ -98,8 +98,10 @@ inline above a list.
 **List buttons sit on the title's line.** A button that acts on a list or
 table (*Add catalog*, *Add skills*, *New conversation*) goes on the same
 line as the title above it, at the right end: in a sheet the kit's
-`actions` slot (before Close), in a page the page head, in a panel or
-drawer section its heading row. Never a button row under the list items,
+`actions` slot (before Close), under tabs the kit tabs' `actions` slot
+(the tabs' line), in a page the page head, in a panel or drawer section
+its heading row. One line of help per empty list, not a note plus an
+empty state. Never a button row under the list items,
 where it moves as the list grows. A sheet's `footer` is only for the
 buttons of the form it holds (Cancel / Save).
 

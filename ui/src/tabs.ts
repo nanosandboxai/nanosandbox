@@ -22,7 +22,9 @@ export interface TabItem {
  * (wrapping, skipping disabled), Home/End; only the selected tab is in the
  * tab order. role=tablist / tab with aria-selected and aria-controls; each
  * tab's panel is the element slotted as `slot="<value>"` (role=tabpanel,
- * only the selected one shown). Fires `change` with `{ value }`.
+ * only the selected one shown). Slot `actions`: buttons for the shown
+ * panel's list, on the tabs' line at its right end. Fires `change` with
+ * `{ value }`.
  */
 export class NsbTabs extends LitElement {
   static properties = {
@@ -48,11 +50,25 @@ export class NsbTabs extends LitElement {
       :host([hidden]) {
         display: none;
       }
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        border-bottom: 1px solid var(--_border-subtle);
+      }
       [role="tablist"] {
         position: relative;
         display: flex;
         gap: 4px;
-        border-bottom: 1px solid var(--_border-subtle);
+        flex: 1;
+        min-width: 0;
+        align-self: stretch;
+      }
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 0;
       }
       [role="tab"] {
         all: unset;
@@ -153,8 +169,8 @@ export class NsbTabs extends LitElement {
   render() {
     const sel = this.tabs.findIndex((t) => t.value === this.value);
     const focusable = sel >= 0 ? sel : this.tabs.findIndex((t) => !t.disabled);
-    const panels = [...this.children].some((c) => c.slot);
-    return html`<div role="tablist" part="tablist" aria-label=${this.label || nothing}>
+    const panels = [...this.children].some((c) => c.slot && c.slot !== "actions");
+    return html`<div class="bar" part="bar"><div role="tablist" part="tablist" aria-label=${this.label || nothing}>
         <span class="ind" part="indicator"></span>
         ${this.tabs.map(
           (t, i) =>
@@ -173,7 +189,7 @@ export class NsbTabs extends LitElement {
               ${t.label}${t.count !== undefined ? html`<span class="count">${t.count}</span>` : nothing}
             </button>`
         )}
-      </div>
+      </div><div class="actions"><slot name="actions"></slot></div></div>
       ${panels
         ? this.tabs.map(
             (t, i) =>
