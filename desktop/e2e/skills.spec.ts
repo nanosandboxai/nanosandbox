@@ -22,7 +22,9 @@ async function tickThree(view: Locator): Promise<Locator> {
   await item("catalog:acme/brainstorming").click();
   await item("catalog:public/docx").click();
   await sheet.getByRole("tab", { name: /Import/ }).click();
-  await expect(sheet).toContainText("Only SKILL.md is used");
+  await expect(sheet).toContainText("Only SKILL.md is imported.");
+  // The Import buttons sit on the tabs' line.
+  await expect(sheet.locator('nsb-tabs > nsb-button.choose-file[slot="actions"]')).toHaveCount(1);
   await sheet.getByRole("button", { name: "Choose folder" }).click();
   await expect(sheet.locator(`.item[data-key="file:${STUB_FOLDER}/broken/SKILL.md"]`)).toContainText("SKILL.md has no frontmatter");
   await expect(item(`file:${STUB_FOLDER}/broken/SKILL.md`)).toHaveAttribute("disabled", "");

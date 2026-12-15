@@ -1322,8 +1322,8 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   All sources or one; each row has its source chip, the same name in two
   sources is two rows; a row the store has says *Installed* and has no
   tick; when a source could not be fetched, "Catalog from <date> — offline"
-  above the cached rows) and **Import** (*Choose file* / *Choose folder*,
-  then `skills_import_scan`: each `SKILL.md` found, one that can't be
+  above the cached rows) and **Import** (*Choose file* / *Choose folder* on
+  the tabs' line (the kit tabs' `actions` slot), then `skills_import_scan`: each `SKILL.md` found, one that can't be
   imported shows why and has no tick; only `SKILL.md` is used). Ticks are
   kept across tabs and searches; the footer button says *Add skill*,
   *Add N skills*, and is off at 0. Add sends one `skills_add` call and shows

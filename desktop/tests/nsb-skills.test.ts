@@ -145,7 +145,9 @@ describe("nsb-skill-add-sheet", () => {
     const bad = q(el, '.item[data-key="file:/x/bad/SKILL.md"]')!;
     expect(bad.textContent).toContain("No frontmatter");
     expect(bad.querySelector("nsb-checkbox")!.hasAttribute("disabled")).toBe(true);
-    expect(text(el)).toContain("Only SKILL.md is used");
+    // One label only: the empty-state help is gone once files are listed.
+    expect(text(el)).not.toContain("Only SKILL.md is imported");
+    expect(el.shadowRoot!.querySelector("nsb-tabs > nsb-button.choose-file[slot=actions]")).not.toBeNull();
   });
 
   it("filters_the_catalog_by_source_and_shows_each_rows_source", async () => {

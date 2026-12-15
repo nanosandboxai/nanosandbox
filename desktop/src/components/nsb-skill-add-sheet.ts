@@ -129,12 +129,6 @@ export class NsbSkillAddSheet extends LitElement {
       .note.offline {
         color: var(--warn);
       }
-      .actions {
-        display: flex;
-        gap: 8px;
-        justify-content: flex-end;
-        padding: 8px 0 0;
-      }
       .list {
         display: flex;
         flex-direction: column;
@@ -349,14 +343,14 @@ export class NsbSkillAddSheet extends LitElement {
   }
 
   private renderImport() {
-    return html`<div class="actions">
-        <nsb-button size="sm" class="choose-file" ?disabled=${this.scanning} @click=${() => void this.choose(false)}>Choose file</nsb-button>
-        <nsb-button size="sm" class="choose-folder" ?disabled=${this.scanning} @click=${() => void this.choose(true)}>Choose folder</nsb-button>
-      </div>
-      <div class="note">Only SKILL.md is used: other files next to it are not imported.</div>
-      ${this.scanning
-        ? html`<div class="loading"><nsb-progress circular size="16" label="Reading the skills"></nsb-progress></div>`
-        : this.renderList(this.rows("import"), "Choose a SKILL.md file, or a folder with one skill per sub-folder.")}`;
+    if (this.scanning) return html`<div class="loading"><nsb-progress circular size="16" label="Reading the skills"></nsb-progress></div>`;
+    return this.renderList(this.rows("import"), "Choose a SKILL.md, or a folder with one skill per sub-folder. Only SKILL.md is imported.");
+  }
+
+  /** The Import tab's buttons, on the tabs' line. */
+  private renderImportActions() {
+    return html`<nsb-button slot="actions" size="sm" class="choose-file" ?disabled=${this.scanning} @click=${() => void this.choose(false)}>Choose file</nsb-button>
+      <nsb-button slot="actions" size="sm" class="choose-folder" ?disabled=${this.scanning} @click=${() => void this.choose(true)}>Choose folder</nsb-button>`;
   }
 
   private renderTab() {
@@ -381,6 +375,7 @@ export class NsbSkillAddSheet extends LitElement {
                 @input=${(e: CustomEvent<ValueDetail>) => (this.query = e.detail.value)}
               ></nsb-text-field>
               <nsb-tabs label="Add skills from" .tabs=${tabs} .value=${this.tab} @change=${(e: CustomEvent<ValueDetail>) => this.tabChanged(e)}>
+                ${this.tab === "import" ? this.renderImportActions() : nothing}
                 <div slot=${this.tab}>${this.renderTab()}</div>
               </nsb-tabs>
             </div>`
