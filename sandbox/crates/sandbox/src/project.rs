@@ -2432,7 +2432,7 @@ impl ProjectMount {
                     let clone_path = clone_base.join(&repo.relative_path);
                     let on = clone_branch(&clone_path);
                     if on.as_deref() != Some(base_branch.as_str()) {
-                        let now = on.map_or_else(|| "a detached HEAD".to_string(), |b| b);
+                        let now = on.unwrap_or_else(|| "a detached HEAD".to_string());
                         warn!(
                             "create_source_branch_and_fetch: not synced: the clone is on {} instead of {} (repo={})",
                             now,
