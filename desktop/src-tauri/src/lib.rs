@@ -18,6 +18,7 @@ pub mod helper_stop;
 pub mod import;
 pub mod keychain_migrate;
 pub mod keys;
+pub mod mcp_catalog;
 pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
@@ -269,6 +270,15 @@ pub fn run() {
             commands::mcp::sandbox_mcp_get,
             commands::mcp::sandbox_mcp_save_picks,
             commands::mcp::sandbox_mcp_apply,
+            commands::mcp::mcp_catalog,
+            commands::mcp::mcp_catalogs,
+            commands::mcp::mcp_catalog_save,
+            commands::mcp::mcp_catalog_set_enabled,
+            commands::mcp::mcp_catalog_delete,
+            commands::mcp::mcp_add,
+            commands::mcp::mcp_import_scan,
+            commands::mcp::mcp_import_locations,
+            commands::mcp::mcp_test,
             commands::env::store_list,
             commands::env::store_save,
             commands::env::store_delete,

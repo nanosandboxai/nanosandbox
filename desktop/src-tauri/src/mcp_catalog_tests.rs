@@ -1,0 +1,551 @@
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+use super::*;
+use crate::keys::{MemoryStore, SecretStore};
+use crate::mcp_store::McpItem;
+
+/// A request as the test server read it.
+#[derive(Debug, Clone)]
+struct Req {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Req {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// What the handler answers: a whole response, or (SSE) an open stream fed
+/// from a channel.
+enum Resp {
+    Full(u16, Vec<(String, String)>, String),
+    Stream(Receiver<String>),
+}
+
+type Handler = Arc<dyn Fn(&Req) -> Resp + Send + Sync>;
+
+fn read_req(stream: &mut std::net::TcpStream) -> Option<Req> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let mut line = String::new();
+    reader.read_line(&mut line).ok()?;
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).ok()?;
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    let len: usize = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(0);
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).ok()?;
+    Some(Req {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
+}
+
+/// Serve `handler` on localhost; returns the base URL.
+fn serve(handler: Handler) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let handler = handler.clone();
+            std::thread::spawn(move || {
+                let Some(req) = read_req(&mut stream) else {
+                    return;
+                };
+                match handler(&req) {
+                    Resp::Full(status, headers, body) => {
+                        let mut head = format!(
+                            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+                            body.len()
+                        );
+                        for (k, v) in headers {
+                            head.push_str(&format!("{k}: {v}\r\n"));
+                        }
+                        let _ = write!(stream, "{head}\r\n{body}");
+                    }
+                    Resp::Stream(rx) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.flush();
+                        for chunk in rx {
+                            if stream.write_all(chunk.as_bytes()).is_err() {
+                                return;
+                            }
+                            let _ = stream.flush();
+                        }
+                    }
+                }
+            });
+        }
+    });
+    base
+}
+
+fn json_resp(body: Value) -> Resp {
+    Resp::Full(
+        200,
+        vec![("Content-Type".into(), "application/json".into())],
+        body.to_string(),
+    )
+}
+
+fn registry_page() -> Value {
+    json!({
+        "servers": [
+            {"server": {
+                "name": "io.github.acme/weather",
+                "description": "Weather tools",
+                "title": "Weather",
+                "version": "1.2.0",
+                "remotes": [{"type": "streamable-http", "url": "https://w.example/mcp",
+                    "headers": [{"name": "Authorization", "isSecret": true, "isRequired": true,
+                                 "description": "Bearer token"}]}],
+                "packages": [{"registryType": "npm", "identifier": "@acme/weather",
+                    "version": "1.2.0", "transport": {"type": "stdio"},
+                    "environmentVariables": [{"name": "WEATHER_KEY", "isSecret": true, "isRequired": true},
+                                             {"name": "UNITS", "default": "metric"}]}]
+            }, "_meta": {"io.modelcontextprotocol.registry/official": {"isLatest": true}}},
+            {"server": {
+                "name": "io.github.acme/py.tool",
+                "description": "A Python tool",
+                "version": "0.3",
+                "packages": [{"registryType": "pypi", "identifier": "acme-tool", "version": "0.3",
+                    "transport": {"type": "stdio"},
+                    "packageArguments": [{"type": "named", "name": "--root", "value": "/work"}]},
+                    {"registryType": "oci", "identifier": "ghcr.io/acme/tool", "version": "0.3",
+                    "transport": {"type": "stdio"}},
+                    {"registryType": "mcpb", "identifier": "https://x/y.mcpb",
+                    "transport": {"type": "stdio"}}]
+            }},
+            {"server": {"name": "io.github.acme/legacy", "description": "SSE only",
+                "remotes": [{"type": "sse", "url": "https://l.example/sse"}]}}
+        ],
+        "metadata": {"nextCursor": null, "count": 3}
+    })
+}
+
+fn registry(seen: Arc<Mutex<Vec<String>>>) -> String {
+    serve(Arc::new(move |r: &Req| {
+        seen.lock().unwrap().push(r.path.clone());
+        if !r.path.starts_with("/v0.1/servers?") {
+            return Resp::Full(404, vec![], String::new());
+        }
+        if r.path.contains("search=") {
+            return json_resp(json!({"servers": [registry_page()["servers"][2]], "metadata": {}}));
+        }
+        json_resp(registry_page())
+    }))
+}
+
+#[test]
+fn registry_page_becomes_catalog_options() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let base = registry(seen.clone());
+    let (items, next) = fetch_page(&base, "official", "Official", None, 100).unwrap();
+    assert_eq!(next, None);
+    assert_eq!(items.len(), 3);
+    assert!(seen.lock().unwrap()[0].contains("version=latest&limit=100"));
+
+    let w = &items[0];
+    assert_eq!(w.server, "io.github.acme/weather");
+    assert_eq!(w.title, "Weather");
+    assert_eq!(w.options.len(), 2);
+    let remote = &w.options[0];
+    assert_eq!(remote.label, "Remote");
+    assert!(remote.needs_input);
+    assert_eq!(remote.input.name, "weather");
+    assert_eq!(remote.notes["Authorization"], "Bearer token");
+    match &remote.input.transport {
+        McpTransportInput::Http { url, headers } => {
+            assert_eq!(url, "https://w.example/mcp");
+            assert!(headers[0].secret);
+            assert_eq!(headers[0].value, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    match &w.options[1].input.transport {
+        McpTransportInput::Stdio { command, args, env } => {
+            assert_eq!(command, "npx");
+            assert_eq!(
+                args,
+                &vec!["-y".to_string(), "@acme/weather@1.2.0".to_string()]
+            );
+            assert!(env[0].secret);
+            assert_eq!(env[1].value.as_deref(), Some("metric"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let py = &items[1];
+    assert_eq!(py.options[0].input.name, "py-tool");
+    assert_eq!(
+        py.options.len(),
+        2,
+        "mcpb without a runtime hint is skipped"
+    );
+    match &py.options[0].input.transport {
+        McpTransportInput::Stdio { command, args, .. } => {
+            assert_eq!(command, "uvx");
+            assert_eq!(args, &vec!["acme-tool==0.3", "--root", "/work"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    match &py.options[1].input.transport {
+        McpTransportInput::Stdio { command, args, .. } => {
+            assert_eq!(command, "docker");
+            assert_eq!(args.last().unwrap(), "ghcr.io/acme/tool:0.3");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!py.options[0].needs_input);
+    assert_eq!(items[2].options[0].label, "Remote (SSE)");
+}
+
+#[test]
+fn catalog_caches_the_first_page_and_searches_live() {
+    let home = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let base = registry(seen.clone());
+    let rows = vec![SourceRow {
+        id: "official".into(),
+        name: "Official".into(),
+        url: base.clone(),
+        enabled: true,
+        builtin: true,
+    }];
+    let installed = vec![McpEntry {
+        id: "0123456789abcdef".into(),
+        name: "weather".into(),
+        source: McpSource::Catalog {
+            catalog: "official".into(),
+            server: "io.github.acme/weather".into(),
+            version: None,
+        },
+        ..Default::default()
+    }];
+    let list = catalog(home.path(), &rows, &installed, "", false, 1_000);
+    assert_eq!(list.items.len(), 3);
+    assert!(!list.offline);
+    assert_eq!(list.fetched_ms, 1_000);
+    assert_eq!(
+        list.items[0].installed_id.as_deref(),
+        Some("0123456789abcdef")
+    );
+    // Fresh: no fetch.
+    catalog(home.path(), &rows, &installed, "", false, 2_000);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    // A search asks the registry.
+    let found = catalog(home.path(), &rows, &installed, "legacy", false, 2_000);
+    assert_eq!(found.items.len(), 1);
+    assert!(seen.lock().unwrap()[1].contains("search=legacy"));
+    assert_eq!(
+        catalog_entries(home.path(), &rows)[0].count,
+        Some(3),
+        "the Catalogs sheet counts the cached page"
+    );
+}
+
+#[test]
+fn unreachable_catalog_uses_the_cache_and_says_offline() {
+    let home = tempfile::tempdir().unwrap();
+    let base = registry(Arc::new(Mutex::new(Vec::new())));
+    let mut rows = vec![SourceRow {
+        id: "official".into(),
+        name: "Official".into(),
+        url: base,
+        enabled: true,
+        builtin: true,
+    }];
+    catalog(home.path(), &rows, &[], "", false, 1_000);
+    rows[0].url = crate::commands::skills::tests::dead_url();
+    let list = catalog(home.path(), &rows, &[], "", true, 2_000);
+    assert!(list.offline);
+    assert_eq!(list.items.len(), 3);
+    assert_eq!(list.errors.len(), 1);
+    // A search while offline filters the cached page.
+    let list = catalog(home.path(), &rows, &[], "python", false, 2_000);
+    assert_eq!(list.items.len(), 1);
+    assert_eq!(list.items[0].server, "io.github.acme/py.tool");
+    let entry = &catalog_entries(home.path(), &rows)[0];
+    assert!(entry.last_error.is_some());
+    // A switched-off catalog lists nothing.
+    rows[0].enabled = false;
+    assert!(catalog(home.path(), &rows, &[], "", false, 3_000)
+        .items
+        .is_empty());
+}
+
+#[test]
+fn not_a_registry_is_an_error() {
+    let base = serve(Arc::new(|_r: &Req| json_resp(json!(["not", "a", "page"]))));
+    let e = fetch_page(&base, "x", "X", None, 1).unwrap_err();
+    assert!(e.contains("MCP registry list"), "{e}");
+    let base = serve(Arc::new(|_r: &Req| Resp::Full(500, vec![], String::new())));
+    assert!(fetch_page(&base, "x", "X", None, 1)
+        .unwrap_err()
+        .contains("HTTP 500"));
+    assert_eq!(
+        servers_url("https://r.example/"),
+        "https://r.example/v0.1/servers"
+    );
+    assert_eq!(
+        servers_url("https://r.example/v0/servers"),
+        "https://r.example/v0/servers"
+    );
+}
+
+#[test]
+fn store_names_from_registry_names() {
+    assert_eq!(store_name("io.github.x/weather"), "weather");
+    assert_eq!(store_name("io.github.x/my.server"), "my-server");
+    assert_eq!(store_name("x/_hidden"), "hidden");
+    assert_eq!(store_name("x/..."), "server");
+}
+
+#[test]
+fn import_reads_each_tool_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("claude_desktop_config.json");
+    std::fs::write(
+        &claude,
+        r#"{"mcpServers": {
+            "github": {"command": "npx", "args": ["-y", "@x/gh"], "env": {"GITHUB_TOKEN": "ghp_1", "LOG": "1"}},
+            "linear": {"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer z"}},
+            "old": {"type": "sse", "url": "https://o.example/sse"},
+            "bad name": {"command": "x"},
+            "empty": {}
+        }}"#,
+    )
+    .unwrap();
+    let store = vec![McpEntry {
+        id: "0123456789abcdef".into(),
+        name: "old".into(),
+        ..Default::default()
+    }];
+    let found = import_scan(&claude, &store).unwrap();
+    let by = |n: &str| found.iter().find(|c| c.input.name == n).unwrap();
+    assert_eq!(found.len(), 5);
+    let gh = by("github");
+    assert_eq!(gh.error, None);
+    match &gh.input.transport {
+        McpTransportInput::Stdio { env, .. } => {
+            assert!(env.iter().find(|i| i.key == "GITHUB_TOKEN").unwrap().secret);
+            assert!(!env.iter().find(|i| i.key == "LOG").unwrap().secret);
+        }
+        other => panic!("{other:?}"),
+    }
+    match &by("linear").input.transport {
+        McpTransportInput::Http { headers, .. } => assert!(headers[0].secret),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(by("old").error.as_deref(), Some("Already installed: old"));
+    assert!(by("bad name")
+        .error
+        .as_deref()
+        .unwrap()
+        .starts_with("Name:"));
+    assert!(by("empty").error.as_deref().unwrap().contains("no command"));
+
+    let codex = dir.path().join("config.toml");
+    std::fs::write(
+        &codex,
+        "model = \"x\"\n[mcp_servers.fs]\ncommand = \"mcp-fs\"\nargs = [\"/w\"]\n[mcp_servers.remote]\nurl = \"https://r.example/mcp\"\nhttp_headers = { \"X-Key\" = \"k\" }\n",
+    )
+    .unwrap();
+    let found = import_scan(&codex, &[]).unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|c| c.error.is_none()), "{found:?}");
+
+    let none = dir.path().join("none.json");
+    std::fs::write(&none, "{}").unwrap();
+    assert!(import_scan(&none, &[]).is_err());
+    assert!(import_scan(&dir.path().join("missing.json"), &[]).is_err());
+}
+
+#[test]
+fn import_locations_lists_files_that_exist() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".cursor")).unwrap();
+    std::fs::write(home.path().join(".cursor/mcp.json"), "{}").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join(".mcp.json"), "{}").unwrap();
+    let got = import_locations(home.path(), Some(project.path()));
+    let labels: Vec<&str> = got.iter().map(|l| l.label.as_str()).collect();
+    assert_eq!(labels, vec!["Project .mcp.json", "Cursor"]);
+}
+
+/// A Streamable HTTP MCP server: initialize (as an event stream), then
+/// tools/list (as JSON), with a session id; 401 without the header.
+fn http_server() -> (String, Arc<Mutex<Vec<Req>>>) {
+    let seen: Arc<Mutex<Vec<Req>>> = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let base = serve(Arc::new(move |r: &Req| {
+        log.lock().unwrap().push(r.clone());
+        if r.header("Authorization") != Some("Bearer ok") {
+            return Resp::Full(401, vec![], String::new());
+        }
+        let msg: Value = serde_json::from_str(&r.body).unwrap_or_default();
+        match msg["method"].as_str() {
+            Some("initialize") => Resp::Full(
+                200,
+                vec![
+                    ("Content-Type".into(), "text/event-stream".into()),
+                    ("Mcp-Session-Id".into(), "s1".into()),
+                ],
+                format!(
+                    "event: message\ndata: {}\n\n",
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "serverInfo": {"name": "demo", "version": "2.0"}}})
+                ),
+            ),
+            Some("tools/list") => json_resp(json!({"jsonrpc": "2.0", "id": 2,
+                "result": {"tools": [{"name": "a"}, {"name": "b"}, {"name": "c"}]}})),
+            _ => Resp::Full(202, vec![], String::new()),
+        }
+    }));
+    (format!("{base}/mcp"), seen)
+}
+
+#[test]
+fn test_connection_streamable_http() {
+    let (url, seen) = http_server();
+    let ok = test_remote(
+        &url,
+        false,
+        &HashMap::from([("Authorization".to_string(), "Bearer ok".to_string())]),
+    );
+    assert!(ok.ok, "{ok:?}");
+    assert_eq!(ok.server_name.as_deref(), Some("demo"));
+    assert_eq!(ok.server_version.as_deref(), Some("2.0"));
+    assert_eq!(ok.tools, Some(3));
+    let reqs = seen.lock().unwrap();
+    let list = reqs.iter().find(|r| r.body.contains("tools/list")).unwrap();
+    assert_eq!(list.header("Mcp-Session-Id"), Some("s1"));
+    drop(reqs);
+
+    let denied = test_remote(&url, false, &HashMap::new());
+    assert!(!denied.ok);
+    assert!(denied.error.unwrap().contains("HTTP 401"));
+
+    let dead = test_remote(
+        &format!("{}/mcp", crate::commands::skills::tests::dead_url()),
+        false,
+        &HashMap::new(),
+    );
+    assert!(dead.error.unwrap().starts_with("Can't reach"));
+
+    let not_mcp = serve(Arc::new(|_r: &Req| json_resp(json!({"hello": "world"}))));
+    let r = test_remote(&not_mcp, false, &HashMap::new());
+    assert!(r.error.unwrap().contains("not as an MCP server"));
+}
+
+#[test]
+fn test_connection_sse() {
+    let tx_slot: Arc<Mutex<Option<Sender<String>>>> = Arc::new(Mutex::new(None));
+    let slot = tx_slot.clone();
+    let base = serve(Arc::new(move |r: &Req| {
+        if r.method == "GET" && r.path == "/sse" {
+            let (tx, rx) = channel();
+            tx.send("event: endpoint\ndata: /messages?session=1\n\n".into())
+                .unwrap();
+            *slot.lock().unwrap() = Some(tx);
+            return Resp::Stream(rx);
+        }
+        let msg: Value = serde_json::from_str(&r.body).unwrap_or_default();
+        let reply = match msg["method"].as_str() {
+            Some("initialize") => Some(json!({"jsonrpc": "2.0", "id": 1,
+                "result": {"serverInfo": {"name": "legacy", "version": "1"}}})),
+            Some("tools/list") => Some(json!({"jsonrpc": "2.0", "id": 2,
+                "result": {"tools": [{"name": "x"}]}})),
+            _ => None,
+        };
+        if let (Some(reply), Some(tx)) = (reply, slot.lock().unwrap().as_ref()) {
+            let _ = tx.send(format!("event: message\ndata: {reply}\n\n"));
+        }
+        Resp::Full(202, vec![], String::new())
+    }));
+    let r = test_remote(&format!("{base}/sse"), true, &HashMap::new());
+    assert!(r.ok, "{r:?}");
+    assert_eq!(r.server_name.as_deref(), Some("legacy"));
+    assert_eq!(r.tools, Some(1));
+    // Close the stream.
+    tx_slot.lock().unwrap().take();
+}
+
+#[test]
+fn test_target_uses_stored_secrets_and_refuses_local() {
+    let store = MemoryStore::default();
+    store
+        .set(&mcp_store::secret_account("00000000000000aa"), "Bearer ok")
+        .unwrap();
+    let stored = McpEntry {
+        id: "0000000000000001".into(),
+        name: "r".into(),
+        transport: McpTransportSetting::Http {
+            url: "https://x.example".into(),
+            headers: vec![McpItem {
+                key: "Authorization".into(),
+                secret_id: Some("00000000000000aa".into()),
+                ..Default::default()
+            }],
+        },
+        ..Default::default()
+    };
+    let input = McpInput {
+        id: Some(stored.id.clone()),
+        name: "r".into(),
+        transport: McpTransportInput::Http {
+            url: "https://x.example/mcp".into(),
+            headers: vec![McpItemInput {
+                key: "Authorization".into(),
+                value: None,
+                secret: true,
+            }],
+        },
+        ..Default::default()
+    };
+    let (url, sse, headers) = test_target(&input, Some(&stored), &store).unwrap();
+    assert_eq!(url, "https://x.example/mcp");
+    assert!(!sse);
+    assert_eq!(headers["Authorization"], "Bearer ok");
+    assert!(test_target(&input, None, &store)
+        .unwrap_err()
+        .contains("Type a value"));
+    let local = McpInput {
+        name: "l".into(),
+        ..Default::default()
+    };
+    assert!(test_target(&local, None, &store)
+        .unwrap_err()
+        .contains("remote servers only"));
+}

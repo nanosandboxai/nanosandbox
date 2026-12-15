@@ -54,6 +54,8 @@ sha2 = "0.11"
 toml_edit = "0.25"
 serde_yaml = { package = "yaml_serde", version = "0.10" }
 ureq = { version = "3", default-features = true }
+toml = "1"
+url = "2"
 
 # The app's own secret store (`vault.rs`): XChaCha20-Poly1305 from RustCrypto
 # (shares `aead`/`chacha20` with the gateway's tree), random nonces and keys
