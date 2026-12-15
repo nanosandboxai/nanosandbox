@@ -280,7 +280,7 @@ runner without publishing. Its inputs are pinned:
   and checks it against `WIN_DEPS_SHA256`. When a `deps-v*` release exists,
   set `WIN_DEPS_RELEASE` to its tag and `WIN_DEPS_SHA256` to its
   `deps-windows-amd64.zip.sha256`. The pinned run's artifact expires on
-  **2027-03-13**; before then a maintainer must tag a `deps-v*` release in
+  **2027-03-15**; before then a maintainer must tag a `deps-v*` release in
   nanosanbox-win (publishing it is a user decision) and switch this pin to
   it, or the Windows release build fails.
 
