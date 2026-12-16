@@ -165,7 +165,7 @@ const PROJECT = "~/devdone-labs/nanosandbox";
 const BOOTSTRAP: AppBootstrap = {
   version: "0.3.0",
   runtime: {
-    helper_socket: "~/.nanosandbox/helper.sock",
+    helper_socket: "~/.nanosandbox/desktop/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
     capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],

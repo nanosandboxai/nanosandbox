@@ -16,8 +16,8 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   await view.getByRole("button", { name: /Runtime & storage/ }).click();
   await expect(view.getByRole("button", { name: /Runtime & storage/ })).toHaveAttribute("aria-current", "page");
   const runtime = view.getByRole("region", { name: "Runtime" });
-  await expect(runtime).toContainText("Started by the app (bundled)");
-  await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
+  await expect(runtime).toContainText("Started by the app (its own runtime)");
+  await expect(runtime).toContainText("/Users/me/.nanosandbox/desktop/helper.sock");
   for (const name of ["Restart runtime", "Repair installation", "Open helper log"]) {
     await expect(runtime.getByRole("button", { name })).toBeVisible();
   }
