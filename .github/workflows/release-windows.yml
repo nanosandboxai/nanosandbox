@@ -154,7 +154,7 @@ jobs:
 
       - name: deps-windows-amd64.zip from the pinned release-deps run
         if: env.WIN_DEPS_RELEASE == ''
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deps-windows-amd64
           path: _deps
@@ -173,7 +173,7 @@ jobs:
       - name: Build nanosb.exe (full CLI + TUI)
         run: cargo build --release -p nanosb-cli --bin nanosb
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: windows-exec-agent
           path: _agent
@@ -206,7 +206,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-windows-amd64
           path: dist
