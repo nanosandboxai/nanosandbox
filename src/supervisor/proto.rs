@@ -6,11 +6,12 @@
 //! clients speak the versioned protocol.
 
 use std::io::{BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nanosb_platform::local::LocalStream;
+use nanosb_platform::process;
 use nanosb_protocol::{
     base64_encode, Capability, DockerStatus, ExecResult, FsWriteStreamSpec, GuestEvent,
     HelloRequest, HelloResponse, LogLine, LogSource, Metrics, ModifySpec, Request, Response,
@@ -113,13 +114,11 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
 
 /// Serve a "new mode" connection: `hello` already parsed from the first frame.
 pub fn serve(
-    mut stream: UnixStream,
-    mut reader: BufReader<UnixStream>,
+    mut stream: LocalStream,
+    mut reader: BufReader<LocalStream>,
     ctx: &Ctx,
     hello: HelloRequest,
 ) {
-    let _ = stream.set_nonblocking(false);
-
     let Some(protocol) = hello.negotiate() else {
         let err = Response::Error(nanosb_protocol::ProtocolError::new(
             nanosb_protocol::ErrorCode::IncompatibleVersion,
@@ -178,7 +177,7 @@ pub fn serve(
     }
 }
 
-fn send(stream: &mut UnixStream, resp: &Response) -> std::io::Result<()> {
+fn send(stream: &mut LocalStream, resp: &Response) -> std::io::Result<()> {
     let mut buf = serde_json::to_string(resp).unwrap_or_default().into_bytes();
     buf.push(b'\n');
     stream.write_all(&buf)?;
@@ -187,7 +186,7 @@ fn send(stream: &mut UnixStream, resp: &Response) -> std::io::Result<()> {
 
 /// Write one frame while holding `out`'s lock, as a single `write_all`, so two
 /// threads sharing the client socket cannot splice frames on the wire.
-fn send_locked(out: &Mutex<UnixStream>, resp: &Response) -> std::io::Result<()> {
+fn send_locked(out: &Mutex<LocalStream>, resp: &Response) -> std::io::Result<()> {
     let mut buf = serde_json::to_string(resp).unwrap_or_default().into_bytes();
     buf.push(b'\n');
     let mut s = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -195,14 +194,14 @@ fn send_locked(out: &Mutex<UnixStream>, resp: &Response) -> std::io::Result<()> 
     s.flush()
 }
 
-fn send_error(stream: &mut UnixStream, code: nanosb_protocol::ErrorCode, msg: impl Into<String>) {
+fn send_error(stream: &mut LocalStream, code: nanosb_protocol::ErrorCode, msg: impl Into<String>) {
     let _ = send(
         stream,
         &Response::Error(nanosb_protocol::ProtocolError::new(code, msg)),
     );
 }
 
-fn unsupported(stream: &mut UnixStream, msg: impl Into<String>) -> std::io::Result<()> {
+fn unsupported(stream: &mut LocalStream, msg: impl Into<String>) -> std::io::Result<()> {
     send_error(stream, nanosb_protocol::ErrorCode::Unsupported, msg);
     Ok(())
 }
@@ -267,36 +266,11 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     }
 }
 
-/// True when `pid` is stopped by a signal (e.g. a `pause`d VM, SIGSTOP).
-#[cfg(target_os = "macos")]
+/// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
+/// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
+/// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
 fn process_is_stopped(pid: i32) -> bool {
-    // `SSTOP` from <sys/proc.h>; not exported by the libc crate.
-    const SSTOP: u32 = 4;
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            &mut info as *mut _ as *mut libc::c_void,
-            size,
-        )
-    };
-    n == size && info.pbi_status == SSTOP
-}
-
-/// True when `pid` is stopped by a signal (e.g. a `pause`d VM, SIGSTOP).
-#[cfg(not(target_os = "macos"))]
-fn process_is_stopped(pid: i32) -> bool {
-    // /proc/<pid>/stat: "pid (comm) S ..."; comm may contain spaces/parens.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| {
-            s.rsplit_once(')')
-                .and_then(|(_, rest)| rest.trim_start().chars().next())
-        })
-        .is_some_and(|c| c == 'T' || c == 't')
+    nanosb_platform::process::is_suspended(pid).unwrap_or(false)
 }
 
 fn exec_client(ctx: &Ctx) -> ExecClient {
@@ -304,8 +278,8 @@ fn exec_client(ctx: &Ctx) -> ExecClient {
 }
 
 fn handle(
-    stream: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
+    stream: &mut LocalStream,
+    reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
     req: Request,
 ) -> std::io::Result<()> {
@@ -366,19 +340,23 @@ fn handle(
             },
         ),
         Request::Restart { .. } => handle_restart(stream, ctx),
-        Request::Pause { .. } => signal_vm(stream, ctx, libc::SIGSTOP),
-        Request::Resume { .. } => signal_vm(stream, ctx, libc::SIGCONT),
-        Request::Exec(spec) => exec_buffered(
-            stream,
-            ctx,
-            spec.command,
-            spec.args,
-            spec.cwd,
-            spec.env,
-            spec.shell,
-            spec.timeout_secs,
-            spec.rlimits,
-        ),
+        Request::Pause { .. } => pause_vm(stream, ctx),
+        Request::Resume { .. } => resume_vm(stream, ctx),
+        Request::Exec(spec) => {
+            let (command, args) =
+                as_user(spec.user.as_deref(), spec.command, spec.args, spec.shell);
+            exec_buffered(
+                stream,
+                ctx,
+                command,
+                args,
+                spec.cwd,
+                spec.env,
+                spec.shell,
+                spec.timeout_secs,
+                spec.rlimits,
+            )
+        }
         Request::Shell(spec) => exec_buffered(
             stream,
             ctx,
@@ -424,6 +402,14 @@ fn handle(
         }
         Request::Logs(spec) => handle_logs(stream, ctx, spec),
         Request::Metrics { .. } => send(stream, &Response::Metrics(sample_metrics(ctx))),
+        Request::FsRead(p) if !p.path.starts_with('/') => {
+            send_error(
+                stream,
+                ErrorCode::BadRequest,
+                format!("guest path must be absolute: {:?}", p.path),
+            );
+            Ok(())
+        }
         Request::FsRead(p) => {
             let c = exec_client(ctx);
             match c.fs_read(&p.path, p.offset, p.length) {
@@ -543,6 +529,15 @@ fn handle(
             Ok(()) => ack_ok(stream),
             Err(e) => send_volume_error(stream, e),
         },
+        #[cfg(windows)]
+        Request::MountAdd(spec) => match mount_add(ctx, &spec.mount) {
+            Ok(()) => ack_ok(stream),
+            Err((code, msg)) => {
+                send_error(stream, code, msg);
+                Ok(())
+            }
+        },
+        #[cfg(not(windows))]
         Request::MountAdd(_) => unsupported(
             stream,
             "live mounts are not supported by this engine; declare mounts at create time",
@@ -589,7 +584,105 @@ fn handle(
     }
 }
 
-fn ack_ok(stream: &mut UnixStream) -> std::io::Result<()> {
+/// Windows `mount_add`: the VM driver shares `<sandbox dir>\hot` at
+/// `/.nanosb/hot` from boot. A live bind mount links the host path into it
+/// with a directory junction (no privilege needed; virtio-fs follows it) and
+/// bind-mounts the link at the target in the guest over the exec channel.
+/// A tmpfs mount is made in the guest directly. Disk images cannot be added
+/// live (no block-device hotplug).
+#[cfg(windows)]
+fn mount_add(
+    ctx: &Ctx,
+    m: &nanosb_protocol::MountSpec,
+) -> std::result::Result<(), (nanosb_protocol::ErrorCode, String)> {
+    use nanosb_protocol::ErrorCode as C;
+    let bad = |msg: String| (C::BadRequest, msg);
+    let target = m.guest_path.as_str();
+    if !target.starts_with('/') {
+        return Err(bad(format!(
+            "mount target must be an absolute guest path: {target:?}"
+        )));
+    }
+    if m.disk_image.is_some() {
+        return Err((
+            C::Unsupported,
+            "disk images cannot be attached to a running sandbox; declare them at create time"
+                .into(),
+        ));
+    }
+    let client = exec_client(ctx).with_io_timeout(Duration::from_secs(30));
+    let run = |cmd: &str, args: &[&str]| -> std::result::Result<(), (C, String)> {
+        match client.exec(cmd, args) {
+            Ok(r) if r.exit_code == 0 => Ok(()),
+            Ok(r) => Err((
+                C::Internal,
+                format!("{cmd} {}: {}", args.join(" "), r.stderr.trim()),
+            )),
+            Err(e) => Err((C::InvalidState, format!("exec channel: {e}"))),
+        }
+    };
+    let tmpfs = m.tmpfs || matches!(m.mount_type, nanosb_protocol::MountType::Tmpfs);
+    if tmpfs {
+        run("mkdir", &["-p", target])?;
+        let opts = if m.readonly { "ro" } else { "rw" };
+        return run("mount", &["-t", "tmpfs", "-o", opts, "tmpfs", target]);
+    }
+    let host = std::fs::canonicalize(&m.host_path)
+        .map_err(|e| bad(format!("mount source {}: {e}", m.host_path)))?;
+    let (dir, file) = if host.is_file() {
+        let name = host
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| bad(format!("mount source {}", host.display())))?;
+        (
+            host.parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default(),
+            Some(name),
+        )
+    } else {
+        (host.clone(), None)
+    };
+    // `mklink` wants a plain drive path, not the `\\?\` form.
+    let dir_s = dir.to_string_lossy().to_string();
+    let dir_s = dir_s.strip_prefix(r"\\?\").unwrap_or(&dir_s).to_string();
+    let hot = ctx.sandbox_dir.join("hot");
+    std::fs::create_dir_all(&hot).map_err(|e| (C::Io, format!("{}: {e}", hot.display())))?;
+    let n = std::fs::read_dir(&hot).map(|d| d.count()).unwrap_or(0);
+    let link_name = format!("m{n}");
+    let st = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(hot.join(&link_name))
+        .arg(&dir_s)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| (C::Io, format!("mklink: {e}")))?;
+    if !st.success() {
+        return Err((C::Io, format!("mklink /J {link_name} -> {dir_s} failed")));
+    }
+    let source = match &file {
+        Some(name) => format!("/.nanosb/hot/{link_name}/{name}"),
+        None => format!("/.nanosb/hot/{link_name}"),
+    };
+    match &file {
+        Some(_) => {
+            let parent = target.rsplit_once('/').map(|(p, _)| p).unwrap_or("/");
+            run(
+                "mkdir",
+                &["-p", if parent.is_empty() { "/" } else { parent }],
+            )?;
+            run("touch", &[target])?;
+        }
+        None => run("mkdir", &["-p", target])?,
+    }
+    run("mount", &["-o", "bind", &source, target])?;
+    if m.readonly {
+        run("mount", &["-o", "remount,bind,ro", target])?;
+    }
+    Ok(())
+}
+
+fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
     send(
         stream,
         &Response::Ok {
@@ -598,7 +691,7 @@ fn ack_ok(stream: &mut UnixStream) -> std::io::Result<()> {
     )
 }
 
-fn ack_stop(stream: &mut UnixStream, ctx: &Ctx, force: bool) -> std::io::Result<()> {
+fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result<()> {
     if force {
         ctx.force_stop.store(true, Ordering::SeqCst);
     }
@@ -606,13 +699,18 @@ fn ack_stop(stream: &mut UnixStream, ctx: &Ctx, force: bool) -> std::io::Result<
     ack_ok(stream)
 }
 
+/// POSIX signal numbers as carried by the protocol's `kill` verb (fixed by the
+/// wire format, so they are the same on every host OS).
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
 /// `kill` with an optional signal. `None`/`SIGKILL` force-stop; `SIGTERM`
 /// requests a graceful stop; any other signal is `unsupported` (never silently
 /// ignored).
-fn handle_kill(stream: &mut UnixStream, ctx: &Ctx, signal: Option<i32>) -> std::io::Result<()> {
+fn handle_kill(stream: &mut LocalStream, ctx: &Ctx, signal: Option<i32>) -> std::io::Result<()> {
     match signal {
-        None | Some(libc::SIGKILL) => ack_stop(stream, ctx, true),
-        Some(libc::SIGTERM) => ack_stop(stream, ctx, false),
+        None | Some(SIGKILL) => ack_stop(stream, ctx, true),
+        Some(SIGTERM) => ack_stop(stream, ctx, false),
         Some(other) => {
             send_error(
                 stream,
@@ -629,7 +727,7 @@ fn handle_kill(stream: &mut UnixStream, ctx: &Ctx, signal: Option<i32>) -> std::
 /// exit timestamp; an already-terminal sandbox returns immediately. A
 /// `timeout_secs` budget that elapses answers `timeout`.
 fn handle_wait(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     timeout_secs: Option<u64>,
 ) -> std::io::Result<()> {
@@ -668,13 +766,25 @@ fn handle_wait(
     }
 }
 
-fn signal_vm(stream: &mut UnixStream, ctx: &Ctx, sig: i32) -> std::io::Result<()> {
+fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
+    control_vm(stream, ctx, process::suspend)
+}
+
+fn resume_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
+    control_vm(stream, ctx, process::resume)
+}
+
+/// Apply `op` to the VM pid from the persisted state. Like the previous raw
+/// `kill`, a delivery failure (e.g. the VM just exited) is not reported.
+fn control_vm(
+    stream: &mut LocalStream,
+    ctx: &Ctx,
+    op: fn(i32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let state = read_current_state(ctx.sandbox_dir);
     match state.pid {
         Some(pid) if pid > 0 => {
-            unsafe {
-                libc::kill(pid, sig);
-            }
+            let _ = op(pid);
             ack_ok(stream)
         }
         _ => {
@@ -688,7 +798,7 @@ fn signal_vm(stream: &mut UnixStream, ctx: &Ctx, sig: i32) -> std::io::Result<()
     }
 }
 
-fn handle_start(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
+fn handle_start(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
     let state = read_current_state(ctx.sandbox_dir);
     match state.state {
         crate::supervisor::SandboxState::Running | crate::supervisor::SandboxState::Starting => {
@@ -708,7 +818,7 @@ fn handle_start(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
     }
 }
 
-fn handle_restart(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
+fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
     let state = read_current_state(ctx.sandbox_dir);
     if matches!(
         state.state,
@@ -775,7 +885,7 @@ fn handle_restart(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
     }
 }
 
-fn handle_modify(stream: &mut UnixStream, ctx: &Ctx, spec: ModifySpec) -> std::io::Result<()> {
+fn handle_modify(stream: &mut LocalStream, ctx: &Ctx, spec: ModifySpec) -> std::io::Result<()> {
     match apply_modify(ctx.sandbox_dir, &spec) {
         Ok(()) => ack_ok(stream),
         Err(e) => {
@@ -816,7 +926,7 @@ fn apply_modify(sandbox_dir: &std::path::Path, spec: &ModifySpec) -> std::io::Re
 }
 
 fn handle_secret_set(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     spec: SecretSetSpec,
 ) -> std::io::Result<()> {
@@ -825,7 +935,7 @@ fn handle_secret_set(
 }
 
 fn handle_volume_create(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     spec: nanosb_protocol::VolumeCreateSpec,
 ) -> std::io::Result<()> {
@@ -835,12 +945,12 @@ fn handle_volume_create(
     }
 }
 
-fn send_volume_error(stream: &mut UnixStream, e: VolumeError) -> std::io::Result<()> {
+fn send_volume_error(stream: &mut LocalStream, e: VolumeError) -> std::io::Result<()> {
     send(stream, &Response::Error(e.to_protocol()))
 }
 
 fn handle_secret_remove(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     spec: SecretRef,
 ) -> std::io::Result<()> {
@@ -870,7 +980,7 @@ fn drain_session(h: &mut ExecHandle) {
     while let Ok(Some(_)) = h.next_event(Some(Duration::ZERO)) {}
 }
 
-fn attach_input(stream: &mut UnixStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
+fn attach_input(stream: &mut LocalStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
     if let Err(msg) = ensure_exec_session(ctx) {
         send_error(stream, nanosb_protocol::ErrorCode::InvalidState, msg);
         return Ok(());
@@ -910,7 +1020,7 @@ fn attach_input(stream: &mut UnixStream, ctx: &Ctx, data: String) -> std::io::Re
     ack_ok(stream)
 }
 
-fn console_input(stream: &mut UnixStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
+fn console_input(stream: &mut LocalStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
     let result = match ctx.stdin_writer.lock() {
         Ok(mut w) => w.write_all(data.as_bytes()).and_then(|_| w.flush()),
         Err(_) => Err(std::io::Error::other("stdin writer poisoned")),
@@ -928,7 +1038,7 @@ fn console_input(stream: &mut UnixStream, ctx: &Ctx, data: String) -> std::io::R
     }
 }
 
-fn console_input_close(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
+fn console_input_close(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
     let Ok(mut w) = ctx.stdin_writer.lock() else {
         send_error(
             stream,
@@ -944,7 +1054,7 @@ fn console_input_close(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()
     ack_ok(stream)
 }
 
-fn attach_resize(stream: &mut UnixStream, ctx: &Ctx, cols: u16, rows: u16) -> std::io::Result<()> {
+fn attach_resize(stream: &mut LocalStream, ctx: &Ctx, cols: u16, rows: u16) -> std::io::Result<()> {
     if let Err(msg) = ensure_exec_session(ctx) {
         send_error(stream, nanosb_protocol::ErrorCode::InvalidState, msg);
         return Ok(());
@@ -1011,9 +1121,51 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
     }
 }
 
+/// Windows: run an exec as `user` (the exec agent runs commands as root)
+/// by wrapping it in `su`, which keeps the environment and the working
+/// directory. Root, or no user, runs the command as is.
+#[cfg(windows)]
+fn as_user(
+    user: Option<&str>,
+    command: String,
+    args: Vec<String>,
+    shell: bool,
+) -> (String, Vec<String>) {
+    let Some(u) = user.filter(|u| !u.is_empty() && *u != "root" && *u != "0") else {
+        return (command, args);
+    };
+    let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
+    let line = if shell {
+        std::iter::once(command)
+            .chain(args)
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        std::iter::once(command.as_str())
+            .chain(args.iter().map(String::as_str))
+            .map(quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    (
+        "su".into(),
+        vec!["-s".into(), "/bin/sh".into(), u.into(), "-c".into(), line],
+    )
+}
+
+#[cfg(not(windows))]
+fn as_user(
+    _user: Option<&str>,
+    command: String,
+    args: Vec<String>,
+    _shell: bool,
+) -> (String, Vec<String>) {
+    (command, args)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn exec_buffered(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     command: String,
     args: Vec<String>,
@@ -1067,7 +1219,7 @@ fn exec_buffered(
 
 /// Execute the sandbox's configured default workload with optional overrides.
 fn exec_default(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     spec: nanosb_protocol::ExecDefaultRequest,
 ) -> std::io::Result<()> {
@@ -1110,8 +1262,8 @@ fn exec_default(
 }
 
 fn stream_exec_stream(
-    stream: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
+    stream: &mut LocalStream,
+    reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
     command: &str,
     args: &[&str],
@@ -1177,7 +1329,7 @@ fn stream_exec_stream(
 }
 
 /// Stream guest output frames to the client until the exec terminates.
-fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<UnixStream>) -> std::io::Result<()> {
+fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::io::Result<()> {
     let (code, err_msg) = loop {
         match handle.next_event(None) {
             Ok(Some(ExecEvent::Output(chunk))) => {
@@ -1208,9 +1360,9 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<UnixStream>) -> std::io
 /// the exec handle while [`exec_output_loop`] streams. Acks only a successful
 /// write; a failed write errors the client instead of a false `ok`.
 fn exec_input_reader(
-    reader: &mut BufReader<UnixStream>,
+    reader: &mut BufReader<LocalStream>,
     mut writer: runtime::exec::ExecWriter,
-    out: &Mutex<UnixStream>,
+    out: &Mutex<LocalStream>,
     done: &AtomicBool,
 ) {
     let mut line = String::new();
@@ -1270,8 +1422,8 @@ fn exec_input_reader(
 }
 
 fn stream_attach(
-    stream: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
+    stream: &mut LocalStream,
+    reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
 ) -> std::io::Result<()> {
     ack_ok(stream)?;
@@ -1291,6 +1443,9 @@ fn stream_attach(
     if let Ok(clone) = stream.try_clone() {
         let _ = clone.set_write_timeout(Some(Duration::from_secs(5)));
         if let Ok(mut subs) = ctx.subscribers.lock() {
+            if let Ok(mut p) = super::protocol_subscribers().lock() {
+                p.insert(subscriber_id);
+            }
             subs.push((subscriber_id, Arc::new(Mutex::new(clone))));
             registered = true;
         }
@@ -1327,6 +1482,9 @@ fn stream_attach(
     if registered {
         if let Ok(mut subs) = ctx.subscribers.lock() {
             subs.retain(|(id, _)| *id != subscriber_id);
+        }
+        if let Ok(mut p) = super::protocol_subscribers().lock() {
+            p.remove(&subscriber_id);
         }
     }
     Ok(())
@@ -1376,7 +1534,7 @@ fn read_jsonl_logs(path: &std::path::Path) -> Vec<LogLine> {
 }
 
 fn handle_logs(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     spec: nanosb_protocol::LogsSpec,
 ) -> std::io::Result<()> {
@@ -1459,7 +1617,7 @@ fn handle_logs(
 }
 
 fn stream_metrics(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     interval_ms: Option<u64>,
 ) -> std::io::Result<()> {
@@ -1481,10 +1639,15 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
         Some(pid) if pid > 0 => sample_process(pid),
         _ => (0, 0.0),
     };
+    // Windows has no `ps`: the guest reports its own memory.
+    #[cfg(windows)]
+    let (rss_bytes, memory_total) = guest_memory(ctx).unwrap_or((rss_bytes, 0));
+    #[cfg(not(windows))]
+    let memory_total = 0;
     Metrics {
         cpu_percent,
         memory_used_bytes: rss_bytes,
-        memory_total_bytes: 0,
+        memory_total_bytes: memory_total,
         disk_used_bytes: dir_size(ctx.sandbox_dir),
         disk_total_bytes: 0,
         net_rx_bytes: 0,
@@ -1494,6 +1657,25 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0),
     }
+}
+
+/// `(used, total)` bytes from the guest's `/proc/meminfo`.
+#[cfg(windows)]
+fn guest_memory(ctx: &Ctx) -> Option<(u64, u64)> {
+    let text = exec_client(ctx)
+        .with_io_timeout(Duration::from_secs(5))
+        .fs_read_to_string("/proc/meminfo")
+        .ok()?;
+    let field = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(name))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|kb| kb * 1024)
+    };
+    let total = field("MemTotal:")?;
+    let avail = field("MemAvailable:").unwrap_or(0);
+    Some((total.saturating_sub(avail), total))
 }
 
 fn sample_process(pid: i32) -> (u64, f64) {
@@ -1528,7 +1710,7 @@ fn dir_size(path: &std::path::Path) -> u64 {
 }
 
 fn fs_copy_from_host(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     host_path: &str,
     guest_path: &str,
@@ -1569,7 +1751,7 @@ fn fs_copy_from_host(
 }
 
 fn fs_copy_to_host(
-    stream: &mut UnixStream,
+    stream: &mut LocalStream,
     ctx: &Ctx,
     guest_path: &str,
     host_path: &str,
@@ -1606,8 +1788,8 @@ fn fs_copy_to_host(
 /// Serve a streamed fs write: open the guest stream, then read `FsData`
 /// frames from the connection until `eof`, acking each chunk.
 fn fs_write_stream(
-    stream: &mut UnixStream,
-    reader: &mut BufReader<UnixStream>,
+    stream: &mut LocalStream,
+    reader: &mut BufReader<LocalStream>,
     ctx: &Ctx,
     spec: FsWriteStreamSpec,
 ) -> std::io::Result<()> {
@@ -1710,7 +1892,7 @@ fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-fn send_agent_error(stream: &mut UnixStream, e: runtime::exec::ExecError) -> std::io::Error {
+fn send_agent_error(stream: &mut LocalStream, e: runtime::exec::ExecError) -> std::io::Error {
     let msg = e.to_string();
     let _ = send(
         stream,
@@ -1837,11 +2019,20 @@ mod tests {
         }
     }
 
-    fn pair() -> (UnixStream, UnixStream) {
-        UnixStream::pair().unwrap()
+    /// A connected (server, client) pair over a short-lived local endpoint.
+    fn pair() -> (LocalStream, LocalStream) {
+        use nanosb_platform::local::LocalListener;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        // Socket paths are length-limited on macOS: keep the name short.
+        let path = std::env::temp_dir().join(format!("nsb-p{}-{}.sock", std::process::id(), n));
+        let listener = LocalListener::bind(&path).unwrap();
+        let client = LocalStream::connect(&path).unwrap();
+        let server = listener.accept().unwrap();
+        (server, client)
     }
 
-    fn recv_resp(stream: &mut UnixStream) -> Response {
+    fn recv_resp(stream: &mut LocalStream) -> Response {
         let mut line = String::new();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         reader.read_line(&mut line).unwrap();
@@ -1932,13 +2123,22 @@ mod tests {
     fn status_skips_docker_probe_while_vm_paused() {
         let h = TestHarness::new();
         enable_docker(&h);
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        // A long-lived stand-in for the VM process.
+        let mut child = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        }
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
         let pid = child.id() as i32;
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
-        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
+        nanosb_platform::process::suspend(pid).unwrap();
+        // Suspension is asynchronous (SIGSTOP delivery); wait until reported.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !process_is_stopped(pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -1950,7 +2150,7 @@ mod tests {
 
         let paused = status_docker(&h);
 
-        unsafe { libc::kill(pid, libc::SIGCONT) };
+        nanosb_platform::process::resume(pid).unwrap();
         let _ = child.kill();
         let _ = child.wait();
         assert!(paused.is_none(), "paused VM must not be probed");
@@ -2098,6 +2298,7 @@ mod tests {
         assert!(!h.stop_requested.load(Ordering::SeqCst));
     }
 
+    #[cfg(unix)]
     #[test]
     fn kill_with_sigterm_is_graceful() {
         let h = TestHarness::new();
@@ -2195,9 +2396,11 @@ mod tests {
         )
         .unwrap();
 
-        let mut spec = ModifySpec::default();
-        spec.idle_timeout_secs = Some(120);
-        spec.max_duration_secs = Some(3600);
+        let mut spec = ModifySpec {
+            idle_timeout_secs: Some(120),
+            max_duration_secs: Some(3600),
+            ..Default::default()
+        };
         spec.labels.insert("b".to_string(), "2".to_string());
         apply_modify(&dir, &spec).unwrap();
 
@@ -2237,17 +2440,17 @@ mod tests {
 
     #[test]
     fn fs_write_stream_streams_chunks_to_guest() {
+        use nanosb_platform::local::LocalListener;
         use std::io::{Read, Write};
-        use std::os::unix::net::UnixListener;
 
         let dir = std::env::temp_dir().join(format!("nsb-fsws-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
 
         // Fake guest exec agent on the sandbox's exec socket.
         let exec_sock = dir.join("exec.sock");
-        let listener = UnixListener::bind(&exec_sock).unwrap();
+        let listener = LocalListener::bind(&exec_sock).unwrap();
         let agent = std::thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
+            let mut s = listener.accept().unwrap();
             let mut len = [0u8; 4];
             s.read_exact(&mut len).unwrap();
             let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
@@ -2334,7 +2537,7 @@ mod tests {
             restart_reply: &restart_reply,
         };
 
-        let (server, client) = UnixStream::pair().unwrap();
+        let (server, client) = pair();
         let server_clone = server.try_clone().unwrap();
         let reader = BufReader::new(server_clone);
         let hello_server = HelloRequest::new("test", PROTOCOL_VERSION);
@@ -2342,7 +2545,7 @@ mod tests {
         let mut client = client;
         let mut client_reader = BufReader::new(client.try_clone().unwrap());
         let mut line = String::new();
-        let send_req = |client: &mut UnixStream, req: &Request| {
+        let send_req = |client: &mut LocalStream, req: &Request| {
             client
                 .write_all(serde_json::to_string(req).unwrap().as_bytes())
                 .unwrap();
@@ -2350,7 +2553,7 @@ mod tests {
             client.flush().unwrap();
         };
         let recv_resp =
-            |client_reader: &mut BufReader<UnixStream>, line: &mut String| -> Response {
+            |client_reader: &mut BufReader<LocalStream>, line: &mut String| -> Response {
                 line.clear();
                 client_reader.read_line(line).unwrap();
                 serde_json::from_str(line.trim()).unwrap()

@@ -8,6 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 
 import { SandboxClient } from "../nanosandbox/index.mjs";
 import { ManagedRuntime, findRuntimeBin } from "../nanosandbox/runtime.mjs";
@@ -81,7 +82,7 @@ test("live microVM smoke", { skip: ENABLED ? false : "set NANOSB_E2E=1 to run" }
     assert.equal((await box.exec("echo", ["after-resume"])).stdout.trim(), "after-resume");
 
     const vol = `vol-${process.pid}`;
-    await box.volumeCreate(vol, `${rt.dir}/vol-data`);
+    await box.volumeCreate(vol, join(rt.dir, "vol-data"));
     assert.ok((await box.volumeList()).some((v) => v.name === vol));
     await box.volumeRemove(vol);
 

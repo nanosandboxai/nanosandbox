@@ -1,9 +1,10 @@
 // conn.go — connection, handshake, and NDJSON framing for the nanosandbox
-// helper. The helper speaks NDJSON over a Unix stream socket. Every connection
-// begins with a `hello` handshake; each request yields one response frame, and
-// streaming verbs then emit additional `guest`/`event` frames terminated by an
-// exit/done frame. This module owns the wire: dialing, line framing, and the
-// typed error surface. It is stdlib-only (`net`).
+// helper. The helper speaks NDJSON over a Unix stream socket (macOS/Linux) or
+// a named pipe (Windows; see Dial). Every connection begins with a `hello`
+// handshake; each request yields one response frame, and streaming verbs then
+// emit additional `guest`/`event` frames terminated by an exit/done frame.
+// This module owns the wire: line framing, the handshake, and the typed error
+// surface. It is stdlib-only.
 package nanosandbox
 
 import (
@@ -12,8 +13,23 @@ import (
 	"time"
 )
 
-// PROTOCOL_VERSION is the protocol version this SDK speaks.
-const PROTOCOL_VERSION = "1.0.0"
+// PROTOCOL_MIN is the oldest protocol version this SDK speaks (offered as
+// `protocol_min` in hello).
+const PROTOCOL_MIN = "1.0.0"
+
+// PROTOCOL_MAX is the newest protocol version this SDK speaks (offered as
+// `protocol_max` in hello). 1.1.0 only lets hello_ok carry the
+// docker/docker_bridge capabilities.
+const PROTOCOL_MAX = "1.1.0"
+
+// PROTOCOL_VERSION is the newest protocol version this SDK speaks.
+const PROTOCOL_VERSION = PROTOCOL_MAX
+
+// SupportedProtocol reports whether a hello_ok may answer the version v
+// ("1.0.0" or "1.1.0").
+func SupportedProtocol(v string) bool {
+	return v == "1.0.0" || v == "1.1.0"
+}
 
 // CLIENT_NAME identifies this SDK in the hello handshake.
 const CLIENT_NAME = "nanosandbox-go"
@@ -95,7 +111,9 @@ type Conn struct {
 	Sock       net.Conn
 	Reader     *LineReader
 	Hello      JsonValue
-	Closed     bool
+	// Protocol is the version the helper negotiated ("1.0.0" or "1.1.0").
+	Protocol string
+	Closed   bool
 }
 
 // NewConn returns a connection handle for the given socket path.
@@ -103,9 +121,9 @@ func NewConn(path string) *Conn {
 	return &Conn{Path: path, ClientName: CLIENT_NAME}
 }
 
-// Open dials the socket and performs the hello handshake.
+// Open dials the endpoint (Dial) and performs the hello handshake.
 func (c *Conn) Open() error {
-	sock, err := net.Dial("unix", c.Path)
+	sock, err := Dial(c.Path)
 	if err != nil {
 		return err
 	}
@@ -117,6 +135,7 @@ func (c *Conn) Open() error {
 		return herr
 	}
 	c.Hello = hello
+	c.Protocol, _ = hello.Str("protocol")
 	return nil
 }
 
@@ -125,9 +144,9 @@ func (c *Conn) Handshake() (JsonValue, error) {
 	hello := JsonObjectValue()
 	hello.Set("type", JsonStringValue("hello"))
 	hello.Set("client", JsonStringValue(c.ClientName))
-	hello.Set("sdk_version", JsonStringValue(PROTOCOL_VERSION))
-	hello.Set("protocol_min", JsonStringValue(PROTOCOL_VERSION))
-	hello.Set("protocol_max", JsonStringValue(PROTOCOL_VERSION))
+	hello.Set("sdk_version", JsonStringValue(sdkVersion))
+	hello.Set("protocol_min", JsonStringValue(PROTOCOL_MIN))
+	hello.Set("protocol_max", JsonStringValue(PROTOCOL_MAX))
 	err := c.Send(hello)
 	if err != nil {
 		return JsonNullValue(), err
@@ -149,10 +168,10 @@ func (c *Conn) Handshake() (JsonValue, error) {
 		return JsonNullValue(), &NanosbError{Code: code, Message: msg}
 	}
 	proto, _ := resp.Str("protocol")
-	if proto != PROTOCOL_VERSION {
+	if !SupportedProtocol(proto) {
 		return JsonNullValue(), &NanosbError{
 			Code:    "incompatible_version",
-			Message: "helper speaks " + proto + ", client needs " + PROTOCOL_VERSION,
+			Message: "helper speaks " + proto + ", client needs " + PROTOCOL_MIN + ".." + PROTOCOL_MAX,
 		}
 	}
 	return resp, nil
@@ -223,7 +242,7 @@ func (c *Conn) Close() {
 	}
 }
 
-// SetReadDeadline sets a read deadline on the connection's socket so a wedged
+// SetReadDeadline sets a read deadline on the connection's endpoint so a wedged
 // peer cannot hang the caller indefinitely.
 func (c *Conn) SetReadDeadline(t time.Time) error {
 	return c.Sock.SetReadDeadline(t)

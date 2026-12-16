@@ -1,4 +1,9 @@
-"""Protocol client for the nanosandbox helper (nanosb-protocol v1.0.0)."""
+"""Protocol client for the nanosandbox helper (nanosb-protocol 1.0.0 / 1.1.0).
+
+Transport: a Unix stream socket on macOS/Linux; on Windows the same endpoint
+path names a named pipe (docs/protocol/protocol.md section 2.1), dialled by
+``nanosandbox._winpipe``.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,18 @@ import socket
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-PROTOCOL_VERSION = "1.0.0"
+from .runtime import _sdk_version
+
+#: Oldest protocol version this client speaks (offered as ``protocol_min``).
+PROTOCOL_MIN = "1.0.0"
+#: Newest protocol version this client speaks (offered as ``protocol_max``).
+#: ``1.1.0`` only lets ``hello_ok`` carry the ``docker``/``docker_bridge``
+#: capabilities.
+PROTOCOL_MAX = "1.1.0"
+#: Every version a ``hello_ok`` may answer.
+SUPPORTED_PROTOCOLS = ("1.0.0", "1.1.0")
+#: The newest protocol version this client speaks.
+PROTOCOL_VERSION = PROTOCOL_MAX
 CLIENT_NAME = "nanosandbox-python"
 
 
@@ -34,32 +50,59 @@ def _unb64(text: str) -> bytes:
     return base64.b64decode(text)
 
 
+def dial(path: Any) -> Any:
+    """Opens a raw connection to the endpoint ``path``.
+
+    macOS/Linux: a Unix stream socket. Windows: the named pipe the path maps
+    to (``nanosandbox._winpipe.connect``: overlapped I/O, server identity
+    check). Either way the result has the socket methods the SDK uses
+    (``sendall``, ``makefile``, ``settimeout``, ``close``). A missing endpoint
+    raises :class:`FileNotFoundError` on every OS."""
+    if os.name == "nt":
+        from . import _winpipe
+
+        return _winpipe.connect(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.connect(os.fspath(path))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
 class _Conn:
     """One negotiated connection (dial -> hello -> request -> response)."""
 
-    def __init__(self, path: str, client_name: str = CLIENT_NAME) -> None:
-        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._sock.connect(path)
-        self._reader = self._sock.makefile("rb")
-        self.hello = self._handshake(client_name)
+    def __init__(self, path: Any, client_name: str = CLIENT_NAME) -> None:
+        self._sock = dial(path)
+        try:
+            self._reader = self._sock.makefile("rb")
+            self.hello = self._handshake(client_name)
+        except BaseException:
+            self._sock.close()
+            raise
+        #: The protocol version the helper negotiated (``"1.0.0"``/``"1.1.0"``).
+        self.protocol: str = self.hello["protocol"]
 
     def _handshake(self, client_name: str) -> Dict[str, Any]:
         self.send(
             {
                 "type": "hello",
                 "client": client_name,
-                "sdk_version": PROTOCOL_VERSION,
-                "protocol_min": PROTOCOL_VERSION,
-                "protocol_max": PROTOCOL_VERSION,
+                "sdk_version": _sdk_version(),
+                "protocol_min": PROTOCOL_MIN,
+                "protocol_max": PROTOCOL_MAX,
             }
         )
         resp = self.recv()
         if resp.get("type") != "hello_ok":
             raise NanosbError(resp.get("code", "internal"), resp.get("message", "bad handshake"))
-        if resp.get("protocol") != PROTOCOL_VERSION:
+        if resp.get("protocol") not in SUPPORTED_PROTOCOLS:
             raise NanosbError(
                 "incompatible_version",
-                f"helper speaks {resp.get('protocol')}, client needs {PROTOCOL_VERSION}",
+                f"helper speaks {resp.get('protocol')}, client needs "
+                f"{PROTOCOL_MIN}..{PROTOCOL_MAX}",
             )
         return resp
 
@@ -676,6 +719,8 @@ class SandboxClient:
         self._socket = socket_path
         with _Conn(socket_path) as conn:
             self._caps: List[str] = conn.hello.get("capabilities", [])
+            self._protocol: str = conn.protocol
+            self._helper_version: Optional[str] = conn.hello.get("helper_version")
 
     @classmethod
     def connect(cls, socket_path: str) -> "SandboxClient":
@@ -683,6 +728,15 @@ class SandboxClient:
 
     def capabilities(self) -> List[str]:
         return list(self._caps)
+
+    def protocol_version(self) -> str:
+        """The protocol version negotiated in ``hello`` (``"1.0.0"`` or
+        ``"1.1.0"``; ``docker``/``docker_bridge`` need ``"1.1.0"``)."""
+        return self._protocol
+
+    def helper_version(self) -> Optional[str]:
+        """The helper's version from ``hello_ok`` (informational)."""
+        return self._helper_version
 
     def supports(self, capability: str) -> bool:
         return capability in self._caps

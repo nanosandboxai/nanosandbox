@@ -1,12 +1,15 @@
-// Conn.cs — NanosbError and the NDJSON-over-Unix-socket connection.
+// Conn.cs — NanosbError and the NDJSON connection to a helper endpoint.
 //
-// One `Conn` dials the helper socket, performs the `hello` handshake, and
-// speaks NDJSON: each request is one compact JSON line, each response is one
-// line. `call` raises `NanosbError` for `error` frames; `recv` returns the raw
-// frame so drivers can observe error frames without aborting.
+// One `Conn` dials the helper endpoint (a Unix socket, or on Windows the named
+// pipe of that path — docs/protocol/protocol.md §2.1), performs the `hello`
+// handshake, and speaks NDJSON: each request is one compact JSON line, each
+// response is one line. `call` raises `NanosbError` for `error` frames; `recv`
+// returns the raw frame so drivers can observe error frames without aborting.
 
+using System.IO;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
 using System;
 
 /// A structured error returned by the helper.
@@ -26,10 +29,16 @@ public class NanosbError : Exception {
 
 /// One negotiated connection (dial -> hello -> request -> response).
 public class Conn {
+    /// The oldest protocol version this client speaks (sent as `protocol_min`).
     public static String PROTOCOL_VERSION = "1.0.0";
+    /// The newest protocol version this client speaks (sent as `protocol_max`).
+    public static String PROTOCOL_MAX = "1.1.0";
+    /// Every version the helper may answer in `hello_ok.protocol`.
+    public static readonly String[] SUPPORTED_PROTOCOLS = { "1.0.0", "1.1.0" };
     public static String CLIENT_NAME = "nanosandbox-dotnet";
 
-    private Socket socket;
+    private Stream stream;
+    private int readTimeoutMs;
     private UTF8Encoding utf8;
     private byte[] readBuf;
     private int readPos;
@@ -39,9 +48,32 @@ public class Conn {
         this.utf8 = new UTF8Encoding();
         this.readBuf = new byte[0];
         this.readPos = 0;
-        this.socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        this.socket.Connect(new UnixDomainSocketEndPoint(path));
-        this.hello = handshake();
+        this.readTimeoutMs = 0;
+        this.stream = dial(path);
+        try {
+            this.hello = handshake();
+        } catch {
+            close();
+            throw;
+        }
+    }
+
+    /// Open a byte stream to the helper endpoint at `path`: a Unix socket, or
+    /// on Windows the named pipe of that path after the server identity check
+    /// (`WindowsPipe.connect`). A missing endpoint throws `SocketException`
+    /// (AddressNotAvailable) on every OS.
+    public static Stream dial(String path) {
+        if (OperatingSystem.IsWindows()) {
+            return WindowsPipe.connect(path);
+        }
+        Socket socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try {
+            socket.Connect(new UnixDomainSocketEndPoint(path));
+        } catch {
+            socket.Close();
+            throw;
+        }
+        return new NetworkStream(socket, true);
     }
 
     private JsonValue handshake() {
@@ -50,24 +82,41 @@ public class Conn {
         req.put("client", JsonValue.of(CLIENT_NAME));
         req.put("sdk_version", JsonValue.of(PROTOCOL_VERSION));
         req.put("protocol_min", JsonValue.of(PROTOCOL_VERSION));
-        req.put("protocol_max", JsonValue.of(PROTOCOL_VERSION));
+        req.put("protocol_max", JsonValue.of(PROTOCOL_MAX));
         send(req);
         JsonValue resp = recv();
         if (!resp.str("type").Equals("hello_ok")) {
             throw new NanosbError(resp.str("code"), resp.str("message"));
         }
-        if (!resp.str("protocol").Equals(PROTOCOL_VERSION)) {
+        if (!isSupportedProtocol(resp.str("protocol"))) {
             throw new NanosbError(
                 "incompatible_version",
-                "helper speaks " + resp.str("protocol") + ", client needs " + PROTOCOL_VERSION
+                "helper speaks " + resp.str("protocol") + ", client needs " + PROTOCOL_VERSION + ".." + PROTOCOL_MAX
             );
         }
         return resp;
     }
 
+    /// Whether `version` (a `hello_ok.protocol`) is one this client speaks.
+    public static bool isSupportedProtocol(String version) {
+        return Array.IndexOf(SUPPORTED_PROTOCOLS, version) >= 0;
+    }
+
+    /// The negotiated protocol version (`hello_ok.protocol`).
+    public String protocol() {
+        return hello.str("protocol");
+    }
+
     public void send(JsonValue message) {
         String line = message.stringify() + "\n";
-        socket.Send(utf8.GetBytes(line));
+        byte[] bytes = utf8.GetBytes(line);
+        try {
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
+        } catch (IOException e) when (e.InnerException is SocketException se) {
+            // Keep the Unix-socket surface: callers saw SocketException before.
+            throw se;
+        }
     }
 
     /// Read one response frame without raising on `error` frames.
@@ -89,9 +138,12 @@ public class Conn {
         return resp;
     }
 
-    /// Set the socket receive timeout in milliseconds (0 disables).
+    /// Set the receive timeout in milliseconds (0 disables).
     public void setReadTimeout(int millis) {
-        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveTimeout, millis);
+        readTimeoutMs = millis < 0 ? 0 : millis;
+        if (stream is NetworkStream ns) {
+            ns.ReadTimeout = readTimeoutMs == 0 ? Timeout.Infinite : readTimeoutMs;
+        }
     }
 
     public UTF8Encoding utf8Codec() {
@@ -100,8 +152,8 @@ public class Conn {
 
     public void close() {
         try {
-            socket.Close();
-        } catch (Exception e) {
+            stream.Dispose();
+        } catch (Exception) {
             // already closed
         }
     }
@@ -120,7 +172,7 @@ public class Conn {
             byte[] chunk = new byte[4096];
             int n;
             try {
-                n = socket.Receive(chunk);
+                n = readChunk(chunk);
             } catch (Exception e) {
                 throw new NanosbError("transport", "read failed: " + e.Message);
             }
@@ -140,6 +192,22 @@ public class Conn {
                 newBuf[readBuf.Length + i] = chunk[i];
             }
             readBuf = newBuf;
+        }
+    }
+
+    /// One read from the stream, honouring the receive timeout. A named pipe
+    /// cannot time out a synchronous read, so it reads asynchronously and
+    /// cancels the read when the timeout expires.
+    private int readChunk(byte[] chunk) {
+        if (readTimeoutMs == 0 || stream.CanTimeout) {
+            return stream.Read(chunk, 0, chunk.Length);
+        }
+        using (CancellationTokenSource cts = new CancellationTokenSource(readTimeoutMs)) {
+            try {
+                return stream.ReadAsync(chunk.AsMemory(0, chunk.Length), cts.Token).AsTask().GetAwaiter().GetResult();
+            } catch (OperationCanceledException) {
+                throw new TimeoutException("no data within " + readTimeoutMs + " ms");
+            }
         }
     }
 

@@ -1,8 +1,9 @@
 # nanosandbox — Python SDK
 
 A **stdlib-only** Python protocol client for the nanosandbox helper
-(`nanosb-protocol` v1.0.0). It speaks NDJSON over a Unix stream socket using only
-the standard library (`socket`, `json`, `base64`) — no third-party dependencies.
+(`nanosb-protocol` 1.0.0 / 1.1.0). It speaks NDJSON over a Unix stream socket
+(on Windows, a named pipe) using only the standard library (`socket`, `json`,
+`base64`; `_winapi` and `ctypes` on Windows) — no third-party dependencies.
 
 The client surface mirrors the Rust reference client
 (`crates/client/src/client.rs`) and the driver contract in
@@ -11,7 +12,7 @@ conformance suite (40/40).
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.9+ (macOS, Linux, or Windows 11 x64)
 
 ## Install
 
@@ -50,6 +51,89 @@ Expected output:
 ```text
 hello from a microVM
 ```
+
+## Examples
+
+Two runnable programs live in `examples/`, run from the repository root:
+
+- `quickstart` creates a sandbox, runs `sh -c 'echo hello from python SDK; uname -sm'`,
+  writes `/tmp/example.txt` and reads it back, reads the last 5 log lines,
+  then stops and removes the sandbox.
+- `docker` boots a Docker-enabled sandbox (2 vCPU, 3 GiB, 4 GiB Docker data
+  disk, user `developer`), waits up to 180 s for `docker info` to succeed, and
+  runs `docker run --rm --network host hello-world`.
+
+Both take an optional helper endpoint as their only argument. Given one (or
+`NANOSB_SOCKET`), they connect to that running helper; otherwise they start
+one with `ManagedRuntime` (same lookup and provisioning as below) and stop it
+at the end. They clean up the sandbox even when a step fails, print `OK` last,
+and exit 0 on success or non-zero with the error on stderr.
+
+The scripts use the installed `nanosandbox` package, or the one in
+`sdk/python` when it is not installed.
+
+macOS / Linux:
+
+```bash
+python3 sdk/python/examples/quickstart.py                 # managed helper
+python3 sdk/python/examples/quickstart.py /path/to/helper.sock
+python3 sdk/python/examples/docker.py /path/to/helper.sock
+```
+
+Windows (PowerShell; the endpoint is still a path, mapped to a named pipe):
+
+```powershell
+py sdk\python\examples\quickstart.py                      # managed helper
+py sdk\python\examples\quickstart.py C:\path\to\helper.sock
+py sdk\python\examples\docker.py C:\path\to\helper.sock
+```
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `NANOSB_SOCKET` | both | Helper endpoint to connect to (the argument wins) |
+| `NANOSB_EXAMPLE_IMAGE` | `quickstart` | Image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | `docker` | Image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, ... | both, managed mode | Helper lookup and provisioning (see `ManagedRuntime`) |
+
+Expected `quickstart` output (name suffix is the process id; `mode` shows
+`managed <temp dir>/helper.sock` when no endpoint is given; the `uname` line
+is `Linux aarch64` on Apple Silicon):
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-python-12345 (running)
+exec exit=0
+  | hello from python SDK
+  | Linux x86_64
+fs read: written by the python SDK
+logs: <n> lines
+stopped
+removed
+OK
+```
+
+Expected `docker` output:
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: ...,docker,...
+created example-docker-python-12345 (running)
+dockerd ready after <n> s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
+
+If the helper does not advertise the `docker` capability, `docker` prints
+`docker capability not advertised by this helper` and exits 2.
 
 ## Usage
 
@@ -110,7 +194,10 @@ except NanosbError as e:
 ```
 
 Every call dials a fresh connection and re-negotiates the `hello` handshake
-(stateless). Streaming verbs (`exec_stream`, `attach`, `logs` with `follow`,
+(stateless). The client offers protocol `1.0.0`..`1.1.0` and accepts either
+answer; `client.protocol_version()` returns the negotiated version. A `1.1.0`
+helper can advertise the `docker` / `docker_bridge` capabilities
+(`client.supports("docker")`); unknown capabilities are ignored. Streaming verbs (`exec_stream`, `attach`, `logs` with `follow`,
 `metrics_stream`, `fs_write_stream`) hold one connection for the stream: an
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
@@ -141,6 +228,41 @@ needed. Config comes from the environment: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`,
 `NANOSB_OFFLINE=1` to never download, and `NANOSB_PROVISIONER`.
 
+## Windows
+
+The SDK runs unchanged on Windows 11 x64 with Python 3.9+; no administrator
+rights are needed. Endpoints are still filesystem paths (`helper.sock`), so
+the same code works on every OS. What differs is the transport
+([protocol §2.1](../../docs/protocol/protocol.md)):
+
+- **Named pipe.** An endpoint path maps to `\\.\pipe\nanosb-<h>`, where `<h>`
+  is the first 16 hex characters of the SHA-256 of the normalised path
+  (`nanosandbox.windows_pipe_name(path)` computes it on any OS). The file at
+  the path marks the endpoint as live: when it is missing, `connect` raises
+  `FileNotFoundError`, just like a missing Unix socket.
+- **Dial.** The pipe is opened with overlapped I/O (`_winapi.CreateFile`,
+  `FILE_FLAG_OVERLAPPED`) at identification-level impersonation, so one thread
+  can read while another writes (streaming, `attach_session`). While every pipe
+  instance is busy the client waits up to 5 s. Socket-style timeouts
+  (`settimeout`) raise `socket.timeout`.
+- **Server identity check.** Before the first byte is written, the client
+  checks via `ctypes` that the process serving the pipe runs as the same
+  Windows user (`GetNamedPipeServerProcessId` → process token user). If the
+  token cannot be read because access is denied (an elevated server of the
+  same user), the pipe's owner SID must be that user. Otherwise the connection
+  is closed and a `PermissionError` naming the pipe is raised.
+- **`ManagedRuntime`.** Looks for `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` →
+  `%NANOSB_HOME%\bin` → `PATH` → the repo `target\debug`; `NANOSB_HOME`
+  defaults to `%USERPROFILE%\.nanosandbox`). When the helper is missing it runs
+  `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo
+  `scripts\sdk\ensure-runtime.ps1` → the copy embedded in the package) with
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
+  -NonInteractive -ExecutionPolicy Bypass -File`, which downloads
+  `nanosandbox-runtime-windows-amd64.zip` (same `NANOSB_VERSION` pinning and
+  env knobs as on macOS/Linux). It then starts `nanosb-runtime.exe serve
+  --socket <temp dir>\helper.sock`, waits for the endpoint file, and
+  terminates the helper and removes the directory on close.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -149,10 +271,19 @@ shared example in [`../README.md`](../README.md).
 
 ## Testing
 
-Unit tests (in-process fake helper, no VM):
+Unit tests (in-process fake helper, no VM; on Windows the fake serves a
+named pipe):
 
 ```bash
 python3 -m unittest discover -s sdk/python/tests
+```
+
+Handshake against a running helper (opt-in, any OS; skipped unless
+`NANOSB_HELPER_SOCKET` is set):
+
+```bash
+nanosb-runtime serve --socket /tmp/nb/helper.sock &
+NANOSB_HELPER_SOCKET=/tmp/nb/helper.sock python3 -m unittest sdk/python/tests/test_windows_helper.py
 ```
 
 Conformance driver — all 40 scenarios in `sdk/conformance/scenarios/`:
@@ -175,9 +306,13 @@ sdk/python/
 ├── pyproject.toml              # package metadata
 ├── nanosandbox/
 │   ├── client.py               # NanosbError, Conn, Sandbox, SandboxBuilder, SandboxClient
-│   └── runtime.py              # ManagedRuntime
+│   ├── _winpipe.py             # Windows named-pipe transport + pipe name + identity check
+│   └── runtime.py              # ManagedRuntime (+ embedded ensure-runtime.sh/.ps1)
 ├── tests/
-│   ├── test_client.py          # unit tests + fake NDJSON helper
+│   ├── test_client.py          # unit tests + fake NDJSON helper (Unix socket / named pipe)
+│   ├── test_winpipe.py         # pipe-name vectors + identity decision (every OS)
+│   ├── test_runtime.py         # ManagedRuntime lookup/provisioning, POSIX + Windows branches
+│   ├── test_windows_helper.py  # opt-in handshake against a running helper
 │   └── test_e2e.py             # opt-in live microVM smoke
 └── conformance/
     └── run.py                  # conformance driver

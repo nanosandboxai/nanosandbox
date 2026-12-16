@@ -48,14 +48,16 @@ pub use nanosb_host::supervisor::{
     SandboxState, SupervisorState, SANDBOXES_DIR,
 };
 
+use nanosb_platform::local::{LocalListener, LocalStream};
+use nanosb_platform::process::{self, StopKind};
+use nanosb_platform::sys;
 use runtime::config::{ConsoleSpec, ExtraMount};
 use runtime::exec::{ExecClient, ExecHandle, ExecOptions};
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
 use std::io::{BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -86,7 +88,7 @@ const PROTOCOL_VERSION: &str = "0.1.0";
 // ---------------------------------------------------------------------------
 
 /// Attached console clients: (subscriber id, stream).
-pub type Subscribers = Arc<Mutex<Vec<(u64, Arc<Mutex<UnixStream>>)>>>;
+pub type Subscribers = Arc<Mutex<Vec<(u64, Arc<Mutex<LocalStream>>)>>>;
 
 // ---------------------------------------------------------------------------
 // Ring buffer for scrollback
@@ -201,10 +203,6 @@ pub struct SuperviseArgs {
 // cleanup path as a graceful stop instead of orphaning the gvproxy sidecar.
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn handle_stop_signal(_sig: libc::c_int) {
-    STOP_SIGNAL.store(true, Ordering::SeqCst);
-}
-
 /// Compute the supervisor deadline for a timeout in seconds. `0` means
 /// "no timeout" (unlimited) and yields `None`.
 fn deadline_for(timeout_secs: u64) -> Option<Instant> {
@@ -220,11 +218,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Install signal handlers early so a `kill` (SIGTERM/SIGINT) drains the
     // loop and runs the same cleanup as a graceful stop.
-    unsafe {
-        let handler = handle_stop_signal as extern "C" fn(libc::c_int);
-        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
-    }
+    process::install_stop_handler(&STOP_SIGNAL);
 
     // Reject an empty sandbox name before touching the filesystem: `join("")`
     // resolves to the sandboxes root, so the sandbox would share its config,
@@ -238,9 +232,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Detach from the parent process group unless the caller owns us
     // (`nanosb supervise --foreground` keeps us in the caller's tree).
     if !args.foreground {
-        unsafe {
-            libc::setsid();
-        }
+        process::detach_current_process();
     }
 
     let sandbox_dir = sandboxes_root().join(&args.sandbox_name);
@@ -253,7 +245,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     });
 
     // Set 0700 on sandbox dir
-    let _ = std::fs::set_permissions(&sandbox_dir, std::fs::Permissions::from_mode(0o700));
+    let _ = sys::restrict_to_user(&sandbox_dir, true);
 
     // Parse config
     let config: SandboxConfig = match serde_json::from_str(&args.config_json) {
@@ -269,6 +261,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // clear it so it is not inherited by the VM subprocess.
     let mut config = config;
     let ephemeral = config.ephemeral;
+    // The writable disk of a disk-mode sandbox lives with the sandbox, so
+    // stop/start keeps it and snapshots copy it (WIN-31).
+    // Its size is the disk quota, so the host-wide default applies to it.
+    // (A directory root ignores `disk_dir`; its quota is the host-side check
+    // below, which applies the same default.)
+    config.disk_dir = Some(sandbox_dir.clone());
+    if config.disk_quota_mb == 0 {
+        config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
+    }
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
             serde_json::from_str::<std::collections::HashMap<String, String>>(&boot_env_json)
@@ -353,7 +354,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
-    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
+    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+        sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code())
+            .is_some()
+    });
 
     // Update state with PID
     let state = SupervisorState {
@@ -384,7 +392,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             error!("Failed to open console log: {}", e);
             std::process::exit(1);
         });
-    let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+    let _ = sys::restrict_to_user(&log_path, false);
 
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
@@ -403,22 +411,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // blocking wait always receives its terminal response.
     let active_waiters = Arc::new(AtomicUsize::new(0));
     let restart_requested = Arc::new(AtomicBool::new(false));
-    #[allow(clippy::type_complexity)]
-    let restart_reply: Arc<
-        Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>>,
-    > = Arc::new(Mutex::new(None));
+    type RestartReply = std::sync::mpsc::Sender<std::result::Result<(), String>>;
+    let restart_reply: Arc<Mutex<Option<RestartReply>>> = Arc::new(Mutex::new(None));
 
     // Start control socket listener
     let control_sock_path = sandbox_dir.join("control.sock");
-    let _ = std::fs::remove_file(&control_sock_path);
-    let listener = match UnixListener::bind(&control_sock_path) {
-        Ok(l) => {
-            let _ = std::fs::set_permissions(
-                &control_sock_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-            Some(l)
-        }
+    // `bind` replaces a stale endpoint and restricts it to the current user.
+    // The main thread keeps one handle until teardown completes, so the
+    // endpoint outlives the accept thread's shutdown handling.
+    let listener = match bind_control_endpoint(&control_sock_path) {
+        Ok(l) => Some(Arc::new(l)),
         Err(e) => {
             error!(
                 "Failed to bind control socket: {} — continuing without control socket",
@@ -451,7 +453,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         ),
     ];
 
-    let _accept_thread = listener.map(|listener| {
+    // Not joined: it blocks in `accept` until the process exits.
+    let _accept_thread = listener.clone().map(|listener| {
         let running = running.clone();
         let stop_requested = stop_requested.clone();
         let force_stop = force_stop.clone();
@@ -552,7 +555,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             nanosb_protocol::LogSource::Stderr,
                         ),
                     ];
-                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
+                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+                        sandbox
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|sb| sb.vm_exit_code())
+                            .is_some()
+                    });
                     write_state(
                         &sandbox_dir,
                         &SupervisorState {
@@ -606,8 +616,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if let Some(quota_mb) = disk_quota_mb {
             if last_disk_check.elapsed() >= Duration::from_secs(30) {
                 last_disk_check = Instant::now();
-                let used_mb =
-                    monitored_paths.iter().map(|p| dir_size(p)).sum::<u64>() / 1024 / 1024;
+                let used_mb = monitored_paths
+                    .iter()
+                    .map(|p| dir_size_skipping(p, QUOTA_EXEMPT_FILES))
+                    .sum::<u64>()
+                    / 1024
+                    / 1024;
                 if used_mb > quota_mb {
                     warn!(
                         "Sandbox '{}' exceeded disk quota ({} MiB > {} MiB); stopping VM",
@@ -617,14 +631,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // Short: the VM's exit is noticed here (and reported to `nanosb run`).
+        std::thread::sleep(Duration::from_millis(25));
     }
 
     // Cleanup
+    // The accept thread keeps running (blocked in `accept`) so late clients
+    // get EOF and the endpoint lives until teardown ends; see
+    // `serve_control_endpoint`.
     running.store(false, Ordering::SeqCst);
-    if let Some(w) = transport::accept_wake() {
-        w.wake();
-    }
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
@@ -639,7 +654,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if let Some(sb) = guard.as_mut() {
             if force {
                 if let Some(runtime) = sb.runtime_ref() {
-                    if let Err(e) = runtime.signal(sb.id(), libc::SIGKILL) {
+                    if let Err(e) = runtime.stop_vm(sb.id(), StopKind::Force) {
                         tracing::warn!("force kill failed for '{}': {e}", args.sandbox_name);
                     }
                 }
@@ -665,8 +680,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
+    // A VM that ended on its own reports its status; a requested stop
+    // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
-    if vm_exited_on_its_own && exit_code > 128 {
+    if vm_exited_on_its_own && exit_code > 128 && exit_code != 255 {
         warn!(
             "VM for sandbox '{}' died from signal {}",
             args.sandbox_name,
@@ -676,12 +693,28 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     broadcast_exit(&subscribers, exit_code);
 
-    let _ = std::fs::remove_file(&control_sock_path);
-    let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
+    // A caller may have removed the sandbox (and a new supervisor taken the
+    // name) while this teardown ran: then the directory is no longer ours and
+    // the files below belong to the new owner.
+    let owned = owns_sandbox_dir(&sandbox_dir);
+    if !owned {
+        warn!(
+            "sandbox dir {} was taken over during teardown; leaving it alone",
+            sandbox_dir.display()
+        );
+    }
+
+    // Teardown is done: only now does the control endpoint go away. The
+    // accept thread still holds a handle, so remove the file explicitly.
+    drop(listener);
+    if owned {
+        let _ = std::fs::remove_file(&control_sock_path);
+        let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
+    }
 
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
-    if !restart_failed {
+    if owned && !restart_failed {
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Stopped,
@@ -704,9 +737,37 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    cleanup_after_stop(&sandbox_dir, ephemeral);
+    if owned {
+        cleanup_after_stop(&sandbox_dir, ephemeral);
+    }
 
     std::process::exit(exit_code);
+}
+
+/// Bind the control endpoint. A previous supervisor of the same sandbox
+/// name that is still exiting can hold the endpoint (Windows keeps a pipe
+/// name alive until its owner is gone): wait up to 10 s for it to go.
+fn bind_control_endpoint(path: &Path) -> std::io::Result<LocalListener> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match LocalListener::bind(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                debug!("control endpoint busy ({e}); retrying");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Whether `sandbox_dir` still belongs to this supervisor: its `state.json`
+/// exists and names no other supervisor process.
+fn owns_sandbox_dir(sandbox_dir: &Path) -> bool {
+    let me = std::process::id() as i32;
+    std::fs::read_to_string(sandbox_dir.join("state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<SupervisorState>(&s).ok())
+        .is_some_and(|st| st.supervisor_pid.is_none_or(|pid| pid == me))
 }
 
 /// The exit code a supervisor records for its sandbox.
@@ -819,7 +880,7 @@ fn resume_vm_for_stop(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) {
     let mut guard = sandbox.lock().unwrap();
     if let Some(sb) = guard.as_mut() {
         if let Some(runtime) = sb.runtime_ref() {
-            let _ = runtime.signal(sb.id(), libc::SIGCONT);
+            let _ = runtime.resume(sb.id());
         }
     }
 }
@@ -868,7 +929,15 @@ fn drain_docker(sandbox_dir: &Path) {
 /// a stale file from a previous VM may linger, so readiness is a real
 /// handshake (`ExecClient::probe`), retried with exponential back-off
 /// (10 ms doubling to 500 ms) instead of a fixed 100 ms poll (TTY-4 #292).
-fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) -> bool {
+///
+/// Gives up early once `vm_exited()` says the VM is gone (a workload that
+/// ends at once): waiting out the 30 s would only delay `create`/`start`
+/// past the client's timeout.
+fn wait_for_guest_exec(
+    sandbox_dir: &Path,
+    config: &runtime::config::SandboxConfig,
+    vm_exited: impl Fn() -> bool,
+) -> bool {
     if config.vsock_socket.is_none() {
         return false;
     }
@@ -890,6 +959,10 @@ fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConf
             }
             Err(e) if Instant::now() > deadline => {
                 warn!("guest exec agent not ready after 30s: {}", e);
+                return false;
+            }
+            Err(e) if vm_exited() => {
+                info!("VM exited before the guest exec agent answered: {}", e);
                 return false;
             }
             Err(_) => {}
@@ -916,6 +989,32 @@ type ConsoleParts = (
     std::io::PipeWriter,
 );
 
+/// Windows: the VM driver gets the child-side pipe ends as handle numbers
+/// (see `nanosb_platform::pipe`) and duplicates them into the VM process.
+#[cfg(not(unix))]
+fn make_console() -> std::io::Result<ConsoleParts> {
+    use nanosb_platform::pipe::{reader_id, writer_id};
+    let (stdin_read, stdin_write) = std::io::pipe()?;
+    let (stdout_read, stdout_write) = std::io::pipe()?;
+    let (stderr_read, stderr_write) = std::io::pipe()?;
+    let spec = ConsoleSpec {
+        stdin_fd: reader_id(&stdin_read),
+        stdout_fd: writer_id(&stdout_write),
+        stderr_fd: writer_id(&stderr_write),
+        tty: false,
+    };
+    Ok((
+        spec,
+        stdin_write,
+        stdin_read,
+        stdout_read,
+        stdout_write,
+        stderr_read,
+        stderr_write,
+    ))
+}
+
+#[cfg(unix)]
 fn make_console() -> std::io::Result<ConsoleParts> {
     let (stdin_read, stdin_write) = std::io::pipe()?;
     let (stdout_read, stdout_write) = std::io::pipe()?;
@@ -996,7 +1095,7 @@ fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
         // rather than a truncated file.
         let tmp_path = sandbox_dir.join("state.json.tmp");
         if std::fs::write(&tmp_path, &json).is_ok() {
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            let _ = sys::restrict_to_user(&tmp_path, false);
             let _ = std::fs::rename(&tmp_path, &state_path);
         }
     }
@@ -1025,21 +1124,34 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Recursive on-disk size of a directory tree, in bytes.
+/// Files the host-side disk check leaves out: the guest's disks in disk
+/// mode; the writable one is fixed-size, so the quota is its size (WIN-31).
+const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
+
+/// Recursive on-disk size of a directory tree, in bytes
+/// ([`nanosb_platform::sys::file_usage_bytes`] per file).
 ///
-/// On unix this counts allocated blocks, not the apparent length: the sparse
-/// Docker data disk (`docker-data.img`, 20 GiB apparent by default) lives in
-/// the sandbox dir and must only count what the guest has actually written.
+/// This counts allocated space, not the apparent length: the sparse Docker
+/// data disk (`docker-data.img`, 20 GiB apparent by default) lives in the
+/// sandbox dir and must only count what the guest has actually written.
+#[cfg(any(test, feature = "tui"))]
 pub(crate) fn dir_size(path: &std::path::Path) -> u64 {
+    dir_size_skipping(path, &[])
+}
+
+/// [`dir_size`] leaving out files named in `skip`.
+fn dir_size_skipping(path: &std::path::Path, skip: &[&str]) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
             if let Ok(meta) = entry.metadata() {
                 if meta.is_dir() {
-                    total += dir_size(&p);
+                    total += dir_size_skipping(&p, skip);
+                } else if skip.iter().any(|s| entry.file_name() == *s) {
+                    continue;
                 } else {
-                    total += allocated_size(&meta);
+                    total += nanosb_platform::sys::file_usage_bytes(&p, &meta);
                 }
             }
         }
@@ -1047,29 +1159,15 @@ pub(crate) fn dir_size(path: &std::path::Path) -> u64 {
     total
 }
 
-#[cfg(unix)]
-pub(crate) fn allocated_size(meta: &std::fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.blocks().saturating_mul(512)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn allocated_size(meta: &std::fs::Metadata) -> u64 {
-    meta.len()
-}
-
 /// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
 fn pid_alive(pid: i32) -> bool {
-    let rc = unsafe { libc::kill(pid, 0) };
-    if rc == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    process::is_alive(pid)
 }
 
 /// Decode a `waitpid` status into a deterministic exit code: `128 + signal`
 /// when the process was killed by a signal (SIGKILL → 137), the exit status
 /// when it exited, else 255.
+#[cfg(unix)]
 fn decode_status(status: libc::c_int) -> i32 {
     if libc::WIFSIGNALED(status) {
         128 + libc::WTERMSIG(status)
@@ -1078,6 +1176,21 @@ fn decode_status(status: libc::c_int) -> i32 {
     } else {
         255
     }
+}
+
+/// The exit code of `pid` if it is a zombie child of ours (reaping it), else
+/// `None` while it is still running.
+#[cfg(unix)]
+fn reap_zombie(pid: i32) -> Option<i32> {
+    let mut status: libc::c_int = 0;
+    let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    (rc == pid).then(|| decode_status(status))
+}
+
+/// Windows has no zombies: a live pid is simply still running.
+#[cfg(not(unix))]
+fn reap_zombie(_pid: i32) -> Option<i32> {
+    None
 }
 
 /// Reconcile a persisted state against the live VM pid. A `running` state whose
@@ -1097,14 +1210,12 @@ fn reconcile(state: SupervisorState) -> SupervisorState {
     };
     if pid_alive(pid) {
         // The process exists; a zombie is terminal and carries its real status.
-        let mut status: libc::c_int = 0;
-        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        if rc != pid {
+        let Some(code) = reap_zombie(pid) else {
             return state;
-        }
+        };
         let mut s = state;
         s.state = SandboxState::Stopped;
-        s.exit_code = Some(decode_status(status));
+        s.exit_code = Some(code);
         s.exited_at_ms = Some(now_ms());
         return s;
     }
@@ -1124,28 +1235,60 @@ fn broadcast_output(subscribers: &Subscribers, text: &str) {
     if text.is_empty() {
         return;
     }
-    if let Ok(frame) = serde_json::to_string(&AttachFrame::Output {
+    let legacy = serde_json::to_string(&AttachFrame::Output {
         data: text.to_string(),
-    }) {
-        broadcast_line(subscribers, &frame);
+    });
+    let proto = serde_json::to_string(&nanosb_protocol::Response::Guest(
+        nanosb_protocol::GuestEvent::Stdout {
+            data: text.to_string(),
+        },
+    ));
+    if let (Ok(legacy), Ok(proto)) = (legacy, proto) {
+        broadcast_line(subscribers, &legacy, &proto);
     }
 }
 
 fn broadcast_exit(subscribers: &Subscribers, code: i32) {
-    if let Ok(frame) = serde_json::to_string(&AttachFrame::Exit { code }) {
-        broadcast_line(subscribers, &frame);
+    let legacy = serde_json::to_string(&AttachFrame::Exit { code });
+    let proto = serde_json::to_string(&nanosb_protocol::Response::Guest(
+        nanosb_protocol::GuestEvent::Exit { code },
+    ));
+    if let (Ok(legacy), Ok(proto)) = (legacy, proto) {
+        broadcast_line(subscribers, &legacy, &proto);
     }
 }
 
-fn broadcast_line(subscribers: &Subscribers, line: &str) {
-    let mut payload = line.as_bytes().to_vec();
-    payload.push(b'\n');
+/// Subscribers that attached through the protocol (`attach` verb): they get
+/// protocol frames (`{"type":"guest",...}`); the others (legacy CLI attach)
+/// get `AttachFrame` lines.
+pub(crate) fn protocol_subscribers() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static SET: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn broadcast_line(subscribers: &Subscribers, legacy: &str, proto: &str) {
+    let line = |l: &str| {
+        let mut payload = l.as_bytes().to_vec();
+        payload.push(b'\n');
+        payload
+    };
+    let (legacy, proto) = (line(legacy), line(proto));
+    let protocol_ids = protocol_subscribers()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     let mut dead: Vec<u64> = Vec::new();
     if let Ok(subs) = subscribers.lock() {
         debug!("broadcast: {} subscriber(s)", subs.len());
         for (id, stream) in subs.iter() {
+            let payload = if protocol_ids.contains(id) {
+                &proto
+            } else {
+                &legacy
+            };
             if let Ok(mut s) = stream.lock() {
-                if let Err(e) = s.write_all(&payload) {
+                if let Err(e) = s.write_all(payload) {
                     warn!("broadcast: write failed for subscriber {}: {}", id, e);
                     dead.push(*id);
                 }
@@ -1166,6 +1309,13 @@ fn log_source_str(source: nanosb_protocol::LogSource) -> &'static str {
         nanosb_protocol::LogSource::Pty => "pty",
         nanosb_protocol::LogSource::System => "system",
     }
+}
+
+/// The next `console.jsonl` cursor, shared by the stdout and stderr readers
+/// (one sandbox per supervisor process).
+fn jsonl_cursor() -> &'static Mutex<u64> {
+    static C: std::sync::OnceLock<Mutex<u64>> = std::sync::OnceLock::new();
+    C.get_or_init(|| Mutex::new(0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1191,7 +1341,6 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             .append(true)
             .open(logs_dir.join("console.jsonl"))
             .ok();
-        let mut line_cursor: u64 = 0;
         let mut pending = String::new();
         // One decoder per stream: chunk boundaries never split characters.
         let mut carry = nanosb_protocol::Utf8Carry::new();
@@ -1222,15 +1371,19 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         let line: String = pending.drain(..=idx).collect();
                         let line = line.trim_end_matches(['\n', '\r']);
                         if let Some(j) = jsonl_file.as_mut() {
+                            // stdout and stderr readers share the file and
+                            // the cursor: one record per locked write.
+                            let mut cursor =
+                                jsonl_cursor().lock().unwrap_or_else(|p| p.into_inner());
                             let rec = serde_json::json!({
-                                "cursor": line_cursor,
+                                "cursor": *cursor,
                                 "source": source_name,
                                 "data": line,
                             });
-                            let _ = writeln!(j, "{}", rec);
+                            let _ = j.write_all(format!("{rec}\n").as_bytes());
                             let _ = j.flush();
+                            *cursor += 1;
                         }
-                        line_cursor += 1;
                     }
 
                     if let Ok(lf) = log_file.lock() {
@@ -1275,7 +1428,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn accept_connections(
-    listener: &UnixListener,
+    listener: &LocalListener,
     running: Arc<AtomicBool>,
     stop_requested: Arc<AtomicBool>,
     force_stop: Arc<AtomicBool>,
@@ -1295,83 +1448,74 @@ fn accept_connections(
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
 ) {
-    // Event-driven accept: block in poll(2) on the listener and the wake
-    // pipe instead of a non-blocking accept + 50 ms sleep loop (TTY-4 #292).
-    let wake = transport::accept_wake();
-    if wake.is_none() {
-        warn!("accept wake pipe unavailable; falling back to polling accept");
-        listener.set_nonblocking(true).ok();
-    }
-
     let started_at = started_at.to_string();
     let config_hash = config_hash.to_string();
     let sandbox_name = sandbox_name.to_string();
     let sandbox_dir = sandbox_dir.to_path_buf();
 
+    serve_control_endpoint(listener, &running, |stream| {
+        debug!("Control connection accepted");
+        let scrollback = scrollback.clone();
+        let running = running.clone();
+        let stop_requested = stop_requested.clone();
+        let force_stop = force_stop.clone();
+        let sandbox_dir = sandbox_dir.clone();
+        let sandbox_name = sandbox_name.clone();
+        let started_at = started_at.clone();
+        let config_hash = config_hash.clone();
+        let stdin_writer = stdin_writer.clone();
+        let subscribers = subscribers.clone();
+        let next_subscriber_id = next_subscriber_id.clone();
+        let secrets = secrets.clone();
+        let volumes = volumes.clone();
+        let exec_session = exec_session.clone();
+        let active_waiters = active_waiters.clone();
+        let restart_requested = restart_requested.clone();
+        let restart_reply = restart_reply.clone();
+        let sandbox = sandbox.clone();
+
+        std::thread::spawn(move || {
+            handle_connection(
+                stream,
+                &running,
+                &stop_requested,
+                &force_stop,
+                &scrollback,
+                &sandbox_dir,
+                &sandbox_name,
+                &started_at,
+                &config_hash,
+                stdin_writer,
+                subscribers,
+                next_subscriber_id,
+                secrets,
+                volumes,
+                exec_session,
+                active_waiters,
+                restart_requested,
+                restart_reply,
+                sandbox,
+            );
+        });
+    });
+}
+
+/// Accept control connections for the life of the process. `accept` blocks;
+/// a connection accepted once `running` is false (shutdown in progress) is
+/// closed unanswered, so a late client gets EOF instead of hanging. The
+/// listener itself stays open, and the endpoint stays on disk, until the
+/// supervisor removes it after teardown.
+fn serve_control_endpoint(
+    listener: &LocalListener,
+    running: &AtomicBool,
+    mut on_connection: impl FnMut(LocalStream),
+) {
     loop {
-        if !running.load(Ordering::SeqCst) {
-            break;
-        }
-        if let Some(w) = wake {
-            match transport::wait_accept(listener.as_raw_fd(), w.fd()) {
-                Ok(transport::AcceptWake::Ready) => {}
-                Ok(transport::AcceptWake::Woken) => continue,
-                Err(e) => {
-                    debug!("accept wait error: {}", e);
-                    std::thread::sleep(Duration::from_millis(50));
-                    continue;
-                }
-            }
-        }
-
         match listener.accept() {
-            Ok((stream, addr)) => {
-                debug!("Control connection from {:?}", addr);
-                let scrollback = scrollback.clone();
-                let running = running.clone();
-                let stop_requested = stop_requested.clone();
-                let force_stop = force_stop.clone();
-                let sandbox_dir = sandbox_dir.clone();
-                let sandbox_name = sandbox_name.clone();
-                let started_at = started_at.clone();
-                let config_hash = config_hash.clone();
-                let stdin_writer = stdin_writer.clone();
-                let subscribers = subscribers.clone();
-                let next_subscriber_id = next_subscriber_id.clone();
-                let secrets = secrets.clone();
-                let volumes = volumes.clone();
-                let exec_session = exec_session.clone();
-                let active_waiters = active_waiters.clone();
-                let restart_requested = restart_requested.clone();
-                let restart_reply = restart_reply.clone();
-                let sandbox = sandbox.clone();
-
-                std::thread::spawn(move || {
-                    handle_connection(
-                        stream,
-                        &running,
-                        &stop_requested,
-                        &force_stop,
-                        &scrollback,
-                        &sandbox_dir,
-                        &sandbox_name,
-                        &started_at,
-                        &config_hash,
-                        stdin_writer,
-                        subscribers,
-                        next_subscriber_id,
-                        secrets,
-                        volumes,
-                        exec_session,
-                        active_waiters,
-                        restart_requested,
-                        restart_reply,
-                        sandbox,
-                    );
-                });
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
+            Ok(stream) => {
+                if running.load(Ordering::SeqCst) {
+                    on_connection(stream);
+                }
             }
             Err(e) => {
                 if running.load(Ordering::SeqCst) {
@@ -1385,7 +1529,7 @@ fn accept_connections(
 
 #[allow(clippy::too_many_arguments)]
 fn handle_connection(
-    mut stream: UnixStream,
+    mut stream: LocalStream,
     _running: &AtomicBool,
     stop_requested: &AtomicBool,
     force_stop: &AtomicBool,
@@ -1405,11 +1549,10 @@ fn handle_connection(
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
 ) {
-    let _ = stream.set_nonblocking(false);
-
-    // Only our own user may drive the supervisor. The socket is 0600 as well;
-    // this also covers a socket whose mode was loosened (TTY-9 #297).
-    match transport::peer_is_same_user(&stream) {
+    // Only our own user may drive the supervisor. The endpoint is user-only
+    // as well (0600 socket / user-only pipe DACL); this also covers an
+    // endpoint whose permissions were loosened (TTY-9 #297).
+    match stream.peer_is_same_user() {
         Ok(true) => {}
         Ok(false) => {
             let _ = stream.write_all(
@@ -1865,8 +2008,10 @@ exit 0
         let code = run_drain(&status, &pidfile, dir.path());
         let elapsed = started.elapsed();
         assert!(code.success());
+        // Under 15 s means the TERM ended the wait loop early; the global
+        // `sync` alone can take seconds on a busy CI runner.
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(14),
             "drain took {elapsed:?}; the 15s wait loop ran to completion"
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -1883,17 +2028,46 @@ exit 0
     }
 
     #[test]
+    fn sandbox_dir_ownership_follows_state_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!owns_sandbox_dir(dir.path()), "no state: removed, not ours");
+        let mut st = SupervisorState {
+            sandbox_name: "x".into(),
+            state: SandboxState::Running,
+            pid: None,
+            exit_code: None,
+            started_at: String::new(),
+            config_hash: String::new(),
+            exited_at_ms: None,
+            supervisor_pid: Some(std::process::id() as i32),
+            exec_ready: false,
+        };
+        write_state(dir.path(), &st);
+        assert!(owns_sandbox_dir(dir.path()));
+        st.supervisor_pid = None;
+        write_state(dir.path(), &st);
+        assert!(owns_sandbox_dir(dir.path()));
+        st.supervisor_pid = Some(std::process::id() as i32 + 1);
+        write_state(dir.path(), &st);
+        assert!(!owns_sandbox_dir(dir.path()), "another supervisor took it");
+    }
+
+    #[test]
     fn dir_size_sums_nested_files() {
         let dir = std::env::temp_dir().join(format!("nsb-dirsize-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a"), vec![0u8; 100]).unwrap();
         std::fs::write(dir.join("sub").join("b"), vec![0u8; 50]).unwrap();
-        // Allocated bytes: whole filesystem blocks, so at least the 150 bytes
-        // written and exactly the per-file allocations summed.
-        let expected = allocated_size(&std::fs::metadata(dir.join("a")).unwrap())
-            + allocated_size(&std::fs::metadata(dir.join("sub").join("b")).unwrap());
+        // Allocated bytes: whole filesystem blocks (Unix), so at least the 150
+        // bytes written and exactly the per-file allocations summed.
+        let usage = |p: std::path::PathBuf| {
+            nanosb_platform::sys::file_usage_bytes(&p, &std::fs::metadata(&p).unwrap())
+        };
+        let expected = usage(dir.join("a")) + usage(dir.join("sub").join("b"));
         let size = dir_size(&dir);
+        let skipped = dir_size_skipping(&dir, &["b"]);
+        assert_eq!(skipped, usage(dir.join("a")));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(size, expected);
         assert!(size >= 150);
@@ -2068,6 +2242,21 @@ exit 0
         }
     }
 
+    /// The control connection's peer check (`handle_connection`) accepts
+    /// the connecting user through the platform stream type it uses. The
+    /// uid/SID plumbing itself is tested in `nanosb-platform`.
+    #[test]
+    fn control_peer_is_the_connecting_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        let _client = LocalStream::connect(&path).unwrap();
+        let server = listener.accept().unwrap();
+        assert!(server.peer_is_same_user().unwrap());
+        #[cfg(unix)]
+        assert_eq!(server.peer_uid().unwrap(), unsafe { libc::geteuid() });
+    }
+
     #[test]
     fn reconcile_keeps_live_running_state() {
         let state = running_state(std::process::id() as i32);
@@ -2101,6 +2290,85 @@ exit 0
         assert_eq!(reconciled, state);
     }
 
+    /// Spawn `serve_control_endpoint` on a fresh endpoint; returns the main
+    /// thread's listener handle, the endpoint path and a served-connection count.
+    fn spawn_control_endpoint(
+        running: bool,
+    ) -> (
+        tempfile::TempDir,
+        Arc<LocalListener>,
+        PathBuf,
+        Arc<AtomicUsize>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = Arc::new(LocalListener::bind(&path).unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let running = Arc::new(AtomicBool::new(running));
+        let (l, s) = (listener.clone(), served.clone());
+        // Never returns; the thread stays blocked in `accept`, as in production.
+        std::thread::spawn(move || {
+            serve_control_endpoint(&l, &running, |_stream| {
+                s.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        (dir, listener, path, served)
+    }
+
+    #[test]
+    fn control_endpoint_serves_connections_while_running() {
+        let (_dir, _listener, path, served) = spawn_control_endpoint(true);
+        let _c = LocalStream::connect(&path).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while served.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "connection was not served");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The endpoint closes a late connection at once, so the socket may
+    /// already be shut down when the timeout is set; macOS then fails
+    /// `SO_RCVTIMEO` with EINVAL. A closed connection reads EOF without
+    /// blocking, so that error is fine; any other is not.
+    fn set_read_timeout_racing_close(s: &LocalStream) {
+        if let Err(e) = s.set_read_timeout(Some(Duration::from_secs(5))) {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+        }
+    }
+
+    #[test]
+    fn control_endpoint_survives_shutdown_and_closes_late_connections() {
+        // Shutdown has begun (`running == false`) but teardown has not finished:
+        // the endpoint must still exist (the helper's `stop_sandbox` and the
+        // client's NotRunning check key off it), and a late client must get EOF
+        // promptly rather than hang.
+        let (_dir, listener, path, served) = spawn_control_endpoint(false);
+        let mut late = LocalStream::connect(&path).unwrap();
+        set_read_timeout_racing_close(&late);
+        let start = Instant::now();
+        assert_eq!(
+            late.read(&mut [0u8; 1]).unwrap(),
+            0,
+            "late client must see EOF"
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(served.load(Ordering::SeqCst), 0);
+        assert!(path.exists(), "endpoint removed before teardown finished");
+
+        // A second late client is handled the same way (the accept loop
+        // did not exit and drop its listener handle).
+        let mut again = LocalStream::connect(&path).unwrap();
+        set_read_timeout_racing_close(&again);
+        assert_eq!(again.read(&mut [0u8; 1]).unwrap(), 0);
+        assert!(path.exists());
+
+        // Teardown complete: the supervisor drops its handle and removes the file.
+        drop(listener);
+        let _ = std::fs::remove_file(&path);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn reconcile_marks_dead_running_pid_as_stopped() {
         let mut child = std::process::Command::new("sh")
@@ -2117,6 +2385,7 @@ exit 0
         assert!(reconciled.exited_at_ms.is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn reconcile_uses_128_plus_signal_for_killed_zombie() {
         // A zombie killed by SIGKILL must reconcile to 137 (128 + SIGKILL).
@@ -2144,6 +2413,7 @@ exit 0
     }
 
     /// Whether `pid` is a zombie (exited but not yet reaped), via `ps`.
+    #[cfg(unix)]
     fn is_zombie(pid: i32) -> bool {
         let out = std::process::Command::new("ps")
             .args(["-o", "state=", "-p", &pid.to_string()])

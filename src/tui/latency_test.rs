@@ -170,14 +170,14 @@ async fn baseline_keystroke_to_echo_rendered_fake() {
 /// `connect_exec_pty` session path to `TerminalData`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn throughput_10mib_v2_fake() {
+    use nanosb_platform::local::LocalListener;
     use nanosb_protocol::exec_v2::{self, kind};
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixListener;
 
     const TOTAL: usize = 10 << 20;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exec.sock");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = LocalListener::bind(&path).unwrap();
     std::thread::spawn(move || {
         for s in listener.incoming() {
             let Ok(mut s) = s else { return };

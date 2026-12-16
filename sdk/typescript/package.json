@@ -1,7 +1,7 @@
 {
   "name": "nanosandbox-sdk",
   "version": "0.3.0",
-  "description": "Stdlib-only Node protocol client for the nanosandbox helper (nanosb-protocol v1.0.0).",
+  "description": "Stdlib-only Node protocol client for the nanosandbox helper (nanosb-protocol 1.0.0 / 1.1.0; macOS, Linux, Windows).",
   "type": "module",
   "exports": {
     ".": "./nanosandbox/index.mjs"

@@ -18,6 +18,7 @@ package nanosandbox.kt
 import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.WindowsPipe
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -831,7 +832,9 @@ private fun findBinary(): String {
     if (env != null && !env.isEmpty()) {
         return env
     }
-    return "target/debug/nanosb-conformance"
+    // On Windows the harness is an .exe and serves named pipes; the SDK dials
+    // them (Connection -> WindowsPipe) like every other endpoint.
+    return if (WindowsPipe.isWindows()) "target\\debug\\nanosb-conformance.exe" else "target/debug/nanosb-conformance"
 }
 
 fun main(args: Array<String>) {

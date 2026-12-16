@@ -2,7 +2,8 @@
 //
 // Lets a TypeScript SDK user manage real sandboxes without starting the helper
 // by hand. The helper (`nanosb-runtime serve`) owns the microVM lifecycle; SDK
-// calls are protocol messages over its Unix socket.
+// calls are protocol messages over its Unix socket (a named pipe on Windows,
+// docs/protocol/protocol.md section 2.1).
 //
 //   const rt = await ManagedRuntime.start();
 //   const client = await SandboxClient.connect(rt.socket);
@@ -10,11 +11,13 @@
 //   await rt.close();
 //
 // If the helper is not installed, `ManagedRuntime.start()` provisions it: it
-// runs the shared `ensure-runtime.sh` provisioner, which downloads the
+// runs the shared `ensure-runtime.sh` provisioner (on Windows
+// `ensure-runtime.ps1` with Windows PowerShell), which downloads the
 // per-platform runtime bundle (nanosb-runtime + libkrunfw + gvproxy +
-// exec-agent) from the release, verifies it, and installs it under
-// `$NANOSB_HOME`. This makes `npm install nanosandbox-sdk` the only step
-// needed.
+// exec-agent; on Windows also krun.dll + krun-init) from the release, verifies
+// it, and installs it under `$NANOSB_HOME` (default `~/.nanosandbox`, on
+// Windows `%USERPROFILE%\.nanosandbox`). This makes `npm install
+// nanosandbox-sdk` the only step needed.
 //
 // Provisioning is configured by env. `NANOSB_VERSION` selects the runtime
 // version to download; when the user has not set it, the SDK pins it to its own
@@ -23,21 +26,28 @@
 // `NANOSB_HOME`, `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, and
 // `NANOSB_OFFLINE=1` to never download.
 
-import { spawn, execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { spawn, execFile } from "node:child_process";
+import { accessSync, constants as fsConstants, existsSync, statSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { ENSURE_RUNTIME_PS1 } from "./ensure-runtime-ps1.mjs";
+import { sdkVersion } from "./version.mjs";
+import { powershellCommand } from "./winpipe.mjs";
+
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
+// The repository root when the SDK runs from a checkout (for target/debug).
+const REPO_ROOT = join(__dirname, "..", "..", "..");
 
 // Embedded provisioner — shipped with the SDK so auto-provisioning works from an
 // installed package with no repo present. Kept in sync with
-// scripts/sdk/ensure-runtime.sh.
-const EMBEDDED_PROVISIONER = `#!/usr/bin/env bash
+// scripts/sdk/ensure-runtime.sh (tests/runtime.test.mjs). The Windows copy is
+// ensure-runtime-ps1.mjs.
+export const EMBEDDED_PROVISIONER = `#!/usr/bin/env bash
 #
 # ensure-runtime.sh — provision the nanosandbox runtime.
 #
@@ -128,75 +138,152 @@ echo "ensure-runtime: installed \$ver into \$home" >&2
 exit 0
 `;
 
-export function findRuntimeBin() {
-  const env = process.env.NANOSB_RUNTIME_BIN;
-  if (env && existsSync(env)) return env;
-  const home = process.env.NANOSB_HOME || join(homedir(), ".nanosandbox");
-  const bundled = join(home, "bin", "nanosb-runtime");
-  if (existsSync(bundled)) return bundled;
+// ---------------------------------------------------------------------------
+// OS decisions (pure; `windows` and `env` are injectable for tests)
+// ---------------------------------------------------------------------------
+
+function isWindows(windows) {
+  return windows ?? process.platform === "win32";
+}
+
+function pathFor(windows) {
+  return isWindows(windows) ? win32 : posix;
+}
+
+/** File name of the helper: `nanosb-runtime.exe` on Windows. */
+export function runtimeBinName(windows) {
+  return isWindows(windows) ? "nanosb-runtime.exe" : "nanosb-runtime";
+}
+
+/**
+ * `$NANOSB_HOME`, defaulting to `~/.nanosandbox` (on Windows
+ * `%USERPROFILE%\.nanosandbox`).
+ */
+export function nanosbHome({ windows, env = process.env } = {}) {
+  if (env.NANOSB_HOME) return env.NANOSB_HOME;
+  if (isWindows(windows)) return win32.join(env.USERPROFILE || homedir(), ".nanosandbox");
+  return posix.join(homedir(), ".nanosandbox");
+}
+
+function defaultIsExecutable(path, windows) {
   try {
-    const which = execFileSync("which", ["nanosb-runtime"], { stdio: "ignore" })
-      .toString()
-      .trim();
-    if (which) return which;
+    if (!statSync(path).isFile()) return false;
+    if (!isWindows(windows)) accessSync(path, fsConstants.X_OK);
+    return true;
   } catch {
-    // not on PATH
+    return false;
   }
-  const repo = join(__dirname, "..", "..", "..");
-  const dev = join(repo, "target", "debug", "nanosb-runtime");
-  if (existsSync(dev)) return dev;
+}
+
+/** First `name` in the directories of `PATH` (`;`-separated on Windows). */
+export function findOnPath(name, { windows, env = process.env, isExecutable } = {}) {
+  const check = isExecutable ?? ((p) => defaultIsExecutable(p, windows));
+  const P = pathFor(windows);
+  const raw = env.PATH ?? env.Path ?? "";
+  for (let dir of raw.split(P.delimiter)) {
+    if (isWindows(windows)) dir = dir.replace(/^"(.*)"$/, "$1");
+    if (!dir) continue;
+    const cand = P.join(dir, name);
+    if (check(cand)) return cand;
+  }
   return null;
 }
 
-function findProvisioner() {
-  const env = process.env.NANOSB_PROVISIONER;
-  if (env && existsSync(env)) return env;
-  let base = __dirname;
+/**
+ * Locate the helper: `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin` → `PATH` →
+ * the repo's `target/debug` (`nanosb-runtime.exe` on Windows).
+ */
+export function findRuntimeBin({
+  windows,
+  env = process.env,
+  exists = existsSync,
+  isExecutable,
+  repoRoot = REPO_ROOT,
+} = {}) {
+  const P = pathFor(windows);
+  const name = runtimeBinName(windows);
+  const fromEnv = env.NANOSB_RUNTIME_BIN;
+  if (fromEnv && exists(fromEnv)) return fromEnv;
+  const bundled = P.join(nanosbHome({ windows, env }), "bin", name);
+  if (exists(bundled)) return bundled;
+  const onPath = findOnPath(name, { windows, env, isExecutable });
+  if (onPath) return onPath;
+  const dev = P.join(repoRoot, "target", "debug", name);
+  if (exists(dev)) return dev;
+  return null;
+}
+
+/** The provisioner's file name: `ensure-runtime.ps1` on Windows. */
+export function provisionerFile(windows) {
+  return isWindows(windows) ? "ensure-runtime.ps1" : "ensure-runtime.sh";
+}
+
+/** The provisioner script embedded in the SDK for this OS. */
+export function embeddedProvisioner(windows) {
+  return isWindows(windows) ? ENSURE_RUNTIME_PS1 : EMBEDDED_PROVISIONER;
+}
+
+/**
+ * The provisioner script on disk: `NANOSB_PROVISIONER` → the repo's
+ * `scripts/sdk/ensure-runtime.{sh,ps1}` → one next to this module; `null`
+ * means "use the embedded copy".
+ */
+export function findProvisioner({ windows, env = process.env, exists = existsSync, from = __dirname } = {}) {
+  const fromEnv = env.NANOSB_PROVISIONER;
+  if (fromEnv && exists(fromEnv)) return fromEnv;
+  const file = provisionerFile(windows);
+  let base = from;
   for (let i = 0; i < 4; i++) {
-    const cand = join(base, "scripts", "sdk", "ensure-runtime.sh");
-    if (existsSync(cand)) return cand;
+    const cand = join(base, "scripts", "sdk", file);
+    if (exists(cand)) return cand;
     base = dirname(base);
   }
-  const side = join(__dirname, "ensure-runtime.sh");
-  if (existsSync(side)) return side;
+  const side = join(from, file);
+  if (exists(side)) return side;
   return null;
 }
 
-// The SDK's own release version, read from the package manifest. Used to pin
-// the runtime version when the user has not set NANOSB_VERSION, so `npm
-// install nanosandbox-sdk@0.3.0` provisions the matching runtime v0.3.0.
-function sdkVersion() {
-  try {
-    const pkg = JSON.parse(readFileSync(join(__dirname, "..", "package.json"), "utf8"));
-    if (pkg && typeof pkg.version === "string" && pkg.version) return pkg.version;
-  } catch {
-    // not installed / manifest unreadable
-  }
-  return "0.3.0";
+/**
+ * The command that runs a provisioner script: `bash <script>`, or on Windows
+ * `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script>`.
+ */
+export function provisionerCommand(script, { windows, env = process.env } = {}) {
+  if (isWindows(windows)) return powershellCommand(script, env);
+  return ["bash", [script]];
+}
+
+/** `nanosb-runtime serve --socket <socket>` (on Windows the path names the named pipe). */
+export function serveCommand(bin, socket) {
+  return [bin, ["serve", "--socket", socket]];
 }
 
 // Environment for the provisioner child process: inherits the caller's
 // environment and pins NANOSB_VERSION to the SDK's own version when the user
 // has not provided one. A user-provided NANOSB_VERSION is never overridden.
-function provisionerEnv() {
-  const env = { ...process.env };
-  if (!env.NANOSB_VERSION) env.NANOSB_VERSION = sdkVersion();
-  return env;
+export function provisionerEnv(env = process.env) {
+  const out = { ...env };
+  if (!out.NANOSB_VERSION) out.NANOSB_VERSION = sdkVersion();
+  return out;
 }
 
 async function runProvisioner() {
+  const env = provisionerEnv();
+  const run = async (script) => {
+    const [exe, args] = provisionerCommand(script, { env });
+    await execFileAsync(exe, args, { env, windowsHide: true });
+  };
   const script = findProvisioner();
   if (script) {
-    await execFileAsync("bash", [script], { stdio: "inherit", env: provisionerEnv() });
+    await run(script);
     return;
   }
   const dir = await mkdtemp(join(tmpdir(), "nanosandbox-ensure-"));
-  const path = join(dir, "ensure-runtime.sh");
+  const path = join(dir, provisionerFile());
   try {
-    await writeFile(path, EMBEDDED_PROVISIONER);
-    await execFileAsync("bash", [path], { stdio: "inherit", env: provisionerEnv() });
+    await writeFile(path, embeddedProvisioner());
+    await run(path);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -216,26 +303,38 @@ export class ManagedRuntime {
     this.socket = socket;
   }
 
-  static async start(waitMs = 15000) {
-    const bin = await ensureRuntime();
+  /**
+   * Start `nanosb-runtime serve --socket <private temp dir>/helper.sock`
+   * (provisioning the runtime first if needed) and wait for its endpoint
+   * file. `bin` overrides the helper binary.
+   */
+  static async start(waitMs = 15000, { bin } = {}) {
+    bin = bin ?? (await ensureRuntime());
     if (!bin) {
       throw new Error(
-        "nanosb-runtime not found and could not be provisioned; set " +
+        `${runtimeBinName()} not found and could not be provisioned; set ` +
           "NANOSB_RUNTIME_BIN, or NANOSB_VERSION to allow auto-download",
       );
     }
     const dir = await mkdtemp(join(tmpdir(), "nanosb-e2e-"));
     const socket = join(dir, "helper.sock");
-    const proc = spawn(bin, ["serve", "--socket", socket], { stdio: "ignore" });
+    const [exe, args] = serveCommand(bin, socket);
+    const proc = spawn(exe, args, { stdio: "ignore", windowsHide: true });
+    let spawnError = null;
+    proc.once("error", (err) => {
+      spawnError = err;
+    });
     const deadline = Date.now() + waitMs;
     while (!existsSync(socket)) {
-      if (proc.exitCode !== null) {
-        await rm(dir, { recursive: true, force: true });
-        throw new Error("nanosb-runtime exited before opening its socket");
+      if (spawnError || proc.exitCode !== null) {
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+        throw new Error(
+          `nanosb-runtime exited before opening its socket${spawnError ? `: ${spawnError.message}` : ""}`,
+        );
       }
       if (Date.now() > deadline) {
-        proc.kill();
-        await rm(dir, { recursive: true, force: true });
+        await stopProcess(proc);
+        await rm(dir, { recursive: true, force: true, maxRetries: 5 });
         throw new Error("timed out waiting for the helper socket");
       }
       await sleep(50);
@@ -244,21 +343,28 @@ export class ManagedRuntime {
   }
 
   async close() {
-    if (this.proc && this.proc.exitCode === null) {
-      this.proc.kill("SIGTERM");
-      await new Promise((resolve) => {
-        const t = setTimeout(() => {
-          try {
-            this.proc.kill("SIGKILL");
-          } catch {}
-          resolve();
-        }, 5000);
-        this.proc.once("exit", () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-    }
-    await rm(this.dir, { recursive: true, force: true });
+    await stopProcess(this.proc);
+    // On Windows the dying process can hold files briefly: retry.
+    await rm(this.dir, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+// SIGTERM, then SIGKILL after 5 s (on Windows both terminate the process).
+async function stopProcess(proc) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    const t = setTimeout(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {}
+      resolve();
+    }, 5000);
+    proc.once("exit", () => {
+      clearTimeout(t);
+      resolve();
+    });
+    try {
+      proc.kill("SIGTERM");
+    } catch {}
+  });
 }

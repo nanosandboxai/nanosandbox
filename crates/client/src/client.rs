@@ -486,8 +486,14 @@ impl Sandbox {
                     ))
                 }
                 Ok(_) => {}
-                // A stopped sandbox's control socket is gone; any transport
-                // failure (direct or proxied by the helper) means it stopped.
+                // A dropped connection mid-teardown (a supervisor still
+                // shutting down) is not stopped yet: keep polling until the
+                // final state is recorded.
+                Err(Error::Protocol(p))
+                    if p.code == nanosb_protocol::ErrorCode::Transport
+                        || p.message.starts_with("transport:") => {}
+                // A stopped sandbox's control socket is gone; any other
+                // failure means it stopped.
                 Err(_) => return Ok(SandboxState::Stopped),
             }
             if Instant::now() >= deadline {
@@ -672,6 +678,7 @@ impl Sandbox {
         Ok(AttachSession {
             conn,
             pending: std::collections::VecDeque::new(),
+            ended: false,
         })
     }
 
@@ -1158,6 +1165,7 @@ impl Sandbox {
 pub struct AttachSession {
     conn: Connection,
     pending: std::collections::VecDeque<GuestEvent>,
+    ended: bool,
 }
 
 impl AttachSession {
@@ -1193,15 +1201,21 @@ impl AttachSession {
     }
 
     /// Read the next guest event, or `None` when the attach stream has ended.
+    /// The workload's `Exit` event (with its code) is returned before the
+    /// end.
     pub fn read_events(&mut self) -> Result<Option<GuestEvent>> {
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
+        }
+        if self.ended {
+            return Ok(None);
         }
         while let Some(resp) = self.conn.next_response()? {
             match resp {
                 Response::Guest(ev) => {
                     if is_stream_end(&ev) {
-                        return Ok(None);
+                        self.ended = true;
+                        return Ok(matches!(ev, GuestEvent::Exit { .. }).then_some(ev));
                     }
                     return Ok(Some(ev));
                 }

@@ -405,22 +405,10 @@ pub struct ImageManager {
 }
 
 /// The image cache root (images, extracted layers, bundles): the runtime state
-/// root `$NANOSB_HOME`, else `~/.nanosandbox` (`/tmp/.nanosandbox` without a
-/// home directory).
+/// root, [`nanosb_platform::sys::nanosb_home`] (`$NANOSB_HOME`, else
+/// `~/.nanosandbox`).
 pub fn default_cache_dir() -> PathBuf {
-    cache_dir_from(
-        std::env::var_os("NANOSB_HOME").map(PathBuf::from),
-        dirs::home_dir(),
-    )
-}
-
-fn cache_dir_from(nanosb_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    nanosb_home
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| {
-            home.unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".nanosandbox")
-        })
+    nanosb_platform::sys::nanosb_home()
 }
 
 impl ImageManager {
@@ -562,17 +550,48 @@ impl ImageManager {
         self.cache_dir.join("extracted")
     }
 
+    /// Directory of the cached ext4 base images (one per image config digest).
+    pub fn ext4_dir(&self) -> PathBuf {
+        self.cache_dir.join(crate::disk_image::EXT4_DIR)
+    }
+
+    /// The read-only ext4 base image of a pulled image, built from its cached
+    /// layer blobs on first use and shared by every sandbox of that image
+    /// (WIN-29). Used by disk mode (every OCI image on Windows; next-mode
+    /// OCI images on macOS and Linux).
+    pub fn ext4_base_image(&self, pulled: &PulledImage) -> Result<PathBuf> {
+        crate::disk_image::build_base_image(
+            &self.cache_dir,
+            &self.blobs_dir(),
+            &pulled.layers,
+            &pulled.config_digest,
+        )
+    }
+
     /// Persist image metadata to the manifests cache.
     ///
+    /// `manifests/{registry}/{repo}` for `r` ('/' in a component becomes
+    /// '_'; on Windows ':' too, as in a registry port).
+    fn manifest_dir(&self, r: &ImageRef) -> PathBuf {
+        fn component(s: &str) -> String {
+            let s = s.replace('/', "_");
+            if cfg!(windows) {
+                s.replace(':', "_")
+            } else {
+                s
+            }
+        }
+        self.cache_dir
+            .join("manifests")
+            .join(component(&r.registry))
+            .join(component(&r.repository))
+    }
+
     /// Writes an `ImageInfo` JSON file to `manifests/{registry}/{repo}/{tag}`.
     /// Uses atomic temp+rename for crash safety.
     fn save_manifest(&self, pulled: &PulledImage) -> Result<()> {
         let ref_ = &pulled.reference;
-        let manifest_dir = self
-            .cache_dir
-            .join("manifests")
-            .join(ref_.registry.replace('/', "_"))
-            .join(ref_.repository.replace('/', "_"));
+        let manifest_dir = self.manifest_dir(ref_);
 
         fs::create_dir_all(&manifest_dir)?;
 
@@ -989,15 +1008,51 @@ impl ImageManager {
         Ok(pulled)
     }
 
+    /// The image for a sandbox start: the cached copy when the registry
+    /// confirmed its tag less than [`cached_tag_max_age`] ago (every
+    /// successful [`Self::pull`] rewrites the record), otherwise
+    /// [`Self::pull`]. Saves the registry round trip (about 1 s) on
+    /// repeated starts; `nanosb pull` always asks the registry.
+    pub async fn pull_for_start(&self, image: &str) -> Result<PulledImage> {
+        let image_ref = ImageRef::parse(image)?;
+        let max_age = cached_tag_max_age();
+        if let Some(cached) = self.confirmed_cached_pull(&image_ref, max_age) {
+            info!(
+                "Image {} confirmed by the registry less than {} s ago; using the cached copy",
+                image_ref.full_ref(),
+                max_age.as_secs()
+            );
+            return Ok(cached);
+        }
+        self.pull(image).await
+    }
+
+    /// [`Self::cached_pull`], when the registry confirmed the tag less than
+    /// `max_age` ago (the record's modification time).
+    fn confirmed_cached_pull(
+        &self,
+        image_ref: &ImageRef,
+        max_age: std::time::Duration,
+    ) -> Option<PulledImage> {
+        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
+        let age = fs::metadata(manifest_path)
+            .ok()?
+            .modified()
+            .ok()?
+            .elapsed()
+            .ok()?;
+        if age >= max_age {
+            return None;
+        }
+        self.cached_pull(image_ref)
+    }
+
     /// The cached image for `image_ref`, if its manifest record and every
     /// layer blob are in the cache. Used when the registry cannot be reached.
     fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        // Same path `save_manifest` writes (a registry port's ':' is mapped
+        // on Windows).
+        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
         let info: ImageInfo =
             serde_json::from_str(&fs::read_to_string(manifest_path).ok()?).ok()?;
         if info.layers.is_empty() || !info.layers.iter().all(|d| self.layer_exists(d)) {
@@ -1026,12 +1081,7 @@ impl ImageManager {
     /// Check if an image exists locally (all layers cached)
     pub async fn exists(&self, image: &str) -> Result<bool> {
         let image_ref = ImageRef::parse(image)?;
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        let manifest_path = self.manifest_dir(&image_ref).join(&image_ref.tag);
 
         Ok(manifest_path.exists())
     }
@@ -1519,6 +1569,14 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
                     e
                 ))
             })?;
+            #[cfg(not(unix))]
+            return Err(Error::UnsupportedPlatform {
+                platform: format!(
+                    "windows (rootfs symlink {} -> {})",
+                    dest_path.display(),
+                    target.display()
+                ),
+            });
         } else {
             fs::copy(&src_path, &dest_path).map_err(|e| {
                 Error::LayerExtractionFailed(format!(
@@ -1577,12 +1635,7 @@ impl ImageManager {
         let image_ref = ImageRef::parse(image)?;
 
         // Remove manifest
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        let manifest_path = self.manifest_dir(&image_ref).join(&image_ref.tag);
 
         if manifest_path.exists() {
             fs::remove_file(&manifest_path)?;
@@ -1670,8 +1723,20 @@ impl ImageManager {
             }
         }
 
-        // 4. If --all, remove all blobs and manifests
+        // 4. If --all, remove all blobs, manifests and ext4 base images
         if all {
+            let ext4_dir = self.ext4_dir();
+            if let Ok(entries) = fs::read_dir(&ext4_dir) {
+                for entry in entries.flatten() {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    // An image attached to a running sandbox stays (in use).
+                    if fs::remove_file(entry.path()).is_ok() {
+                        result.golden_rootfs += 1;
+                        result.golden_rootfs_bytes += size;
+                    }
+                }
+            }
+
             if blobs_dir.exists() {
                 if let Ok(entries) = fs::read_dir(&blobs_dir) {
                     for entry in entries.flatten() {
@@ -1778,30 +1843,25 @@ pub struct PulledImage {
     pub image_config_digest: Option<String>,
 }
 
+/// How long a sandbox start trusts a cached image tag without asking the
+/// registry: `NANOSB_IMAGE_MAX_AGE_SECS` (0 = always ask), default one hour.
+pub fn cached_tag_max_age() -> std::time::Duration {
+    let secs = std::env::var("NANOSB_IMAGE_MAX_AGE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(3600);
+    std::time::Duration::from_secs(secs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn cache_dir_honors_nanosb_home() {
-        let home = Some(PathBuf::from("/Users/u"));
-        assert_eq!(
-            cache_dir_from(Some(PathBuf::from("/opt/nanosb")), home.clone()),
-            PathBuf::from("/opt/nanosb")
-        );
-        assert_eq!(
-            cache_dir_from(None, home.clone()),
-            PathBuf::from("/Users/u/.nanosandbox")
-        );
-        // An empty NANOSB_HOME is unset, not the current directory.
-        assert_eq!(
-            cache_dir_from(Some(PathBuf::new()), home),
-            PathBuf::from("/Users/u/.nanosandbox")
-        );
-        assert_eq!(
-            cache_dir_from(None, None),
-            PathBuf::from("/tmp/.nanosandbox")
-        );
+    fn cache_dir_is_the_state_root() {
+        // NANOSB_HOME / home-dir resolution lives in nanosb-platform (and is
+        // tested there); the image cache must follow it exactly.
+        assert_eq!(default_cache_dir(), nanosb_platform::sys::nanosb_home());
     }
 
     #[test]
@@ -2400,6 +2460,39 @@ mod tests {
         assert_eq!(cached.layers, pulled.layers);
         assert_eq!(cached.config_digest, "sha256:manifest");
         assert_eq!(cached.env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
+    #[test]
+    fn a_start_trusts_a_cached_tag_only_while_it_is_freshly_confirmed() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
+        let image_ref = ImageRef::parse("localhost:5050/test/fresh:v1").unwrap();
+        let hour = std::time::Duration::from_secs(3600);
+        assert!(
+            manager.confirmed_cached_pull(&image_ref, hour).is_none(),
+            "no record"
+        );
+        std::fs::create_dir_all(manager.blobs_dir()).unwrap();
+        std::fs::write(manager.blobs_dir().join("aaa"), b"layer").unwrap();
+        let pulled = PulledImage {
+            reference: image_ref.clone(),
+            layers: vec!["sha256:aaa".to_string()],
+            config_digest: "sha256:manifest".to_string(),
+            size: 5,
+            env: Default::default(),
+            image_config_digest: None,
+        };
+        manager.save_manifest(&pulled).unwrap();
+        let got = manager
+            .confirmed_cached_pull(&image_ref, hour)
+            .expect("just confirmed");
+        assert_eq!(got.config_digest, "sha256:manifest");
+        assert!(
+            manager
+                .confirmed_cached_pull(&image_ref, std::time::Duration::ZERO)
+                .is_none(),
+            "max age 0 always asks the registry"
+        );
     }
 
     #[tokio::test]

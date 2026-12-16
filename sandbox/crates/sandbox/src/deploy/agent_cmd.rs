@@ -523,10 +523,18 @@ impl AgentCommandBuilder {
             args.push(m.to_string());
         }
 
-        AgentCommand {
-            binary: "gemini".to_string(),
-            args,
+        if interactive {
+            return AgentCommand {
+                binary: "gemini".to_string(),
+                args,
+            };
         }
+        // Headless `gemini -p` reads stdin when it is not a TTY. When that is
+        // a console device that never ends (the Windows guest's virtio
+        // console port), the pending read keeps Node alive after Gemini has
+        // finished, so the sandbox never stops. It needs no stdin: give it
+        // `/dev/null`.
+        wrap_in_stdin_redirect("gemini", args)
     }
 
     // ── Crush ───────────────────────────────────────────────────────
@@ -1272,14 +1280,19 @@ mod tests {
             Permissions::Default,
             None,
         );
-        assert_eq!(cmd.binary, "gemini");
+        assert_eq!(cmd.binary, "sh");
         assert_eq!(
             cmd.args,
             vec![
+                "-c".to_string(),
+                "exec \"$@\" < /dev/null".to_string(),
+                "sh".to_string(),
+                "gemini".to_string(),
                 "-p".to_string(),
                 "do it".to_string(),
                 "--skip-trust".to_string()
-            ]
+            ],
+            "headless gemini runs with stdin from /dev/null"
         );
     }
 
@@ -1362,7 +1375,9 @@ mod tests {
 
     #[test]
     fn test_all_agents_interactive_and_headless_argv() {
-        let cases: &[(AgentType, &str, &[&str], &str, &[&str])] = &[
+        /// (agent, interactive bin, interactive argv, headless bin, headless argv)
+        type Case<'a> = (AgentType, &'a str, &'a [&'a str], &'a str, &'a [&'a str]);
+        let cases: &[Case] = &[
             (
                 AgentType::Claude,
                 "claude",
@@ -1423,8 +1438,8 @@ mod tests {
                 AgentType::Gemini,
                 "gemini",
                 &["--skip-trust"],
-                "gemini",
-                &["-p", "do it"],
+                "sh",
+                &["gemini", "-p", "do it"],
             ),
             (AgentType::Crush, "crush", &[], "crush", &["run", "do it"]),
             (

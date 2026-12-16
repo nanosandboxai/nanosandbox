@@ -22,9 +22,9 @@ impl HostCapacity {
             cpu_count: std::thread::available_parallelism()
                 .map(|n| n.get())
                 .unwrap_or(0),
-            memory_total_bytes: total_memory_bytes(),
-            memory_available_bytes: available_memory_bytes(),
-            disk_free_bytes: disk_free_bytes(),
+            memory_total_bytes: nanosb_platform::sys::total_memory_bytes(),
+            memory_available_bytes: nanosb_platform::sys::available_memory_bytes(),
+            disk_free_bytes: nanosb_platform::sys::disk_free_bytes(&nanosb_home()),
         }
     }
 }
@@ -157,26 +157,8 @@ fn fresh_reservation(dir: &std::path::Path) -> Option<(u64, u32)> {
     Some((mb, cpus))
 }
 
-#[cfg(unix)]
 fn lock_admission() -> Option<std::fs::File> {
-    use std::os::unix::io::AsRawFd;
-    let path = nanosb_home().join("admission.lock");
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .ok()?;
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        return None;
-    }
-    Some(f)
-}
-
-#[cfg(not(unix))]
-fn lock_admission() -> Option<std::fs::File> {
-    None
+    nanosb_platform::sys::lock_exclusive(&nanosb_home().join("admission.lock")).ok()
 }
 
 /// Admit `name` and atomically record a short-lived reservation so concurrent
@@ -341,73 +323,7 @@ fn env_u64(key: &str) -> Option<u64> {
 }
 
 fn nanosb_home() -> std::path::PathBuf {
-    crate::supervisor::nanosb_home()
-}
-
-fn disk_free_bytes() -> Option<u64> {
-    let path = nanosb_home();
-    let target = if path.exists() {
-        path
-    } else {
-        path.parent()?.to_path_buf()
-    };
-    let out = std::process::Command::new("df")
-        .arg("-P")
-        .arg("-k")
-        .arg(&target)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().nth(1)?;
-    let avail_kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
-    Some(avail_kb.saturating_mul(1024))
-}
-
-#[cfg(target_os = "macos")]
-fn total_memory_bytes() -> Option<u64> {
-    let out = std::process::Command::new("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
-}
-
-#[cfg(target_os = "linux")]
-fn total_memory_bytes() -> Option<u64> {
-    meminfo_kb("MemTotal:")
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn total_memory_bytes() -> Option<u64> {
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn available_memory_bytes() -> Option<u64> {
-    meminfo_kb("MemAvailable:")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn available_memory_bytes() -> Option<u64> {
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn meminfo_kb(prefix: &str) -> Option<u64> {
-    let content = std::fs::read_to_string("/proc/meminfo").ok()?;
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix(prefix) {
-            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
-            return Some(kb.saturating_mul(1024));
-        }
-    }
-    None
+    nanosb_platform::sys::nanosb_home()
 }
 
 #[cfg(test)]

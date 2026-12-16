@@ -53,9 +53,11 @@ case "$sdk" in
     if [ "$dry" = 1 ]; then
       note "cargo package -p nanosb-protocol"
       cargo package -p nanosb-protocol --allow-dirty
-      note "dry-run: nanosb-client + nanosandbox-sdk require nanosb-protocol on crates.io (skipped)"
+      note "cargo package -p nanosb-platform"
+      cargo package -p nanosb-platform --allow-dirty
+      note "dry-run: nanosb-client + nanosandbox-sdk require nanosb-protocol + nanosb-platform on crates.io (skipped)"
     else
-      for c in nanosb-protocol nanosb-client nanosandbox-sdk; do
+      for c in nanosb-protocol nanosb-platform nanosb-client nanosandbox-sdk; do
         note "cargo publish -p $c"
         publish_crate "$c"
         sleep 20

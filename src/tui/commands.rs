@@ -493,7 +493,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
             ParseResult::Ok(Command::Close { target })
         }
 
-        "/add" => parse_add(&parts),
+        "/add" => parse_add(input, &parts),
         "/focus" => parse_focus(&parts),
         "/mcp" => parse_mcp(&parts),
         "/env" => parse_env(&parts),
@@ -521,7 +521,7 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/theme" => parse_theme(&parts),
         "/skills" => parse_skills(&parts),
         "/agent" => parse_agent(&parts),
-        "/projects" => parse_projects(&parts),
+        "/projects" => parse_projects(input, &parts),
         "/disk" => ParseResult::Ok(Command::Disk),
         "/gc" => {
             let dry_run = parts.contains(&"--dry-run");
@@ -531,10 +531,15 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
             let force = parts.contains(&"--force");
             ParseResult::Ok(Command::Apply { force })
         }
-        "/project" => {
-            let target = parts.get(1).map(|s| s.to_string());
-            ParseResult::Ok(Command::Project { target })
-        }
+        "/project" => match parts.get(1) {
+            None => ParseResult::Ok(Command::Project { target: None }),
+            Some(_) => match path_value(input, &parts, 1) {
+                Some((target, _)) => ParseResult::Ok(Command::Project {
+                    target: Some(target),
+                }),
+                None => ParseResult::Err(UNTERMINATED_QUOTE.to_string()),
+            },
+        },
 
         other => ParseResult::Err(format!(
             "Unknown command: {}\nType /help for available commands.",
@@ -543,7 +548,29 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
     }
 }
 
-fn parse_add(parts: &[&str]) -> ParseResult {
+const UNTERMINATED_QUOTE: &str = "Unterminated quote in path (close it with the same quote)";
+
+/// The path argument at `parts[i]`, and the index after it. A path that
+/// starts with `"` or `'` runs to the matching quote in `input` (so it can
+/// hold spaces, kept exactly); otherwise it is the token itself. Backslashes
+/// are literal (Windows paths). `None` for an unterminated quote.
+fn path_value(input: &str, parts: &[&str], i: usize) -> Option<(String, usize)> {
+    let tok = *parts.get(i)?;
+    let q = tok.chars().next()?;
+    if q != '"' && q != '\'' {
+        return Some((tok.to_string(), i + 1));
+    }
+    let offset = |t: &str| t.as_ptr() as usize - input.as_ptr() as usize;
+    let start = offset(tok) + 1;
+    let end = start + input[start..].find(q)?;
+    let mut next = i + 1;
+    while next < parts.len() && offset(parts[next]) <= end {
+        next += 1;
+    }
+    Some((input[start..end].to_string(), next))
+}
+
+fn parse_add(input: &str, parts: &[&str]) -> ParseResult {
     let agent = match parts.get(1) {
         Some(a) => *a,
         None => {
@@ -594,9 +621,10 @@ fn parse_add(parts: &[&str]) -> ParseResult {
                     )
                 }
             },
-            "--project" => match parts.get(i + 1) {
-                Some(v) => {
-                    let raw = std::path::Path::new(v);
+            "--project" => match parts.get(i + 1).map(|_| path_value(input, parts, i + 1)) {
+                Some(None) => return ParseResult::Err(UNTERMINATED_QUOTE.to_string()),
+                Some(Some((v, next))) => {
+                    let raw = std::path::Path::new(&v);
                     let resolved = if raw.is_absolute() {
                         raw.to_path_buf()
                     } else {
@@ -617,7 +645,7 @@ fn parse_add(parts: &[&str]) -> ParseResult {
                         ));
                     }
                     project = Some(resolved.to_string_lossy().to_string());
-                    i += 2;
+                    i = next;
                 }
                 None => {
                     return ParseResult::Err(
@@ -739,10 +767,11 @@ fn parse_add(parts: &[&str]) -> ParseResult {
                     )
                 }
             },
-            "--env-file" => match parts.get(i + 1) {
-                Some(v) => {
-                    env_file = Some(v.to_string());
-                    i += 2;
+            "--env-file" => match parts.get(i + 1).map(|_| path_value(input, parts, i + 1)) {
+                Some(None) => return ParseResult::Err(UNTERMINATED_QUOTE.to_string()),
+                Some(Some((v, next))) => {
+                    env_file = Some(v);
+                    i = next;
                 }
                 None => {
                     return ParseResult::Err(
@@ -1049,13 +1078,14 @@ fn parse_agent(parts: &[&str]) -> ParseResult {
     }
 }
 
-fn parse_projects(parts: &[&str]) -> ParseResult {
+fn parse_projects(input: &str, parts: &[&str]) -> ParseResult {
     match parts.get(1).copied() {
         None => ParseResult::Ok(Command::Projects { forget: None }),
         Some("forget") => {
-            let path = parts.get(2).map(|s| s.to_string());
+            let path = parts.get(2).map(|_| path_value(input, parts, 2));
             match path {
-                Some(p) => ParseResult::Ok(Command::Projects { forget: Some(p) }),
+                Some(Some((p, _))) => ParseResult::Ok(Command::Projects { forget: Some(p) }),
+                Some(None) => ParseResult::Err(UNTERMINATED_QUOTE.to_string()),
                 None => ParseResult::Err(
                     "Usage: /projects forget <path>\n\
                      Example: /projects forget /Users/me/my-project"
@@ -1494,14 +1524,16 @@ mod tests {
 
     #[test]
     fn test_parse_add_with_project() {
-        // Use /tmp which always exists on macOS/Linux.
+        // A directory that exists on every OS.
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_string_lossy().to_string();
         assert_eq!(
-            parse_command_verbose("/add claude --project /tmp"),
+            parse_command_verbose(&format!("/add claude --project \"{d}\"")),
             ParseResult::Ok(Command::AddAgent {
                 agent: "claude".to_string(),
                 image: None,
                 tag: None,
-                project: Some("/tmp".to_string()),
+                project: Some(d.clone()),
                 branch: None,
                 name: None,
                 auto_mode: false,
@@ -1519,13 +1551,15 @@ mod tests {
 
     #[test]
     fn test_parse_add_with_project_and_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_string_lossy().to_string();
         assert_eq!(
-            parse_command_verbose("/add claude --project /tmp --branch feat/auth"),
+            parse_command_verbose(&format!("/add claude --project \"{d}\" --branch feat/auth")),
             ParseResult::Ok(Command::AddAgent {
                 agent: "claude".to_string(),
                 image: None,
                 tag: None,
-                project: Some("/tmp".to_string()),
+                project: Some(d.clone()),
                 branch: Some("feat/auth".to_string()),
                 name: None,
                 auto_mode: false,
@@ -1549,8 +1583,11 @@ mod tests {
 
     #[test]
     fn test_parse_add_project_path_not_directory() {
-        // /etc/hosts is a file, not a directory.
-        let result = parse_command_verbose("/add claude --project /etc/hosts");
+        // A regular file of our own: /etc/hosts does not exist everywhere
+        // (minimal containers) and has no Windows equivalent.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let result =
+            parse_command_verbose(&format!("/add claude --project {}", file.path().display()));
         assert!(matches!(result, ParseResult::Err(msg) if msg.contains("not a directory")));
     }
 
@@ -2524,5 +2561,102 @@ mod tests {
                 cmd
             );
         }
+    }
+
+    /// The project path of a parsed `/add`, or the parse error.
+    fn add_project(line: &str) -> Result<Option<String>, String> {
+        match parse_command_verbose(line) {
+            ParseResult::Ok(Command::AddAgent { project, .. }) => Ok(project),
+            ParseResult::Err(e) => Err(e),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn add_project_path_with_spaces_and_non_ascii_quoted() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root
+            .path()
+            .join("My  Projects")
+            .join("caf\u{e9} \u{4e16}\u{754c}");
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        for q in ['"', '\''] {
+            let line = format!("/add claude --project {q}{d}{q} --branch b1");
+            assert_eq!(add_project(&line).unwrap(), Some(d.clone()), "{line}");
+            match parse_command_verbose(&line) {
+                ParseResult::Ok(Command::AddAgent { branch, .. }) => {
+                    assert_eq!(branch.as_deref(), Some("b1"))
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // Unquoted, a path with spaces is split and the first part does not exist.
+        assert!(add_project(&format!("/add claude --project {d}")).is_err());
+        assert_eq!(
+            add_project("/add claude --project \"/no/close"),
+            Err(UNTERMINATED_QUOTE.to_string())
+        );
+    }
+
+    #[test]
+    fn add_project_long_path() {
+        let root = tempfile::tempdir().unwrap();
+        let mut dir = root.path().to_path_buf();
+        while dir.as_os_str().len() < 300 {
+            dir.push("a-rather-long-directory-name-0123456789");
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_string_lossy().to_string();
+        assert!(d.len() > 260);
+        assert_eq!(
+            add_project(&format!("/add claude --project {d}")).unwrap(),
+            Some(d)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn add_project_windows_forms() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("proj");
+        std::fs::create_dir_all(&dir).unwrap();
+        let back = dir.to_string_lossy().to_string();
+        assert!(back.as_bytes()[1] == b':', "drive letter path: {back}");
+        // Backslashes, forward slashes, lower-case drive letter.
+        let fwd = back.replace('\\', "/");
+        let lower = format!("{}{}", back[..1].to_lowercase(), &back[1..]);
+        for p in [&back, &fwd, &lower] {
+            assert_eq!(
+                add_project(&format!("/add claude --project {p}")).unwrap(),
+                Some(p.clone())
+            );
+        }
+        // A missing drive path is reported, not resolved elsewhere.
+        let missing = add_project("/add claude --project Z:\\definitely\\missing\\dir");
+        assert!(missing.unwrap_err().contains("does not exist"));
+    }
+
+    #[test]
+    fn env_file_and_projects_forget_take_quoted_paths() {
+        match parse_command_verbose("/add claude --env-file \"C:\\My Files\\a.env\" --name x") {
+            ParseResult::Ok(Command::AddAgent { env_file, name, .. }) => {
+                assert_eq!(env_file.as_deref(), Some("C:\\My Files\\a.env"));
+                assert_eq!(name.as_deref(), Some("x"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            parse_command_verbose("/projects forget 'D:\\work\\my repo'"),
+            ParseResult::Ok(Command::Projects {
+                forget: Some("D:\\work\\my repo".to_string())
+            })
+        );
+        assert_eq!(
+            parse_command_verbose("/project \"/Users/me/my repo\""),
+            ParseResult::Ok(Command::Project {
+                target: Some("/Users/me/my repo".to_string())
+            })
+        );
     }
 }

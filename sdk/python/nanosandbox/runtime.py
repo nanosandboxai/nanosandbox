@@ -2,12 +2,15 @@
 
 Lets a Python SDK user manage *real* sandboxes without starting the helper by
 hand. The helper (`nanosb-runtime serve`) owns the microVM lifecycle; SDK calls
-are protocol messages over its Unix socket.
+are protocol messages over its Unix socket (a named pipe on Windows).
 
 If the helper is not installed, `ManagedRuntime` provisions it: it runs the
-shared `ensure-runtime.sh` provisioner, which downloads the per-platform runtime
-bundle (nanosb-runtime + libkrunfw + gvproxy + exec-agent) from the release,
-verifies it, and installs it under `$NANOSB_HOME`.
+shared provisioner (`ensure-runtime.sh` with bash on macOS/Linux,
+`ensure-runtime.ps1` with Windows PowerShell on Windows), which downloads the
+per-platform runtime bundle (nanosb-runtime + libkrunfw + gvproxy + exec-agent;
+on Windows also krun.dll + krun-init) from the release, verifies it, and
+installs it under `$NANOSB_HOME` (default `~/.nanosandbox`, on Windows
+`%USERPROFILE%\\.nanosandbox`).
 
 Provisioning is configured by env. `NANOSB_VERSION` selects the runtime version
 to download; when the user has not set it, the SDK pins it to its own release
@@ -24,13 +27,14 @@ nanosandbox-sdk==0.3.0` provisions runtime `v0.3.0`. Other knobs:
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
+from typing import List, Mapping, Optional
 
 # Embedded provisioner — shipped with the SDK so auto-provisioning works from an
 # installed package with no repo present. Kept in sync with
@@ -126,26 +130,144 @@ echo "ensure-runtime: installed $ver into $home" >&2
 exit 0
 '''
 
+# Embedded Windows provisioner, written to a temp .ps1 when no script is found
+# on Windows. Kept in sync with scripts/sdk/ensure-runtime.ps1
+# (tests/test_runtime.py checks both embedded copies).
+_EMBEDDED_PROVISIONER_PS1 = r'''# ensure-runtime.ps1 - provision the nanosandbox runtime on Windows.
+#
+# The Windows counterpart of ensure-runtime.sh. Ensures the runtime
+# (nanosb-runtime.exe helper + krun.dll + libkrunfw.dll + krun-init +
+# gvproxy.exe + exec-agent, all in bin\) is present under $NANOSB_HOME,
+# downloading and verifying nanosandbox-runtime-windows-amd64.zip from the
+# release if necessary. Idempotent: exits 0 silently when the helper exists.
+# Invoked by each SDK's ManagedRuntime on Windows when the helper is not found:
+#
+#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ensure-runtime.ps1
+#
+# Config (env):
+#   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
+#   NANOSB_VERSION           runtime version to install (required to download)
+#   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_OFFLINE=1         never download (fail if missing)
+#
+# Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
-def find_runtime_bin() -> Optional[str]:
-    """Locate the nanosb-runtime helper, in order of preference."""
+function Fail([string]$msg) {
+  [Console]::Error.WriteLine("ensure-runtime: $msg")
+  exit 1
+}
+
+$home_ = $env:NANOSB_HOME
+if ([string]::IsNullOrEmpty($home_)) {
+  $profileDir = $env:USERPROFILE
+  if ([string]::IsNullOrEmpty($profileDir)) { $profileDir = [IO.Path]::GetTempPath() }
+  $home_ = Join-Path $profileDir '.nanosandbox'
+}
+$binDir = Join-Path $home_ 'bin'
+$bin = Join-Path $binDir 'nanosb-runtime.exe'
+
+# Already installed -> done.
+if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+
+$ver = $env:NANOSB_VERSION
+if ([string]::IsNullOrEmpty($ver)) {
+  Fail "runtime missing at $bin and NANOSB_VERSION is not set"
+}
+if ($env:NANOSB_OFFLINE -eq '1') {
+  Fail 'runtime missing and NANOSB_OFFLINE=1'
+}
+
+$arch = $env:PROCESSOR_ARCHITEW6432
+if ([string]::IsNullOrEmpty($arch)) { $arch = $env:PROCESSOR_ARCHITECTURE }
+if ($arch -ne 'AMD64') { Fail "unsupported architecture $arch (windows-amd64 only)" }
+
+$base = $env:NANOSB_RUNTIME_URL
+if ([string]::IsNullOrEmpty($base)) { $base = 'https://github.com/nanosandboxai/nanosandbox/releases/download' }
+$asset = 'nanosandbox-runtime-windows-amd64.zip'
+$url = "$($base.TrimEnd('/'))/v$ver/$asset"
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+try {
+  $zip = Join-Path $tmp $asset
+  [Console]::Error.WriteLine("ensure-runtime: downloading $url")
+  try {
+    # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+  } catch {
+    Fail "download failed: $($_.Exception.Message)"
+  }
+
+  if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
+      Fail "sha256 mismatch (got $got)"
+    }
+  }
+
+  New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+  # A stale Docker-netfilter marker would keep bridge networking advertised for
+  # firmware without the overlay; the bundle carries a fresh one when it applies.
+  Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
+  Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+} finally {
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
+[Console]::Error.WriteLine("ensure-runtime: installed $ver into $home_")
+exit 0
+'''
+
+
+def _is_windows(windows: Optional[bool]) -> bool:
+    return os.name == "nt" if windows is None else windows
+
+
+def runtime_bin_name(windows: Optional[bool] = None) -> str:
+    """File name of the helper: ``nanosb-runtime.exe`` on Windows."""
+    return "nanosb-runtime.exe" if _is_windows(windows) else "nanosb-runtime"
+
+
+def nanosb_home(windows: Optional[bool] = None, env: Optional[Mapping[str, str]] = None) -> str:
+    r"""``$NANOSB_HOME``, defaulting to ``~/.nanosandbox`` (on Windows
+    ``%USERPROFILE%\.nanosandbox``)."""
+    env = os.environ if env is None else env
+    home = env.get("NANOSB_HOME")
+    if home:
+        return home
+    if _is_windows(windows):
+        profile = env.get("USERPROFILE") or str(Path.home())
+        return profile.rstrip("\\/") + "\\.nanosandbox"
+    return str(Path.home() / ".nanosandbox")
+
+
+def find_runtime_bin(windows: Optional[bool] = None) -> Optional[str]:
+    """Locate the nanosb-runtime helper, in order of preference:
+    ``NANOSB_RUNTIME_BIN`` -> ``$NANOSB_HOME/bin`` -> ``PATH`` -> the repo
+    ``target/debug`` (``nanosb-runtime.exe`` on Windows)."""
+    name = runtime_bin_name(windows)
     env = os.environ.get("NANOSB_RUNTIME_BIN")
     if env and Path(env).exists():
         return env
-    home = os.environ.get("NANOSB_HOME") or str(Path.home() / ".nanosandbox")
-    candidate = Path(home) / "bin" / "nanosb-runtime"
-    if candidate.exists():
-        return str(candidate)
-    which = shutil.which("nanosb-runtime")
+    candidate = os.path.join(nanosb_home(windows), "bin", name)
+    if os.path.exists(candidate):
+        return candidate
+    which = shutil.which(name)
     if which:
         return which
     repo = Path(__file__).resolve().parents[3]
-    dev = repo / "target" / "debug" / "nanosb-runtime"
+    dev = repo / "target" / "debug" / name
     if dev.exists():
         return str(dev)
     return None
 
 
+@functools.lru_cache(maxsize=None)
 def _sdk_version() -> str:
     """The SDK's own release version, used to pin the runtime version when the
     user has not set ``NANOSB_VERSION``. Reads the installed distribution
@@ -172,32 +294,66 @@ def _provisioner_env() -> dict:
     return env
 
 
-def _find_provisioner() -> Optional[str]:
+def _provisioner_file(windows: Optional[bool] = None) -> str:
+    return "ensure-runtime.ps1" if _is_windows(windows) else "ensure-runtime.sh"
+
+
+def _embedded_provisioner(windows: Optional[bool] = None) -> str:
+    return _EMBEDDED_PROVISIONER_PS1 if _is_windows(windows) else _EMBEDDED_PROVISIONER
+
+
+def _find_provisioner(windows: Optional[bool] = None) -> Optional[str]:
     env = os.environ.get("NANOSB_PROVISIONER")
     if env and Path(env).exists():
         return env
+    script = _provisioner_file(windows)
     here = Path(__file__).resolve()
     for base in (here.parent, here.parents[1], here.parents[2], here.parents[3]):
-        cand = base / "scripts" / "sdk" / "ensure-runtime.sh"
+        cand = base / "scripts" / "sdk" / script
         if cand.exists():
             return str(cand)
-    side = here.parent / "ensure-runtime.sh"
+    side = here.parent / script
     if side.exists():
         return str(side)
     return None
 
 
-def _run_provisioner() -> None:
+def windows_powershell(env: Optional[Mapping[str, str]] = None) -> str:
+    r"""``%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe``."""
+    env = os.environ if env is None else env
+    root = env.get("SystemRoot") or env.get("SYSTEMROOT") or "C:\\Windows"
+    return root.rstrip("\\/") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+
+
+def provisioner_command(
+    script: str, windows: Optional[bool] = None, env: Optional[Mapping[str, str]] = None
+) -> List[str]:
+    """The command line that runs the provisioner ``script``."""
+    if _is_windows(windows):
+        return [
+            windows_powershell(env),
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            script,
+        ]
+    return ["bash", script]
+
+
+def _run_provisioner(windows: Optional[bool] = None) -> None:
     env = _provisioner_env()
-    script = _find_provisioner()
+    script = _find_provisioner(windows)
     if script:
-        subprocess.run(["bash", script], check=True, env=env)
+        subprocess.run(provisioner_command(script, windows, env), check=True, env=env)
         return
-    fd, path = tempfile.mkstemp(suffix=".sh", prefix="nanosandbox-ensure-")
-    with os.fdopen(fd, "w") as fh:
-        fh.write(_EMBEDDED_PROVISIONER)
+    suffix = ".ps1" if _is_windows(windows) else ".sh"
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix="nanosandbox-ensure-")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(_embedded_provisioner(windows))
     try:
-        subprocess.run(["bash", path], check=True, env=env)
+        subprocess.run(provisioner_command(path, windows, env), check=True, env=env)
     finally:
         os.unlink(path)
 
@@ -211,8 +367,18 @@ def ensure_runtime() -> Optional[str]:
     return find_runtime_bin()
 
 
+def serve_command(binary: str, socket_path: str) -> List[str]:
+    """``nanosb-runtime serve --socket <path>`` (the same on every OS; on
+    Windows the path names the helper's named pipe and its endpoint file)."""
+    return [binary, "serve", "--socket", socket_path]
+
+
 class ManagedRuntime:
-    """A running nanosb-runtime helper on a private socket."""
+    """A running nanosb-runtime helper on a private endpoint.
+
+    The helper serves ``<private temp dir>/helper.sock`` (on Windows a named
+    pipe whose endpoint file is that path); ``close`` terminates it and
+    removes the directory."""
 
     def __init__(self, binary: Optional[str] = None, wait_secs: float = 15.0) -> None:
         self.binary = binary or ensure_runtime()
@@ -223,7 +389,7 @@ class ManagedRuntime:
             )
         self.dir = Path(tempfile.mkdtemp(prefix="nanosb-e2e-"))
         self.socket = self.dir / "helper.sock"
-        self.proc = subprocess.Popen([self.binary, "serve", "--socket", str(self.socket)])
+        self.proc = subprocess.Popen(serve_command(self.binary, str(self.socket)))
         deadline = time.monotonic() + wait_secs
         while not self.socket.exists():
             if self.proc.poll() is not None:
@@ -242,6 +408,10 @@ class ManagedRuntime:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         shutil.rmtree(getattr(self, "dir", ""), ignore_errors=True)
 
     def __enter__(self) -> "ManagedRuntime":

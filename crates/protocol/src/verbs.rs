@@ -368,7 +368,7 @@ impl ExecRequest {
 }
 
 /// Execute the sandbox's configured default workload, with optional overrides.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecDefaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,

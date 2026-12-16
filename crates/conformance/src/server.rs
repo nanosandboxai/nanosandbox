@@ -1,7 +1,7 @@
 //! The conformance server: a standalone superset of the in-process FakeHelper.
 
+use nanosb_platform::local::{LocalListener, LocalStream};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -33,9 +33,7 @@ impl ConformanceServer {
             Some(p) => p,
             None => default_socket_path(&scenario.id),
         };
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        listener.set_nonblocking(true)?;
+        let listener = LocalListener::bind(&path)?;
 
         let caps = caps.unwrap_or_else(|| parse_caps(&scenario.capabilities));
         let steps = Arc::new(scenario.steps);
@@ -66,15 +64,22 @@ impl ConformanceServer {
 impl Drop for ConformanceServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        // Wake the blocking accept so the serve thread observes `stop`; it then
+        // drops the listener, which removes the socket file.
+        if LocalStream::connect(&self.path).is_ok() {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        } else {
+            // The serve thread cannot be woken, so joining could block
+            // forever: leave it detached and remove the endpoint ourselves.
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: LocalListener,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
     cursor: Arc<Mutex<usize>>,
@@ -82,28 +87,28 @@ fn serve(
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok(stream) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let caps = caps.clone();
                 let steps = Arc::clone(&steps);
                 let cursor = Arc::clone(&cursor);
                 let stop = Arc::clone(&stop);
                 std::thread::spawn(move || handle_conn(stream, caps, steps, cursor, stop));
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => break,
         }
     }
 }
 
 fn handle_conn(
-    stream: UnixStream,
+    stream: LocalStream,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
     cursor: Arc<Mutex<usize>>,
     stop: Arc<AtomicBool>,
 ) {
-    // BSD/macOS accept() inherits O_NONBLOCK from the non-blocking listener; the
-    // reader thread below needs a blocking socket.
-    let _ = stream.set_nonblocking(false);
     let mut writer = stream.try_clone().expect("clone stream");
     let read_socket = match stream.try_clone() {
         Ok(s) => s,
@@ -129,11 +134,13 @@ fn handle_conn(
             }
         }
     });
+    // Set once this connection said `hello`; step timeouts only fire then.
+    let mut greeted = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let req = match next_request(&rx, &steps, &cursor, &mut writer) {
+        let req = match next_request(&rx, &steps, &cursor, &mut writer, greeted) {
             Some(r) => r,
             None => return,
         };
@@ -142,6 +149,7 @@ fn handle_conn(
             if write_message(&mut writer, &hello_response(&caps)).is_err() {
                 return;
             }
+            greeted = true;
             continue;
         }
         if let Some(need) = required_capability(ty) {
@@ -188,12 +196,16 @@ fn handle_conn(
 
 /// Read one request line from the reader channel. Returns `None` on EOF or a
 /// malformed transport. When the current step has a `timeout_ms`, a wait that
-/// exceeds it answers with a `timeout` error frame and advances the cursor.
+/// exceeds it answers with a `timeout` error frame and advances the cursor —
+/// but only on a connection that has said `hello` (`greeted`): a connection
+/// that never speaks (the Windows SDKs' identity pin, protocol.md §2.1) must
+/// not take the step's timeout from the client that is waiting for it.
 fn next_request(
     rx: &mpsc::Receiver<String>,
     steps: &[Step],
     cursor: &Mutex<usize>,
-    writer: &mut UnixStream,
+    writer: &mut LocalStream,
+    greeted: bool,
 ) -> Option<Value> {
     const POLL: Duration = Duration::from_millis(50);
     let mut wait_cursor: Option<usize> = None;
@@ -205,6 +217,7 @@ fn next_request(
             deadline = steps
                 .get(cur)
                 .and_then(|s| s.timeout_ms)
+                .filter(|_| greeted)
                 .map(|ms| Instant::now() + Duration::from_millis(ms));
         }
         match rx.recv_timeout(POLL) {
@@ -260,7 +273,7 @@ fn find_step(steps: &[Step], from: usize, req: &Value) -> Option<usize> {
 
 /// Write a step's response frames. A list is flushed back-to-back, stopping
 /// early at a terminal frame (the streaming contract).
-fn send_respond(writer: &mut UnixStream, frames: &[Value]) -> bool {
+fn send_respond(writer: &mut LocalStream, frames: &[Value]) -> bool {
     for frame in frames {
         if write_frame(writer, frame).is_err() {
             return false;
@@ -272,7 +285,7 @@ fn send_respond(writer: &mut UnixStream, frames: &[Value]) -> bool {
     true
 }
 
-fn write_frame(writer: &mut UnixStream, frame: &Value) -> std::io::Result<()> {
+fn write_frame(writer: &mut LocalStream, frame: &Value) -> std::io::Result<()> {
     let line = serde_json::to_string(frame).map_err(|e| std::io::Error::other(e.to_string()))?;
     writer.write_all(line.as_bytes())?;
     writer.write_all(b"\n")?;
@@ -333,13 +346,13 @@ mod tests {
         }
     }
 
-    fn connect(path: &Path) -> (UnixStream, BufReader<UnixStream>) {
-        let stream = UnixStream::connect(path).unwrap();
+    fn connect(path: &Path) -> (LocalStream, BufReader<LocalStream>) {
+        let stream = LocalStream::connect(path).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
     }
 
-    fn hello(stream: &mut UnixStream, reader: &mut BufReader<UnixStream>) -> Response {
+    fn hello(stream: &mut LocalStream, reader: &mut BufReader<LocalStream>) -> Response {
         let req = Request::Hello(HelloRequest::new("test", PROTOCOL_VERSION));
         write_message(stream, &req).unwrap();
         let mut scratch = String::new();
@@ -348,14 +361,14 @@ mod tests {
             .unwrap()
     }
 
-    fn send_req(stream: &mut UnixStream, req: &Value) {
+    fn send_req(stream: &mut LocalStream, req: &Value) {
         let line = serde_json::to_string(req).unwrap();
         stream.write_all(line.as_bytes()).unwrap();
         stream.write_all(b"\n").unwrap();
         stream.flush().unwrap();
     }
 
-    fn read_resp(reader: &mut BufReader<UnixStream>) -> Value {
+    fn read_resp(reader: &mut BufReader<LocalStream>) -> Value {
         let mut scratch = String::new();
         read_message::<_, Value>(reader, &mut scratch)
             .unwrap()
@@ -486,6 +499,42 @@ mod tests {
         assert_eq!(resp["type"], "error");
         assert_eq!(resp["code"], "timeout");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    /// An idle connection that never says `hello` (the Windows SDKs' identity
+    /// pin) must not take the step's timeout frame from the greeted client.
+    #[test]
+    fn idle_connection_without_hello_does_not_take_the_step_timeout() {
+        let s = scenario_with(
+            vec![serde_json::json!({
+                "expect": {"type": "ping"},
+                "respond": {"type": "pong", "version": "1"},
+                "timeout_ms": 300
+            })],
+            vec!["lifecycle"],
+        );
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        // The pin connects first, so it is the first to wait on the step.
+        let (pin, mut pin_reader) = connect(server.path());
+        pin.set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let (mut stream, mut reader) = connect(server.path());
+        hello(&mut stream, &mut reader);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let resp = read_resp(&mut reader);
+        assert_eq!(resp["type"], "error");
+        assert_eq!(resp["code"], "timeout");
+
+        // The pin got nothing: its read times out (or ends) without a frame.
+        let mut line = String::new();
+        match pin_reader.read_line(&mut line) {
+            Ok(0) | Err(_) => {}
+            Ok(_) => panic!("idle pin received a frame: {line}"),
+        }
     }
 
     #[test]

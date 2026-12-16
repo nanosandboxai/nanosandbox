@@ -1,13 +1,27 @@
 // conn.mjs — connection, handshake, and NDJSON framing for the nanosandbox helper.
 //
-// The helper speaks NDJSON over a Unix stream socket. Every connection begins
+// The helper speaks NDJSON over a Unix stream socket (on Windows a named pipe,
+// docs/protocol/protocol.md section 2.1, see winpipe.mjs). Every connection begins
 // with a `hello` handshake; each request yields one response frame, and
 // streaming verbs then emit additional `guest`/`event` frames terminated by an
 // exit/done frame. This module owns the wire: dialing, line framing, and the
 // typed error surface. It is stdlib-only (`node:net`).
 import { connect } from "node:net";
 
-export const PROTOCOL_VERSION = "1.0.0";
+import { sdkVersion } from "./version.mjs";
+import { dialWindows } from "./winpipe.mjs";
+
+/** Oldest protocol version this client speaks (offered as `protocol_min`). */
+export const PROTOCOL_MIN = "1.0.0";
+/**
+ * Newest protocol version this client speaks (offered as `protocol_max`).
+ * `1.1.0` only lets `hello_ok` carry the `docker`/`docker_bridge` capabilities.
+ */
+export const PROTOCOL_MAX = "1.1.0";
+/** Every version a `hello_ok` may answer. */
+export const SUPPORTED_PROTOCOLS = Object.freeze(["1.0.0", "1.1.0"]);
+/** The newest protocol version this client speaks. */
+export const PROTOCOL_VERSION = PROTOCOL_MAX;
 export const CLIENT_NAME = "nanosandbox-typescript";
 
 /** A structured error returned by the helper. */
@@ -34,11 +48,18 @@ export function unb64(text) {
 }
 
 /**
- * Dial a Unix stream socket, resolving once the connection is established.
- * `node:net`'s `connect()` returns the socket immediately; the connection
- * completes asynchronously via the `connect`/`error` events.
+ * Dial an endpoint, resolving once the connection is established.
+ *
+ * macOS/Linux: a Unix stream socket. `node:net`'s `connect()` returns the
+ * socket immediately; the connection completes asynchronously via the
+ * `connect`/`error` events.
+ *
+ * Windows: the named pipe the path maps to, after the server identity check
+ * (`dialWindows`). A missing endpoint fails with ENOENT on every OS.
+ * `platform` is injectable for tests.
  */
-export async function dial(path) {
+export async function dial(path, { platform = process.platform } = {}) {
+  if (platform === "win32") return dialWindows(path);
   const sock = connect({ type: "unix", path });
   await new Promise((resolve, reject) => {
     sock.once("connect", resolve);
@@ -116,6 +137,8 @@ export class Conn {
     this._readLine = null;
     this._closed = false;
     this.hello = null;
+    /** The protocol version the helper negotiated ("1.0.0" or "1.1.0"). */
+    this.protocol = null;
   }
 
   async open() {
@@ -123,7 +146,13 @@ export class Conn {
     // Silence late socket errors so a peer reset cannot crash the process.
     this._sock.on?.("error", () => {});
     this._readLine = makeLineReader(this._sock);
-    this.hello = await this._handshake();
+    try {
+      this.hello = await this._handshake();
+    } catch (err) {
+      this.close();
+      throw err;
+    }
+    this.protocol = this.hello.protocol;
     return this;
   }
 
@@ -131,18 +160,18 @@ export class Conn {
     this.send({
       type: "hello",
       client: this._clientName,
-      sdk_version: PROTOCOL_VERSION,
-      protocol_min: PROTOCOL_VERSION,
-      protocol_max: PROTOCOL_VERSION,
+      sdk_version: sdkVersion(),
+      protocol_min: PROTOCOL_MIN,
+      protocol_max: PROTOCOL_MAX,
     });
     const resp = await this.recv();
     if (resp.type !== "hello_ok") {
       throw new NanosbError(resp.code ?? "internal", resp.message ?? "bad handshake");
     }
-    if (resp.protocol !== PROTOCOL_VERSION) {
+    if (!SUPPORTED_PROTOCOLS.includes(resp.protocol)) {
       throw new NanosbError(
         "incompatible_version",
-        `helper speaks ${resp.protocol}, client needs ${PROTOCOL_VERSION}`,
+        `helper speaks ${resp.protocol}, client needs ${PROTOCOL_MIN}..${PROTOCOL_MAX}`,
       );
     }
     return resp;

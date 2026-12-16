@@ -40,7 +40,15 @@ fn runtime_bin() -> PathBuf {
     if let Ok(p) = std::env::var("NANOSB_RUNTIME_BIN") {
         return PathBuf::from(p);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/nanosb-runtime")
+    // The helper sits above the test binary in either cargo layout
+    // (`target/debug/deps/<test>` and `target/<triple>/debug/deps/<test>`).
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("nanosb-runtime{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("helper not found above {}", exe.display()))
 }
 
 fn start_daemon(tag: &str) -> Daemon {

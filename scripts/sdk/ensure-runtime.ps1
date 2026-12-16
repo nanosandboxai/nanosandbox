@@ -1,0 +1,88 @@
+# ensure-runtime.ps1 - provision the nanosandbox runtime on Windows.
+#
+# The Windows counterpart of ensure-runtime.sh. Ensures the runtime
+# (nanosb-runtime.exe helper + krun.dll + libkrunfw.dll + krun-init +
+# gvproxy.exe + exec-agent, all in bin\) is present under $NANOSB_HOME,
+# downloading and verifying nanosandbox-runtime-windows-amd64.zip from the
+# release if necessary. Idempotent: exits 0 silently when the helper exists.
+# Invoked by each SDK's ManagedRuntime on Windows when the helper is not found:
+#
+#   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ensure-runtime.ps1
+#
+# Config (env):
+#   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
+#   NANOSB_VERSION           runtime version to install (required to download)
+#   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
+#   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+#   NANOSB_OFFLINE=1         never download (fail if missing)
+#
+# Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Fail([string]$msg) {
+  [Console]::Error.WriteLine("ensure-runtime: $msg")
+  exit 1
+}
+
+$home_ = $env:NANOSB_HOME
+if ([string]::IsNullOrEmpty($home_)) {
+  $profileDir = $env:USERPROFILE
+  if ([string]::IsNullOrEmpty($profileDir)) { $profileDir = [IO.Path]::GetTempPath() }
+  $home_ = Join-Path $profileDir '.nanosandbox'
+}
+$binDir = Join-Path $home_ 'bin'
+$bin = Join-Path $binDir 'nanosb-runtime.exe'
+
+# Already installed -> done.
+if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+
+$ver = $env:NANOSB_VERSION
+if ([string]::IsNullOrEmpty($ver)) {
+  Fail "runtime missing at $bin and NANOSB_VERSION is not set"
+}
+if ($env:NANOSB_OFFLINE -eq '1') {
+  Fail 'runtime missing and NANOSB_OFFLINE=1'
+}
+
+$arch = $env:PROCESSOR_ARCHITEW6432
+if ([string]::IsNullOrEmpty($arch)) { $arch = $env:PROCESSOR_ARCHITECTURE }
+if ($arch -ne 'AMD64') { Fail "unsupported architecture $arch (windows-amd64 only)" }
+
+$base = $env:NANOSB_RUNTIME_URL
+if ([string]::IsNullOrEmpty($base)) { $base = 'https://github.com/nanosandboxai/nanosandbox/releases/download' }
+$asset = 'nanosandbox-runtime-windows-amd64.zip'
+$url = "$($base.TrimEnd('/'))/v$ver/$asset"
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp | Out-Null
+try {
+  $zip = Join-Path $tmp $asset
+  [Console]::Error.WriteLine("ensure-runtime: downloading $url")
+  try {
+    # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+  } catch {
+    Fail "download failed: $($_.Exception.Message)"
+  }
+
+  if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
+    $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+    if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
+      Fail "sha256 mismatch (got $got)"
+    }
+  }
+
+  New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+  # A stale Docker-netfilter marker would keep bridge networking advertised for
+  # firmware without the overlay; the bundle carries a fresh one when it applies.
+  Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
+  Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+} finally {
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
+[Console]::Error.WriteLine("ensure-runtime: installed $ver into $home_")
+exit 0

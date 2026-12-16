@@ -32,6 +32,9 @@ Expect:
 - `agent_defaults.yaml`, `LICENSE`
 - `checksums.sha256`, plus `nanosandbox-sdk-<lang>.tar.gz` bundles
 - `checksums-*.sha256` per platform
+- Windows: `nanosb-windows-amd64.zip`, `nanosandbox-runtime-windows-amd64.zip` (each with a
+  `.sha256`), `install.ps1`, `uninstall.ps1` (see [`windows.md`](windows.md); the
+  `release-windows.yml` install test runs before publish)
 
 ## 2. Fresh install on a clean macOS arm64 machine
 

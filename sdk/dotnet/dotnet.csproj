@@ -22,6 +22,7 @@
   <ItemGroup>
     <Compile Remove="conformance/**" />
     <Compile Remove="nanosandbox/**" />
+    <Compile Remove="examples/**" />
   </ItemGroup>
 
   <ItemGroup>

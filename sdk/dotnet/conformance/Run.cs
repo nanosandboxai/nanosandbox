@@ -4,6 +4,9 @@
 // `nanosb-conformance` harness and evaluates the scenario `assert` blocks per
 // `sdk/conformance/SPEC.md`. Exits non-zero if any scenario fails.
 //
+// On Windows the harness serves named pipes; the endpoint path it prints is
+// dialed through the SDK (`Conn`), which maps it to the pipe (protocol §2.1).
+//
 // Usage:
 //     dotnet run --project sdk/dotnet/conformance
 //     NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance dotnet run --project sdk/dotnet/conformance
@@ -211,7 +214,8 @@ class Run {
                 return (String) env[key];
             }
         }
-        return repoRoot() + "/target/debug/nanosb-conformance";
+        String bin = Path.Combine(repoRoot(), "target", "debug", "nanosb-conformance");
+        return OperatingSystem.IsWindows() ? bin + ".exe" : bin;
     }
 
     public static String repoRoot() {

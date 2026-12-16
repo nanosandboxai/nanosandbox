@@ -4,6 +4,10 @@
 //! Requires: patched libkrun (`runtime/scripts/patches/`), gvproxy, and the
 //! Hypervisor entitlement on the test binary (`runtime/scripts/codesign-and-run.sh`).
 //! Run: cargo test -p runtime --test next_mode_test -- --ignored --nocapture
+//!
+//! Unix only: these drive the libkrun driver (Unix socket console fds,
+//! virtiofs). The Windows driver's live coverage is the client live tests.
+#![cfg(unix)]
 
 use runtime::config::SandboxConfig;
 use std::io::Read;

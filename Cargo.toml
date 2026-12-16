@@ -14,6 +14,10 @@ members = [
     "crates/conformance",
     # Thin host layer (supervisor client/state; no TUI, no FFI).
     "crates/host",
+    # OS-specific code behind one seam (local IPC, ...).
+    "crates/platform",
+    # ext4 disk images built in user space (disk mode).
+    "crates/ext4",
     # Language SDKs.
     "sdk/rust",
 ]
@@ -67,6 +71,7 @@ runtime = { path = "runtime/crates/runtime" }
 nanosb-protocol = { path = "crates/protocol" }
 nanosb-client = { path = "crates/client" }
 nanosb-host = { path = "crates/host" }
+nanosb-platform = { path = "crates/platform" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

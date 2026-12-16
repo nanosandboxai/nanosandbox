@@ -1,16 +1,31 @@
 # frozen_string_literal: true
 
-# Protocol client for the nanosandbox helper (nanosb-protocol v1.0.0).
+# Protocol client for the nanosandbox helper (nanosb-protocol 1.0.0 / 1.1.0).
 #
 # Mirrors sdk/python/nanosandbox/client.py. Each call dials a fresh connection
 # and re-negotiates the hello handshake (stateless).
+#
+# Transport: a Unix stream socket on macOS/Linux; on Windows the same endpoint
+# path names a named pipe (docs/protocol/protocol.md section 2.1), dialled by
+# Nanosandbox::WinPipe (overlapped I/O and the server identity check, through
+# Fiddle).
 
 require "socket"
 require "json"
 require "base64"
+require "io/wait"
+require_relative "nanosandbox/winpipe"
 
 module Nanosandbox
-  PROTOCOL_VERSION = "1.0.0"
+  # Oldest protocol version this client speaks (offered as `protocol_min`).
+  PROTOCOL_MIN = "1.0.0"
+  # Newest protocol version this client speaks (offered as `protocol_max`).
+  # 1.1.0 only lets `hello_ok` carry the `docker`/`docker_bridge` capabilities.
+  PROTOCOL_MAX = "1.1.0"
+  # Every version a `hello_ok` may answer.
+  SUPPORTED_PROTOCOLS = [PROTOCOL_MIN, PROTOCOL_MAX].freeze
+  # The newest protocol version this client speaks.
+  PROTOCOL_VERSION = PROTOCOL_MAX
   CLIENT_NAME = "nanosandbox-ruby"
   # The SDK's own release version, used to pin the runtime version when the user
   # has not set NANOSB_VERSION (see nanosandbox/runtime.rb).
@@ -38,33 +53,71 @@ module Nanosandbox
     Base64.decode64(text)
   end
 
+  # Whether this Ruby runs natively on Windows (endpoints are named pipes).
+  def self.windows?
+    !(RUBY_PLATFORM =~ /mswin|mingw/).nil?
+  end
+
+  # Opens a raw connection to the endpoint `path`.
+  #
+  # macOS/Linux: a Unix stream socket. Windows: the named pipe the path maps
+  # to (WinPipe.connect: overlapped I/O, server identity check before any
+  # byte is written). Either way the result answers `gets`, `write`,
+  # `wait_readable(timeout)`, `close` and `closed?`. A missing endpoint
+  # raises Errno::ENOENT on every OS.
+  def self.dial(path)
+    return WinPipe.connect(path) if windows?
+
+    sock = Socket.new(Socket::AF_UNIX, Socket::SOCK_STREAM, 0)
+    begin
+      sock.connect(Socket.pack_sockaddr_un(path.respond_to?(:to_path) ? path.to_path : path.to_s))
+    rescue Exception # rubocop:disable Lint/RescueException
+      sock.close
+      raise
+    end
+    sock
+  end
+
   # One negotiated connection (dial -> hello -> request -> response).
   class Conn
-    attr_reader :hello, :sock
+    # `sock` is the raw transport (a Socket, or a WinPipe::PipeStream on
+    # Windows); `protocol` the negotiated version ("1.0.0" or "1.1.0").
+    attr_reader :hello, :sock, :protocol
 
     def initialize(path, client_name = CLIENT_NAME)
-      @sock = Socket.new(Socket::AF_UNIX, Socket::SOCK_STREAM, 0)
-      @sock.connect(Socket.pack_sockaddr_un(path))
-      @hello = handshake(client_name)
+      @sock = Nanosandbox.dial(path)
+      begin
+        @hello = handshake(client_name)
+      rescue Exception # rubocop:disable Lint/RescueException
+        close
+        raise
+      end
+      @protocol = @hello["protocol"]
     end
 
     def handshake(client_name)
       send_msg(
         "type" => "hello",
         "client" => client_name,
-        "sdk_version" => PROTOCOL_VERSION,
-        "protocol_min" => PROTOCOL_VERSION,
-        "protocol_max" => PROTOCOL_VERSION
+        "sdk_version" => VERSION,
+        "protocol_min" => PROTOCOL_MIN,
+        "protocol_max" => PROTOCOL_MAX
       )
       resp = recv
       unless resp["type"] == "hello_ok"
         raise NanosbError.new(resp["code"] || "internal", resp["message"] || "bad handshake")
       end
-      unless resp["protocol"] == PROTOCOL_VERSION
+      unless SUPPORTED_PROTOCOLS.include?(resp["protocol"])
         raise NanosbError.new("incompatible_version",
-                              "helper speaks #{resp['protocol']}, client needs #{PROTOCOL_VERSION}")
+                              "helper speaks #{resp['protocol']}, client needs #{PROTOCOL_MIN}..#{PROTOCOL_MAX}")
       end
       resp
+    end
+
+    # True once a message (or end of stream) can be read without blocking;
+    # false after `timeout` seconds. Works on sockets and named pipes alike.
+    def wait_readable(timeout)
+      !@sock.wait_readable(timeout).nil?
     end
 
     def send_msg(message)
@@ -75,7 +128,8 @@ module Nanosandbox
       line = @sock.gets
       raise NanosbError.new("transport", "connection closed") if line.nil?
 
-      JSON.parse(line)
+      # Frames are UTF-8 whatever Encoding.default_external is.
+      JSON.parse(line.force_encoding(Encoding::UTF_8))
     end
 
     def call(message)
@@ -704,9 +758,22 @@ module Nanosandbox
       conn = Conn.new(socket_path)
       begin
         @caps = conn.hello["capabilities"] || []
+        @protocol = conn.protocol
+        @helper_version = conn.hello["helper_version"]
       ensure
         conn.close
       end
+    end
+
+    # The protocol version negotiated in `hello` ("1.0.0" or "1.1.0";
+    # `docker`/`docker_bridge` need "1.1.0").
+    def protocol_version
+      @protocol
+    end
+
+    # The helper's version from `hello_ok` (informational).
+    def helper_version
+      @helper_version
     end
 
     def self.connect(socket_path)
