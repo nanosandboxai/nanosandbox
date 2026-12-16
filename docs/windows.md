@@ -104,9 +104,13 @@ winget install NanosandboxAI.Nanosandbox
 nanosb-win-setup check
 ```
 
-winget installs the same zip per user (no admin) and puts `nanosb` and
-`nanosb-win-setup` on the `PATH`. It does not turn on the Windows Hypervisor
-Platform: do that as shown under [Requirements](#requirements).
+winget runs `nanosb-win-setup install` from the same zip: it installs per
+user (no admin) into the same place as `install.ps1`, puts `nanosb` and
+`nanosb-win-setup` on the user `PATH` and lists nanosandbox in Apps &
+features. `winget uninstall NanosandboxAI.Nanosandbox` removes the files
+and the `PATH` entry again and keeps sandboxes and images. It does not turn
+on the Windows Hypervisor Platform: do that as shown under
+[Requirements](#requirements).
 
 ### Uninstall
 
@@ -116,7 +120,9 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData # also delete
 ```
 
 `uninstall.ps1` removes exactly what `install.json` records: the installed
-files and the `PATH` entry (the user `PATH` is restored byte for byte). Stop
+files and the `PATH` entry (the user `PATH` is restored byte for byte).
+A winget install writes the same record, so `uninstall.ps1` also removes a
+winget install (and its Apps & features entry). Stop
 running sandboxes first. The Windows Hypervisor Platform feature is left on;
 turn it off with
 `Disable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform` (admin)
