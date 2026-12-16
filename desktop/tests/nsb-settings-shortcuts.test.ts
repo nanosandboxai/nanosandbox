@@ -357,6 +357,7 @@ describe("keyboard shortcuts section", () => {
   it("find_a_setting_finds_the_section", () => {
     expect(visibleSections("hotkey").map((s) => s.key)).toEqual(["shortcuts"]);
     expect(findSettings("keyboard").map((e) => [e.section, e.label])[0]).toEqual(["shortcuts", "Keyboard shortcuts"]);
-    expect(findSettings("quit").map((e) => e.label)).toEqual(["Quit"]);
+    // About's "Install when I quit" matches too; the shortcut comes first.
+    expect(findSettings("quit").map((e) => e.label)).toEqual(["Quit", "Install when I quit"]);
   });
 });

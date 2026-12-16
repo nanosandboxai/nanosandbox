@@ -72,6 +72,36 @@ test.describe("parity", () => {
     await sketch(page, "upd-deb", "update-deb-sketch.png");
   });
 
+  test("parity_update_app", async ({ page }) => {
+    // As sketch 7d: About → Updates with 0.4.1 ready and its notification.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_UPDATE__ = "ready";
+      window.localStorage.setItem("nsb.settings.section", "about");
+    });
+    await openScreen(page, "settings");
+    await expect(page.locator("nsb-app-toaster")).toContainText("Nanosandbox 0.4.1 is ready");
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/update-ready-app.png" });
+  });
+
+  test("parity_update_deb_app", async ({ page }) => {
+    // As sketch 7e (light): a .deb install learns 0.4.1 is available.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_UPDATE__ = "available";
+      window.localStorage.setItem("nsb.settings.section", "about");
+    });
+    await openScreen(page, "settings");
+    const card = page.locator("nsb-settings-about").getByRole("region", { name: "Updates" });
+    await expect(card.locator(".cmd")).toBeVisible();
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    // The sketch draws no toast here: dismiss it.
+    await page.locator("nsb-app-toaster nsb-toast").first().evaluate((t) => t.remove());
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/update-deb-app.png" });
+  });
+
   test("parity_startup_first_app", async ({ page }) => {
     // As sketch 6b: the stub holds the install at 40 MB of 92 MB.
     await page.setViewportSize({ width: 1180, height: 720 });

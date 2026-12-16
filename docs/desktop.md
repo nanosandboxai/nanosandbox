@@ -707,6 +707,18 @@ with the Tauri updater plugin (`desktop/src-tauri/src/updater.rs`, glue in
   updated app installs its own runtime into a new version folder at its
   first launch (the startup screen's "Updating Nanosandbox") and leaves the
   old folder to the sandboxes still using it.
+- **In the app** (sketch 7d / 7e; `desktop/src/updates.ts`,
+  `nsb-settings-about.ts`): Settings → About → **Updates** shows the state
+  in its first row (up to date with Check now · Checking… · Downloading X
+  with its bytes and bar · *Nanosandbox X is ready* with **Restart to
+  update** and What's new · *X is available* with the install command and
+  Copy · *Could not check for updates* with the reason · *Updates are off*
+  with why), then **Check for updates automatically**, **Install when I
+  quit** (in-app installs only) and **Last checked** with Check now when the
+  first row has none. A ready (or, for a notice install, available) version
+  is announced once per version with a notification (info, stays until
+  dismissed) carrying **Restart to update** (or **Open About**). The status
+  bar shows nothing for updates.
 - **State.** `update_get` returns `UpdateInfo` (`phase`: `off`, `idle`,
   `checking`, `up_to_date`, `available`, `downloading` with bytes, `ready`,
   `failed`; the install kind, the last check, the two settings and, for a

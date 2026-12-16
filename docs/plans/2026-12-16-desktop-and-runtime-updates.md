@@ -243,7 +243,7 @@ files. What the desktop can do:
 | Step | Content |
 |---|---|
 | U1 (done, waits for the key) | Signing key, `createUpdaterArtifacts`, release assets, manifest job, `make_latest: false` for SDK releases. No app code yet (nothing reads the manifest) |
-| U2 (core done; UI waits for the sketch) | `tauri-plugin-updater` in the app: check / download / "Restart to update" banner, Settings → About (auto-check toggle, Check now), `.deb` notice. Playwright stub + Rust tests |
+| U2 (done) | `tauri-plugin-updater` in the app: check / download / "Restart to update" notification, Settings → About (auto-check toggle, Check now), `.deb` notice. Playwright stub + Rust tests |
 | U3 (done) | Prune per version: the folders running sandboxes' supervisors run from are kept (read from their program path, no `state.json` change); the helper is replaced at launch even with sandboxes running. App data downgrades: `settings.json` read-only, the vault and `sandbox-env` refuse a newer format, `workspace.json` moved aside; the app has no SQLite store of its own. The cross-version test (helper N ↔ supervisor N-1) is part of U4 |
 | U4 | Real update test on macOS and AppImage; keychain/TCC check (3.5); release-verification doc; web docs |
 | Later | Beta channel (M3), apt repo for `.deb`, Option B only if needed |
