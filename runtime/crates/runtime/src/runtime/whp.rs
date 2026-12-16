@@ -37,6 +37,7 @@ use workspace::{Workspace, WS_GUEST_DIR, WS_TAG};
 
 mod workspace;
 
+#[cfg(test)]
 use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);

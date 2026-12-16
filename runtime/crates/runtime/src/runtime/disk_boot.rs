@@ -88,10 +88,13 @@ pub struct DiskRefs<'a> {
 
 /// Block ids (virtio-blk serials) of the base and the writable disk on
 /// macOS/Linux.
+#[cfg_attr(windows, allow(dead_code))]
 pub const BASE_BLOCK_ID: &str = "nsb-base";
+#[cfg_attr(windows, allow(dead_code))]
 pub const RW_BLOCK_ID: &str = "nsb-rw";
 
 /// The serial refs of [`BASE_BLOCK_ID`] and [`RW_BLOCK_ID`].
+#[cfg_attr(windows, allow(dead_code))]
 pub const SERIAL_REFS: DiskRefs<'static> = DiskRefs {
     lower: "serial:nsb-base",
     rw: "serial:nsb-rw",
