@@ -62,7 +62,7 @@ jobs:
     name: exec-agent (x86_64 musl)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.94.0
         with:
           targets: x86_64-unknown-linux-musl
@@ -95,7 +95,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve version and the nanosanbox-win pin
         id: version
@@ -120,7 +120,7 @@ jobs:
         run: bash scripts/set-version.sh "${{ steps.version.outputs.version }}"
 
       - name: Checkout nanosanbox-win at the pinned commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.WIN_REPO }}
           ref: ${{ steps.version.outputs.win_rev }}
@@ -202,7 +202,7 @@ jobs:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
