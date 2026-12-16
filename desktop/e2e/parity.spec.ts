@@ -66,6 +66,12 @@ test.describe("parity", () => {
     await sketch(page, "start-fail", "startup-fail-sketch.png");
   });
 
+  test("parity_update_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1240, height: 900 });
+    await sketch(page, "upd", "update-ready-sketch.png");
+    await sketch(page, "upd-deb", "update-deb-sketch.png");
+  });
+
   test("parity_startup_first_app", async ({ page }) => {
     // As sketch 6b: the stub holds the install at 40 MB of 92 MB.
     await page.setViewportSize({ width: 1180, height: 720 });
