@@ -117,6 +117,10 @@ class Build(unittest.TestCase):
         with self.assertRaisesRegex(um.CheckError, "linux-x86_64: bundle.app.tar.gz"):
             um.build("0.4.0", BASE, OTHER_PUB, [("linux-x86_64", str(BUNDLE), str(SIG))])
 
+    def test_signed_version_is_read_from_the_trusted_comment(self):
+        self.assertEqual(um.signed_version("timestamp:1\tfile:a\tversion:0.4.0"), "0.4.0")
+        self.assertIsNone(um.signed_version("timestamp:1\tfile:a"))
+
     def test_is_newer(self):
         self.assertTrue(um.is_newer("0.4.0", None))
         self.assertTrue(um.is_newer("0.4.0", {}))

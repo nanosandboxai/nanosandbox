@@ -243,7 +243,7 @@ files. What the desktop can do:
 | Step | Content |
 |---|---|
 | U1 (done, waits for the key) | Signing key, `createUpdaterArtifacts`, release assets, manifest job, `make_latest: false` for SDK releases. No app code yet (nothing reads the manifest) |
-| U2 | `tauri-plugin-updater` in the app: check / download / "Restart to update" banner, Settings → About (auto-check toggle, Check now), `.deb` notice. Playwright stub + Rust tests |
+| U2 (core done; UI waits for the sketch) | `tauri-plugin-updater` in the app: check / download / "Restart to update" banner, Settings → About (auto-check toggle, Check now), `.deb` notice. Playwright stub + Rust tests |
 | U3 | Runtime side: record runtime version per sandbox, prune per version, swap the helper at restart even with sandboxes running, cross-version test (helper N ↔ supervisor N-1) |
 | U4 | Real update test on macOS and AppImage; keychain/TCC check (3.5); release-verification doc; web docs |
 | Later | Beta channel (M3), apt repo for `.deb`, Option B only if needed |

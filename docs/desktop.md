@@ -667,6 +667,42 @@ helper drops the upload's data frames, so every upload through it would hang):
 without it the Upload buttons are disabled with that reason as their tooltip,
 and the commands refuse with `Unsupported`.
 
+### Updates
+
+Plan: [`docs/plans/2026-12-16-desktop-and-runtime-updates.md`](plans/2026-12-16-desktop-and-runtime-updates.md)
+(U2; the release side is under Packaging → Release). The app updates itself
+with the Tauri updater plugin (`desktop/src-tauri/src/updater.rs`, glue in
+`commands/update.rs`):
+
+- **Where it looks.** `latest.json` on the fixed `desktop-stable` release
+  (`https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json`);
+  `NANOSB_UPDATE_URL` replaces it (a test manifest; release builds take
+  `https://` only). Every download is checked against the public key built
+  into the app: `build.rs` embeds `desktop/src-tauri/updater.pub` when the
+  file exists. A build without it (a dev build, or a release before the key
+  was set up) has updates **off** and says so.
+- **When.** Once the startup screen is through, then every 12 hours while
+  the app is open, if `settings.json` `updates.auto_check` is on (default
+  on). Check now runs one at once (`update_check`).
+- **What it does** depends on how the app was installed (`InstallKind`):
+  the macOS `.app` in a folder the user can write and the Linux AppImage
+  (`$APPIMAGE`) download the new version in the background and keep it
+  until **Restart to update** (`update_restart`: install, the runtime quit
+  policy R1, then `AppHandle::restart`). With `updates.install_on_quit`
+  (default off) a downloaded update is also installed when the app quits.
+  Nothing restarts on its own. The Linux `.deb` (and an `.app` the user
+  cannot replace) only learns that a version exists and gets the command
+  that installs it (`install-desktop.sh`). A development build has updates
+  off.
+- **Sandboxes keep running.** Their supervisors are separate processes; the
+  updated app installs its own runtime into a new version folder at its
+  first launch (the startup screen's "Updating Nanosandbox") and leaves the
+  old folder to the sandboxes still using it.
+- **State.** `update_get` returns `UpdateInfo` (`phase`: `off`, `idle`,
+  `checking`, `up_to_date`, `available`, `downloading` with bytes, `ready`,
+  `failed`; the install kind, the last check, the two settings and, for a
+  notice install, the command); every change is broadcast as `app://update`.
+
 ### Data paths
 
 | Path | Mechanism |

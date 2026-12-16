@@ -213,7 +213,12 @@ def build(version, base_url, pubkey, platforms, notes=None, pub_date=None):
         with open(asset, "rb") as f:
             data = f.read()
         try:
-            verify_signature(sig, data, key_id, key)
+            trusted = verify_signature(sig, data, key_id, key)
+            signed = signed_version(trusted)
+            if signed is not None and signed.lstrip("v") != version.lstrip("v"):
+                # The app's updater refuses this pairing (an old bundle
+                # announced as a new version), so never publish it.
+                raise CheckError(f"signed for version {signed}, not {version.lstrip('v')}")
         except CheckError as e:
             raise CheckError(f"{name}: {os.path.basename(asset)}: {e}") from None
         out[name] = {"signature": sig, "url": base_url + os.path.basename(asset)}
@@ -223,6 +228,14 @@ def build(version, base_url, pubkey, platforms, notes=None, pub_date=None):
     manifest["pub_date"] = pub_date or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     manifest["platforms"] = out
     return manifest
+
+
+def signed_version(trusted_comment: str) -> str | None:
+    """The `version:` field newer Tauri CLIs put in the trusted comment."""
+    for field in trusted_comment.split("\t"):
+        if field.startswith("version:"):
+            return field[len("version:"):]
+    return None
 
 
 def is_newer(version: str, current: dict | None) -> bool:

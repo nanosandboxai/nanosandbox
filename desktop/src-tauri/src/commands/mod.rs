@@ -23,6 +23,7 @@ pub mod settings;
 pub mod skills;
 pub mod snapshots;
 pub mod start;
+pub mod update;
 pub mod volumes;
 pub mod workflow;
 pub mod workspace;
