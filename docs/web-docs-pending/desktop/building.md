@@ -61,6 +61,15 @@ macOS signing is driven by repository secrets:
 Without them the release is ad-hoc signed and not notarized, and the workflow
 says so.
 
+The release also carries the desktop installer scripts `install-desktop.sh`
+and `uninstall-desktop.sh` and the Linux menu icon
+`nanosandbox-desktop-icon.png`, all listed in `checksums-desktop.sha256`.
+
+A maintainer can exercise every build job, the desktop ones included, without
+publishing: run the Release workflow by hand with `dry_run` set
+(`gh workflow run release.yml --ref <branch> -f dry_run=true`, optionally
+`-f version=X.Y.Z`); the installers stay as the run's artifacts.
+
 ## Size budgets
 
 | Artifact | Budget | Measured (0.3.0, macOS arm64) |

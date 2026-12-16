@@ -33,7 +33,48 @@ curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download
 
 This installs the `nanosb` binary, the runtime dependencies (libkrunfw + gvproxy), and the
 guest `exec-agent`, then codesigns the binary on macOS. For the desktop app, see
-[Desktop app](#desktop-app).
+[Install the desktop app](#install-the-desktop-app).
+
+### Install the desktop app
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.sh | bash
+```
+
+The script downloads the app for your platform from the release, checks its
+sha256 against `checksums-desktop.sha256` and installs it without `sudo`:
+
+- **macOS Apple Silicon:** `Nanosandbox.app` into `/Applications` (or
+  `~/Applications` when `/Applications` is not writable by you). The app is
+  ad-hoc signed (no Apple Developer ID yet); a download with `curl` carries no
+  quarantine flag, so it opens with no Gatekeeper prompt. Open it with
+  `open -a Nanosandbox`. Quit the app before you re-run the script to update.
+- **Linux x86_64:** the AppImage into
+  `~/.local/share/nanosandbox-desktop/Nanosandbox.AppImage`, the command
+  `~/.local/bin/nanosandbox-desktop` and a menu entry. AppImages need FUSE 2
+  (`sudo apt install libfuse2`, `libfuse2t64` on Ubuntu 24.04 and later).
+  `NANOSB_DESKTOP_FORMAT=deb` installs the `.deb` with
+  `sudo apt-get install` instead (it says so first). `/dev/kvm` must be
+  readable and writable (`sudo usermod -aG kvm $USER`, then log out and in).
+
+`NANOSB_VERSION=0.4.0` installs a given release. The app installs its runtime
+into `~/.nanosandbox/desktop/` on first launch; the script itself writes
+nothing under `~/.nanosandbox`.
+
+Or download the installer from the
+[latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest):
+`nanosandbox-desktop-darwin-arm64.dmg` (drag **Nanosandbox** to Applications;
+a `.dmg` downloaded in a browser is quarantined, so the first launch is
+blocked: open *System Settings → Privacy & Security* and click **Open
+Anyway**), `nanosandbox-desktop-linux-amd64.AppImage` or
+`nanosandbox-desktop-linux-amd64.deb`.
+
+Uninstall (keeps sandboxes, images and the CLI; `PURGE_DESKTOP_DATA=1` also
+removes the app's own data in `~/.nanosandbox/desktop`):
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.sh | bash
+```
 
 ### Requirements
 
@@ -59,10 +100,27 @@ it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which th
 with `LIBCLANG_PATH="$(llvm-config --prefix)/lib"`, or `brew install llvm` with
 `LIBCLANG_PATH="$(brew --prefix llvm)/lib"` on macOS.
 
+### CLI and desktop app side by side
+
+The install script (CLI + TUI) and the desktop app are separate
+installations: each can be installed, updated and removed without touching
+the other. The script owns `~/.nanosandbox/{bin,libs,guest-bin}`; the desktop
+app keeps its runtime in `~/.nanosandbox/desktop/runtime/<version>/` and its
+own helper socket. Both use the same sandboxes, images and volumes. Sharing
+them needs both runtimes at 0.4.0 or later (the image cache locks);
+`nanosb doctor` warns when one is older. `nanosb doctor` and the desktop
+app's startup screen run the same checks (`nanosb_host::doctor`: platform and
+virtualization — Hypervisor.framework, or `/dev/kvm` readable and writable —
+the VM firmware, `gvproxy`, the guest exec agent and the hypervisor
+entitlement); `--format json` lists each one under `checks` (`id`, `name`,
+`status`, `message`, `fix`, `command`) next to the earlier `errors` and
+`warnings`. Uninstalling the CLI with its data
+purge keeps the desktop app's files in `~/.nanosandbox/desktop`.
+
 ## Quick Start
 
 ```bash
-# Check runtime prerequisites
+# Check runtime prerequisites (also lists the installed CLI and desktop app)
 nanosb doctor
 
 # Pull an agent image
@@ -180,11 +238,10 @@ protocol client only (no FFI) and shares the `nanosb-runtime` helper with the
 TUI and the SDKs; closing it never stops sandboxes, and reopening reattaches
 their panes.
 
-- **Install:** download `nanosandbox-desktop-darwin-arm64.dmg` (macOS Apple
-  Silicon) or `nanosandbox-desktop-linux-amd64.deb` / `.AppImage` (Linux x86_64)
-  from the [latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest).
-  The runtime (`nanosb-runtime`, gvproxy, libkrunfw, exec-agent) is bundled; an
-  already installed runtime takes precedence.
+- **Install:** `install-desktop.sh` or the `.dmg` / `.AppImage` / `.deb`
+  from the release; see [Install the desktop app](#install-the-desktop-app).
+  The runtime (`nanosb-runtime`, gvproxy, libkrunfw, exec-agent) is bundled
+  and installed by the app into its own folder, separate from the CLI's.
 - **Platforms:** macOS arm64 and Linux x86_64. Windows is not supported.
 - **Build / run from source:**
 
@@ -350,13 +407,14 @@ config and recreates it once.
 
 | Variable | Description |
 |---|---|
-| `NANOSANDBOX_HOME` | Base install directory (default: `~/.nanosandbox`) |
-| `INSTALL_DIR` | CLI binary directory (default: `$NANOSANDBOX_HOME/bin`) |
+| `NANOSB_HOME` | Base install directory (default: `~/.nanosandbox`); the same variable every `nanosb` component reads. `NANOSANDBOX_HOME` is still accepted as an alias |
+| `INSTALL_DIR` | CLI binary directory (default: `$NANOSB_HOME/bin`) |
 | `NANOSB_VERSION` | Version to install (default: latest) |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
 | `NANOSB_BINARY` | Path to a local `nanosb` binary to install (skips download) |
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
+| `NANOSB_RUNTIME_DIR` | A folder holding one complete runtime (`bin/gvproxy`, `libs/`, `guest-bin/`): when set, the runtime uses only those files. The desktop app sets it for its own runtime; leave it unset for the CLI |
 | `NANOSB_LOG` | Log level for the file log |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |

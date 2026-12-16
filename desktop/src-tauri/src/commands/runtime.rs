@@ -5,11 +5,12 @@
 //! * `runtime_restart` — stop the helper on this app's socket and start it
 //!   again; sandboxes keep running (their supervisors are separate
 //!   processes, see `helper_stop`). Resolves with the new status.
-//! * `runtime_repair` — restore the bundled runtime files into
-//!   `$NANOSB_HOME`, then restart. Fails in a build without a bundle.
+//! * `runtime_repair` — copy the bundled runtime into the app's version
+//!   folder (`$NANOSB_HOME/desktop/runtime/<version>`) again, then restart.
+//!   Fails in a build without a bundle.
 //! * `runtime_info { fresh? }` — Settings → Runtime & storage's lifecycle
 //!   facts ([`RuntimeInfo`]: state, started by the app, last restart, helper
-//!   log, sandboxes, other clients). The other-clients count (`lsof`) is
+//!   log, the app's runtime folder and version, sandboxes, other clients). The other-clients count (`lsof`) is
 //!   reused for a few seconds unless `fresh` (the restart confirm).
 //! * `runtime_files` — the runtime files sandboxes need (exec agent,
 //!   `libkrunfw`, `gvproxy`) that are missing or unusable, with the fix
@@ -17,6 +18,10 @@
 //!   use it, and `agent_create` refuses while one is missing.
 //! * `runtime_log_open` — open `$NANOSB_HOME/logs/helper.log` in the
 //!   system's viewer.
+//! * `startup_get` — the startup screen's steps now ([`LaunchChecks`], also
+//!   pushed as `app://startup`).
+//! * `startup_retry` — Check again: re-run the startup steps in the open
+//!   (after a failed one).
 //!
 //! [`on_exit`] applies the quit policy (decision R1) when the app exits.
 
@@ -26,6 +31,7 @@ use tauri_plugin_opener::OpenerExt;
 use crate::dto::RuntimeUpdate;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::helper_stop::{QuitStopper, SignalStopper};
+use crate::launch::{LaunchChecks, STARTUP_EVENT};
 use crate::runtime_mgr::{DetachedSpawner, RuntimeStatus};
 use crate::runtime_sup::{
     Deps, Hooks, QuitOutcome, RuntimeInfo, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT,
@@ -53,6 +59,12 @@ impl Hooks for AppHooks {
 
     fn notice(&self, text: String) {
         super::app::notify(&self.0, text);
+    }
+
+    fn startup(&self, checks: &LaunchChecks) {
+        if let Err(e) = self.0.emit(STARTUP_EVENT, checks) {
+            eprintln!("nanosb-desktop: failed to emit {STARTUP_EVENT}: {e}");
+        }
     }
 }
 
@@ -82,6 +94,19 @@ pub fn spawn_supervisor(app: &AppHandle) -> std::io::Result<()> {
 #[tauri::command]
 pub fn runtime_state(monitor: State<'_, RuntimeMonitor>) -> RuntimeState {
     monitor.state()
+}
+
+/// The startup screen's steps now.
+#[tauri::command]
+pub fn startup_get(monitor: State<'_, RuntimeMonitor>) -> LaunchChecks {
+    monitor.startup()
+}
+
+/// Check again: re-run the startup steps (the supervisor thread runs them;
+/// the result arrives as `app://startup`).
+#[tauri::command]
+pub fn startup_retry(monitor: State<'_, RuntimeMonitor>) {
+    monitor.retry_startup();
 }
 
 #[tauri::command]

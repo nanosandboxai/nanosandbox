@@ -7,7 +7,7 @@ import { bootstrapFixture } from "./fixtures";
 import { clearIpc, ipcCalls, savedSettings, settingsView, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings";
 import type { NsbSettings } from "../src/components/nsb-settings";
-import { SOURCE_LABEL, lastRestartText, pathRows, sourceLabel } from "../src/components/nsb-settings-storage";
+import { SOURCE_LABEL, lastRestartText, pathRows, runtimeFolderText, sourceLabel } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../src/settings-search";
 import { ICONS } from "../src/components/icons";
@@ -342,7 +342,7 @@ describe("nsb-settings", () => {
         last_restart_ms: restarted,
         helper_log: "/Users/me/.nanosandbox/logs/helper.log",
         can_repair: true,
-        running_sandboxes: 2, other_clients: null, installed_version: null, bundled_version: null
+        running_sandboxes: 2, other_clients: null, runtime_dir: null, runtime_dir_version: null
       }
     });
     const el = await mount("storage");
@@ -352,6 +352,7 @@ describe("nsb-settings", () => {
     const rt = rows(card(el, "Runtime"));
     expect(rt).toContain("State Running");
     expect(rt).toContain(`Source ${SOURCE_LABEL.SpawnedInstalled}`);
+    expect(rt).toContain(`Runtime folder ${runtimeFolderText({ runtime_dir: null, runtime_dir_version: null })}`);
     expect(rt.find((r) => r.startsWith("Last restart"))).toBe(`Last restart ${lastRestartText(restarted)}`);
     const controls = card(el, "Runtime")?.querySelector<NsbRow>('nsb-row[data-setting="Controls"]');
     expect(controls?.help).toBe("Sandboxes keep running; their terminals reconnect.");
@@ -386,7 +387,7 @@ describe("nsb-settings", () => {
         last_restart_ms: null,
         helper_log: "missing",
         can_repair: false,
-        running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
+        running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null
       }
     });
     const el = await mount("storage");
@@ -416,7 +417,7 @@ describe("nsb-settings", () => {
       last_restart_ms: null,
       helper_log: "",
       can_repair: true,
-      running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
+      running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null
     };
     const b = backend({ info });
     const el = await mount("storage");
@@ -442,7 +443,7 @@ describe("nsb-settings", () => {
         last_restart_ms: null,
         helper_log: "",
         can_repair: true,
-        running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null
+        running_sandboxes: 0, other_clients: null, runtime_dir: null, runtime_dir_version: null
       }
     });
     const el = await mount("storage");
@@ -468,7 +469,7 @@ describe("nsb-settings", () => {
         last_restart_ms: null,
         helper_log: "",
         can_repair: true,
-        running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
+        running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null
       }
     });
     const el = await mount("storage");
@@ -489,9 +490,19 @@ describe("nsb-settings", () => {
 
   it("source_label_prefers_the_apps_own_start", () => {
     expect(sourceLabel("Running", null)).toBe(SOURCE_LABEL.Running);
-    const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null } satisfies RuntimeInfo;
+    const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0, other_clients: null, runtime_dir: null, runtime_dir_version: null } satisfies RuntimeInfo;
     expect(sourceLabel("Running", info)).toBe(SOURCE_LABEL.SpawnedBundled);
     expect(sourceLabel("SpawnedBundled", { ...info, started_by_app: false, spawned: null })).toBe(SOURCE_LABEL.Running);
+  });
+
+  it("runtime_folder_names_the_apps_version_folder_or_none_in_a_dev_build", () => {
+    expect(runtimeFolderText({ runtime_dir: "/Users/me/.nanosandbox/desktop/runtime/0.4.0", runtime_dir_version: "0.4.0" })).toBe(
+      "/Users/me/.nanosandbox/desktop/runtime/0.4.0 · v0.4.0"
+    );
+    expect(runtimeFolderText({ runtime_dir: "/rt", runtime_dir_version: null })).toBe("/rt");
+    expect(runtimeFolderText({ runtime_dir: null, runtime_dir_version: null })).toBe(
+      "None: a development build uses NANOSB_RUNTIME_BIN, NANOSB_HOME/bin or PATH"
+    );
   });
 
   it("reveals_and_copies_paths", async () => {

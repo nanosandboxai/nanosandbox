@@ -26,19 +26,21 @@ impl Spawner for RecordingSpawner {
     }
 }
 
-fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
+fn cfg(dir: &Path, socket: &Path, runtime_dir: Option<PathBuf>) -> RuntimeCfg {
     RuntimeCfg {
         helper_socket: socket.to_path_buf(),
         nanosb_home: dir.join("home"),
         runtime_bin_env: None,
         path_env: Some(OsString::new()),
-        bundled,
+        runtime_dir,
         probe_timeout: Duration::from_millis(500),
         spawn_wait: Duration::from_secs(3),
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
         free_bytes: |_| None,
+        host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
+        file_checks: |_| Vec::new(),
     }
 }
 
@@ -66,6 +68,13 @@ fn executable(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// The app's runtime folder `<dir>/rt` with its helper; returns the folder.
+fn own_runtime(dir: &Path) -> PathBuf {
+    let rt = dir.join("rt");
+    executable(&rt.join("bin/nanosb-runtime"));
+    rt
+}
+
 #[test]
 fn reuses_running_compatible_helper() {
     let dir = tempfile::tempdir().unwrap();
@@ -83,9 +92,9 @@ fn reuses_running_compatible_helper() {
 fn incompatible_helper_is_reported_not_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let h = FakeHelper::with_protocol("2.1.0", "9.0.0");
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
+    let rt = own_runtime(dir.path());
     let spawner = RecordingSpawner::default();
-    let st = ensure_with(&cfg(dir.path(), h.path(), Some(bundled)), &spawner).unwrap();
+    let st = ensure_with(&cfg(dir.path(), h.path(), Some(rt)), &spawner).unwrap();
     assert!(!st.compatible);
     assert_eq!(st.protocol_version, "2.1.0");
     assert_eq!(st.runtime_version, "9.0.0");
@@ -110,24 +119,25 @@ fn helper_refusing_hello_is_incompatible_not_replaced() {
         let err = ProtocolError::new(ErrorCode::IncompatibleVersion, "client range");
         write_message(&mut conn, &Response::Error(err)).unwrap();
     });
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
+    let rt = own_runtime(dir.path());
     let spawner = RecordingSpawner::default();
-    let err = ensure_with(&cfg(dir.path(), &socket, Some(bundled)), &spawner).unwrap_err();
+    let err = ensure_with(&cfg(dir.path(), &socket, Some(rt)), &spawner).unwrap_err();
     server.join().unwrap();
     assert_eq!(err.code, ApiErrorCode::RuntimeIncompatible, "{err:?}");
     assert!(spawner.calls.lock().unwrap().is_empty());
 }
 
 #[test]
-fn spawns_bundled_when_none_listening() {
+fn spawns_the_apps_own_runtime_when_none_listening() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
+    let rt = own_runtime(dir.path());
+    let bundled = rt.join("bin/nanosb-runtime");
     let spawner = RecordingSpawner {
         start_fake: true,
         ..Default::default()
     };
-    let st = ensure_with(&cfg(dir.path(), &socket, Some(bundled.clone())), &spawner).unwrap();
+    let st = ensure_with(&cfg(dir.path(), &socket, Some(rt)), &spawner).unwrap();
     let calls = spawner.calls.lock().unwrap().clone();
     assert_eq!(calls, vec![(bundled.clone(), socket.clone())]);
     assert_eq!(st.source, RuntimeSource::SpawnedBundled);
@@ -149,44 +159,36 @@ fn capabilities_are_exposed() {
 }
 
 #[test]
-fn bundled_runtime_wins_when_newer_than_installed() {
+fn with_the_apps_runtime_folder_only_its_helper_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
-    let bundled = with_version(
-        executable(&dir.path().join("bundle/nanosb-runtime")),
-        "0.4.0",
+    // The CLI's helper and one on PATH, both newer: never used.
+    with_version(
+        executable(&dir.path().join("home/bin/nanosb-runtime")),
+        "9.0.0",
     );
-    let installed = executable(&dir.path().join("home/bin/nanosb-runtime"));
-    let c = cfg(dir.path(), &socket, Some(bundled.clone()));
-    // An installed 0.3.0 helper has no `--version`: unknown counts as older.
+    with_version(executable(&dir.path().join("path/nanosb-runtime")), "9.0.0");
+    let rt = dir.path().join("rt");
+    let mut c = cfg(dir.path(), &socket, Some(rt.clone()));
+    c.path_env = Some(dir.path().join("path").into_os_string());
+    // Not installed yet: nothing to start (no fallback to the CLI's files).
+    assert_eq!(resolve_runtime(&c), None);
+    let err = ensure_with(&c, &RecordingSpawner::default()).unwrap_err();
+    assert!(
+        err.message.contains(&format!(
+            "the app's runtime is not installed in {}",
+            rt.display()
+        )),
+        "{}",
+        err.message
+    );
+    let own = with_version(executable(&rt.join("bin/nanosb-runtime")), "0.4.0");
     assert_eq!(
         resolve_runtime(&c),
-        Some((bundled.clone(), RuntimeSource::SpawnedBundled))
+        Some((own, RuntimeSource::SpawnedBundled))
     );
-    with_version(installed.clone(), "0.3.0");
-    assert_eq!(
-        resolve_runtime(&c),
-        Some((bundled.clone(), RuntimeSource::SpawnedBundled))
-    );
-    // Same or newer installed: installed wins (as before).
-    for v in ["0.4.0", "0.5.0"] {
-        with_version(installed.clone(), v);
-        assert_eq!(
-            resolve_runtime(&c),
-            Some((installed.clone(), RuntimeSource::SpawnedInstalled))
-        );
-    }
-    // A bundled helper whose version cannot be read never displaces one.
-    std::fs::remove_file(bundled.with_extension("version")).unwrap();
-    with_version(installed.clone(), "0.1.0");
-    assert_eq!(
-        resolve_runtime(&c),
-        Some((installed.clone(), RuntimeSource::SpawnedInstalled))
-    );
-    // NANOSB_RUNTIME_BIN is explicit: it wins whatever its version.
+    // NANOSB_RUNTIME_BIN is explicit (development): it wins whatever its version.
     let env_bin = with_version(executable(&dir.path().join("env/nanosb-runtime")), "0.1.0");
-    with_version(bundled.clone(), "0.9.0");
-    let mut c = c;
     c.runtime_bin_env = Some(env_bin.clone());
     assert_eq!(
         resolve_runtime(&c),
@@ -198,12 +200,10 @@ fn bundled_runtime_wins_when_newer_than_installed() {
 fn a_running_helper_is_never_replaced_by_a_newer_bundle() {
     let dir = tempfile::tempdir().unwrap();
     let h = FakeHelper::with_version("0.3.0");
-    let bundled = with_version(
-        executable(&dir.path().join("bundle/nanosb-runtime")),
-        "9.9.9",
-    );
+    let rt = own_runtime(dir.path());
+    with_version(rt.join("bin/nanosb-runtime"), "9.9.9");
     let spawner = RecordingSpawner::default();
-    let st = ensure_with(&cfg(dir.path(), h.path(), Some(bundled)), &spawner).unwrap();
+    let st = ensure_with(&cfg(dir.path(), h.path(), Some(rt)), &spawner).unwrap();
     assert_eq!(st.source, RuntimeSource::Running);
     assert!(spawner.calls.lock().unwrap().is_empty());
     assert!(h.path().exists());
@@ -250,35 +250,14 @@ fn version_line_is_parsed() {
 }
 
 #[test]
-fn installed_runtime_wins_over_bundled() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("helper.sock");
-    let bundled = with_version(
-        executable(&dir.path().join("bundle/nanosb-runtime")),
-        "0.4.0",
-    );
-    let installed = with_version(
-        executable(&dir.path().join("home/bin/nanosb-runtime")),
-        "0.4.0",
-    );
-    let spawner = RecordingSpawner {
-        start_fake: true,
-        ..Default::default()
-    };
-    let st = ensure_with(&cfg(dir.path(), &socket, Some(bundled)), &spawner).unwrap();
-    assert_eq!(st.source, RuntimeSource::SpawnedInstalled);
-    assert_eq!(spawner.calls.lock().unwrap()[0].0, installed);
-}
-
-#[test]
-fn resolution_order_is_env_home_path_bundled() {
+fn without_a_runtime_folder_resolution_is_env_home_path() {
+    // A dev build without a bundle.
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
     let env_bin = executable(&dir.path().join("env/nanosb-runtime"));
     let home_bin = executable(&dir.path().join("home/bin/nanosb-runtime"));
     let path_bin = executable(&dir.path().join("path/nanosb-runtime"));
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-    let mut c = cfg(dir.path(), &socket, Some(bundled.clone()));
+    let mut c = cfg(dir.path(), &socket, None);
     c.runtime_bin_env = Some(env_bin.clone());
     c.path_env = Some(dir.path().join("path").into_os_string());
     assert_eq!(
@@ -296,12 +275,61 @@ fn resolution_order_is_env_home_path_bundled() {
         Some((path_bin.clone(), RuntimeSource::SpawnedInstalled))
     );
     std::fs::remove_file(&path_bin).unwrap();
-    assert_eq!(
-        resolve_runtime(&c),
-        Some((bundled, RuntimeSource::SpawnedBundled))
-    );
-    c.bundled = None;
     assert_eq!(resolve_runtime(&c), None);
+}
+
+#[test]
+fn the_app_has_its_own_socket_and_spawn_lock() {
+    assert_eq!(HELPER_SOCKET, "desktop/helper.sock");
+    assert_eq!(SPAWN_LOCK_FILE, "desktop/helper.spawn.lock");
+    let c = RuntimeCfg::from_env(None);
+    assert_eq!(c.helper_socket, c.nanosb_home.join("desktop/helper.sock"));
+    assert_ne!(
+        c.helper_socket,
+        c.nanosb_home.join(nanosb_protocol::HELPER_SOCKET_FILE),
+        "never the shared helper.sock an older app or an SDK may serve"
+    );
+    // A spawn takes the lock under desktop/ (created as needed).
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("home/desktop/helper.sock");
+    let spawner = RecordingSpawner {
+        start_fake: true,
+        ..Default::default()
+    };
+    let rt = own_runtime(dir.path());
+    let c = cfg(dir.path(), &socket, Some(rt));
+    ensure_with(&c, &spawner).unwrap();
+    assert!(c.nanosb_home.join("desktop/helper.spawn.lock").exists());
+    assert!(!c.nanosb_home.join("helper.spawn.lock").exists());
+}
+
+#[test]
+fn the_runtime_folder_is_explicit_else_the_apps_version_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let own = home.join("desktop/runtime").join(APP_VERSION);
+    assert_eq!(
+        choose_runtime_dir(None, true, &home),
+        Some(RuntimeDir::Own(own.clone()))
+    );
+    // A dev build without a bundle: none (today's lookups).
+    assert_eq!(choose_runtime_dir(None, false, &home), None);
+    // An explicit NANOSB_RUNTIME_DIR naming an existing absolute folder wins.
+    let mine = dir.path().join("mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    for bundle in [true, false] {
+        assert_eq!(
+            choose_runtime_dir(Some(mine.as_os_str()), bundle, &home),
+            Some(RuntimeDir::Explicit(mine.clone()))
+        );
+    }
+    // One that does not count (relative, missing, empty) is ignored.
+    for bad in ["relative/dir", "", "/nonexistent/nanosb-rt"] {
+        assert_eq!(
+            choose_runtime_dir(Some(std::ffi::OsStr::new(bad)), true, &home),
+            Some(RuntimeDir::Own(own.clone()))
+        );
+    }
 }
 
 #[test]
@@ -387,8 +415,8 @@ impl Spawner for SlowSpawner {
 fn concurrent_ensure_spawns_once() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-    let cfg = cfg(dir.path(), &socket, Some(bundled));
+    let rt = own_runtime(dir.path());
+    let cfg = cfg(dir.path(), &socket, Some(rt));
     let spawner = SlowSpawner::default();
     let results: Vec<_> = std::thread::scope(|s| {
         let a = s.spawn(|| ensure_with(&cfg, &spawner));
@@ -450,12 +478,12 @@ fn socket_path_too_long_is_reported_before_spawn() {
     }
     // ensure: no spawn, no lock file, even with a helper to spawn.
     let socket = socket_of_len(dir.path(), 188);
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
+    let rt = own_runtime(dir.path());
     let spawner = RecordingSpawner {
         start_fake: true,
         ..Default::default()
     };
-    let c = cfg(dir.path(), &socket, Some(bundled));
+    let c = cfg(dir.path(), &socket, Some(rt));
     let err = ensure_with(&c, &spawner).unwrap_err();
     assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
     assert!(err.message.contains("(188 bytes, limit"), "{}", err.message);
@@ -464,8 +492,9 @@ fn socket_path_too_long_is_reported_before_spawn() {
 }
 
 /// A fake `nanosb-runtime` that prints `line` to stderr, then runs `then`.
+/// Returns the runtime folder holding it.
 fn failing_helper(dir: &Path, line: &str, then: &str) -> PathBuf {
-    let exe = dir.join("bundle/nanosb-runtime");
+    let exe = dir.join("rt/bin/nanosb-runtime");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::write(
         &exe,
@@ -473,7 +502,7 @@ fn failing_helper(dir: &Path, line: &str, then: &str) -> PathBuf {
     )
     .unwrap();
     executable_mode(&exe);
-    exe
+    dir.join("rt")
 }
 
 #[test]

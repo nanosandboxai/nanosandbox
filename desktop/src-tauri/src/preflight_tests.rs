@@ -2,7 +2,9 @@
 
 use super::*;
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 struct FakeHost {
     macos: bool,
@@ -10,6 +12,7 @@ struct FakeHost {
     resign_works: bool,
     resigned: RefCell<Vec<(PathBuf, PathBuf)>>,
     free: Option<u64>,
+    kvm: Kvm,
 }
 
 impl Default for FakeHost {
@@ -20,11 +23,15 @@ impl Default for FakeHost {
             resign_works: true,
             resigned: RefCell::new(Vec::new()),
             free: Some(100 * 1024 * 1024 * 1024),
+            kvm: Kvm::NotNeeded,
         }
     }
 }
 
 impl Host for FakeHost {
+    fn kvm(&self) -> Kvm {
+        self.kvm
+    }
     fn needs_entitlement(&self) -> bool {
         self.macos
     }
@@ -53,7 +60,8 @@ fn write(path: &Path, bytes: &[u8], mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// A complete, healthy `$NANOSB_HOME`; returns the helper path.
+/// A complete, healthy runtime folder (the layout of `$NANOSB_HOME` and of
+/// the app's version folder alike); returns the helper path.
 fn healthy(home: &Path) -> PathBuf {
     let exe = home.join("bin/nanosb-runtime");
     write(&exe, b"#!/bin/sh\n", 0o755);
@@ -77,7 +85,7 @@ fn a_healthy_home_passes() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = healthy(tmp.path());
     assert_eq!(
-        run(&exe, tmp.path(), &FakeHost::default()),
+        run(&exe, tmp.path(), Some(tmp.path()), &FakeHost::default()),
         Report::default()
     );
 }
@@ -90,7 +98,7 @@ fn an_unsigned_installed_helper_is_resigned_with_the_entitlements() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &host);
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &host);
     assert!(r.warnings.is_empty(), "{r:?}");
     assert_eq!(
         host.resigned.borrow().as_slice(),
@@ -110,7 +118,7 @@ fn a_helper_outside_nanosb_home_is_reported_never_resigned() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    let r = run(&other, tmp.path(), &host);
+    let r = run(&other, tmp.path(), Some(tmp.path()), &host);
     assert!(host.resigned.borrow().is_empty());
     assert_eq!(r.warnings.len(), 1);
     assert!(r.warnings[0].problem.contains("hypervisor entitlement"));
@@ -128,7 +136,7 @@ fn a_failed_resign_is_a_warning_with_repair() {
         resign_works: false,
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &host);
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &host);
     assert_eq!(r.warnings.len(), 1, "{r:?}");
     assert_eq!(r.warnings[0].fix, FILES_FIX_REPAIR);
 }
@@ -142,7 +150,10 @@ fn linux_skips_the_entitlement_check() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    assert_eq!(run(&exe, tmp.path(), &host), Report::default());
+    assert_eq!(
+        run(&exe, tmp.path(), Some(tmp.path()), &host),
+        Report::default()
+    );
 }
 
 #[test]
@@ -151,7 +162,7 @@ fn gvproxy_gets_its_exec_bits_back() {
     let exe = healthy(tmp.path());
     let gv = tmp.path().join("bin/gvproxy");
     std::fs::set_permissions(&gv, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let r = run(&exe, tmp.path(), &FakeHost::default());
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &FakeHost::default());
     assert!(r.warnings.is_empty());
     assert_eq!(r.fixed, vec![format!("Made {} executable.", gv.display())]);
     assert_ne!(
@@ -172,7 +183,7 @@ fn a_complete_home_has_every_runtime_file() {
     std::fs::remove_dir_all(tmp.path().join("libs")).unwrap();
     let exe = tmp.path().join("bin/nanosb-runtime");
     assert_eq!(
-        run(&exe, tmp.path(), &FakeHost::default()),
+        run(&exe, tmp.path(), Some(tmp.path()), &FakeHost::default()),
         Report::default()
     );
 }
@@ -310,7 +321,7 @@ fn runtime_files_found_where_the_runtime_also_looks_count() {
     write(&path.join("gvproxy"), b"#!/bin/sh\n", 0o755);
     let search = Search {
         lib_dirs: vec![sys.clone()],
-        ..Search::real(Some(path.as_os_str()))
+        ..Search::real(Some(path.as_os_str()), None)
     };
     assert_eq!(search.path_dirs, vec![path.clone()]);
     let files = runtime_files(tmp.path(), &search, true);
@@ -334,7 +345,7 @@ fn a_full_disk_stops_the_start_a_low_one_warns() {
         free: Some(10 * 1024 * 1024),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &host);
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &host);
     let fatal = r.fatal.expect("fatal");
     assert!(fatal.problem.contains("is full (10 MB free)"), "{fatal:?}");
     assert_eq!(fatal.fix, "Free up disk space, then restart the runtime.");
@@ -343,7 +354,7 @@ fn a_full_disk_stops_the_start_a_low_one_warns() {
         free: Some(500 * 1024 * 1024),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &host);
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &host);
     assert!(r.fatal.is_none());
     assert!(r.warnings[0].problem.starts_with("Only 500 MB free"));
 }
@@ -522,4 +533,162 @@ fn a_missing_runtime_program_blocks_creates() {
     assert_eq!(runtime_program_problem(&exe), None);
     // A bare name is found on PATH by the OS: not checked.
     assert_eq!(runtime_program_problem(Path::new("nanosb-runtime")), None);
+}
+
+#[test]
+fn a_helper_that_carries_the_entitlement_is_never_resigned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = healthy(tmp.path());
+    // Signed (by the release job) with the entitlement: left as is.
+    let host = FakeHost::default();
+    assert_eq!(
+        run(&exe, tmp.path(), Some(tmp.path()), &host),
+        Report::default()
+    );
+    // A signature that cannot be read is not "missing" either.
+    let host = FakeHost {
+        signed: Cell::new(None),
+        ..FakeHost::default()
+    };
+    assert_eq!(
+        run(&exe, tmp.path(), Some(tmp.path()), &host),
+        Report::default()
+    );
+    assert!(host.resigned.borrow().is_empty());
+}
+
+#[test]
+fn without_the_apps_runtime_folder_nothing_is_resigned_or_fixed() {
+    // A dev build: the helper in $NANOSB_HOME/bin is the CLI's; the app
+    // only reports it and leaves its files alone.
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = healthy(tmp.path());
+    let gv = tmp.path().join("bin/gvproxy");
+    std::fs::set_permissions(&gv, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let host = FakeHost {
+        signed: Cell::new(Some(false)),
+        ..FakeHost::default()
+    };
+    let r = run(&exe, tmp.path(), None, &host);
+    assert!(host.resigned.borrow().is_empty());
+    assert!(r.fixed.is_empty(), "{r:?}");
+    assert_eq!(r.warnings.len(), 1);
+    assert!(r.warnings[0].fix.contains(&format!(
+        "--entitlements {}",
+        tmp.path().join("entitlements.plist").display()
+    )));
+    assert_eq!(
+        std::fs::metadata(&gv).unwrap().permissions().mode() & 0o111,
+        0,
+        "the CLI's gvproxy is not touched"
+    );
+    // The app's own folder: the helper there is signed with its plist.
+    let rt = tmp.path().join("desktop/runtime/0.4.0");
+    let own = healthy(&rt);
+    let host = FakeHost {
+        signed: Cell::new(Some(false)),
+        ..FakeHost::default()
+    };
+    run(&own, tmp.path(), Some(&rt), &host);
+    assert_eq!(
+        host.resigned.borrow().as_slice(),
+        &[(own.clone(), rt.join("entitlements.plist"))]
+    );
+}
+
+#[test]
+fn kvm_missing_or_out_of_reach_stops_the_start_with_the_fix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = healthy(tmp.path());
+    let on = |kvm| FakeHost {
+        macos: false,
+        kvm,
+        ..FakeHost::default()
+    };
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &on(Kvm::Missing));
+    let fatal = r.fatal.expect("no /dev/kvm is fatal");
+    assert_eq!(
+        fatal.problem,
+        "This computer has no /dev/kvm, so sandboxes cannot start."
+    );
+    let r = run(&exe, tmp.path(), Some(tmp.path()), &on(Kvm::NoAccess));
+    let fatal = r.fatal.expect("no access is fatal");
+    assert_eq!(
+        fatal.problem,
+        "You cannot read and write /dev/kvm, so sandboxes cannot start."
+    );
+    assert_eq!(
+        fatal.fix,
+        "Add yourself to the kvm group with this command, then log out and back in. Command: sudo usermod -aG kvm $USER"
+    );
+    for fine in [Kvm::Usable, Kvm::NotNeeded] {
+        assert_eq!(
+            run(&exe, tmp.path(), Some(tmp.path()), &on(fine)),
+            Report::default()
+        );
+    }
+}
+
+#[test]
+fn with_a_runtime_folder_only_its_files_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    // The CLI's complete install, and a system library and gvproxy on PATH.
+    healthy(&home);
+    let sys = tmp.path().join("sys");
+    write(&sys.join(LIBKRUNFW), &[0xcf, 0xfa, 0xed, 0xfe], 0o644);
+    let path = tmp.path().join("path");
+    write(&path.join("gvproxy"), b"#!/bin/sh\n", 0o755);
+    let rt = home.join("desktop/runtime/0.4.0");
+    std::fs::create_dir_all(&rt).unwrap();
+    let search = Search {
+        lib_dirs: vec![sys],
+        path_dirs: vec![path],
+        runtime_dir: Some(rt.clone()),
+        ..none()
+    };
+    let files = runtime_files(&home, &search, true);
+    let named: Vec<_> = files.problems.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(named, ["exec-agent", "libkrunfw", "gvproxy"], "{files:?}");
+    assert!(files.problems[0]
+        .reason
+        .contains(&rt.join("guest-bin").display().to_string()));
+    assert!(files.problems[2]
+        .reason
+        .contains(&rt.join("bin").display().to_string()));
+    // Filled: no problem left.
+    healthy(&rt);
+    assert_eq!(runtime_files(&home, &search, true).problems, vec![]);
+    // NANOSB_GUEST_BIN_DIR still wins for the exec agent.
+    let search = Search {
+        guest_bin: Some(tmp.path().join("g")),
+        ..search
+    };
+    let named: Vec<_> = runtime_files(&home, &search, true)
+        .problems
+        .into_iter()
+        .map(|p| p.file)
+        .collect();
+    assert_eq!(named, ["exec-agent"]);
+}
+
+#[test]
+fn the_firmware_folder_of_a_runtime_folder_is_its_libs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = tmp.path().join("rt");
+    // Missing: the literal path; existing: canonical.
+    assert_eq!(
+        firmware_dir_in(Some(&rt), None, Some(OsStr::new("/h"))),
+        Some(rt.join("libs"))
+    );
+    std::fs::create_dir_all(rt.join("libs")).unwrap();
+    assert_eq!(
+        firmware_dir_in(Some(&rt), Some(tmp.path().as_os_str()), None),
+        Some(rt.join("libs").canonicalize().unwrap())
+    );
+    // Without one: the usual rule.
+    assert_eq!(
+        firmware_dir_in(None, None, Some(OsStr::new("/h"))),
+        firmware_dir_for(None, Some(OsStr::new("/h")))
+    );
 }

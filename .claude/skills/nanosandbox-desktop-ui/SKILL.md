@@ -63,6 +63,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-toast` something finished or failed, out of the way; in the app only through `notify()` (section 6a).
 - `nsb-banner` a problem with the app itself, under the title bar.
 - `nsb-progress` work under way; determinate when known.
+- `nsb-step` one row of a step list (the startup screen); rows in a `role="list"`, a fix or command box slotted under it.
 - `nsb-skeleton` first loads over 300 ms, shaped like the content.
 - `nsb-dialog` short modal decision, above all a destructive confirm (`tone="danger"`); a view's destructive confirm uses `renderConfirmDialog` (`desktop/src/components/confirm-dialog.ts`), never a hand-rolled scrim.
 - `nsb-menu` row actions and overflow lists anchored to a button.

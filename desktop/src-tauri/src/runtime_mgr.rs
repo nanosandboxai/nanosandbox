@@ -1,7 +1,10 @@
 //! Find, probe and (if needed) start the `nanosb-runtime` helper.
 //!
-//! Spec §4.1 / §10: one helper per `$NANOSB_HOME`, shared by every front end.
-//! A helper that already answers `hello` is reused as-is — even when its
+//! Spec §4.1 / §10: the app's helper listens on its own socket,
+//! `$NANOSB_HOME/desktop/helper.sock` ([`HELPER_SOCKET`]), so a helper of
+//! another installation (the CLI's, an SDK's, or one an older app version
+//! left on `$NANOSB_HOME/helper.sock`) is never mistaken for the app's.
+//! A helper that already answers `hello` there is reused as-is — even when its
 //! protocol is out of range, in which case it is reported incompatible and
 //! never replaced here. Only when nothing is listening is a helper spawned,
 //! detached (`setsid`) so it outlives the app; it gets [`SPAWN_WAIT`] to
@@ -27,9 +30,11 @@ use crate::{helper_diag, preflight};
 pub enum RuntimeSource {
     /// A helper was already listening (started by another client or earlier run).
     Running,
-    /// The app started the helper bundled with it.
+    /// The app started its own runtime (the copy of its bundle in
+    /// `$NANOSB_HOME/desktop/runtime/<version>`, or `NANOSB_RUNTIME_DIR`).
     SpawnedBundled,
-    /// The app started an installed helper (`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`).
+    /// The app started an installed helper: `NANOSB_RUNTIME_BIN`, or in a dev
+    /// build without a bundle `$NANOSB_HOME/bin` / `PATH`.
     SpawnedInstalled,
 }
 
@@ -66,8 +71,12 @@ pub struct RuntimeCfg {
     pub runtime_bin_env: Option<PathBuf>,
     /// `PATH`.
     pub path_env: Option<OsString>,
-    /// The helper shipped with the app (Tauri `externalBin`), if any.
-    pub bundled: Option<PathBuf>,
+    /// The app's own runtime folder (`bin/`, `libs/`, `guest-bin/`): the
+    /// version folder its bundle is installed into, or an explicit
+    /// `NANOSB_RUNTIME_DIR`. Set, the helper comes only from
+    /// `<dir>/bin/nanosb-runtime` (never `$NANOSB_HOME/bin` or `PATH`);
+    /// `None` in a dev build without a bundle.
+    pub runtime_dir: Option<PathBuf>,
     pub probe_timeout: Duration,
     pub spawn_wait: Duration,
     /// Reads a helper executable's version (`<exe> --version`); a seam for
@@ -80,6 +89,12 @@ pub struct RuntimeCfg {
     /// Free bytes on the filesystem holding a path ([`preflight::free_bytes`];
     /// `None`: unknown), checked before installing the bundled runtime; a seam for tests.
     pub free_bytes: fn(&Path) -> Option<u64>,
+    /// The startup screen's step 1: this computer's platform label and its
+    /// host checks ([`real_host_checks`]); a seam for tests.
+    pub host_checks: fn() -> (String, Vec<nanosb_host::doctor::Check>),
+    /// The startup screen's step 3: the runtime files and the helper's
+    /// signature ([`real_file_checks`]); a seam for tests.
+    pub file_checks: fn(&RuntimeCfg) -> Vec<nanosb_host::doctor::Check>,
 }
 
 /// What [`ensure_progress`] reports while it works (the runtime state).
@@ -183,35 +198,134 @@ pub const SPAWN_WAIT: Duration = Duration::from_secs(20);
 /// After this, a start still waiting is reported (`Starting the runtime…`).
 pub const STARTING_AFTER: Duration = Duration::from_millis(500);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
-/// Cross-process lock serializing helper spawns, relative to `$NANOSB_HOME`.
-pub const SPAWN_LOCK_FILE: &str = "helper.spawn.lock";
+/// The app helper's socket, relative to `$NANOSB_HOME`.
+pub const HELPER_SOCKET: &str = "desktop/helper.sock";
+/// Cross-process lock serializing the app's helper spawns, relative to `$NANOSB_HOME`.
+pub const SPAWN_LOCK_FILE: &str = "desktop/helper.spawn.lock";
+
+/// The env var naming a runtime installation's own files (`bin/`, `libs/`,
+/// `guest-bin/`); mirrors `runtime_config::RUNTIME_DIR_ENV` (the desktop
+/// does not link the runtime's crates). The runtime, its supervisors and
+/// `nanosb_host::deploy::guest_bin_dir` use only that folder's files.
+pub const RUNTIME_DIR_ENV: &str = "NANOSB_RUNTIME_DIR";
+
+/// The runtime folder the app uses, chosen once at launch ([`choose_runtime_dir`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeDir {
+    /// The user set [`RUNTIME_DIR_ENV`] to an existing absolute folder: used
+    /// as is, never written.
+    Explicit(PathBuf),
+    /// The app's own version folder, installed from its bundle.
+    Own(PathBuf),
+}
+
+impl RuntimeDir {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Explicit(p) | Self::Own(p) => p,
+        }
+    }
+}
+
+/// Which runtime folder the app uses: an explicit [`RUNTIME_DIR_ENV`]
+/// (`explicit`, the `runtime_config::runtime_dir_from` rule: an existing
+/// absolute folder), else with a bundle `$NANOSB_HOME/desktop/runtime/<APP_VERSION>`,
+/// else none (a dev build: `NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`).
+pub fn choose_runtime_dir(
+    explicit: Option<&std::ffi::OsStr>,
+    has_bundle: bool,
+    nanosb_home: &Path,
+) -> Option<RuntimeDir> {
+    if let Some(dir) = preflight::install_root(explicit) {
+        return Some(RuntimeDir::Explicit(dir));
+    }
+    has_bundle.then(|| RuntimeDir::Own(crate::bundled::version_dir(nanosb_home, APP_VERSION)))
+}
+
+/// At launch, before anything spawns: choose the runtime folder and, for the
+/// app's own one, create it (so it counts as an existing folder) and set
+/// [`RUNTIME_DIR_ENV`] for this process, which the helper, every supervisor
+/// the app starts and the in-process lookups (exec agent, pre-flight)
+/// inherit. A dev build without a bundle sets nothing.
+pub fn select_runtime_dir(nanosb_home: &Path) -> Option<RuntimeDir> {
+    let choice = choose_runtime_dir(
+        std::env::var_os(RUNTIME_DIR_ENV).as_deref(),
+        bundled_runtime_path().is_some(),
+        nanosb_home,
+    );
+    if let Some(RuntimeDir::Own(dir)) = &choice {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("nanosb-desktop: cannot create {}: {e}", dir.display());
+        }
+        // Single-threaded here (before Tauri starts), so no reader races it.
+        std::env::set_var(RUNTIME_DIR_ENV, dir);
+    }
+    choice
+}
 
 impl RuntimeCfg {
-    /// The real configuration: `$NANOSB_HOME/helper.sock`, `NANOSB_RUNTIME_BIN`,
-    /// `PATH`, and the app's bundled helper (`bundled`, if resolved).
-    pub fn from_env(bundled: Option<PathBuf>) -> Self {
+    /// The real configuration: `$NANOSB_HOME/desktop/helper.sock`,
+    /// `NANOSB_RUNTIME_BIN`, `PATH`, and the app's runtime folder
+    /// (`runtime_dir`, [`select_runtime_dir`]).
+    pub fn from_env(runtime_dir: Option<PathBuf>) -> Self {
         let nanosb_home = nanosb_host::supervisor::nanosb_home();
         Self {
-            helper_socket: nanosb_home.join(nanosb_protocol::HELPER_SOCKET_FILE),
+            helper_socket: nanosb_home.join(HELPER_SOCKET),
             nanosb_home,
             runtime_bin_env: std::env::var_os("NANOSB_RUNTIME_BIN")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             path_env: std::env::var_os("PATH"),
-            bundled,
+            runtime_dir,
             probe_timeout: PROBE_TIMEOUT,
             spawn_wait: SPAWN_WAIT,
             version_of: helper_version_of,
             preflight: real_preflight,
             running_sandboxes,
             free_bytes: preflight::free_bytes,
+            host_checks: real_host_checks,
+            file_checks: real_file_checks,
         }
     }
 }
 
+/// This computer's platform ("macOS 15.2 · arm64") and the doctor's host
+/// checks ([`nanosb_host::doctor::host_checks`]).
+pub fn real_host_checks() -> (String, Vec<nanosb_host::doctor::Check>) {
+    use nanosb_host::doctor;
+    (
+        doctor::platform_label(&doctor::RealProbe),
+        doctor::host_checks(&doctor::RealProbe),
+    )
+}
+
+/// The doctor's runtime-file checks where this app's runtime looks
+/// ([`preflight::file_checks`]), then the signature of the helper it would
+/// start ([`preflight::signature_check`]: the app's own helper is re-signed
+/// first when it lacks the entitlement).
+pub fn real_file_checks(cfg: &RuntimeCfg) -> Vec<nanosb_host::doctor::Check> {
+    let search = preflight::Search::real(cfg.path_env.as_deref(), cfg.runtime_dir.as_deref());
+    let mut checks = preflight::file_checks(&cfg.nanosb_home, &search);
+    if let Some((exe, _)) = resolve_runtime(cfg) {
+        checks.extend(preflight::signature_check(
+            &exe,
+            &cfg.nanosb_home,
+            cfg.runtime_dir.as_deref(),
+            &preflight::RealHost,
+            &nanosb_host::doctor::RealProbe,
+        ));
+    }
+    checks
+}
+
 /// [`preflight::run`] on the real host.
 fn real_preflight(exe: &Path, cfg: &RuntimeCfg) -> preflight::Report {
-    preflight::run(exe, &cfg.nanosb_home, &preflight::RealHost)
+    preflight::run(
+        exe,
+        &cfg.nanosb_home,
+        cfg.runtime_dir.as_deref(),
+        &preflight::RealHost,
+    )
 }
 
 /// Sandboxes whose supervisor is alive under `nanosb_home/sandboxes` (read
@@ -229,8 +343,8 @@ pub fn running_sandboxes(nanosb_home: &Path) -> usize {
 
 /// The bundled helper's location: Tauri places `externalBin` sidecars next to
 /// the app executable (`Contents/MacOS/` on macOS, beside the binary on Linux).
-/// Returns `None` when it is not there (e.g. a dev build without Task 12's
-/// bundling), so resolution falls through to `RuntimeUnavailable`.
+/// Returns `None` when it is not there (a dev build without bundled
+/// sidecars): then the app has no runtime folder of its own.
 pub fn bundled_runtime_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let cand = exe.parent()?.join(RUNTIME_BIN_NAME);
@@ -261,7 +375,7 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
 /// 2. A socket that accepts but does not answer is reported unavailable, not
 ///    replaced (spawning would unlink another client's socket).
 /// 3. Only when nothing is listening: take the cross-process
-///    `$NANOSB_HOME/helper.spawn.lock`, re-probe (another app instance, the
+///    `$NANOSB_HOME/desktop/helper.spawn.lock`, re-probe (another app instance, the
 ///    TUI or an SDK may have started one meanwhile — then it is `Running`),
 ///    and only then resolve `nanosb-runtime`, run the [`preflight`] checks,
 ///    spawn it detached and wait up to `cfg.spawn_wait` for `hello`
@@ -287,11 +401,19 @@ pub fn ensure_progress(
     }
 
     let Some((exe, source)) = resolved else {
+        let checked = match &cfg.runtime_dir {
+            Some(dir) => format!(
+                "the app's runtime is not installed in {}; Repair installation puts it back",
+                dir.display()
+            ),
+            None => format!(
+                "checked NANOSB_RUNTIME_BIN, {} and PATH",
+                cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME).display()
+            ),
+        };
         return Err(StartFailure::fixed(ApiError::runtime_unavailable(format!(
-            "no helper is listening on {} and {RUNTIME_BIN_NAME} was not found \
-             (checked NANOSB_RUNTIME_BIN, {}, PATH, and the app bundle)",
+            "no helper is listening on {} and {RUNTIME_BIN_NAME} was not found ({checked})",
             cfg.helper_socket.display(),
-            cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME).display()
         ))));
     };
 
@@ -486,19 +608,22 @@ fn status(
     }
 }
 
-/// Resolve `nanosb-runtime` like the SDK `ManagedRuntime` (spec §4.1):
-/// `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin` → `PATH` → bundled sidecar.
-/// Only consulted when no helper is running (a running one is never
-/// replaced). An explicit `NANOSB_RUNTIME_BIN` always wins; an installed
-/// helper from `$NANOSB_HOME/bin` or `PATH` loses to the bundled one when
-/// the bundled one is newer — or when the installed one's version cannot be
-/// read (0.3.0 helpers have no `--version`) while the bundled one's can.
+/// Resolve `nanosb-runtime`. Only consulted when no helper is running (a
+/// running one is never replaced here).
+///
+/// 1. An explicit `NANOSB_RUNTIME_BIN` wins (development).
+/// 2. With the app's runtime folder (`cfg.runtime_dir`): only
+///    `<dir>/bin/nanosb-runtime`, never the CLI's `$NANOSB_HOME/bin` or `PATH`.
+/// 3. Without one (a dev build without a bundle): `$NANOSB_HOME/bin`, then `PATH`.
 fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
     if let Some(env) = cfg.runtime_bin_env.clone().filter(|p| is_executable(p)) {
         return Some((env, RuntimeSource::SpawnedInstalled));
     }
-    let bundled = cfg.bundled.clone().filter(|p| is_executable(p));
-    let installed = std::iter::once(cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME))
+    if let Some(dir) = &cfg.runtime_dir {
+        let own = dir.join("bin").join(RUNTIME_BIN_NAME);
+        return is_executable(&own).then_some((own, RuntimeSource::SpawnedBundled));
+    }
+    std::iter::once(cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME))
         .chain(
             cfg.path_env
                 .iter()
@@ -506,21 +631,8 @@ fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
                 .filter(|d| !d.as_os_str().is_empty())
                 .map(|d| d.join(RUNTIME_BIN_NAME)),
         )
-        .find(|p| is_executable(p));
-    match (installed, bundled) {
-        (Some(installed), Some(bundled)) => {
-            let bundled_newer = (cfg.version_of)(&bundled)
-                .is_some_and(|b| (cfg.version_of)(&installed).is_none_or(|i| is_outdated(&i, &b)));
-            Some(if bundled_newer {
-                (bundled, RuntimeSource::SpawnedBundled)
-            } else {
-                (installed, RuntimeSource::SpawnedInstalled)
-            })
-        }
-        (Some(installed), None) => Some((installed, RuntimeSource::SpawnedInstalled)),
-        (None, Some(bundled)) => Some((bundled, RuntimeSource::SpawnedBundled)),
-        (None, None) => None,
-    }
+        .find(|p| is_executable(p))
+        .map(|p| (p, RuntimeSource::SpawnedInstalled))
 }
 
 /// `<exe> --version` → the version it prints (`nanosb-runtime 0.3.1`), with

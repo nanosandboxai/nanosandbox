@@ -12,16 +12,32 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`
-/// when `NANOSB_HOME` is an install root (absolute, existing:
-/// `runtime_config::install_root`, the rule `libkrunfw` follows too), then
-/// `~/.nanosandbox/guest-bin`.
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<NANOSB_RUNTIME_DIR>/guest-bin`
+/// (an installation with its own files, `runtime_config::RUNTIME_DIR_ENV`),
+/// then `$NANOSB_HOME/guest-bin` when `NANOSB_HOME` is an install root
+/// (absolute, existing: `runtime_config::install_root`, the rule `libkrunfw`
+/// follows too), then `~/.nanosandbox/guest-bin`.
 pub fn guest_bin_dir() -> PathBuf {
-    guest_bin_dir_for(
+    guest_bin_dir_in(
         std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        runtime_config::runtime_dir().as_deref(),
         std::env::var_os("NANOSB_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
+}
+
+/// [`guest_bin_dir`] for explicit values: `NANOSB_GUEST_BIN_DIR`, then
+/// `<runtime_dir>/guest-bin`, then [`guest_bin_dir_for`]'s rules.
+pub fn guest_bin_dir_in(
+    guest_bin: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    match (guest_bin, runtime_dir) {
+        (None, Some(dir)) => dir.join("guest-bin"),
+        _ => guest_bin_dir_for(guest_bin, nanosb_home, home),
+    }
 }
 
 /// [`guest_bin_dir`] for explicit `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` and
@@ -668,6 +684,31 @@ pub fn wait_for_exec_channel_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_bin_follows_the_runtime_dir_unless_set_explicitly() {
+        use std::ffi::OsStr;
+        let rt = Path::new("/app/runtime/0.4.0");
+        assert_eq!(
+            guest_bin_dir_in(
+                None,
+                Some(rt),
+                Some(OsStr::new("/n")),
+                Some(OsStr::new("/h"))
+            ),
+            rt.join("guest-bin")
+        );
+        // NANOSB_GUEST_BIN_DIR still wins.
+        assert_eq!(
+            guest_bin_dir_in(Some(OsStr::new("/g")), Some(rt), None, None),
+            PathBuf::from("/g")
+        );
+        // Without a runtime dir: unchanged.
+        assert_eq!(
+            guest_bin_dir_in(None, None, None, Some(OsStr::new("/h"))),
+            guest_bin_dir_for(None, None, Some(OsStr::new("/h")))
+        );
+    }
 
     use crate::supervisor::client::SupervisorClient;
     use crate::supervisor::{SandboxState, StartFailure, SupervisorState};

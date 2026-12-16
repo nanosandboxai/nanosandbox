@@ -26,8 +26,8 @@ import { settingsStyles } from "./settings.styles";
 /** How the Settings page names where the helper came from. */
 export const SOURCE_LABEL: Record<RuntimeSource, string> = {
   Running: "Running (already started, shared)",
-  SpawnedBundled: "Started by the app (bundled)",
-  SpawnedInstalled: "Started by the app (installed)"
+  SpawnedBundled: "Started by the app (its own runtime)",
+  SpawnedInstalled: "Started by the app (installed runtime)"
 };
 
 interface PathRow {
@@ -37,10 +37,16 @@ interface PathRow {
   detail?: string;
 }
 
-/** Where the helper came from: the app's own start (bundled / installed) when it still serves, else shared. */
+/** Where the helper came from: the app's own start (its own runtime / an installed one) when it still serves, else shared. */
 export function sourceLabel(status: RuntimeSource, info: RuntimeInfo | null): string {
   if (!info) return SOURCE_LABEL[status];
   return info.started_by_app && info.spawned ? SOURCE_LABEL[info.spawned] : SOURCE_LABEL.Running;
+}
+
+/** The app's runtime folder and the version of its helper, or why there is none (a dev build). */
+export function runtimeFolderText(info: Pick<RuntimeInfo, "runtime_dir" | "runtime_dir_version">): string {
+  if (!info.runtime_dir) return "None: a development build uses NANOSB_RUNTIME_BIN, NANOSB_HOME/bin or PATH";
+  return info.runtime_dir_version ? `${info.runtime_dir} · v${info.runtime_dir_version}` : info.runtime_dir;
 }
 
 /** "Not this session" or `14:02 · 2h ago`. */
@@ -382,6 +388,7 @@ export class NsbSettingsStorage extends LitElement {
       ${this.renderState()}
       ${findRow("storage", "Version", q, html`<span>${rt.runtime_version} · protocol ${rt.protocol_version}</span>${rt.compatible ? nothing : html`<nsb-chip tone="error">incompatible</nsb-chip>`}`)}
       ${findRow("storage", "Source", q, html`<span>${sourceLabel(rt.source, this.info)}</span>`)}
+      ${this.info ? findRow("storage", "Runtime folder", q, html`<span class="mono">${runtimeFolderText(this.info)}</span>`) : nothing}
       ${findRow("storage", "Last restart", q, html`<span>${lastRestartText(this.info?.last_restart_ms ?? null)}</span>`)}
       ${findRow("storage", "Helper socket", q, html`<span class="mono">${rt.helper_socket}</span>`)}
       ${findRow("storage", "Capabilities", q, html`${rt.capabilities.map((c) => html`<nsb-chip>${c}</nsb-chip>`)}`)}
@@ -455,13 +462,13 @@ export class NsbSettingsStorage extends LitElement {
   render() {
     const s = this.snap;
     const q = this.query;
-    return html`<nsb-section heading="Runtime &amp; storage" sub="The shared runtime helper and what Nanosandbox keeps on disk.">
+    return html`<nsb-section heading="Runtime &amp; storage" sub="The app's runtime helper and what Nanosandbox keeps on disk.">
       ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
       <nsb-card
         role="region"
         aria-label="Runtime"
         heading="Runtime"
-        hint="One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app). On quit the app stops it only if it started it, no sandbox runs and nothing else is connected."
+        hint="The app runs its own helper from its own runtime folder; sandboxes and images on this NANOSB_HOME are shared with the CLI and TUI. On quit the app stops it only if it started it, no sandbox runs and nothing else is connected."
         class=${cardHit("storage", "Runtime", q)}
         data-setting="Runtime"
       >

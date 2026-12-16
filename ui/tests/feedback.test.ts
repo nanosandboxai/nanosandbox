@@ -5,6 +5,7 @@ import "../src/chip";
 import "../src/progress";
 import "../src/skeleton";
 import "../src/status-dot";
+import "../src/step";
 import { mount, part, settle } from "./helpers";
 
 describe("nsb-chip", () => {
@@ -185,5 +186,40 @@ describe("nsb-skeleton", () => {
     const el = await mount("nsb-skeleton", (s) => (s.circle = true));
     expect(el.getAttribute("aria-hidden")).toBe("true");
     expect(el.hasAttribute("circle")).toBe(true);
+  });
+});
+
+describe("nsb-step", () => {
+  it("is a list item with its status in words and the detail under the label", async () => {
+    const el = await mount("nsb-step", (s) => {
+      s.label = "Install the runtime";
+      s.detail = "Copying files · 40 MB of 92 MB";
+      s.status = "running";
+      s.value = 40;
+      s.max = 92;
+    });
+    expect(el.getAttribute("role")).toBe("listitem");
+    expect(el.getAttribute("status")).toBe("running");
+    expect(part(el, ".label").textContent).toContain("Install the runtime");
+    expect(part(el, ".label").textContent).toContain("running");
+    expect(part(el, ".detail").textContent).toBe("Copying files · 40 MB of 92 MB");
+    const bars = el.shadowRoot!.querySelectorAll("nsb-progress");
+    expect(bars.length).toBe(2); // the spinner and the bar
+    const bar = el.shadowRoot!.querySelector<HTMLElement & { value: number; max: number }>("nsb-progress.bar")!;
+    expect(bar.value).toBe(40);
+    expect(bar.max).toBe(92);
+  });
+
+  it("draws an icon for each finished state and no bar without a value", async () => {
+    for (const status of ["pending", "done", "warning", "failed", "skipped"] as const) {
+      const el = await mount("nsb-step", (s) => {
+        s.label = "Check runtime files";
+        s.status = status;
+      });
+      expect(el.getAttribute("status")).toBe(status);
+      expect(part(el, ".icon").querySelector("svg")).toBeTruthy();
+      expect(el.shadowRoot!.querySelector("nsb-progress")).toBeNull();
+      expect(el.shadowRoot!.querySelector(".detail")).toBeNull();
+    }
   });
 });

@@ -31,11 +31,28 @@ fn dir_has_firmware(dir: &Path) -> bool {
 
 /// Directories searched for libkrunfw, in priority order. Mirrors
 /// `preload_libkrunfw()` (macOS), plus the system library dirs on Linux.
+/// With `NANOSB_RUNTIME_DIR` set (an installation with its own files,
+/// `runtime_config::RUNTIME_DIR_ENV`), only its `libs/`: the firmware and the
+/// netfilter marker never come from another installation.
 pub fn search_dirs() -> Vec<PathBuf> {
-    search_dirs_from(
+    search_dirs_in(
+        crate::config::runtime_dir().as_deref(),
         std::env::var("NANOSB_HOME").ok().as_deref(),
         std::env::var("HOME").ok().as_deref(),
     )
+}
+
+/// [`search_dirs`] for explicit values: only `<runtime_dir>/libs` when given,
+/// else [`search_dirs_from`].
+pub fn search_dirs_in(
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&str>,
+    home: Option<&str>,
+) -> Vec<PathBuf> {
+    match runtime_dir {
+        Some(dir) => vec![dir.join("libs")],
+        None => search_dirs_from(nanosb_home, home),
+    }
 }
 
 /// [`search_dirs`] with the `NANOSB_HOME` and `HOME` values passed in.
@@ -118,6 +135,17 @@ pub fn docker_netfilter_supported_in(dirs: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_runtime_dir_is_the_only_firmware_folder() {
+        use super::*;
+        let dirs = search_dirs_in(Some(Path::new("/app/rt/0.4.0")), Some("/n"), Some("/h"));
+        assert_eq!(dirs, vec![PathBuf::from("/app/rt/0.4.0/libs")]);
+        assert_eq!(
+            search_dirs_in(None, Some("/n"), Some("/h")),
+            search_dirs_from(Some("/n"), Some("/h"))
+        );
+    }
     use super::*;
 
     fn touch(dir: &Path, name: &str) {

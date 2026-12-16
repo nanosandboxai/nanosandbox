@@ -57,6 +57,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("storage", "State", "runtime", "running", "starting", "restarting", "needs attention", "status"),
   entry("storage", "Version", "runtime", "protocol", "outdated", "update"),
   entry("storage", "Source", "helper", "bundled", "installed"),
+  entry("storage", "Runtime folder", "runtime", "version", "desktop/runtime", "NANOSB_RUNTIME_DIR"),
   entry("storage", "Last restart", "restarted", "runtime"),
   entry("storage", "Helper socket", "helper.sock", "socket"),
   entry("storage", "Capabilities", "features"),

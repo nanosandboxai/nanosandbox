@@ -11,7 +11,14 @@ name: Release
 #   - dependency installer scripts (install-deps.sh)
 #   - the desktop app: macOS arm64 .dmg, Linux x86_64 .deb + .AppImage
 #     (runtime bundled as sidecars; see docs/desktop.md)
+#   - the desktop installer scripts (install-desktop.sh, uninstall-desktop.sh)
+#     and the Linux menu icon, in checksums-desktop.sha256
 #   - checksums
+#
+# Dry run: `workflow_dispatch` with `dry_run: true` (any branch, optional
+# `version`) runs every build job, desktop included, and skips `publish` and
+# `publish-desktop`; the built files stay as the run's artifacts (7 days).
+#   gh workflow run release.yml --ref <branch> -f dry_run=true [-f version=X.Y.Z]
 #
 # Architecture: build kernel bundles ONCE, share with all downstream jobs.
 
@@ -21,9 +28,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (defaults to the pushed tag)'
+        description: 'Version to build (defaults to the pushed tag; on a branch, the VERSION file)'
         required: false
         type: string
+      dry_run:
+        description: 'Build every job (desktop included) but publish nothing; artifacts stay on the run'
+        required: false
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -148,10 +160,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -210,11 +225,16 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
+          # Dispatch input, else the tag, else (a dispatch from a branch) VERSION.
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=${INPUT_VERSION#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Assemble + build SDK runtime bundle (Linux ${{ matrix.arch }})
@@ -287,10 +307,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -346,11 +369,16 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
+          # Dispatch input, else the tag, else (a dispatch from a branch) VERSION.
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=${INPUT_VERSION#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build SDK runtime helper (nanosb-runtime, macOS arm64)
@@ -454,10 +482,13 @@ jobs:
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -521,10 +552,13 @@ jobs:
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -588,10 +622,13 @@ jobs:
           key: ${{ runner.os }}-cli-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cli-cargo-
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -800,10 +837,13 @@ jobs:
             ui/package-lock.json
             desktop/package-lock.json
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
@@ -945,10 +985,13 @@ jobs:
             ui/package-lock.json
             desktop/package-lock.json
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
@@ -1020,7 +1063,8 @@ jobs:
     # (best-effort): a desktop build failure never blocks the CLI, SDK and
     # runtime release.
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag runs only; a dispatch with dry_run builds everything and stops here.
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
     permissions:
       contents: write
     steps:
@@ -1106,24 +1150,34 @@ jobs:
       - build-desktop-macos
       - build-desktop-linux
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag runs only; a dispatch with dry_run builds everything and stops here.
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
     permissions:
       contents: write
     steps:
+      - name: Checkout (for the installer scripts and the icon)
+        uses: actions/checkout@v4
+
       - name: Download desktop artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
           path: artifacts
 
+      # The desktop installer (`curl | bash`, the main macOS channel: curl sets
+      # no quarantine flag) verifies every download against
+      # checksums-desktop.sha256; on Linux it also fetches the menu icon.
       - name: Stage installers
         run: |
           mkdir -p release
           cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
-          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
-          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage > checksums-desktop.sha256)
+          cp scripts/desktop/install-desktop.sh release/install-desktop.sh
+          cp scripts/desktop/uninstall-desktop.sh release/uninstall-desktop.sh
+          cp desktop/src-tauri/icons/128x128@2x.png release/nanosandbox-desktop-icon.png
+          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage release/install-desktop.sh release/uninstall-desktop.sh
+          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.sh ./*.png > checksums-desktop.sha256)
           ls -la release/
 
       - name: Upload to the release

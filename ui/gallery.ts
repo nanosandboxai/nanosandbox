@@ -10,6 +10,7 @@ import type { NsbButton } from "./src/button";
 import type { NsbDialog } from "./src/dialog";
 import type { MenuEntry } from "./src/menu";
 import type { NsbProgress } from "./src/progress";
+import "./src/step";
 import type { NsbSheet } from "./src/sheet";
 import type { StatusTone } from "./src/status-dot";
 import type { TableColumn, TableRow } from "./src/table";
@@ -756,6 +757,7 @@ function feedback(): TemplateResult {
       "nsb-toast",
       "nsb-banner",
       "nsb-progress",
+      "nsb-step",
       "nsb-skeleton"
     ])}
     <div class="g-cols">
@@ -846,6 +848,17 @@ function feedback(): TemplateResult {
             <nsb-progress circular size="14" plain label="Loading" style="color:var(--text-muted)"></nsb-progress>
             <span class="g-cap">ring 28 · spinner 28 / 18 / 14</span>
           </div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Step list</h3><p>Work in steps: one row each, the running one with its detail and bar; a failed one says why, the later ones wait.</p></header>
+        <div class="g-body g-stack" role="list" style="gap:12px">
+          <nsb-step status="done" label="Check this computer" detail="macOS 15.2 · arm64 · Hypervisor.framework available"></nsb-step>
+          <nsb-step status="running" label="Install the runtime" detail="Copying files · 40 MB of 92 MB" value="40" max="92"></nsb-step>
+          <nsb-step status="warning" label="Check runtime files" detail="gvproxy is missing: sandboxes use simpler networking."></nsb-step>
+          <nsb-step status="failed" label="Start the runtime" detail="You cannot read and write /dev/kvm, so sandboxes cannot start."></nsb-step>
+          <nsb-step status="skipped" label="Check your data" detail="Waiting for the step above"></nsb-step>
+          <nsb-step label="Pending step"></nsb-step>
         </div>
       </div>
       <div class="g-spec">

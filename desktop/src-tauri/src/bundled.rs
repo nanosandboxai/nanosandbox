@@ -1,44 +1,62 @@
-//! The runtime shipped inside the app bundle (spec §4.1): install and update.
+//! The runtime shipped inside the app bundle (spec §4.1): the app's own
+//! runtime folder, one per version.
 //!
 //! `scripts/desktop/bundle-sidecars.sh` packs the runtime bundle layout into
 //! the app: `nanosb-runtime` and `gvproxy` as Tauri `externalBin` sidecars
-//! (next to the app executable), and `libs/libkrunfw*`, `guest-bin/exec-agent`
-//! and `entitlements.plist` as resources under `<resource dir>/runtime/`.
+//! (next to the app executable), and `libs/libkrunfw*` (with the
+//! `libkrunfw.docker-netfilter` marker when the firmware carries it),
+//! `guest-bin/exec-agent` and `entitlements.plist` as resources under
+//! `<resource dir>/runtime/`.
 //!
-//! The helper and the supervisors it starts find `gvproxy`, `libkrunfw` and
-//! the exec agent under `$NANOSB_HOME` (`bin/`, `libs/`, `guest-bin/`), exactly
-//! where `scripts/install.sh` and the SDK provisioner put them, and the CLI,
-//! TUI and SDKs use `$NANOSB_HOME/bin/nanosb-runtime`. So on every launch
-//! [`install`] makes `$NANOSB_HOME` hold the bundled runtime:
+//! The app runs its runtime from a copy of those files in
+//! `$NANOSB_HOME/desktop/runtime/<version>/` ([`version_dir`]): `bin/`,
+//! `libs/`, `guest-bin/`, `entitlements.plist`. `<version>` is the app's own
+//! (`runtime_mgr::APP_VERSION`: the app and its runtime are built from the
+//! same `VERSION`). The app never writes the CLI's runtime files
+//! (`$NANOSB_HOME/{bin,libs,guest-bin}`, `$NANOSB_HOME/entitlements.plist`);
+//! the process sets `NANOSB_RUNTIME_DIR` to the version folder at launch, so
+//! the helper and every supervisor use only these files. Data
+//! (`$NANOSB_HOME/sandboxes`, `images`, …) stays shared.
 //!
-//! * The versions compared are the helpers' (`nanosb-runtime --version`): the
-//!   bundled one against `$NANOSB_HOME/bin/nanosb-runtime`. The other files
-//!   (gvproxy, libkrunfw, exec agent, entitlements) ship with their helper and
-//!   take its version.
-//! * Bundle **newer** (or nothing installed, or an installed helper too old to
-//!   print a version): every file that differs is replaced atomically (temp
-//!   file + rename); the file it replaces is kept as `<name>.prev` until the
-//!   new helper answers ([`Installed::commit`]), or put back if it never does
-//!   ([`Installed::rollback`]). Never while a sandbox runs: those files are in
-//!   use, so the update waits ([`Outcome::Deferred`]) and the app says so.
-//! * Same version, or an installed runtime **newer** than the bundle (or a
-//!   bundle whose version cannot be read): only **missing** files are copied
-//!   ([`stage`]); an installed runtime wins.
-//!
-//! [`Repair`](Mode::Repair) restores every file that differs from the bundle,
-//! whatever the versions (Settings / banner "Repair installation").
+//! [`install`] copies every bundled file into a staging folder
+//! (`.staging-<version>-<pid>`), clears the quarantine flag, writes the
+//! completion record [`COMPLETE_FILE`] last, then renames the staging folder
+//! to `<version>`. A complete `<version>` is left alone (no copy on every
+//! launch); an incomplete one, or one a repair replaces, is renamed aside
+//! first and then removed. Versions sit side by side, so an install never
+//! touches the files a running helper or sandbox of another version uses;
+//! [`prune`] removes the other versions once nothing can use them.
 
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// The resources' root inside the app's resource directory.
 pub const RESOURCE_SUBDIR: &str = "runtime";
 
-/// Suffix of a replaced file kept until the new helper answers.
-pub const PREV_SUFFIX: &str = ".prev";
+/// The app's runtime folders, relative to `$NANOSB_HOME`.
+pub const RUNTIME_ROOT: &str = "desktop/runtime";
+
+/// The completion record inside a version folder, written last.
+pub const COMPLETE_FILE: &str = "installed.json";
+
+/// Prefix of a version folder being copied (`.staging-<version>-<pid>`).
+const STAGING_PREFIX: &str = ".staging-";
+/// Prefix of a version folder being replaced (`.old-<version>-<pid>`).
+const OLD_PREFIX: &str = ".old-";
 
 /// Room kept free on top of the files an install writes.
 pub const INSTALL_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `$NANOSB_HOME/desktop/runtime`.
+pub fn runtime_root(nanosb_home: &Path) -> PathBuf {
+    nanosb_home.join(RUNTIME_ROOT)
+}
+
+/// `$NANOSB_HOME/desktop/runtime/<version>`.
+pub fn version_dir(nanosb_home: &Path, version: &str) -> PathBuf {
+    runtime_root(nanosb_home).join(version)
+}
 
 /// Where the bundled runtime lives inside the app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,596 +70,210 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// `(bundled source, destination under nanosb_home)` for every file of the
-    /// runtime bundle layout. Sources may be absent (a dev build).
-    pub fn files(&self, nanosb_home: &Path) -> Vec<(PathBuf, PathBuf)> {
+    /// `(bundled source, path inside the version folder)` for every file of
+    /// the runtime bundle layout that the bundle has (a dev build may lack
+    /// some).
+    pub fn files(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut plan: Vec<(PathBuf, PathBuf)> = vec![
             (
+                self.helper.clone(),
+                PathBuf::from("bin").join(crate::runtime_mgr::RUNTIME_BIN_NAME),
+            ),
+            (
                 self.sidecar_dir.join("gvproxy"),
-                nanosb_home.join("bin/gvproxy"),
+                PathBuf::from("bin/gvproxy"),
             ),
             (
                 self.resources.join("guest-bin/exec-agent"),
-                nanosb_home.join("guest-bin/exec-agent"),
+                PathBuf::from("guest-bin/exec-agent"),
             ),
             (
                 self.resources.join("entitlements.plist"),
-                nanosb_home.join("entitlements.plist"),
+                PathBuf::from("entitlements.plist"),
             ),
         ];
+        // `libkrunfw.5.dylib` / `libkrunfw.so.5` and the
+        // `libkrunfw.docker-netfilter` marker.
         if let Ok(entries) = std::fs::read_dir(self.resources.join("libs")) {
             let mut libs: Vec<_> = entries
                 .flatten()
                 .filter(|e| e.file_name().to_string_lossy().starts_with("libkrunfw"))
-                .map(|e| (e.path(), nanosb_home.join("libs").join(e.file_name())))
+                .map(|e| (e.path(), PathBuf::from("libs").join(e.file_name())))
                 .collect();
             libs.sort();
             plan.extend(libs);
         }
-        // The helper goes last: an install cut short never leaves a new
-        // helper beside the old files it needs.
-        plan.push((
-            self.helper.clone(),
-            nanosb_home
-                .join("bin")
-                .join(crate::runtime_mgr::RUNTIME_BIN_NAME),
-        ));
         plan.retain(|(src, _)| src.is_file());
         plan
     }
 }
 
-/// What [`install`] should do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Launch: install or update when the bundle is newer, else stage what is missing.
-    Update,
-    /// "Repair installation": restore every file that differs from the bundle.
-    Repair,
-    /// An explicit "Restart runtime": like [`Mode::Update`], but it goes ahead
-    /// while sandboxes run (renames never disturb a running process), so the
-    /// restarted helper starts from `$NANOSB_HOME/bin` with matching files.
-    Restart,
+/// One file of [`Record`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordFile {
+    /// Relative to the version folder (`bin/gvproxy`).
+    pub path: String,
+    pub size: u64,
 }
 
-/// The seams [`install`] needs (faked in tests).
-pub struct InstallEnv<'a> {
-    /// `<exe> --version` (see `runtime_mgr::helper_version_of`).
-    pub version_of: fn(&Path) -> Option<String>,
-    /// Sandboxes running on this `$NANOSB_HOME` right now.
-    pub running_sandboxes: &'a dyn Fn() -> usize,
-    /// Free bytes on the filesystem holding a path (`None`: unknown).
-    pub free_bytes: &'a dyn Fn(&Path) -> Option<u64>,
+/// [`COMPLETE_FILE`]: what an install copied.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Record {
+    pub version: String,
+    pub files: Vec<RecordFile>,
 }
 
-/// Files replaced by an install, each kept as `<name>.prev` until
-/// [`Installed::commit`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Installed {
-    /// The bundled version (`None` for a repair from an unversioned bundle).
-    pub version: Option<String>,
-    /// Files that existed and were replaced (a `.prev` sits next to each).
-    pub replaced: Vec<PathBuf>,
-    /// Files that were missing and were copied.
-    pub added: Vec<PathBuf>,
-    /// The `$NANOSB_HOME` installed into (its [`MANIFEST`] is kept current).
-    pub nanosb_home: PathBuf,
-}
-
-impl Installed {
-    /// The new helper answers: drop the `.prev` copies, the install marker
-    /// and any temp file an interrupted copy left behind.
-    pub fn commit(&self) -> io::Result<()> {
-        for dst in &self.replaced {
-            match std::fs::remove_file(prev_of(dst)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        if !self.nanosb_home.as_os_str().is_empty() {
-            clear_marker(&self.nanosb_home)?;
-            clean_staging(&self.nanosb_home)?;
-        }
-        Ok(())
-    }
-
-    /// The new helper never answered: put the `.prev` copies back (they are
-    /// no longer files the app staged).
-    pub fn rollback(&self) -> io::Result<()> {
-        for dst in &self.replaced {
-            let prev = prev_of(dst);
-            if prev.symlink_metadata().is_ok() {
-                std::fs::rename(&prev, dst)?;
-            }
-        }
-        if !self.nanosb_home.as_os_str().is_empty() {
-            forget(&self.nanosb_home, &self.replaced)?;
-            clear_marker(&self.nanosb_home)?;
-        }
-        Ok(())
-    }
-}
-
-/// Written before an install changes anything and removed by
-/// [`Installed::commit`] / [`Installed::rollback`]: a leftover one means
-/// the last install was cut short (a crash, a forced quit), so the next
-/// launch finishes it — or puts the `.prev` files back when it cannot.
-pub const INSTALL_MARKER: &str = "desktop/runtime-install.json";
-
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct Marker {
-    version: Option<String>,
-    files: Vec<String>,
-}
-
-fn marker_path(nanosb_home: &Path) -> PathBuf {
-    nanosb_home.join(INSTALL_MARKER)
-}
-
-fn read_marker(nanosb_home: &Path) -> Option<Marker> {
-    let text = match std::fs::read_to_string(marker_path(nanosb_home)) {
-        Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => {
-            eprintln!("nanosb-desktop: cannot read {INSTALL_MARKER}: {e}");
-            return Some(Marker::default());
-        }
-    };
-    Some(serde_json::from_str(&text).unwrap_or_else(|e| {
-        eprintln!("nanosb-desktop: unreadable {INSTALL_MARKER} (treated as interrupted): {e}");
-        Marker::default()
-    }))
-}
-
-fn write_marker(nanosb_home: &Path, version: Option<String>, files: &[PathBuf]) -> io::Result<()> {
-    let m = Marker {
-        version,
-        files: files
-            .iter()
-            .filter_map(|p| relative(nanosb_home, p))
-            .collect(),
-    };
-    let path = marker_path(nanosb_home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(&m).map_err(io::Error::other)?,
-    )?;
-    std::fs::rename(&tmp, &path)
-}
-
-fn clear_marker(nanosb_home: &Path) -> io::Result<()> {
-    match std::fs::remove_file(marker_path(nanosb_home)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-/// Without a bundle to finish it, an interrupted install is undone: every
-/// `.prev` it recorded goes back. Returns whether there was one.
-pub fn roll_back_interrupted(nanosb_home: &Path) -> io::Result<bool> {
-    let Some(marker) = read_marker(nanosb_home) else {
-        return Ok(false);
-    };
-    let replaced: Vec<PathBuf> = marker.files.iter().map(|r| nanosb_home.join(r)).collect();
-    Installed {
-        version: marker.version,
-        replaced,
-        added: Vec::new(),
-        nanosb_home: nanosb_home.to_path_buf(),
-    }
-    .rollback()?;
-    Ok(true)
-}
-
-/// Remove `.<name>.staging-<pid>` temp files left by a copy that was cut
-/// short (this process's, or a process that is gone).
-fn clean_staging(nanosb_home: &Path) -> io::Result<()> {
-    for dir in [
-        nanosb_home.to_path_buf(),
-        nanosb_home.join("bin"),
-        nanosb_home.join("libs"),
-        nanosb_home.join("guest-bin"),
-    ] {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(pid) = name
-                .strip_prefix('.')
-                .and_then(|n| n.rsplit_once(".staging-"))
-                .and_then(|(_, pid)| pid.parse::<i32>().ok())
-            else {
-                continue;
-            };
-            if pid == std::process::id() as i32 || !pid_alive(pid) {
-                std::fs::remove_file(e.path())?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn pid_alive(pid: i32) -> bool {
-    if pid <= 0 {
+/// Whether `dir` holds a whole install: its [`COMPLETE_FILE`] reads, and
+/// every file it lists is there with its size.
+pub fn is_complete(dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(COMPLETE_FILE)) else {
         return false;
-    }
-    // SAFETY: kill(pid, 0) sends no signal.
-    let rc = unsafe { libc::kill(pid, 0) };
-    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    };
+    let Ok(record) = serde_json::from_str::<Record>(&text) else {
+        return false;
+    };
+    !record.files.is_empty()
+        && record.files.iter().all(|f| {
+            std::fs::metadata(dir.join(&f.path)).is_ok_and(|m| m.is_file() && m.len() == f.size)
+        })
 }
 
 /// What [`install`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Nothing to replace; the missing files (if any) were copied.
-    UpToDate { staged: Vec<PathBuf> },
-    /// Files were replaced (and missing ones copied).
-    Installed(Installed),
-    /// The bundle is newer but sandboxes are running: nothing was replaced
-    /// (missing files were copied). Try again once none runs.
-    Deferred {
-        version: Option<String>,
-        running: usize,
-        staged: Vec<PathBuf>,
-    },
-    /// The installed runtime is left alone and needs the user's attention
-    /// (`reason`): its helper is a symbolic link, or it does not report a
-    /// version and the app did not install it. Missing files were copied.
-    Kept {
-        reason: String,
-        staged: Vec<PathBuf>,
-    },
+    /// The version folder was already complete: nothing was copied.
+    Present,
+    /// The bundle was copied into the version folder.
+    Installed,
 }
 
-/// The files the app itself wrote under `$NANOSB_HOME` (relative paths), so
-/// an installed helper that cannot report its version is replaced only when
-/// the app put it there.
-pub const MANIFEST: &str = "desktop/runtime-files.json";
-
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
-struct Manifest {
-    files: Vec<String>,
-}
-
-fn manifest_path(nanosb_home: &Path) -> PathBuf {
-    nanosb_home.join(MANIFEST)
-}
-
-fn read_manifest(nanosb_home: &Path) -> Manifest {
-    match std::fs::read_to_string(manifest_path(nanosb_home)) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            eprintln!("nanosb-desktop: ignoring an unreadable {MANIFEST}: {e}");
-            Manifest::default()
-        }),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
-        Err(e) => {
-            eprintln!("nanosb-desktop: cannot read {MANIFEST}: {e}");
-            Manifest::default()
-        }
-    }
-}
-
-fn relative(nanosb_home: &Path, p: &Path) -> Option<String> {
-    p.strip_prefix(nanosb_home)
-        .ok()
-        .map(|r| r.to_string_lossy().into_owned())
-}
-
-/// Whether the app staged `path` (per [`MANIFEST`]).
-pub fn staged_by_app(nanosb_home: &Path, path: &Path) -> bool {
-    relative(nanosb_home, path).is_some_and(|r| read_manifest(nanosb_home).files.contains(&r))
-}
-
-fn write_manifest(nanosb_home: &Path, m: &Manifest) -> io::Result<()> {
-    let path = manifest_path(nanosb_home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_string_pretty(m).map_err(io::Error::other)?;
-    std::fs::write(&tmp, body)?;
-    std::fs::rename(&tmp, &path)
-}
-
-/// Record `paths` as written by the app.
-fn remember(nanosb_home: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    let mut m = read_manifest(nanosb_home);
-    for p in paths {
-        if let Some(r) = relative(nanosb_home, p) {
-            if !m.files.contains(&r) {
-                m.files.push(r);
-            }
-        }
-    }
-    m.files.sort();
-    write_manifest(nanosb_home, &m)
-}
-
-fn forget(nanosb_home: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    if paths.is_empty() {
-        return Ok(());
-    }
-    let mut m = read_manifest(nanosb_home);
-    let gone: Vec<String> = paths
-        .iter()
-        .filter_map(|p| relative(nanosb_home, p))
-        .collect();
-    m.files.retain(|f| !gone.contains(f));
-    write_manifest(nanosb_home, &m)
-}
-
-/// `dst.prev`.
-pub fn prev_of(dst: &Path) -> PathBuf {
-    let mut s = dst.as_os_str().to_os_string();
-    s.push(PREV_SUFFIX);
-    PathBuf::from(s)
-}
-
-/// What [`install`] may do with the files already installed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Plan {
-    /// Replace every differing file.
-    Replace,
-    /// Copy only missing files.
-    MissingOnly,
-    /// Copy only missing files and tell the user why (Outcome::Kept).
-    Kept(String),
-}
-
-fn plan(
-    bundle: &Bundle,
-    nanosb_home: &Path,
-    mode: Mode,
-    version_of: fn(&Path) -> Option<String>,
-) -> Plan {
-    let installed = nanosb_home
-        .join("bin")
-        .join(crate::runtime_mgr::RUNTIME_BIN_NAME);
-    let meta = installed.symlink_metadata();
-    if meta.as_ref().is_ok_and(|m| m.file_type().is_symlink()) {
-        return Plan::Kept(format!(
-            "{} is a symbolic link, so the app leaves the runtime there alone (it is not updated).",
-            installed.display()
-        ));
-    }
-    if mode == Mode::Repair {
-        return Plan::Replace;
-    }
-    let Some(bundled) = version_of(&bundle.helper) else {
-        return Plan::MissingOnly;
-    };
-    if meta.is_err() {
-        return Plan::Replace;
-    }
-    match version_of(&installed) {
-        Some(i) if crate::runtime_mgr::is_outdated(&i, &bundled) => Plan::Replace,
-        Some(_) => Plan::MissingOnly,
-        None if staged_by_app(nanosb_home, &installed) => Plan::Replace,
-        None => Plan::Kept(format!(
-            "The runtime helper {} does not report its version and was not installed by this app, so the app leaves it alone. Repair installation replaces it with the bundled runtime {bundled}.",
-            installed.display()
-        )),
-    }
-}
-
-/// Whether [`install`] would replace the installed runtime with the bundle
-/// (it is newer, absent, or an unversioned helper the app staged).
-pub fn bundle_is_newer(
-    bundle: &Bundle,
-    nanosb_home: &Path,
-    version_of: fn(&Path) -> Option<String>,
-) -> bool {
-    plan(bundle, nanosb_home, Mode::Update, version_of) == Plan::Replace
-}
-
-/// Install, update or repair the bundled runtime under `nanosb_home`.
+/// Make `dir` (a [`version_dir`]) hold the bundled runtime `version`.
+/// `repair`: copy it again even when it is complete. `free_bytes`: free
+/// bytes on the filesystem holding a path (`None`: unknown). `progress` is
+/// told `(bytes copied, bytes in all)` before the first file and after each
+/// one (the startup screen's bar); nothing when the folder was complete.
 ///
-/// Errors: a copy failed (nothing half-written is left behind; files already
-/// replaced in this call are put back), or the disk lacks room for the files
-/// plus [`INSTALL_MARGIN_BYTES`].
+/// Errors: the bundle has no helper, the disk lacks room for the files plus
+/// [`INSTALL_MARGIN_BYTES`], or a copy or rename failed (the staging folder
+/// is removed; an existing `<version>` is only moved aside once the new one
+/// is complete).
 pub fn install(
     bundle: &Bundle,
-    nanosb_home: &Path,
-    mode: Mode,
-    env: &InstallEnv<'_>,
+    dir: &Path,
+    version: &str,
+    repair: bool,
+    free_bytes: &dyn Fn(&Path) -> Option<u64>,
+    progress: &dyn Fn(u64, u64),
 ) -> io::Result<Outcome> {
-    let files = bundle.files(nanosb_home);
-    let version = (env.version_of)(&bundle.helper);
-    // An install cut short for another version (an older app launched after
-    // a newer one crashed mid-update, or the reverse) is not this bundle's
-    // to finish: put its `.prev` files back first, then plan as usual.
-    if let Some(marker) = read_marker(nanosb_home) {
-        if marker.version != version {
+    if !repair && is_complete(dir) {
+        return Ok(Outcome::Present);
+    }
+    let files = bundle.files();
+    if !bundle.helper.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "the app has no bundled runtime ({} is missing)",
+                bundle.helper.display()
+            ),
+        ));
+    }
+    let root = dir
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent dir"))?;
+    std::fs::create_dir_all(root)?;
+    check_room(&files, root, free_bytes)?;
+
+    let pid = std::process::id();
+    let staging = root.join(format!("{STAGING_PREFIX}{version}-{pid}"));
+    remove_dir(&staging)?;
+    if let Err(e) = stage(&files, &staging, version, progress) {
+        if let Err(undo) = remove_dir(&staging) {
             eprintln!(
-                "nanosb-desktop: undoing an interrupted install of runtime {} (this app bundles {})",
-                marker.version.as_deref().unwrap_or("(unknown)"),
-                version.as_deref().unwrap_or("(unversioned)")
+                "nanosb-desktop: cannot remove {}: {undo}",
+                staging.display()
             );
-            roll_back_interrupted(nanosb_home)?;
-            clean_staging(nanosb_home)?;
-        }
-    }
-    // A marker or `.prev` files: the last install was cut short. Finish it
-    // whatever the versions or running sandboxes (the set is mixed already).
-    let leftovers: Vec<PathBuf> = files
-        .iter()
-        .map(|(_, d)| d.clone())
-        .filter(|d| prev_of(d).symlink_metadata().is_ok())
-        .collect();
-    let interrupted = read_marker(nanosb_home).is_some() || !leftovers.is_empty();
-    let plan = if interrupted && mode != Mode::Repair {
-        Plan::Replace
-    } else {
-        plan(bundle, nanosb_home, mode, env.version_of)
-    };
-    let missing: Vec<_> = files
-        .iter()
-        .filter(|(_, d)| d.symlink_metadata().is_err())
-        .cloned()
-        .collect();
-    if let Plan::Kept(reason) = &plan {
-        if mode != Mode::Repair {
-            return Ok(Outcome::Kept {
-                reason: reason.clone(),
-                staged: copy_missing(&missing, nanosb_home, env)?,
-            });
-        }
-    }
-    let replace = plan == Plan::Replace || mode == Mode::Repair;
-    // Count before comparing contents: while an update waits for sandboxes,
-    // every health check would otherwise re-read libkrunfw and the helper.
-    if replace && mode == Mode::Update && !interrupted {
-        let running = (env.running_sandboxes)();
-        if running > 0 && !missing_only_would_do(&files) {
-            return Ok(Outcome::Deferred {
-                version,
-                running,
-                staged: copy_missing(&missing, nanosb_home, env)?,
-            });
-        }
-    }
-    // In bundle order (the helper last): replace the differing, add the missing.
-    let mut steps: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
-    for (src, dst) in files {
-        match dst.symlink_metadata() {
-            Err(_) => steps.push((src, dst, false)),
-            // A symbolic link is the user's: never renamed or replaced.
-            Ok(m) if m.file_type().is_symlink() => {
-                eprintln!(
-                    "nanosb-desktop: {} is a symbolic link; left alone",
-                    dst.display()
-                );
-            }
-            Ok(_) if replace && !same_contents(&src, &dst)? => steps.push((src, dst, true)),
-            Ok(_) => {}
-        }
-    }
-    if !interrupted && !steps.iter().any(|(_, _, replacing)| *replacing) {
-        return Ok(Outcome::UpToDate {
-            staged: copy_missing(&missing, nanosb_home, env)?,
-        });
-    }
-    if mode == Mode::Update && !interrupted {
-        let running = (env.running_sandboxes)();
-        if running > 0 {
-            return Ok(Outcome::Deferred {
-                version,
-                running,
-                staged: copy_missing(&missing, nanosb_home, env)?,
-            });
-        }
-    }
-    let mut done = Installed {
-        version: version.clone(),
-        replaced: leftovers,
-        added: Vec::new(),
-        nanosb_home: nanosb_home.to_path_buf(),
-    };
-    let result = (|| {
-        let all: Vec<_> = steps
-            .iter()
-            .map(|(s, d, _)| (s.clone(), d.clone()))
-            .collect();
-        check_room(&all, nanosb_home, env)?;
-        let touched: Vec<PathBuf> = done
-            .replaced
-            .iter()
-            .chain(steps.iter().filter(|(_, _, r)| *r).map(|(_, d, _)| d))
-            .cloned()
-            .collect();
-        write_marker(nanosb_home, version.clone(), &touched)?;
-        for (src, dst, replacing) in &steps {
-            if *replacing && prev_of(dst).symlink_metadata().is_err() {
-                replace_keeping_prev(src, dst)?;
-                done.replaced.push(dst.clone());
-            } else {
-                // Missing, or its `.prev` (the original) is kept from the
-                // interrupted install: just write the bundled file.
-                copy_atomic(src, dst)?;
-                if !*replacing && !done.replaced.contains(dst) {
-                    done.added.push(dst.clone());
-                }
-            }
-        }
-        let written: Vec<PathBuf> = done.replaced.iter().chain(&done.added).cloned().collect();
-        remember(nanosb_home, &written)
-    })();
-    if let Err(e) = result {
-        // Leave the previous runtime whole: put back everything replaced,
-        // in this call or the interrupted one.
-        if let Err(undo) = done.rollback() {
-            eprintln!("nanosb-desktop: cannot restore the previous runtime: {undo}");
         }
         return Err(e);
     }
-    Ok(Outcome::Installed(done))
-}
-
-/// Whether nothing would be replaced anyway: every installed file already
-/// has the bundle's size (a cheap check; contents are compared only when an
-/// update can go ahead).
-fn missing_only_would_do(files: &[(PathBuf, PathBuf)]) -> bool {
-    files.iter().all(
-        |(src, dst)| match (std::fs::metadata(src), dst.symlink_metadata()) {
-            (_, Err(_)) => true,
-            (Ok(a), Ok(b)) => b.file_type().is_symlink() || a.len() == b.len(),
-            (Err(_), Ok(_)) => true,
-        },
-    )
-}
-
-/// Copy the bundled runtime files that `nanosb_home` lacks (never replaces).
-pub fn stage(bundle: &Bundle, nanosb_home: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut staged = Vec::new();
-    for (src, dst) in bundle.files(nanosb_home) {
-        if dst.symlink_metadata().is_ok() {
-            continue;
+    // An empty `<version>` (made at launch) is replaced by the rename; any
+    // other is moved aside first and removed once the new one is in place.
+    if std::fs::rename(&staging, dir).is_err() {
+        let old = root.join(format!("{OLD_PREFIX}{version}-{pid}"));
+        remove_dir(&old)?;
+        std::fs::rename(dir, &old)?;
+        if let Err(e) = std::fs::rename(&staging, dir) {
+            // Put the previous folder back rather than leave none.
+            if let Err(undo) = std::fs::rename(&old, dir) {
+                eprintln!("nanosb-desktop: cannot restore {}: {undo}", dir.display());
+            }
+            if let Err(undo) = remove_dir(&staging) {
+                eprintln!(
+                    "nanosb-desktop: cannot remove {}: {undo}",
+                    staging.display()
+                );
+            }
+            return Err(e);
         }
-        copy_atomic(&src, &dst)?;
-        staged.push(dst);
+        // Files a running process opened stay readable after this.
+        remove_dir(&old)?;
     }
-    remember(nanosb_home, &staged)?;
-    Ok(staged)
+    Ok(Outcome::Installed)
 }
 
-fn copy_missing(
-    missing: &[(PathBuf, PathBuf)],
-    nanosb_home: &Path,
-    env: &InstallEnv<'_>,
-) -> io::Result<Vec<PathBuf>> {
-    check_room(missing, nanosb_home, env)?;
-    let mut staged = Vec::new();
-    for (src, dst) in missing {
-        copy_atomic(src, dst)?;
-        staged.push(dst.clone());
+/// The bytes `files` hold (their sources' sizes).
+pub fn total_bytes(files: &[(PathBuf, PathBuf)]) -> u64 {
+    files
+        .iter()
+        .filter_map(|(src, _)| std::fs::metadata(src).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Copy `files` into `staging`, clear quarantine, write the record last;
+/// `progress` after each file.
+fn stage(
+    files: &[(PathBuf, PathBuf)],
+    staging: &Path,
+    version: &str,
+    progress: &dyn Fn(u64, u64),
+) -> io::Result<()> {
+    let mut record = Record {
+        version: version.to_string(),
+        files: Vec::new(),
+    };
+    let total = total_bytes(files);
+    let mut done = 0u64;
+    progress(done, total);
+    for (src, rel) in files {
+        let dst = staging.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        // `std::fs::copy` keeps the mode (the executable bit) and extended
+        // attributes: a runtime copied out of a downloaded app would keep
+        // its quarantine flag, and Gatekeeper could then refuse to run the
+        // helper (or load libkrunfw).
+        let size = std::fs::copy(src, &dst)?;
+        clear_quarantine(&dst)?;
+        record.files.push(RecordFile {
+            path: rel.to_string_lossy().into_owned(),
+            size,
+        });
+        done += size;
+        progress(done, total.max(done));
     }
-    remember(nanosb_home, &staged)?;
-    Ok(staged)
+    let body = serde_json::to_string_pretty(&record).map_err(io::Error::other)?;
+    std::fs::write(staging.join(COMPLETE_FILE), body)
 }
 
 fn check_room(
     files: &[(PathBuf, PathBuf)],
-    nanosb_home: &Path,
-    env: &InstallEnv<'_>,
+    root: &Path,
+    free_bytes: &dyn Fn(&Path) -> Option<u64>,
 ) -> io::Result<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    let need: u64 = files
-        .iter()
-        .filter_map(|(src, _)| std::fs::metadata(src).ok())
-        .map(|m| m.len())
-        .sum::<u64>()
-        + INSTALL_MARGIN_BYTES;
-    match (env.free_bytes)(nanosb_home) {
+    let need: u64 = total_bytes(files) + INSTALL_MARGIN_BYTES;
+    match free_bytes(root) {
         Some(free) if free < need => Err(io::Error::other(format!(
             "not enough disk space to install the runtime ({} MB needed, {} MB free)",
             need.div_ceil(1024 * 1024),
@@ -651,75 +283,56 @@ fn check_room(
     }
 }
 
-/// Whether two files hold the same bytes (size first, then contents).
-fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::Read;
-    let (ma, mb) = (std::fs::metadata(a)?, std::fs::metadata(b)?);
-    if ma.len() != mb.len() || !mb.is_file() {
-        return Ok(false);
-    }
-    let (mut fa, mut fb) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        let n = fa.read(&mut ba)?;
-        if n == 0 {
-            return Ok(true);
+/// Remove every folder under `root` (`$NANOSB_HOME/desktop/runtime`) except
+/// those named in `keep`: other versions, and `.staging-*` / `.old-*`
+/// folders whose process is gone. Call it only when no sandbox runs and the
+/// helper answering is one of `keep`'s versions. Returns what it removed.
+pub fn prune(root: &Path, keep: &[&OsStr]) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut removed = Vec::new();
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if keep.contains(&name.as_os_str()) || !e.path().is_dir() {
+            continue;
         }
-        fb.read_exact(&mut bb[..n])?;
-        if ba[..n] != bb[..n] {
-            return Ok(false);
-        }
-    }
-}
-
-/// Replace `dst` with a copy of `src`, keeping the old file as `dst.prev`.
-/// A running process keeps the inode it opened, so renames never disturb it.
-fn replace_keeping_prev(src: &Path, dst: &Path) -> io::Result<()> {
-    let tmp = write_temp(src, dst)?;
-    let prev = prev_of(dst);
-    let result = std::fs::rename(dst, &prev).and_then(|_| {
-        std::fs::rename(&tmp, dst).inspect_err(|_| {
-            if let Err(e) = std::fs::rename(&prev, dst) {
-                eprintln!("nanosb-desktop: cannot restore {}: {e}", dst.display());
+        let name = name.to_string_lossy();
+        let temp = name
+            .strip_prefix(STAGING_PREFIX)
+            .or_else(|| name.strip_prefix(OLD_PREFIX));
+        if let Some(rest) = temp {
+            let pid = rest
+                .rsplit_once('-')
+                .and_then(|(_, pid)| pid.parse::<i32>().ok());
+            // Another app instance may be copying right now.
+            if pid.is_some_and(|p| p != std::process::id() as i32 && pid_alive(p)) {
+                continue;
             }
-        })
-    });
-    if result.is_err() {
-        remove_temp(&tmp);
+        }
+        remove_dir(&e.path())?;
+        removed.push(e.path());
     }
-    result
+    removed.sort();
+    Ok(removed)
 }
 
-/// Copy `src` to `dst` via a temp file + rename, so a reader never sees a
-/// half-written binary. Permissions (the executable bit) are copied too.
-fn copy_atomic(src: &Path, dst: &Path) -> io::Result<()> {
-    let tmp = write_temp(src, dst)?;
-    let result = std::fs::rename(&tmp, dst);
-    if result.is_err() {
-        remove_temp(&tmp);
+fn remove_dir(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    result
 }
 
-/// `src` copied next to `dst` under a temp name.
-fn write_temp(src: &Path, dst: &Path) -> io::Result<PathBuf> {
-    let dir = dst
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no parent dir"))?;
-    std::fs::create_dir_all(dir)?;
-    let name = dst
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?
-        .to_string_lossy();
-    let tmp = dir.join(format!(".{name}.staging-{}", std::process::id()));
-    // `std::fs::copy` keeps extended attributes: a runtime copied out of a
-    // downloaded app would keep its quarantine flag, and Gatekeeper could
-    // then refuse to run the helper (or load libkrunfw) from $NANOSB_HOME.
-    if let Err(e) = std::fs::copy(src, &tmp).and_then(|_| clear_quarantine(&tmp)) {
-        remove_temp(&tmp);
-        return Err(e);
+fn pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
     }
-    Ok(tmp)
+    // SAFETY: kill(pid, 0) sends no signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// The extended attribute macOS sets on downloaded files.
@@ -748,15 +361,6 @@ pub fn clear_quarantine(path: &Path) -> io::Result<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn clear_quarantine(_path: &Path) -> io::Result<()> {
     Ok(())
-}
-
-fn remove_temp(tmp: &Path) {
-    match std::fs::remove_file(tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            eprintln!("nanosb-desktop: cannot remove {}: {e}", tmp.display())
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

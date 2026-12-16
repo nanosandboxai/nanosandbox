@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { errorText, unavailableSentence } from "../src/errors";
 import { isRecovery, isStarting, setCurrentRuntimeState } from "../src/runtime-state";
-import { confirmFor, olderVersion, repairConfirm, restartConfirm, runtimeChip, takeManualRestart, UNKNOWN_CLIENTS } from "../src/runtime-actions";
+import { confirmFor, repairConfirm, restartConfirm, runtimeChip, takeManualRestart, UNKNOWN_CLIENTS } from "../src/runtime-actions";
 import { outdatedMessage } from "../src/format";
 import { connectionState } from "../src/components/nsb-statusbar";
 import { attentionMessage } from "../src/components/shell-banner";
@@ -89,16 +89,16 @@ describe("runtime controls", () => {
       "Other tools connected to the runtime may be disconnected. Open terminal sessions through the runtime will disconnect."
     );
     expect(restartConfirm(2, null)?.body).toContain("2 sandboxes are running. They keep running; their terminals and log views reconnect when the runtime is back. Other tools connected to the runtime may be disconnected.");
-    const info = { running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null };
+    const info = { running_sandboxes: 0, other_clients: null };
     expect(confirmFor("restart", info, 0)?.body).toContain(UNKNOWN_CLIENTS);
     expect(confirmFor("restart", { ...info, other_clients: 0 }, 0)).toBeNull();
   });
 
-  it("repair_says_when_it_replaces_a_newer_installed_runtime", () => {
-    expect(repairConfirm("0.5.0", "0.3.1").body.startsWith("This replaces runtime v0.5.0 with the app's v0.3.1. ")).toBe(true);
-    expect(repairConfirm("0.3.1", "0.3.1").body).not.toContain("This replaces");
-    expect(repairConfirm(null, "0.3.1").body).not.toContain("This replaces");
-    expect([olderVersion("0.3.1", "0.5.0"), olderVersion("0.5.0", "0.3.1"), olderVersion("0.3.1-test", "0.3.1")]).toEqual([true, false, false]);
+  it("repair_copies_the_apps_runtime_into_its_own_folder", () => {
+    const body = repairConfirm().body;
+    expect(body).toContain("into its own runtime folder again");
+    expect(body).not.toContain("NANOSB_HOME");
+    expect(confirmFor("repair", { running_sandboxes: 2, other_clients: 1 }, 0)).toEqual(repairConfirm());
   });
 
   it("the_outdated_warning_offers_the_restart", () => {

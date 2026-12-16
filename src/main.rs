@@ -2271,21 +2271,84 @@ mod cli {
     }
 
     async fn cmd_doctor(format: OutputFormat) -> anyhow::Result<()> {
-        use sandbox::validation::validate_runtime_prerequisites_detailed;
+        use nanosb_host::doctor::{self, RealProbe, Search, Status};
 
-        let result = validate_runtime_prerequisites_detailed().await;
+        // The checks the desktop app's startup screen runs too
+        // (`nanosb_host::doctor`): this computer, then the runtime files
+        // where the runtime looks for them (`NANOSB_RUNTIME_DIR` when set).
+        let home = nanosb_host::supervisor::nanosb_home();
+        let search = Search::from_env();
+        let mut checks = doctor::host_checks(&RealProbe);
+        checks.push(doctor::firmware(&home, &search));
+        checks.push(doctor::gvproxy(&home, &search));
+        // Only interactive sandboxes need the exec agent: a warning here.
+        let mut agent = doctor::exec_agent(&home, &search);
+        if agent.status == Status::Fail {
+            agent.status = Status::Warn;
+            agent.message = format!("{} Interactive sandboxes need it.", agent.message);
+        }
+        checks.push(agent);
+        // This program runs each sandbox's VM: without the entitlement no
+        // sandbox boots (a warning, so an unsigned dev build still reports).
+        if let Ok(exe) = std::env::current_exe() {
+            let plist = search
+                .runtime_dir
+                .clone()
+                .unwrap_or_else(|| home.clone())
+                .join("entitlements.plist");
+            if let Some(mut c) = doctor::entitlement(&exe, &plist, &RealProbe) {
+                if c.status == Status::Fail {
+                    c.status = Status::Warn;
+                }
+                checks.push(c);
+            }
+        }
+        for c in &mut checks {
+            if c.status == Status::Fail && c.fix.is_none() && c.command.is_none() {
+                c.command = Some("bash <(curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.sh)".into());
+            }
+        }
+
+        // The CLI and the desktop app are separate installations sharing
+        // $NANOSB_HOME's data; say when one is too old to share it safely.
+        let cli_version = env!("CARGO_PKG_VERSION");
+        let desktop_version = nanosb_host::installations::desktop_runtime_versions(&home)
+            .into_iter()
+            .next();
+        let sharing = nanosb_host::installations::sharing_warnings(
+            Some(cli_version),
+            desktop_version.as_deref(),
+        );
 
         match format {
             OutputFormat::Text => {
-                print_doctor_results(&result);
+                print_doctor_results(&checks);
+                println!("Installations:");
+                println!("  nanosb command   {cli_version}");
+                match &desktop_version {
+                    Some(v) => println!(
+                        "  desktop app      {v} (runtime in {}/desktop/runtime/{v})",
+                        home.display()
+                    ),
+                    None => println!("  desktop app      not installed"),
+                }
+                for w in &sharing {
+                    println!("  {} {}", "[!]".yellow().bold(), w);
+                }
+                println!();
             }
             OutputFormat::Json => {
-                let json = doctor_results_to_json(&result);
+                let mut json = doctor_results_to_json(&checks);
+                json["installations"] = serde_json::json!({
+                    "cli": cli_version,
+                    "desktop": desktop_version,
+                    "warnings": sharing,
+                });
                 println!("{}", serde_json::to_string_pretty(&json)?);
             }
         }
 
-        if result.is_ok() {
+        if doctor::passed(&checks) {
             Ok(())
         } else {
             std::process::exit(1);
@@ -2293,48 +2356,35 @@ mod cli {
     }
 
     /// Print doctor results as colored checklist
-    fn print_doctor_results(result: &sandbox::validation::ValidationResult) {
+    fn print_doctor_results(checks: &[nanosb_host::doctor::Check]) {
+        use nanosb_host::doctor::Status;
         println!();
         println!("Checking runtime prerequisites...");
         println!();
 
-        let mut passed = 0u32;
-        let errors = &result.errors;
-        let warnings = &result.warnings;
-
-        let checks = get_platform_checks();
-
-        let check_names: Vec<&str> = checks.iter().map(|c| c.name).collect();
-
-        for check in &checks {
-            let failed = errors.iter().find(|e| e.check == check.name);
-            let warned = warnings.iter().find(|w| w.contains(check.keyword));
-
-            if let Some(err) = failed {
-                println!("  {} {}: {}", "[✗]".red().bold(), check.name, err.message);
-                if let Some(ref hint) = &err.fix_hint {
-                    println!("      {}: {}", "Fix".yellow(), hint);
+        let (mut passed, mut errors, mut warnings) = (0u32, 0u32, 0u32);
+        for c in checks {
+            match c.status {
+                Status::Ok => {
+                    passed += 1;
+                    println!("  {} {}: {}", "[✓]".green().bold(), c.name, c.message);
                 }
-            } else if let Some(warning) = warned {
-                println!("  {} {}", "[!]".yellow().bold(), warning);
-                passed += 1;
-            } else {
-                println!(
-                    "  {} {}: {}",
-                    "[✓]".green().bold(),
-                    check.name,
-                    check.ok_message
-                );
-                passed += 1;
+                Status::Warn => {
+                    passed += 1;
+                    warnings += 1;
+                    println!("  {} {}: {}", "[!]".yellow().bold(), c.name, c.message);
+                }
+                Status::Fail => {
+                    errors += 1;
+                    println!("  {} {}: {}", "[✗]".red().bold(), c.name, c.message);
+                }
             }
-        }
-
-        // Show any errors that didn't match a known check name
-        for err in errors {
-            if !check_names.contains(&err.check.as_str()) {
-                println!("  {} {}: {}", "[✗]".red().bold(), err.check, err.message);
-                if let Some(ref hint) = &err.fix_hint {
-                    println!("      {}: {}", "Fix".yellow(), hint);
+            if c.status != Status::Ok {
+                if let Some(fix) = &c.fix {
+                    println!("      {}: {}", "Fix".yellow(), fix);
+                }
+                if let Some(cmd) = &c.command {
+                    println!("      {}", cmd);
                 }
             }
         }
@@ -2342,13 +2392,11 @@ mod cli {
         println!();
         println!(
             "{} checks passed, {} errors, {} warnings",
-            passed,
-            errors.len(),
-            warnings.len()
+            passed, errors, warnings
         );
         println!();
 
-        if result.is_ok() {
+        if errors == 0 {
             println!("{}", "Ready to run sandboxes.".green());
             let logs_dir = logs_dir();
             println!("  Logs: {}", logs_dir.display());
@@ -2358,83 +2406,31 @@ mod cli {
         println!();
     }
 
-    struct PlatformCheck {
-        name: &'static str,
-        keyword: &'static str,
-        ok_message: &'static str,
-    }
-
-    fn get_platform_checks() -> Vec<PlatformCheck> {
-        #[cfg(target_os = "macos")]
-        {
-            vec![
-                PlatformCheck {
-                    name: "Architecture",
-                    keyword: "architecture",
-                    ok_message: "Apple Silicon (aarch64)",
-                },
-                PlatformCheck {
-                    name: "libkrunfw Kernel Firmware",
-                    keyword: "libkrunfw",
-                    ok_message: "found (libkrunfw.5.dylib)",
-                },
-                PlatformCheck {
-                    name: "Hypervisor.framework",
-                    keyword: "Hypervisor",
-                    ok_message: "available",
-                },
-                PlatformCheck {
-                    name: "gvproxy",
-                    keyword: "gvproxy",
-                    ok_message: "available (full outbound networking)",
-                },
-            ]
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            vec![
-                PlatformCheck {
-                    name: "libkrunfw Kernel Firmware",
-                    keyword: "libkrunfw",
-                    ok_message: "found (libkrunfw.so.5)",
-                },
-                PlatformCheck {
-                    name: "KVM Device",
-                    keyword: "KVM",
-                    ok_message: "/dev/kvm accessible",
-                },
-                PlatformCheck {
-                    name: "gvproxy",
-                    keyword: "gvproxy",
-                    ok_message: "available (full outbound networking)",
-                },
-            ]
-        }
-
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            vec![PlatformCheck {
-                name: "Platform",
-                keyword: "platform",
-                ok_message: "supported",
-            }]
-        }
-    }
-
-    fn doctor_results_to_json(result: &sandbox::validation::ValidationResult) -> serde_json::Value {
+    /// `--format json`: the original shape (`ok`, `platform`, `arch`,
+    /// `errors` with `check` / `message` / `fix_hint`, `warnings`) plus
+    /// `checks`, every check with its `id`, `status`, `fix` and `command`.
+    fn doctor_results_to_json(checks: &[nanosb_host::doctor::Check]) -> serde_json::Value {
+        use nanosb_host::doctor::Status;
         serde_json::json!({
-            "ok": result.is_ok(),
+            "ok": nanosb_host::doctor::passed(checks),
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
-            "errors": result.errors.iter().map(|e| {
+            "errors": checks.iter().filter(|c| c.status == Status::Fail).map(|c| {
                 serde_json::json!({
-                    "check": e.check,
-                    "message": e.message,
-                    "fix_hint": e.fix_hint,
+                    "check": c.name,
+                    "message": c.message,
+                    "fix_hint": c.hint(),
                 })
             }).collect::<Vec<_>>(),
-            "warnings": result.warnings,
+            "warnings": checks
+                .iter()
+                .filter(|c| c.status == Status::Warn)
+                .map(|c| match c.hint() {
+                    Some(h) => format!("{}: {} {h}", c.name, c.message),
+                    None => format!("{}: {}", c.name, c.message),
+                })
+                .collect::<Vec<_>>(),
+            "checks": checks,
         })
     }
 

@@ -193,7 +193,7 @@ mod tests {
 
     fn status() -> RuntimeStatus {
         RuntimeStatus {
-            helper_socket: "/h/.nanosandbox/helper.sock".into(),
+            helper_socket: "/h/.nanosandbox/desktop/helper.sock".into(),
             runtime_version: "0.3.0".into(),
             protocol_version: "1.0.0".into(),
             capabilities: vec!["lifecycle".into(), "secrets".into()],

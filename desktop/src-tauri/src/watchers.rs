@@ -518,13 +518,15 @@ mod tests {
             nanosb_home: dir.path().to_path_buf(),
             runtime_bin_env: None,
             path_env: None,
-            bundled: None,
+            runtime_dir: None,
             probe_timeout: Duration::from_millis(50),
             spawn_wait: Duration::from_millis(50),
             version_of: |_| None,
             preflight: |_, _| crate::preflight::Report::default(),
             running_sandboxes: |_| 0,
             free_bytes: |_| None,
+            host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
+            file_checks: |_| Vec::new(),
         });
         assert!(monitor.status().is_none(), "never refreshed");
         assert!(monitor.refresh(|_| {}).is_err());

@@ -6,17 +6,17 @@ Runtime dependency packaging and installation for [nanosandbox](https://github.c
 
 ### Linux / macOS
 
-Runtime dependencies install under `$NANOSANDBOX_HOME` (default
+Runtime dependencies install under `$NANOSB_HOME` (default
 `~/.nanosandbox`); no sudo is required.
 
 | Component | Description | Install path |
 |-----------|-------------|-------------|
-| **libkrunfw** | Kernel firmware loaded at VM boot | `$NANOSANDBOX_HOME/libs/` (default `~/.nanosandbox/libs/`) |
+| **libkrunfw** | Kernel firmware loaded at VM boot | `$NANOSB_HOME/libs/` (default `~/.nanosandbox/libs/`) |
 | `libkrunfw.docker-netfilter` | Marker (content: kernel version) shipped next to libkrunfw by builds that carry the Docker netfilter overlay; its presence enables `docker.network: bridge` and the `docker_bridge` capability (advertised only on a protocol `1.1.0` hello). Optional: bundles without it install fine, bridge mode is just reported unsupported (a marker left by a previous install is removed) | same directory as libkrunfw |
-| **gvproxy** | User-mode networking daemon | `$NANOSANDBOX_HOME/bin/gvproxy` (default `~/.nanosandbox/bin/gvproxy`) |
+| **gvproxy** | User-mode networking daemon | `$NANOSB_HOME/bin/gvproxy` (default `~/.nanosandbox/bin/gvproxy`) |
 
 The installer symlinks `gvproxy` into `/usr/local/bin` when it can (so it is on
-`PATH`), and otherwise adds `$NANOSANDBOX_HOME/bin` to your shell profile.
+`PATH`), and otherwise adds `$NANOSB_HOME/bin` to your shell profile.
 
 ## Install
 
@@ -36,7 +36,8 @@ your current shell.
 DEPS_VERSION=v0.3.0 curl -fsSL .../install-deps.sh | bash
 
 # Custom install prefix
-NANOSANDBOX_HOME=/opt/nanosandbox curl -fsSL .../install-deps.sh | bash
+NANOSB_HOME=/opt/nanosandbox curl -fsSL .../install-deps.sh | bash
+# (NANOSANDBOX_HOME, the earlier name, is still accepted)
 ```
 
 #### Verify

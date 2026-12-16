@@ -320,8 +320,20 @@ impl GvproxyManager {
         Self::find_binary().is_some()
     }
 
-    /// Find the gvproxy binary in common locations.
+    /// The gvproxy of an installation with its own files: `<dir>/bin/gvproxy`,
+    /// or none (never another installation's).
+    pub fn own_binary(dir: &Path) -> Option<PathBuf> {
+        let own = dir.join("bin/gvproxy");
+        own.is_file().then_some(own)
+    }
+
+    /// Find the gvproxy binary: with `NANOSB_RUNTIME_DIR` set (an
+    /// installation with its own files), only its `bin/gvproxy`; else in
+    /// common locations.
     pub fn find_binary() -> Option<PathBuf> {
+        if let Some(dir) = crate::config::runtime_dir() {
+            return Self::own_binary(&dir);
+        }
         // Check PATH first
         if let Ok(output) = Command::new("which").arg("gvproxy").output() {
             if output.status.success() {
@@ -501,6 +513,21 @@ fn gvproxy_args(socket_uri: &str, control_uri: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_installation_uses_only_its_own_gvproxy() {
+        let dir = std::env::temp_dir().join(format!("nanosb-gvproxy-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        // None there: none at all (never one from PATH or another install).
+        assert_eq!(super::GvproxyManager::own_binary(&dir), None);
+        std::fs::write(dir.join("bin/gvproxy"), b"#!/bin/sh\n").unwrap();
+        assert_eq!(
+            super::GvproxyManager::own_binary(&dir),
+            Some(dir.join("bin/gvproxy"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn gvproxy_command_disables_ssh_forward() {
         let args = super::gvproxy_args("unixgram:///n.sock", "unix:///c.sock");

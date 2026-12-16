@@ -16,7 +16,10 @@ import {
   runtimeFiles,
   runtimeInfo,
   runtimeState,
+  onStartup,
   sandboxesList,
+  startupGet,
+  startupRetry,
   toApiError,
   viewVisibility
 } from "../ipc/client";
@@ -29,6 +32,9 @@ import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
+import type { LaunchChecks } from "../ipc/bindings/LaunchChecks";
+import { READY_HOLD_MS, SHOW_AFTER_MS, shouldShow } from "../startup-screen";
+import "./nsb-startup";
 import {
   RUNTIME_ACTION_EVENT,
   RUNTIME_RESTARTED_EVENT,
@@ -122,7 +128,11 @@ export class NsbShell extends LitElement {
     importPath: { attribute: false },
     sandboxes: { attribute: false },
     metrics: { attribute: false },
-    sandboxesError: { attribute: false }
+    sandboxesError: { attribute: false },
+    startup: { attribute: false },
+    startupOpen: { state: true },
+    startupLeaving: { state: true },
+    startupBusy: { state: true }
   };
 
   bootstrap: AppBootstrap | null = null;
@@ -162,6 +172,18 @@ export class NsbShell extends LitElement {
   private keptSheet: Partial<NewAgentReq> | null = null;
   /** Why the last `sandboxes_list` failed, shown in a banner. */
   sandboxesError: ApiError | null = null;
+
+  /** The startup screen's steps (`app://startup`), null before the first. */
+  startup: LaunchChecks | null = null;
+  /** The startup screen is up (sketch 6b–6d). */
+  startupOpen = false;
+  /** It says Ready and fades to the workspace. */
+  startupLeaving = false;
+  /** Check again / Repair from the startup screen is in flight. */
+  startupBusy = false;
+  /** When the window opened (a normal launch shows the screen only after {@link SHOW_AFTER_MS}). */
+  private readonly openedAt = Date.now();
+  private startupTimer: ReturnType<typeof setTimeout> | null = null;
 
   private unlisten: UnlistenFn[] = [];
   private focused = true;
@@ -242,6 +264,12 @@ export class NsbShell extends LitElement {
     .scrim.sheet {
       overflow: auto;
     }
+    /* The startup screen: in place of the body and status bar (the toolbar's window controls stay). */
+    nsb-startup.startup {
+      position: absolute;
+      inset: 42px 0 0 0;
+      z-index: 20;
+    }
   `;
 
   connectedCallback(): void {
@@ -267,17 +295,27 @@ export class NsbShell extends LitElement {
     document.removeEventListener("visibilitychange", this.onFocusChange);
     for (const un of this.unlisten) un();
     this.unlisten = [];
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+    this.startupTimer = null;
   }
 
   private async subscribe(): Promise<void> {
     const unlisteners = await Promise.all([
       onRuntime((u) => this.applyRuntimeUpdate(u)),
       onRuntimeState((st) => this.applyRuntimeState(st)),
+      onStartup((c) => this.applyStartup(c)),
       onSandboxes((patch) => (this.sandboxes = applyPatch(this.sandboxes, patch))),
       onMetrics((m) => (this.metrics = { ...this.metrics, [m.name]: m }))
     ]);
     if (this.isConnected) this.unlisten = unlisteners;
     else for (const un of unlisteners) un();
+    // Steps sent before the listener existed.
+    try {
+      const c = await startupGet();
+      if (this.startup === null) this.applyStartup(c);
+    } catch (err) {
+      console.info(`nanosb: no startup steps yet: ${toApiError(err).message}`);
+    }
     // A state pushed before the listener existed.
     try {
       const st = await runtimeState();
@@ -623,6 +661,54 @@ export class NsbShell extends LitElement {
   }
 
   /**
+   * The startup screen's steps: show it at once for an install or a
+   * failure, else only when the steps still run {@link SHOW_AFTER_MS} after
+   * the window opened; once every step passed it says Ready for
+   * {@link READY_HOLD_MS}, then fades to the workspace. A launch that is
+   * ready in time never shows it.
+   */
+  applyStartup(c: LaunchChecks): void {
+    this.startup = c;
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+    this.startupTimer = null;
+    if (c.phase === "ready") {
+      if (this.startupOpen && !this.startupLeaving) {
+        this.startupLeaving = true;
+        this.startupTimer = setTimeout(() => {
+          this.startupTimer = null;
+          this.startupOpen = false;
+          this.startupLeaving = false;
+        }, READY_HOLD_MS);
+      }
+      return;
+    }
+    this.startupLeaving = false;
+    const elapsed = Date.now() - this.openedAt;
+    if (shouldShow(c, elapsed)) {
+      this.startupOpen = true;
+    } else if (c.phase === "running" && !this.startupOpen) {
+      // Still running then: show it.
+      this.startupTimer = setTimeout(() => {
+        this.startupTimer = null;
+        if (this.startup) this.applyStartup(this.startup);
+      }, SHOW_AFTER_MS - elapsed);
+    }
+  }
+
+  /** The startup screen's Check again: re-run the steps. */
+  private async retryStartup(): Promise<void> {
+    if (this.startupBusy) return;
+    this.startupBusy = true;
+    try {
+      await startupRetry();
+    } catch (err) {
+      notifyError("Could not check again", err, { source: "runtime" });
+    } finally {
+      this.startupBusy = false;
+    }
+  }
+
+  /**
    * Restart runtime / Repair installation (the banner's actions): Repair
    * always asks first, Restart only while sandboxes run.
    */
@@ -652,7 +738,10 @@ export class NsbShell extends LitElement {
     if (this.runtimeBusy) return;
     this.runtimeBusy = true;
     try {
-      if ((await runRuntimeAction(what)) && (!this.bootstrap || this.error)) await this.load();
+      const ok = await runRuntimeAction(what);
+      // The startup screen checks again after a repair.
+      if (ok && this.startup?.phase === "failed") void this.retryStartup();
+      if (ok && (!this.bootstrap || this.error)) await this.load();
     } finally {
       this.runtimeBusy = false;
     }
@@ -783,6 +872,17 @@ export class NsbShell extends LitElement {
         .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
         .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>
+      ${this.startupOpen && this.startup
+        ? html`<nsb-startup
+            class="startup"
+            .checks=${this.startup}
+            .busy=${this.startupBusy || this.runtimeBusy}
+            ?leaving=${this.startupLeaving}
+            @nsb-startup-retry=${() => void this.retryStartup()}
+            @nsb-startup-repair=${() => void this.askRuntime("repair")}
+            @nsb-startup-quit=${() => void windowAction("close")}
+          ></nsb-startup>`
+        : nothing}
       ${this.renderOverlay()}
       ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
         this.runtimeAsking = false;

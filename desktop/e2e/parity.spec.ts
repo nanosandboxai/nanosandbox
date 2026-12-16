@@ -59,6 +59,25 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
 test.describe("parity", () => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
 
+  test("parity_startup_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1240, height: 900 });
+    await sketch(page, "start-first", "startup-first-sketch.png");
+    await sketch(page, "start-fail", "startup-fail-sketch.png");
+  });
+
+  test("parity_startup_fail_app", async ({ page }) => {
+    // As sketch 6d: step 1 failed (no access to /dev/kvm), Show details open.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "fail";
+    });
+    await openScreen(page, "first");
+    const screen = page.locator("nsb-shell nsb-startup");
+    await screen.getByRole("button", { name: "Show details" }).click();
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-fail-app.png" });
+  });
+
   test("parity_panel_sketch", async ({ page }) => {
     await panelSketch(page, "panel-sketch.png");
   });
@@ -537,7 +556,6 @@ test.describe("parity", () => {
 
   test("parity_runtime_attention_app", async ({ page }) => {
     await openScreen(page, "sb");
-    await page.evaluate(() => window.__NSB_RUNTIME__?.setInstalled("0.5.0"));
     await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
     const banner = page.locator("nsb-shell .banner");
     await banner.getByText("Details").click();

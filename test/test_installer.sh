@@ -133,7 +133,7 @@ run_installer() { # $1 = codesign mock mode, $2 = NANOSB_BINARY ("" = download)
   MOCK_CODESIGN_MODE="$1" \
   MOCK_OS="${MOCK_OS:-Darwin}" MOCK_ARCH="${MOCK_ARCH:-arm64}" \
   URL_LOG="$URL_LOG" CODESIGN_LOG="$CODESIGN_LOG" SUDO_LOG="$SUDO_LOG" \
-  HOME="$HOME_DIR" NANOSANDBOX_HOME="$NSB_HOME" \
+  HOME="$HOME_DIR" NANOSB_HOME="$NSB_HOME" \
   NANOSB_VERSION="latest" DEPS_VERSION="latest" \
   NANOSB_BINARY="$2" \
   PATH="$MOCKBIN:$PATH" bash "$INSTALLER" > "$OUTLOG" 2>&1

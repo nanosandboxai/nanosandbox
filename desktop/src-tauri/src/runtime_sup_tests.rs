@@ -112,6 +112,7 @@ struct RecHooks {
     updates: Mutex<Vec<RuntimeUpdate>>,
     restarted: Mutex<usize>,
     notices: Mutex<Vec<String>>,
+    startups: Mutex<Vec<LaunchChecks>>,
 }
 
 impl Hooks for RecHooks {
@@ -126,6 +127,9 @@ impl Hooks for RecHooks {
     }
     fn notice(&self, text: String) {
         self.notices.lock().unwrap().push(text);
+    }
+    fn startup(&self, checks: &LaunchChecks) {
+        self.startups.lock().unwrap().push(checks.clone());
     }
 }
 
@@ -153,21 +157,30 @@ fn executable(path: &Path, version: Option<&str>) -> PathBuf {
     path.to_path_buf()
 }
 
-/// A config on `dir` whose only helper is `<dir>/bundle/nanosb-runtime` (0.4.0).
+/// `<home>/desktop/runtime/0.4.0`: the app's version folder in [`cfg`].
+fn own_dir(dir: &Path) -> PathBuf {
+    dir.join("home/desktop/runtime/0.4.0")
+}
+
+/// A config on `dir` whose only helper is the app's own, already installed
+/// in [`own_dir`] (0.4.0).
 fn cfg(dir: &Path) -> RuntimeCfg {
-    let bundled = executable(&dir.join("bundle/nanosb-runtime"), Some("0.4.0"));
+    let rt = own_dir(dir);
+    executable(&rt.join("bin/nanosb-runtime"), Some("0.4.0"));
     RuntimeCfg {
-        helper_socket: dir.join("helper.sock"),
+        helper_socket: dir.join("home/desktop/helper.sock"),
         nanosb_home: dir.join("home"),
         runtime_bin_env: None,
         path_env: Some(OsString::new()),
-        bundled: Some(bundled),
+        runtime_dir: Some(rt),
         probe_timeout: Duration::from_millis(300),
         spawn_wait: Duration::from_millis(400),
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
         free_bytes: |_| None,
+        host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
+        file_checks: |_| Vec::new(),
     }
 }
 
@@ -294,7 +307,7 @@ fn failed_restarts_back_off_then_need_attention_with_the_log_line() {
 fn nothing_to_start_needs_attention_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg(dir.path());
-    c.bundled = None;
+    c.runtime_dir = None;
     let mon = RuntimeMonitor::new(c);
     let (sp, st, hooks) = (
         FakeSpawner::default(),
@@ -459,125 +472,6 @@ impl Spawner for SlowSpawner {
         });
         Ok(SpawnedHelper::default())
     }
-}
-
-/// A bundle under `dir` (helper 0.4.0, as [`cfg`]'s) and an older install in
-/// `home`.
-fn bundle_and_old_install(dir: &Path, home: &Path) -> Bundle {
-    let sidecars = dir.join("bundle");
-    let res = dir.join("res");
-    std::fs::create_dir_all(res.join("libs")).unwrap();
-    std::fs::write(res.join("libs/libkrunfw.5.dylib"), "fw-new").unwrap();
-    std::fs::create_dir_all(home.join("libs")).unwrap();
-    std::fs::write(home.join("libs/libkrunfw.5.dylib"), "fw-old").unwrap();
-    executable(&home.join("bin/nanosb-runtime"), Some("0.3.1"));
-    Bundle {
-        helper: sidecars.join("nanosb-runtime"),
-        sidecar_dir: sidecars,
-        resources: res,
-    }
-}
-
-#[test]
-fn an_update_is_committed_once_the_new_helper_answers() {
-    let dir = tempfile::tempdir().unwrap();
-    let c = cfg(dir.path());
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
-    let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let (sp, st, hooks) = (
-        FakeSpawner::default(),
-        FakeStopper::default(),
-        RecHooks::default(),
-    );
-    mon.check(&deps(&sp, &st, &hooks));
-    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fw-new");
-    assert!(
-        !bundled::prev_of(&lib).exists(),
-        ".prev dropped once 0.4.0 answers"
-    );
-    assert_eq!(mon.state(), RuntimeState::Running);
-}
-
-#[test]
-fn an_update_that_does_not_start_is_rolled_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let c = cfg(dir.path());
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
-    let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let (sp, st, hooks) = (
-        FakeSpawner::default(),
-        FakeStopper::default(),
-        RecHooks::default(),
-    );
-    sp.then(Next::Fail("Error: bad build"));
-    assert_eq!(
-        mon.check(&deps(&sp, &st, &hooks)),
-        Duration::ZERO,
-        "retry at once"
-    );
-    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fw-old");
-    assert_eq!(
-        hooks.notices.lock().unwrap().as_slice(),
-        &["The runtime update did not start; the previous runtime was put back.".to_string()]
-    );
-}
-
-#[test]
-fn a_fresh_install_that_does_not_start_counts_as_a_failure() {
-    let dir = tempfile::tempdir().unwrap();
-    let c = cfg(dir.path());
-    let home = c.nanosb_home.clone();
-    let bundle = Bundle {
-        helper: dir.path().join("bundle/nanosb-runtime"),
-        sidecar_dir: dir.path().join("bundle"),
-        resources: dir.path().join("res"),
-    };
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let (sp, st, hooks) = (
-        FakeSpawner::default(),
-        FakeStopper::default(),
-        RecHooks::default(),
-    );
-    sp.then(Next::Fail("Error: bad build"));
-    assert_eq!(mon.check(&deps(&sp, &st, &hooks)), backoff_delay(1));
-    assert!(home.join("bin/nanosb-runtime").is_file(), "installed");
-    assert!(
-        hooks
-            .notices
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|n| !n.contains("put back")),
-        "nothing was put back"
-    );
-    assert_eq!(mon.state(), RuntimeState::Starting);
-}
-
-#[test]
-fn an_update_waits_while_sandboxes_run_and_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut c = cfg(dir.path());
-    c.running_sandboxes = |_| 1;
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
-    let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let (sp, st, hooks) = (
-        FakeSpawner::default(),
-        FakeStopper::default(),
-        RecHooks::default(),
-    );
-    let d = deps(&sp, &st, &hooks);
-    mon.check(&d);
-    mon.check(&d);
-    assert_eq!(std::fs::read_to_string(&lib).unwrap(), "fw-old");
-    let notices = hooks.notices.lock().unwrap().clone();
-    assert_eq!(notices.len(), 1, "said once: {notices:?}");
-    assert!(
-        notices[0].starts_with("Runtime 0.4.0 is ready to install."),
-        "{notices:?}"
-    );
 }
 
 #[test]
@@ -794,6 +688,11 @@ fn info_reports_the_last_restart_and_the_log() {
     assert_eq!(info.spawned, Some(RuntimeSource::SpawnedBundled));
     assert_eq!(info.running_sandboxes, 3);
     assert!(!info.can_repair, "no bundle in this config");
+    assert_eq!(
+        info.runtime_dir,
+        Some(own_dir(dir.path()).display().to_string())
+    );
+    assert_eq!(info.runtime_dir_version.as_deref(), Some("0.4.0"));
     assert!(
         info.helper_log.ends_with("helper.log"),
         "{}",
@@ -844,71 +743,9 @@ fn version_in_body(exe: &Path) -> Option<String> {
         .find_map(|l| l.strip_prefix("v=").map(str::to_string))
 }
 
-#[test]
-fn restart_during_a_deferred_update_installs_and_starts_from_nanosb_home() {
+/// A bundle under `dir/app` whose helper reports 0.4.0 ([`version_in_body`]).
+fn app_bundle(dir: &Path) -> Bundle {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let mut c = cfg(dir.path());
-    c.version_of = version_in_body;
-    c.running_sandboxes = |_| 1;
-    let home = c.nanosb_home.clone();
-    let helper_body = |v: &str| format!("#!/bin/sh\nv={v}\n");
-    let put = |p: &Path, body: &str| {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, body).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    let bundle = Bundle {
-        helper: dir.path().join("app/nanosb-runtime"),
-        sidecar_dir: dir.path().join("app"),
-        resources: dir.path().join("res"),
-    };
-    put(&bundle.helper, &helper_body("0.4.0"));
-    put(
-        &dir.path().join("res/libs/libkrunfw.5.dylib"),
-        "fw-new-bigger",
-    );
-    put(&home.join("bin/nanosb-runtime"), &helper_body("0.3.1"));
-    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
-    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let sp = FakeSpawner::default();
-    let st = FakeStopper {
-        outside: Mutex::new(Some(old)),
-        ..FakeStopper::default()
-    };
-    let hooks = RecHooks::default();
-    let d = deps(&sp, &st, &hooks);
-    mon.check(&d);
-    assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-old",
-        "deferred"
-    );
-    assert_eq!(sp.spawns(), 0);
-
-    let status = mon.restart(&d).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-new-bigger"
-    );
-    assert_eq!(
-        sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")],
-        "started from NANOSB_HOME, not the app bundle"
-    );
-    assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
-    // Committed once it answered: no `.prev`, no marker.
-    assert!(!bundled::prev_of(&home.join("libs/libkrunfw.5.dylib")).exists());
-    assert!(!home.join(bundled::INSTALL_MARKER).exists());
-}
-
-/// The deferred-update fixture: bundle 0.4.0 in `dir/app`, 0.3.1 installed
-/// in `home` with an older libkrunfw, versions read from the scripts.
-fn deferred_fixture(dir: &Path, c: &mut RuntimeCfg) -> Bundle {
-    use std::os::unix::fs::PermissionsExt;
-    c.version_of = version_in_body;
-    let home = c.nanosb_home.clone();
     let put = |p: &Path, body: &str| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
@@ -920,62 +757,201 @@ fn deferred_fixture(dir: &Path, c: &mut RuntimeCfg) -> Bundle {
         resources: dir.join("res"),
     };
     put(&bundle.helper, "#!/bin/sh\nv=0.4.0\n");
-    put(&dir.join("res/libs/libkrunfw.5.dylib"), "fw-new-bigger");
-    put(&home.join("bin/nanosb-runtime"), "#!/bin/sh\nv=0.3.1\n");
-    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
+    put(&dir.join("app/gvproxy"), "gvproxy");
+    put(&dir.join("res/libs/libkrunfw.5.dylib"), "fw-new");
+    put(&dir.join("res/guest-bin/exec-agent"), "agent");
     bundle
 }
 
+/// [`cfg`] with an empty version folder (as made at launch), the CLI's own
+/// runtime in `$NANOSB_HOME/bin`, and versions read from the scripts.
+fn launch_cfg(dir: &Path) -> RuntimeCfg {
+    let mut c = cfg(dir);
+    c.version_of = version_in_body;
+    let rt = own_dir(dir);
+    std::fs::remove_dir_all(&rt).unwrap();
+    std::fs::create_dir_all(&rt).unwrap();
+    executable(&c.nanosb_home.join("bin/nanosb-runtime"), Some("9.9.9"));
+    std::fs::create_dir_all(c.nanosb_home.join("libs")).unwrap();
+    std::fs::write(c.nanosb_home.join("libs/libkrunfw.5.dylib"), "fw-cli").unwrap();
+    c
+}
+
+/// The CLI's files are exactly as [`launch_cfg`] left them.
+fn assert_cli_untouched(home: &Path) {
+    assert_eq!(
+        std::fs::read_to_string(home.join("bin/nanosb-runtime")).unwrap(),
+        "#!/bin/sh\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-cli"
+    );
+    assert!(!home.join("guest-bin").exists());
+    assert!(!home.join("entitlements.plist").exists());
+}
+
 #[test]
-fn a_restart_whose_install_fails_starts_the_installed_helper() {
+fn the_launch_installs_the_bundle_into_its_version_folder_and_starts_it() {
     let dir = tempfile::tempdir().unwrap();
-    let mut c = cfg(dir.path());
-    let bundle = deferred_fixture(dir.path(), &mut c);
-    c.running_sandboxes = |_| 1;
+    let c = launch_cfg(dir.path());
+    let (home, rt) = (c.nanosb_home.clone(), own_dir(dir.path()));
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    assert!(bundled::is_complete(&rt));
+    assert_eq!(
+        std::fs::read_to_string(rt.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-new"
+    );
+    assert_eq!(
+        sp.spawned.lock().unwrap().as_slice(),
+        &[rt.join("bin/nanosb-runtime")],
+        "the app's own helper, never the CLI's"
+    );
+    assert_eq!(mon.status().unwrap().source, RuntimeSource::SpawnedBundled);
+    assert_cli_untouched(&home);
+    let info = mon.info(&st, false);
+    assert_eq!(info.runtime_dir, Some(rt.display().to_string()));
+    assert_eq!(info.runtime_dir_version.as_deref(), Some("0.4.0"));
+    assert!(info.can_repair);
+}
+
+#[test]
+fn a_failed_install_needs_attention_and_never_uses_the_clis_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
     c.free_bytes = |_| Some(1024); // the disk is full
     let home = c.nanosb_home.clone();
-    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d);
+    assert_eq!(sp.spawns(), 0);
+    assert!(
+        matches!(mon.state(), RuntimeState::NeedsAttention { ref reason, .. } if reason.contains("not enough disk space")),
+        "{:?}",
+        mon.state()
+    );
+    // The startup screen stops at the install, the later steps wait.
+    let l = mon.startup();
+    assert_eq!(l.steps[1].status, LaunchStepStatus::Failed);
+    assert!(
+        l.steps[1]
+            .detail
+            .starts_with("Could not copy the runtime to "),
+        "{:?}",
+        l.steps[1]
+    );
+    assert_eq!(l.steps[2].status, LaunchStepStatus::Skipped);
+    let notices = hooks.notices.lock().unwrap().clone();
+    assert!(
+        notices.iter().any(
+            |n| n.starts_with("Could not install the runtime 0.4.0 into ")
+                && n.contains("not enough disk space")
+        ),
+        "{notices:?}"
+    );
+    // Tried again at the next check (said once).
+    mon.check(&d);
+    assert_eq!(hooks.notices.lock().unwrap().len(), notices.len());
+    assert_eq!(sp.spawns(), 0);
+    assert_cli_untouched(&home);
+}
+
+#[test]
+fn repair_copies_the_version_folder_again_and_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = launch_cfg(dir.path());
+    let (home, rt) = (c.nanosb_home.clone(), own_dir(dir.path()));
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
     let sp = FakeSpawner::default();
-    sp.then(Next::Start("0.3.1"));
+    let st = FakeStopper {
+        running: Some(Arc::clone(&sp.running)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d);
+    // Damaged after the install: the launch check would not notice the
+    // contents, Repair copies everything again.
+    std::fs::write(rt.join("libs/libkrunfw.5.dylib"), "zzzzzz").unwrap();
+    let status = mon.repair(&d).unwrap();
+    assert_eq!(status.source, RuntimeSource::SpawnedBundled);
+    assert_eq!(
+        std::fs::read_to_string(rt.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-new"
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 1, "restarted");
+    assert_cli_untouched(&home);
+}
+
+#[test]
+fn other_versions_are_pruned_once_the_apps_helper_answers_and_nothing_runs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
+    c.running_sandboxes = |_| RUNNING.load(Ordering::SeqCst);
+    let root = c.nanosb_home.join("desktop/runtime");
+    // The previous app version's folder; its helper still serves.
+    let previous = root.join("0.3.1");
+    executable(&previous.join("bin/nanosb-runtime"), None);
+    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let sp = FakeSpawner::default();
     let st = FakeStopper {
         outside: Mutex::new(Some(old)),
         ..FakeStopper::default()
     };
     let hooks = RecHooks::default();
     let d = deps(&sp, &st, &hooks);
-    mon.check(&d); // deferred: sandboxes run
-    let status = mon.restart(&d).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-old",
-        "nothing installed"
-    );
-    assert_eq!(
-        sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")],
-        "the installed helper, beside the files it matches, not the bundled one"
-    );
-    assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
-    assert_eq!(status.runtime_version, "0.3.1");
-    let notices = hooks.notices.lock().unwrap().clone();
-    assert!(
-        notices.iter().any(|n| n
-            .starts_with("Could not install the bundled runtime 0.4.0: not enough disk space")
-            && n.contains("the update is pending")),
-        "{notices:?}"
-    );
-    assert!(!home.join(bundled::INSTALL_MARKER).exists());
+    // A sandbox runs: the 0.3.1 helper is kept, and so is its folder.
+    mon.check(&d);
+    assert_eq!(mon.status().unwrap().runtime_version, "0.3.1");
+    assert!(previous.is_dir());
+    assert!(own_dir(dir.path()).is_dir(), "installed beside it");
+    // Nothing runs: the app's 0.4.0 helper replaces it, then the 0.3.1
+    // folder goes.
+    RUNNING.store(0, Ordering::SeqCst);
+    mon.check(&d);
+    assert_eq!(mon.status().unwrap().runtime_version, "0.4.0");
+    assert!(!previous.exists());
+    assert!(bundled::is_complete(&own_dir(dir.path())));
 }
 
 #[test]
-fn a_launch_whose_install_fails_starts_the_installed_helper() {
+fn nothing_is_pruned_while_a_sandbox_runs_or_another_version_answers() {
     let dir = tempfile::tempdir().unwrap();
-    let mut c = cfg(dir.path());
-    let bundle = deferred_fixture(dir.path(), &mut c);
-    c.free_bytes = |_| Some(1024);
-    let home = c.nanosb_home.clone();
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    // The app's version answers, but a sandbox runs (its supervisor may run
+    // from an older folder).
+    let mut c = launch_cfg(dir.path());
+    c.running_sandboxes = |_| 1;
+    let previous = c.nanosb_home.join("desktop/runtime/0.3.1");
+    std::fs::create_dir_all(&previous).unwrap();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(mon.status().unwrap().runtime_version, "0.4.0");
+    assert!(previous.is_dir());
+    // Nothing runs, but the helper answering is another version.
+    let dir = tempfile::tempdir().unwrap();
+    let c = launch_cfg(dir.path());
+    let previous = c.nanosb_home.join("desktop/runtime/0.3.1");
+    std::fs::create_dir_all(&previous).unwrap();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
     let (sp, st, hooks) = (
         FakeSpawner::default(),
         FakeStopper::default(),
@@ -983,53 +959,8 @@ fn a_launch_whose_install_fails_starts_the_installed_helper() {
     );
     sp.then(Next::Start("0.3.1"));
     mon.check(&deps(&sp, &st, &hooks));
-    assert_eq!(
-        sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")]
-    );
-    assert_eq!(mon.state(), RuntimeState::Running);
-    // The bundled helper is newer, but an R2 replacement would start it
-    // beside the old files too: nothing is replaced.
-    mon.check(&deps(&sp, &st, &hooks));
-    assert_eq!(*st.calls.lock().unwrap(), 0);
-    assert_eq!(sp.spawns(), 1);
-}
-
-#[test]
-fn a_helper_that_dies_while_an_update_waits_restarts_from_nanosb_home() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut c = cfg(dir.path());
-    let bundle = deferred_fixture(dir.path(), &mut c);
-    c.running_sandboxes = |_| 1;
-    let home = c.nanosb_home.clone();
-    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
-    let (sp, st, hooks) = (
-        FakeSpawner::default(),
-        FakeStopper::default(),
-        RecHooks::default(),
-    );
-    sp.then(Next::Start("0.3.1")).then(Next::Start("0.3.1"));
-    let d = deps(&sp, &st, &hooks);
-    // Launch: the update waits for the sandboxes; the helper starts from
-    // NANOSB_HOME, beside the files it matches.
-    mon.check(&d);
-    assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-old",
-        "deferred"
-    );
-    // It dies; the automatic restart starts the installed one again.
-    sp.kill_all();
-    mon.check(&d);
-    assert_eq!(
-        sp.spawned.lock().unwrap().as_slice(),
-        &[
-            home.join("bin/nanosb-runtime"),
-            home.join("bin/nanosb-runtime")
-        ],
-        "never the bundled helper beside the older files"
-    );
-    assert_eq!(mon.state(), RuntimeState::Running);
+    assert_eq!(mon.status().unwrap().runtime_version, "0.3.1");
+    assert!(previous.is_dir(), "never the folder a helper may run from");
 }
 
 #[test]
@@ -1064,4 +995,249 @@ fn info_counts_no_clients_when_nothing_serves_and_none_when_it_cannot_tell() {
     );
     sp.kill_all();
     assert_eq!(mon.info(&st, true).other_clients, Some(0), "nothing serves");
+}
+
+// ── The startup screen's steps (crate::launch) ─────────────────────────
+
+fn step_statuses(c: &LaunchChecks) -> Vec<LaunchStepStatus> {
+    c.steps.iter().map(|s| s.status).collect()
+}
+
+const ALL_DONE: [LaunchStepStatus; 5] = [LaunchStepStatus::Done; 5];
+
+#[test]
+fn a_first_launch_runs_every_step_in_the_open_with_install_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = launch_cfg(dir.path());
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.reason, LaunchReason::FirstLaunch);
+    assert!(l.shows_at_once());
+    assert_eq!(l.phase, LaunchPhase::Ready);
+    assert_eq!(step_statuses(&l), ALL_DONE);
+    assert_eq!(l.version, "0.4.0");
+    assert!(l.can_repair);
+    assert_eq!(l.platform.as_deref(), Some("macOS 15.2 · arm64"));
+    assert!(
+        l.steps[1].detail.starts_with("Copied 1 MB to "),
+        "{:?}",
+        l.steps[1]
+    );
+    assert!(l.steps[1].detail.ends_with("desktop/runtime/0.4.0"));
+    assert_eq!(l.steps[3].detail, "Answering on desktop/helper.sock");
+    // Sent as it ran: the install's bar moved, and the last one is Ready.
+    let sent = hooks.startups.lock().unwrap().clone();
+    assert!(sent.iter().any(|c| c.steps[1].progress.is_some()));
+    assert!(sent
+        .iter()
+        .any(|c| c.steps[0].status == LaunchStepStatus::Running));
+    assert_eq!(sent.last().unwrap(), &l);
+    assert_eq!(mon.state(), RuntimeState::Running);
+    // Later checks are health checks: no more steps sent.
+    let n = sent.len();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(hooks.startups.lock().unwrap().len(), n);
+}
+
+#[test]
+fn an_update_names_the_older_version_and_the_running_sandboxes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
+    c.running_sandboxes = |_| 2;
+    std::fs::create_dir_all(c.nanosb_home.join("desktop/runtime/0.3.2")).unwrap();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.reason, LaunchReason::Update);
+    assert_eq!(l.previous_version.as_deref(), Some("0.3.2"));
+    assert_eq!(l.running_sandboxes, 2);
+}
+
+#[test]
+fn an_installed_runtime_is_a_normal_launch_that_never_shows_the_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = launch_cfg(dir.path());
+    let rt = own_dir(dir.path());
+    let bundle = app_bundle(dir.path());
+    bundled::install(&bundle, &rt, "0.4.0", false, &|_| None, &|_, _| {}).unwrap();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.reason, LaunchReason::Launch);
+    assert_eq!(l.phase, LaunchPhase::Ready);
+    assert!(!l.shows_at_once());
+    assert_eq!(l.steps[1].detail, "Already installed");
+    assert_eq!(step_statuses(&l), ALL_DONE);
+}
+
+#[test]
+fn a_failed_host_check_stops_before_the_install_and_needs_attention() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
+    c.host_checks = || {
+        let probe_free = nanosb_host::doctor::kvm(nanosb_host::doctor::Kvm::NoAccess).unwrap();
+        ("Linux 6.8.0 · x86_64".into(), vec![probe_free])
+    };
+    let rt = own_dir(dir.path());
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.phase, LaunchPhase::Failed);
+    assert_eq!(
+        step_statuses(&l),
+        [
+            LaunchStepStatus::Failed,
+            LaunchStepStatus::Skipped,
+            LaunchStepStatus::Skipped,
+            LaunchStepStatus::Skipped,
+            LaunchStepStatus::Skipped
+        ]
+    );
+    assert_eq!(
+        l.steps[0].command.as_deref(),
+        Some("sudo usermod -aG kvm $USER")
+    );
+    assert_eq!(l.steps[4].detail, crate::launch::WAITING);
+    assert_eq!(sp.spawns(), 0, "nothing started");
+    assert!(!bundled::is_complete(&rt), "nothing installed");
+    assert!(matches!(
+        mon.state(),
+        RuntimeState::NeedsAttention { ref reason, .. } if reason.contains("/dev/kvm")
+    ));
+    // A background re-run with the same outcome sends nothing.
+    let n = hooks.startups.lock().unwrap().len();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(hooks.startups.lock().unwrap().len(), n);
+    // Check again re-runs it in the open.
+    mon.retry_startup();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert!(hooks.startups.lock().unwrap().len() > n + 1);
+    assert_eq!(mon.startup().phase, LaunchPhase::Failed);
+    assert_eq!(
+        mon.startup()
+            .log
+            .iter()
+            .filter(|l| *l == "Checking again")
+            .count(),
+        1
+    );
+}
+
+static FILES_BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[test]
+fn broken_runtime_files_offer_repair_and_check_again_recovers() {
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
+    c.file_checks = |_| {
+        if FILES_BROKEN.load(Ordering::SeqCst) {
+            vec![nanosb_host::doctor::exec_agent(
+                std::path::Path::new("/nowhere"),
+                &nanosb_host::doctor::Search {
+                    guest_bin: Some("/nowhere/guest-bin".into()),
+                    ..Default::default()
+                },
+            )]
+        } else {
+            Vec::new()
+        }
+    };
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.phase, LaunchPhase::Failed);
+    assert_eq!(l.steps[2].status, LaunchStepStatus::Failed);
+    assert!(l.steps[2].repair);
+    assert_eq!(l.steps[2].fix.as_deref(), Some("Repair the installation."));
+    assert!(l.steps[2].detail.contains("exec-agent is missing"));
+    assert_eq!(sp.spawns(), 0);
+
+    FILES_BROKEN.store(false, Ordering::SeqCst);
+    mon.retry_startup();
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.phase, LaunchPhase::Ready, "{l:?}");
+    assert_eq!(step_statuses(&l), ALL_DONE);
+    assert_eq!(mon.state(), RuntimeState::Running);
+    assert_eq!(sp.spawns(), 1);
+}
+
+#[test]
+fn a_helper_that_will_not_start_fails_the_start_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mon = RuntimeMonitor::new(cfg(dir.path()));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    sp.then(Next::Fail("boom: hv_vm_create failed"));
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.phase, LaunchPhase::Failed);
+    assert_eq!(
+        l.steps[1].detail,
+        "Not needed: this build has no bundled runtime"
+    );
+    assert_eq!(l.steps[3].status, LaunchStepStatus::Failed);
+    assert!(!l.steps[3].detail.is_empty());
+    assert_eq!(l.steps[4].status, LaunchStepStatus::Skipped);
+    // The background retry starts it: the outcome changed, so it is sent.
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(mon.startup().phase, LaunchPhase::Ready);
+    assert_eq!(
+        hooks.startups.lock().unwrap().last().unwrap().phase,
+        LaunchPhase::Ready
+    );
+}
+
+#[test]
+fn the_data_step_warns_about_an_older_cli_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = launch_cfg(dir.path());
+    let cli = executable(&c.nanosb_home.join("bin/nanosb"), None);
+    std::fs::write(&cli, "#!/bin/sh\nv=0.3.0\n").unwrap();
+    std::fs::create_dir_all(c.nanosb_home.join("sandboxes/a")).unwrap();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    let l = mon.startup();
+    assert_eq!(l.phase, LaunchPhase::Ready, "a warning is not a failure");
+    assert_eq!(l.steps[4].status, LaunchStepStatus::Warning);
+    assert!(
+        l.steps[4].detail.contains("The nanosb command (0.3.0)"),
+        "{:?}",
+        l.steps[4]
+    );
 }

@@ -1,35 +1,56 @@
 //! Pre-flight checks: before the app starts a `nanosb-runtime` helper, and
 //! of the runtime files sandboxes need, each with a plain fix.
 //!
+//! The checks themselves (`/dev/kvm`, the runtime files and where the
+//! runtime looks for them, the hypervisor entitlement) are the ones
+//! `nanosb doctor` runs: [`nanosb_host::doctor`]. This module adds what only
+//! the app does: it fixes its own files when that is safe, checks the disk,
+//! and words the fix for this build (Repair installation).
+//!
+//! The app's runtime folder (`runtime_dir`: `$NANOSB_HOME/desktop/runtime/<version>`
+//! or `NANOSB_RUNTIME_DIR`, see `runtime_mgr::RuntimeDir`) is where the
+//! runtime then finds every file; without one (a dev build) the runtime's
+//! usual lookups apply. The app only ever fixes files in its own folder.
+//!
 //! Before a start ([`run`], fixed here when it is safe):
 //!
+//! * Linux: `/dev/kvm` must exist and be readable and writable, or no
+//!   sandbox can boot; the fix names the exact command.
 //! * macOS: the helper must be signed with the hypervisor entitlement
 //!   (`com.apple.security.hypervisor`), or every sandbox fails to boot. A
-//!   helper under `$NANOSB_HOME/bin` (installed by the app, `install.sh` or an
-//!   SDK) is re-signed ad hoc with `$NANOSB_HOME/entitlements.plist`, exactly
-//!   like `scripts/sdk/ensure-runtime.sh`; any other helper is only reported.
-//! * `gvproxy` under `$NANOSB_HOME/bin` gets its `x` bits back.
+//!   helper in `<runtime_dir>/bin` that lacks it is signed ad hoc with
+//!   `<runtime_dir>/entitlements.plist`; a helper that already carries it is
+//!   never re-signed, and any other helper is only reported.
+//! * `<runtime_dir>/bin/gvproxy` gets its `x` bits back.
 //! * There is free disk space on the disk holding `$NANOSB_HOME`.
 //!
 //! (The Unix-socket path length is checked first, by `runtime_mgr`.)
 //!
-//! Only a nearly full disk stops the start ([`Report::fatal`]): the helper
-//! itself serves without the rest, so the others are warnings the app shows
-//! once.
+//! A nearly full disk and a missing or unusable `/dev/kvm` stop the start
+//! ([`Report::fatal`]); the helper itself serves without the rest, so the
+//! others are warnings the app shows once.
 //!
 //! The runtime files ([`runtime_files`], checked at any time, whether the
 //! app started the helper or reuses one): the files a sandbox needs where
 //! the runtime and the host look for them — the guest exec agent
-//! (`$NANOSB_HOME/guest-bin/exec-agent`, or `NANOSB_GUEST_BIN_DIR`; only an
-//! interactive sandbox needs it), `libkrunfw` ([`LIBKRUNFW`]) and `gvproxy`.
-//! A missing or unusable one does not stop the helper (it serves without
-//! them); the app shows it as a banner and New sandbox refuses to create
-//! until it is fixed.
+//! (`<runtime_dir>/guest-bin/exec-agent`, `$NANOSB_HOME/guest-bin`, or
+//! `NANOSB_GUEST_BIN_DIR`; only an interactive sandbox needs it),
+//! `libkrunfw` ([`LIBKRUNFW`]) and `gvproxy`. A missing or unusable one
+//! does not stop the helper (it serves without them); the app shows it as a
+//! banner and New sandbox refuses to create until it is fixed.
 
 use serde::Serialize;
-use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use ts_rs::TS;
+
+use nanosb_host::doctor::{self, Status};
+/// `/dev/kvm` as the current user sees it ([`Host::kvm`]), the device
+/// path, the firmware library name, the runtime's search order and the
+/// folder rules: shared with `nanosb doctor` ([`nanosb_host::doctor`]).
+pub use nanosb_host::doctor::{
+    firmware_dir_for, firmware_dir_in, install_root, looks_loadable, Kvm, Search, KVM_DEVICE,
+    LIBKRUNFW,
+};
 
 /// One problem and how to fix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,10 +91,10 @@ pub const DISK_FATAL_BYTES: u64 = 50 * 1024 * 1024;
 /// Below this, a warning: images and sandbox disks need room.
 pub const DISK_LOW_BYTES: u64 = 1024 * 1024 * 1024;
 
-const HYPERVISOR_ENTITLEMENT: &str = "com.apple.security.hypervisor";
-
 /// What the checks ask of the host (faked in tests).
 pub trait Host {
+    /// `/dev/kvm` (Linux).
+    fn kvm(&self) -> Kvm;
     /// Whether the hypervisor entitlement applies (macOS).
     fn needs_entitlement(&self) -> bool;
     /// Whether `exe` is signed with the hypervisor entitlement (`None`: cannot tell).
@@ -83,36 +104,6 @@ pub trait Host {
     /// Free bytes on the filesystem holding `path` (`None`: unknown).
     fn free_bytes(&self, path: &Path) -> Option<u64>;
 }
-
-/// Where else (besides `$NANOSB_HOME`) the runtime finds its files.
-#[derive(Debug, Clone, Default)]
-pub struct Search {
-    /// `HOME`: the runtime's firmware folder is `~/.nanosandbox/libs` when
-    /// `$NANOSB_HOME` is not an existing absolute folder ([`firmware_dir_for`]).
-    pub home: Option<PathBuf>,
-    /// System directories that may hold [`LIBKRUNFW`] (after the firmware
-    /// folder).
-    pub lib_dirs: Vec<PathBuf>,
-    /// `PATH`'s directories: the runtime takes an executable `gvproxy`
-    /// there first (`which gvproxy`), before `$NANOSB_HOME/bin`.
-    pub path_dirs: Vec<PathBuf>,
-    /// Directories that may hold `gvproxy` after `$NANOSB_HOME/bin`
-    /// (`~/.nanosandbox/bin`, `~/.local/bin`, the system folders): the
-    /// runtime takes the first that exists.
-    pub bin_dirs: Vec<PathBuf>,
-    /// `NANOSB_GUEST_BIN_DIR`: the exec agent's folder instead of
-    /// `$NANOSB_HOME/guest-bin` (`nanosb_host::deploy::guest_bin_dir`).
-    pub guest_bin: Option<PathBuf>,
-}
-
-/// The firmware library the runtime loads by this exact name (runtime
-/// `preload_libkrunfw` on macOS; `dlopen` of the soname on Linux).
-#[cfg(target_os = "macos")]
-pub const LIBKRUNFW: &str = "libkrunfw.5.dylib";
-/// The firmware library the runtime loads by this exact name (runtime
-/// `preload_libkrunfw` on macOS; `dlopen` of the soname on Linux).
-#[cfg(not(target_os = "macos"))]
-pub const LIBKRUNFW: &str = "libkrunfw.so.5";
 
 /// A runtime file sandboxes need that is missing or unusable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -163,65 +154,33 @@ pub const FILES_FIX_REPAIR: &str = "Repair the installation (Settings → Runtim
 pub const FILES_FIX_COPY: &str =
     "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
 
+/// The doctor's file checks in the banner's order: the exec agent, the
+/// firmware, `gvproxy` ([`nanosb_host::doctor`]).
+pub fn file_checks(nanosb_home: &Path, search: &Search) -> Vec<doctor::Check> {
+    vec![
+        doctor::exec_agent(nanosb_home, search),
+        doctor::firmware(nanosb_home, search),
+        doctor::gvproxy(nanosb_home, search),
+    ]
+}
+
 /// Check the runtime files sandboxes need, for `nanosb_home` and the places
 /// the runtime also looks (`search`); `can_repair`: the app has a bundled
 /// runtime to restore them from.
 pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> RuntimeFiles {
-    let mut problems = Vec::new();
-    let incomplete = |file: &str, dir: &Path| {
-        format!(
-            "The runtime files are incomplete: {file} is missing from {}.",
-            dir.display()
-        )
-    };
-
-    let guest_bin = guest_bin_dir(nanosb_home, search);
-    let agent = guest_bin.join("exec-agent");
-    let agent_problem = if !agent.is_file() {
-        Some(incomplete("exec-agent", &guest_bin))
-    } else if !is_elf(&agent) {
-        Some(format!(
-            "The runtime files are damaged: {} is not a Linux executable.",
-            agent.display()
-        ))
-    } else {
-        None
-    };
-    if let Some(reason) = agent_problem {
-        problems.push(RuntimeFileProblem {
-            file: "exec-agent".into(),
-            reason,
-            interactive_only: true,
-            warning: false,
-        });
-    }
-
-    let libs = firmware_dir_for(
-        Some(nanosb_home.as_os_str()),
-        search.home.as_deref().map(Path::as_os_str),
-    )
-    .unwrap_or_else(|| nanosb_home.join("libs"));
-    let lib_problem = match find_libkrunfw(&libs, search) {
-        None => Some(incomplete(&format!("libkrunfw ({LIBKRUNFW})"), &libs)),
-        Some(lib) if !looks_loadable(&lib) => Some(format!(
-            "The runtime files are damaged: {} is not a loadable library.",
-            lib.display()
-        )),
-        Some(_) => None,
-    };
-    if let Some(reason) = lib_problem {
-        problems.push(RuntimeFileProblem {
-            file: "libkrunfw".into(),
-            reason,
-            interactive_only: false,
-            warning: false,
-        });
-    }
-
-    if let Some(p) = gvproxy_problem(nanosb_home, search) {
-        problems.push(p);
-    }
-
+    let problems = file_checks(nanosb_home, search)
+        .into_iter()
+        .filter(|c| c.status != Status::Ok)
+        .map(|c| RuntimeFileProblem {
+            file: match c.id.as_str() {
+                "exec_agent" => "exec-agent".to_string(),
+                other => other.to_string(),
+            },
+            interactive_only: c.id == "exec_agent",
+            warning: c.status == Status::Warn,
+            reason: c.message,
+        })
+        .collect();
     RuntimeFiles {
         problems,
         fix: if can_repair {
@@ -247,173 +206,14 @@ pub fn runtime_program_problem(exe: &Path) -> Option<RuntimeFileProblem> {
     })
 }
 
-/// `gvproxy` as the runtime resolves it (`GvproxyManager::find_binary`): an
-/// executable one on `PATH`, else the first that exists in
-/// `$NANOSB_HOME/bin`, then `search.bin_dirs`. Missing: a warning (the
-/// runtime starts sandboxes with simpler networking). Found but not
-/// executable: the runtime would use it and fail every start, so it blocks.
-fn gvproxy_problem(nanosb_home: &Path, search: &Search) -> Option<RuntimeFileProblem> {
-    if search
-        .path_dirs
-        .iter()
-        .any(|d| is_executable(&d.join("gvproxy")))
-    {
-        return None;
-    }
-    let found = std::iter::once(nanosb_home.join("bin"))
-        .chain(search.bin_dirs.iter().cloned())
-        .map(|d| d.join("gvproxy"))
-        .find(|p| p.exists());
-    match found {
-        Some(gv) if is_executable(&gv) => None,
-        Some(gv) => Some(RuntimeFileProblem {
-            file: "gvproxy".into(),
-            reason: format!(
-                "The runtime files are damaged: {} is not executable.",
-                gv.display()
-            ),
-            interactive_only: false,
-            warning: false,
-        }),
-        None => Some(RuntimeFileProblem {
-            file: "gvproxy".into(),
-            reason: format!(
-                "gvproxy is missing from {} — sandboxes use simpler networking and may clash on ports.",
-                nanosb_home.join("bin").display()
-            ),
-            interactive_only: false,
-            warning: true,
-        }),
-    }
-}
-
-/// `NANOSB_HOME` as the install root: a non-empty absolute path to an
-/// existing folder, else `None` (the default `~/.nanosandbox` applies).
-///
-/// Mirrors `runtime_config::install_root` (see [`firmware_dir_for`]).
-pub fn install_root(nanosb_home: Option<&OsStr>) -> Option<PathBuf> {
-    nanosb_home
-        .filter(|h| !h.is_empty())
-        .map(Path::new)
-        .filter(|h| h.is_absolute() && h.is_dir())
-        .map(Path::to_path_buf)
-}
-
-/// The one folder the runtime loads [`LIBKRUNFW`] from (and the only one
-/// its macOS Seatbelt profile lets the VM read): with no install root
-/// ([`install_root`]) `$HOME/.nanosandbox/libs`; else `$NANOSB_HOME/libs` if
-/// it holds the library, else `$HOME/.nanosandbox/libs` if that does, else
-/// `$NANOSB_HOME/libs` (where a missing library is expected). Canonical when
-/// it exists.
-///
-/// Mirrors `runtime_config::firmware_dir_for` (the desktop does not link the
-/// runtime's crates); both run the cases in
-/// `runtime/crates/runtime-config/tests/firmware-dir-cases.json`.
-pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let home_libs = home
-        .filter(|h| !h.is_empty())
-        .map(|h| Path::new(h).join(".nanosandbox/libs"));
-    let libs = match install_root(nanosb_home) {
-        None => home_libs?,
-        Some(root) => {
-            let ours = root.join("libs");
-            if ours.join(LIBKRUNFW).is_file() {
-                ours
-            } else {
-                match home_libs.filter(|h| h.join(LIBKRUNFW).is_file()) {
-                    Some(home_libs) => home_libs,
-                    None => ours,
-                }
-            }
-        }
-    };
-    // A missing folder has no canonical form: keep the literal path.
-    Some(libs.canonicalize().unwrap_or(libs))
-}
-
-/// The exec agent's folder: `NANOSB_GUEST_BIN_DIR`, else
-/// `$NANOSB_HOME/guest-bin` for an install root, else
-/// `~/.nanosandbox/guest-bin` (mirrors `nanosb_host::deploy::guest_bin_dir`).
-fn guest_bin_dir(nanosb_home: &Path, search: &Search) -> PathBuf {
-    if let Some(dir) = &search.guest_bin {
-        return dir.clone();
-    }
-    match (install_root(Some(nanosb_home.as_os_str())), &search.home) {
-        (Some(root), _) => root.join("guest-bin"),
-        (None, Some(home)) => home.join(".nanosandbox/guest-bin"),
-        (None, None) => PathBuf::from("/tmp/.nanosandbox/guest-bin"),
-    }
-}
-
-/// The first [`LIBKRUNFW`] the runtime would load: the firmware folder
-/// `libs` ([`firmware_dir_for`]), then the system `search.lib_dirs`.
-fn find_libkrunfw(libs: &Path, search: &Search) -> Option<PathBuf> {
-    std::iter::once(libs.to_path_buf())
-        .chain(search.lib_dirs.iter().cloned())
-        .map(|dir| dir.join(LIBKRUNFW))
-        .find(|p| p.is_file())
-}
-
-/// Whether `path` starts like an ELF executable (the guest is Linux).
-fn is_elf(path: &Path) -> bool {
-    use std::io::Read;
-    let mut magic = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok()
-        && magic == [0x7f, b'E', b'L', b'F']
-}
-
-impl Search {
-    /// The runtime's own search order: `~/.nanosandbox` (`HOME`), `PATH`, the
-    /// well-known system locations (runtime `preload_libkrunfw`,
-    /// `GvproxyManager::find_binary`).
-    pub fn real(path_env: Option<&OsStr>) -> Self {
-        let home = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from);
-        let lib_dirs = [
-            "/opt/homebrew/lib",
-            "/usr/local/lib",
-            "/usr/local/lib64",
-            "/usr/lib",
-            "/usr/lib64",
-            "/usr/lib/x86_64-linux-gnu",
-            "/usr/lib/aarch64-linux-gnu",
-        ]
-        .map(PathBuf::from)
-        .to_vec();
-        let path_dirs: Vec<PathBuf> = path_env
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .filter(|d| !d.as_os_str().is_empty())
-            .collect();
-        let mut bin_dirs: Vec<PathBuf> = Vec::new();
-        bin_dirs.extend(home.iter().map(|h| h.join(".nanosandbox/bin")));
-        bin_dirs.extend(home.iter().map(|h| h.join(".local/bin")));
-        bin_dirs.extend(
-            [
-                "/usr/local/bin",
-                "/opt/homebrew/bin",
-                "/usr/bin",
-                "/usr/libexec/podman",
-            ]
-            .map(PathBuf::from),
-        );
-        let guest_bin = std::env::var_os("NANOSB_GUEST_BIN_DIR").map(PathBuf::from);
-        Self {
-            home,
-            lib_dirs,
-            path_dirs,
-            bin_dirs,
-            guest_bin,
-        }
-    }
-}
-
-/// Run every check for starting `exe` on `nanosb_home`.
-pub fn run(exe: &Path, nanosb_home: &Path, host: &dyn Host) -> Report {
+/// Run every check for starting `exe` on `nanosb_home`, with the app's
+/// runtime folder `runtime_dir` (`None`: a dev build without one).
+pub fn run(exe: &Path, nanosb_home: &Path, runtime_dir: Option<&Path>, host: &dyn Host) -> Report {
     let mut report = Report::default();
+    if let Some(fatal) = kvm_problem(host.kvm()) {
+        report.fatal = Some(fatal);
+        return report;
+    }
     if let Some(free) = host.free_bytes(nanosb_home) {
         if free < DISK_FATAL_BYTES {
             report.fatal = Some(Problem::new(
@@ -438,18 +238,72 @@ pub fn run(exe: &Path, nanosb_home: &Path, host: &dyn Host) -> Report {
         }
     }
     if host.needs_entitlement() {
-        check_entitlement(exe, nanosb_home, host, &mut report);
+        check_entitlement(exe, nanosb_home, runtime_dir, host, &mut report);
     }
-    fix_gvproxy_bits(nanosb_home, &mut report);
+    if let Some(dir) = runtime_dir {
+        fix_gvproxy_bits(dir, &mut report);
+    }
     report
 }
 
-fn check_entitlement(exe: &Path, nanosb_home: &Path, host: &dyn Host, report: &mut Report) {
+/// `/dev/kvm` missing or out of the user's reach: no sandbox can boot
+/// ([`nanosb_host::doctor::kvm`]).
+pub fn kvm_problem(kvm: Kvm) -> Option<Problem> {
+    doctor::kvm(kvm)
+        .filter(doctor::Check::is_fail)
+        .map(|c| Problem::new(c.message.clone(), c.hint().unwrap_or_default()))
+}
+
+/// The signature check for the startup screen: a helper of the app's own
+/// runtime folder without the entitlement is re-signed first (as [`run`]
+/// does); then the doctor's [`nanosb_host::doctor::entitlement`] row, with
+/// Repair as the fix for the app's own helper. `None` off macOS, or when
+/// the signature cannot be read.
+pub fn signature_check(
+    exe: &Path,
+    nanosb_home: &Path,
+    runtime_dir: Option<&Path>,
+    host: &dyn Host,
+    probe: &dyn doctor::Probe,
+) -> Option<doctor::Check> {
+    if !host.needs_entitlement() {
+        return None;
+    }
+    let mut report = Report::default();
+    check_entitlement(exe, nanosb_home, runtime_dir, host, &mut report);
+    let plist = runtime_dir
+        .unwrap_or(nanosb_home)
+        .join("entitlements.plist");
+    let mut check = doctor::entitlement(exe, &plist, probe)?;
+    if let Some(fixed) = report.fixed.first() {
+        check.message = fixed.clone();
+    }
+    let ours = runtime_dir.is_some_and(|d| exe.parent() == Some(d.join("bin").as_path()));
+    if check.is_fail() && ours {
+        check.fix = Some(FILES_FIX_REPAIR.to_string());
+        check.command = None;
+    }
+    Some(check)
+}
+
+/// A helper without the hypervisor entitlement: signed ad hoc with it when
+/// it is the app's own (`<runtime_dir>/bin`, with
+/// `<runtime_dir>/entitlements.plist`), else reported. One that carries it
+/// (or whose signature cannot be read) is left alone.
+fn check_entitlement(
+    exe: &Path,
+    nanosb_home: &Path,
+    runtime_dir: Option<&Path>,
+    host: &dyn Host,
+    report: &mut Report,
+) {
     if host.has_hypervisor_entitlement(exe) != Some(false) {
         return;
     }
-    let ours = exe.parent() == Some(nanosb_home.join("bin").as_path());
-    let plist = nanosb_home.join("entitlements.plist");
+    let ours = runtime_dir.is_some_and(|d| exe.parent() == Some(d.join("bin").as_path()));
+    let plist = runtime_dir
+        .unwrap_or(nanosb_home)
+        .join("entitlements.plist");
     if ours && plist.is_file() {
         match host.resign(exe, &plist) {
             Ok(()) if host.has_hypervisor_entitlement(exe) == Some(true) => {
@@ -480,26 +334,10 @@ fn check_entitlement(exe: &Path, nanosb_home: &Path, host: &dyn Host, report: &m
     ));
 }
 
-/// Whether `path` starts like a shared library (Mach-O, fat Mach-O or ELF).
-pub fn looks_loadable(path: &Path) -> bool {
-    use std::io::Read;
-    let mut magic = [0u8; 4];
-    let ok = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic));
-    ok.is_ok()
-        && matches!(
-            magic,
-            [0xcf, 0xfa, 0xed, 0xfe]
-                | [0xfe, 0xed, 0xfa, 0xcf]
-                | [0xce, 0xfa, 0xed, 0xfe]
-                | [0xca, 0xfe, 0xba, 0xbe]
-                | [0x7f, b'E', b'L', b'F']
-        )
-}
-
-/// `$NANOSB_HOME/bin/gvproxy` without its `x` bits gets them back (a
+/// `<runtime_dir>/bin/gvproxy` without its `x` bits gets them back (a
 /// missing or still unusable one is a [`runtime_files`] problem).
-fn fix_gvproxy_bits(nanosb_home: &Path, report: &mut Report) {
-    let ours = nanosb_home.join("bin/gvproxy");
+fn fix_gvproxy_bits(runtime_dir: &Path, report: &mut Report) {
+    let ours = runtime_dir.join("bin/gvproxy");
     if !ours.is_file() || is_executable(&ours) {
         return;
     }
@@ -515,10 +353,7 @@ fn fix_gvproxy_bits(nanosb_home: &Path, report: &mut Report) {
 }
 
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    doctor::is_executable(path)
 }
 
 fn make_executable(path: &Path) -> std::io::Result<()> {
@@ -527,28 +362,20 @@ fn make_executable(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o755))
 }
 
-/// The real host: `codesign` on macOS, `statvfs` for free space.
+/// The real host: `/dev/kvm` on Linux, `codesign` on macOS, `statvfs` for free space.
 pub struct RealHost;
 
 impl Host for RealHost {
+    fn kvm(&self) -> Kvm {
+        doctor::real_kvm()
+    }
+
     fn needs_entitlement(&self) -> bool {
         cfg!(target_os = "macos")
     }
 
     fn has_hypervisor_entitlement(&self, exe: &Path) -> Option<bool> {
-        let out = std::process::Command::new("/usr/bin/codesign")
-            .args(["-d", "--entitlements", "-", "--xml"])
-            .arg(exe)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            // "code object is not signed at all": no entitlement.
-            let err = String::from_utf8_lossy(&out.stderr);
-            return err.contains("not signed").then_some(false);
-        }
-        let xml = String::from_utf8_lossy(&out.stdout);
-        Some(xml.contains(HYPERVISOR_ENTITLEMENT))
+        doctor::codesign_entitlement(exe)
     }
 
     fn resign(&self, exe: &Path, entitlements: &Path) -> std::io::Result<()> {

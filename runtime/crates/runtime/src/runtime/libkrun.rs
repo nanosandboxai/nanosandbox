@@ -814,6 +814,32 @@ fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (Str
 /// `libkrunfw.so.5` by bare name, and the installers put it in
 /// `$NANOSB_HOME/libs` (default `~/.nanosandbox/libs`), outside ld.so's
 /// default path. Those dirs come first, then any existing value.
+/// The boot child's `LD_LIBRARY_PATH`: `<NANOSB_RUNTIME_DIR>/libs` first for
+/// an installation with its own files (`runtime_config::RUNTIME_DIR_ENV`),
+/// else [`firmware_ld_library_path`]; any existing value follows.
+#[cfg(target_os = "linux")]
+fn boot_ld_library_path() -> String {
+    let existing = std::env::var("LD_LIBRARY_PATH").ok();
+    match crate::config::runtime_dir() {
+        Some(dir) => runtime_ld_library_path(&dir, existing.as_deref()),
+        None => firmware_ld_library_path(
+            std::env::var("NANOSB_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+            existing.as_deref(),
+        ),
+    }
+}
+
+/// `<runtime dir>/libs`, then any existing value.
+#[cfg(any(target_os = "linux", test))]
+fn runtime_ld_library_path(runtime_dir: &Path, existing: Option<&str>) -> String {
+    let libs = runtime_dir.join("libs").to_string_lossy().into_owned();
+    match existing.filter(|e| !e.is_empty()) {
+        Some(e) => format!("{libs}:{e}"),
+        None => libs,
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn firmware_ld_library_path(
     nanosb_home: Option<&str>,
@@ -2164,14 +2190,7 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "linux")]
-        cmd.env(
-            "LD_LIBRARY_PATH",
-            firmware_ld_library_path(
-                std::env::var("NANOSB_HOME").ok().as_deref(),
-                std::env::var("HOME").ok().as_deref(),
-                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
-            ),
-        );
+        cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
 
         unsafe {
             cmd.pre_exec(|| {
@@ -2350,14 +2369,7 @@ impl LibkrunRuntime {
         // search path. Inject LD_LIBRARY_PATH so the child's dlopen finds it.
         // (macOS uses the chdir trick in preload_libkrunfw() instead.)
         #[cfg(target_os = "linux")]
-        cmd.env(
-            "LD_LIBRARY_PATH",
-            firmware_ld_library_path(
-                std::env::var("NANOSB_HOME").ok().as_deref(),
-                std::env::var("HOME").ok().as_deref(),
-                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
-            ),
-        );
+        cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
 
         // Create a new process group so the VM can be killed as a group
         // and doesn't become an orphan if the parent crashes.
@@ -2768,6 +2780,23 @@ fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Re
 #[cfg(test)]
 mod wait_status_tests {
     use super::{decode_wait_status, virtiofs_host_paths};
+
+    #[test]
+    fn ld_library_path_puts_the_runtime_dirs_libs_first() {
+        use super::runtime_ld_library_path as ld;
+        assert_eq!(
+            ld(std::path::Path::new("/rt/0.4.0"), None),
+            "/rt/0.4.0/libs"
+        );
+        assert_eq!(
+            ld(std::path::Path::new("/rt/0.4.0"), Some("")),
+            "/rt/0.4.0/libs"
+        );
+        assert_eq!(
+            ld(std::path::Path::new("/rt/0.4.0"), Some("/x")),
+            "/rt/0.4.0/libs:/x"
+        );
+    }
 
     #[test]
     fn ld_library_path_honors_nanosb_home() {

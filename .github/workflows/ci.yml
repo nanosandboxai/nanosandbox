@@ -416,6 +416,23 @@ jobs:
           name: cli-surface
           path: scripts/docs/cli-surface.json
 
+  # The desktop installer (`install-desktop.sh` / `uninstall-desktop.sh`):
+  # the Linux path runs on both runners, the .dmg path (hdiutil, codesign,
+  # quarantine) only on macOS. No network, no sudo.
+  desktop-installer:
+    name: Desktop installer scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Desktop installer tests
+        run: bash test/test_desktop_installer.sh
+
   agent-image-deps:
     name: Agent image dependency gate
     runs-on: ubuntu-latest
