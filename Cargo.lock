@@ -2337,7 +2337,7 @@ dependencies = [
 [[package]]
 name = "nanosb-ext4"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=c2df1c06b3c09f6689b9273e087f4a97224afb22#c2df1c06b3c09f6689b9273e087f4a97224afb22"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
 dependencies = [
  "flate2",
  "ruzstd",
@@ -2381,7 +2381,7 @@ dependencies = [
 [[package]]
 name = "nanosb-win-net"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=c2df1c06b3c09f6689b9273e087f4a97224afb22#c2df1c06b3c09f6689b9273e087f4a97224afb22"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
 dependencies = [
  "serde",
  "serde_json",
@@ -2393,7 +2393,7 @@ dependencies = [
 [[package]]
 name = "nanosb-win-setup"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=c2df1c06b3c09f6689b9273e087f4a97224afb22#c2df1c06b3c09f6689b9273e087f4a97224afb22"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
 dependencies = [
  "serde",
  "serde_json",
@@ -2404,7 +2404,7 @@ dependencies = [
 [[package]]
 name = "nanosb-win-vmm"
 version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=c2df1c06b3c09f6689b9273e087f4a97224afb22#c2df1c06b3c09f6689b9273e087f4a97224afb22"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
 dependencies = [
  "krun-init-blob",
  "libkrun-via-libc",
