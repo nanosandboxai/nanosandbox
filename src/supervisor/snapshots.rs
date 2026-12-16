@@ -229,11 +229,10 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Copy one file of a sandbox. Windows: a sandbox's writable disk
-/// (`rw.ext4`, sparse, sized to the disk quota) copies its allocated ranges
-/// only, and stays sparse.
+/// Copy one file of a sandbox. A disk-mode sandbox's writable disk
+/// (`rw.ext4`, sparse, sized to the disk quota) copies its data ranges only
+/// (an APFS clone on macOS), and stays sparse.
 fn copy_file(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
-    #[cfg(windows)]
     if src.extension().is_some_and(|e| e == "ext4") {
         return runtime::disk_image::copy_disk(src, dst)
             .map(|_| ())
@@ -304,11 +303,10 @@ fn hash_dir(dir: &Path) -> String {
         .collect::<String>()
 }
 
-/// Feed a file's content to `hasher`, streaming. Windows: a disk image
-/// (`*.ext4`, sparse) contributes its size and allocated ranges only, so
-/// hashing a 16 GiB disk reads just its data.
+/// Feed a file's content to `hasher`, streaming. A disk image (`*.ext4`,
+/// sparse) contributes its size and data ranges only, so hashing a 16 GiB
+/// disk reads just its data.
 fn hash_file(hasher: &mut Sha256, f: &Path) {
-    #[cfg(windows)]
     if f.extension().is_some_and(|e| e == "ext4") {
         use std::io::{Read, Seek, SeekFrom};
         let (Ok(ranges), Ok(mut file)) = (

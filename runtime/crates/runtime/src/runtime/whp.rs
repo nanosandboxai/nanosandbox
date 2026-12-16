@@ -37,8 +37,7 @@ use workspace::{Workspace, WS_GUEST_DIR, WS_TAG};
 
 mod workspace;
 
-/// Where the agent sits on the boot disk.
-const GUEST_AGENT: &str = "/.nanosb/exec-agent";
+use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
@@ -158,85 +157,34 @@ fn docker_env(config: &SandboxConfig) -> HashMap<String, String> {
     env
 }
 
-/// What `exec-agent boot` runs after setting up the root.
-#[derive(Debug, PartialEq, Eq)]
-struct BootPlan {
-    /// vsock port to serve the exec channel on.
-    port: Option<u32>,
-    /// The workload (empty: serve only).
-    workload: Vec<String>,
-    /// The workload user (`None`: root) and its home.
-    user: Option<String>,
-    home: Option<String>,
-}
+use super::disk_boot::BootPlan;
 
-/// Map the config's PID-1 command to a boot plan. With the exec channel on
-/// and no user command, the host layer sets the command to the agent itself
-/// (`<agent mount>/exec-agent <port>`): then the guest only serves.
+/// Map the config's PID-1 command to a boot plan (see
+/// [`super::disk_boot::boot_plan`]).
 fn boot_plan(config: &SandboxConfig, agent_guest_path: Option<&str>) -> BootPlan {
-    let port = config
-        .vsock_socket
-        .as_ref()
-        .and(config.vsock_port)
-        .filter(|p| *p > 0);
-    let workload = match config.command.as_deref() {
-        Some(c) if Some(c) == agent_guest_path || c == GUEST_AGENT => Vec::new(),
-        Some(c) => std::iter::once(c.to_string())
-            .chain(config.command_args.iter().cloned())
-            .collect(),
-        None => Vec::new(),
-    };
-    let workload = if workload.is_empty() && port.is_none() {
-        // Nothing to serve and nothing to run: hold the VM, as on Unix.
-        vec!["/bin/sleep".to_string(), "infinity".to_string()]
-    } else {
-        workload
-    };
-    let user = config.user.clone().filter(|u| !exec_agent_user_is_root(u));
-    let home = user.as_ref().and(config.home.clone());
-    BootPlan {
+    let port = config.vsock_socket.as_ref().and(config.vsock_port);
+    super::disk_boot::boot_plan(
+        config.command.as_deref(),
+        &config.command_args,
+        agent_guest_path,
         port,
-        workload,
-        user,
-        home,
-    }
+        config.user.as_deref(),
+        config.home.as_deref(),
+    )
 }
 
-/// Is `user` root? (`exec-agent boot` runs a root workload without `--user`.)
-fn exec_agent_user_is_root(user: &str) -> bool {
-    matches!(user.trim(), "" | "0" | "0:0" | "root" | "root:root")
-}
-
-/// The guest command line: the agent's boot mode over the three disks.
+/// The guest command line: the agent's boot mode over the three disks
+/// (`vda` boot, `vdb` base, `vdc` writable).
 fn guest_command(plan: &BootPlan, workdir: &str) -> Vec<String> {
-    let mut cmd: Vec<String> = [
-        GUEST_AGENT,
-        "boot",
-        "--lower",
-        "/dev/vdb",
-        "--rw",
-        "/dev/vdc",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if workdir.starts_with('/') {
-        cmd.extend(["--workdir".to_string(), workdir.to_string()]);
-    }
-    if let Some(u) = &plan.user {
-        cmd.extend(["--user".to_string(), u.clone()]);
-        if let Some(h) = plan.home.as_deref().filter(|h| h.starts_with('/')) {
-            cmd.extend(["--home".to_string(), h.to_string()]);
-        }
-    }
-    if let Some(p) = plan.port {
-        cmd.extend(["--port".to_string(), p.to_string()]);
-    }
-    if !plan.workload.is_empty() {
-        cmd.push("--".to_string());
-        cmd.extend(plan.workload.iter().cloned());
-    }
-    cmd
+    super::disk_boot::guest_command(
+        plan,
+        workdir,
+        super::disk_boot::DiskRefs {
+            lower: "/dev/vdb",
+            rw: "/dev/vdc",
+        },
+        None,
+    )
 }
 
 /// Guest dir where the shares behind single-file mounts are mounted before
@@ -762,32 +710,18 @@ impl WhpRuntime {
         let t_boot_disk = t_start.elapsed();
         // The writable disk enforces the disk quota by its size (WIN-31).
         // It lives in the supervisor's sandbox dir when there is one, so
-        // stop/start keeps it and snapshots copy it.
+        // stop/start keeps it and snapshots copy it. Spare empty writable
+        // disks live next to the base images (same volume as the sandboxes,
+        // so taking one is a rename).
         let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
-        std::fs::create_dir_all(&disk_dir)?;
-        let rw_disk = disk_dir.join("rw.ext4");
-        let rw_bytes = disk_image::writable_disk_bytes(config.disk_quota_mb);
-        let stale = std::fs::metadata(&rw_disk).is_ok_and(|m| m.len() != rw_bytes);
-        if stale {
-            // A changed quota resets the disk: ext4 cannot shrink in place.
-            warn!(
-                "disk quota of sandbox '{id}' changed: recreating its writable disk ({} MiB)",
-                rw_bytes >> 20
-            );
-        }
-        if (config.fresh_rootfs || stale) && rw_disk.exists() {
-            std::fs::remove_file(&rw_disk)?;
-        }
-        // Spare empty writable disks live next to the base images (same
-        // volume as the sandboxes, so taking one is a rename).
         let spare_dir = sb.base.parent().map(Path::to_path_buf);
-        if !rw_disk.exists()
-            && !spare_dir
-                .as_deref()
-                .is_some_and(|d| disk_image::take_spare_writable_disk(d, rw_bytes, &rw_disk))
-        {
-            disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
-        }
+        let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
+            id,
+            &disk_dir,
+            config.disk_quota_mb,
+            config.fresh_rootfs,
+            spare_dir.as_deref(),
+        )?;
         let t_rw_disk = t_start.elapsed();
 
         let run_dir = sb.bundle.join("run");
@@ -1462,11 +1396,11 @@ mod tests {
 
     #[test]
     fn root_users() {
-        assert!(exec_agent_user_is_root("0"));
-        assert!(exec_agent_user_is_root("root"));
-        assert!(exec_agent_user_is_root(" "));
-        assert!(!exec_agent_user_is_root("developer"));
-        assert!(!exec_agent_user_is_root("1000:1000"));
+        assert!(crate::runtime::disk_boot::user_is_root("0"));
+        assert!(crate::runtime::disk_boot::user_is_root("root"));
+        assert!(crate::runtime::disk_boot::user_is_root(" "));
+        assert!(!crate::runtime::disk_boot::user_is_root("developer"));
+        assert!(!crate::runtime::disk_boot::user_is_root("1000:1000"));
     }
 
     #[test]

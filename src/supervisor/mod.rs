@@ -261,15 +261,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // clear it so it is not inherited by the VM subprocess.
     let mut config = config;
     let ephemeral = config.ephemeral;
-    // The writable disk of a disk-image sandbox lives with the sandbox, so
+    // The writable disk of a disk-mode sandbox lives with the sandbox, so
     // stop/start keeps it and snapshots copy it (WIN-31).
     // Its size is the disk quota, so the host-wide default applies to it.
-    #[cfg(windows)]
-    {
-        config.disk_dir = Some(sandbox_dir.clone());
-        if config.disk_quota_mb == 0 {
-            config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
-        }
+    // (A directory root ignores `disk_dir`; its quota is the host-side check
+    // below, which applies the same default.)
+    config.disk_dir = Some(sandbox_dir.clone());
+    if config.disk_quota_mb == 0 {
+        config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
     }
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
@@ -355,7 +354,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
-    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
+    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+        sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code())
+            .is_some()
+    });
 
     // Update state with PID
     let state = SupervisorState {
@@ -549,7 +555,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             nanosb_protocol::LogSource::Stderr,
                         ),
                     ];
-                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
+                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+                        sandbox
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|sb| sb.vm_exit_code())
+                            .is_some()
+                    });
                     write_state(
                         &sandbox_dir,
                         &SupervisorState {
@@ -916,7 +929,15 @@ fn drain_docker(sandbox_dir: &Path) {
 /// a stale file from a previous VM may linger, so readiness is a real
 /// handshake (`ExecClient::probe`), retried with exponential back-off
 /// (10 ms doubling to 500 ms) instead of a fixed 100 ms poll (TTY-4 #292).
-fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) -> bool {
+///
+/// Gives up early once `vm_exited()` says the VM is gone (a workload that
+/// ends at once): waiting out the 30 s would only delay `create`/`start`
+/// past the client's timeout.
+fn wait_for_guest_exec(
+    sandbox_dir: &Path,
+    config: &runtime::config::SandboxConfig,
+    vm_exited: impl Fn() -> bool,
+) -> bool {
     if config.vsock_socket.is_none() {
         return false;
     }
@@ -938,6 +959,10 @@ fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConf
             }
             Err(e) if Instant::now() > deadline => {
                 warn!("guest exec agent not ready after 30s: {}", e);
+                return false;
+            }
+            Err(e) if vm_exited() => {
+                info!("VM exited before the guest exec agent answered: {}", e);
                 return false;
             }
             Err(_) => {}
@@ -1099,12 +1124,9 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Files the host-side disk check leaves out. Windows: the guest's disks;
-/// the writable one is fixed-size, so the quota is its size (WIN-31).
-#[cfg(windows)]
+/// Files the host-side disk check leaves out: the guest's disks in disk
+/// mode; the writable one is fixed-size, so the quota is its size (WIN-31).
 const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
-#[cfg(not(windows))]
-const QUOTA_EXEMPT_FILES: &[&str] = &[];
 
 /// Recursive on-disk size of a directory tree, in bytes
 /// ([`nanosb_platform::sys::file_usage_bytes`] per file).

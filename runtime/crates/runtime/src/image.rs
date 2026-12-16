@@ -557,8 +557,8 @@ impl ImageManager {
 
     /// The read-only ext4 base image of a pulled image, built from its cached
     /// layer blobs on first use and shared by every sandbox of that image
-    /// (WIN-29). Windows only: there, every OCI image boots from a disk image.
-    #[cfg(windows)]
+    /// (WIN-29). Used by disk mode (every OCI image on Windows; next-mode
+    /// OCI images on macOS and Linux).
     pub fn ext4_base_image(&self, pulled: &PulledImage) -> Result<PathBuf> {
         crate::disk_image::build_base_image(
             &self.cache_dir,

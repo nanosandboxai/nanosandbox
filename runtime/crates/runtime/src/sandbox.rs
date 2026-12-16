@@ -67,10 +67,9 @@ pub struct Sandbox {
 
 /// Boot `config` from the shared read-only ext4 base image of `pulled`
 /// (built on first use). Returns the sandbox's bundle directory, which holds
-/// no rootfs here but the VM driver's per-sandbox files: the writable disk
-/// stacked over the base (WIN-30) and the VM run dir. Removed with the
-/// sandbox, like a Unix bundle.
-#[cfg(windows)]
+/// no rootfs here but the VM driver's per-sandbox files: the boot files, the
+/// writable disk when there is no supervisor dir (WIN-30) and the VM run
+/// dir. Removed with the sandbox, like a directory-root bundle.
 fn use_disk_image_rootfs(
     config: &mut SandboxConfig,
     image_manager: &ImageManager,
@@ -85,8 +84,22 @@ fn use_disk_image_rootfs(
         fstype: Some("ext4".to_string()),
         format: Some("raw".to_string()),
         read_only: true,
+        overlay: true,
     });
     Ok(bundle)
+}
+
+/// Whether an OCI image boots in disk mode: from the image's shared ext4
+/// base with the sandbox's own fixed-size writable disk over it, so the
+/// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
+/// on Windows; on macOS and Linux for the next runtime mode, unless
+/// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
+fn disk_mode(config: &SandboxConfig) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    config.runtime_mode == RuntimeMode::Next
+        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
 }
 
 impl Sandbox {
@@ -151,36 +164,38 @@ impl Sandbox {
                     .or_insert_with(|| value.clone());
             }
 
-            // Windows: the image's shared ext4 base image is the root (WIN-29).
-            #[cfg(windows)]
-            {
+            // Disk mode: the image's shared ext4 base image is the root (WIN-29).
+            if disk_mode(&config) {
                 progress("Preparing disk image...");
                 let bundle = use_disk_image_rootfs(&mut config, &image_manager, &pulled, &id)?;
                 (Some(bundle), Some(pulled), Some(image_manager))
-            }
-            #[cfg(not(windows))]
-            {
-                // Create OCI bundle directory (empty rootfs)
-                let bundles_dir = image_manager.cache_dir().join("bundles");
-                let bundle = OciBundle::create(&bundles_dir, &id)?;
+            } else {
+                #[cfg(windows)]
+                unreachable!("Windows always boots in disk mode");
+                #[cfg(not(windows))]
+                {
+                    // Create OCI bundle directory (empty rootfs)
+                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-                // Extract all layers into the bundle's rootfs. The manifest
-                // config_digest enables the golden-rootfs cache: subsequent
-                // sandboxes for the same image clone the cached tree via
-                // APFS clonefile (macOS) or recursive copy (Linux).
-                progress("Preparing rootfs...");
-                debug!("Creating rootfs from {} layers", pulled.layers.len());
-                image_manager.create_rootfs(
-                    &pulled.layers,
-                    &bundle.rootfs_path,
-                    Some(&pulled.config_digest),
-                )?;
+                    // Extract all layers into the bundle's rootfs. The manifest
+                    // config_digest enables the golden-rootfs cache: subsequent
+                    // sandboxes for the same image clone the cached tree via
+                    // APFS clonefile (macOS) or recursive copy (Linux).
+                    progress("Preparing rootfs...");
+                    debug!("Creating rootfs from {} layers", pulled.layers.len());
+                    image_manager.create_rootfs(
+                        &pulled.layers,
+                        &bundle.rootfs_path,
+                        Some(&pulled.config_digest),
+                    )?;
 
-                progress("Generating config...");
-                let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-                bundle.write_config(&oci_config)?;
+                    progress("Generating config...");
+                    let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                    bundle.write_config(&oci_config)?;
 
-                (Some(bundle), Some(pulled), Some(image_manager))
+                    (Some(bundle), Some(pulled), Some(image_manager))
+                }
             }
         };
 
@@ -245,35 +260,37 @@ impl Sandbox {
                         .or_insert_with(|| value.clone());
                 }
 
-                // Windows: the image's shared ext4 base image is the root (WIN-29).
-                #[cfg(windows)]
-                {
+                // Disk mode: the image's shared ext4 base image is the root (WIN-29).
+                if disk_mode(&config) {
                     progress("Preparing disk image...");
                     let bundle =
                         use_disk_image_rootfs(&mut config, &image_manager, &pulled_image, &id)?;
                     (Some(bundle), Some(pulled_image))
-                }
-                #[cfg(not(windows))]
-                {
-                    // Create OCI bundle directory (empty rootfs)
-                    let bundles_dir = image_manager.cache_dir().join("bundles");
-                    let bundle = OciBundle::create(&bundles_dir, &id)?;
+                } else {
+                    #[cfg(windows)]
+                    unreachable!("Windows always boots in disk mode");
+                    #[cfg(not(windows))]
+                    {
+                        // Create OCI bundle directory (empty rootfs)
+                        let bundles_dir = image_manager.cache_dir().join("bundles");
+                        let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-                    // Extract all layers into the bundle's rootfs, using the golden
-                    // rootfs cache (keyed on config_digest) to avoid re-extraction.
-                    progress("Preparing rootfs...");
-                    debug!("Creating rootfs from {} layers", pulled_image.layers.len());
-                    image_manager.create_rootfs(
-                        &pulled_image.layers,
-                        &bundle.rootfs_path,
-                        Some(&pulled_image.config_digest),
-                    )?;
+                        // Extract all layers into the bundle's rootfs, using the golden
+                        // rootfs cache (keyed on config_digest) to avoid re-extraction.
+                        progress("Preparing rootfs...");
+                        debug!("Creating rootfs from {} layers", pulled_image.layers.len());
+                        image_manager.create_rootfs(
+                            &pulled_image.layers,
+                            &bundle.rootfs_path,
+                            Some(&pulled_image.config_digest),
+                        )?;
 
-                    progress("Generating config...");
-                    let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-                    bundle.write_config(&oci_config)?;
+                        progress("Generating config...");
+                        let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                        bundle.write_config(&oci_config)?;
 
-                    (Some(bundle), Some(pulled_image))
+                        (Some(bundle), Some(pulled_image))
+                    }
                 }
             };
 

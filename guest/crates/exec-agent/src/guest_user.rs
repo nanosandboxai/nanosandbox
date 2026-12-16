@@ -72,6 +72,20 @@ pub fn resolve(
     passwd: &str,
     group: &str,
 ) -> Result<Resolved, String> {
+    resolve_with_ids(spec, home_override, passwd, group, None)
+}
+
+/// [`resolve`], creating a missing named user with `ids` (`uid`, `gid`): a
+/// macOS or Linux host passes its own ids, so the user owns what it writes
+/// into host shares (as the host-side user creation of a directory root
+/// does).
+pub fn resolve_with_ids(
+    spec: &str,
+    home_override: Option<&str>,
+    passwd: &str,
+    group: &str,
+    ids: Option<(u32, u32)>,
+) -> Result<Resolved, String> {
     let spec = spec.trim();
     let (user, group_part) = match spec.split_once(':') {
         Some((u, g)) => (u, Some(g)),
@@ -130,10 +144,13 @@ pub fn resolve(
             if user.contains(['/', ' ', '\n']) {
                 return Err(format!("invalid user name '{user}'"));
             }
-            let uid = free_id(passwd, 2);
+            // Host ids are used as they are, as the directory root does: the
+            // uid decides access to the host's shares.
+            let uid = ids.map_or_else(|| free_id(passwd, 2), |(u, _)| u);
             // The user's own group, unless the spec names one.
             let own_gid = group_gid(group, user);
-            let gid = explicit_gid.or(own_gid).unwrap_or_else(|| {
+            let wanted_gid = ids.map(|(_, g)| g);
+            let gid = explicit_gid.or(own_gid).or(wanted_gid).unwrap_or_else(|| {
                 let g = free_id(group, 2);
                 if g == uid || group_gid_used(group, uid) {
                     g
@@ -265,5 +282,18 @@ mod tests {
         assert_eq!(append_line("a", "b\n"), "a\nb\n");
         assert_eq!(append_line("a\n", "b\n"), "a\nb\n");
         assert_eq!(append_line("", "b\n"), "b\n");
+    }
+
+    #[test]
+    fn created_user_takes_the_host_ids() {
+        let r = resolve_with_ids("developer", None, PASSWD, GROUP, Some((501, 20))).unwrap();
+        assert_eq!((r.uid, r.gid), (501, 20));
+        let new = r.create.unwrap();
+        assert!(new.passwd.starts_with("developer:x:501:20:"), "{}", new.passwd);
+        assert_eq!(new.group, "developer:x:20:\n");
+        // An existing user keeps its ids.
+        let r = resolve_with_ids("node", None, PASSWD, GROUP, Some((501, 20))).unwrap();
+        assert_eq!((r.uid, r.gid), (1000, 1000));
+        assert!(r.create.is_none());
     }
 }

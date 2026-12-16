@@ -679,13 +679,11 @@ fn snapshot_create(
     if !dir.exists() {
         return send(writer, &Response::Error(not_found(&name)));
     }
-    // Windows: the sandbox's writes live on its disk (`rw.ext4`); flush the
-    // guest's page cache first so a running sandbox's disk is consistent on
-    // the host (best effort; a stopped one has no channel).
-    #[cfg(windows)]
+    // Disk mode: the sandbox's writes live on its disk (`rw.ext4`); flush
+    // the guest's page cache first so a running sandbox's disk is consistent
+    // on the host (best effort; a stopped one has no channel).
     let exec_sock = dir.join("exec.sock");
-    #[cfg(windows)]
-    if exec_sock.exists() {
+    if dir.join("rw.ext4").exists() && exec_sock.exists() {
         let client = runtime::exec::ExecClient::new(&exec_sock)
             .with_io_timeout(std::time::Duration::from_secs(10));
         let _ = client.exec("sync", &[]);

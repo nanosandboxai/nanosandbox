@@ -1,5 +1,8 @@
 //! Sandbox configuration
 
+#[cfg(unix)]
+pub mod patch;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -696,6 +699,12 @@ pub struct RootfsConfig {
     pub format: Option<String>,
     #[serde(default)]
     pub read_only: bool,
+    /// Disk mode: `path` is the image's shared read-only ext4 base, and the
+    /// guest stacks the sandbox's own writable disk over it with overlayfs
+    /// (`exec-agent boot`). Set by the runtime for OCI images; a user's own
+    /// `disk_image` root leaves it false and boots the disk as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overlay: bool,
 }
 
 /// A pre-boot rootfs patch applied host-side before boot.

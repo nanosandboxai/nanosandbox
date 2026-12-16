@@ -155,6 +155,20 @@ struct MountPlan {
     readonly: bool,
 }
 
+/// The guest device of a `disk` mount: its `source` when that is a guest
+/// device path, else the virtio-blk disk whose serial is its `tag` (the
+/// host's block id; device letters follow the attach order).
+fn disk_source(plan: &MountPlan) -> Result<String, String> {
+    match (plan.source.as_deref(), plan.tag.as_deref()) {
+        (Some(src), _) if src.starts_with("/dev/") => Ok(src.to_string()),
+        (_, Some(tag)) => {
+            boot::resolve_device(&format!("serial:{tag}"), std::path::Path::new("/sys/block"))
+        }
+        (Some(src), None) => Ok(src.to_string()),
+        (None, None) => Err(format!("disk mount {} has no source", plan.target)),
+    }
+}
+
 fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
     if plan.kind == "file" {
         // A file is bind-mounted over a file: create an empty one to cover.
@@ -194,7 +208,7 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
             libc::MS_BIND,
         ),
         "disk" => (
-            plan.source.clone().unwrap_or_default(),
+            disk_source(plan)?,
             plan.fstype.clone().unwrap_or_else(|| "auto".to_string()),
             0u64,
         ),

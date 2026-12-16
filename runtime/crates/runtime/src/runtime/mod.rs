@@ -10,6 +10,7 @@
 //! The runtime is a pure VM engine. Gateway communication, SSH setup, and
 //! orchestration logic belong in the sandbox layer.
 
+mod disk_boot;
 pub mod driver;
 pub mod sandbox;
 pub mod validation;

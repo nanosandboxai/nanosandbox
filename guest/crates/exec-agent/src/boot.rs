@@ -23,7 +23,9 @@
 //!    `exec`s the workload as the workload user, so the workload's exit code
 //!    is the VM's exit code.
 //!
-//! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR]] [--port N] [-- CMD ARGS...]`
+//! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR] [--create-ids UID:GID]] [--port N] [-- CMD ARGS...]`
+//!
+//! `DEV` is a device path or `serial:<id>` (see [`resolve_device`]).
 
 /// Parsed `boot` arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -34,11 +36,25 @@ pub struct BootArgs {
     pub user: Option<String>,
     pub home: Option<String>,
     pub port: Option<u32>,
+    /// `uid:gid` for a user `--user` names that the image does not ship.
+    pub create_ids: Option<(u32, u32)>,
     pub command: Vec<String>,
 }
 
+/// The workload as a JSON array of strings, when the host passes it in
+/// the boot env file rather than after `--` (macOS/Linux: libkrun's guest
+/// init gets its argv from the kernel command line).
+pub const COMMAND_ENV: &str = "NANOSB_BOOT_COMMAND";
+
 /// Parse the arguments after `boot`.
+#[cfg(test)]
 pub fn parse(args: &[String]) -> Result<BootArgs, String> {
+    parse_with(args, None)
+}
+
+/// [`parse`], taking the workload from `env_command` (the JSON of
+/// [`COMMAND_ENV`]) when the arguments carry none.
+pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs, String> {
     let mut out = BootArgs::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -53,6 +69,13 @@ pub fn parse(args: &[String]) -> Result<BootArgs, String> {
             "--workdir" => out.workdir = Some(value("--workdir")?),
             "--user" => out.user = Some(value("--user")?),
             "--home" => out.home = Some(value("--home")?),
+            "--create-ids" => {
+                let v = value("--create-ids")?;
+                let ids = v
+                    .split_once(':')
+                    .and_then(|(u, g)| Some((u.parse().ok()?, g.parse().ok()?)));
+                out.create_ids = Some(ids.ok_or_else(|| format!("bad --create-ids {v:?}"))?);
+            }
             "--port" => {
                 let v = value("--port")?;
                 out.port = Some(v.parse().map_err(|_| format!("bad --port {v:?}"))?);
@@ -67,11 +90,46 @@ pub fn parse(args: &[String]) -> Result<BootArgs, String> {
     if out.lower.is_some() != out.rw.is_some() {
         return Err("--lower and --rw go together".into());
     }
+    if out.command.is_empty() {
+        if let Some(json) = env_command.filter(|j| !j.trim().is_empty()) {
+            out.command = serde_json::from_str(json)
+                .map_err(|e| format!("{COMMAND_ENV}: {e}"))?;
+        }
+    }
     if out.port.is_none() && out.command.is_empty() {
         return Err("nothing to run: give --port and/or a command".into());
     }
     Ok(out)
 }
+
+/// Resolve a `--lower`/`--rw` device. `serial:<id>` names the virtio-blk
+/// disk whose serial (the host's block id) is `<id>`, found under
+/// `sys_block` (`/sys/block`): the device letters depend on the order the
+/// host attached its disks, the serial does not. Anything else is a path.
+pub fn resolve_device(spec: &str, sys_block: &std::path::Path) -> Result<String, String> {
+    let Some(id) = spec.strip_prefix("serial:") else {
+        return Ok(spec.to_string());
+    };
+    let entries =
+        std::fs::read_dir(sys_block).map_err(|e| format!("list {}: {e}", sys_block.display()))?;
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    for name in names {
+        let serial = sys_block.join(&name).join("serial");
+        if std::fs::read_to_string(&serial).is_ok_and(|s| s.trim_end_matches(['\0', '\n', ' ']) == id) {
+            return Ok(format!("/dev/{name}"));
+        }
+    }
+    Err(format!("no disk with serial {id:?}"))
+}
+
+/// Rootfs patches for a disk-mode root (JSON list of `RootfsPatchConfig`).
+pub const PATCHES_ENV: &str = "NANOSB_PATCHES";
+/// Named scripts for a disk-mode root (JSON object `name -> content`).
+pub const SCRIPTS_ENV: &str = "NANOSB_SCRIPTS";
 
 /// Exit code when the root cannot be set up (nothing of the workload ran).
 pub const EXIT_SETUP_FAILED: i32 = 125;
@@ -140,7 +198,7 @@ pub use linux::main;
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{parse, BootArgs, EXIT_SETUP_FAILED};
+    use super::{BootArgs, EXIT_SETUP_FAILED};
     use crate::diag;
     use std::ffi::CString;
     use std::io;
@@ -267,7 +325,34 @@ mod linux {
                 }
             }
         }
+        apply_patches(ROOT)?;
         switch_root()
+    }
+
+    /// The rootfs patches the host passed (`NANOSB_PATCHES`, staged sources
+    /// still reachable under the boot root), applied to the merged root
+    /// before it becomes `/`. They run on every boot over the persistent
+    /// writable disk, so a `Remove` of a path already gone succeeds.
+    fn apply_patches(root: &str) -> Result<(), String> {
+        let Ok(json) = std::env::var(super::PATCHES_ENV) else {
+            return Ok(());
+        };
+        let patches: Vec<runtime_config::RootfsPatchConfig> =
+            serde_json::from_str(&json).map_err(|e| format!("{}: {e}", super::PATCHES_ENV))?;
+        runtime_config::patch::apply(std::path::Path::new(root), &patches, true)
+            .map_err(|e| format!("rootfs patches: {e}"))
+    }
+
+    /// The named scripts (`NANOSB_SCRIPTS`), written to
+    /// `/.nanosb/scripts/<name>` in the guest's tmpfs.
+    fn write_scripts() -> Result<(), String> {
+        let Ok(json) = std::env::var(super::SCRIPTS_ENV) else {
+            return Ok(());
+        };
+        let scripts: std::collections::HashMap<String, String> =
+            serde_json::from_str(&json).map_err(|e| format!("{}: {e}", super::SCRIPTS_ENV))?;
+        runtime_config::patch::write_scripts(std::path::Path::new("/"), &scripts)
+            .map_err(|e| format!("scripts: {e}"))
     }
 
     /// Make ROOT the root: move it over `/` (as switch_root does) and chroot
@@ -327,13 +412,23 @@ mod linux {
     /// read by `process::apply_workload_user`), create the home and set the
     /// environment the Unix host sets for the guest (`USER`, `LOGNAME`,
     /// `KRUN_HOME`; `HOME` is the workload's own).
-    fn setup_user(spec: &str, home: Option<&str>) -> Result<Option<WorkloadUser>, String> {
-        use exec_agent::guest_user::{append_line, is_root, resolve};
+    fn setup_user(
+        spec: &str,
+        home: Option<&str>,
+        ids: Option<(u32, u32)>,
+    ) -> Result<Option<WorkloadUser>, String> {
+        use exec_agent::guest_user::{append_line, is_root, resolve_with_ids};
         if is_root(Some(spec)) {
             return Ok(None);
         }
         let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-        let r = resolve(spec, home, &read("/etc/passwd"), &read("/etc/group"))?;
+        let r = resolve_with_ids(
+            spec,
+            home,
+            &read("/etc/passwd"),
+            &read("/etc/group"),
+            ids,
+        )?;
         if let Some(new) = &r.create {
             let _ = mkdir_p("/etc");
             let write = |p: &str, line: &str| {
@@ -522,11 +617,15 @@ mod linux {
 
     fn setup(a: &BootArgs) -> Result<Setup, String> {
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
-            overlay_root(lower, rw)?;
+            let sys = std::path::Path::new("/sys/block");
+            let lower = super::resolve_device(lower, sys)?;
+            let rw = super::resolve_device(rw, sys)?;
+            overlay_root(&lower, &rw)?;
             runtime_dir();
+            write_scripts()?;
         }
         let user = match &a.user {
-            Some(spec) => setup_user(spec, a.home.as_deref())?,
+            Some(spec) => setup_user(spec, a.home.as_deref(), a.create_ids)?,
             None => None,
         };
         enter_workdir(a.workdir.as_deref(), user.as_ref());
@@ -543,7 +642,9 @@ mod linux {
 
     /// Entry point of `exec-agent boot`. Never returns.
     pub fn main(args: &[String]) -> ! {
-        let a = match parse(args) {
+        let env_command = std::env::var(super::COMMAND_ENV).ok();
+        std::env::remove_var(super::COMMAND_ENV);
+        let a = match super::parse_with(args, env_command.as_deref()) {
             Ok(a) => a,
             Err(e) => {
                 diag(&format!("exec-agent boot: {e}"));
@@ -696,12 +797,48 @@ mod tests {
     }
 
     #[test]
+    fn devices_resolve_by_serial() {
+        let dir = std::env::temp_dir().join(format!("sysblock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, serial) in [("vda", "disk0\n"), ("vdb", "nsb-base"), ("vdc", "nsb-rw\0\0")] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("serial"), serial).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("loop0")).unwrap();
+        assert_eq!(resolve_device("serial:nsb-base", &dir).unwrap(), "/dev/vdb");
+        assert_eq!(resolve_device("serial:nsb-rw", &dir).unwrap(), "/dev/vdc");
+        assert_eq!(resolve_device("serial:disk0", &dir).unwrap(), "/dev/vda");
+        assert!(resolve_device("serial:nope", &dir).is_err());
+        assert_eq!(resolve_device("/dev/vdb", &dir).unwrap(), "/dev/vdb");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn dns_servers_become_resolv_conf() {
         assert_eq!(
             resolv_conf("1.1.1.1, 9.9.9.9"),
             "nameserver 1.1.1.1\nnameserver 9.9.9.9\n"
         );
         assert_eq!(resolv_conf(" "), "");
+    }
+
+    #[test]
+    fn command_from_the_env() {
+        let a = parse_with(&s(&["--port", "1"]), Some(r#"["sh","-c","exit 7"]"#)).unwrap();
+        assert_eq!(a.command, s(&["sh", "-c", "exit 7"]));
+        let a = parse_with(&s(&[]), Some(r#"["true"]"#)).unwrap();
+        assert_eq!(a.command, s(&["true"]));
+        // Arguments win over the env.
+        let a = parse_with(&s(&["--", "id"]), Some(r#"["true"]"#)).unwrap();
+        assert_eq!(a.command, s(&["id"]));
+        assert!(parse_with(&s(&[]), Some("not json")).is_err());
+    }
+
+    #[test]
+    fn parses_create_ids() {
+        let a = parse(&s(&["--user", "dev", "--create-ids", "501:20", "--port", "1"])).unwrap();
+        assert_eq!(a.create_ids, Some((501, 20)));
+        assert!(parse(&s(&["--create-ids", "501", "--port", "1"])).is_err());
     }
 
     #[test]

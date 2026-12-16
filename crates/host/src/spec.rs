@@ -233,6 +233,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             fstype: rootfs.fstype.clone(),
             format: rootfs.format.clone(),
             read_only: rootfs.read_only,
+            overlay: false,
         });
     }
     config.patches = spec.patches.iter().map(rootfs_patch_to_config).collect();

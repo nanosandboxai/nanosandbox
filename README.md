@@ -329,11 +329,21 @@ overridable via the `NANOSB_*` environment variables above.
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
   cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
-- The `disk` quota counts allocated bytes in the sandbox dir (and image
-  bundle), not apparent file sizes. With Docker enabled, the sparse
-  `docker-data.img` counts only what the in-VM daemon has written (images,
-  containers, volumes), so its 20 GiB apparent size does not trip the quota,
-  but Docker usage does count toward it.
+- **Disk mode** (default for images on every OS): a sandbox boots from the
+  image's shared read-only ext4 disk with its own writable ext4 disk stacked
+  over it (overlayfs in the guest). The writable disk's size is the `disk`
+  quota (16 GiB when unset), so a write past it fails in the guest with
+  `No space left on device`. The disk is sparse (it uses host space only for
+  what was written), lives in the sandbox dir (stop/start keeps it,
+  `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
+  `disk` quota recreates its writable disk. `NANOSB_OCI_ROOTFS=dir` (macOS,
+  Linux) boots from an extracted directory instead.
+- The host-side check (every 30 s) counts allocated bytes in the sandbox dir
+  (and image bundle), not apparent file sizes, and leaves out the writable
+  disk. With an extracted directory root it is what enforces `disk`. With
+  Docker enabled, the sparse `docker-data.img` counts only what the in-VM
+  daemon has written (images, containers, volumes), so its 20 GiB apparent
+  size does not trip the quota, but Docker usage does count toward it.
 
 Full details: <https://nanosandboxai.github.io/docs/architecture/resource-management>.
 
