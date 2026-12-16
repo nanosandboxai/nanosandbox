@@ -16,6 +16,8 @@ members = [
     "crates/host",
     # OS-specific code behind one seam (local IPC, ...).
     "crates/platform",
+    # ext4 disk images built in user space (disk mode).
+    "crates/ext4",
     # Language SDKs.
     "sdk/rust",
 ]

@@ -2336,16 +2336,15 @@ dependencies = [
 
 [[package]]
 name = "nanosb-ext4"
-version = "0.1.0"
-source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
+version = "0.3.0"
 dependencies = [
  "flate2",
+ "nanosb-platform",
  "ruzstd",
  "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

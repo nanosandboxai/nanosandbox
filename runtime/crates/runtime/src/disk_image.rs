@@ -1,7 +1,10 @@
 //! Disk-image root filesystems (WIN-29, WIN-30).
 //!
-//! On Windows a Linux root cannot live as files on NTFS, so every OCI image
-//! boots from an ext4 disk image instead of an extracted directory:
+//! In disk mode an OCI image boots from ext4 disk images instead of an
+//! extracted directory. Windows always uses it (a Linux root cannot live as
+//! files on NTFS); macOS and Linux use it for OCI sandboxes too, so the disk
+//! quota is a hard limit (the writable disk's size) and snapshots copy one
+//! file:
 //!
 //! - **base** (WIN-29): one read-only ext4 image per OCI image config digest,
 //!   built in user space from the cached layer blobs with `nanosb-ext4` and
@@ -12,8 +15,7 @@
 //!   never touch the base. Deleting it resets the sandbox root
 //!   (`fresh_rootfs`).
 //!
-//! The pure parts (paths, sizing) are tested everywhere; building needs
-//! `nanosb-ext4`, a Windows-only dependency.
+//! Images are built with `nanosb-ext4`, in user space on every host OS.
 
 use std::path::{Path, PathBuf};
 
@@ -70,7 +72,6 @@ pub fn writable_disk_bytes(quota_mb: u64) -> u64 {
     mb << 20
 }
 
-#[cfg(windows)]
 pub use build::{
     build_base_image, create_boot_disk, create_writable_disk, make_spare_writable_disk,
     take_spare_writable_disk,
@@ -85,14 +86,11 @@ pub fn spare_writable_disk_path(dir: &Path, bytes: u64) -> PathBuf {
 }
 
 /// Copy a sandbox disk, keeping it sparse (snapshots, WIN-31).
-#[cfg(windows)]
 pub use nanosb_ext4::copy_sparse as copy_disk;
 
 /// The allocated ranges of a sandbox disk (snapshot hashing, WIN-31).
-#[cfg(windows)]
 pub use nanosb_ext4::data_ranges as disk_data_ranges;
 
-#[cfg(windows)]
 mod build {
     use super::*;
     use crate::error::{Error, Result};
