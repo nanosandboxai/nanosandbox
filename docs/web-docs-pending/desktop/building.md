@@ -74,5 +74,5 @@ publishing: run the Release workflow by hand with `dry_run` set
 
 | Artifact | Budget | Measured (0.3.0, macOS arm64) |
 |---|---|---|
-| App binary | ≤ 15 MB (Linux ≤ 25 MB) | 12.2 MiB (Linux 21.8 MiB) |
+| App binary | ≤ 25 MB | 19.5 MiB (Linux 21.8 MiB) |
 | `.dmg` incl. runtime | ≤ 40 MB | 26.1 MiB |

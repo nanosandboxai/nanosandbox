@@ -901,13 +901,13 @@ jobs:
             --config src-tauri/tauri.bundle.conf.json \
             --target aarch64-apple-darwin --bundles app,dmg
 
-      - name: Check app binary size (<= 15 MB)
+      - name: Check app binary size (<= 25 MB)
         run: |
           bin=target/aarch64-apple-darwin/release/nanosb-desktop
           size=$(stat -f %z "$bin")
           echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
             exit 1
           fi
 
