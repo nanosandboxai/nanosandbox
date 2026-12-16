@@ -33,7 +33,8 @@
 .EXAMPLE
   pwsh scripts/release/windows/package.ps1 -Version 0.3.0 -Nanosb target\release\nanosb.exe `
     -Runtime target\release\nanosb-runtime.exe -Setup win\target\release\nanosb-win-setup.exe `
-    -ExecAgent exec-agent-x86_64 -DepsZip deps-windows-amd64.zip -InstallerDir win\install -OutDir dist
+    -ExecAgent exec-agent-x86_64 -DepsZip deps-windows-amd64.zip -InstallerDir win\install -OutDir dist `
+    -PeCheck win\deps\check-pe-imports.ps1
 #>
 [CmdletBinding()]
 param(
@@ -45,6 +46,9 @@ param(
   [Parameter(Mandatory)] [string]$DepsZip,
   [Parameter(Mandatory)] [string]$InstallerDir,
   [Parameter(Mandatory)] [string]$OutDir,
+  # nanosanbox-win deps/check-pe-imports.ps1: refuses a binary that needs the
+  # Visual C++ Redistributable, which a clean Windows does not have.
+  [Parameter(Mandatory)] [string]$PeCheck,
   # Recorded in BUILDINFO.txt.
   [string]$Commit = $env:GITHUB_SHA,
   [string]$DepsSource = ''
@@ -54,7 +58,7 @@ Set-StrictMode -Version Latest
 $ProgressPreference = 'SilentlyContinue'
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..\..')
-foreach ($f in @($Nanosb, $Runtime, $Setup, $ExecAgent, $DepsZip,
+foreach ($f in @($Nanosb, $Runtime, $Setup, $ExecAgent, $DepsZip, $PeCheck,
     (Join-Path $InstallerDir 'install.ps1'), (Join-Path $InstallerDir 'uninstall.ps1'))) {
   if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw "missing $f" }
 }
@@ -91,6 +95,7 @@ try {
   Copy-Item -LiteralPath $Setup -Destination (Join-Path $bin 'nanosb-win-setup.exe')
   Copy-Item -LiteralPath $ExecAgent -Destination (Join-Path $bin 'exec-agent')
   foreach ($f in $depFiles) { Copy-Item -LiteralPath (Join-Path $depsBin $f) -Destination $bin }
+  & $PeCheck -Path (Get-ChildItem -File -LiteralPath $bin).FullName
   Copy-Item -Recurse -LiteralPath (Join-Path $deps 'licenses') -Destination (Join-Path $stage 'licenses')
   Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE')
   foreach ($s in 'install.ps1', 'uninstall.ps1') {

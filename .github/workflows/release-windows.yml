@@ -186,6 +186,7 @@ jobs:
             -Nanosb target/release/nanosb.exe -Runtime target/release/nanosb-runtime.exe `
             -Setup _win/target/release/nanosb-win-setup.exe -ExecAgent _agent/exec-agent-x86_64 `
             -DepsZip _deps/deps-windows-amd64.zip -InstallerDir _win/install -OutDir dist `
+            -PeCheck _win/deps/check-pe-imports.ps1 `
             -DepsSource $src
           Get-ChildItem dist | Format-Table Name, Length
 
