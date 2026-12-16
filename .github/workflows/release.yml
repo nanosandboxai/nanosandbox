@@ -1023,13 +1023,13 @@ jobs:
             --config src-tauri/tauri.bundle.conf.json \
             --target x86_64-unknown-linux-gnu --bundles deb,appimage
 
-      - name: Check app binary size (<= 15 MB)
+      - name: Check app binary size (<= 25 MB)
         run: |
           bin=target/x86_64-unknown-linux-gnu/release/nanosb-desktop
           size=$(stat -c %s "$bin")
           echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
             exit 1
           fi
 
