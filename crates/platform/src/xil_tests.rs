@@ -41,6 +41,8 @@ const SE_GROUP_INTEGRITY: u32 = 0x20;
 const LOW: u32 = 0x1000;
 const MEDIUM: u32 = 0x2000;
 const HIGH: u32 = 0x3000;
+/// `SECURITY_MANDATORY_SYSTEM_RID`: a service or `LocalSystem`.
+const SYSTEM: u32 = 0x4000;
 
 // Child exit codes.
 const OK: u32 = 0;
@@ -299,6 +301,16 @@ fn cross_integrity_connect() {
             }
             ping(&path2).expect("High client vs Medium server");
             assert_eq!(child.join().unwrap(), OK, "Medium server child");
+        }
+        SYSTEM => {
+            // The cases are a user's own processes at different levels; a
+            // SYSTEM token lowered to Low/Medium is still LocalSystem, not a
+            // user, so they do not apply. The Windows VM runs this suite
+            // `--as user` (Medium) and `--as admin` (High).
+            eprintln!(
+                "cross_integrity_connect: running as SYSTEM integrity; \
+                 run it as a user (Medium) or an elevated user (High)"
+            );
         }
         other => panic!("unsupported test integrity level {other:#x}"),
     }
