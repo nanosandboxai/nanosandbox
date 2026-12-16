@@ -47,11 +47,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
   WIN_REPO: nanosandboxai/nanosanbox-win
-  # deps-windows-amd64.zip: release-deps.yml run 49609004981 on nanosanbox-win
-  # 02862d3 (== the crates' rev). Its artifact expires 2027-03-15.
-  WIN_DEPS_RUN_ID: '49609004981'
+  # deps-windows-amd64.zip: release-deps.yml run 49757329198 on nanosanbox-win
+  # c19b913 (== the crates' rev). Its artifact expires 2027-03-16.
+  WIN_DEPS_RUN_ID: '49757329198'
   WIN_DEPS_RELEASE: ''
-  WIN_DEPS_SHA256: '4efe31728f03db1ad7df8e9a2f0c26cc1cbbe03f65edc4aea87da9c81da36944'
+  WIN_DEPS_SHA256: 'c0ce482251d58ee3a35045029650210ab08a76f5b6f1b7ed6e25e6aa4852c7c2'
 
 permissions:
   contents: read

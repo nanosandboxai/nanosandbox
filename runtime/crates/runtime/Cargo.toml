@@ -60,10 +60,10 @@ libc = "0.2"
 # Windows backend (WHP microVM, gvproxy sidecar, ext4 rootfs builder) from the
 # nanosanbox-win repo, pinned by commit.
 [target.'cfg(windows)'.dependencies]
-nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "02862d34256a8648baf377a459c1ca3e91033117" }
-nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "02862d34256a8648baf377a459c1ca3e91033117" }
-nanosb-ext4 = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "02862d34256a8648baf377a459c1ca3e91033117" }
-nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "02862d34256a8648baf377a459c1ca3e91033117" }
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "c19b9130791d5b6efee44086619eb2ef96293873" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "c19b9130791d5b6efee44086619eb2ef96293873" }
+nanosb-ext4 = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "c19b9130791d5b6efee44086619eb2ef96293873" }
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "c19b9130791d5b6efee44086619eb2ef96293873" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"
