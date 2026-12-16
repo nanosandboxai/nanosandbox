@@ -2271,43 +2271,16 @@ mod cli {
     }
 
     async fn cmd_doctor(format: OutputFormat) -> anyhow::Result<()> {
-        use nanosb_host::doctor::{self, RealProbe, Search, Status};
+        use nanosb_host::doctor::{self, RealProbe, Search};
 
-        // The checks the desktop app's startup screen runs too
-        // (`nanosb_host::doctor`): this computer, then the runtime files
-        // where the runtime looks for them (`NANOSB_RUNTIME_DIR` when set).
+        // The checks the desktop app's startup screen and the TUI's
+        // pre-launch check run too (`nanosb_host::doctor`): this computer,
+        // then the runtime files where the runtime looks for them
+        // (`NANOSB_RUNTIME_DIR` when set), then this program's entitlement.
         let home = nanosb_host::supervisor::nanosb_home();
         let search = Search::from_env();
-        let mut checks = doctor::host_checks(&RealProbe);
-        checks.push(doctor::firmware(&home, &search));
-        checks.push(doctor::gvproxy(&home, &search));
-        // Only interactive sandboxes need the exec agent: a warning here.
-        let mut agent = doctor::exec_agent(&home, &search);
-        if agent.status == Status::Fail {
-            agent.status = Status::Warn;
-            agent.message = format!("{} Interactive sandboxes need it.", agent.message);
-        }
-        checks.push(agent);
-        // This program runs each sandbox's VM: without the entitlement no
-        // sandbox boots (a warning, so an unsigned dev build still reports).
-        if let Ok(exe) = std::env::current_exe() {
-            let plist = search
-                .runtime_dir
-                .clone()
-                .unwrap_or_else(|| home.clone())
-                .join("entitlements.plist");
-            if let Some(mut c) = doctor::entitlement(&exe, &plist, &RealProbe) {
-                if c.status == Status::Fail {
-                    c.status = Status::Warn;
-                }
-                checks.push(c);
-            }
-        }
-        for c in &mut checks {
-            if c.status == Status::Fail && c.fix.is_none() && c.command.is_none() {
-                c.command = Some("bash <(curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.sh)".into());
-            }
-        }
+        let exe = std::env::current_exe().ok();
+        let checks = doctor::cli_checks(&home, &search, &RealProbe, exe.as_deref());
 
         // The CLI and the desktop app are separate installations sharing
         // $NANOSB_HOME's data; say when one is too old to share it safely.

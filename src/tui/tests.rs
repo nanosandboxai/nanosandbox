@@ -15,7 +15,7 @@ use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
 use super::run::{
     booting_message, detect_agent_type_from_image, handle_command, handle_event, plan_reconnect,
-    resolve_agent_configs, spawn_supervisor_panel, ReconnectPlan,
+    prelaunch_report, resolve_agent_configs, spawn_supervisor_panel, ReconnectPlan,
 };
 use super::terminal::PanelTerminal;
 use super::theme::ThemeName;
@@ -3467,5 +3467,87 @@ mod interactive_exec_wiring {
         assert_eq!(o.env.get("COLORFGBG").map(String::as_str), Some("15;0"));
         let z = pty_exec_options(0, 0);
         assert_eq!((z.cols, z.rows), (1, 1));
+    }
+}
+
+// ─── Pre-launch check (`run_tui`, the same checks as `nanosb doctor`) ───
+
+mod prelaunch {
+    use super::prelaunch_report;
+    use nanosb_host::doctor::{Check, Status};
+
+    fn check(id: &str, name: &str, status: Status, msg: &str) -> Check {
+        Check {
+            id: id.into(),
+            name: name.into(),
+            status,
+            message: msg.into(),
+            fix: None,
+            command: None,
+        }
+    }
+
+    #[test]
+    fn all_ok_starts_the_tui() {
+        let checks = vec![
+            check("platform", "Platform", Status::Ok, "macOS 15.2 · arm64"),
+            check(
+                "libkrunfw",
+                "VM firmware",
+                Status::Ok,
+                "found (/x/libkrunfw.5.dylib)",
+            ),
+        ];
+        let (lines, ok) = prelaunch_report(&checks);
+        assert!(ok);
+        assert_eq!(lines[0], "  [v] Platform: macOS 15.2 · arm64");
+        assert_eq!(lines[1], "  [v] VM firmware: found (/x/libkrunfw.5.dylib)");
+        assert_eq!(lines.last().unwrap(), "Ready. Starting TUI...");
+    }
+
+    #[test]
+    fn a_warning_shows_its_fix_and_still_starts() {
+        let mut gv = check(
+            "gvproxy",
+            "Network helper",
+            Status::Warn,
+            "gvproxy not found.",
+        );
+        gv.fix = Some("Install it.".into());
+        gv.command = Some("install-deps.sh".into());
+        let (lines, ok) = prelaunch_report(&[gv]);
+        assert!(ok);
+        assert_eq!(
+            &lines[..3],
+            [
+                "  [!] Network helper: gvproxy not found.",
+                "      Fix: Install it.",
+                "      install-deps.sh"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_check_stops_the_launch_and_points_at_doctor() {
+        let mut kvm = check("kvm", "KVM", Status::Fail, "You cannot use /dev/kvm.");
+        kvm.command = Some("sudo usermod -aG kvm $USER".into());
+        let ok_row = check("platform", "Platform", Status::Ok, "Linux 6.8 · x86_64");
+        let (lines, ok) = prelaunch_report(&[ok_row, kvm]);
+        assert!(!ok);
+        assert!(lines.contains(&"  [x] KVM: You cannot use /dev/kvm.".to_string()));
+        assert!(lines.contains(&"      sudo usermod -aG kvm $USER".to_string()));
+        assert!(!lines.iter().any(|l| l.contains("Starting TUI")));
+        assert_eq!(
+            lines.last().unwrap(),
+            "Run 'nanosb doctor' for full details."
+        );
+    }
+
+    #[test]
+    fn an_ok_check_never_prints_a_fix() {
+        let mut c = check("platform", "Platform", Status::Ok, "ok");
+        c.fix = Some("never shown".into());
+        let (lines, _) = prelaunch_report(&[c]);
+        assert!(!lines.iter().any(|l| l.contains("never shown")));
     }
 }

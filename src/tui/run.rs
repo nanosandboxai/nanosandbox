@@ -151,23 +151,28 @@ pub async fn run_tui(
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off"))
         .try_init();
 
-    // Validate runtime prerequisites before launching TUI.
+    // The same checks as `nanosb doctor` and the desktop's startup screen
+    // (`nanosb_host::doctor::cli_checks`), before the alternate screen.
     println!("\nChecking runtime prerequisites...\n");
-    let validation = sandbox::validation::validate_runtime_prerequisites_detailed().await;
-
-    print_validation_results(&validation);
-
-    if !validation.is_ok() {
-        println!("\nCannot start TUI. Fix the errors above.");
-        #[cfg(target_os = "macos")]
-        println!("Run './scripts/install/macos.sh' to install dependencies.");
-        #[cfg(target_os = "linux")]
-        println!("Run './scripts/install/linux.sh' to install dependencies.");
-        println!("Run 'nanosb doctor' for full details.");
+    let checks = {
+        use nanosb_host::doctor::{cli_checks, RealProbe, Search};
+        let exe = std::env::current_exe().ok();
+        cli_checks(
+            &nanosb_host::supervisor::nanosb_home(),
+            &Search::from_env(),
+            &RealProbe,
+            exe.as_deref(),
+        )
+    };
+    let (lines, ok) = prelaunch_report(&checks);
+    for line in &lines {
+        println!("{line}");
+    }
+    if !ok {
         anyhow::bail!("Runtime prerequisites not met.");
     }
 
-    println!("\nReady. Starting TUI...\n");
+    println!();
     // Brief pause so the user can see the results
     tokio::time::sleep(Duration::from_millis(800)).await;
 
@@ -1431,46 +1436,39 @@ pub async fn handle_event(
     }
 }
 
-/// Print validation results as a checklist.
-fn print_validation_results(validation: &sandbox::validation::ValidationResult) {
-    for err in &validation.errors {
-        println!("  [x] {}: {}", err.check, err.message);
-        if let Some(ref hint) = err.fix_hint {
-            println!("      Fix: {}", hint);
-        }
-    }
-    for warning in &validation.warnings {
-        println!("  [!] {}", warning);
-    }
-
-    // Show passed checks
-    #[cfg(target_os = "macos")]
-    {
-        let checks = [
-            "Architecture",
-            "libkrun Library",
-            "Hypervisor.framework",
-            "gvproxy",
-        ];
-        for name in &checks {
-            let failed = validation.errors.iter().any(|e| e.check == *name);
-            let warned = validation.warnings.iter().any(|w| w.contains(name));
-            if !failed && !warned {
-                println!("  [v] {}", name);
+/// The TUI's pre-launch checklist from [`nanosb_host::doctor::cli_checks`]:
+/// one line per check (`[v]` ok, `[!]` warning, `[x]` failed), a failed or
+/// warned check's fix and command under it, then the verdict. `true` when
+/// the TUI may start (no check failed; warnings are fine).
+pub(crate) fn prelaunch_report(checks: &[nanosb_host::doctor::Check]) -> (Vec<String>, bool) {
+    use nanosb_host::doctor::Status;
+    let mut lines = Vec::new();
+    for c in checks {
+        let mark = match c.status {
+            Status::Ok => "[v]",
+            Status::Warn => "[!]",
+            Status::Fail => "[x]",
+        };
+        lines.push(format!("  {mark} {}: {}", c.name, c.message));
+        if c.status != Status::Ok {
+            if let Some(fix) = &c.fix {
+                lines.push(format!("      Fix: {fix}"));
+            }
+            if let Some(cmd) = &c.command {
+                lines.push(format!("      {cmd}"));
             }
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        let checks = ["libkrun Library", "KVM Device", "gvproxy"];
-        for name in &checks {
-            let failed = validation.errors.iter().any(|e| e.check == *name);
-            let warned = validation.warnings.iter().any(|w| w.contains(name));
-            if !failed && !warned {
-                println!("  [v] {}", name);
-            }
-        }
+    let ok = nanosb_host::doctor::passed(checks);
+    if ok {
+        lines.push(String::new());
+        lines.push("Ready. Starting TUI...".into());
+    } else {
+        lines.push(String::new());
+        lines.push("Cannot start the TUI: fix the failed checks above.".into());
+        lines.push("Run 'nanosb doctor' for full details.".into());
     }
+    (lines, ok)
 }
 
 /// Tear down a panel's project mount and return what the user should be

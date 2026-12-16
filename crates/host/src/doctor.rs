@@ -498,6 +498,51 @@ pub fn file_checks(nanosb_home: &Path, search: &Search) -> Vec<Check> {
     ]
 }
 
+/// The command a failed check without its own fix points at: the CLI install.
+pub const CLI_INSTALL_COMMAND: &str = "bash <(curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.sh)";
+
+/// The checks of the `nanosb` command (`nanosb doctor` and the TUI's
+/// pre-launch check): [`host_checks`], [`firmware`], [`gvproxy`], the
+/// [`exec_agent`] as a warning (only interactive sandboxes need it), and,
+/// when `exe` is given (the program that runs each sandbox's VM), its
+/// [`entitlement`] as a warning (an unsigned dev build still reports). A
+/// failed check with no fix of its own points at [`CLI_INSTALL_COMMAND`].
+pub fn cli_checks(
+    nanosb_home: &Path,
+    search: &Search,
+    p: &dyn Probe,
+    exe: Option<&Path>,
+) -> Vec<Check> {
+    let mut checks = host_checks(p);
+    checks.push(firmware(nanosb_home, search));
+    checks.push(gvproxy(nanosb_home, search));
+    let mut agent = exec_agent(nanosb_home, search);
+    if agent.status == Status::Fail {
+        agent.status = Status::Warn;
+        agent.message = format!("{} Interactive sandboxes need it.", agent.message);
+    }
+    checks.push(agent);
+    if let Some(exe) = exe {
+        let plist = search
+            .runtime_dir
+            .clone()
+            .unwrap_or_else(|| nanosb_home.to_path_buf())
+            .join("entitlements.plist");
+        if let Some(mut c) = entitlement(exe, &plist, p) {
+            if c.status == Status::Fail {
+                c.status = Status::Warn;
+            }
+            checks.push(c);
+        }
+    }
+    for c in &mut checks {
+        if c.status == Status::Fail && c.fix.is_none() && c.command.is_none() {
+            c.command = Some(CLI_INSTALL_COMMAND.into());
+        }
+    }
+    checks
+}
+
 /// Whether `exe` carries the hypervisor entitlement (macOS only; `None`
 /// elsewhere, and when the signature cannot be read). `plist`: the
 /// entitlements file the fix command signs with.

@@ -270,3 +270,101 @@ fn checks_serialize_with_lowercase_status() {
     assert_eq!(v["id"], "kvm");
     assert_eq!(v["command"], "sudo usermod -aG kvm $USER");
 }
+
+#[test]
+fn cli_checks_list_the_host_the_files_and_the_entitlement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = tmp.path().join("rt");
+    healthy(&rt);
+    let search = Search {
+        runtime_dir: Some(rt.clone()),
+        ..Search::default()
+    };
+    let exe = rt.join("bin/nanosb");
+    let checks = cli_checks(
+        &tmp.path().join("home"),
+        &search,
+        &Fake::default(),
+        Some(&exe),
+    );
+    assert_eq!(
+        ids(&checks),
+        [
+            ("platform", Status::Ok),
+            ("hypervisor", Status::Ok),
+            ("libkrunfw", Status::Ok),
+            ("gvproxy", Status::Ok),
+            ("exec_agent", Status::Ok),
+            ("entitlement", Status::Ok)
+        ]
+    );
+    assert!(passed(&checks));
+    // No program given: no entitlement row.
+    let checks = cli_checks(&tmp.path().join("home"), &search, &Fake::default(), None);
+    assert!(!checks.iter().any(|c| c.id == "entitlement"));
+}
+
+#[test]
+fn cli_checks_warn_for_the_exec_agent_and_the_entitlement_and_fail_for_the_firmware() {
+    let tmp = tempfile::tempdir().unwrap();
+    let rt = tmp.path().join("rt");
+    std::fs::create_dir_all(&rt).unwrap();
+    let search = Search {
+        runtime_dir: Some(rt.clone()),
+        ..Search::default()
+    };
+    let unsigned = Fake {
+        signed: Some(false),
+        ..Fake::default()
+    };
+    let exe = rt.join("bin/nanosb");
+    let checks = cli_checks(&tmp.path().join("home"), &search, &unsigned, Some(&exe));
+    let get = |id: &str| checks.iter().find(|c| c.id == id).unwrap().clone();
+
+    let agent = get("exec_agent");
+    assert_eq!(agent.status, Status::Warn);
+    assert!(agent.message.ends_with("Interactive sandboxes need it."));
+
+    let ent = get("entitlement");
+    assert_eq!(ent.status, Status::Warn);
+    assert_eq!(
+        ent.command.as_deref(),
+        Some(
+            format!(
+                "codesign --force --sign - --entitlements {} {}",
+                rt.join("entitlements.plist").display(),
+                exe.display()
+            )
+            .as_str()
+        ),
+        "the entitlements file of the runtime folder"
+    );
+
+    let fw = get("libkrunfw");
+    assert_eq!(fw.status, Status::Fail);
+    assert!(fw.fix.is_some() || fw.command.is_some());
+    assert!(!passed(&checks));
+    // Every failed check says what to do.
+    for c in checks.iter().filter(|c| c.status == Status::Fail) {
+        assert!(
+            c.fix.is_some() || c.command.is_some(),
+            "{} has no fix",
+            c.id
+        );
+    }
+}
+
+#[test]
+fn cli_checks_point_a_failed_check_without_a_fix_at_the_cli_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let no_hv = Fake {
+        hv: Some(false),
+        ..Fake::default()
+    };
+    let checks = cli_checks(tmp.path(), &Search::default(), &no_hv, None);
+    for c in checks.iter().filter(|c| c.status == Status::Fail) {
+        if c.fix.is_none() {
+            assert_eq!(c.command.as_deref(), Some(CLI_INSTALL_COMMAND), "{}", c.id);
+        }
+    }
+}
