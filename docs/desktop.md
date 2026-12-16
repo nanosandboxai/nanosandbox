@@ -224,10 +224,47 @@ attaches `install-desktop.sh`, `uninstall-desktop.sh` and
 `nanosandbox-desktop-icon.png` (from `desktop/src-tauri/icons/128x128@2x.png`,
 256×256, the Linux menu icon), all listed in `checksums-desktop.sha256`.
 
+**Update bundles and manifest** (plan:
+[`docs/plans/2026-12-16-desktop-and-runtime-updates.md`](plans/2026-12-16-desktop-and-runtime-updates.md)).
+When the repository secret `TAURI_SIGNING_PRIVATE_KEY` is set, both desktop
+jobs add `src-tauri/tauri.updater.conf.json` (`createUpdaterArtifacts`) to the
+build, and `publish-desktop` also attaches the Tauri updater bundles with their
+minisign signatures: `nanosandbox-desktop-darwin-arm64.app.tar.gz` (+ `.sig`)
+and `nanosandbox-desktop-linux-amd64.AppImage.sig` (the AppImage is its own
+update bundle; the `.deb` has none). Then `publish-update-manifest` builds
+`latest.json` with `scripts/desktop/update-manifest.py`, which verifies every
+bundle's signature against `desktop/src-tauri/updater.pub`, refuses
+pre-release versions and skips a version not higher than the one published,
+checks that each bundle URL downloads, and uploads it to the fixed
+`desktop-stable` release (created with `--latest=false`; installed apps poll
+`https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json`).
+Without the secret the release has no update bundles and the manifest is left
+as is (a warning says so). The app does not read the manifest yet (step U2 of
+the plan).
+
+One-time key setup. The updater key is its own minisign key, not the one that
+signs the release checksums (decision D1); keep an offline backup of it and
+its password: a lost key means installed apps can never update in-app again.
+
+```bash
+npm --prefix desktop run tauri -- signer generate -w ~/.tauri/nanosandbox-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/nanosandbox-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD      # the password chosen above
+cp ~/.tauri/nanosandbox-updater.key.pub desktop/src-tauri/updater.pub   # commit it
+```
+
+To pull a bad release, upload the previous version's `latest.json` to
+`desktop-stable` (`gh release upload desktop-stable latest.json --clobber`):
+apps not yet updated stay where they are; apps already on the bad version
+only move on to a higher one, so the fix ships as a new patch release.
+
 **Dry run.** `workflow_dispatch` with `dry_run: true` runs every build job,
 the desktop ones included, from any branch, and skips `publish` and
-`publish-desktop`; the `.dmg`, `.deb` and `.AppImage` stay as the run's
-artifacts (`desktop-darwin-arm64`, `desktop-linux-amd64`, 7 days). A
+`publish-desktop`; the `.dmg`, `.deb` and `.AppImage` (and, with the
+updater key, the update bundles and signatures) stay as the run's
+artifacts (`desktop-darwin-arm64`, `desktop-linux-amd64`, 7 days).
+`publish-update-manifest` still builds and checks `latest.json` and
+publishes nothing. A
 `version` input sets the version (`scripts/set-version.sh`) as a tag would;
 without it a branch run builds the `VERSION` file's version:
 

@@ -433,6 +433,9 @@ jobs:
       - name: Desktop installer tests
         run: bash test/test_desktop_installer.sh
 
+      - name: Desktop update manifest tests
+        run: python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
   agent-image-deps:
     name: Agent image dependency gate
     runs-on: ubuntu-latest

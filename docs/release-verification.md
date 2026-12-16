@@ -37,6 +37,11 @@ Expect:
   `nanosandbox-desktop-linux-amd64.AppImage`, `install-desktop.sh`,
   `uninstall-desktop.sh`, `nanosandbox-desktop-icon.png` and
   `checksums-desktop.sha256` listing all six (see §7)
+- desktop update bundles (only when `TAURI_SIGNING_PRIVATE_KEY` is set):
+  `nanosandbox-desktop-darwin-arm64.app.tar.gz` + `.sig` and
+  `nanosandbox-desktop-linux-amd64.AppImage.sig`; and on the separate
+  `desktop-stable` release, `latest.json` naming this version (stable tags
+  only, see §8)
 
 ## 2. Fresh install on a clean macOS arm64 machine
 
@@ -122,6 +127,9 @@ gh run download <run-id> -n desktop-linux-amd64 -D dry/linux
 Expect every job green, including `build-desktop-macos` and
 `build-desktop-linux` (the desktop installers are best-effort until such a run
 has passed), and `Publish release` / `Attach desktop installers` **skipped**.
+`Desktop update manifest` runs: with the updater key it prints the
+`latest.json` it would publish (every signature verified against
+`desktop/src-tauri/updater.pub`); without the key it warns and builds none.
 Without `version`, a branch run builds the version in the `VERSION` file.
 
 Install the dry-run artifacts with the real installer script on the clean
@@ -143,6 +151,15 @@ After the tag's release has its desktop assets, check the checksums file:
 mkdir rel && cd rel
 gh release download vX.Y.Z -p 'nanosandbox-desktop-*' -p '*-desktop.sh' -p checksums-desktop.sha256
 sha256sum -c checksums-desktop.sha256      # macOS: shasum -a 256 -c checksums-desktop.sha256
+```
+
+With the updater key set, check the update manifest moved to this version and
+points at this release's bundles (a pre-release tag leaves it as is):
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json \
+  | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m["version"]); [print(k, v["url"]) for k, v in m["platforms"].items()]'
+gh release view --json tagName -q .tagName   # GitHub's "latest" is still vX.Y.Z, never desktop-stable or sdk-v*
 ```
 
 **macOS arm64** (a user account that never had Nanosandbox installed):

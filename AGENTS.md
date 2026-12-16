@@ -109,6 +109,9 @@ cargo build -p nanosb-conformance
 # Local PTY smoke harness (launch + /help only — NOT the TUI test suite)
 scripts/tui-smoke.sh
 
+# Desktop update manifest builder (signature checks, no network)
+python3 -m unittest discover -s scripts/desktop -p 'test_*.py'
+
 # Desktop app in dev mode (needs a GUI session; Linux needs the WebKitGTK
 # packages CI installs: libwebkit2gtk-4.1-dev, libsoup-3.0-dev, …). A dev
 # build installs no runtime files: a scratch NANOSB_HOME needs
@@ -259,7 +262,9 @@ Rules:
    (`docs/release-verification.md` §7).
 3. `git tag vX.Y.Z && git push origin vX.Y.Z` — the tag triggers
    `release.yml`, which builds and publishes the release (assets, checksums,
-   install scripts).
+   install scripts). A stable tag also moves the desktop update manifest
+   (`latest.json` on the `desktop-stable` release) when the updater key
+   secret is set; see `docs/desktop.md` (Release).
 4. Verify the published assets and write release notes that summarize the changes
    and call out any breaking change. The desktop installers (`.dmg`, `.deb`,
    `.AppImage`) are attached afterwards by the `publish-desktop` job and are
@@ -445,6 +450,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Host prerequisite checks shared by `nanosb doctor` and the desktop (platform/arch, Hypervisor.framework `kern.hv_support`, `/dev/kvm` present + read/write with the `usermod` command, `libkrunfw`, `gvproxy`, guest exec agent, hypervisor entitlement; `Check {id, name, status ok/warn/fail, message, fix, command}`, `Probe` seam, `Search` honouring `NANOSB_RUNTIME_DIR`; no FFI) | `crates/host/src/doctor.rs` (tests `doctor_tests.rs`), used by `src/main.rs` (`cmd_doctor`, `doctor_results_to_json`: `--format json` adds `checks`) and `desktop/src-tauri/src/preflight.rs` (re-exports `Search`, `Kvm`, the firmware-folder rules) |
 | Desktop bundled runtime (sidecars `nanosb-runtime`/`gvproxy`, resources `runtime/{libs,guest-bin,entitlements.plist}` incl. `libs/libkrunfw.docker-netfilter` when present, installed into the app's own `$NANOSB_HOME/desktop/runtime/<version>/` — staging folder, `installed.json` completion record, rename; a complete folder is left alone; other versions removed only when no sandbox runs and the app's version answers; never writes the CLI's `$NANOSB_HOME/{bin,libs,guest-bin}`) | `scripts/desktop/bundle-sidecars.sh`, `desktop/src-tauri/tauri.bundle.conf.json`, `desktop/src-tauri/entitlements.plist`, `desktop/src-tauri/src/bundled.rs` |
 | Desktop release (installers, signing/notarization secrets, size gates; the `curl \| bash` desktop installer `install-desktop.sh` / `uninstall-desktop.sh` + `nanosandbox-desktop-icon.png`, all in `checksums-desktop.sha256`; `workflow_dispatch` `dry_run` = every build job, no publish) | `.github/workflows/release.yml` (`build-desktop-macos`, `build-desktop-linux`, `publish-desktop`, input `dry_run`), `scripts/desktop/{install,uninstall}-desktop.sh`, `test/test_desktop_installer.sh`, `.github/workflows/ci.yml` (`desktop-frontend`, `desktop-installer`), `docs/desktop.md` (Install, Packaging), `docs/release-verification.md` §7–8 |
+| Desktop update bundles + manifest (secret `TAURI_SIGNING_PRIVATE_KEY` [+ `_PASSWORD`] → `.app.tar.gz` / `.AppImage` `.sig`; `latest.json` on the fixed `desktop-stable` release, signatures verified against the committed public key, stable and higher versions only; SDK releases `--latest=false`) | `.github/workflows/release.yml` (`publish-update-manifest`), `desktop/src-tauri/tauri.updater.conf.json`, `desktop/src-tauri/updater.pub`, `scripts/desktop/update-manifest.py` (+ `test_update_manifest.py`), `.github/workflows/sdk-release.yml`, `docs/desktop.md` (Release), `docs/plans/2026-12-16-desktop-and-runtime-updates.md` |
 | Desktop persistence + launch reconcile (`$NANOSB_HOME/desktop/workspace.json` v1, restore, orphan-clone teardown rules) | `desktop/src-tauri/src/{persist,reconcile}.rs`, `docs/desktop.md` |
 | Desktop docs (architecture, keymap, budgets, limitations) and pending web-docs pages | `docs/desktop.md`, `docs/web-docs-pending/desktop/` |
 | Desktop terminal fast path (exec-pty → coalescing bridge → xterm.js; pane command `<sandbox_dir>/desktop-pane.json`, else `/bin/sh -l`; every open starts it anew, `PtyHandle.agent` names the agent, and the pane shows "Starting <agent>" over the terminal until it is ready: alternate screen, quiet after meaningful output, or 90 s); headless panes follow `logs_follow` read-only instead | `desktop/src-tauri/src/{pty_bridge.rs,commands/pty.rs}` (`session_agent`), `desktop/src/agent-ready.ts`, `desktop/src/components/{nsb-terminal,nsb-pane,nsb-log-view}.ts`, `docs/desktop.md` (Agent ready), bench `desktop/bench/pty.md` |
