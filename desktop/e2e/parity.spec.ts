@@ -62,7 +62,35 @@ test.describe("parity", () => {
   test("parity_startup_sketch", async ({ page }) => {
     await page.setViewportSize({ width: 1240, height: 900 });
     await sketch(page, "start-first", "startup-first-sketch.png");
+    await sketch(page, "start-update", "startup-update-sketch.png");
     await sketch(page, "start-fail", "startup-fail-sketch.png");
+  });
+
+  test("parity_startup_first_app", async ({ page }) => {
+    // As sketch 6b: the stub holds the install at 40 MB of 92 MB.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "first";
+    });
+    await openScreen(page, "first");
+    const install = page.locator('nsb-shell nsb-startup nsb-step[data-step="install"]');
+    await expect(install).toContainText("Copying files · 40 MB of 92 MB");
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-first-app.png" });
+  });
+
+  test("parity_startup_update_app", async ({ page }) => {
+    // As sketch 6c (light): installed and checked, the runtime starting.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "update";
+    });
+    await openScreen(page, "first");
+    const start = page.locator('nsb-shell nsb-startup nsb-step[data-step="start"]');
+    await expect(start).toHaveAttribute("status", "running");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-update-app.png" });
   });
 
   test("parity_startup_fail_app", async ({ page }) => {
