@@ -385,10 +385,15 @@ whole version folder again the same way, then restarts the helper.
 
 Versions sit side by side: a new app version adds its own folder, and the
 running helper and sandboxes of the previous version keep their files. Once
-the helper answering is the app's version and **no sandbox runs** (a
-sandbox's supervisor runs from its version folder), the other version
-folders are removed, with any `.staging-*` / `.old-*` folder whose process
-is gone. The folder the answering helper runs from is never removed.
+the helper answering is the app's version, the other version folders are
+removed, with any `.staging-*` / `.old-*` folder whose process is gone —
+except the folders running sandboxes use. A sandbox's supervisor runs the
+helper's own program (`<version>/bin/nanosb-runtime`), so the app reads each
+running supervisor's program path (`proc_pidpath` on macOS,
+`/proc/<pid>/exe` on Linux; `runtime_mgr::versions_in_use`) and keeps those
+folders, removing them later once their sandboxes stop. When a running
+supervisor's program cannot be read, nothing is removed. The folder the
+answering helper runs from is never removed.
 
 The bundle itself is never touched.
 
@@ -498,8 +503,12 @@ outlives the app), giving it **20 s** to answer. The window opens at once:
 after 0.5 s the status bar says "Starting the runtime…", and pages wait
 (loading, not an error) until it answers.
 
-A running helper **older** than the app's (decision R2) is replaced
-automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
+A running helper **older** than the app's is replaced **at launch** — the
+first start after an app update, before the workspace shows — even while
+sandboxes run (decision D3 of the update plan): their supervisors are
+separate processes that keep running from their own version folder, and the
+new helper lists and drives them. Later in a session (decision R2) it is
+replaced automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
 a live supervisor): the app takes `helper.spawn.lock` (so no other front end
 starts a helper meanwhile), counts the sandboxes again, stops the old helper
 gracefully and starts the new one. A create already in flight through the old

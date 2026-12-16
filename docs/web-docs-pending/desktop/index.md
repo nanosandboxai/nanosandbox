@@ -91,7 +91,7 @@ uses the CLI's runtime (`~/.nanosandbox/bin`, `libs`, `guest-bin`), and its
 runtime listens on its own socket, `~/.nanosandbox/desktop/helper.sock`.
 Sandboxes and images are shared with the CLI and TUI. A new app version adds
 its own folder beside the previous one, so running sandboxes keep their
-files; unused folders are removed once no sandbox runs. The app starts the
+files; a folder is removed once no running sandbox uses it. The app starts the
 runtime, checks it every few seconds and restarts it if it stops; your
 sandboxes keep running while it restarts.
 

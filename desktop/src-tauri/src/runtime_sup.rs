@@ -1006,11 +1006,26 @@ impl RuntimeMonitor {
         if !status.compatible || !same(&status.runtime_version, &current) {
             return;
         }
-        if (self.cfg.running_sandboxes)(&self.cfg.nanosb_home) > 0 {
-            return;
-        }
-        self.sup().prune_due = false;
-        match bundled::prune(root, &[name]) {
+        // A running sandbox keeps the folder its supervisor runs from;
+        // when that cannot be told, nothing goes (tried again next check).
+        let home = &self.cfg.nanosb_home;
+        let in_use: Vec<std::ffi::OsString> = if (self.cfg.running_sandboxes)(home) > 0 {
+            match (self.cfg.versions_in_use)(home) {
+                Some(v) => v
+                    .into_iter()
+                    .map(Into::into)
+                    .filter(|v| v != name)
+                    .collect(),
+                None => return,
+            }
+        } else {
+            Vec::new()
+        };
+        // Folders kept for a sandbox are tried again once it stops.
+        self.sup().prune_due = !in_use.is_empty();
+        let mut keep: Vec<&std::ffi::OsStr> = vec![name];
+        keep.extend(in_use.iter().map(|v| v.as_os_str()));
+        match bundled::prune(root, &keep) {
             Ok(removed) => {
                 for r in removed {
                     eprintln!("nanosb-desktop: removed the unused runtime {}", r.display());
@@ -1038,8 +1053,15 @@ impl RuntimeMonitor {
             return Ok(status);
         };
         let home = &self.cfg.nanosb_home;
-        if (self.cfg.running_sandboxes)(home) > 0 {
-            // R2: keep it; the UI offers Restart runtime (status.outdated).
+        // At launch (the first start after an app update, before the
+        // workspace shows) an older helper is replaced even while sandboxes
+        // run (decision D3): their supervisors are separate processes that
+        // keep running from their own version folder, and nothing is
+        // attached yet. Later in a session, R2: only while no sandbox runs;
+        // the UI offers Restart runtime (status.outdated).
+        let at_launch = self.startup().phase != LaunchPhase::Ready;
+        let running = (self.cfg.running_sandboxes)(home);
+        if running > 0 && !at_launch {
             return Ok(status);
         }
         // Narrow the race with another front end: hold the spawn lock (no
@@ -1058,13 +1080,20 @@ impl RuntimeMonitor {
                     return Ok(status);
                 }
             };
-            if (self.cfg.running_sandboxes)(home) > 0 {
+            if !at_launch && (self.cfg.running_sandboxes)(home) > 0 {
                 return Ok(status);
             }
-            eprintln!(
-                "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
-                status.runtime_version
-            );
+            if running > 0 {
+                eprintln!(
+                    "nanosb-desktop: replacing runtime helper {} with {newer} at launch ({running} sandboxes keep running)",
+                    status.runtime_version
+                );
+            } else {
+                eprintln!(
+                    "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
+                    status.runtime_version
+                );
+            }
             if let Err(e) = deps.stopper.stop(&self.cfg.helper_socket) {
                 eprintln!("nanosb-desktop: cannot stop the older helper: {e}");
                 return Ok(status);

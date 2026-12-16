@@ -178,6 +178,7 @@ fn cfg(dir: &Path) -> RuntimeCfg {
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
+        versions_in_use: |_| Some(Vec::new()),
         free_bytes: |_| None,
         host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
         file_checks: |_| Vec::new(),
@@ -323,8 +324,10 @@ fn nothing_to_start_needs_attention_at_once() {
 }
 
 #[test]
-fn an_older_helper_is_replaced_only_while_no_sandbox_runs() {
-    for (running, replaced) in [(0usize, true), (2, false)] {
+fn at_launch_an_older_helper_is_replaced_even_while_sandboxes_run() {
+    // D3: the first start after an app update; sandboxes keep running on
+    // their own supervisors.
+    for running in [0usize, 2] {
         let dir = tempfile::tempdir().unwrap();
         let mut c = cfg(dir.path());
         c.running_sandboxes = if running == 0 {
@@ -342,18 +345,58 @@ fn an_older_helper_is_replaced_only_while_no_sandbox_runs() {
         let hooks = RecHooks::default();
         mon.check(&deps(&sp, &st, &hooks));
         let status = mon.status().unwrap();
+        assert_eq!(*st.calls.lock().unwrap(), 1, "{running} running");
+        assert_eq!(sp.spawns(), 1);
+        assert_eq!(status.runtime_version, "0.4.0");
+        assert_eq!(status.source, RuntimeSource::SpawnedBundled);
+        assert_eq!(mon.state(), RuntimeState::Running);
+        assert_eq!(mon.startup().phase, LaunchPhase::Ready);
+    }
+}
+
+/// A monitor past its launch (its own 0.4.0 helper answered), whose socket
+/// another front end then took over with an older helper.
+fn launched_then_older_helper(c: RuntimeCfg) -> (RuntimeMonitor, FakeSpawner, FakeStopper) {
+    let socket = c.helper_socket.clone();
+    let mon = RuntimeMonitor::new(c);
+    let sp = FakeSpawner::default();
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &FakeStopper::default(), &hooks));
+    assert_eq!(mon.startup().phase, LaunchPhase::Ready);
+    sp.kill_all();
+    let old = FakeHelper::bind(socket, PROTOCOL_VERSION, "0.3.1");
+    let st = FakeStopper {
+        outside: Mutex::new(Some(old)),
+        ..FakeStopper::default()
+    };
+    (mon, sp, st)
+}
+
+#[test]
+fn after_launch_an_older_helper_is_replaced_only_while_no_sandbox_runs() {
+    for (running, replaced) in [(0usize, true), (2, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = cfg(dir.path());
+        c.running_sandboxes = if running == 0 {
+            |_: &Path| 0
+        } else {
+            |_: &Path| 2
+        };
+        let (mon, sp, st) = launched_then_older_helper(c);
+        let hooks = RecHooks::default();
+        mon.check(&deps(&sp, &st, &hooks));
+        let status = mon.status().unwrap();
         if replaced {
             assert_eq!(*st.calls.lock().unwrap(), 1);
-            assert_eq!(sp.spawns(), 1);
+            assert_eq!(sp.spawns(), 2);
             assert_eq!(status.runtime_version, "0.4.0");
-            assert_eq!(status.source, RuntimeSource::SpawnedBundled);
         } else {
             assert_eq!(
                 *st.calls.lock().unwrap(),
                 0,
                 "never stopped while sandboxes run"
             );
-            assert_eq!(sp.spawns(), 0);
+            assert_eq!(sp.spawns(), 1);
             assert_eq!(status.runtime_version, "0.3.1");
             assert_eq!(status.source, RuntimeSource::Running);
         }
@@ -365,17 +408,19 @@ fn an_older_helper_is_replaced_only_while_no_sandbox_runs() {
 fn a_sandbox_started_just_before_the_replacement_keeps_the_helper() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static COUNTS: AtomicUsize = AtomicUsize::new(0);
+    static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg(dir.path());
-    // Idle at the first count, busy at the recount under the spawn lock.
-    c.running_sandboxes = |_| usize::from(COUNTS.fetch_add(1, Ordering::SeqCst) > 0);
-    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
-    let mon = RuntimeMonitor::new(c);
-    let sp = FakeSpawner::default();
-    let st = FakeStopper {
-        outside: Mutex::new(Some(old)),
-        ..FakeStopper::default()
+    // After launch: idle at the first count, busy at the recount under the
+    // spawn lock.
+    c.running_sandboxes = |_| {
+        if !ARMED.load(Ordering::SeqCst) {
+            return 0;
+        }
+        usize::from(COUNTS.fetch_add(1, Ordering::SeqCst) > 0)
     };
+    let (mon, sp, st) = launched_then_older_helper(c);
+    ARMED.store(true, Ordering::SeqCst);
     let hooks = RecHooks::default();
     mon.check(&deps(&sp, &st, &hooks));
     assert_eq!(*st.calls.lock().unwrap(), 0, "recounted before signalling");
@@ -901,6 +946,8 @@ fn other_versions_are_pruned_once_the_apps_helper_answers_and_nothing_runs() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = launch_cfg(dir.path());
     c.running_sandboxes = |_| RUNNING.load(Ordering::SeqCst);
+    // The running sandbox's supervisor runs from the 0.3.1 folder.
+    c.versions_in_use = |_| Some(vec!["0.3.1".into()]);
     let root = c.nanosb_home.join("desktop/runtime");
     // The previous app version's folder; its helper still serves.
     let previous = root.join("0.3.1");
@@ -914,13 +961,13 @@ fn other_versions_are_pruned_once_the_apps_helper_answers_and_nothing_runs() {
     };
     let hooks = RecHooks::default();
     let d = deps(&sp, &st, &hooks);
-    // A sandbox runs: the 0.3.1 helper is kept, and so is its folder.
+    // A sandbox runs: at launch the app's 0.4.0 helper replaces the 0.3.1
+    // one (D3), but the 0.3.1 folder stays (the sandbox may run from it).
     mon.check(&d);
-    assert_eq!(mon.status().unwrap().runtime_version, "0.3.1");
+    assert_eq!(mon.status().unwrap().runtime_version, "0.4.0");
     assert!(previous.is_dir());
     assert!(own_dir(dir.path()).is_dir(), "installed beside it");
-    // Nothing runs: the app's 0.4.0 helper replaces it, then the 0.3.1
-    // folder goes.
+    // Nothing runs: the 0.3.1 folder goes.
     RUNNING.store(0, Ordering::SeqCst);
     mon.check(&d);
     assert_eq!(mon.status().unwrap().runtime_version, "0.4.0");
@@ -931,10 +978,11 @@ fn other_versions_are_pruned_once_the_apps_helper_answers_and_nothing_runs() {
 #[test]
 fn nothing_is_pruned_while_a_sandbox_runs_or_another_version_answers() {
     let dir = tempfile::tempdir().unwrap();
-    // The app's version answers, but a sandbox runs (its supervisor may run
-    // from an older folder).
+    // The app's version answers, but a sandbox runs whose supervisor cannot
+    // be read (it may run from an older folder).
     let mut c = launch_cfg(dir.path());
     c.running_sandboxes = |_| 1;
+    c.versions_in_use = |_| None;
     let previous = c.nanosb_home.join("desktop/runtime/0.3.1");
     std::fs::create_dir_all(&previous).unwrap();
     let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
@@ -1239,5 +1287,88 @@ fn the_data_step_warns_about_an_older_cli_installation() {
         l.steps[4].detail.contains("The nanosb command (0.3.0)"),
         "{:?}",
         l.steps[4]
+    );
+}
+
+#[test]
+fn only_the_folders_running_sandboxes_use_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = launch_cfg(dir.path());
+    c.running_sandboxes = |_| 2;
+    // One sandbox on 0.3.1, one on the app's own 0.4.0; 0.3.0 and 0.2.9 unused.
+    c.versions_in_use = |_| Some(vec!["0.3.1".into(), "0.4.0".into()]);
+    let root = c.nanosb_home.join("desktop/runtime");
+    for v in ["0.2.9", "0.3.0", "0.3.1"] {
+        std::fs::create_dir_all(root.join(v)).unwrap();
+    }
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(mon.status().unwrap().runtime_version, "0.4.0");
+    assert!(root.join("0.3.1").is_dir(), "a running sandbox uses it");
+    assert!(!root.join("0.3.0").exists());
+    assert!(!root.join("0.2.9").exists());
+    assert!(bundled::is_complete(&own_dir(dir.path())));
+}
+
+#[test]
+fn a_supervisor_program_path_names_its_version_folder() {
+    let root = Path::new("/h/.nanosandbox/desktop/runtime");
+    assert_eq!(
+        runtime_mgr::version_of_exe(root, &root.join("0.3.1/bin/nanosb-runtime")).as_deref(),
+        Some("0.3.1")
+    );
+    // The CLI's own install, or anything else: not one of the app's folders.
+    assert_eq!(
+        runtime_mgr::version_of_exe(root, Path::new("/h/.nanosandbox/bin/nanosb")),
+        None
+    );
+}
+
+#[test]
+fn versions_in_use_reads_each_running_supervisor() {
+    use nanosb_host::supervisor::{SandboxState, SupervisorState};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let me = std::process::id() as i32;
+    let write = |name: &str, state: SandboxState, pid: Option<i32>| {
+        let d = home.join("sandboxes").join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        let s = SupervisorState {
+            sandbox_name: name.into(),
+            state,
+            pid: Some(me),
+            exit_code: None,
+            started_at: "2026-12-16T00:00:00Z".into(),
+            config_hash: String::new(),
+            exited_at_ms: None,
+            supervisor_pid: pid,
+            boot: None,
+            failure: None,
+            exec_ready: true,
+        };
+        std::fs::write(d.join("state.json"), serde_json::to_vec(&s).unwrap()).unwrap();
+    };
+    write("a", SandboxState::Running, Some(me));
+    write("gone", SandboxState::Stopped, Some(1));
+    let root = bundled::runtime_root(home);
+    let exe = root.join("0.3.1/bin/nanosb-runtime");
+    let versions = runtime_mgr::versions_in_use_with(home, |_| Some(exe.clone()));
+    // "a" runs (its supervisor pid is this process); "gone" stopped.
+    assert_eq!(versions, Some(vec!["0.3.1".to_string()]));
+    // A supervisor whose program cannot be read: nothing may go.
+    assert_eq!(runtime_mgr::versions_in_use_with(home, |_| None), None);
+    // The real lookup reads this process's program (the test binary, not
+    // one of the app's folders): readable, so Some, and nothing in use.
+    assert_eq!(runtime_mgr::versions_in_use(home), Some(Vec::new()));
+    // No sandboxes folder: nothing in use.
+    let empty = tempfile::tempdir().unwrap();
+    assert_eq!(
+        runtime_mgr::versions_in_use_with(empty.path(), |_| None),
+        Some(Vec::new())
     );
 }
