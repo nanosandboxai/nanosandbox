@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "../src/tooltip";
-import { TOOLTIP_DELAY_MS, type NsbTooltip } from "../src/tooltip";
+import { TOOLTIP_DELAY_MS, NsbTooltip as NsbTooltipClass, type NsbTooltip } from "../src/tooltip";
 import { key, mount, settle } from "./helpers";
 
 async function tip(): Promise<{ el: NsbTooltip; btn: HTMLButtonElement }> {
@@ -49,6 +49,15 @@ describe("nsb-tooltip", () => {
     await vi.advanceTimersByTimeAsync(200);
     await settle(el);
     expect(surface(el)).toBeNull();
+  });
+
+  it("wraps a sentence at 240 px when wrap is set", async () => {
+    const { el } = await tip();
+    el.wrap = true;
+    await settle(el);
+    expect(el.hasAttribute("wrap")).toBe(true);
+    const sheet = (el.constructor as typeof NsbTooltipClass).styles;
+    expect(String(sheet)).toContain(":host([wrap]) .tip");
   });
 
   it("shows at once on keyboard focus and Esc dismisses it", async () => {

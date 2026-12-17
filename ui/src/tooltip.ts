@@ -24,12 +24,14 @@ const TOP_LAYER = typeof HTMLElement !== "undefined" && "showPopover" in HTMLEle
  * and Esc. Elevated dark in both themes, above the element (below when there
  * is no room), in the top layer. The element gets `aria-describedby`
  * pointing at a hidden copy of the text. Never holds interactive content:
- * use `nsb-menu` for that. `data-state="open"` pins it open in place.
+ * use `nsb-menu` for that. `wrap` lets a sentence (a reason) wrap at 240 px.
+ * `data-state="open"` pins it open in place.
  */
 export class NsbTooltip extends LitElement {
   static properties = {
     text: {},
     kbd: {},
+    wrap: { type: Boolean, reflect: true },
     forced: { attribute: "data-state" },
     shown: { state: true },
     rendered: { state: true },
@@ -39,6 +41,8 @@ export class NsbTooltip extends LitElement {
 
   text = "";
   kbd = "";
+  /** A sentence, not a label: wraps at 240 px instead of one line. */
+  wrap = false;
   /** `data-state`: "open" pins it open in place (gallery). */
   forced = "";
   /** Showing (or about to). */
@@ -104,6 +108,11 @@ export class NsbTooltip extends LitElement {
         transition:
           opacity var(--_fast) var(--_ease-acc),
           transform var(--_fast) var(--_ease-acc);
+      }
+      :host([wrap]) .tip {
+        width: max-content;
+        max-width: 240px;
+        white-space: normal;
       }
       .tip:not(.up) {
         bottom: auto;

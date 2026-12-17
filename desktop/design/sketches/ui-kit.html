@@ -116,6 +116,7 @@ button{font:inherit;color:inherit}
 .button.outline{background:var(--bg-elevated);border-color:var(--border)}
 .button.outline:hover,.button.outline.is-hover{border-color:var(--border-strong)}
 .button.ghost{color:var(--text-subtle)}
+.button.text{padding:0 6px;color:var(--accent-ink)}.button.text:hover,.button.text.is-hover{background:rgba(var(--accent-rgb),.1)}
 .button.danger{background:rgba(var(--err-rgb),.1);border-color:rgba(var(--err-rgb),.35);color:var(--err)}
 .button:disabled,.button.is-disabled{opacity:var(--state-disabled);pointer-events:none}
 .button.is-loading{pointer-events:none}
@@ -273,6 +274,11 @@ button{font:inherit;color:inherit}
 .section-header h2{margin:0;font-size:16px;font-weight:600}
 .section-header .sub{color:var(--text-muted);font-size:12px;margin-top:2px}
 .section-header .actions{margin-left:auto;display:flex;gap:8px}
+/* nsb-disclosure: a panel section that folds (chevron, cap, count, dot, actions at the right end) */
+.disc .dh{display:flex;align-items:center;gap:8px;min-height:26px}.disc .dt{flex:1;display:flex;align-items:center;gap:6px;min-width:0}
+.disc .dt svg{width:14px;height:14px;color:var(--text-muted)}.disc.closed .dt svg{transform:rotate(-90deg)}
+.disc .cap{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted)}.disc .n{font:11px var(--mono);color:var(--text-muted)}
+.disc .pd{width:6px;height:6px;border-radius:50%;background:var(--accent)}.disc .db{padding:6px 0 0;font-size:12px;color:var(--text-subtle)}.disc.closed .db{display:none}
 .divider{border:0;border-top:1px solid var(--border-subtle);margin:0}
 .divider.strong{border-top-color:var(--border)}
 .divider.inset{margin-left:16px}
@@ -395,6 +401,10 @@ button{font:inherit;color:inherit}
 .tabs button:focus-visible,.tabs button.is-focus{outline:2px solid var(--focus-ring);outline-offset:-2px}
 .tabs button.is-disabled{opacity:var(--state-disabled);pointer-events:none}
 .tabs button .count{font:10.5px var(--mono);color:var(--text-muted)}
+.tabs button .dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--accent)}
+.tabs.compact{gap:2px}.tabs.compact button{padding:8px 6px 9px;gap:5px}
+/* ── nsb-sparkline ── */
+.spark{display:block;width:100%;height:18px;color:var(--accent-2)}.spark svg{display:block;width:100%;height:100%;overflow:visible}.spark .line{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}.spark .fill{fill:currentColor;opacity:.14}
 .tabs .ind{position:absolute;left:0;bottom:-1px;height:2px;width:0;border-radius:2px;background:var(--accent);transition:transform var(--move-indicator) var(--ease-standard),width var(--move-indicator) var(--ease-standard)}
 
 /* ── nsb-nav-list (Settings sidebar) ── */
@@ -1006,7 +1016,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="layout">
   <header class="g-sec-head">
     <div><span class="num">04</span><h2>Layout</h2><p>How a screen is assembled: section header, cards, rows, dividers.</p></div>
-    <div class="g-tags"><code>nsb-section</code><code>nsb-card</code><code>nsb-row</code><code>nsb-divider</code><code>nsb-splitter</code></div>
+    <div class="g-tags"><code>nsb-section</code><code>nsb-disclosure</code><code>nsb-card</code><code>nsb-row</code><code>nsb-divider</code><code>nsb-splitter</code></div>
   </header>
 
   <div class="g-spec">
@@ -1055,6 +1065,13 @@ button{font:inherit;color:inherit}
         </div>
       </div>
       <div class="g-spec">
+        <header><h3>Disclosure</h3><code>nsb-disclosure · button aria-expanded</code><p>A panel section that folds. The header button folds it; the list button stays at the right end; a dot marks changes not applied; the open state can be remembered (persist).</p></header>
+        <div class="g-body" style="display:flex;flex-direction:column;gap:12px;max-width:320px">
+          <div class="disc"><div class="dh"><span class="dt"><svg class="i"><use href="#i-chev-down"/></svg><span class="cap">Skills</span><span class="n">2</span><span class="pd" role="img" aria-label="Changes not applied"></span></span><button class="button ghost sm">Add skills</button></div><div class="db">code-review · pdf</div></div>
+          <div class="disc closed"><div class="dh"><span class="dt"><svg class="i"><use href="#i-chev-down"/></svg><span class="cap">Changed files</span><span class="n">3</span></span></div><div class="db">folded</div></div>
+        </div>
+      </div>
+      <div class="g-spec">
         <header><h3>Divider</h3></header>
         <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
           <div><div class="g-cap mono" style="margin-bottom:6px">subtle (default) · between rows</div><hr class="divider"></div>
@@ -1080,7 +1097,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="feedback">
   <header class="g-sec-head">
     <div><span class="num">05</span><h2>Feedback</h2><p>Telling you what happened, what is happening, and what is wrong.</p></div>
-    <div class="g-tags"><code>nsb-chip</code><code>nsb-badge</code><code>nsb-tooltip</code><code>nsb-toast</code><code>nsb-banner</code><code>nsb-progress</code><code>nsb-skeleton</code></div>
+    <div class="g-tags"><code>nsb-chip</code><code>nsb-badge</code><code>nsb-tooltip</code><code>nsb-toast</code><code>nsb-banner</code><code>nsb-progress</code><code>nsb-skeleton</code><code>nsb-sparkline</code></div>
   </header>
 
   <div class="g-cols c2">
@@ -1175,6 +1192,14 @@ Use a shorter NANOSB_HOME.</pre></details>
       </div>
     </div>
   </div>
+  <div class="g-spec">
+    <header><h3>Sparkline</h3><p>The last two minutes of a metric inside a stat cell; the number stays as text.</p></header>
+    <div class="g-body" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+      <div class="card stat"><div style="display:flex;flex-direction:column;gap:6px"><span class="g-cap">CPU</span><span class="g-mono">12%</span><span class="spark"><svg viewBox="0 0 100 18" preserveAspectRatio="none" role="img" aria-label="CPU, last 2 minutes"><path class="fill" d="M0,16.5 L11,13.7 L22,15 L33,12 L44,14.3 L56,12.6 L67,13.7 L78,11.1 L89,13.7 L100,12 L100,18 L0,18 Z"/><polyline class="line" points="0,16.5 11,13.7 22,15 33,12 44,14.3 56,12.6 67,13.7 78,11.1 89,13.7 100,12"/></svg></span></div></div>
+      <div class="card stat"><div style="display:flex;flex-direction:column;gap:6px"><span class="g-cap">Memory</span><span class="g-mono">812 MB</span><span class="spark"><svg viewBox="0 0 100 18" preserveAspectRatio="none" role="img" aria-label="Memory, last 2 minutes"><path class="fill" d="M0,11.6 L11,11.1 L22,10.8 L33,9.5 L44,9.3 L56,9.3 L67,9 L78,9 L89,8.8 L100,8.5 L100,18 L0,18 Z"/><polyline class="line" points="0,11.6 11,11.1 22,10.8 33,9.5 44,9.3 56,9.3 67,9 78,9 89,8.8 100,8.5"/></svg></span></div></div>
+      <div class="card stat"><div style="display:flex;flex-direction:column;gap:6px"><span class="g-cap">Disk</span><span class="g-mono">no samples</span><span class="spark"><svg viewBox="0 0 100 18" preserveAspectRatio="none" role="img" aria-label="Disk, last 2 minutes"><polyline class="line" points="0,16.5 100,16.5"/></svg></span></div></div>
+    </div>
+  </div>
 </section>
 
 <!-- ================= 06 · OVERLAYS ================= -->
@@ -1240,9 +1265,13 @@ Use a shorter NANOSB_HOME.</pre></details>
         <div class="tabs" role="tablist"><span class="ind"></span>
           <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false">Logs <span class="count">128</span></button><button role="tab" aria-selected="false">Files <span class="count">3</span></button><button role="tab" aria-selected="false">Env</button><button role="tab" aria-selected="false">Snapshots</button>
         </div></div>
-      <div><p class="g-sub">States · selected, hover, focus, disabled</p>
+      <div><p class="g-sub">States · selected, hover, focus, dot, disabled</p>
         <div class="tabs" role="tablist"><span class="ind"></span>
-          <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false" class="is-hover">Logs <span class="count">128</span></button><button role="tab" aria-selected="false" class="is-focus">Files <span class="count">3</span></button><button role="tab" aria-selected="false" class="is-disabled">Snapshots</button>
+          <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false" class="is-hover">Logs <span class="count">128</span></button><button role="tab" aria-selected="false" class="is-focus">Files <span class="count">3</span></button><button role="tab" aria-selected="false">MCP <span class="count">2</span><span class="tip-host"><span class="dot" role="img" aria-label="1 server needs Connect"></span><span class="tooltip" role="tooltip" style="white-space:normal;max-width:240px">1 server needs Connect</span></span></button><button role="tab" aria-selected="false" class="is-disabled">Snapshots</button>
+        </div></div>
+      <div><p class="g-sub">Compact · <code>compact</code>: 6 px sides, 2 px apart, for a narrow drawer (the Sandboxes drawer's seven tabs at 420 px)</p>
+        <div class="tabs compact" role="tablist" style="width:400px"><span class="ind"></span>
+          <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false">Logs</button><button role="tab" aria-selected="false">Files</button><button role="tab" aria-selected="false">Snapshots</button><button role="tab" aria-selected="false">Env</button><button role="tab" aria-selected="false">Skills <span class="count">3</span></button><button role="tab" aria-selected="false">MCP <span class="count">2</span><span class="dot" role="img" aria-label="1 server needs Connect"></span></button>
         </div></div>
     </div>
   </div>
@@ -1472,7 +1501,7 @@ $$("[data-play-dur]").forEach(b => b.addEventListener("click", () => { const i =
 $("#play-all").addEventListener("click", () => { $$("[data-play-ease],[data-play-dur]").forEach(b => b.click()); });
 
 /* ---------- actions ---------- */
-const VARIANTS = [["filled", "Create"], ["tonal", "Snapshot"], ["outline", "Edit"], ["ghost", "Cancel"], ["danger", "Remove"]];
+const VARIANTS = [["filled", "Create"], ["tonal", "Snapshot"], ["outline", "Edit"], ["ghost", "Cancel"], ["text", "Connect"], ["danger", "Remove"]];
 const STATES = [["Default", ""], ["Hover", "is-hover"], ["Focus", "is-focus"], ["Pressed", "is-active"], ["Disabled", "is-disabled"], ["Loading", "is-loading"]];
 const spinner = `<svg class="spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>`;
 $("#btn-matrix").innerHTML = `<span></span>` + STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +

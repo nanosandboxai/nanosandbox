@@ -15,6 +15,41 @@ const TABS: TabItem[] = [
 ];
 
 describe("nsb-tabs", () => {
+  it("tab_dot_renders_with_its_label", async () => {
+    const el = await mount("nsb-tabs", (t) => {
+      t.tabs = [
+        { value: "skills", label: "Skills", count: 3 },
+        { value: "mcp", label: "MCP", count: 2, dot: true, dotLabel: "1 server needs Connect" }
+      ];
+      t.value = "skills";
+    });
+    const tabs = parts(el, '[role="tab"]');
+    expect(tabs[0].querySelector(".dot")).toBeNull();
+    const dot = tabs[1].querySelector(".dot")!;
+    expect(dot).toBeTruthy();
+    const tip = dot.closest("nsb-tooltip")!;
+    expect(tip.getAttribute("text") ?? (tip as unknown as { text: string }).text).toBe("1 server needs Connect");
+    expect(tip.hasAttribute("wrap")).toBe(true);
+    expect(dot.getAttribute("aria-label")).toBe("1 server needs Connect");
+    expect(dot.hasAttribute("title")).toBe(false);
+    expect(tabs[1].querySelector(".count")!.nextElementSibling).toBe(tip);
+    // the dot is inside the tab button, so its aria-label is read as part of the tab's name from content
+    expect(tabs[1].contains(dot)).toBe(true);
+    expect(dot.getAttribute("role")).toBe("img");
+  });
+
+  it("compact_reflects_and_tightens_the_tabs", async () => {
+    const el = await mount("nsb-tabs", (t) => {
+      t.tabs = TABS;
+      t.value = "overview";
+      t.compact = true;
+    });
+    expect(el.hasAttribute("compact")).toBe(true);
+    const css = (customElements.get("nsb-tabs") as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join(" ").replace(/\s+/g, " ");
+    expect(css).toContain(':host([compact]) [role="tab"] { padding: 8px 6px 9px;');
+    expect(css).toContain(':host([compact]) [role="tablist"] { gap: 2px; }');
+  });
+
   it("renders a labelled tablist with one selected tab in the tab order", async () => {
     const el = await mount("nsb-tabs", (t) => {
       t.tabs = TABS;

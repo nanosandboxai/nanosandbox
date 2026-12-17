@@ -6,7 +6,8 @@ import { interaction, tokens } from "./internal/styles";
  * `<nsb-icon-button label="…">`: a square glyph button, ghost (default) or
  * outline, md 28 px / sm 22 px. `selected` draws the accent tint; `toggle`
  * makes it a toggle button (aria-pressed follows `selected`). `label` is
- * required: it is the aria-label and the tooltip text.
+ * required: it is the aria-label and the tooltip text. `kbd` adds a key
+ * hint to the tooltip only ("Close details · Esc"), never to the name.
  */
 export class NsbIconButton extends LitElement {
   static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
@@ -17,7 +18,8 @@ export class NsbIconButton extends LitElement {
     size: { reflect: true },
     selected: { type: Boolean, reflect: true },
     toggle: { type: Boolean },
-    disabled: { type: Boolean, reflect: true }
+    disabled: { type: Boolean, reflect: true },
+    kbd: {}
   };
 
   /** Accessible name and tooltip (required). */
@@ -28,6 +30,8 @@ export class NsbIconButton extends LitElement {
   /** A toggle button: exposes `selected` as aria-pressed. */
   toggle = false;
   disabled = false;
+  /** Key hint shown after the label in the tooltip (not in the accessible name). */
+  kbd = "";
 
   static styles = [
     tokens,
@@ -117,7 +121,7 @@ export class NsbIconButton extends LitElement {
       type="button"
       ?disabled=${this.disabled}
       aria-label=${this.label}
-      title=${this.label}
+      title=${this.kbd ? `${this.label} · ${this.kbd}` : this.label}
       aria-pressed=${this.toggle ? String(this.selected) : nothing}
     >
       <slot></slot>

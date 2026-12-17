@@ -2,12 +2,14 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { spinner } from "./internal/icons";
 import { interaction, tokens } from "./internal/styles";
 
-export type ButtonVariant = "filled" | "tonal" | "outline" | "ghost" | "danger";
+export type ButtonVariant = "filled" | "tonal" | "outline" | "ghost" | "text" | "danger";
 export type ControlSize = "md" | "sm";
 
 /**
- * `<nsb-button>`: filled / tonal / outline / ghost / danger (`solid` makes
- * danger a filled destructive confirm), md 28 px or sm 22 px. Slots: default
+ * `<nsb-button>`: filled / tonal / outline / ghost / text / danger (`solid`
+ * makes danger a filled destructive confirm), md 28 px or sm 22 px. `text` is
+ * a row's one plain action in accent ink, no box until hovered (Connect,
+ * Add token at the end of a list row). Slots: default
  * (text) and `icon` (leading glyph); `kbd` shows a key hint; `icon-only`
  * squares it (then `label` is its accessible name). `loading` keeps the
  * width, swaps the icon for a circular progress, sets aria-busy and blocks
@@ -120,6 +122,14 @@ export class NsbButton extends LitElement {
       }
       :host([variant="ghost"]) button {
         color: var(--_text-subtle);
+      }
+      :host([variant="text"]) button {
+        padding: 0 6px;
+        color: var(--_accent-ink);
+      }
+      :host([variant="text"]) button:hover,
+      :host([variant="text"][data-state="hover"]) button {
+        background: rgba(var(--_accent-rgb), 0.1);
       }
       :host([variant="danger"]) button {
         background: rgba(var(--_err-rgb), 0.1);

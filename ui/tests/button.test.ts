@@ -43,6 +43,17 @@ describe("nsb-button", () => {
     expect(el.hasAttribute("solid")).toBe(true);
   });
 
+  it("text is a row's plain accent action and keeps its accessible name", async () => {
+    const el = await mount("nsb-button", (b) => {
+      b.variant = "text";
+      b.size = "sm";
+      b.label = "Connect sentry";
+      b.textContent = "Connect";
+    });
+    expect(el.getAttribute("variant")).toBe("text");
+    expect(part(el, "button").getAttribute("aria-label")).toBe("Connect sentry");
+  });
+
   it("loading blocks clicks, sets aria-busy, shows progress and keeps its width", async () => {
     const el = await mount("nsb-button", (b) => (b.textContent = "Take snapshot"));
     let clicks = 0;
@@ -81,6 +92,16 @@ describe("nsb-button", () => {
 });
 
 describe("nsb-icon-button", () => {
+  it("kbd_is_in_the_tooltip_not_the_name", async () => {
+    const el = await mount("nsb-icon-button", (b) => {
+      b.label = "Close details";
+      b.kbd = "Esc";
+    });
+    const btn = part(el, "button");
+    expect(btn.getAttribute("aria-label")).toBe("Close details");
+    expect(btn.getAttribute("title")).toBe("Close details · Esc");
+  });
+
   it("label is the aria-label and the tooltip", async () => {
     const el = await mount("nsb-icon-button", (b) => (b.label = "Terminal"));
     const btn = part(el, "button");

@@ -15,6 +15,7 @@ export { NsbSlider, type NumberDetail } from "./slider";
 export { NsbShortcutField, shortcutParts, shortcutText } from "./shortcut-field";
 export { NsbCard, type CardVariant } from "./card";
 export { NsbSection } from "./section";
+export { NsbDisclosure, DISCLOSURE_STORAGE_PREFIX } from "./disclosure";
 export { NsbDivider } from "./divider";
 export { NsbSplitter } from "./splitter";
 export { NsbRow } from "./row";
@@ -26,6 +27,7 @@ export { NsbToast, NsbToaster, toast, TOAST_MS, type ToastTone, type ToastOption
 export { NsbBanner, type BannerTone } from "./banner";
 export { NsbProgress } from "./progress";
 export { NsbSkeleton } from "./skeleton";
+export { NsbSparkline } from "./sparkline";
 export { NsbDialog } from "./dialog";
 export { NsbMenu, type MenuItem, type MenuEntry } from "./menu";
 export { NsbSheet } from "./sheet";
@@ -48,6 +50,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-shortcut-field",
   "nsb-card",
   "nsb-section",
+  "nsb-disclosure",
   "nsb-divider",
   "nsb-splitter",
   "nsb-row",
@@ -60,6 +63,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-banner",
   "nsb-progress",
   "nsb-skeleton",
+  "nsb-sparkline",
   "nsb-dialog",
   "nsb-menu",
   "nsb-sheet",

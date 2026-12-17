@@ -38,7 +38,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 
 | Tag | Use it for |
 |-----|------------|
-| `nsb-button` | Any action. One `filled` per view; `danger solid` only for a destructive confirm. |
+| `nsb-button` | Any action. One `filled` per view; `danger solid` only for a destructive confirm; `text` for a list row's one plain action (Connect, Add token). |
 | `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
 | `nsb-text-field` | Free text, secrets (password), numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
@@ -50,21 +50,23 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code` names; a letter is the one the layout types, other keys are physical). `shortcutParts` / `shortcutText` format a binding. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. `heading` / `hint` are strings, or the `heading` / `hint` slots for markup (a search `<mark>`). |
 | `nsb-section` | A screen or Settings section heading with actions. |
+| `nsb-disclosure` | A panel or drawer section that folds: chevron, title, count, a dot for changes not applied; its list button stays on the header line; `persist` remembers the open state. |
 | `nsb-divider` | Hairlines between rows, groups and toolbar items. |
 | `nsb-splitter` | A vertical drag handle between two regions (`role="separator"`): drag, ←/→ 16 px, Home/End, double-click `reset`; `value` is the size the host gives the region. |
 | `nsb-row` | Every form or Settings line: label + help left, control at the right end. |
 | `nsb-chip` | Short status or id labels (`running`, a branch); `source` for credential sources. `interactive` makes it one button (focus ring, Enter / Space; `haspopup` → `aria-haspopup`) for a count that opens a sheet. |
 | `nsb-badge` | A count on a rail item or tab, or a "new" dot. |
 | `nsb-status-dot` | A sandbox's state next to its name (running, starting, error, stopped). |
-| `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
+| `nsb-tooltip` | Naming an icon button (label + shortcut), or the reason behind a warning icon (`wrap`: wraps at 240 px); never interactive content. |
 | `nsb-toast` / `toast()` | Telling the user something finished or failed, out of the way (bottom right); tones success / info / warning (amber bar, triangle) / error. |
 | `nsb-banner` | A problem with the app itself (runtime down, old runtime), under the title bar. |
 | `nsb-progress` | Work under way: linear or circular, determinate when we know. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
+| `nsb-sparkline` | The last minutes of a metric inside a stat cell: 18 px line + soft fill, no axes, scaled to `max` (default the largest value), never animated; `label` names it, the number stays as text beside it. |
 | `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`). |
 | `nsb-menu` | Row actions and overflow (`…`) lists anchored to a button. |
 | `nsb-sheet` | Forms and detail that need more room than a dialog, page still in view (side or bottom). Slot `actions` puts list buttons (Add …) on the heading's line; `footer` holds the form's buttons. |
-| `nsb-tabs` | Switching between views of one thing (a sandbox's Overview / Logs / Files). Slot `actions` puts the shown panel's buttons on the tabs' line. |
+| `nsb-tabs` | Switching between views of one thing (a sandbox's Overview / Logs / Files). Slot `actions` puts the shown panel's buttons on the tabs' line. A `TabItem` takes `count`, and `dot` + `dotLabel` for an accent dot (tooltip and part of the tab's accessible name). `compact`: 6 px sides, 2 px apart, for a narrow drawer (the Sandboxes drawer's seven tabs at 420 px). |
 | `nsb-nav-list` / `nsb-nav-item` | Places in the app: the main rail (`variant="rail"`) and the Settings sidebar. |
 | `nsb-table` | Lists of records with columns, selection and row actions (sandboxes, images). |
 

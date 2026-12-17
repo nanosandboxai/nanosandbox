@@ -4,6 +4,7 @@ import { uid } from "./internal/ids";
 import { placeIndicator } from "./internal/motion";
 import { step } from "./internal/roving";
 import { tokens } from "./internal/styles";
+import "./tooltip";
 import type { ValueDetail } from "./text-field";
 
 export interface TabItem {
@@ -11,6 +12,10 @@ export interface TabItem {
   label: string;
   /** Mono count after the label (e.g. log lines). */
   count?: number | string;
+  /** A small accent dot after the count (e.g. changes not applied). */
+  dot?: boolean;
+  /** The dot's tooltip and accessible name, read as part of the tab's name. */
+  dotLabel?: string;
   disabled?: boolean;
   /** Draws this tab hovered or focused (gallery state cells only). */
   state?: "hover" | "focus";
@@ -23,20 +28,27 @@ export interface TabItem {
  * tab order. role=tablist / tab with aria-selected and aria-controls; each
  * tab's panel is the element slotted as `slot="<value>"` (role=tabpanel,
  * only the selected one shown). Slot `actions`: buttons for the shown
- * panel's list, on the tabs' line at its right end. Fires `change` with
- * `{ value }`.
+ * panel's list, on the tabs' line at its right end. `compact`: tighter
+ * tabs for a narrow drawer. Fires `change` with `{ value }`.
  */
 export class NsbTabs extends LitElement {
   static properties = {
     tabs: { attribute: false },
     value: { reflect: true },
-    label: {}
+    label: {},
+    compact: { type: Boolean, reflect: true }
   };
 
   tabs: TabItem[] = [];
   value = "";
   /** Accessible name of the tab list. */
   label = "";
+  /**
+   * Tighter tabs (6 px sides, 2 px apart; the empty actions slot takes no
+   * room), so a narrow drawer keeps seven tabs with counts on one line
+   * (the Sandboxes drawer at 420 px, sketch 2c).
+   */
+  compact = false;
 
   private readonly ids = uid("tabs");
   private resize: ResizeObserver | undefined;
@@ -83,6 +95,22 @@ export class NsbTabs extends LitElement {
         cursor: pointer;
         transition: color var(--_fast) var(--_ease);
       }
+      :host([compact]) .bar {
+        gap: 0;
+      }
+      :host([compact]) [role="tablist"] {
+        gap: 2px;
+      }
+      :host([compact]) [role="tab"] {
+        padding: 8px 6px 9px;
+        gap: 5px;
+      }
+      :host([compact]) .actions {
+        gap: 0;
+      }
+      :host([compact]) ::slotted([slot="actions"]) {
+        margin-left: 8px;
+      }
       [role="tab"]:hover,
       [role="tab"][data-state="hover"] {
         color: var(--_text-subtle);
@@ -102,6 +130,13 @@ export class NsbTabs extends LitElement {
       .count {
         font: 10.5px var(--_mono);
         color: var(--_text-muted);
+      }
+      .dot {
+        width: 6px;
+        height: 6px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--_accent);
       }
       .ind {
         position: absolute;
@@ -186,7 +221,9 @@ export class NsbTabs extends LitElement {
               @click=${() => this.select(i)}
               @keydown=${(e: KeyboardEvent) => this.onKey(e, i)}
             >
-              ${t.label}${t.count !== undefined ? html`<span class="count">${t.count}</span>` : nothing}
+              ${t.label}${t.count !== undefined ? html`<span class="count">${t.count}</span>` : nothing}${t.dot
+                ? html`<nsb-tooltip text=${t.dotLabel ?? ""} wrap><span class="dot" role="img" aria-label=${t.dotLabel || nothing}></span></nsb-tooltip>`
+                : nothing}
             </button>`
         )}
       </div><div class="actions"><slot name="actions"></slot></div></div>

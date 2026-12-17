@@ -254,6 +254,7 @@ const VARIANTS = [
   ["tonal", "Snapshot"],
   ["outline", "Edit"],
   ["ghost", "Cancel"],
+  ["text", "Connect"],
   ["danger", "Remove"]
 ] as const;
 const STATES = ["Default", "Hover", "Focus", "Pressed", "Disabled", "Loading"] as const;
@@ -619,7 +620,7 @@ function inputs(): TemplateResult {
 /* ---------- 04 · layout ---------- */
 function layout(): TemplateResult {
   return html`<section class="g-sec" id="layout">
-    ${head("04", "Layout", "How a screen is assembled: section header, cards, rows, dividers.", ["nsb-section", "nsb-card", "nsb-row", "nsb-divider", "nsb-splitter"])}
+    ${head("04", "Layout", "How a screen is assembled: section header, cards, rows, dividers.", ["nsb-section", "nsb-disclosure", "nsb-card", "nsb-row", "nsb-divider", "nsb-splitter"])}
     <div class="g-spec">
       <header>
         <h3>The row rule</h3>
@@ -672,6 +673,22 @@ function layout(): TemplateResult {
             <nsb-card style="grid-column:1/-1"
               ><span slot="heading">Keyboard <mark>short</mark>cuts</span><span slot="hint">Heading and hint slots take markup (a search hit).</span></nsb-card
             >
+          </div>
+        </div>
+        <div class="g-spec">
+          <header>
+            <h3>Disclosure</h3>
+            <code>nsb-disclosure</code>
+            <p>A panel section that folds: chevron, cap, count, a dot for changes not applied; its list button stays at the right end.</p>
+          </header>
+          <div class="g-body g-stack" style="max-width:320px">
+            <nsb-disclosure heading="Skills" count="2" dot>
+              <nsb-button slot="actions" size="sm" variant="ghost">${I.plus()}Add skills</nsb-button>
+              <span class="g-cap">code-review · pdf</span>
+            </nsb-disclosure>
+            <nsb-disclosure heading="Changed files" count="3" .open=${false}>
+              <span class="g-cap">Folded: rows hidden, chevron turned.</span>
+            </nsb-disclosure>
           </div>
         </div>
         <div class="g-spec">
@@ -756,7 +773,8 @@ function feedback(): TemplateResult {
       "nsb-toast",
       "nsb-banner",
       "nsb-progress",
-      "nsb-skeleton"
+      "nsb-skeleton",
+      "nsb-sparkline"
     ])}
     <div class="g-cols">
       <div class="g-spec">
@@ -875,6 +893,24 @@ function feedback(): TemplateResult {
         </div>
       </div>
     </div>
+    <div class="g-spec">
+      <header><h3>Sparkline</h3><p>The last two minutes of a metric inside a stat cell; the number stays as text.</p></header>
+      <div class="g-body" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+        ${(
+          [
+            ["CPU", "12%", [4, 9, 6, 12, 7, 10, 8, 14, 9, 12], 100],
+            ["Memory", "812 MB", [30, 32, 33, 40, 41, 41, 42, 42, 43, 44], 100],
+            ["Disk", "no samples", [], 100]
+          ] as const
+        ).map(
+          ([cap, val, data, max]) =>
+            html`<nsb-card variant="stat"
+              ><div class="g-stack" style="gap:6px"><span class="g-cap">${cap}</span><span class="g-mono">${val}</span
+              ><nsb-sparkline .values=${[...data]} max=${max} label="${cap}, last 2 minutes"></nsb-sparkline></div
+            ></nsb-card>`
+        )}
+      </div>
+    </div>
   </section>`;
 }
 
@@ -990,6 +1026,7 @@ const TAB_STATES: TabItem[] = [
   { value: "overview", label: "Overview" },
   { value: "logs", label: "Logs", count: 128, state: "hover" },
   { value: "files", label: "Files", count: 3, state: "focus" },
+  { value: "mcp", label: "MCP", count: 2, dot: true, dotLabel: "1 server needs Connect" },
   { value: "snapshots", label: "Snapshots", disabled: true }
 ];
 
@@ -1003,9 +1040,10 @@ function navigation(): TemplateResult {
       <div class="g-body g-stack" style="gap:18px">
         <div><p class="g-ch" style="margin:0 0 10px">Live</p><nsb-tabs label="Sandbox" .tabs=${TABS} value="overview"></nsb-tabs></div>
         <div>
-          <p class="g-ch" style="margin:0 0 10px">States · selected, hover, focus, disabled</p>
+          <p class="g-ch" style="margin:0 0 10px">States · selected, hover, focus, dot, disabled</p>
           <nsb-tabs label="Sandbox states" .tabs=${TAB_STATES} value="overview"></nsb-tabs>
         </div>
+        <div><p class="g-ch" style="margin:0 0 10px">Compact · a 420 px drawer</p><nsb-tabs compact label="Sandbox compact" style="width:400px" .tabs=${TAB_STATES.map((t) => ({ ...t, state: undefined, disabled: false }))} value="overview"></nsb-tabs></div>
       </div>
     </div>
     <div class="g-spec">
