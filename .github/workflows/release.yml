@@ -912,7 +912,11 @@ jobs:
         run: |
           updater=()
           if [ "$HAS_UPDATER_KEY" = true ]; then
-            updater=(--config src-tauri/tauri.updater.conf.json)
+            # The bundler signs the update bundle and checks the key pair
+            # against plugins.updater.pubkey: the committed public key
+            # (the app embeds the same file through build.rs).
+            pubkey_conf="$(jq -nc --arg k "$(cat desktop/src-tauri/updater.pub)" '{plugins: {updater: {pubkey: $k}}}')"
+            updater=(--config src-tauri/tauri.updater.conf.json --config "$pubkey_conf")
           else
             echo "::warning::Desktop updater bundles skipped (TAURI_SIGNING_PRIVATE_KEY not set); installed apps get no in-app update for this release"
           fi
@@ -1052,7 +1056,11 @@ jobs:
         run: |
           updater=()
           if [ "$HAS_UPDATER_KEY" = true ]; then
-            updater=(--config src-tauri/tauri.updater.conf.json)
+            # The bundler signs the update bundle and checks the key pair
+            # against plugins.updater.pubkey: the committed public key
+            # (the app embeds the same file through build.rs).
+            pubkey_conf="$(jq -nc --arg k "$(cat desktop/src-tauri/updater.pub)" '{plugins: {updater: {pubkey: $k}}}')"
+            updater=(--config src-tauri/tauri.updater.conf.json --config "$pubkey_conf")
           else
             echo "::warning::Desktop updater bundles skipped (TAURI_SIGNING_PRIVATE_KEY not set); installed apps get no in-app update for this release"
           fi

@@ -228,7 +228,8 @@ attaches `install-desktop.sh`, `uninstall-desktop.sh` and
 [`docs/plans/2026-12-16-desktop-and-runtime-updates.md`](plans/2026-12-16-desktop-and-runtime-updates.md)).
 When the repository secret `TAURI_SIGNING_PRIVATE_KEY` is set, both desktop
 jobs add `src-tauri/tauri.updater.conf.json` (`createUpdaterArtifacts`) to the
-build, and `publish-desktop` also attaches the Tauri updater bundles with their
+build, with `plugins.updater.pubkey` set from the committed `updater.pub` (the
+bundler checks the key pair against it), and `publish-desktop` also attaches the Tauri updater bundles with their
 minisign signatures: `nanosandbox-desktop-darwin-arm64.app.tar.gz` (+ `.sig`)
 and `nanosandbox-desktop-linux-amd64.AppImage.sig` (the AppImage is its own
 update bundle; the `.deb` has none). Then `publish-update-manifest` builds
