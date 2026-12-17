@@ -340,6 +340,11 @@ running on a temporary socket.
        quarantine) and checks its minisign signature, so in-app updates work
        un-notarized.
      - `nanosb self update` works for the same reason.
+   - **Self-signed identity (2026-12-17):** the desktop app is signed with
+     the project's free self-signed code-signing certificate instead of
+     ad-hoc. It changes nothing for Gatekeeper, but every release has the
+     same identity, so macOS keeps the app's keychain access and permissions
+     across updates (`docs/desktop.md`, Packaging → Release).
    - **Later:** if a Developer ID ($99/year Apple Developer Program) becomes
      available, signing and notarizing is a release-job change only. The
      layout and channels stay.

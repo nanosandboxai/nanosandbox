@@ -868,7 +868,12 @@ jobs:
           name: release-darwin-arm64
           path: artifacts/runtime
 
-      - name: Import Developer ID certificate (gated)
+      # APPLE_CERTIFICATE is a Developer ID certificate, or (until there is
+      # one) the project's self-signed code-signing certificate: free, not
+      # trusted by Gatekeeper (no notarization), but a stable identity, so
+      # macOS keeps the app's keychain access and permissions across updates.
+      # A self-signed one is trusted for code signing on this runner only.
+      - name: Import signing certificate (gated)
         if: env.HAS_APPLE_SIGNING == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -883,10 +888,21 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN"
           rm -f "$RUNNER_TEMP/desktop-cert.p12"
+          security find-certificate -a -p "$KEYCHAIN" > "$RUNNER_TEMP/desktop-cert.pem"
+          subject="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -subject | sed 's/^subject= *//')"
+          issuer="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -issuer | sed 's/^issuer= *//')"
+          if [ "$subject" = "$issuer" ]; then
+            # codesign uses only identities macOS trusts for code signing.
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+              -k /Library/Keychains/System.keychain "$RUNNER_TEMP/desktop-cert.pem"
+            echo "APPLE_SELF_SIGNED=true" >> "$GITHUB_ENV"
+            echo "::notice::Signing the desktop app with the self-signed certificate ($subject): stable identity, not notarized"
+          else
+            echo "Signing the desktop app with the Developer ID identity ($subject)"
+          fi
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk 'NR==1{print $2}')"
           [ -n "$IDENTITY" ] || { echo "::error::no codesigning identity in APPLE_CERTIFICATE"; exit 1; }
           echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-          echo "Signing the desktop app with the Developer ID identity"
 
       - name: Ad-hoc signing (no Developer ID certificate)
         if: env.HAS_APPLE_SIGNING != 'true'
@@ -946,7 +962,7 @@ jobs:
             "$app/Contents/Resources/runtime/libs" "$app/Contents/Resources/runtime/guest-bin"
 
       - name: Notarize and staple (gated)
-        if: env.HAS_APPLE_NOTARY == 'true' && env.HAS_APPLE_SIGNING == 'true'
+        if: env.HAS_APPLE_NOTARY == 'true' && env.HAS_APPLE_SIGNING == 'true' && env.APPLE_SELF_SIGNED != 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -959,8 +975,8 @@ jobs:
           xcrun stapler validate "$dmg"
 
       - name: Skip notarization (no Apple credentials)
-        if: env.HAS_APPLE_NOTARY != 'true' || env.HAS_APPLE_SIGNING != 'true'
-        run: echo "::warning::Desktop notarization skipped (needs APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD); Gatekeeper will block the downloaded app until the user allows it"
+        if: env.HAS_APPLE_NOTARY != 'true' || env.HAS_APPLE_SIGNING != 'true' || env.APPLE_SELF_SIGNED == 'true'
+        run: echo "::warning::Desktop notarization skipped (needs a Developer ID certificate in APPLE_CERTIFICATE plus APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD); Gatekeeper will block a .dmg downloaded in a browser until the user allows it (install-desktop.sh and in-app updates are not affected)"
 
       - name: Stage installer
         run: |

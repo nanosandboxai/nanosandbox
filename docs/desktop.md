@@ -95,7 +95,8 @@ Or download an installer from the GitHub release (`v<VERSION>`):
 - macOS: `nanosandbox-desktop-darwin-arm64.dmg` — drag **Nanosandbox** to
   Applications and run it from there (a helper started from a mounted `.dmg`
   keeps that image busy until it exits). A `.dmg` downloaded in a browser is
-  quarantined, and the app is ad-hoc signed (no Developer ID), so the first
+  quarantined, and the app is not notarized (it is signed with the project's
+  self-signed certificate, not an Apple Developer ID), so the first
   launch is blocked: open *System Settings → Privacy & Security* and click
   **Open Anyway**.
 - Linux: `nanosandbox-desktop-linux-amd64.deb` (`sudo apt install ./…deb`) or
@@ -113,11 +114,17 @@ files (`$NANOSB_HOME/bin`, `libs`, `guest-bin`, `entitlements.plist`), and
 its helper listens on its own socket. Sandboxes and images are shared (see
 [Runtime](#runtime)).
 
-When a release is cut without the Apple signing secrets, the macOS app is
-**ad-hoc signed** (with the hypervisor entitlement) and not notarized:
-Gatekeeper blocks the first launch of the downloaded app until it is allowed
-in *System Settings → Privacy & Security* (or the quarantine attribute is
-removed with `xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`).
+The macOS release is signed with the project's **self-signed code-signing
+certificate** (`APPLE_CERTIFICATE`, see Packaging → Release), with the
+hypervisor entitlement and the hardened runtime, and is **not notarized**
+(that needs a paid Apple Developer ID). Gatekeeper therefore blocks the first
+launch of a `.dmg` downloaded in a browser until it is allowed in *System
+Settings → Privacy & Security* (or the quarantine attribute is removed with
+`xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`);
+`install-desktop.sh` and in-app updates set no quarantine flag. Unlike an
+ad-hoc signature, the certificate gives every release the same identity, so
+macOS keeps the app's keychain access and permissions across updates. Without
+the secrets the release is ad-hoc signed.
 
 ## Build and run from source
 
@@ -206,8 +213,9 @@ APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
 executable and both sidecars; `bundle-sidecars.sh` signs the copies first
 (including `libkrunfw`, which Tauri does not sign because it sits in
 Resources). The identity comes from `APPLE_SIGNING_IDENTITY`: `-` is ad-hoc
-(dev builds and releases without secrets), anything else a Developer ID with
-hardened runtime and secure timestamp.
+(dev builds and releases without secrets); anything else (the self-signed
+certificate or a Developer ID) signs with the hardened runtime and a secure
+timestamp.
 
 **Release** (`.github/workflows/release.yml`, jobs `build-desktop-macos` and
 `build-desktop-linux`, on every `v*` tag): consumes the runtime bundles built
@@ -281,12 +289,30 @@ macOS signing and notarization are driven by repository secrets:
 
 | Secret | Used for |
 |---|---|
-| `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD` | Developer ID signing of the app, sidecars and `libkrunfw` |
-| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with the certificate) |
+| `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD` | Signing of the app, sidecars and `libkrunfw`: today the project's self-signed code-signing certificate (CN *Nanosandbox Code Signing (self-signed)*, RSA-3072, valid to 2036), later a Developer ID |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with a Developer ID certificate) |
 
-Without the certificate secrets the job ad-hoc signs and emits a workflow
-warning; without the notary secrets it skips notarization with a warning. No
-certificate or secret is stored in the repository.
+A self-signed certificate (subject = issuer) is trusted for code signing on
+the CI runner only (`security add-trusted-cert`, so `codesign` accepts it)
+and never notarized. Without the certificate secrets the job ad-hoc signs
+and emits a workflow warning; without the notary secrets it skips
+notarization with a warning. No certificate or secret is stored in the
+repository. Switching to a Developer ID later is a change of these two
+secrets (plus the notary ones); users then get one more identity change.
+
+One-time setup of the self-signed certificate (done 2026-12-17; keep the
+`.p12` and its password backed up with the updater key):
+
+```bash
+openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout key.pem -out cert.pem \
+  -subj "/CN=Nanosandbox Code Signing (self-signed)/O=Nanosandbox" \
+  -addext "basicConstraints=critical,CA:false" -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out codesign.p12 \
+  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1   # macOS `security import` reads this format
+openssl base64 -A -in codesign.p12 | gh secret set APPLE_CERTIFICATE
+gh secret set APPLE_CERTIFICATE_PASSWORD
+```
 
 **Versioning.** `desktop/package.json` and `desktop/src-tauri/tauri.conf.json`
 carry the product version; `scripts/set-version.sh` rewrites both with every
@@ -3330,8 +3356,9 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   so `/destroy` keeps them (use `/kill`).
 - **An import cannot be cancelled** once Apply starts (each entry waits up
   to 5 minutes for its sandbox to run).
-- **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
-  signed and not notarized (see [Install](#install)).
+- **Not notarized.** The macOS build is signed with a self-signed
+  certificate (ad-hoc without the secrets) and not notarized: a `.dmg`
+  downloaded in a browser needs *Open Anyway* once (see [Install](#install)).
 - **The helper often outlives the app.** The app starts it detached from
   its version folder `$NANOSB_HOME/desktop/runtime/<version>/` (a copy, so
   it keeps running when the app is updated, moved or deleted, or an

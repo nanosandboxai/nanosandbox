@@ -28,7 +28,8 @@
 # macOS signing (the copies, never the source), with the app's entitlements
 # (desktop/src-tauri/entitlements.plist: hypervisor + disable-library-validation):
 #   identity "-" (default)  ad-hoc
-#   a Developer ID identity hardened runtime + secure timestamp
+#   any other identity     hardened runtime + secure timestamp (the project's
+#                          self-signed certificate, or a Developer ID)
 # Set it with --sign or APPLE_SIGNING_IDENTITY. Tauri re-signs the sidecars
 # with the same entitlements when it signs the .app; libkrunfw sits in
 # Resources, which Tauri does not sign, so it must be signed here for
@@ -134,7 +135,7 @@ case "$target" in
     if [ "$identity" = "-" ]; then
       echo "==> ad-hoc signing sidecars with the hypervisor entitlement (no Developer ID identity)"
     else
-      echo "==> signing sidecars with Developer ID identity (hardened runtime)"
+      echo "==> signing sidecars with identity $identity (hardened runtime)"
       opts+=(--options runtime --timestamp)
     fi
     for exe in "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target"; do
