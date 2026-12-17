@@ -4,19 +4,19 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::keys::{MemoryStore, SecretStore};
-use crate::mcp_store::McpItem;
+use crate::mcp_store::{McpCheckResult, McpItem};
 
 /// A request as the test server read it.
 #[derive(Debug, Clone)]
-struct Req {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct Req {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 impl Req {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -26,12 +26,12 @@ impl Req {
 
 /// What the handler answers: a whole response, or (SSE) an open stream fed
 /// from a channel.
-enum Resp {
+pub(crate) enum Resp {
     Full(u16, Vec<(String, String)>, String),
     Stream(Receiver<String>),
 }
 
-type Handler = Arc<dyn Fn(&Req) -> Resp + Send + Sync>;
+pub(crate) type Handler = Arc<dyn Fn(&Req) -> Resp + Send + Sync>;
 
 fn read_req(stream: &mut std::net::TcpStream) -> Option<Req> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
@@ -68,7 +68,7 @@ fn read_req(stream: &mut std::net::TcpStream) -> Option<Req> {
 }
 
 /// Serve `handler` on localhost; returns the base URL.
-fn serve(handler: Handler) -> String {
+pub(crate) fn serve(handler: Handler) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -110,7 +110,7 @@ fn serve(handler: Handler) -> String {
     base
 }
 
-fn json_resp(body: Value) -> Resp {
+pub(crate) fn json_resp(body: Value) -> Resp {
     Resp::Full(
         200,
         vec![("Content-Type".into(), "application/json".into())],
@@ -664,4 +664,111 @@ fn test_connection_tells_an_oauth_server() {
     let plain = serve(Arc::new(|_r: &Req| Resp::Full(401, vec![], String::new())));
     let r = test_remote(&format!("{plain}/mcp"), false, &HashMap::new());
     assert!(!r.oauth && !r.ok);
+}
+
+#[test]
+fn test_connection_says_when_a_key_is_needed() {
+    // 401/403 with no OAuth signs: the server wants a key or token.
+    for status in [401u16, 403] {
+        let plain = serve(Arc::new(move |_r: &Req| {
+            Resp::Full(status, vec![], String::new())
+        }));
+        let r = test_remote(&format!("{plain}/mcp"), false, &HashMap::new());
+        assert!(r.needs_key && !r.ok && !r.oauth, "{r:?}");
+    }
+    // An OAuth server does not need a key.
+    let bearer = serve(Arc::new(|_r: &Req| {
+        Resp::Full(
+            401,
+            vec![(
+                "WWW-Authenticate".into(),
+                "Bearer resource_metadata=\"https://x/m\"".into(),
+            )],
+            String::new(),
+        )
+    }));
+    let r = test_remote(&format!("{bearer}/mcp"), false, &HashMap::new());
+    assert!(r.oauth && !r.needs_key, "{r:?}");
+    // Unreachable or 5xx: not a key.
+    let broken = serve(Arc::new(|_r: &Req| Resp::Full(500, vec![], String::new())));
+    let r = test_remote(&format!("{broken}/mcp"), false, &HashMap::new());
+    assert!(!r.needs_key && !r.ok, "{r:?}");
+}
+
+#[test]
+fn check_probe_sees_oauth_behind_a_refused_token() {
+    // A check counts OAuth signs even when a token was sent (the token
+    // was refused and the server signs in with OAuth).
+    let bearer = serve(Arc::new(|_r: &Req| {
+        Resp::Full(
+            401,
+            vec![(
+                "WWW-Authenticate".into(),
+                "Bearer resource_metadata=\"https://x/m\"".into(),
+            )],
+            String::new(),
+        )
+    }));
+    let sent = HashMap::from([("Authorization".to_string(), "Bearer bad".to_string())]);
+    let r = probe(&format!("{bearer}/mcp"), false, &sent, TEST_TIMEOUT, true);
+    assert!(r.oauth, "{r:?}");
+    assert_eq!(classify(&r), (McpCheckResult::Oauth, None));
+    // A bare Bearer challenge with no metadata is a refused key.
+    let bare = serve(Arc::new(|_r: &Req| {
+        Resp::Full(
+            401,
+            vec![("WWW-Authenticate".into(), "Bearer".into())],
+            String::new(),
+        )
+    }));
+    let r = probe(&format!("{bare}/mcp"), false, &sent, TEST_TIMEOUT, true);
+    assert_eq!(classify(&r).0, McpCheckResult::Key, "{r:?}");
+}
+
+#[test]
+fn oauth_note_says_connect_once_in_the_app() {
+    assert_eq!(
+        OAUTH_NOTE,
+        "Signs in with OAuth: connect it once in the app."
+    );
+}
+
+#[test]
+fn bare_bearer_without_a_sent_token_is_oauth() {
+    // 2025-03-26 MCP auth: a bare Bearer challenge, no token sent.
+    let bare = serve(Arc::new(|_r: &Req| {
+        Resp::Full(
+            401,
+            vec![("WWW-Authenticate".into(), "Bearer".into())],
+            String::new(),
+        )
+    }));
+    let r = probe(
+        &format!("{bare}/mcp"),
+        false,
+        &HashMap::new(),
+        TEST_TIMEOUT,
+        true,
+    );
+    assert_eq!(classify(&r).0, McpCheckResult::Oauth, "{r:?}");
+    // A bare 401 whose origin publishes authorization-server metadata.
+    let meta = serve(Arc::new(|r: &Req| {
+        if r.path == "/.well-known/oauth-authorization-server" {
+            json_resp(
+                json!({"issuer": "https://a", "authorization_endpoint": "https://a/authorize",
+                "token_endpoint": "https://a/token"}),
+            )
+        } else {
+            Resp::Full(401, vec![], String::new())
+        }
+    }));
+    let r = probe(
+        &format!("{meta}/mcp"),
+        false,
+        &HashMap::new(),
+        TEST_TIMEOUT,
+        true,
+    );
+    assert_eq!(classify(&r).0, McpCheckResult::Oauth, "{r:?}");
+    assert!(test_remote(&format!("{meta}/mcp"), false, &HashMap::new()).oauth);
 }

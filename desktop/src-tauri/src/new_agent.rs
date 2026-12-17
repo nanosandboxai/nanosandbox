@@ -274,6 +274,43 @@ pub const GEMINI_NO_SIGN_IN: &str = "Google sign-in in Gemini CLI no longer work
 
 /// The credential keys `agent` (with `model`) accepts — any one is enough.
 /// Empty when it needs none (an OAuth-only provider, a custom image).
+/// Where a sandbox the app creates mounts its project (and runs its agent):
+/// a folder of its own under the guest home, named after the project
+/// (`/home/developer/my-app`). Claude never keeps workspace trust for the
+/// home folder itself ("Yes lasts for this session only"), so with the
+/// project there the trust the sandbox is created with (`config_gen`
+/// `generate_all_for`) is kept. The name keeps letters, digits, `.`, `_`
+/// and `-` (anything else becomes `-`), never starts with `.` or `-` (the
+/// agents' own state folders are dot folders), and is `project` when
+/// nothing is left.
+pub fn project_mount_point(project: &Path) -> String {
+    let base = project
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let name = clean
+        .trim_start_matches(['.', '-'])
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let name = if name.is_empty() {
+        "project".to_string()
+    } else {
+        name
+    };
+    format!("{}/{}", sandbox::deploy::GUEST_HOME, name)
+}
+
 pub fn credential_keys(agent: &str, model: Option<&str>) -> Vec<String> {
     if let Some(r) = model.and_then(|m| sandbox::providers::resolve(agent, m)) {
         if r.oauth {
@@ -1041,6 +1078,12 @@ pub fn prepare_with(
         b = b.project(p, branch);
     }
     let mut config = b.build();
+    // The project in a folder of its own, where the agent runs (its trust is kept there).
+    if let Some(project) = config.sandbox.project.as_mut() {
+        let at = project_mount_point(&project.path);
+        project.mount_point = at.clone();
+        config.sandbox.workdir = at;
+    }
     if folder {
         // `create_agent` skips the clone for a shared workspace, and the
         // deploy plan then mounts the project path itself read-write.
@@ -1559,6 +1602,22 @@ mod tests {
     use nanosb_commands::{parse, ParseResult};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    #[test]
+    fn a_project_gets_a_folder_of_its_own_under_the_home() {
+        let at = |p: &str| project_mount_point(Path::new(p));
+        assert_eq!(at("/Users/me/code/my-app"), "/home/developer/my-app");
+        assert_eq!(
+            at("/Users/me/code/Nano Sandbox (v2)"),
+            "/home/developer/Nano-Sandbox--v2-"
+        );
+        assert_eq!(at("/Users/me/.dotfiles"), "/home/developer/dotfiles");
+        // Letters outside ASCII become `-` (a guest path every agent and git handles).
+        assert_eq!(at("/Users/me/žluťoučký"), "/home/developer/lu-ou-k-");
+        assert_eq!(at("/"), "/home/developer/project");
+        assert_eq!(at("/Users/me/..."), "/home/developer/project");
+        assert!(at(&format!("/x/{}", "a".repeat(200))).len() <= "/home/developer/".len() + 64);
+    }
 
     fn req(agent: &str) -> NewAgentReq {
         NewAgentReq {
@@ -2392,17 +2451,37 @@ mod tests {
         let proj = p.config.sandbox.project.as_ref().unwrap();
         assert_eq!(proj.path, PathBuf::from(&app));
         assert_eq!(proj.branch, None);
-        assert_eq!(proj.mount_point, sandbox::deploy::GUEST_HOME);
+        // Mounted in a folder of its own, where the agent runs.
+        assert_eq!(proj.mount_point, project_mount_point(Path::new(&app)));
+        assert!(proj
+            .mount_point
+            .starts_with(&format!("{}/", sandbox::deploy::GUEST_HOME)));
+        assert_eq!(p.config.sandbox.workdir, proj.mount_point);
         assert!(!clones_project(&p.config));
         assert_eq!(first_step(&p), "Preparing sandbox");
         assert!(p.pane.folder);
         assert_eq!(p.pane.branch, None);
         assert_eq!(p.pane.project.as_deref(), Some(app.as_str()));
-        // The deploy plan mounts the folder itself, read-write, at the home.
+        // The deploy plan mounts the folder itself, read-write, at its own
+        // folder under the home, where the agent runs; its trust is kept there.
         let dir = tempfile::tempdir().unwrap();
-        let (plan, _rc) = nanosb_host::agent::deploy_plan_for(&p.config, dir.path()).unwrap();
+        let (plan, rc) = nanosb_host::agent::deploy_plan_for(&p.config, dir.path()).unwrap();
         assert_eq!(plan.mounts[0].host_path, PathBuf::from(&app));
-        assert_eq!(plan.mounts[0].guest_path, sandbox::deploy::GUEST_HOME);
+        assert_eq!(
+            plan.mounts[0].guest_path,
+            project_mount_point(Path::new(&app))
+        );
+        assert_eq!(rc.workdir, plan.mounts[0].guest_path);
+        let claude = plan
+            .config_files
+            .iter()
+            .find(|f| f.relative_path == "claude/.claude.json")
+            .expect("claude config");
+        let v: serde_json::Value = serde_json::from_slice(&claude.content).unwrap();
+        assert_eq!(
+            v["projects"][plan.mounts[0].guest_path.as_str()]["hasTrustDialogAccepted"],
+            true
+        );
         assert!(!plan.mounts[0].readonly);
 
         // Git repo mode is unchanged: a clone, on the named branch.

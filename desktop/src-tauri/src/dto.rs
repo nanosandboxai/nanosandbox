@@ -18,6 +18,76 @@ pub const SANDBOXES_EVENT: &str = "app://sandboxes";
 /// Event name carrying a [`MetricsEvent`] for each subscribed sandbox.
 pub const METRICS_EVENT: &str = "app://metrics";
 
+/// Event name carrying an [`McpAuthStatus`] whenever an MCP server's
+/// sign-in changes (or a sign-in starts).
+pub const MCP_AUTH_EVENT: &str = "app://mcp-auth";
+/// Event name carrying the [`crate::mcp_broker::BrokerNotes`] once the MCP
+/// sign-in proxy's start ended (started or failed; the notes may be empty).
+pub const MCP_BROKER_EVENT: &str = "app://mcp-broker";
+
+/// The sign-in state of one OAuth MCP server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum McpAuthState {
+    /// The app's sign-in proxy is still starting (at launch): read again
+    /// on `app://mcp-broker`, which goes out once the start ended.
+    Starting,
+    SignedOut,
+    /// The browser is open; the app waits for it (5 min at most).
+    SigningIn,
+    SignedIn,
+    /// The server no longer accepts the sign-in: sign in again.
+    Expired,
+    /// The sign-in is kept, but refreshing it failed (`error` says why,
+    /// e.g. the network was down): trying again may work.
+    RefreshFailed,
+    /// The sign-in can't be used (`error` says why), or the app's proxy
+    /// isn't running.
+    Error,
+}
+
+/// One OAuth MCP server's sign-in, by store entry id (never a token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct McpAuthStatus {
+    pub id: String,
+    pub state: McpAuthState,
+    /// When the access token runs out (Unix ms; it is refreshed before).
+    #[ts(type = "number | null")]
+    pub expires_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl McpAuthStatus {
+    pub fn signing_in(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            state: McpAuthState::SigningIn,
+            expires_ms: None,
+            error: None,
+        }
+    }
+
+    pub fn starting(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            state: McpAuthState::Starting,
+            expires_ms: None,
+            error: None,
+        }
+    }
+
+    pub fn error(id: &str, message: impl Into<String>) -> Self {
+        Self {
+            id: id.to_string(),
+            state: McpAuthState::Error,
+            expires_ms: None,
+            error: Some(message.into()),
+        }
+    }
+}
+
 /// Label keys the desktop reads from `SandboxInfo.labels`. The protocol has no
 /// agent/model/project/branch fields; a creator that wants them shown writes
 /// these labels. Absent label → the field is `None` (never guessed).
@@ -61,6 +131,48 @@ pub struct SandboxRow {
     #[ts(type = "number | null")]
     pub started_at_ms: Option<u64>,
     pub labels: BTreeMap<String, String>,
+}
+
+/// The last run of a sandbox that is not running (the Sandboxes drawer's
+/// Last run card), from its `state.json` (`sandbox_last_run`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct LastRun {
+    /// When the run started (Unix ms; `state.json` `started_at`), if known.
+    #[ts(type = "number | null")]
+    pub started_ms: Option<u64>,
+    /// When it stopped (Unix ms): `state.json` `exited_at_ms`, else (a
+    /// terminal state written by an older supervisor) the file's
+    /// modification time, the moment that state was written. `None` for a
+    /// state that still reads starting or running (its supervisor is gone).
+    #[ts(type = "number | null")]
+    pub stopped_ms: Option<u64>,
+    pub exit_code: Option<i32>,
+    /// The run failed (a recorded start failure, an `error` state or an
+    /// abnormal exit the app did not ask for), as a stopped pane reads it.
+    pub failed: bool,
+    /// Why: `state.json` `failure`, else the VM's last log lines for an
+    /// abnormal exit; `None` for a plain stop.
+    pub reason: Option<String>,
+}
+
+/// What the Sandboxes drawer's details list shows beyond the row: the
+/// limits and the guest workdir from the sandbox's saved `config.json`
+/// (`sandbox_details`); never its environment. A field the file lacks is
+/// `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxDetails {
+    pub cpus: Option<u32>,
+    pub memory_mb: Option<u32>,
+    /// `Some(0)` is "no timeout".
+    pub timeout_secs: Option<u32>,
+    /// The guest folder the project is mounted at (its `workdir`).
+    pub workdir: Option<String>,
+    /// Published ports, `host → guest` (`3000 → 3000`, `/udp` when not tcp).
+    pub ports: Vec<String>,
+    /// The host home folder, so the drawer can write the project as `~/…`.
+    pub home: Option<String>,
 }
 
 /// Incremental change to the sandbox list. Empty patches are never emitted.

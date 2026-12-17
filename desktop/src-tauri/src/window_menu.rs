@@ -1,9 +1,11 @@
 //! The window's own controls. Linux: no native title bar (`decorations:
-//! false` in `tauri.conf.json`). macOS (`tauri.macos.conf.json`): the native
-//! frame stays (rounded corners, shadow, full screen) with a transparent
-//! overlay title bar whose standard buttons [`hide_native_buttons`] hides, so
-//! the WebView's dots are the only controls. The app menu's Window/View items
-//! act on the main window through the window API.
+//! false` in `tauri.conf.json`), the WebView draws the three dots. macOS
+//! (`tauri.macos.conf.json`): the native frame stays (rounded corners,
+//! shadow, full screen) with a transparent overlay title bar, and its own
+//! traffic lights (close, minimise, zoom with macOS's Fill / tiling / full
+//! screen menu) sit where the dots would be (`trafficLightPosition`); the
+//! WebView keeps their space empty ([`window_native_controls`]). The app
+//! menu's Window/View items act on the main window through the window API.
 
 /// Menu id of Window → Minimize (⌘M).
 pub const MENU_MINIMIZE: &str = "window-minimize";
@@ -41,13 +43,7 @@ pub fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
     };
     let result = match action {
         WindowMenuAction::Minimize => window.minimize(),
-        WindowMenuAction::Zoom => window.is_maximized().and_then(|maximized| {
-            if maximized {
-                window.unmaximize()
-            } else {
-                window.maximize()
-            }
-        }),
+        WindowMenuAction::Zoom => zoom(&window.as_ref().window()),
         WindowMenuAction::Fullscreen => window
             .is_fullscreen()
             .and_then(|full| window.set_fullscreen(!full)),
@@ -57,47 +53,202 @@ pub fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
     }
 }
 
-/// Hide AppKit's close / minimise / zoom buttons of `window` (macOS). AppKit
-/// shows them again after full-screen transitions (and sometimes a resize),
-/// so this also runs on every `WindowEvent::Resized`. Failures are logged.
+/// What a double-click on the title bar does (the user's macOS setting,
+/// System Settings → Desktop & Dock → "Double-click a window's title bar
+/// to"; `AppleActionOnDoubleClick`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoubleClick {
+    Fill,
+    Minimize,
+    Nothing,
+}
+
+/// The action for a value of `AppleActionOnDoubleClick` (unset: Fill, the
+/// macOS default; "Maximize" and "Zoom" are older names for it).
+pub fn double_click_action(setting: Option<&str>) -> DoubleClick {
+    match setting {
+        Some("Minimize") => DoubleClick::Minimize,
+        Some("None") | Some("Do Nothing") => DoubleClick::Nothing,
+        _ => DoubleClick::Fill,
+    }
+}
+
+/// Zoom the window: on macOS like the system's Fill (the window takes the
+/// screen's whole visible frame, between the menu bar and the Dock, with no
+/// gaps; zoomed again it goes back to its earlier frame); elsewhere a
+/// toggle of maximised.
+pub fn zoom<R: tauri::Runtime>(window: &tauri::Window<R>) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        fill_toggle(window);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if window.is_maximized()? {
+            window.unmaximize()
+        } else {
+            window.maximize()
+        }
+    }
+}
+
+/// A frame as (x, y, width, height).
+pub type Frame = (f64, f64, f64, f64);
+
+/// Whether `a` covers `b` (within a point: AppKit rounds frames).
+pub fn same_frame(a: Frame, b: Frame) -> bool {
+    (a.0 - b.0).abs() < 1.0
+        && (a.1 - b.1).abs() < 1.0
+        && (a.2 - b.2).abs() < 1.0
+        && (a.3 - b.3).abs() < 1.0
+}
+
+/// What Fill does from `current` on a screen whose visible frame is
+/// `visible`: fill it (keeping `current` to go back to), or, when it is
+/// filled already, go back to the kept frame (else 80 % of the screen,
+/// centred).
+pub fn fill_target(current: Frame, visible: Frame, kept: Option<Frame>) -> (Frame, Option<Frame>) {
+    if same_frame(current, visible) {
+        let back = kept
+            .filter(|k| !same_frame(*k, visible))
+            .unwrap_or_else(|| {
+                let (w, h) = (visible.2 * 0.8, visible.3 * 0.8);
+                (
+                    visible.0 + (visible.2 - w) / 2.0,
+                    visible.1 + (visible.3 - h) / 2.0,
+                    w,
+                    h,
+                )
+            });
+        (back, None)
+    } else {
+        (visible, Some(current))
+    }
+}
+
 #[cfg(target_os = "macos")]
-pub fn hide_native_buttons<R: tauri::Runtime>(window: &tauri::Window<R>) {
-    use objc2_app_kit::{NSWindow, NSWindowButton};
+static KEPT_FRAME: std::sync::Mutex<Option<Frame>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn fill_toggle<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    use objc2_app_kit::NSWindow;
     let w = window.clone();
     let queued = window.run_on_main_thread(move || {
-        let ptr = match w.ns_window() {
-            Ok(ptr) => ptr,
-            Err(e) => {
-                eprintln!("nanosb-desktop: no NSWindow to hide its buttons: {e}");
-                return;
-            }
-        };
+        let Ok(ptr) = w.ns_window() else { return };
         if ptr.is_null() {
             return;
         }
         // SAFETY: `ns_window` returns this Tauri window's live `NSWindow*`
-        // (owned by tao for as long as `w` exists, checked non-null above),
-        // and this closure runs on the main thread, where AppKit objects may
-        // be used. The reference does not outlive the closure.
+        // (owned by tao for as long as `w` exists, checked non-null above);
+        // used on the main thread only, not kept past this closure.
         let ns_window: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
-        for kind in [
-            NSWindowButton::CloseButton,
-            NSWindowButton::MiniaturizeButton,
-            NSWindowButton::ZoomButton,
-        ] {
-            if let Some(button) = ns_window.standardWindowButton(kind) {
-                button.setHidden(true);
-            }
+        let Some(screen) = ns_window.screen() else {
+            return;
+        };
+        let mut vis = screen.visibleFrame();
+        // With the menu bar set to hide by itself, the system's own windows
+        // fill up to the top edge; the visible frame still leaves the menu
+        // bar's (and a notch's) band out.
+        let menu_bar_hidden = objc2::MainThreadMarker::new()
+            .is_some_and(|mtm| !objc2_app_kit::NSMenu::menuBarVisible(mtm));
+        if menu_bar_hidden {
+            let full = screen.frame();
+            vis.size.height = full.origin.y + full.size.height - vis.origin.y;
         }
+        let mut frame = ns_window.frame();
+        let current = (
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        );
+        let visible = (vis.origin.x, vis.origin.y, vis.size.width, vis.size.height);
+        let mut kept = KEPT_FRAME.lock().unwrap_or_else(|e| e.into_inner());
+        let (to, keep) = fill_target(current, visible, *kept);
+        *kept = keep;
+        frame.origin.x = to.0;
+        frame.origin.y = to.1;
+        frame.size.width = to.2;
+        frame.size.height = to.3;
+        ns_window.setFrame_display_animate(frame, true, true);
     });
     if let Err(e) = queued {
-        eprintln!("nanosb-desktop: cannot hide the native window buttons: {e}");
+        eprintln!("nanosb-desktop: cannot zoom the window: {e}");
     }
+}
+
+/// The user's title-bar double-click setting (macOS; Fill elsewhere).
+pub fn double_click_setting() -> DoubleClick {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let value = defaults
+            .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+            .map(|s| s.to_string());
+        double_click_action(value.as_deref())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        DoubleClick::Fill
+    }
+}
+
+/// The window's zoom control (the dot, Window → Zoom) or, with
+/// `double_click`, a double-click on the title bar (which follows the
+/// user's setting: Fill, Minimize or nothing).
+#[tauri::command]
+pub fn window_zoom<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    double_click: bool,
+) -> Result<(), crate::error::ApiError> {
+    let action = if double_click {
+        double_click_setting()
+    } else {
+        DoubleClick::Fill
+    };
+    let done = match action {
+        DoubleClick::Fill => zoom(&window),
+        DoubleClick::Minimize => window.minimize(),
+        DoubleClick::Nothing => Ok(()),
+    };
+    done.map_err(|e| crate::error::ApiError::internal(format!("window zoom: {e}")))
+}
+
+/// The window has the system's own controls (macOS: its traffic lights in
+/// the overlay title bar), so the WebView draws no dots and keeps their
+/// space.
+#[tauri::command]
+pub fn window_native_controls() -> bool {
+    cfg!(target_os = "macos")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fill_takes_the_visible_frame_and_goes_back() {
+        let visible = (0.0, 80.0, 1512.0, 862.0);
+        let small = (100.0, 200.0, 1180.0, 720.0);
+        let (to, kept) = fill_target(small, visible, None);
+        assert_eq!((to, kept), (visible, Some(small)));
+        let (back, kept) = fill_target(visible, visible, kept);
+        assert_eq!((back, kept), (small, None));
+        // Filled with nothing kept (started filled): 80 % of the screen, centred.
+        let (back, _) = fill_target((0.4, 80.0, 1512.0, 862.0), visible, None);
+        assert!((back.2 - 1209.6).abs() < 0.01 && (back.0 - 151.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_double_click_follows_the_macos_setting() {
+        assert_eq!(double_click_action(None), DoubleClick::Fill);
+        assert_eq!(double_click_action(Some("Maximize")), DoubleClick::Fill);
+        assert_eq!(double_click_action(Some("Fill")), DoubleClick::Fill);
+        assert_eq!(double_click_action(Some("Minimize")), DoubleClick::Minimize);
+        assert_eq!(double_click_action(Some("None")), DoubleClick::Nothing);
+    }
 
     #[test]
     fn menu_ids_map_to_window_actions() {

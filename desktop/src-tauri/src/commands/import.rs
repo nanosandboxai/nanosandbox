@@ -90,6 +90,7 @@ pub async fn import_apply(
             }
             mapped
         };
+        let signins = app.state::<super::mcp_auth::McpBroker>();
         let env = ImportEnv {
             ws: &ws,
             sandboxes_root: nanosb_host::supervisor::sandboxes_root(),
@@ -98,6 +99,7 @@ pub async fn import_apply(
             now_ms: now,
             home: home.clone(),
             map_skills: &map_skills,
+            broker: signins.get(),
         };
         let apply = |p: &nanosb_host::apply::ApplyPlan| {
             nanosb_host::apply::apply_planned(p, &manifest, &backend, true)

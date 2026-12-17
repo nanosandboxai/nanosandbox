@@ -1,10 +1,14 @@
 //! The MCP store over IPC ([`crate::mcp_store`]): the page (list, save,
 //! delete, default, usage) and each sandbox's servers
-//! ([`crate::sandbox_mcp`]: its panel, saved picks, Apply).
+//! ([`crate::sandbox_mcp`]: its panel, saved picks, Apply), and each
+//! remote server's saved check ([`check`], [`ignore`]).
 //!
 //! Every command runs off the async runtime ([`blocking`]).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -46,14 +50,60 @@ fn keys(app: &AppHandle) -> super::keys::Keys {
     app.state::<super::keys::Keys>().inner().clone()
 }
 
-/// Delete `ids` from the store and from every sandbox's picks.
+/// Add or edit a server ([`mcp_store::save`]). An edit that drops its
+/// sign-in ([`crate::mcp_broker::drops_sign_in`]: no longer OAuth, or a URL
+/// on another origin) deletes the grant and revokes its routes, so a token
+/// never reaches another server.
+pub fn save_entry(
+    settings: &SettingsStore,
+    store: &dyn crate::keys::SecretStore,
+    signins: &super::mcp_auth::McpBroker,
+    input: McpInput,
+) -> Result<McpEntry, ApiError> {
+    let old = input
+        .id
+        .as_ref()
+        .and_then(|id| settings.read(|s| s.mcp.entries.iter().find(|e| &e.id == id).cloned()));
+    let saved = mcp_store::save(settings, store, input, None)?;
+    if old
+        .as_ref()
+        .is_some_and(|o| crate::mcp_broker::drops_sign_in(o, Some(&saved)))
+    {
+        signins.drop_entry(store, &saved.id).map_err(|e| {
+            ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{} was saved, but its sign-in could not be removed ({e})",
+                    saved.name
+                ),
+            )
+        })?;
+    }
+    Ok(saved)
+}
+
+/// Delete `ids` from the store and from every sandbox's picks; a server
+/// that signed in loses its grant and routes. A sign-in that can't be
+/// removed is reported once the picks are dropped too (the servers are
+/// gone from the store either way).
 pub fn delete(
     settings: &SettingsStore,
     store: &dyn crate::keys::SecretStore,
     home: &Path,
     ids: &[String],
+    signins: &super::mcp_auth::McpBroker,
 ) -> Result<McpDeleteResult, ApiError> {
-    mcp_store::delete(settings, store, ids)?;
+    let gone = mcp_store::delete(settings, store, ids)?;
+    let failed: Vec<String> = gone
+        .iter()
+        .filter(|e| crate::mcp_broker::drops_sign_in(e, None))
+        .filter_map(|e| {
+            signins
+                .drop_entry(store, &e.id)
+                .err()
+                .map(|err| format!("{} ({err})", e.name))
+        })
+        .collect();
     let mut out = McpDeleteResult::default();
     for id in ids {
         let d = crate::sandbox_mcp::drop_server(home, id);
@@ -64,6 +114,15 @@ pub fn delete(
     out.sandboxes_updated.dedup();
     out.sandboxes_unreadable.sort();
     out.sandboxes_unreadable.dedup();
+    if !failed.is_empty() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!(
+                "deleted, but these sign-ins were not removed: {}",
+                failed.join(", ")
+            ),
+        ));
+    }
     Ok(out)
 }
 
@@ -76,28 +135,39 @@ pub async fn mcp_list(app: AppHandle) -> Result<Vec<McpEntry>, ApiError> {
 }
 
 /// Add (`input.id == null`) or edit an MCP server ([`mcp_store::save`]).
+/// The settings go out even on an error: a save whose sign-in cleanup
+/// failed is saved all the same.
 #[tauri::command]
 pub async fn mcp_save(app: AppHandle, input: McpInput) -> Result<McpEntry, ApiError> {
     blocking(move || {
         let keys = keys(&app);
-        let result = mcp_store::save(&app.state::<SettingsStore>(), keys.secrets(), input, None);
-        if result.is_ok() {
-            settings_changed(&app);
-        }
+        let result = save_entry(
+            &app.state::<SettingsStore>(),
+            keys.secrets(),
+            &app.state::<super::mcp_auth::McpBroker>(),
+            input,
+        );
+        settings_changed(&app);
         result
     })
     .await
 }
 
-/// Delete MCP servers `ids` (and their secret values).
+/// Delete MCP servers `ids` (and their secret values). The settings go
+/// out even on an error: one after the store changed (a secret value or a
+/// sign-in not removed) leaves the servers deleted.
 #[tauri::command]
 pub async fn mcp_delete(app: AppHandle, ids: Vec<String>) -> Result<McpDeleteResult, ApiError> {
     blocking(move || {
         let keys = keys(&app);
-        let result = delete(&app.state::<SettingsStore>(), keys.secrets(), &home(), &ids);
-        if result.is_ok() {
-            settings_changed(&app);
-        }
+        let result = delete(
+            &app.state::<SettingsStore>(),
+            keys.secrets(),
+            &home(),
+            &ids,
+            &app.state::<super::mcp_auth::McpBroker>(),
+        );
+        settings_changed(&app);
         result
     })
     .await
@@ -148,16 +218,26 @@ fn agent_of(app: &AppHandle, sandbox: &str, dir: &Path) -> Option<sandbox::Agent
     super::skills::target_of(app, sandbox, dir, req.as_ref()).map(|t| t.agent_type)
 }
 
+/// Give a sandbox the app did not create an MCP record
+/// ([`crate::sandbox_mcp::adopt`]) before its first change; refused when
+/// its agent can't be told or has no MCP servers.
 fn refuse_unmanaged(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(), ApiError> {
-    if !managed(app, home, sandbox)? {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            format!(
-                "{sandbox}'s MCP servers are set by its sandbox.yml; the app can't change them."
-            ),
-        ));
+    if managed(app, home, sandbox)? {
+        return Ok(());
     }
-    Ok(())
+    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let yml =
+        super::workspace::sandbox_yml_mcp(&app.state::<super::workspace::Workspace>(), sandbox);
+    let record = agent_of(app, sandbox, &dir).and_then(|a| {
+        crate::sandbox_mcp::adopt(&mcp_store::list(&app.state::<SettingsStore>()), a, &yml)
+    });
+    match record {
+        Some(r) => crate::sandbox_mcp::save(home, sandbox, &r),
+        None => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The app can't tell which agent {sandbox} runs, so it can't change its MCP servers."),
+        )),
+    }
 }
 
 /// `sandbox`'s MCP servers for its side panel ([`crate::sandbox_mcp::view`]).
@@ -198,7 +278,9 @@ pub async fn sandbox_mcp_save_picks(
     blocking(move || {
         let home = home();
         refuse_unmanaged(&app, &home, &sandbox)?;
-        crate::sandbox_mcp::save_picks(&home, &sandbox, &picks, None)
+        crate::sandbox_mcp::save_picks(&home, &sandbox, &picks, None)?;
+        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Mcp, &picks);
+        Ok(())
     })
     .await
 }
@@ -234,19 +316,74 @@ pub async fn sandbox_mcp_apply(
         let running =
             nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running();
         let keys = keys(&app);
-        crate::sandbox_mcp::apply(
+        let result = crate::sandbox_mcp::apply(
             &home,
             &dir,
             &sandbox,
             &mcp_store::list(&app.state::<SettingsStore>()),
             &picks,
             keys.secrets(),
+            app.state::<super::mcp_auth::McpBroker>().get(),
             agent_of(&app, &sandbox, &dir),
             running,
             now_ms(),
-        )
+        )?;
+        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Mcp, &picks);
+        Ok(result)
     })
     .await
+}
+
+/// Keep `sandbox`'s routes through the MCP sign-in proxy to what its saved
+/// record names ([`crate::sandbox_mcp::prune_to_saved`]): after a create or
+/// recreate that was refused or failed.
+pub(crate) fn prune_to_saved(app: &AppHandle, sandbox: &str) {
+    crate::sandbox_mcp::prune_to_saved(
+        &home(),
+        app.state::<super::mcp_auth::McpBroker>().get(),
+        sandbox,
+        &mcp_store::list(&app.state::<SettingsStore>()),
+    );
+}
+
+/// Keep `sandbox`'s routes through the MCP sign-in proxy to what `record`
+/// names ([`crate::sandbox_mcp::routed`]): after a create or recreate.
+pub(crate) fn prune_to(app: &AppHandle, sandbox: &str, record: &crate::sandbox_mcp::SandboxMcp) {
+    let keep = crate::sandbox_mcp::routed(&mcp_store::list(&app.state::<SettingsStore>()), record);
+    crate::sandbox_mcp::prune_routes(
+        app.state::<super::mcp_auth::McpBroker>().get(),
+        sandbox,
+        &keep,
+    );
+}
+
+/// Write `sandbox`'s saved MCP picks into its agent config again (after the
+/// sign-in proxy moved to another port, [`crate::mcp_broker::StartNote`]):
+/// the same path as Apply, so a running sandbox shows "Restart to load
+/// changes". A sandbox with no MCP record or no state folder is skipped.
+pub(super) fn reapply(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(), ApiError> {
+    let Some(record) = crate::sandbox_mcp::load(home, sandbox)? else {
+        return Ok(());
+    };
+    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    if !dir.join("state").is_dir() {
+        return Ok(());
+    }
+    let running = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running();
+    let keys = keys(app);
+    crate::sandbox_mcp::apply(
+        home,
+        &dir,
+        sandbox,
+        &mcp_store::list(&app.state::<SettingsStore>()),
+        &record.picks,
+        keys.secrets(),
+        app.state::<super::mcp_auth::McpBroker>().get(),
+        agent_of(app, sandbox, &dir),
+        running,
+        now_ms(),
+    )?;
+    Ok(())
 }
 
 // ── Catalogs, add, import, test ───────────────────────────────────────────
@@ -522,6 +659,179 @@ pub async fn mcp_test(
                 },
             },
         )
+    })
+    .await
+}
+
+// ── Check ─────────────────────────────────────────────────────────────────
+
+/// One server's check in flight: its result once done, and how many
+/// callers wait for it.
+#[derive(Default)]
+struct Slot {
+    state: Mutex<(Option<Result<McpEntry, ApiError>>, usize)>,
+    done: Condvar,
+}
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The checks in flight (app state): one per server at a time; a second
+/// caller waits for the first and gets its result.
+#[derive(Default)]
+pub struct McpChecks {
+    inflight: Mutex<HashMap<String, Arc<Slot>>>,
+}
+
+/// Ends the leader's run even when it panics: the result (or an error) goes
+/// to every waiter and the slot is freed.
+struct Finish<'a> {
+    checks: &'a McpChecks,
+    id: &'a str,
+    slot: Arc<Slot>,
+    result: Option<Result<McpEntry, ApiError>>,
+}
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        let result = self
+            .result
+            .take()
+            .unwrap_or_else(|| Err(ApiError::internal("the check stopped")));
+        locked(&self.checks.inflight).remove(self.id);
+        locked(&self.slot.state).0 = Some(result);
+        self.slot.done.notify_all();
+    }
+}
+
+impl McpChecks {
+    /// Run `f` for server `id` unless a run is in flight; then wait for
+    /// that one and return its result.
+    fn run(
+        &self,
+        id: &str,
+        f: impl FnOnce() -> Result<McpEntry, ApiError>,
+    ) -> Result<McpEntry, ApiError> {
+        let (slot, leader) = {
+            let mut map = locked(&self.inflight);
+            match map.get(id) {
+                Some(s) => (s.clone(), false),
+                None => {
+                    let s = Arc::new(Slot::default());
+                    map.insert(id.to_string(), s.clone());
+                    (s, true)
+                }
+            }
+        };
+        if leader {
+            let mut finish = Finish {
+                checks: self,
+                id,
+                slot: slot.clone(),
+                result: None,
+            };
+            let r = f();
+            finish.result = Some(r.clone());
+            return r;
+        }
+        let mut st = locked(&slot.state);
+        st.1 += 1;
+        while st.0.is_none() {
+            st = slot
+                .done
+                .wait(st)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        st.1 -= 1;
+        st.0.clone()
+            .unwrap_or_else(|| Err(ApiError::internal("the check stopped")))
+    }
+
+    /// How many callers wait for server `id`'s check in flight.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self, id: &str) -> usize {
+        locked(&self.inflight)
+            .get(id)
+            .map_or(0, |s| locked(&s.state).1)
+    }
+}
+
+/// Check remote server `id` (the probe Test connection sends, within
+/// `timeout`, its secret headers read from `store`), save what it found
+/// ([`mcp_store::record_check`]: an OAuth server with no sign-in and no
+/// secret header is switched to OAuth) and return it as saved. A local
+/// server is refused. One check per server at a time ([`McpChecks`]).
+pub fn check(
+    settings: &SettingsStore,
+    store: &dyn crate::keys::SecretStore,
+    checks: &McpChecks,
+    id: &str,
+    timeout: Duration,
+) -> Result<McpEntry, ApiError> {
+    checks.run(id, || {
+        let entry = mcp_store::list(settings)
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| {
+                ApiError::new(
+                    ApiErrorCode::NotFound,
+                    format!("MCP server {id} no longer exists"),
+                )
+            })?;
+        let (url, sse, headers) = crate::mcp_catalog::check_target(&entry, store)
+            .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
+        let found = crate::mcp_catalog::probe(&url, sse, &headers, timeout, true);
+        let (result, detail) = crate::mcp_catalog::classify(&found);
+        mcp_store::record_check(
+            settings,
+            id,
+            &entry,
+            mcp_store::McpCheck {
+                result,
+                checked_ms: now_ms(),
+                detail,
+            },
+        )
+    })
+}
+
+/// Ignore (or stop ignoring) what server `id`'s check asks for
+/// ([`mcp_store::set_ignored`]).
+pub fn ignore(settings: &SettingsStore, id: &str, ignored: bool) -> Result<McpEntry, ApiError> {
+    mcp_store::set_ignored(settings, id, ignored)
+}
+
+/// Check remote server `id` ([`check`], within
+/// [`crate::mcp_catalog::TEST_TIMEOUT`]) and return it as saved.
+#[tauri::command]
+pub async fn mcp_check(app: AppHandle, id: String) -> Result<McpEntry, ApiError> {
+    blocking(move || {
+        let keys = keys(&app);
+        let result = check(
+            &app.state::<SettingsStore>(),
+            keys.secrets(),
+            &app.state::<McpChecks>(),
+            &id,
+            crate::mcp_catalog::TEST_TIMEOUT,
+        );
+        if result.is_ok() {
+            settings_changed(&app);
+        }
+        result
+    })
+    .await
+}
+
+/// Ignore (or stop ignoring) what server `id`'s check asks for.
+#[tauri::command]
+pub async fn mcp_ignore(app: AppHandle, id: String, ignored: bool) -> Result<McpEntry, ApiError> {
+    blocking(move || {
+        let result = ignore(&app.state::<SettingsStore>(), &id, ignored);
+        if result.is_ok() {
+            settings_changed(&app);
+        }
+        result
     })
     .await
 }

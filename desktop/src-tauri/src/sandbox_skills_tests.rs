@@ -867,7 +867,7 @@ fn save_picks_records_the_picks_without_writing_files() {
 }
 
 #[test]
-fn unmanaged_sandbox_lists_its_skill_files_read_only() {
+fn a_sandbox_the_app_did_not_create_is_adopted_with_its_own_files_as_sandbox_yml() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let dir = home.join("sandboxes/yml");
@@ -878,10 +878,72 @@ fn unmanaged_sandbox_lists_its_skill_files_read_only() {
     }
     std::fs::create_dir_all(dir.join("state/.claude/skills/empty")).unwrap();
     let v = view(home, &dir, "yml", &[], false, Some(&claude()), false).unwrap();
-    assert!(!v.managed);
+    assert!(v.managed, "its skills can be managed");
     assert_eq!(v.readonly_files, ["deploy", "lint"]);
     assert_eq!(v.pending_changes, 0);
     assert!(v.effective.is_empty());
+    // Only the view: no record is written until a change.
+    assert!(load(home, "yml").unwrap().is_none());
+}
+
+#[test]
+fn adoption_counts_a_store_skill_the_sandbox_has_and_excludes_missing_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", true);
+    let review = add(&settings, home, "code-review", true);
+    let pdf = add(&settings, home, "pdf", false);
+    let entries = skill_store::list(&settings);
+    // A sandbox the app did not create that has tdd's and pdf's files
+    // (byte for byte) and one of its own.
+    let dir = home.join("sandboxes/cli");
+    let state = dir.join("state");
+    for e in [&tdd, &pdf] {
+        let mut def = skill_store::content(home, &e.id).unwrap();
+        def.name = e.name.clone();
+        for (rel, bytes) in claude().files(&[def]) {
+            let f = state.join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, bytes).unwrap();
+        }
+    }
+    let mine = state.join(".claude/skills/mine/SKILL.md");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, "mine").unwrap();
+
+    let rec = adopt(home, &dir, &entries, &claude()).unwrap();
+    assert_eq!(rec.picks, picks(&[&pdf.id], &[&review.id]));
+    assert_eq!(rec.yml, ["mine"]);
+    assert_eq!(rec.applied_hashes.len(), 2);
+    let v = view(home, &dir, "cli", &entries, false, Some(&claude()), false).unwrap();
+    assert_eq!(v.pending_changes, 0, "nothing staged until a box is ticked");
+
+    // Applied from that record: code-review is written, mine stays.
+    save(home, "cli", &rec).unwrap();
+    let all = picks(&[&pdf.id], &[]);
+    apply(home, &dir, "cli", &entries, &all, Some(&claude()), false, 5).unwrap();
+    assert!(state.join(".claude/skills/code-review/SKILL.md").is_file());
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "mine");
+    assert_eq!(load(home, "cli").unwrap().unwrap().yml, ["mine"]);
+}
+
+#[test]
+fn a_goose_sandbox_the_app_did_not_create_stays_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let dir = home.join("sandboxes/g");
+    let hints = dir.join("state/.config_goose/.goosehints");
+    std::fs::create_dir_all(hints.parent().unwrap()).unwrap();
+    std::fs::write(&hints, "theirs").unwrap();
+    let goose = Target {
+        agent_type: sandbox::AgentType::Goose,
+        prompt: String::new(),
+    };
+    assert!(adopt(home, &dir, &[], &goose).is_none());
+    let v = view(home, &dir, "g", &[], false, Some(&goose), false).unwrap();
+    assert!(!v.managed);
+    assert_eq!(v.readonly_files, [".goosehints"]);
 }
 
 #[test]

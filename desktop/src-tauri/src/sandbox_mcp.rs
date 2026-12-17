@@ -26,6 +26,15 @@
 //! written through a temp file and a rename, mode 0600, with the same path
 //! guards as skills ([`crate::sandbox_skills::inside`], no links).
 //!
+//! **Sign-in.** A server that signs in through the app
+//! ([`mcp_store::McpAuth::OAuth`]) is written with the sandbox's own route
+//! through the app's proxy ([`crate::mcp_broker::guest_url`]) and no
+//! headers: the proxy adds them and a fresh bearer. Without a running
+//! proxy it is refused. After Apply, a create or a recreate (done,
+//! refused or failed) the sandbox keeps routes only to the servers its
+//! agent's file names ([`routed`], [`prune_routes`]); [`forget`] revokes
+//! all of them.
+//!
 //! **sandbox.yml.** Servers an imported `sandbox.yml` sets are kept in the
 //! record (`yml`) and shown read-only; a store server of the same name is
 //! refused.
@@ -42,6 +51,7 @@ use ts_rs::TS;
 use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::SecretStore;
+use crate::mcp_broker::Broker;
 use crate::mcp_store::{self, McpEntry};
 
 /// The folder under `$NANOSB_HOME/desktop` holding one file per sandbox.
@@ -168,18 +178,25 @@ pub fn save(home: &Path, sandbox: &str, record: &SandboxMcp) -> Result<(), ApiEr
         .map_err(|e| ApiError::internal(format!("could not save {}: {e}", file.display())))
 }
 
-/// Delete `sandbox`'s file (the sandbox is gone); none is fine.
-pub fn forget(home: &Path, sandbox: &str) -> Result<(), ApiError> {
+/// Delete `sandbox`'s file (the sandbox is gone); none is fine. Its routes
+/// through the app's sign-in proxy are revoked too; without a running
+/// `broker` they stay in its routes file, leading only to a sandbox that is
+/// gone.
+pub fn forget(home: &Path, sandbox: &str, broker: Option<&Broker>) -> Result<(), ApiError> {
     let file = path(home, sandbox)?;
     let _g = guard();
-    match std::fs::remove_file(&file) {
+    let removed = match std::fs::remove_file(&file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(ApiError::internal(format!(
             "could not delete {}: {e}",
             file.display()
         ))),
+    };
+    if let Some(b) = broker {
+        b.routes.revoke_sandbox(sandbox)?;
     }
+    removed
 }
 
 /// The sandboxes with a file, by name.
@@ -457,14 +474,23 @@ fn merge_yaml(
 
 // ── Resolving a sandbox's set ─────────────────────────────────────────────
 
-/// The servers a sandbox with `picks` uses, resolved for its config (secret
-/// values from `store`). A store server named like one of `yml` (set by the
-/// sandbox's `sandbox.yml`) is refused, as is a secret that can't be read.
-pub fn resolve<'a>(
+/// How a server that signs in through the app is reached.
+#[derive(Clone, Copy)]
+enum Via<'a> {
+    /// No sign-in proxy: such a server is refused.
+    Off,
+    /// A check only: no route is made.
+    Check(&'a Broker),
+    /// `sandbox`'s route through the proxy (made when new).
+    Route(&'a Broker, &'a str),
+}
+
+fn resolve_via<'a>(
     entries: &'a [McpEntry],
     picks: &EntryPicks,
     yml: &[String],
     store: &dyn SecretStore,
+    via: Via<'_>,
 ) -> Result<Vec<(&'a McpEntry, McpServerConfig)>, ApiError> {
     mcp_store::effective(entries, picks)
         .into_iter()
@@ -475,21 +501,107 @@ pub fn resolve<'a>(
                     e.name
                 )));
             }
-            mcp_store::resolve(e, store)
+            let route = match (e.auth.is_oauth(), via) {
+                (false, _) | (true, Via::Off) => None,
+                (true, Via::Check(b)) => Some(b.check_route(e)?),
+                (true, Via::Route(b, sandbox)) => Some(b.route(sandbox, e)?),
+            };
+            mcp_store::resolve(e, store, route.as_ref())
                 .map(|cfg| (e, cfg))
                 .map_err(conflict)
         })
         .collect()
 }
 
+/// The servers a sandbox with `picks` uses, resolved for its config (secret
+/// values from `store`). A store server named like one of `yml` (set by the
+/// sandbox's `sandbox.yml`) is refused, as is a secret that can't be read.
+/// A server that signs in through the app gets `sandbox`'s route through
+/// `broker`'s proxy (refused when it isn't running).
+pub fn resolve<'a>(
+    entries: &'a [McpEntry],
+    picks: &EntryPicks,
+    yml: &[String],
+    store: &dyn SecretStore,
+    sandbox: &str,
+    broker: Option<&Broker>,
+) -> Result<Vec<(&'a McpEntry, McpServerConfig)>, ApiError> {
+    let via = match broker {
+        Some(b) => Via::Route(b, sandbox),
+        None => Via::Off,
+    };
+    resolve_via(entries, picks, yml, store, via)
+}
+
 /// The New sandbox sheet's check before Create: the message
-/// [`prepare_create`] would refuse with, else `None`.
+/// [`prepare_create`] would refuse with, else `None`. It makes no route.
 pub fn check_picks(
     entries: &[McpEntry],
     picks: &EntryPicks,
     store: &dyn SecretStore,
+    broker: Option<&Broker>,
 ) -> Option<String> {
-    resolve(entries, picks, &[], store).err().map(|e| e.message)
+    let via = broker.map_or(Via::Off, Via::Check);
+    resolve_via(entries, picks, &[], store, via)
+        .err()
+        .map(|e| e.message)
+}
+
+/// The servers `record` has its sandbox reach through the app's proxy: the
+/// store's OAuth servers it applied that its agent can use (an SSE server
+/// Codex, Goose or OpenCode skip is not one).
+pub fn routed(entries: &[McpEntry], record: &SandboxMcp) -> BTreeSet<String> {
+    entries
+        .iter()
+        .filter(|e| e.auth.is_oauth() && record.applied_hashes.contains_key(&e.id))
+        .filter(|e| {
+            record
+                .agent_type
+                .is_none_or(|a| supported(a) && agent_supports(a, e.transport.kind()))
+        })
+        .map(|e| e.id.clone())
+        .collect()
+}
+
+/// Revoke `sandbox`'s routes through `broker`'s proxy to every server not
+/// in `keep` (a failure is logged: what it guards already happened). No
+/// proxy: nothing to revoke.
+pub fn prune_routes(broker: Option<&Broker>, sandbox: &str, keep: &BTreeSet<String>) {
+    let Some(b) = broker else {
+        return;
+    };
+    for id in b.routes.entries_of(sandbox) {
+        if keep.contains(&id) {
+            continue;
+        }
+        if let Err(e) = b.routes.revoke(sandbox, &id) {
+            eprintln!(
+                "nanosb-desktop: {sandbox}: the route to MCP server {id} was not revoked: {}",
+                e.message
+            );
+        }
+    }
+}
+
+/// [`prune_routes`] to what `sandbox`'s saved record names (no record: no
+/// route is kept; one that can't be read: nothing is revoked). After a
+/// create or recreate that was refused or failed.
+pub fn prune_to_saved(home: &Path, broker: Option<&Broker>, sandbox: &str, entries: &[McpEntry]) {
+    if broker.is_none() {
+        return;
+    }
+    let keep = match load(home, sandbox) {
+        Ok(Some(r)) => routed(entries, &r),
+        Ok(None) => BTreeSet::new(),
+        Err(e) => {
+            eprintln!(
+                "nanosb-desktop: {sandbox}: its MCP routes were not checked: {}",
+                e.message
+            );
+            return;
+        }
+    };
+    prune_routes(broker, sandbox, &keep);
 }
 
 fn hashes(list: &[(&McpEntry, McpServerConfig)]) -> BTreeMap<String, String> {
@@ -518,6 +630,8 @@ pub fn prepare_create(
     entries: &[McpEntry],
     picks: &EntryPicks,
     store: &dyn SecretStore,
+    sandbox: &str,
+    broker: Option<&Broker>,
     config: &mut sandbox::AgentSandboxConfig,
 ) -> Result<SandboxMcp, ApiError> {
     let mut agent = nanosb_host::agent::resolved_or_default(config);
@@ -531,7 +645,7 @@ pub fn prepare_create(
         v
     };
     let yml_names: Vec<String> = yml.iter().map(|y| y.name.clone()).collect();
-    let resolved = resolve(entries, picks, &yml_names, store)?;
+    let resolved = resolve(entries, picks, &yml_names, store, sandbox, broker)?;
     let agent_type = config.agent_type.unwrap_or(AgentType::Claude);
     if !resolved.is_empty() {
         for (e, cfg) in &resolved {
@@ -556,9 +670,11 @@ pub fn prepare_recreate(
     entries: &[McpEntry],
     saved: &SandboxMcp,
     store: &dyn SecretStore,
+    sandbox: &str,
+    broker: Option<&Broker>,
     config: &mut sandbox::AgentSandboxConfig,
 ) -> Result<SandboxMcp, ApiError> {
-    prepare_create(entries, &saved.picks, store, config)
+    prepare_create(entries, &saved.picks, store, sandbox, broker, config)
 }
 
 /// The record of an Import sandbox.yml entry: its own servers (read-only),
@@ -717,7 +833,11 @@ pub struct McpApplyResult {
 /// Apply `picks` to `sandbox` (folder `sandbox_dir`, its agent `fallback`
 /// when the record names none): see the module doc. Refused before
 /// anything changes when the agent is unknown or has no MCP, a server
-/// can't be resolved, or the file can't be merged.
+/// can't be resolved, or the file can't be merged. A server that signs in
+/// through the app gets the sandbox's route through `broker`'s proxy;
+/// afterwards the sandbox keeps routes only to such servers its agent's
+/// file names ([`prune_routes`]): the new set once applied, the old one
+/// when refused (plus the new one if the file was already written).
 #[allow(clippy::too_many_arguments)]
 pub fn apply(
     home: &Path,
@@ -726,12 +846,57 @@ pub fn apply(
     entries: &[McpEntry],
     picks: &EntryPicks,
     store: &dyn SecretStore,
+    broker: Option<&Broker>,
     fallback: Option<AgentType>,
     running: bool,
     now_ms: u64,
 ) -> Result<McpApplyResult, ApiError> {
     let _g = guard();
     let old = load(home, sandbox)?.unwrap_or_default();
+    let mut in_file = None;
+    let result = apply_locked(
+        home,
+        sandbox_dir,
+        sandbox,
+        entries,
+        picks,
+        store,
+        broker,
+        fallback,
+        running,
+        now_ms,
+        &old,
+        &mut in_file,
+    );
+    let keep = match &result {
+        Ok((_, record)) => routed(entries, record),
+        Err(_) => {
+            let mut keep = routed(entries, &old);
+            keep.extend(in_file.unwrap_or_default());
+            keep
+        }
+    };
+    prune_routes(broker, sandbox, &keep);
+    result.map(|(r, _)| r)
+}
+
+/// [`apply`] with its lock held and `old` read. `in_file`: the routed
+/// servers of the new set once its file is being written.
+#[allow(clippy::too_many_arguments)]
+fn apply_locked(
+    home: &Path,
+    sandbox_dir: &Path,
+    sandbox: &str,
+    entries: &[McpEntry],
+    picks: &EntryPicks,
+    store: &dyn SecretStore,
+    broker: Option<&Broker>,
+    fallback: Option<AgentType>,
+    running: bool,
+    now_ms: u64,
+    old: &SandboxMcp,
+    in_file: &mut Option<BTreeSet<String>>,
+) -> Result<(McpApplyResult, SandboxMcp), ApiError> {
     let agent = old.agent_type.or(fallback).ok_or_else(|| {
         conflict(format!(
             "The app can't tell which agent {sandbox} runs, so its MCP servers were not changed. Recreate it in the app, or import its sandbox.yml again."
@@ -743,7 +908,7 @@ pub fn apply(
         )));
     };
     let yml: Vec<String> = old.yml.iter().map(|y| y.name.clone()).collect();
-    let resolved = resolve(entries, picks, &yml, store)?;
+    let resolved = resolve(entries, picks, &yml, store, sandbox, broker)?;
     let servers: HashMap<String, McpServerConfig> = resolved
         .iter()
         .map(|(e, c)| (e.name.clone(), c.clone()))
@@ -782,28 +947,29 @@ pub fn apply(
             .map_err(|e| conflict(format!("could not write {rel}: {e}")))?;
     }
     let file = crate::sandbox_skills::inside(&state, &rel)?;
+    let record = SandboxMcp {
+        version: SANDBOX_MCP_VERSION,
+        picks: picks.clone(),
+        written: written.clone(),
+        file: Some(rel.clone()),
+        applied_hashes: hashes(&resolved),
+        restart_pending: running,
+        applied_ms: now_ms,
+        agent_type: Some(agent),
+        yml: old.yml.clone(),
+    };
+    *in_file = Some(routed(entries, &record));
     crate::sandbox_skills::write_atomic_mode(&file, &merged, 0o600)
         .map_err(|e| conflict(format!("could not write {rel}: {e}")))?;
-    save(
-        home,
-        sandbox,
-        &SandboxMcp {
-            version: SANDBOX_MCP_VERSION,
-            picks: picks.clone(),
-            written: written.clone(),
-            file: Some(rel),
-            applied_hashes: hashes(&resolved),
-            restart_pending: running,
-            applied_ms: now_ms,
-            agent_type: Some(agent),
-            yml: old.yml.clone(),
+    save(home, sandbox, &record)?;
+    Ok((
+        McpApplyResult {
+            servers: u32::try_from(written.len()).unwrap_or(u32::MAX),
+            skipped,
+            running,
         },
-    )?;
-    Ok(McpApplyResult {
-        servers: u32::try_from(written.len()).unwrap_or(u32::MAX),
-        skipped,
-        running,
-    })
+        record,
+    ))
 }
 
 /// `sandbox` started from a request made at `started_ms`: a pending
@@ -828,7 +994,8 @@ pub fn mark_started(home: &Path, sandbox: &str, started_ms: u64) -> Result<bool,
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SandboxMcpView {
     pub sandbox: String,
-    /// Created or imported in the app: its servers can be changed.
+    /// Its servers can be changed: created or imported in the app, or any
+    /// other sandbox whose agent uses MCP servers ([`adopt`]).
     pub managed: bool,
     /// Its agent reads MCP servers (`false`: Aider, the oh-my agents, or
     /// an agent the app can't tell).
@@ -853,6 +1020,29 @@ pub struct SandboxMcpView {
 /// `sandbox`'s MCP servers for its panel. `managed`: created or imported
 /// in the app. `fallback`: its agent when the record names none. `yml`:
 /// its sandbox.yml servers when the record has none (an unmanaged one).
+/// The record a sandbox the app did not create starts from, so its MCP
+/// servers can be managed too: its agent, its sandbox.yml's servers
+/// (read-only rows; a store server named like one can't be ticked), and
+/// the store's defaults excluded, so nothing is staged until a box is
+/// ticked. Apply then changes only the servers the app writes and refuses
+/// a name the agent's file already has with other settings. `None` for an
+/// agent with no MCP servers.
+pub fn adopt(entries: &[McpEntry], agent: AgentType, yml: &[YmlServer]) -> Option<SandboxMcp> {
+    supported(agent).then(|| SandboxMcp {
+        picks: EntryPicks {
+            picked: Vec::new(),
+            excluded: entries
+                .iter()
+                .filter(|e| e.default)
+                .map(|e| e.id.clone())
+                .collect(),
+        },
+        agent_type: Some(agent),
+        yml: yml.to_vec(),
+        ..SandboxMcp::default()
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn view(
     home: &Path,
@@ -865,10 +1055,18 @@ pub fn view(
     can_recreate: bool,
 ) -> Result<SandboxMcpView, ApiError> {
     path(home, sandbox)?;
-    let mut file = if managed {
-        load(home, sandbox)?.unwrap_or_default()
+    // A sandbox the app did not create is managed from the record it would
+    // start from ([`adopt`]) when its agent can use MCP servers.
+    let base = if managed {
+        None
     } else {
-        SandboxMcp::default()
+        fallback.and_then(|a| adopt(entries, a, &yml))
+    };
+    let managed = managed || base.is_some();
+    let mut file = match base {
+        Some(b) => b,
+        None if managed => load(home, sandbox)?.unwrap_or_default(),
+        None => SandboxMcp::default(),
     };
     let agent = file.agent_type.or(fallback);
     if file.restart_pending {

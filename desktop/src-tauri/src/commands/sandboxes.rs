@@ -6,7 +6,9 @@ use nanosb_client::SandboxClient;
 use nanosb_host::supervisor::client::SupervisorClient;
 use tauri::{AppHandle, Manager, State};
 
-use crate::dto::{PruneFailure, PruneReport, SandboxAction, SandboxRow, SandboxRowState};
+use crate::dto::{
+    LastRun, PruneFailure, PruneReport, SandboxAction, SandboxDetails, SandboxRow, SandboxRowState,
+};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::runtime_mgr::{RuntimeMonitor, RuntimeStatus};
 use crate::watchers::{rows_from_infos, Watchers};
@@ -120,6 +122,142 @@ pub async fn sandboxes_list(app: AppHandle) -> Result<Vec<SandboxRow>, ApiError>
         Ok(rows)
     })
     .await
+}
+
+/// The last run of `name` when it is not running (the Sandboxes drawer's
+/// Last run card), read from its `state.json`; `null` while it runs or
+/// starts, or when it has no state file. Needs no runtime.
+#[tauri::command]
+pub async fn sandbox_last_run(name: String) -> Result<Option<LastRun>, ApiError> {
+    blocking(move || crate::stopped::last_run(&nanosb_host::supervisor::sandboxes_root(), &name))
+        .await
+}
+
+/// The details of `name` (under `sandboxes_root`) from its `config.json`:
+/// limits, guest workdir, published ports. Every field is `None` (ports
+/// empty) when the file is missing or unreadable; `home` is set either way.
+pub fn details(sandboxes_root: &std::path::Path, name: &str) -> Result<SandboxDetails, ApiError> {
+    crate::commands::logs::check_sandbox_name(name)?;
+    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let config = std::fs::read_to_string(sandboxes_root.join(name).join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let Some(v) = config else {
+        return Ok(SandboxDetails {
+            home,
+            ..SandboxDetails::default()
+        });
+    };
+    let num = |key: &str| {
+        v.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let ports = v
+        .pointer("/network/port_mappings")
+        .and_then(serde_json::Value::as_array)
+        .map(|maps| {
+            maps.iter()
+                .filter_map(|m| {
+                    let host = m.get("host_port")?.as_u64()?;
+                    let guest = m.get("container_port")?.as_u64()?;
+                    let proto = m.get("protocol").and_then(|p| p.as_str()).unwrap_or("tcp");
+                    Some(if proto == "tcp" {
+                        format!("{host} → {guest}")
+                    } else {
+                        format!("{host} → {guest}/{proto}")
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(SandboxDetails {
+        cpus: num("cpus"),
+        memory_mb: num("memory_mb"),
+        timeout_secs: num("timeout_secs"),
+        workdir: v
+            .get("workdir")
+            .and_then(|w| w.as_str())
+            .filter(|w| !w.is_empty())
+            .map(str::to_string),
+        ports,
+        home,
+    })
+}
+
+/// The Sandboxes drawer's details of `name` (limits, workdir, ports) from
+/// its saved config. Needs no runtime.
+#[tauri::command]
+pub async fn sandbox_details(name: String) -> Result<SandboxDetails, ApiError> {
+    blocking(move || details(&nanosb_host::supervisor::sandboxes_root(), &name)).await
+}
+
+/// The project folder of `name` to reveal: its `nanosb.project` label from
+/// the saved `config.json` (no runtime), an existing absolute folder; never
+/// a path the UI sends.
+pub fn project_dir(
+    sandboxes_root: &std::path::Path,
+    name: &str,
+) -> Result<std::path::PathBuf, ApiError> {
+    crate::commands::logs::check_sandbox_name(name)?;
+    let config = std::fs::read_to_string(sandboxes_root.join(name).join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    let project = config
+        .as_ref()
+        .and_then(|v| v.pointer("/labels/nanosb.project"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("{name} has no project folder"),
+            )
+        })?;
+    let path = std::path::PathBuf::from(project);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("the project folder of {name} is gone: {project}"),
+        ));
+    }
+    Ok(path)
+}
+
+/// Show the project folder of `name` in Finder / the file manager (the
+/// drawer's More → Reveal folder). Needs no runtime.
+#[tauri::command]
+pub async fn sandbox_reveal_project(app: AppHandle, name: String) -> Result<(), ApiError> {
+    use tauri_plugin_opener::OpenerExt;
+    blocking(move || {
+        let path = project_dir(&nanosb_host::supervisor::sandboxes_root(), &name)?;
+        app.opener()
+            .reveal_item_in_dir(&path)
+            .map_err(|e| ApiError::internal(format!("reveal {}: {e}", path.display())))
+    })
+    .await
+}
+
+/// The current boot phase label of a starting `name` (`state.json` `boot`,
+/// `boot::phase_label`: "Image", "Starting microVM", …); `None` once it
+/// runs, before a phase is recorded, or for an unknown phase id.
+pub fn boot_phase(
+    sandboxes_root: &std::path::Path,
+    name: &str,
+) -> Result<Option<String>, ApiError> {
+    crate::commands::logs::check_sandbox_name(name)?;
+    let state = SupervisorClient::at(sandboxes_root.join(name)).read_state();
+    Ok(state
+        .filter(|s| s.state == nanosb_host::supervisor::SandboxState::Starting)
+        .and_then(|s| s.boot)
+        .and_then(|b| nanosb_host::supervisor::boot::phase_label(&b.phase))
+        .map(str::to_string))
+}
+
+/// The Sandboxes drawer's status line while `name` starts: its boot phase
+/// label, read from `state.json` (no runtime).
+#[tauri::command]
+pub async fn sandbox_boot_phase(name: String) -> Result<Option<String>, ApiError> {
+    blocking(move || boot_phase(&nanosb_host::supervisor::sandboxes_root(), &name)).await
 }
 
 /// Run one lifecycle action. Pause/resume/restart require their capability.
@@ -658,6 +796,102 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// The drawer's details come from `config.json`: limits, workdir and
+    /// ports, never the environment; no file → nothing but `home`.
+    #[test]
+    fn details_read_the_saved_config() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("claude-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            r#"{"name":"claude-a","image":"img","cpus":2,"memory_mb":4096,"timeout_secs":0,"workdir":"/home/developer/examples","env":{"SECRET":"x"},"network":{"port_mappings":[{"host_port":3000,"container_port":3000},{"host_port":53,"container_port":53,"protocol":"udp"}]}}"#,
+        )
+        .unwrap();
+        let d = details(root.path(), "claude-a").unwrap();
+        assert_eq!(d.cpus, Some(2));
+        assert_eq!(d.memory_mb, Some(4096));
+        assert_eq!(d.timeout_secs, Some(0));
+        assert_eq!(d.workdir.as_deref(), Some("/home/developer/examples"));
+        assert_eq!(d.ports, vec!["3000 → 3000", "53 → 53/udp"]);
+        assert!(!format!("{d:?}").contains("SECRET"));
+        let none = details(root.path(), "gone").unwrap();
+        assert_eq!((none.cpus, none.workdir, none.ports.len()), (None, None, 0));
+        assert!(details(root.path(), "../x").is_err());
+    }
+
+    /// Reveal folder only shows the `nanosb.project` label's existing
+    /// absolute folder, read from the saved config (no runtime).
+    #[test]
+    fn project_dir_is_the_labelled_existing_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let write = |name: &str, project: Option<&str>| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let labels = project.map_or_else(
+                || "{}".to_string(),
+                |p| format!(r#"{{"nanosb.project":"{p}"}}"#),
+            );
+            std::fs::write(
+                dir.join("config.json"),
+                format!(r#"{{"name":"{name}","image":"img","labels":{labels}}}"#),
+            )
+            .unwrap();
+        };
+        write("a", Some(&project.path().display().to_string()));
+        write("b", Some("relative/dir"));
+        write("c", None);
+        write("d", Some("/no/such/folder/anywhere"));
+        assert_eq!(project_dir(root.path(), "a").unwrap(), project.path());
+        assert!(project_dir(root.path(), "b").is_err());
+        assert!(project_dir(root.path(), "c").is_err());
+        assert!(project_dir(root.path(), "d").is_err());
+        assert!(project_dir(root.path(), "zz").is_err());
+        assert!(project_dir(root.path(), "../x").is_err());
+    }
+
+    /// A starting sandbox's current boot phase label (`state.json` `boot`);
+    /// none once running, or with no phase recorded.
+    #[test]
+    fn boot_phase_is_the_starting_states_label() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |name: &str, state: &str, boot: &str| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("state.json"),
+                format!(r#"{{"sandbox_name":"{name}","state":"{state}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null{boot}}}"#),
+            )
+            .unwrap();
+        };
+        write(
+            "boot",
+            "starting",
+            r#","boot":{"phase":"vm","phase_started_at":"2026-12-16T09:00:01Z"}"#,
+        );
+        write(
+            "odd",
+            "starting",
+            r#","boot":{"phase":"later","phase_started_at":"2026-12-16T09:00:01Z"}"#,
+        );
+        write("bare", "starting", "");
+        write(
+            "up",
+            "running",
+            r#","boot":{"phase":"guest","phase_started_at":"2026-12-16T09:00:01Z"}"#,
+        );
+        assert_eq!(
+            boot_phase(root.path(), "boot").unwrap().as_deref(),
+            Some("Starting microVM")
+        );
+        assert_eq!(boot_phase(root.path(), "odd").unwrap(), None);
+        assert_eq!(boot_phase(root.path(), "bare").unwrap(), None);
+        assert_eq!(boot_phase(root.path(), "up").unwrap(), None);
+        assert_eq!(boot_phase(root.path(), "gone").unwrap(), None);
+        assert!(boot_phase(root.path(), "../x").is_err());
+    }
 
     fn row(name: &str, state: SandboxRowState) -> SandboxRow {
         SandboxRow {

@@ -604,3 +604,25 @@ fn store_entries_load_leniently() {
     assert_eq!(view.notices.len(), 7, "{:#?}", view.notices);
     assert!(!serde_json::to_string(s).unwrap().contains("leaked"));
 }
+
+#[test]
+fn settings_set_refuses_broker_port() {
+    let mut cur = Settings::default();
+    cur.mcp.broker.port = Some(41000);
+    for patch in [
+        json!({ "mcp": { "broker": { "port": 41001 } } }),
+        json!({ "mcp": { "broker": null } }),
+    ] {
+        let err = generic_patch(&cur, &patch).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict, "{patch}");
+    }
+    // The broker's own save goes through the store.
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::open(dir.path().join("settings.json"));
+    assert_eq!(store.get().mcp.broker.port, None);
+    store
+        .update(&json!({ "mcp": { "broker": { "port": 41002 } } }))
+        .unwrap();
+    let again = SettingsStore::open(dir.path().join("settings.json"));
+    assert_eq!(again.get().mcp.broker.port, Some(41002));
+}

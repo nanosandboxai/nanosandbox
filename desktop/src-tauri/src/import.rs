@@ -440,6 +440,9 @@ pub struct ImportEnv<'a> {
     /// Map `skills:` names to store skills, fetching missing ones
     /// ([`crate::commands::skills::map_names`]).
     pub map_skills: &'a dyn Fn(&[String]) -> SkillNames,
+    /// The app's MCP sign-in proxy (when it runs): a created or recreated
+    /// sandbox keeps no route through it (its file names no store server).
+    pub broker: Option<&'a crate::mcp_broker::Broker>,
 }
 
 /// Applies one planned entry (the real one is
@@ -625,13 +628,18 @@ fn record_mcp(
 ) -> Result<(), String> {
     let home = &env.home;
     let saved = match action {
-        ApplyAction::Created | ApplyAction::Recreated => sandbox_mcp::record_created(
-            home,
-            &env.sandboxes_root.join(name),
-            name,
-            record,
-            env.now_ms,
-        ),
+        ApplyAction::Created | ApplyAction::Recreated => {
+            // The sandbox.yml's servers only: a route an earlier sandbox
+            // of this name had leads nowhere it names now.
+            sandbox_mcp::prune_routes(env.broker, name, &Default::default());
+            sandbox_mcp::record_created(
+                home,
+                &env.sandboxes_root.join(name),
+                name,
+                record,
+                env.now_ms,
+            )
+        }
         ApplyAction::Started | ApplyAction::Unchanged => {
             let picks = sandbox_mcp::load(home, name)
                 .ok()

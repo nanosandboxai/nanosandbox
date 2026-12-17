@@ -215,8 +215,24 @@ pub struct McpSettings {
     pub entries: Vec<McpEntry>,
     /// The custom MCP catalogs and the built-in registry's switch.
     pub catalogs: Vec<CatalogSetting>,
+    /// The sign-in proxy ([`crate::mcp_broker`]); written only by the app.
+    pub broker: McpBrokerSettings,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+/// `mcp.broker`: the MCP sign-in proxy's settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct McpBrokerSettings {
+    /// The loopback port the proxy listens on: chosen by the OS on the
+    /// first start and kept, so agent configs stay valid across restarts.
+    pub port: Option<u16>,
+    /// Fields this app does not know: kept and written back unchanged.
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: Map<String, Value>,
@@ -1002,7 +1018,8 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 /// through [`crate::entry_store`], which keep the secret store in step, and
 /// skills (`skills.entries`) only through [`crate::skill_store`], which keeps
 /// their content files in step, and MCP servers (`mcp.*`) only through
-/// [`crate::mcp_store`], which keeps their secret values in step; a
+/// [`crate::mcp_store`], which keeps their secret values in step (and
+/// `mcp.broker.port` only through [`crate::mcp_broker`]); a
 /// generic patch that would change any of them is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
     let next = patched(current, patch)?;
@@ -1070,6 +1087,12 @@ impl SettingsStore {
 
     pub fn get(&self) -> Settings {
         self.lock().settings.clone()
+    }
+
+    /// Read the settings in place, under the store's lock (no clone of the
+    /// whole value): `f` must be quick.
+    pub fn read<T>(&self, f: impl FnOnce(&Settings) -> T) -> T {
+        f(&self.lock().settings)
     }
 
     /// The settings with their revision, read together.

@@ -90,6 +90,11 @@ pub struct SandboxSkills {
     /// ([`Target`]). `None`: a record from before it was saved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_type: Option<AgentType>,
+    /// Skill files the sandbox had that no store skill made (from its
+    /// sandbox.yml, the TUI or the CLI): shown with a `sandbox.yml` chip,
+    /// never written or removed by the app ([`adopt`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub yml: Vec<String>,
 }
 
 impl Default for SandboxSkills {
@@ -104,6 +109,7 @@ impl Default for SandboxSkills {
             agent_name: None,
             prompt: None,
             agent_type: None,
+            yml: Vec::new(),
         }
     }
 }
@@ -788,8 +794,9 @@ pub struct ApplyResult {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SandboxSkillsView {
     pub sandbox: String,
-    /// Created or imported in the app (as `SandboxEnv.managed`): its
-    /// skills can be changed. Others show `readonly_files`.
+    /// Its skills can be changed: created or imported in the app, or any
+    /// other sandbox the app can adopt ([`adopt`]). Goose and Aider
+    /// sandboxes the app did not create stay read-only.
     pub managed: bool,
     /// Its agent gets skill files (`false` for the oh-my agents).
     pub supported: bool,
@@ -803,8 +810,9 @@ pub struct SandboxSkillsView {
     pub pending_ids: Vec<String>,
     /// Applied while it ran; not restarted since.
     pub restart_pending: bool,
-    /// An unmanaged sandbox's skill files under its agent's skills folder
-    /// in `state/` (names only).
+    /// Skill files it has that no store skill made (its sandbox.yml's, the
+    /// TUI's or the CLI's; names only): shown with a `sandbox.yml` chip.
+    /// Read-only sandboxes list all their skill files here.
     pub readonly_files: Vec<String>,
     /// The app can recreate it (it has a saved request: created in the
     /// app). An imported sandbox can't: its failed Apply offers no
@@ -1053,6 +1061,7 @@ pub fn apply(
             agent_name: old.agent_name.clone(),
             prompt: old.prompt.clone(),
             agent_type: Some(target.agent_type),
+            yml: old.yml.clone(),
         },
     )?;
     Ok(ApplyResult {
@@ -1151,6 +1160,81 @@ fn skill_files_in(state: &Path, target: &Target) -> Vec<String> {
     out
 }
 
+/// The record a sandbox the app did not create starts from, so its skills
+/// can be managed too: each store skill whose files the sandbox already has
+/// byte for byte counts as picked and applied (its files `written`); the
+/// other skill files it has are its own (`yml`: listed with a sandbox.yml
+/// chip, never touched; Apply refuses a store skill that would overwrite
+/// one); the store's defaults it lacks are excluded, so nothing is staged
+/// until a box is ticked. `None` when the agent can't be told or keeps its
+/// skills in one whole file with other text (Goose, Aider): those stay
+/// read-only.
+pub fn adopt(
+    home: &Path,
+    sandbox_dir: &Path,
+    entries: &[SkillEntry],
+    target: &Target,
+) -> Option<SandboxSkills> {
+    if target
+        .files(&[probe_skill()])
+        .iter()
+        .any(|(rel, _)| is_whole_file(rel))
+    {
+        return None;
+    }
+    let state = sandbox_dir.join("state");
+    let mut rec = SandboxSkills {
+        agent_type: Some(target.agent_type),
+        ..SandboxSkills::default()
+    };
+    let mut adopted: Vec<&SkillEntry> = Vec::new();
+    for entry in entries {
+        let Ok(mut def) = skill_store::content(home, &entry.id) else {
+            continue;
+        };
+        def.name = entry.name.clone();
+        let files = target.files(&[def]);
+        let present = !files.is_empty()
+            && files.iter().all(|(rel, bytes)| {
+                inside(&state, rel).is_ok_and(|f| {
+                    std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file())
+                        && std::fs::read(&f).is_ok_and(|b| &b == bytes)
+                })
+            });
+        if present {
+            rec.written.extend(files.into_iter().map(|(rel, _)| rel));
+            rec.applied_hashes
+                .insert(entry.id.clone(), entry.content_hash.clone());
+            adopted.push(entry);
+        }
+    }
+    rec.written.sort();
+    rec.written.dedup();
+    rec.picks = EntryPicks {
+        picked: adopted
+            .iter()
+            .filter(|e| !e.default)
+            .map(|e| e.id.clone())
+            .collect(),
+        excluded: entries
+            .iter()
+            .filter(|e| e.default && !adopted.iter().any(|a| a.id == e.id))
+            .map(|e| e.id.clone())
+            .collect(),
+    };
+    rec.yml = skill_files_in(&state, target)
+        .into_iter()
+        .filter(|name| !adopted.iter().any(|a| skill_file_is(name, &a.name)))
+        .collect();
+    Some(rec)
+}
+
+/// Whether the skill file `file` (a folder name, or a Cursor rule file)
+/// is skill `name`'s.
+fn skill_file_is(file: &str, name: &str) -> bool {
+    file == name || file == format!("nanosb-{name}.mdc")
+}
+
 /// `sandbox`'s skills for its panel. `managed`: created or imported in
 /// the app (its picks can change); else its skill files are listed
 /// read-only. Its agent is the record's, else `target` ([`target_for`]);
@@ -1166,6 +1250,14 @@ pub fn view(
     can_recreate: bool,
 ) -> Result<SandboxSkillsView, ApiError> {
     path(home, sandbox)?;
+    // A sandbox the app did not create is managed from the record it would
+    // start from ([`adopt`]); one that can't be adopted stays read-only.
+    let base = if managed {
+        None
+    } else {
+        target.and_then(|t| adopt(home, sandbox_dir, entries, t))
+    };
+    let managed = managed || base.is_some();
     if !managed {
         return Ok(SandboxSkillsView {
             sandbox: sandbox.to_string(),
@@ -1182,7 +1274,10 @@ pub fn view(
             can_recreate,
         });
     }
-    let mut file = load(home, sandbox)?.unwrap_or_default();
+    let mut file = match base {
+        Some(b) => b,
+        None => load(home, sandbox)?.unwrap_or_default(),
+    };
     let supported = target_for(Some(&file), target).is_some_and(|t| t.supported());
     // A start since the Apply (in the app or not: the TUI, the CLI, a start
     // while the app was closed) loaded the files.
@@ -1223,7 +1318,7 @@ pub fn view(
         pending_changes: u32::try_from(pending_ids.len()).unwrap_or(u32::MAX),
         pending_ids,
         restart_pending: file.restart_pending,
-        readonly_files: Vec::new(),
+        readonly_files: file.yml,
         can_recreate,
     })
 }

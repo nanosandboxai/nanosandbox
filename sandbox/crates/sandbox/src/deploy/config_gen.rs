@@ -98,15 +98,47 @@ pub struct ConfigFile {
 /// MCP config generator.
 pub struct ConfigGenerator;
 
+/// The folders the agents' trust entries name: the guest home and, when
+/// the workspace is elsewhere, the workspace (in that order, once each).
+fn trusted_paths(workspace: &str) -> Vec<&str> {
+    let workspace = workspace.trim_end_matches('/');
+    if workspace.is_empty() || workspace == super::GUEST_HOME {
+        vec![super::GUEST_HOME]
+    } else {
+        vec![super::GUEST_HOME, workspace]
+    }
+}
+
+/// A path as the inside of a TOML basic-string key (`"` and `\` escaped).
+fn toml_key(path: &str) -> String {
+    path.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 impl ConfigGenerator {
     /// Generate all MCP config files for a given agent type.
     ///
     /// `servers` is the map of MCP server name → config. Servers with
     /// `enabled: false` are left out for every agent.
-    /// Returns a list of config files to write.
+    /// Returns a list of config files to write. The workspace-trust entries
+    /// name the guest home only ([`Self::generate_all_for`] adds the project
+    /// folder when it is mounted elsewhere).
     pub fn generate_all(
         servers: &HashMap<String, McpServerConfig>,
         agent_type: &AgentType,
+    ) -> Vec<ConfigFile> {
+        Self::generate_all_for(servers, agent_type, super::GUEST_HOME)
+    }
+
+    /// [`Self::generate_all`] for a sandbox whose workspace (the agent's
+    /// folder) is `workspace`: the Claude and Codex trust entries name it
+    /// too, so their "do you trust this folder?" prompt is skipped there.
+    /// Claude never keeps trust for the home folder itself, so a project
+    /// mounted in its own folder (`/home/developer/<project>`) is what makes
+    /// the saved trust count.
+    pub fn generate_all_for(
+        servers: &HashMap<String, McpServerConfig>,
+        agent_type: &AgentType,
+        workspace: &str,
     ) -> Vec<ConfigFile> {
         let format = McpConfigFormat::from(*agent_type);
         let enabled: HashMap<String, McpServerConfig> = servers
@@ -133,13 +165,13 @@ impl ConfigGenerator {
             McpConfigFormat::Claude => {
                 files.push(ConfigFile {
                     relative_path: "claude/.claude.json".to_string(),
-                    content: Self::claude_config_json(servers).into_bytes(),
+                    content: Self::claude_config_json(servers, workspace).into_bytes(),
                 });
             }
             McpConfigFormat::Codex => {
                 files.push(ConfigFile {
                     relative_path: "codex/config.toml".to_string(),
-                    content: Self::codex_config_toml(servers).into_bytes(),
+                    content: Self::codex_config_toml(servers, workspace).into_bytes(),
                 });
             }
             McpConfigFormat::Goose => {
@@ -296,7 +328,7 @@ impl ConfigGenerator {
     /// top-level `mcpServers` key here — `mcpServers` inside `settings.json` is
     /// silently ignored. Also carries the workspace-trust entry so the
     /// "do you trust the files in this folder?" prompt is skipped.
-    fn claude_config_json(servers: &HashMap<String, McpServerConfig>) -> String {
+    fn claude_config_json(servers: &HashMap<String, McpServerConfig>, workspace: &str) -> String {
         let mut doc = serde_json::Map::new();
         if !servers.is_empty() {
             doc.insert(
@@ -304,10 +336,14 @@ impl ConfigGenerator {
                 serde_json::Value::Object(Self::server_map(servers, false, true)),
             );
         }
-        doc.insert(
-            "projects".to_string(),
-            serde_json::json!({ "/home/developer": { "hasTrustDialogAccepted": true } }),
-        );
+        let mut projects = serde_json::Map::new();
+        for path in trusted_paths(workspace) {
+            projects.insert(
+                path.to_string(),
+                serde_json::json!({ "hasTrustDialogAccepted": true }),
+            );
+        }
+        doc.insert("projects".to_string(), serde_json::Value::Object(projects));
         serde_json::to_string_pretty(&serde_json::Value::Object(doc))
             .unwrap_or_else(|_| "{}".to_string())
     }
@@ -315,9 +351,17 @@ impl ConfigGenerator {
     /// Codex `~/.codex/config.toml`. Codex reads `[mcp_servers.<name>]` from this
     /// same file (there is no separate `mcp_servers.toml`), so the MCP sections
     /// and the workspace-trust section are emitted together.
-    fn codex_config_toml(servers: &HashMap<String, McpServerConfig>) -> String {
-        let mut output =
-            String::from("[projects.\"/home/developer\"]\ntrust_level = \"trusted\"\n");
+    fn codex_config_toml(servers: &HashMap<String, McpServerConfig>, workspace: &str) -> String {
+        let mut output = String::new();
+        for (i, path) in trusted_paths(workspace).into_iter().enumerate() {
+            if i > 0 {
+                output.push('\n');
+            }
+            output.push_str(&format!(
+                "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+                toml_key(path)
+            ));
+        }
 
         let mut names: Vec<&String> = servers.keys().collect();
         names.sort();
@@ -678,6 +722,56 @@ mod tests {
             },
         );
         m
+    }
+
+    #[test]
+    fn a_workspace_in_its_own_folder_is_trusted_too() {
+        let servers = HashMap::new();
+        let claude = ConfigGenerator::generate_all_for(
+            &servers,
+            &AgentType::Claude,
+            "/home/developer/my-app",
+        );
+        let v: serde_json::Value = serde_json::from_slice(&claude[0].content).unwrap();
+        let projects = v["projects"].as_object().unwrap();
+        assert_eq!(
+            projects.keys().collect::<Vec<_>>(),
+            vec!["/home/developer", "/home/developer/my-app"]
+        );
+        assert_eq!(
+            projects["/home/developer/my-app"]["hasTrustDialogAccepted"],
+            true
+        );
+        let codex = ConfigGenerator::generate_all_for(
+            &servers,
+            &AgentType::Codex,
+            "/home/developer/my-app/",
+        );
+        let toml_text = String::from_utf8(codex[0].content.clone()).unwrap();
+        let parsed: toml::Value = toml::from_str(&toml_text).unwrap();
+        assert_eq!(
+            parsed["projects"]["/home/developer/my-app"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        assert_eq!(
+            parsed["projects"]["/home/developer"]["trust_level"].as_str(),
+            Some("trusted")
+        );
+        // The default (the home folder) names it once, as before.
+        let home = ConfigGenerator::generate_all(&servers, &AgentType::Codex);
+        assert_eq!(
+            String::from_utf8(home[0].content.clone())
+                .unwrap()
+                .matches("[projects.")
+                .count(),
+            1
+        );
+        // A quote in a folder name stays one TOML key.
+        let odd =
+            ConfigGenerator::generate_all_for(&servers, &AgentType::Codex, "/home/developer/a\"b");
+        let parsed: toml::Value =
+            toml::from_str(&String::from_utf8(odd[0].content.clone()).unwrap()).unwrap();
+        assert!(parsed["projects"].get("/home/developer/a\"b").is_some());
     }
 
     #[test]

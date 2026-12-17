@@ -118,12 +118,30 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
             e.message
         );
     }
-    if let Err(e) = crate::sandbox_mcp::forget(&nanosb_host::supervisor::nanosb_home(), sandbox) {
+    if let Err(e) =
+        crate::sandbox_mcp::forget(&nanosb_host::supervisor::nanosb_home(), sandbox, None)
+    {
         eprintln!(
             "nanosb-desktop: could not delete the saved MCP servers of {sandbox}: {}",
             e.message
         );
     }
+    // Its routes through the MCP sign-in proxy go with it (at launch, while
+    // the proxy still starts: once it has).
+    if let Err(e) = app
+        .state::<super::mcp_auth::McpBroker>()
+        .revoke_sandbox(sandbox)
+    {
+        eprintln!(
+            "nanosb-desktop: the MCP routes of {sandbox} were not revoked: {}",
+            e.message
+        );
+    }
+    // A Folder pane's record of what its folder held at the start.
+    crate::folder_changes::forget(
+        &crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home()),
+        sandbox,
+    );
 }
 
 // ── Store pages ───────────────────────────────────────────────────────────
@@ -249,7 +267,9 @@ pub async fn sandbox_picks_set(
     picks: EntryPicks,
 ) -> Result<SandboxEnv, ApiError> {
     blocking(move || {
-        app.state::<SandboxEnvStore>().set_picks(&name, picks)?;
+        app.state::<SandboxEnvStore>()
+            .set_picks(&name, picks.clone())?;
+        super::agents::remember_setup(&app, &name, crate::project_setup::Part::Picks, &picks);
         sandbox_env(&app, &name)
     })
     .await
@@ -337,6 +357,8 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let result = recreate(app, sandbox);
     if result.is_err() {
         recreating.end(sandbox);
+        // Refused: routes it made for the new set go; the saved set stays.
+        super::mcp::prune_to_saved(app, sandbox);
     }
     result
 }
@@ -426,6 +448,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             &app.state::<SettingsStore>().get().mcp.entries,
             &saved,
             keys.secrets(),
+            sandbox,
+            app.state::<super::mcp_auth::McpBroker>().get(),
             &mut prepared.config,
         )?),
         None => None,
@@ -532,10 +556,14 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                     "Could not recreate {name}. The pane shows why; its saved variables are kept."
                 ),
             );
+            super::mcp::prune_to_saved(app, name);
             return;
         }
-        if let Some(mcp) = mcp {
-            super::agents::record_mcp(app, name, mcp, started_ms);
+        // Its routes through the MCP sign-in proxy follow the new set (a
+        // server it no longer gets loses its route).
+        match mcp {
+            Some(mcp) => super::agents::record_mcp(app, name, mcp, started_ms),
+            None => super::mcp::prune_to(app, name, &Default::default()),
         }
         if let Some(skills) = skills {
             let dir = nanosb_host::supervisor::sandboxes_root().join(name);

@@ -198,10 +198,12 @@ pub fn session_agent(cmd: &PaneCommand, agent: Option<&str>) -> Option<String> {
 }
 
 /// The exec request for a pane: `tty` with the initial size and the terminal
-/// environment xterm.js emulates.
-pub fn pane_request(cmd: PaneCommand, cols: u16, rows: u16) -> ExecRequest {
+/// environment xterm.js emulates, started in `cwd` (the sandbox's `workdir`:
+/// its project's folder, where the agent's workspace trust is kept).
+pub fn pane_request(cmd: PaneCommand, cols: u16, rows: u16, cwd: String) -> ExecRequest {
     let mut req = ExecRequest::new(cmd.program);
     req.args = cmd.args;
+    req.cwd = Some(cwd);
     req.tty = true;
     req.cols = cols.max(1);
     req.rows = rows.max(1);
@@ -711,7 +713,12 @@ fn open_session(
         let client = SandboxClient::for_sandbox(&sandbox).map_err(kept)?;
         let session = client
             .sandbox(sandbox.clone())
-            .exec_pty(pane_request(cmd, cols, rows))
+            .exec_pty(pane_request(
+                cmd,
+                cols,
+                rows,
+                crate::resume::workdir(&sandbox_dir),
+            ))
             .map_err(kept)?;
         let (reader, writer) = session.split().map_err(kept)?;
         Ok::<_, (ApiError, bool)>((opened, reader, writer))
@@ -1390,8 +1397,10 @@ mod tests {
             },
             0,
             40,
+            "/home/developer/my-app".into(),
         );
         assert!(req.tty);
+        assert_eq!(req.cwd.as_deref(), Some("/home/developer/my-app"));
         assert_eq!((req.cols, req.rows), (1, 40));
         assert_eq!(
             req.env.get("TERM").map(String::as_str),

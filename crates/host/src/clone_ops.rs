@@ -241,7 +241,13 @@ pub fn apply(source: &Path, nanosb_ref: &str, force: bool) -> Result<String, Str
 /// [`sandbox::deploy::GUEST_HOME`]): host git never touches agent-writable
 /// state when the guest can do it.
 pub fn discard_guest_args(base: &str) -> [&str; 5] {
-    ["-C", sandbox::deploy::GUEST_HOME, "reset", "--hard", base]
+    discard_guest_args_at(sandbox::deploy::GUEST_HOME, base)
+}
+
+/// [`discard_guest_args`] for a clone mounted at `workspace` (a sandbox
+/// whose project has its own folder, e.g. `/home/developer/<project>`).
+pub fn discard_guest_args_at<'a>(workspace: &'a str, base: &'a str) -> [&'a str; 5] {
+    ["-C", workspace, "reset", "--hard", base]
 }
 
 /// What `/discard` reports after the in-guest reset.
@@ -291,14 +297,19 @@ pub struct Mounts {
     pub sources: Vec<PathBuf>,
 }
 
-/// The mounts of a sandbox with project mount `pm`.
+/// The mounts of a sandbox with project mount `pm` (mounted at the guest home).
 pub fn mounts(pm: Option<&ProjectMount>) -> Mounts {
+    mounts_at(pm, sandbox::deploy::GUEST_HOME)
+}
+
+/// [`mounts`] for a clone mounted at `guest`.
+pub fn mounts_at(pm: Option<&ProjectMount>, guest: &str) -> Mounts {
     let rows = pm
         .and_then(|pm| pm.worktree_base.clone())
         .map(|wt| MountRow {
             mode: "RW",
             host: wt,
-            guest: sandbox::deploy::GUEST_HOME.to_string(),
+            guest: guest.to_string(),
         })
         .into_iter()
         .collect();

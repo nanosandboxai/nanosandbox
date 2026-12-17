@@ -398,6 +398,7 @@ fn options_of(s: &RegServer) -> Vec<CatalogOption> {
                     McpTransportInput::Http { url, headers }
                 },
                 default: false,
+                auth: Default::default(),
             },
             needs_input: needs,
             notes,
@@ -466,6 +467,7 @@ fn options_of(s: &RegServer) -> Vec<CatalogOption> {
                 description: description.clone(),
                 transport: McpTransportInput::Stdio { command, args, env },
                 default: false,
+                auth: Default::default(),
             },
             needs_input: needs,
             notes,
@@ -947,6 +949,7 @@ fn input_of(name: &str, v: &Value) -> Result<McpInput, String> {
         description: String::new(),
         transport,
         default: false,
+        auth: Default::default(),
     })
 }
 
@@ -1041,33 +1044,46 @@ pub struct McpTestResult {
     pub error: Option<String>,
     /// The server signs in with OAuth (it answered 401 asking for a Bearer
     /// token, or publishes OAuth metadata) and no Authorization header was
-    /// given: the agent asks the user to sign in in a browser the first
-    /// time it uses it. `ok` is then true (it was reached).
+    /// given: the user connects it once in the app. `ok` is then true (it
+    /// was reached).
     pub oauth: bool,
+    /// It refused the request (HTTP 401 or 403) with no OAuth signs: it
+    /// needs a key or token in its headers.
+    pub needs_key: bool,
 }
 
 /// What a remote MCP server asks for when it signs in with OAuth.
-pub const OAUTH_NOTE: &str = "Signs in with OAuth: the agent asks you to sign in (a browser link) the first time it uses it.";
+pub const OAUTH_NOTE: &str = "Signs in with OAuth: connect it once in the app.";
 
 /// Whether the server at `url`, which answered `status` with
 /// `www_authenticate`, signs in with OAuth: a 401 asking for a Bearer
-/// token (MCP authorization), or OAuth protected-resource metadata
-/// (RFC 9728) at its origin. Only when no Authorization header was sent.
+/// token (MCP authorization), or OAuth metadata at its origin: protected
+/// resource (RFC 9728) or authorization server (RFC 8414, the 2025-03-26
+/// MCP auth revision). Test connection asks only when no Authorization
+/// header was sent; a check (`check`) asks either way, and when a token
+/// was sent and refused a Bearer challenge counts only with its
+/// `resource_metadata`.
 fn signs_in_with_oauth(
     agent: &ureq::Agent,
     url: &str,
     status: u16,
     www_authenticate: Option<&str>,
     headers: &HashMap<String, String>,
+    check: bool,
 ) -> bool {
-    if status != 401
-        || headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("authorization"))
-    {
+    if status != 401 {
         return false;
     }
-    if www_authenticate.is_some_and(|w| w.trim_start().to_ascii_lowercase().starts_with("bearer")) {
+    let sent_auth = headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("authorization"));
+    if !check && sent_auth {
+        return false;
+    }
+    if www_authenticate.is_some_and(|w| {
+        let w = w.trim_start().to_ascii_lowercase();
+        w.starts_with("bearer") && (!sent_auth || w.contains("resource_metadata"))
+    }) {
         return true;
     }
     let Ok(u) = url::Url::parse(url) else {
@@ -1076,18 +1092,28 @@ fn signs_in_with_oauth(
     let path = u.path().trim_end_matches('/');
     let origin = u.origin().ascii_serialization();
     [
-        format!("{origin}/.well-known/oauth-protected-resource{path}"),
-        format!("{origin}/.well-known/oauth-protected-resource"),
+        (
+            format!("{origin}/.well-known/oauth-protected-resource{path}"),
+            "authorization_servers",
+        ),
+        (
+            format!("{origin}/.well-known/oauth-protected-resource"),
+            "authorization_servers",
+        ),
+        (
+            format!("{origin}/.well-known/oauth-authorization-server"),
+            "authorization_endpoint",
+        ),
     ]
     .iter()
-    .any(|m| {
+    .any(|(m, field)| {
         agent.get(m).call().ok().is_some_and(|mut r| {
             r.status().as_u16() == 200
                 && r.body_mut()
                     .read_to_string()
                     .ok()
                     .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                    .is_some_and(|v| v.get("authorization_servers").is_some())
+                    .is_some_and(|v| v.get(*field).is_some())
         })
     })
 }
@@ -1107,6 +1133,67 @@ impl McpTestResult {
             ..Self::default()
         }
     }
+
+    /// The server answered `status` (not 2xx, no OAuth signs).
+    fn refused(status: u16) -> Self {
+        Self {
+            needs_key: matches!(status, 401 | 403),
+            ..Self::failed(status_error(status))
+        }
+    }
+}
+
+/// What a check found in a probe's result, and for `unknown` a short
+/// plain reason.
+pub fn classify(r: &McpTestResult) -> (mcp_store::McpCheckResult, Option<String>) {
+    use mcp_store::McpCheckResult as R;
+    if r.oauth {
+        (R::Oauth, None)
+    } else if r.ok {
+        (R::None, None)
+    } else if r.needs_key {
+        (R::Key, None)
+    } else {
+        let why = r.error.clone().unwrap_or_default();
+        let lower = why.to_ascii_lowercase();
+        let why = if lower.contains("timeout")
+            || lower.contains("timed out")
+            || lower.contains("in time")
+        {
+            "The server did not answer in time.".to_string()
+        } else if why.is_empty() {
+            "The server could not be checked.".to_string()
+        } else {
+            why
+        };
+        (R::Unknown, Some(why))
+    }
+}
+
+/// The URL and headers a check of stored `entry` sends: its headers with
+/// secret values read from `secrets`, never a sign-in's bearer (a server
+/// that signs in through the app is probed without one). A local server is
+/// refused.
+pub fn check_target(
+    entry: &McpEntry,
+    secrets: &dyn crate::keys::SecretStore,
+) -> Result<(String, bool, HashMap<String, String>), String> {
+    if matches!(entry.transport, McpTransportSetting::Stdio { .. }) {
+        return Err(format!(
+            "{} runs inside the sandbox, so there is nothing to check.",
+            entry.name
+        ));
+    }
+    let plain = McpEntry {
+        auth: mcp_store::McpAuth::None,
+        ..entry.clone()
+    };
+    let cfg = mcp_store::resolve(&plain, secrets, None)?;
+    Ok((
+        cfg.url.unwrap_or_default(),
+        matches!(entry.transport, McpTransportSetting::Sse { .. }),
+        cfg.headers,
+    ))
 }
 
 /// The URL and headers to test for `input` (an edit's secrets that were
@@ -1240,10 +1327,22 @@ fn count_tools(result: &Value) -> Option<u32> {
 /// Test a remote server (see the module doc); never an error: the result
 /// says what went wrong.
 pub fn test_remote(url: &str, sse: bool, headers: &HashMap<String, String>) -> McpTestResult {
+    probe(url, sse, headers, TEST_TIMEOUT, false)
+}
+
+/// [`test_remote`] within `timeout`; `check`: a saved check's probe (OAuth
+/// signs count even when a token was sent, see [`signs_in_with_oauth`]).
+pub fn probe(
+    url: &str,
+    sse: bool,
+    headers: &HashMap<String, String>,
+    timeout: Duration,
+    check: bool,
+) -> McpTestResult {
     if sse {
-        test_sse(url, headers)
+        test_sse(url, headers, timeout, check)
     } else {
-        test_http(url, headers)
+        test_http(url, headers, timeout, check)
     }
 }
 
@@ -1304,8 +1403,13 @@ fn post(
     })
 }
 
-fn test_http(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
-    let agent = http_agent(TEST_TIMEOUT);
+fn test_http(
+    url: &str,
+    headers: &HashMap<String, String>,
+    timeout: Duration,
+    check: bool,
+) -> McpTestResult {
+    let agent = http_agent(timeout);
     let first = match post(&agent, url, headers, None, &initialize()) {
         Ok(r) => r,
         Err(e) => return McpTestResult::failed(e),
@@ -1317,11 +1421,12 @@ fn test_http(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         status,
         first.www_authenticate.as_deref(),
         headers,
+        check,
     ) {
         return oauth_result();
     }
     if !(200..300).contains(&status) {
-        return McpTestResult::failed(status_error(status));
+        return McpTestResult::refused(status);
     }
     let Some(msg) = message_with_id(&first.body, &first.content_type, 1) else {
         return McpTestResult::failed(
@@ -1377,9 +1482,14 @@ fn sse_reader(reader: impl std::io::Read, tx: std::sync::mpsc::Sender<(String, S
     }
 }
 
-fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
-    let deadline = Instant::now() + TEST_TIMEOUT;
-    let agent = http_agent(TEST_TIMEOUT);
+fn test_sse(
+    url: &str,
+    headers: &HashMap<String, String>,
+    timeout: Duration,
+    check: bool,
+) -> McpTestResult {
+    let deadline = Instant::now() + timeout;
+    let agent = http_agent(timeout);
     let mut req = agent.get(url).header("Accept", "text/event-stream");
     for (k, v) in headers {
         req = req.header(k.as_str(), v.as_str());
@@ -1394,11 +1504,11 @@ fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
         .get("www-authenticate")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    if signs_in_with_oauth(&agent, url, status, www.as_deref(), headers) {
+    if signs_in_with_oauth(&agent, url, status, www.as_deref(), headers, check) {
         return oauth_result();
     }
     if !(200..300).contains(&status) {
-        return McpTestResult::failed(status_error(status));
+        return McpTestResult::refused(status);
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = resp.into_body().into_reader();
@@ -1431,7 +1541,7 @@ fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
     };
     match post(&agent, &post_url, headers, None, &initialize()) {
         Ok(r) if (200..300).contains(&r.status) => {}
-        Ok(r) => return McpTestResult::failed(status_error(r.status)),
+        Ok(r) => return McpTestResult::refused(r.status),
         Err(e) => return McpTestResult::failed(e),
     }
     let Some((_, data)) = next(&by_id(1)) else {
@@ -1470,4 +1580,4 @@ fn test_sse(url: &str, headers: &HashMap<String, String>) -> McpTestResult {
 
 #[cfg(test)]
 #[path = "mcp_catalog_tests.rs"]
-mod tests;
+pub(crate) mod tests;

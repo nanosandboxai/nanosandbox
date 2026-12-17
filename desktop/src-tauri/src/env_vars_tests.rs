@@ -1565,7 +1565,6 @@ fn v1_file_loads_with_empty_picks() {
         bytes,
         "loading never rewrites"
     );
-    assert_eq!(sb.secret_accounts(), vec!["sandbox:box:TOKEN".to_string()]);
     // Before the one-time move: refused, the file untouched.
     let settings = settings_in(dir.path());
     let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);

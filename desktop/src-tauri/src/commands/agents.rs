@@ -129,6 +129,54 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
+/// The project folder of `sandbox`: its pane's, else its saved request's.
+pub(crate) fn project_of(app: &AppHandle, sandbox: &str) -> Option<PathBuf> {
+    if let Some(project) = app
+        .state::<Workspace>()
+        .pane_of(sandbox)
+        .and_then(|p| p.project)
+    {
+        return Some(PathBuf::from(project));
+    }
+    app.state::<env_vars::SandboxEnvStore>()
+        .load(sandbox)
+        .ok()?
+        .request?
+        .project
+}
+
+/// Keep `picks` as one part of the setup of `sandbox`'s project
+/// ([`crate::project_setup::update`]): the next sandbox of the project
+/// starts with them. A failure is only logged (the sandbox has them).
+pub(crate) fn remember_setup(
+    app: &AppHandle,
+    sandbox: &str,
+    part: crate::project_setup::Part,
+    picks: &crate::entry_store::EntryPicks,
+) {
+    let Some(project) = project_of(app, sandbox) else {
+        return;
+    };
+    let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    if let Err(e) = crate::project_setup::update(&desktop, &project, sandbox, part, picks, now_ms())
+    {
+        eprintln!("nanosb-desktop: warning: {}", e.message);
+    }
+}
+
+/// The setup saved for `project` (what its last sandbox used), if any:
+/// the New sandbox sheet starts its pickers with it.
+#[tauri::command]
+pub async fn project_setup_get(
+    project: String,
+) -> Result<Option<crate::project_setup::ProjectSetup>, ApiError> {
+    blocking(move || {
+        let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
+        Ok(crate::project_setup::get(&desktop, Path::new(&project)))
+    })
+    .await
+}
+
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -236,27 +284,42 @@ fn prepare_create(
     )?;
     // Its MCP servers (picked, and the store's defaults), secret values
     // read from the secret store, join the same agent config.
-    let mcp = crate::sandbox_mcp::prepare_create(
-        &app.state::<SettingsStore>().get().mcp.entries,
-        &req.mcp,
-        keys.secrets(),
-        &mut prepared.config,
-    )?;
-    // A leftover version 1 file under this name still holds variables the
-    // one-time move has not moved: creating would replace it.
-    if let Some(name) = &req.name {
-        app.state::<env_vars::SandboxEnvStore>()
-            .refuse_unmoved(name)?;
+    // One that signs in through the app gets the new sandbox's route
+    // through the app's proxy; a refusal from here on takes back the
+    // routes it made.
+    let name = prepared.name.clone();
+    let rest = (|| {
+        let mcp = crate::sandbox_mcp::prepare_create(
+            &app.state::<SettingsStore>().get().mcp.entries,
+            &req.mcp,
+            keys.secrets(),
+            &prepared.name,
+            app.state::<super::mcp_auth::McpBroker>().get(),
+            &mut prepared.config,
+        )?;
+        // A leftover version 1 file under this name still holds variables
+        // the one-time move has not moved: creating would replace it.
+        if let Some(name) = &req.name {
+            app.state::<env_vars::SandboxEnvStore>()
+                .refuse_unmoved(name)?;
+        }
+        let status = super::sandboxes::current_status(app)?;
+        if !status.compatible {
+            return Err(ApiError::new(
+                ApiErrorCode::RuntimeIncompatible,
+                "the runtime is incompatible with this app",
+            ));
+        }
+        refuse_missing_files(app, &prepared)?;
+        Ok((status, mcp))
+    })();
+    match rest {
+        Ok((status, mcp)) => Ok((prepared, status, skills, mcp)),
+        Err(e) => {
+            super::mcp::prune_to_saved(app, &name);
+            Err(e)
+        }
     }
-    let status = super::sandboxes::current_status(app)?;
-    if !status.compatible {
-        return Err(ApiError::new(
-            ApiErrorCode::RuntimeIncompatible,
-            "the runtime is incompatible with this app",
-        ));
-    }
-    refuse_missing_files(app, &prepared)?;
-    Ok((prepared, status, skills, mcp))
 }
 
 /// A create (or Retry) of pane `id` ended: on success its request is no
@@ -276,9 +339,25 @@ fn created(
     started_ms: u64,
 ) {
     if !ok {
+        // Routes made for it lead nowhere (a Retry makes them again).
+        super::mcp::prune_to_saved(app, name);
         return;
     }
     app.state::<Workspace>().forget_request(id);
+    if let Some(project) = req.project.as_deref() {
+        let desktop = desktop_dir(&nanosb_host::supervisor::nanosb_home());
+        if let Err(e) = crate::project_setup::save_request(
+            &desktop,
+            project,
+            name,
+            &req.skills,
+            &req.mcp,
+            &req.picks,
+            started_ms,
+        ) {
+            eprintln!("nanosb-desktop: warning: {}", e.message);
+        }
+    }
     record_skills(app, name, skills, started_ms);
     record_mcp(app, name, mcp, started_ms);
     let keys = app.state::<super::keys::Keys>();
@@ -306,6 +385,8 @@ pub(crate) fn record_mcp(
     mcp: crate::sandbox_mcp::SandboxMcp,
     started_ms: u64,
 ) {
+    // Its routes through the sign-in proxy: only the servers its file names.
+    super::mcp::prune_to(app, name, &mcp);
     if let Err(e) = crate::sandbox_mcp::record_created(
         &nanosb_host::supervisor::nanosb_home(),
         &nanosb_host::supervisor::sandboxes_root().join(name),
@@ -546,14 +627,7 @@ pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError
 /// Create an agent into a new pane (see [`start_create`]).
 #[tauri::command]
 pub async fn agent_create(app: AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
-    blocking(move || {
-        // Keys still being imported from the Keychain count as found: wait
-        // for the launch import (bounded) before resolving them.
-        app.state::<crate::commands::secret_store::KeychainImporting>()
-            .wait_idle(crate::commands::secret_store::IMPORT_WAIT);
-        start_create(&app, req)
-    })
-    .await
+    blocking(move || start_create(&app, req)).await
 }
 
 /// The `/add …` line equivalent to the sheet's form, or a `Conflict` whose
@@ -619,11 +693,14 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 message,
             });
         }
-        // An MCP server it would get whose secret can't be read.
+        // An MCP server it would get whose secret can't be read, or that
+        // signs in through the app while its proxy isn't running (a check:
+        // no route is made).
         if let Some(message) = crate::sandbox_mcp::check_picks(
             &s.mcp.entries,
             &req.mcp,
             app.state::<super::keys::Keys>().secrets(),
+            app.state::<super::mcp_auth::McpBroker>().get(),
         ) {
             check.errors.push(CheckMessage {
                 field: CheckField::Picks,

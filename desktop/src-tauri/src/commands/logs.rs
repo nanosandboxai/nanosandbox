@@ -329,16 +329,100 @@ pub async fn logs_stop(app: AppHandle, handle: LogsHandle) -> Result<(), ApiErro
     .await
 }
 
-/// The last `n` (≤ 50) lines of `sandbox`'s log.
+/// Where [`RecentLogs`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum RecentLogSource {
+    /// The sandbox's supervisor answered (the runtime's log lines).
+    Live,
+    /// No supervisor answered: the tail of the sandbox's log file
+    /// (`logs/supervisor.log`, as [`boot_log_tail`] reads it).
+    File,
+}
+
+/// What `logs_recent` returns: the last lines and where they came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct RecentLogs {
+    /// Oldest first. A file line has an empty `cursor`, `source`
+    /// `"system"`, and `timestamp_ms` from its leading RFC 3339 time (0
+    /// when it has none).
+    pub lines: Vec<LogLineDto>,
+    pub source: RecentLogSource,
+}
+
+/// The most lines `logs_recent` returns.
+pub const RECENT_MAX: usize = 50;
+
+/// The last `n` lines of `sandbox`'s log (the drawer's Recent logs, also
+/// for a stopped sandbox): `live` (the runtime's lines) while its
+/// supervisor runs and answers, else the tail of its log file under
+/// `sandboxes_root`. No file yet: no lines. A file that can't be read is
+/// an [`ApiErrorCode::Internal`] error with a plain message.
+pub fn recent_logs(
+    sandboxes_root: &std::path::Path,
+    sandbox: &str,
+    n: usize,
+    live: impl FnOnce() -> Result<Vec<LogLineDto>, ApiError>,
+) -> Result<RecentLogs, ApiError> {
+    check_sandbox_name(sandbox)?;
+    let supervisor =
+        nanosb_host::supervisor::client::SupervisorClient::at(sandboxes_root.join(sandbox));
+    if supervisor.is_running() {
+        match live() {
+            Ok(lines) => {
+                return Ok(RecentLogs {
+                    lines,
+                    source: RecentLogSource::Live,
+                })
+            }
+            // It runs but did not answer (stopping, the helper is gone, …):
+            // its file still has the lines.
+            Err(e) => eprintln!(
+                "nanosb-desktop: live logs of {sandbox} failed, reading its file: {}",
+                e.message
+            ),
+        }
+    }
+    let lines = boot_log_tail(sandboxes_root, sandbox, n)?;
+    Ok(RecentLogs {
+        lines: lines.iter().map(|l| file_line(l)).collect(),
+        source: RecentLogSource::File,
+    })
+}
+
+/// A log file line as a [`LogLineDto`]: its leading RFC 3339 time (the
+/// supervisor's tracing format) lifted into `timestamp_ms`.
+fn file_line(line: &str) -> LogLineDto {
+    let (time, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    let (timestamp_ms, data) = match crate::watchers::parse_started_at_ms(time) {
+        Some(ms) => (ms, rest.trim_start()),
+        None => (0, line),
+    };
+    LogLineDto {
+        cursor: String::new(),
+        timestamp_ms,
+        source: "system".to_string(),
+        data: data.to_string(),
+    }
+}
+
+/// The last `n` (≤ [`RECENT_MAX`]) lines of `sandbox`'s log: live while
+/// its supervisor answers, else its log file's tail ([`recent_logs`]).
 #[tauri::command]
 pub async fn logs_recent(
     app: AppHandle,
     sandbox: String,
     n: usize,
-) -> Result<Vec<LogLineDto>, ApiError> {
+) -> Result<RecentLogs, ApiError> {
     blocking(move || {
-        let (client, status) = connect(&app)?;
-        recent(&client, &status.capabilities, &sandbox, n.min(50))
+        let n = n.min(RECENT_MAX);
+        let root = nanosb_host::supervisor::sandboxes_root();
+        recent_logs(&root, &sandbox, n, || {
+            let (client, status) = connect(&app)?;
+            recent(&client, &status.capabilities, &sandbox, n)
+        })
     })
     .await
 }
@@ -361,6 +445,39 @@ pub fn boot_log_tail(
     n: usize,
 ) -> Result<Vec<String>, ApiError> {
     use std::io::{Read, Seek, SeekFrom};
+    check_sandbox_name(sandbox)?;
+    let path = sandboxes_root
+        .join(sandbox)
+        .join("logs")
+        .join("supervisor.log");
+    let mut file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(read_error(sandbox, &e)),
+    };
+    let len = file.metadata().map_err(|e| read_error(sandbox, &e))?.len();
+    let start = len.saturating_sub(BOOT_LOG_WINDOW);
+    let mut buf = Vec::new();
+    file.seek(SeekFrom::Start(start))
+        .and_then(|_| file.read_to_end(&mut buf))
+        .map_err(|e| read_error(sandbox, &e))?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        // The window starts mid-line.
+        lines.remove(0);
+    }
+    let from = lines.len().saturating_sub(n);
+    Ok(lines[from..].iter().map(|l| strip_ansi(l)).collect())
+}
+
+/// A log file read that failed, in plain words.
+fn read_error(sandbox: &str, e: &std::io::Error) -> ApiError {
+    ApiError::internal(format!("Couldn't read the log of {sandbox}: {e}"))
+}
+
+/// Refuse anything but a plain sandbox name (it becomes a path segment).
+pub(crate) fn check_sandbox_name(sandbox: &str) -> Result<(), ApiError> {
     if sandbox.is_empty()
         || sandbox == "."
         || sandbox == ".."
@@ -371,32 +488,7 @@ pub fn boot_log_tail(
             format!("not a sandbox name: {sandbox:?}"),
         ));
     }
-    let path = sandboxes_root
-        .join(sandbox)
-        .join("logs")
-        .join("supervisor.log");
-    let mut file = match std::fs::File::open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(ApiError::internal(format!("read {}: {e}", path.display()))),
-    };
-    let len = file
-        .metadata()
-        .map_err(|e| ApiError::internal(format!("read {}: {e}", path.display())))?
-        .len();
-    let start = len.saturating_sub(BOOT_LOG_WINDOW);
-    let mut buf = Vec::new();
-    file.seek(SeekFrom::Start(start))
-        .and_then(|_| file.read_to_end(&mut buf))
-        .map_err(|e| ApiError::internal(format!("read {}: {e}", path.display())))?;
-    let text = String::from_utf8_lossy(&buf);
-    let mut lines: Vec<&str> = text.lines().collect();
-    if start > 0 && !lines.is_empty() {
-        // The window starts mid-line.
-        lines.remove(0);
-    }
-    let from = lines.len().saturating_sub(n);
-    Ok(lines[from..].iter().map(|l| strip_ansi(l)).collect())
+    Ok(())
 }
 
 /// `s` without ANSI escape sequences (CSI `ESC [ … letter`, and lone ESCs).
@@ -478,6 +570,97 @@ mod tests {
         text.push_str("\nlast one\n");
         std::fs::write(logs.join("supervisor.log"), text).unwrap();
         assert_eq!(boot_log_tail(root.path(), "big", 3).unwrap(), ["last one"]);
+    }
+
+    /// No supervisor answers for a stopped sandbox: the Overview's Recent
+    /// logs are the tail of its log file, the live read is never tried,
+    /// and each line's leading time is lifted into `timestamp_ms`.
+    #[test]
+    fn recent_logs_fall_back_to_the_file_when_no_supervisor() {
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("sb/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut text = String::new();
+        for i in 0..30 {
+            text.push_str(&format!(
+                "2026-12-16T10:00:{i:02}Z \u{1b}[32m INFO\u{1b}[0m line {i}\n"
+            ));
+        }
+        text.push_str("no time here\n");
+        std::fs::write(logs.join("supervisor.log"), text).unwrap();
+        let got = recent_logs(root.path(), "sb", 20, || {
+            panic!("no supervisor runs: the live read is not tried")
+        })
+        .unwrap();
+        assert_eq!(got.source, RecentLogSource::File);
+        assert_eq!(got.lines.len(), 20);
+        assert_eq!(got.lines[0].data, "INFO line 11");
+        assert_eq!(got.lines[0].timestamp_ms, 1_797_415_211_000);
+        assert_eq!(got.lines[0].source, "system");
+        assert_eq!(got.lines[19].data, "no time here");
+        assert_eq!(got.lines[19].timestamp_ms, 0);
+        let v = serde_json::to_value(&got).unwrap();
+        assert_eq!(v["source"], "file");
+
+        // Nothing written yet: no lines, still from the file.
+        std::fs::create_dir_all(root.path().join("fresh")).unwrap();
+        let empty = recent_logs(root.path(), "fresh", 20, || unreachable!()).unwrap();
+        assert_eq!(empty.source, RecentLogSource::File);
+        assert!(empty.lines.is_empty());
+    }
+
+    /// A supervisor that answers gives the live lines; one that runs but
+    /// whose read fails falls back to the file.
+    #[test]
+    fn recent_logs_are_live_while_the_supervisor_answers() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sb");
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(dir.join("logs/supervisor.log"), "from the file\n").unwrap();
+        // An active state owned by this (live) process: the supervisor runs.
+        std::fs::write(
+            dir.join("state.json"),
+            format!(
+                r#"{{"sandbox_name":"sb","state":"running","pid":1,"exit_code":null,"started_at":"t","config_hash":"h","supervisor_pid":{}}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let live = LogLineDto {
+            cursor: "7".into(),
+            timestamp_ms: 1,
+            source: "stdout".into(),
+            data: "live".into(),
+        };
+        let got = recent_logs(root.path(), "sb", 20, || Ok(vec![live.clone()])).unwrap();
+        assert_eq!(got.source, RecentLogSource::Live);
+        assert_eq!(got.lines, vec![live]);
+        let got = recent_logs(root.path(), "sb", 20, || {
+            Err(ApiError::internal("no answer"))
+        })
+        .unwrap();
+        assert_eq!(got.source, RecentLogSource::File);
+        assert_eq!(got.lines[0].data, "from the file");
+    }
+
+    /// A log file that can't be read is one plain error naming the
+    /// sandbox and the reason (the drawer shows it muted, with Try again).
+    #[test]
+    fn unreadable_log_file_is_a_plain_error() {
+        let root = tempfile::tempdir().unwrap();
+        // A directory where the file should be: opens, but can't be read.
+        std::fs::create_dir_all(root.path().join("sb/logs/supervisor.log")).unwrap();
+        let err = recent_logs(root.path(), "sb", 20, || unreachable!()).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Internal);
+        assert!(
+            err.message.starts_with("Couldn't read the log of sb: "),
+            "{}",
+            err.message
+        );
+        assert!(!err.message.contains("supervisor.log"), "{}", err.message);
+        // A path is refused before anything is read.
+        let err = recent_logs(root.path(), "../x", 20, || unreachable!()).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::NotFound);
     }
 
     #[test]

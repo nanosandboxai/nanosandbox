@@ -133,7 +133,12 @@ impl Term {
         let client = SandboxClient::for_sandbox(name).expect("control.sock");
         let session = client
             .sandbox(name.to_string())
-            .exec_pty(pane_request(cmd, 120, 40))
+            .exec_pty(pane_request(
+                cmd,
+                120,
+                40,
+                nanosb_desktop::resume::workdir(&nanosb_client::sandbox_dir(name)),
+            ))
             .expect("exec_pty");
         let (mut reader, writer) = session.split().expect("split");
         let bridge = Bridge::new();

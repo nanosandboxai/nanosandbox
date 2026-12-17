@@ -43,6 +43,14 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
     }
 }
 
+/// The guest folder `sandbox`'s project is mounted at: its `workdir`
+/// (`config.json`), the guest home for sandboxes from before projects got
+/// their own folder.
+pub(crate) fn guest_workspace(sandbox: &str) -> String {
+    let client = nanosb_host::supervisor::client::SupervisorClient::new(sandbox);
+    crate::resume::workdir(client.sandbox_dir())
+}
+
 /// The folder pane `id` works in directly (no clone), if it does.
 pub(crate) fn folder_of(ws: &Workspace, id: u32) -> Option<String> {
     ws.snapshot()
@@ -69,7 +77,9 @@ fn in_folder(ws: &Workspace, id: u32, folder: &str, plan: &Plan) -> CommandOutco
                 rows: vec![vec![
                     "RW".into(),
                     folder.to_string(),
-                    sandbox::deploy::GUEST_HOME.to_string(),
+                    ws.sandbox_of(id)
+                        .map(|s| guest_workspace(&s))
+                        .unwrap_or_else(|_| sandbox::deploy::GUEST_HOME.to_string()),
                 ]],
                 note: Some(format!(
                     "{name} works directly in this folder (no clone).\nAlso: {}",
@@ -194,7 +204,11 @@ pub fn discard(
 ) -> Result<CommandOutcome, ApiError> {
     let (clone, base) = clone_and_base(ws, id)?;
     let sandbox = ws.sandbox_of(id)?;
-    if guest_reset(&sandbox, &clone_ops::discard_guest_args(&base)) {
+    let workspace = guest_workspace(&sandbox);
+    if guest_reset(
+        &sandbox,
+        &clone_ops::discard_guest_args_at(&workspace, &base),
+    ) {
         return Ok(message(clone_ops::discarded_in_guest(&base)));
     }
     clone_ops::discard_host(&clone, &base)
@@ -252,7 +266,11 @@ pub fn ask_apply_force(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiErr
 
 /// `/mounts`: the clone's mount and its source repos.
 pub fn mounts(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
-    let m = ws.with_project(id, |p| clone_ops::mounts(p.map(|p| &p.mount)))?;
+    let guest = ws
+        .sandbox_of(id)
+        .map(|s| guest_workspace(&s))
+        .unwrap_or_else(|_| sandbox::deploy::GUEST_HOME.to_string());
+    let m = ws.with_project(id, |p| clone_ops::mounts_at(p.map(|p| &p.mount), &guest))?;
     let mut note: Vec<String> = m
         .sources
         .iter()

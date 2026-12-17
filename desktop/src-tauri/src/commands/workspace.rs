@@ -21,8 +21,9 @@ use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use crate::dto::SandboxAction;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::{
-    clamp_drawer_width, CreatedSandbox, CreationFingerprint, PersistedClone, PersistedPane,
-    PersistedWorkspace, Persister, DRAWER_WIDTH_DEFAULT, SCHEMA_VERSION, WAITING_STEP,
+    clamp_drawer_width, clamp_sandboxes_drawer_width, CreatedSandbox, CreationFingerprint,
+    PersistedClone, PersistedPane, PersistedWorkspace, Persister, DRAWER_WIDTH_DEFAULT,
+    SANDBOXES_DRAWER_WIDTH_DEFAULT, SCHEMA_VERSION, WAITING_STEP,
 };
 use crate::store::{Layout, NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
 
@@ -65,6 +66,9 @@ struct Inner {
     /// The Workspace panel's width set with the splitter (`None` = never
     /// set: [`DRAWER_WIDTH_DEFAULT`], and not written to `workspace.json`).
     drawer_width: Option<u32>,
+    /// The Sandboxes page drawer's width set with its splitter (`None` =
+    /// never set: [`SANDBOXES_DRAWER_WIDTH_DEFAULT`], not written).
+    sandboxes_drawer_width: Option<u32>,
     /// The request each creating pane was created from, kept until its
     /// create succeeds, so a failed create can be retried in place
     /// ([`Workspace::retry_request`]).
@@ -268,6 +272,7 @@ impl Workspace {
             project: inner.selected.clone(),
             layout: store.layout,
             drawer_width: inner.drawer_width,
+            sandboxes_drawer_width: inner.sandboxes_drawer_width,
             created_sandboxes: inner
                 .created_sandboxes
                 .iter()
@@ -299,6 +304,21 @@ impl Workspace {
     pub fn set_drawer_width(&self, width: u32) -> u32 {
         let width = clamp_drawer_width(width);
         self.lock().drawer_width = Some(width);
+        width
+    }
+
+    /// The Sandboxes page drawer's width (px),
+    /// [`SANDBOXES_DRAWER_WIDTH_DEFAULT`] until its splitter sets one.
+    pub fn sandboxes_drawer_width(&self) -> u32 {
+        self.lock()
+            .sandboxes_drawer_width
+            .unwrap_or(SANDBOXES_DRAWER_WIDTH_DEFAULT)
+    }
+
+    /// Set the Sandboxes page drawer's width, clamped; returns the width kept.
+    pub fn set_sandboxes_drawer_width(&self, width: u32) -> u32 {
+        let width = clamp_sandboxes_drawer_width(width);
+        self.lock().sandboxes_drawer_width = Some(width);
         width
     }
 
@@ -360,6 +380,9 @@ impl Workspace {
                 projects,
                 selected: saved.project,
                 drawer_width: saved.drawer_width.map(clamp_drawer_width),
+                sandboxes_drawer_width: saved
+                    .sandboxes_drawer_width
+                    .map(clamp_sandboxes_drawer_width),
                 created,
                 created_sandboxes: saved
                     .created_sandboxes
@@ -1523,6 +1546,11 @@ pub struct FileDiff {
     pub binary: bool,
     /// An untracked folder (`git status` lists `dir/`): no lines.
     pub folder: bool,
+    /// A line shown instead of a diff (a Folder pane's changed or deleted
+    /// file: no earlier version to compare, `folder_changes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
 }
 
 /// How many diff lines the panel's preview shows.
@@ -1584,7 +1612,7 @@ pub fn parse_numstat_z(out: &str) -> HashMap<String, (u32, u32)> {
 /// An untracked file's text, read without following symlinks (the clone is
 /// the agent's): `None` for a path leaving the clone, a non-regular file, one
 /// over [`UNTRACKED_MAX_BYTES`] or a binary (NUL byte) one.
-fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
+pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
     use std::io::Read;
     use std::path::Component;
     let rel = Path::new(rel);
@@ -1625,7 +1653,7 @@ fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
 }
 
 /// The first [`PREVIEW_LINES`] of `lines`.
-fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
+pub(crate) fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
     let mut lines: Vec<String> = lines.take(PREVIEW_LINES + 1).collect();
     let truncated = lines.len() > PREVIEW_LINES;
     lines.truncate(PREVIEW_LINES);
@@ -1634,6 +1662,7 @@ fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
         truncated,
         binary: false,
         folder: false,
+        note: None,
     }
 }
 
@@ -1641,12 +1670,16 @@ fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
 /// first `@@` (a `Binary files` line marks a binary), then at most
 /// [`PREVIEW_LINES`] are kept. Stops reading as soon as one more line shows
 /// there are more. Returns the preview and whether the stream ended.
-fn preview_from_diff<R: std::io::BufRead>(mut r: R) -> std::io::Result<(FileDiff, bool)> {
+fn preview_from_diff<R: std::io::BufRead>(
+    mut r: R,
+    max: usize,
+) -> std::io::Result<(FileDiff, bool)> {
     let mut diff = FileDiff {
         lines: Vec::new(),
         truncated: false,
         binary: false,
         folder: false,
+        note: None,
     };
     let mut in_body = false;
     let mut buf = Vec::new();
@@ -1666,7 +1699,7 @@ fn preview_from_diff<R: std::io::BufRead>(mut r: R) -> std::io::Result<(FileDiff
                 continue;
             }
         }
-        if diff.lines.len() == PREVIEW_LINES {
+        if diff.lines.len() == max {
             diff.truncated = true;
             return Ok((diff, false));
         }
@@ -1784,6 +1817,67 @@ fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
     })
 }
 
+/// What a pane's branch work needs: its clone, the commit it started from,
+/// the project repo and the clone's branch (`None` for a Folder pane, a pane
+/// with no clone or no recorded base).
+pub(crate) struct BranchTarget {
+    pub clone: PathBuf,
+    pub base: String,
+    pub source: PathBuf,
+    pub branch: String,
+    /// The project repo's ref the clone's work is fetched to (`refs/nanosb/<id>`).
+    pub review_ref: Option<String>,
+}
+
+pub(crate) fn branch_target(ws: &Workspace, id: u32) -> Result<Option<BranchTarget>, ApiError> {
+    let inner = ws.lock();
+    let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
+    if pane.folder {
+        return Ok(None);
+    }
+    let Some(project) = inner.projects.get(&id) else {
+        return Ok(None);
+    };
+    let (Some(clone), Some(base), Some((source, branch))) = (
+        project.mount.worktree_base.clone(),
+        project.base.clone(),
+        project.mount.created_branches.first().cloned(),
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(BranchTarget {
+        clone,
+        base,
+        source,
+        branch,
+        review_ref: project.mount.review_target().map(|(_, r)| r),
+    }))
+}
+
+/// A Folder pane's baseline (what its folder held when its sandbox was
+/// started, `folder_changes`); `None` for any other pane.
+fn folder_baseline(
+    ws: &Workspace,
+    id: u32,
+) -> Result<Option<crate::folder_changes::Baseline>, ApiError> {
+    let (sandbox, folder) = {
+        let inner = ws.lock();
+        let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
+        match (&pane.project, pane.folder) {
+            (Some(project), true) => (pane.sandbox.clone(), PathBuf::from(project)),
+            _ => return Ok(None),
+        }
+    };
+    let run = nanosb_host::supervisor::client::SupervisorClient::new(&sandbox)
+        .read_state()
+        .map(|s| s.started_at)
+        .unwrap_or_default();
+    let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    Ok(Some(crate::folder_changes::baseline(
+        &desktop, &sandbox, &folder, &run,
+    )))
+}
+
 fn refuse_unreal_git(clone: &Path) -> Result<(), ApiError> {
     if has_real_git_dir(clone) {
         Ok(())
@@ -1832,6 +1926,9 @@ fn diff_head(clone: &Path) -> std::process::Command {
 /// untracked text file counts its lines). Counts that cannot be read stay
 /// null: the list itself never fails on them.
 pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
+    if let Some(base) = folder_baseline(ws, id)? {
+        return Ok(crate::folder_changes::changed_files(&base));
+    }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
     refuse_unreal_git(&clone)?;
     let mut files = status_in(&clone)?;
@@ -1860,6 +1957,9 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
 /// from the first hunk on (an untracked file: its lines as `+` lines), at
 /// most [`PREVIEW_LINES`]. Only a path `git status` lists is read.
 pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiError> {
+    if let Some(base) = folder_baseline(ws, id)? {
+        return crate::folder_changes::file_diff(&base, path);
+    }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
     refuse_unreal_git(&clone)?;
     let files = status_in(&clone)?;
@@ -1875,6 +1975,7 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
             truncated: false,
             binary,
             folder,
+            note: None,
         };
         if path.ends_with('/') {
             return Ok(none(false, true));
@@ -1884,11 +1985,20 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
             None => none(true, false),
         });
     }
-    // Stream the diff and stop git once the preview has its lines: a huge
-    // diff is never buffered.
-    let mut child = diff_head(&clone)
-        .args(["HEAD", "--"])
-        .arg(path)
+    let mut cmd = diff_head(&clone);
+    cmd.args(["HEAD", "--"]).arg(path);
+    stream_diff(cmd, PREVIEW_LINES)
+}
+
+/// Run a `git diff` command and keep its hunks from the first `@@` on, at
+/// most `max` lines. The diff is streamed and git is stopped once the
+/// preview has its lines (or after [`DIFF_READ_MAX_BYTES`]): a huge diff is
+/// never buffered.
+pub(crate) fn stream_diff(
+    mut cmd: std::process::Command,
+    max: usize,
+) -> Result<FileDiff, ApiError> {
+    let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1898,7 +2008,7 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
         .take()
         .ok_or_else(|| ApiError::internal("git diff: no output"))?;
     let mut reader = std::io::BufReader::new(std::io::Read::take(stdout, DIFF_READ_MAX_BYTES));
-    let read = preview_from_diff(&mut reader);
+    let read = preview_from_diff(&mut reader, max);
     // The cap was hit when the limited reader has nothing left to give.
     let capped = reader.get_ref().limit() == 0;
     let ended = matches!(read, Ok((_, true))) && !capped;
@@ -2438,6 +2548,24 @@ pub fn drawer_width_set(app: AppHandle, width: u32) -> u32 {
     width
 }
 
+/// The Sandboxes page drawer's width (px), as `workspace.json` saved it.
+#[tauri::command]
+pub fn sandboxes_drawer_width_get(ws: tauri::State<'_, Workspace>) -> u32 {
+    ws.sandboxes_drawer_width()
+}
+
+/// Set the Sandboxes page drawer's width (its splitter's drag end or key;
+/// saved in `workspace.json`, debounced). Clamped to 420–720; returns the
+/// width kept.
+#[tauri::command]
+pub fn sandboxes_drawer_width_set(app: AppHandle, width: u32) -> u32 {
+    let width = app.state::<Workspace>().set_sandboxes_drawer_width(width);
+    if let Some(persister) = app.try_state::<Persister>() {
+        persister.touch();
+    }
+    width
+}
+
 #[tauri::command]
 pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
     layout_op(&app, |s| s.show(Some(id)).map(|_| ()))
@@ -2464,7 +2592,11 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
             super::app::notify(&app, crate::force_stop::forced_notice(&sandbox));
         }
         app.state::<super::pty::PtyPanes>().close(id);
-        super::env::forget_sandbox_env(&app, &sandbox);
+        // Kill only stops the sandbox: it stays (Sandboxes lists it, Start
+        // runs it again), so its skills, MCP servers, environment and folder
+        // baseline stay too. Remove and `/gc` forget them
+        // (`env::forget_sandbox_env`); without them the app would treat it as
+        // a sandbox it did not create (read-only Skills and MCP servers).
         emit(&app);
         app.state::<crate::watchers::Watchers>().nudge();
         let message = teardown.message(&sandbox);
@@ -2823,7 +2955,7 @@ mod tests {
         // The hunk header starts the body.
         let text = text.replacen("+line 0\n", "@@ -0,0 +1,1000 @@\n+line 0\n", 1);
         let mut r = std::io::Cursor::new(text.into_bytes());
-        let (d, ended) = preview_from_diff(&mut r).unwrap();
+        let (d, ended) = preview_from_diff(&mut r, PREVIEW_LINES).unwrap();
         assert_eq!(
             (d.lines.len(), d.truncated, ended),
             (PREVIEW_LINES, true, false)
@@ -2834,9 +2966,10 @@ mod tests {
             "stopped early: {}",
             r.position()
         );
-        let (d, ended) = preview_from_diff(std::io::Cursor::new(
-            b"diff --git a/p b/p\nBinary files a/p and b/p differ\n".to_vec(),
-        ))
+        let (d, ended) = preview_from_diff(
+            std::io::Cursor::new(b"diff --git a/p b/p\nBinary files a/p and b/p differ\n".to_vec()),
+            PREVIEW_LINES,
+        )
         .unwrap();
         assert!(d.binary && d.lines.is_empty() && ended);
     }

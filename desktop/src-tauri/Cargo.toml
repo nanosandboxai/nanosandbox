@@ -26,6 +26,10 @@ nanosb-protocol = { path = "../../crates/protocol" }
 nanosb-client = { path = "../../crates/client" }
 nanosb-host = { path = "../../crates/host" }
 nanosb-commands = { path = "../../crates/commands" }
+# OAuth sign-in for MCP servers and the proxy sandboxes reach them through
+# (`mcp_broker.rs`); no Tauri, no FFI. Its async parts run on Tauri's tokio.
+nanosb-mcp-broker = { path = "../../crates/mcp-broker" }
+tokio = { version = "1", features = ["sync", "net", "time", "macros"] }
 # FFI-free (`vm` feature off): project clones (`ProjectMount`) and
 # `sandbox.yml` parsing.
 sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
@@ -62,24 +66,18 @@ url = "2"
 # from the OS RNG (`getrandom`), values wiped from memory (`zeroize`).
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
 zeroize = "=1.9.0"
+notify = "9.0.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Earlier versions kept provider keys and secrets in the OS keychain (macOS
-# Keychain / Linux Secret Service). `keyring` is used only by
-# `keychain_migrate` to import them once into the app's own encrypted store
-# (read-only; never written); every test uses a fake keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "=3.6.3", features = ["apple-native"] }
 # Hide AppKit's standard window buttons (our own controls replace them while
 # the window keeps its native frame): `window_menu::hide_native_buttons`.
 # Already in the tree through tao.
 objc2 = "=0.6.4"
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSScreen", "NSMenu"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -708,26 +708,6 @@ impl SandboxEnvStore {
             .collect()
     }
 
-    /// The secret-store accounts of version 1 files' secret variables
-    /// (`sandbox:<sandbox>:<NAME>`), names only: what the one-time Keychain
-    /// import looks for. An unreadable file is skipped.
-    pub fn secret_accounts(&self) -> Vec<String> {
-        let _g = self.guard();
-        let mut out = Vec::new();
-        for sandbox in self.names() {
-            let Ok(path) = self.path(&sandbox) else {
-                continue;
-            };
-            out.extend(
-                v1_secret_names(&path)
-                    .iter()
-                    .map(|n| sandbox_account(&sandbox, n)),
-            );
-        }
-        out.sort();
-        out
-    }
-
     /// Refuse ([`NOT_MOVED_YET`]) a change to `sandbox` while its file is
     /// version 1 with its own variables (`vars`) and the one-time move has
     /// not run (`$NANOSB_HOME/desktop/store.migrated` is absent): every

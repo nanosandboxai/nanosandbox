@@ -18,6 +18,7 @@ use nanosb_host::supervisor::client::SupervisorClient;
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use crate::commands::workspace::Workspace;
+use crate::dto::LastRun;
 use crate::error::ApiError;
 use crate::store::PaneStatus;
 
@@ -338,6 +339,62 @@ pub fn status(
     }
 }
 
+/// The last run of `sandbox` (under `sandboxes_root`) for the Sandboxes
+/// drawer's Last run card: `None` while it runs or starts, and when it has
+/// no readable `state.json` (never ran, or no such sandbox). Failed and
+/// reason are read as a stopped pane's ([`status`]). `stopped_ms` is
+/// `exited_at_ms`, else (an older supervisor) `state.json`'s modification
+/// time, but only for a terminal state: one that still says starting or
+/// running (its supervisor is gone) has no stop time.
+pub fn last_run(sandboxes_root: &Path, sandbox: &str) -> Result<Option<LastRun>, ApiError> {
+    crate::commands::logs::check_sandbox_name(sandbox)?;
+    let dir = sandboxes_root.join(sandbox);
+    let client = SupervisorClient::at(dir.clone());
+    if client.is_running() {
+        return Ok(None);
+    }
+    let Some(state) = client.read_state() else {
+        return Ok(None);
+    };
+    // A state that still reads active (its supervisor died before writing a
+    // terminal state) has no stop time: its mtime is the last write of the run.
+    let stopped_ms = state.exited_at_ms.or_else(|| {
+        if state.state.is_active() {
+            return None;
+        }
+        let modified = std::fs::metadata(dir.join("state.json"))
+            .ok()?
+            .modified()
+            .ok()?;
+        let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        u64::try_from(since.as_millis()).ok()
+    });
+    let requested = was_requested(&dir, Some(&state));
+    let PaneStatus::Stopped {
+        code,
+        failed,
+        reason,
+        ..
+    } = status(
+        Some(&state),
+        None,
+        &vm_lines(sandboxes_root, sandbox),
+        false,
+        requested,
+    )
+    else {
+        // `status` always reads as Stopped.
+        return Ok(None);
+    };
+    Ok(Some(LastRun {
+        started_ms: crate::watchers::parse_started_at_ms(&state.started_at),
+        stopped_ms,
+        exit_code: code,
+        failed,
+        reason,
+    }))
+}
+
 /// The VM's own lines in `sandbox`'s supervisor log tail (`… [vm-<id>] <line>`).
 fn vm_lines(sandboxes_root: &Path, sandbox: &str) -> Vec<String> {
     match crate::commands::logs::boot_log_tail(sandboxes_root, sandbox, LOG_LINES) {
@@ -396,6 +453,95 @@ mod tests {
 2026-12-11T20:06:21.493093Z  INFO runtime::runtime::libkrun: [vm-e4799a41] internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2
 2026-12-11T20:06:49.753810Z  INFO nanosb_cli::supervisor: VM exited for sandbox 'claude-ad31f10c'
 ";
+
+    /// The Sandboxes drawer's Last run card: started, stopped and exit code
+    /// from `state.json`, and the recorded failure as the reason. A state
+    /// from a supervisor that wrote no `exited_at_ms` takes `state.json`'s
+    /// modification time; a running sandbox (or none) has no last run.
+    #[test]
+    fn last_run_facts_for_a_stopped_sandbox() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |name: &str, json: String| {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("state.json"), json).unwrap();
+        };
+        write(
+            "failed",
+            r#"{"sandbox_name":"failed","state":"error","pid":null,"exit_code":1,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","exited_at_ms":1797415211000,"supervisor_pid":null,"failure":{"phase":"guest","reason":"the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib"}}"#.into(),
+        );
+        assert_eq!(
+            last_run(root.path(), "failed").unwrap(),
+            Some(LastRun {
+                started_ms: Some(1_797_411_600_000),
+                stopped_ms: Some(1_797_415_211_000),
+                exit_code: Some(1),
+                failed: true,
+                reason: Some(
+                    "the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib".into()
+                ),
+            })
+        );
+
+        // A plain stop by an older supervisor: no exited_at_ms → the file's
+        // modification time; no reason.
+        write(
+            "old",
+            r#"{"sandbox_name":"old","state":"stopped","pid":null,"exit_code":0,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null}"#.into(),
+        );
+        let mtime = std::fs::metadata(root.path().join("old/state.json"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let old = last_run(root.path(), "old").unwrap().unwrap();
+        assert_eq!(old.stopped_ms, Some(mtime));
+        assert_eq!(old.exit_code, Some(0));
+        assert!(!old.failed);
+        assert_eq!(old.reason, None);
+        assert_eq!(old.started_ms, Some(1_797_411_600_000));
+
+        // Running (owned by this live process): no last run.
+        write(
+            "live",
+            format!(
+                r#"{{"sandbox_name":"live","state":"running","pid":1,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":{}}}"#,
+                std::process::id()
+            ),
+        );
+        assert_eq!(last_run(root.path(), "live").unwrap(), None);
+        // No state.json, or no such sandbox: nothing to show.
+        std::fs::create_dir_all(root.path().join("bare")).unwrap();
+        assert_eq!(last_run(root.path(), "bare").unwrap(), None);
+        assert_eq!(last_run(root.path(), "gone").unwrap(), None);
+        // A path is refused.
+        assert!(last_run(root.path(), "../x").is_err());
+    }
+
+    /// A `state.json` that still says running or starting (its supervisor
+    /// died without writing a terminal state) has no stop time: its mtime
+    /// is when the run was last written, not when it stopped.
+    #[test]
+    fn last_run_of_a_stale_active_state_has_no_stop_time() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, st) in [("stale", "running"), ("boot", "starting")] {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            // No supervisor_pid: nothing answers, so it is not running.
+            std::fs::write(
+                dir.join("state.json"),
+                format!(
+                    r#"{{"sandbox_name":"{name}","state":"{st}","pid":null,"exit_code":null,"started_at":"2026-12-16T09:00:00Z","config_hash":"h","supervisor_pid":null}}"#
+                ),
+            )
+            .unwrap();
+            let run = last_run(root.path(), name).unwrap().unwrap();
+            assert_eq!(run.stopped_ms, None, "{name}");
+            assert_eq!(run.started_ms, Some(1_797_411_600_000), "{name}");
+        }
+    }
 
     #[test]
     fn the_vm_lines_are_read_from_the_supervisor_log() {

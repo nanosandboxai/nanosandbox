@@ -15,6 +15,18 @@
 //! back ([`resolve`]) only when a sandbox's config is written, where they
 //! sit in plain text in the agent's config file (mode 0600).
 //!
+//! **Sign-in.** [`McpAuth::OAuth`] marks a remote server the app signs in
+//! to itself ([`crate::mcp_broker`]): its tokens live in the vault as
+//! `mcp-oauth:<id>`, and the client secret of the user's own OAuth app, if
+//! any, as `mcp:<client_secret_id>`. Only a remote (HTTP or SSE) server can
+//! sign in.
+//!
+//! **Check.** A remote server's last check ([`McpCheck`]: `none`, `oauth`,
+//! `key` or `unknown`) is saved on it ([`record_check`]), with
+//! `sign_in_ignored` when the user ignores what it asks for
+//! ([`set_ignored`]). An edit of the URL, the headers or the sign-in
+//! clears both; neither is part of [`config_hash`].
+//!
 //! **Catalogs.** `mcp.catalogs` holds the user's own catalogs (registries
 //! that serve the MCP registry API) and the built-in official registry's
 //! switch, in the shape of [`crate::skill_store::CatalogSetting`].
@@ -161,6 +173,92 @@ impl McpTransportSetting {
     }
 }
 
+/// How the app signs in to a remote server, as stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum McpAuth {
+    /// No sign-in (headers, if any, carry the credentials).
+    #[default]
+    None,
+    /// OAuth, signed in in the app ([`crate::mcp_broker`]). `client_id`:
+    /// the user's own OAuth app (else the app registers itself, RFC 7591);
+    /// its secret is in the vault as `mcp:<client_secret_id>`.
+    OAuth {
+        #[serde(default)]
+        client_id: Option<String>,
+        #[serde(default)]
+        client_secret_id: Option<String>,
+        #[serde(default)]
+        scopes: Vec<String>,
+    },
+}
+
+impl McpAuth {
+    pub fn is_oauth(&self) -> bool {
+        matches!(self, Self::OAuth { .. })
+    }
+
+    fn client_secret_id(&self) -> Option<&str> {
+        match self {
+            Self::OAuth {
+                client_secret_id, ..
+            } => client_secret_id.as_deref(),
+            Self::None => None,
+        }
+    }
+}
+
+/// How the app signs in, as the dialog sends it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum McpAuthInput {
+    #[default]
+    None,
+    OAuth {
+        /// The user's own OAuth app; `None`: the app registers itself.
+        #[serde(default)]
+        client_id: Option<String>,
+        /// Its secret. `None` keeps the stored one (an edit that did not
+        /// retype it).
+        #[serde(default)]
+        client_secret: Option<String>,
+        #[serde(default)]
+        scopes: Vec<String>,
+    },
+}
+
+/// What the last check of a remote server found
+/// ([`crate::mcp_catalog::classify`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum McpCheckResult {
+    /// It answered `initialize`: nothing to do.
+    None,
+    /// It signs in with OAuth: connect it in the app.
+    Oauth,
+    /// It refused the request (401/403) with no OAuth signs: it needs a key
+    /// or token in its headers.
+    Key,
+    /// It could not be told (timeout, network error, 5xx, anything else).
+    #[default]
+    Unknown,
+}
+
+/// A remote server's saved check (`McpEntry.check`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct McpCheck {
+    pub result: McpCheckResult,
+    #[ts(type = "number")]
+    pub checked_ms: u64,
+    /// For `unknown`: a short plain reason.
+    pub detail: Option<String>,
+}
+
 /// An MCP server as `settings.json` stores it (never a secret value).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -178,6 +276,20 @@ pub struct McpEntry {
     /// When what the agent gets from it, or the default, last changed.
     #[ts(type = "number")]
     pub changed_ms: u64,
+    /// How the app signs in to it (absent in older files: none).
+    #[ts(as = "Option<McpAuth>", optional)]
+    pub auth: McpAuth,
+    /// The last check ([`record_check`]); `None`: never checked. Cleared by
+    /// an edit of the URL, the headers or the sign-in; never part of
+    /// [`config_hash`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub check: Option<McpCheck>,
+    /// The user chose to ignore what the check asks for ([`set_ignored`]).
+    /// Cleared like `check`; never part of [`config_hash`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub sign_in_ignored: bool,
     /// Fields this app does not know: kept and written back unchanged.
     #[serde(flatten)]
     #[ts(skip)]
@@ -259,6 +371,10 @@ pub struct McpInput {
     pub description: String,
     pub transport: McpTransportInput,
     pub default: bool,
+    /// How the app signs in. Absent: a new server has none, an edit keeps
+    /// the stored one (and its client secret).
+    #[ts(optional)]
+    pub auth: Option<McpAuthInput>,
 }
 
 /// The vault account of a secret item's value.
@@ -279,6 +395,7 @@ fn new_id(s: &Settings, also: &BTreeSet<String>) -> Result<String, ApiError> {
         also.contains(id)
             || s.mcp.entries.iter().any(|e| {
                 e.id == id
+                    || e.auth.client_secret_id() == Some(id)
                     || e.transport
                         .items()
                         .iter()
@@ -329,6 +446,35 @@ pub fn check_input(input: &McpInput) -> Result<(), ApiError> {
             for i in headers {
                 field_error("Header", mcp_header(&i.key))?;
             }
+        }
+    }
+    if let Some(McpAuthInput::OAuth {
+        client_id,
+        client_secret,
+        scopes,
+    }) = &input.auth
+    {
+        if matches!(input.transport, McpTransportInput::Stdio { .. }) {
+            return Err(conflict(
+                "Sign-in: OAuth needs a remote server (HTTP or SSE)",
+            ));
+        }
+        let one_line = |v: &str| !v.chars().any(char::is_control);
+        let cid = client_id.as_deref().unwrap_or("");
+        if !one_line(cid) || cid.len() > 512 {
+            return Err(conflict("Client ID: Use one line"));
+        }
+        if cid.trim().is_empty() && client_secret.as_deref().is_some_and(|s| !s.is_empty()) {
+            return Err(conflict("Client secret: Fill in the Client ID first"));
+        }
+        if client_secret.as_deref().is_some_and(|s| !one_line(s)) {
+            return Err(conflict("Client secret: Use one line"));
+        }
+        if scopes
+            .iter()
+            .any(|s| s.is_empty() || s.contains(char::is_whitespace) || !one_line(s))
+        {
+            return Err(conflict("Scopes: one word each"));
         }
     }
     let mut seen = BTreeSet::new();
@@ -464,6 +610,52 @@ pub fn save(
         },
     };
 
+    // The sign-in, and its client secret's vault write.
+    let auth = match &input.auth {
+        None => old.as_ref().map(|o| o.auth.clone()).unwrap_or_default(),
+        Some(McpAuthInput::None) => McpAuth::None,
+        Some(McpAuthInput::OAuth {
+            client_id,
+            client_secret,
+            scopes,
+        }) => {
+            let client_id = client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_string);
+            let typed = client_secret.clone().filter(|v| !v.is_empty());
+            let old_sid = old
+                .as_ref()
+                .and_then(|o| o.auth.client_secret_id())
+                .map(str::to_string);
+            let client_secret_id = match (&client_id, old_sid, typed) {
+                (None, _, _) => None,
+                (Some(_), old_sid, None) => old_sid,
+                (Some(_), Some(sid), Some(v)) => {
+                    writes.push((sid.clone(), v));
+                    Some(sid)
+                }
+                (Some(_), None, Some(v)) => {
+                    let sid = new_id(&current, &fresh)?;
+                    fresh.insert(sid.clone());
+                    writes.push((sid.clone(), v));
+                    Some(sid)
+                }
+            };
+            McpAuth::OAuth {
+                client_id,
+                client_secret_id,
+                scopes: scopes.clone(),
+            }
+        }
+    };
+    if auth.is_oauth() && matches!(transport, McpTransportSetting::Stdio { .. }) {
+        return Err(conflict(
+            "Sign-in: OAuth needs a remote server (HTTP or SSE)",
+        ));
+    }
+
     // Vault first, remembering what each account held.
     let mut undo: Vec<(String, Option<String>)> = Vec::new();
     let mut secret_changed = false;
@@ -513,9 +705,13 @@ pub fn save(
                     .ok_or_else(|| not_found(id))?;
                 let old = list[i].clone();
                 let changed = secret_changed
+                    || old.auth != auth
                     || old.transport != transport
                     || old.name != input.name
                     || old.default != input.default;
+                // A new URL, headers (a retyped value too) or sign-in makes
+                // the saved check stale.
+                let retarget = secret_changed || old.auth != auth || old.transport != transport;
                 let next = McpEntry {
                     name: input.name.clone(),
                     description: input.description.clone(),
@@ -528,11 +724,14 @@ pub fn save(
                     },
                     transport: transport.clone(),
                     default: input.default,
+                    auth: auth.clone(),
                     changed_ms: if changed {
                         now.max(old.changed_ms + 1)
                     } else {
                         old.changed_ms
                     },
+                    check: if retarget { None } else { old.check.clone() },
+                    sign_in_ignored: !retarget && old.sign_in_ignored,
                     ..old
                 };
                 list[i] = next.clone();
@@ -547,6 +746,9 @@ pub fn save(
                     transport: transport.clone(),
                     default: input.default,
                     changed_ms: now,
+                    auth: auth.clone(),
+                    check: None,
+                    sign_in_ignored: false,
                     extra: Map::new(),
                 };
                 list.push(next.clone());
@@ -571,6 +773,11 @@ pub fn save(
                         {
                             let _ = store.remove(&secret_account(id));
                         }
+                    }
+                }
+                if let Some(sid) = old.auth.client_secret_id() {
+                    if saved.auth.client_secret_id() != Some(sid) {
+                        let _ = store.remove(&secret_account(sid));
                     }
                 }
             }
@@ -618,7 +825,8 @@ pub fn delete(
             e.transport
                 .items()
                 .iter()
-                .filter_map(|i| i.secret_id.as_ref())
+                .filter_map(|i| i.secret_id.as_deref())
+                .chain(e.auth.client_secret_id())
                 .filter_map(|id| {
                     store
                         .remove(&secret_account(id))
@@ -656,6 +864,81 @@ pub fn set_default(settings: &SettingsStore, id: &str, on: bool) -> Result<McpEn
     saved.ok_or_else(|| ApiError::internal("the server was not saved"))
 }
 
+/// Save `check` on server `id`, probed as `probed` was stored. An OAuth
+/// result on a server with no sign-in, no secret header and no
+/// `Authorization` header switches it to
+/// OAuth (the app registers itself): a change of what the agent gets, so
+/// `changed_ms` rises and sandboxes that applied it show it as pending.
+/// Nothing else a check saves is such a change. When the server's URL,
+/// headers or sign-in changed while it was probed, the check is stale and
+/// nothing is saved (also after any edit that raised `changed_ms`, such
+/// as a retyped secret): the server is returned as it is.
+pub fn record_check(
+    settings: &SettingsStore,
+    id: &str,
+    probed: &McpEntry,
+    check: McpCheck,
+) -> Result<McpEntry, ApiError> {
+    let mut saved = None;
+    settings.update_with(|cur| {
+        let mut list = cur.mcp.entries.clone();
+        let e = list
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| not_found(id))?;
+        // A retyped secret keeps its id: `changed_ms` tells that edit too.
+        if e.transport != probed.transport
+            || e.auth != probed.auth
+            || e.changed_ms != probed.changed_ms
+        {
+            saved = Some(e.clone());
+            return Ok(entries_patch(&list));
+        }
+        if check.result == McpCheckResult::Oauth
+            && e.auth == McpAuth::None
+            && !has_secret(e)
+            && !e
+                .transport
+                .items()
+                .iter()
+                .any(|i| i.key.eq_ignore_ascii_case("authorization"))
+            && !matches!(e.transport, McpTransportSetting::Stdio { .. })
+        {
+            e.auth = McpAuth::OAuth {
+                client_id: None,
+                client_secret_id: None,
+                scopes: vec![],
+            };
+            e.changed_ms = epoch_ms().max(e.changed_ms + 1);
+        }
+        e.check = Some(check.clone());
+        saved = Some(e.clone());
+        Ok(entries_patch(&list))
+    })?;
+    saved.ok_or_else(|| ApiError::internal("the server was not saved"))
+}
+
+/// Ignore (or stop ignoring) what server `id`'s check asks for, and return
+/// it as saved. Not a change a sandbox applies.
+pub fn set_ignored(
+    settings: &SettingsStore,
+    id: &str,
+    ignored: bool,
+) -> Result<McpEntry, ApiError> {
+    let mut saved = None;
+    settings.update_with(|cur| {
+        let mut list = cur.mcp.entries.clone();
+        let e = list
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or_else(|| not_found(id))?;
+        e.sign_in_ignored = ignored;
+        saved = Some(e.clone());
+        Ok(entries_patch(&list))
+    })?;
+    saved.ok_or_else(|| ApiError::internal("the server was not saved"))
+}
+
 /// The servers a sandbox with `picks` uses, in store order: every default
 /// it does not exclude, plus every server it picks.
 pub fn effective<'a>(entries: &'a [McpEntry], picks: &EntryPicks) -> Vec<&'a McpEntry> {
@@ -666,19 +949,39 @@ pub fn effective<'a>(entries: &'a [McpEntry], picks: &EntryPicks) -> Vec<&'a Mcp
 }
 
 /// What a sandbox's agent config gets from `entry` (lowercase hex sha256 of
-/// its name, transport and `changed_ms`): a change shows as not applied.
+/// its name, transport and `changed_ms`, plus its sign-in when it signs in
+/// through the app): a change shows as not applied. An entry with no
+/// sign-in hashes as it did before sign-in existed; `check` and
+/// `sign_in_ignored` are never part of it.
 pub fn config_hash(entry: &McpEntry) -> String {
-    let doc = serde_json::json!({
+    let mut doc = serde_json::json!({
         "name": entry.name,
         "transport": entry.transport,
         "changed_ms": entry.changed_ms,
     });
+    if entry.auth.is_oauth() {
+        doc["auth"] = serde_json::json!(entry.auth);
+    }
     crate::skill_store::sha256_hex(doc.to_string().as_bytes())
 }
 
+/// Where a sandbox reaches a server that signs in through the app: its
+/// route through the app's proxy ([`crate::mcp_broker::guest_url`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokerRoute {
+    pub url: String,
+}
+
 /// `entry` as the runtime writes it into an agent's config, secret values
-/// read from `store` (an error names the server and key).
-pub fn resolve(entry: &McpEntry, store: &dyn SecretStore) -> Result<McpServerConfig, String> {
+/// read from `store` (an error names the server and key). A server that
+/// signs in through the app ([`McpAuth::OAuth`]) gets `via`'s URL and no
+/// headers (the proxy adds them and the bearer); without `via` it is
+/// refused.
+pub fn resolve(
+    entry: &McpEntry,
+    store: &dyn SecretStore,
+    via: Option<&BrokerRoute>,
+) -> Result<McpServerConfig, String> {
     let values = |items: &[McpItem]| -> Result<HashMap<String, String>, String> {
         items
             .iter()
@@ -716,6 +1019,21 @@ pub fn resolve(entry: &McpEntry, store: &dyn SecretStore) -> Result<McpServerCon
             env: values(env)?,
             ..McpServerConfig::default()
         },
+        McpTransportSetting::Http { .. } | McpTransportSetting::Sse { .. }
+            if entry.auth.is_oauth() =>
+        {
+            let via = via.ok_or_else(|| {
+                format!(
+                    "MCP server {} signs in through the app, but the app's MCP sign-in proxy isn't running. Restart the app.",
+                    entry.name
+                )
+            })?;
+            McpServerConfig {
+                transport: entry.transport.kind(),
+                url: Some(via.url.clone()),
+                ..McpServerConfig::default()
+            }
+        }
         McpTransportSetting::Http { url, headers } | McpTransportSetting::Sse { url, headers } => {
             McpServerConfig {
                 transport: entry.transport.kind(),
@@ -954,6 +1272,10 @@ pub fn sanitize(entries: &mut Vec<McpEntry>) -> Vec<String> {
             .any(|i| i.secret_id.as_deref().is_some_and(|s| !valid_id(s)))
         {
             Some(format!("{} has a secret with no valid id", e.name))
+        } else if e.auth.is_oauth() && matches!(e.transport, McpTransportSetting::Stdio { .. }) {
+            Some(format!("{}: OAuth needs a remote server", e.name))
+        } else if e.auth.client_secret_id().is_some_and(|s| !valid_id(s)) {
+            Some(format!("{} has a client secret with no valid id", e.name))
         } else {
             None
         };

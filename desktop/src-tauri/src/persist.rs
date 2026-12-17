@@ -59,6 +59,22 @@ pub fn clamp_drawer_width(width: u32) -> u32 {
     width.clamp(DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX)
 }
 
+/// The Sandboxes page drawer's width (px) when none was saved (sketch 2c);
+/// double-clicking its splitter returns to it. A separate panel from the
+/// Workspace panel ([`DRAWER_WIDTH_DEFAULT`]).
+pub const SANDBOXES_DRAWER_WIDTH_DEFAULT: u32 = 440;
+/// The narrowest the Sandboxes drawer gets (keeps its seven tabs on one line).
+pub const SANDBOXES_DRAWER_WIDTH_MIN: u32 = 420;
+/// The widest the Sandboxes drawer gets (the WebView also keeps it at most
+/// half the page).
+pub const SANDBOXES_DRAWER_WIDTH_MAX: u32 = 720;
+
+/// `width` kept within
+/// [`SANDBOXES_DRAWER_WIDTH_MIN`]..=[`SANDBOXES_DRAWER_WIDTH_MAX`].
+pub fn clamp_sandboxes_drawer_width(width: u32) -> u32 {
+    width.clamp(SANDBOXES_DRAWER_WIDTH_MIN, SANDBOXES_DRAWER_WIDTH_MAX)
+}
+
 /// `$NANOSB_HOME/desktop`.
 pub fn desktop_dir(home: &Path) -> PathBuf {
     home.join("desktop")
@@ -98,6 +114,12 @@ pub struct PersistedWorkspace {
     /// [`DRAWER_WIDTH_MIN`]..=[`DRAWER_WIDTH_MAX`] on load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawer_width: Option<u32>,
+    /// The Sandboxes page drawer's width in px (its splitter). Optional and
+    /// additive like `drawer_width`: absent loads as
+    /// [`SANDBOXES_DRAWER_WIDTH_DEFAULT`] and is not written until set; a
+    /// saved value is clamped on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandboxes_drawer_width: Option<u32>,
 }
 
 /// One sandbox the desktop created, with its creation fingerprint.
@@ -164,6 +186,7 @@ impl Default for PersistedWorkspace {
             created_sandboxes: Vec::new(),
             layout: Layout::default(),
             drawer_width: None,
+            sandboxes_drawer_width: None,
         }
     }
 }
@@ -832,6 +855,7 @@ mod tests {
             created_sandboxes: Vec::new(),
             layout: Layout::Grid,
             drawer_width: Some(420),
+            sandboxes_drawer_width: None,
         }
     }
 
@@ -982,6 +1006,62 @@ mod tests {
             assert_eq!(loaded.warning, None);
             assert_eq!(
                 Workspace::from_persisted(loaded.workspace).drawer_width(),
+                want
+            );
+        }
+    }
+
+    /// The Sandboxes page drawer's width is its own field beside the
+    /// Workspace panel's `drawer_width`: absent until set (and never
+    /// written before), clamped to 420–720 when set and when loaded, and
+    /// independent of the panel's width.
+    #[test]
+    fn sandboxes_drawer_width_is_clamped_and_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_FILE);
+
+        let old = r#"{"version":1,"panes":[],"focused":null,"zoomed":null,"hidden":[],"drawer_width":300}"#;
+        std::fs::write(&file, old).unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None, "still version 1");
+        assert_eq!(loaded.workspace.sandboxes_drawer_width, None);
+        let ws = Workspace::from_persisted(loaded.workspace);
+        assert_eq!(ws.sandboxes_drawer_width(), SANDBOXES_DRAWER_WIDTH_DEFAULT);
+        assert_eq!(SANDBOXES_DRAWER_WIDTH_DEFAULT, 440);
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(
+            raw.get("sandboxes_drawer_width").is_none(),
+            "not written until set"
+        );
+
+        // Set, save, load; the Workspace panel's width is untouched.
+        assert_eq!(ws.set_sandboxes_drawer_width(512), 512);
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["sandboxes_drawer_width"], 512);
+        assert_eq!(raw["drawer_width"], 300);
+        let restored = Workspace::from_persisted(load(&file).workspace);
+        assert_eq!(restored.sandboxes_drawer_width(), 512);
+        assert_eq!(restored.drawer_width(), 300);
+
+        // Setting clamps to 420..=720.
+        assert_eq!(restored.set_sandboxes_drawer_width(10), 420);
+        assert_eq!(restored.set_sandboxes_drawer_width(9000), 720);
+        assert_eq!(restored.drawer_width(), 300);
+
+        // Loading clamps.
+        for (saved, want) in [(100, 420), (5000, 720), (600, 600)] {
+            let json = format!(
+                r#"{{"version":1,"panes":[],"focused":null,"zoomed":null,"hidden":[],"sandboxes_drawer_width":{saved}}}"#
+            );
+            std::fs::write(&file, json).unwrap();
+            let loaded = load(&file);
+            assert_eq!(loaded.warning, None);
+            assert_eq!(
+                Workspace::from_persisted(loaded.workspace).sandboxes_drawer_width(),
                 want
             );
         }

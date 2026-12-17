@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod branch;
 pub mod env;
 pub mod fs;
 pub mod gc;
@@ -11,6 +12,7 @@ pub mod inspect;
 pub mod keys;
 pub mod logs;
 pub mod mcp;
+pub mod mcp_auth;
 pub mod palette;
 pub mod prefs;
 pub mod project;

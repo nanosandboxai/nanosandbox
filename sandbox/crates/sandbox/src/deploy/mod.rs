@@ -139,7 +139,15 @@ impl DeployPlanner {
         let mut config_files = Vec::new();
 
         // MCP config files
-        let mcp_configs = ConfigGenerator::generate_all(&resolved.mcp_servers, &agent_type);
+        // The agent's folder (the project's mount point) is trusted too.
+        let workspace = config
+            .sandbox
+            .project
+            .as_ref()
+            .map(|p| p.mount_point.as_str())
+            .unwrap_or(GUEST_HOME);
+        let mcp_configs =
+            ConfigGenerator::generate_all_for(&resolved.mcp_servers, &agent_type, workspace);
         config_files.extend(mcp_configs);
 
         // Skills config files

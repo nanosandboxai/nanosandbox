@@ -1359,6 +1359,31 @@ pub(super) fn managed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<boo
         || crate::sandbox_skills::path(home, sandbox)?.is_file())
 }
 
+/// Give a sandbox the app did not create a skills record
+/// ([`crate::sandbox_skills::adopt`]) before its first change; refused for
+/// one that can't be adopted (Goose, Aider, an agent that can't be told).
+fn adopt_if_needed(app: &AppHandle, home: &Path, sandbox: &str) -> Result<(), ApiError> {
+    if managed(app, home, sandbox)? {
+        return Ok(());
+    }
+    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    let record = target_of(app, sandbox, &dir, None).and_then(|t| {
+        crate::sandbox_skills::adopt(
+            home,
+            &dir,
+            &skill_store::list(&app.state::<SettingsStore>()),
+            &t,
+        )
+    });
+    match record {
+        Some(r) => crate::sandbox_skills::save(home, sandbox, &r),
+        None => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{sandbox}'s skills are set by its sandbox.yml in one file the app can't share; the app can't change them."),
+        )),
+    }
+}
+
 /// `sandbox`'s saved request (created in the app), if any.
 pub(super) fn saved_request(
     app: &AppHandle,
@@ -1421,15 +1446,10 @@ pub async fn sandbox_skills_save_picks(
 ) -> Result<(), ApiError> {
     blocking(move || {
         let home = home();
-        if !managed(&app, &home, &sandbox)? {
-            return Err(ApiError::new(
-                ApiErrorCode::Conflict,
-                format!(
-                    "{sandbox}'s skills are set by its sandbox.yml; the app can't change them."
-                ),
-            ));
-        }
-        crate::sandbox_skills::save_picks(&home, &sandbox, &picks, None)
+        adopt_if_needed(&app, &home, &sandbox)?;
+        crate::sandbox_skills::save_picks(&home, &sandbox, &picks, None)?;
+        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Skills, &picks);
+        Ok(())
     })
     .await
 }
@@ -1446,14 +1466,7 @@ pub async fn sandbox_skills_apply(
 ) -> Result<crate::sandbox_skills::ApplyResult, ApiError> {
     blocking(move || {
         let home = home();
-        if !managed(&app, &home, &sandbox)? {
-            return Err(ApiError::new(
-                ApiErrorCode::Conflict,
-                format!(
-                    "{sandbox}'s skills are set by its sandbox.yml; the app can't change them."
-                ),
-            ));
-        }
+        adopt_if_needed(&app, &home, &sandbox)?;
         if app
             .state::<super::workspace::Workspace>()
             .creating_in_app(&sandbox)
@@ -1472,7 +1485,7 @@ pub async fn sandbox_skills_apply(
         }
         let running =
             nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running();
-        crate::sandbox_skills::apply(
+        let result = crate::sandbox_skills::apply(
             &home,
             &dir,
             &sandbox,
@@ -1481,7 +1494,9 @@ pub async fn sandbox_skills_apply(
             target_of(&app, &sandbox, &dir, saved_request(&app, &sandbox).as_ref()).as_ref(),
             running,
             now_ms(),
-        )
+        )?;
+        super::agents::remember_setup(&app, &sandbox, crate::project_setup::Part::Skills, &picks);
+        Ok(result)
     })
     .await
 }

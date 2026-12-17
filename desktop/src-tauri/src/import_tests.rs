@@ -336,6 +336,7 @@ impl Harness {
             now_ms: 7,
             home: self.root.path().to_path_buf(),
             map_skills: &map,
+            broker: None,
         };
         let events = Mutex::new(Vec::new());
         let selected: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
@@ -663,6 +664,7 @@ fn import_web_with(
         now_ms: 7,
         home: home.to_path_buf(),
         map_skills: &map,
+        broker: None,
     };
     let root = home.join("sandboxes");
     let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {

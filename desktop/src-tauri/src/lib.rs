@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod backoff;
+pub mod branch_changes;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
@@ -12,18 +13,22 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod files_watch;
+pub mod folder_changes;
 pub mod force_stop;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
-pub mod keychain_migrate;
 pub mod keys;
+pub mod mcp_broker;
 pub mod mcp_catalog;
 pub mod mcp_store;
 pub mod new_agent;
 pub mod persist;
 pub mod preflight;
+pub mod project_setup;
 pub mod pty_bridge;
+pub mod pull_request;
 pub mod recent;
 pub mod reconcile;
 pub mod remove;
@@ -95,19 +100,16 @@ pub fn run() {
         .manage(settings)
         .manage(key_resolver)
         .manage(secret_store)
-        .manage(commands::secret_store::KeychainImporting::default())
         .manage(sandbox_env)
         .manage(commands::env::Recreating::default())
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
+        .manage(commands::mcp_auth::McpBroker::default())
+        .manage(commands::mcp::McpChecks::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            if let Some(main) = tauri::Manager::get_webview_window(app, "main") {
-                window_menu::hide_native_buttons(&main.as_ref().window());
-            }
             // The desktop owns the runtime's lifecycle: install / update the
             // bundled runtime, start the helper, supervise it (runtime_sup).
             let monitor =
@@ -131,24 +133,19 @@ pub fn run() {
             {
                 commands::keys::spawn_login_shell_import(app.handle());
             }
-            // Once: copy the secrets earlier versions kept in the OS
-            // keychain into the encrypted store.
-            commands::secret_store::spawn_launch_import(app.handle());
+            // A secret store that can't be read is said at launch.
+            commands::secret_store::report_store_problem(app.handle());
             watchers::Watchers::spawn(app.handle().clone())?;
             // `/sync`'s global default is the TUI's `[gitsync]` setting.
             tauri::Manager::state::<commands::workspace::Workspace>(app)
                 .set_gitsync(sandbox::settings::UserSettings::load().gitsync);
             commands::workflow::spawn_commit_poller(app.handle().clone())?;
+            // Live Changed files: the panel reads the list again when a clone changes.
+            files_watch::spawn(app.handle().clone())?;
+            // The MCP sign-in proxy (127.0.0.1, `mcp.broker.port`).
+            commands::mcp_auth::start(app.handle(), home.clone());
             persist::start(app.handle(), home, load_warning)?;
             Ok(())
-        })
-        .on_window_event(|_window, _event| {
-            // AppKit re-shows its standard buttons after full-screen
-            // transitions (which resize the window).
-            #[cfg(target_os = "macos")]
-            if let tauri::WindowEvent::Resized(_) = _event {
-                window_menu::hide_native_buttons(_window);
-            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_bootstrap,
@@ -183,12 +180,21 @@ pub fn run() {
             commands::workspace::layout_set,
             commands::workspace::drawer_width_get,
             commands::workspace::drawer_width_set,
+            commands::workspace::sandboxes_drawer_width_get,
+            commands::workspace::sandboxes_drawer_width_set,
             commands::workspace::pane_kill,
             commands::workspace::command_run,
             commands::workflow::command_confirm,
             commands::workspace::pane_changed_files,
             commands::workspace::pane_diff,
             commands::workspace::pane_file_diff,
+            commands::branch::pane_branch,
+            commands::branch::pane_branch_changes,
+            commands::branch::pane_earlier_files,
+            commands::branch::pane_branch_file_diff,
+            commands::branch::pane_branch_open,
+            commands::branch::pane_pr_info,
+            commands::branch::pane_pr_create,
             commands::workspace::project_branches,
             commands::workspace::pane_env_list,
             commands::workspace::pane_env_set,
@@ -207,6 +213,10 @@ pub fn run() {
             commands::logs::logs_stop,
             commands::logs::logs_recent,
             commands::logs::pane_boot_log,
+            commands::sandboxes::sandbox_last_run,
+            commands::sandboxes::sandbox_details,
+            commands::sandboxes::sandbox_reveal_project,
+            commands::sandboxes::sandbox_boot_phase,
             commands::start::pane_start,
             commands::fs::fs_list,
             commands::fs::fs_read,
@@ -220,7 +230,6 @@ pub fn run() {
             commands::snapshots::sandbox_fork,
             commands::secret_store::secret_store_status,
             commands::secret_store::secret_store_reset,
-            commands::secret_store::secret_store_import_keychain,
             commands::volumes::volume_list,
             commands::volumes::volume_create,
             commands::volumes::volume_remove,
@@ -261,6 +270,9 @@ pub fn run() {
             commands::skills::skill_catalog_delete,
             commands::skills::sandbox_skills_get,
             commands::skills::sandbox_skills_apply,
+            commands::agents::project_setup_get,
+            window_menu::window_zoom,
+            window_menu::window_native_controls,
             commands::skills::sandbox_skills_save_picks,
             commands::mcp::mcp_list,
             commands::mcp::mcp_save,
@@ -279,6 +291,14 @@ pub fn run() {
             commands::mcp::mcp_import_scan,
             commands::mcp::mcp_import_locations,
             commands::mcp::mcp_test,
+            commands::mcp::mcp_check,
+            commands::mcp::mcp_ignore,
+            commands::mcp_auth::mcp_auth_status,
+            commands::mcp_auth::mcp_auth_retry,
+            commands::mcp_auth::mcp_sign_in,
+            commands::mcp_auth::mcp_sign_in_cancel,
+            commands::mcp_auth::mcp_sign_out,
+            commands::mcp_auth::mcp_broker_notes,
             commands::env::store_list,
             commands::env::store_save,
             commands::env::store_delete,

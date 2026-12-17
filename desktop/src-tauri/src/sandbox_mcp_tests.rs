@@ -105,6 +105,7 @@ fn apply_as(
         &entries(),
         p,
         &store(),
+        None,
         Some(agent),
         running,
         100,
@@ -291,6 +292,7 @@ fn refuses_unreadable_file_link_and_unsupported_agent() {
         &picks(&[]),
         &store(),
         None,
+        None,
         false,
         1,
     )
@@ -312,6 +314,7 @@ fn a_missing_secret_is_refused_before_anything_changes() {
         &entries(),
         &picks(&[ID_GH]),
         &MemoryStore::default(),
+        None,
         Some(AgentType::Claude),
         false,
         1,
@@ -334,7 +337,15 @@ fn prepare_create_adds_store_servers_and_refuses_a_yml_name() {
             ..Default::default()
         },
     );
-    let rec = prepare_create(&entries(), &picks(&[ID_GH, ID_SSE]), &store(), &mut config).unwrap();
+    let rec = prepare_create(
+        &entries(),
+        &picks(&[ID_GH, ID_SSE]),
+        &store(),
+        "sb",
+        None,
+        &mut config,
+    )
+    .unwrap();
     let agent = config.resolved_agent.as_ref().unwrap();
     assert!(agent.mcp_servers.contains_key("fs"));
     assert_eq!(agent.mcp_servers["gh"].env["GITHUB_TOKEN"], "ghp_vault");
@@ -349,7 +360,8 @@ fn prepare_create_adds_store_servers_and_refuses_a_yml_name() {
     config
         .mcp_servers
         .insert("linear".into(), McpServerConfig::default());
-    let err = prepare_create(&entries(), &picks(&[]), &store(), &mut config).unwrap_err();
+    let err =
+        prepare_create(&entries(), &picks(&[]), &store(), "sb", None, &mut config).unwrap_err();
     assert!(
         err.message.contains("set by the sandbox's sandbox.yml"),
         "{}",
@@ -362,7 +374,7 @@ fn prepare_create_adds_store_servers_and_refuses_a_yml_name() {
         picked: vec![],
         excluded: vec![ID_LIN.into()],
     };
-    let rec = prepare_create(&entries(), &none, &store(), &mut config).unwrap();
+    let rec = prepare_create(&entries(), &none, &store(), "sb", None, &mut config).unwrap();
     assert!(config.resolved_agent.is_none());
     assert!(rec.written.is_empty());
 }
@@ -377,7 +389,15 @@ fn record_created_makes_the_file_private() {
     )
     .unwrap();
     let mut config = sandbox::AgentSandboxConfig::default();
-    let rec = prepare_create(&entries(), &picks(&[ID_GH]), &store(), &mut config).unwrap();
+    let rec = prepare_create(
+        &entries(),
+        &picks(&[ID_GH]),
+        &store(),
+        "sb",
+        None,
+        &mut config,
+    )
+    .unwrap();
     record_created(&e.home, &e.dir, "sb", rec, 5).unwrap();
     let mode = std::fs::metadata(e.dir.join("state/.claude/.claude.json"))
         .unwrap()
@@ -450,6 +470,49 @@ fn view_counts_pending_and_marks_skipped_and_conflicts() {
 }
 
 #[test]
+fn a_sandbox_the_app_did_not_create_is_adopted_with_defaults_excluded() {
+    let e = env();
+    let mut list = entries();
+    list[0].default = true;
+    let yml = vec![YmlServer {
+        name: "fs".into(),
+        ..Default::default()
+    }];
+    let v = view(
+        &e.home,
+        &e.dir,
+        "cli",
+        &list,
+        false,
+        Some(AgentType::Claude),
+        yml.clone(),
+        false,
+    )
+    .unwrap();
+    assert!(v.managed, "its servers can be managed");
+    assert!(
+        v.effective.is_empty(),
+        "the default is excluded, nothing staged"
+    );
+    assert_eq!(v.pending_changes, 0);
+    assert_eq!(v.yml, yml);
+    assert!(
+        load(&e.home, "cli").unwrap().is_none(),
+        "nothing written by a view"
+    );
+    let rec = adopt(&list, AgentType::Claude, &yml).unwrap();
+    let defaults: Vec<String> = list
+        .iter()
+        .filter(|e| e.default)
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(rec.picks.excluded, defaults);
+    assert_eq!(rec.agent_type, Some(AgentType::Claude));
+    // An agent with no MCP servers stays as it is.
+    assert!(adopt(&list, AgentType::Aider, &yml).is_none());
+}
+
+#[test]
 fn applied_then_changed_in_store_shows_pending() {
     let e = env();
     apply_as(&e, AgentType::Claude, &picks(&[]), false).unwrap();
@@ -484,7 +547,7 @@ fn drop_usage_mark_started_forget() {
     assert!(usage(&e.home, &entries(), ID_GH).is_empty());
     assert!(!mark_started(&e.home, "a", 10).unwrap());
     assert!(mark_started(&e.home, "a", 60).unwrap());
-    forget(&e.home, "a").unwrap();
+    forget(&e.home, "a", None).unwrap();
     assert_eq!(sandboxes(&e.home), vec!["b"]);
     assert!(path(&e.home, "../x").is_err());
 }
@@ -588,8 +651,15 @@ fn every_agent_create_then_apply_round_trip() {
             ..Default::default()
         };
         config.sandbox.name = "sb".into();
-        let rec =
-            prepare_create(&entries(), &picks(&[ID_GH, ID_SSE]), &store(), &mut config).unwrap();
+        let rec = prepare_create(
+            &entries(),
+            &picks(&[ID_GH, ID_SSE]),
+            &store(),
+            "sb",
+            None,
+            &mut config,
+        )
+        .unwrap();
         let (plan, _) = nanosb_host::agent::deploy_plan_for(&config, &e.dir).unwrap();
         nanosb_host::agent::materialize_plan(&e.dir, &plan).unwrap();
         record_created(&e.home, &e.dir, "sb", rec.clone(), 1).unwrap();
@@ -646,6 +716,7 @@ fn every_agent_create_then_apply_round_trip() {
             &only_sse,
             &store(),
             None,
+            None,
             true,
             2,
         )
@@ -676,9 +747,493 @@ fn every_agent_create_then_apply_round_trip() {
             agent_type: Some(agent),
             ..Default::default()
         };
-        let rec = prepare_create(&entries(), &picks(&[ID_GH]), &store(), &mut config).unwrap();
+        let rec = prepare_create(
+            &entries(),
+            &picks(&[ID_GH]),
+            &store(),
+            "sb",
+            None,
+            &mut config,
+        )
+        .unwrap();
         assert!(rec.written.is_empty() && rec.file.is_none(), "{agent:?}");
         let err = apply_as(&e, agent, &picks(&[ID_GH]), false).unwrap_err();
         assert!(err.message.contains("can't use MCP servers"), "{agent:?}");
+    }
+}
+
+// ── Signed-in servers through the app's proxy ─────────────────────────────
+
+const ID_OAUTH: &str = "00000000000000b1";
+
+/// A remote server that signs in through the app, with a header the proxy
+/// adds (never the guest).
+fn oauth_entry() -> McpEntry {
+    McpEntry {
+        id: ID_OAUTH.into(),
+        name: "notion".into(),
+        transport: McpTransportSetting::Http {
+            url: "https://mcp.notion.com/v1/mcp?ws=1".into(),
+            headers: vec![McpItem {
+                key: "X-Team".into(),
+                value: Some("core".into()),
+                ..Default::default()
+            }],
+        },
+        auth: crate::mcp_store::McpAuth::OAuth {
+            client_id: None,
+            client_secret_id: None,
+            scopes: Vec::new(),
+        },
+        changed_ms: 1,
+        ..Default::default()
+    }
+}
+
+fn with_oauth() -> Vec<McpEntry> {
+    let mut list = entries();
+    list.push(oauth_entry());
+    list
+}
+
+/// A running broker whose routes read `list`.
+fn broker(e: &Env, list: Vec<McpEntry>) -> crate::mcp_broker::Broker {
+    let settings =
+        crate::settings_store::SettingsStore::open(crate::settings_store::settings_file(&e.home));
+    let vault = std::sync::Arc::new(crate::vault::VaultStore::for_home(&e.home));
+    let lookup: crate::mcp_broker::EntryLookup =
+        std::sync::Arc::new(move |id: &str| list.iter().find(|x| x.id == id).cloned());
+    tauri::async_runtime::block_on(crate::mcp_broker::Broker::start(
+        &e.home, vault, &settings, lookup,
+    ))
+    .unwrap()
+    .0
+}
+
+fn guest_prefix(b: &crate::mcp_broker::Broker) -> String {
+    format!("http://192.168.127.254:{}/r/", b.port)
+}
+
+#[test]
+fn oauth_entry_resolves_to_guest_url_without_headers() {
+    let e = env();
+    let b = broker(&e, with_oauth());
+    let list = with_oauth();
+    let p = picks(&[ID_OAUTH]);
+    let out = resolve(&list, &p, &[], &store(), "sb", Some(&b)).unwrap();
+    let (_, cfg) = out.iter().find(|(x, _)| x.id == ID_OAUTH).unwrap();
+    let url = cfg.url.clone().unwrap();
+    assert!(url.starts_with("http://192.168.127.254:"), "{url}");
+    assert!(url.starts_with(&guest_prefix(&b)), "{url}");
+    // The upstream path and query follow the token.
+    assert!(url.ends_with("/v1/mcp?ws=1"), "{url}");
+    assert!(cfg.headers.is_empty(), "{:?}", cfg.headers);
+    assert_eq!(cfg.transport, McpTransport::Http);
+    // The route is stable for the sandbox, and its own for another one.
+    let again = resolve(&list, &p, &[], &store(), "sb", Some(&b)).unwrap();
+    let (_, cfg2) = again.iter().find(|(x, _)| x.id == ID_OAUTH).unwrap();
+    assert_eq!(cfg2.url.as_deref(), Some(url.as_str()));
+    let other = resolve(&list, &p, &[], &store(), "other", Some(&b)).unwrap();
+    let (_, cfg3) = other.iter().find(|(x, _)| x.id == ID_OAUTH).unwrap();
+    assert_ne!(cfg3.url.as_deref(), Some(url.as_str()));
+    assert_eq!(b.routes.sandboxes(), vec!["other", "sb"]);
+    // Plain servers are unchanged next to it.
+    let (_, lin) = out.iter().find(|(x, _)| x.id == ID_LIN).unwrap();
+    assert_eq!(lin.url.as_deref(), Some("https://mcp.linear.app/mcp"));
+}
+
+#[test]
+fn oauth_entry_without_broker_is_refused_with_plain_message() {
+    let list = with_oauth();
+    let err = resolve(&list, &picks(&[ID_OAUTH]), &[], &store(), "sb", None).unwrap_err();
+    assert_eq!(
+        err.message,
+        "MCP server notion signs in through the app, but the app's MCP sign-in proxy isn't running. Restart the app."
+    );
+    // The New sandbox sheet says the same before Create.
+    assert_eq!(
+        check_picks(&list, &picks(&[ID_OAUTH]), &store(), None).as_deref(),
+        Some(err.message.as_str())
+    );
+    // Without it, nothing needs the proxy.
+    assert!(resolve(&list, &picks(&[ID_GH]), &[], &store(), "sb", None).is_ok());
+}
+
+#[test]
+fn header_entry_is_unchanged() {
+    let e = env();
+    let b = broker(&e, with_oauth());
+    let list = entries();
+    let p = picks(&[ID_GH, ID_SSE]);
+    let with = resolve(&list, &p, &[], &store(), "sb", Some(&b)).unwrap();
+    let without = resolve(&list, &p, &[], &store(), "sb", None).unwrap();
+    let json = |v: &[(&McpEntry, McpServerConfig)]| {
+        v.iter()
+            .map(|(x, c)| (x.id.clone(), serde_json::to_value(c).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json(&with), json(&without));
+    assert!(
+        b.routes.sandboxes().is_empty(),
+        "no route for a plain server"
+    );
+}
+
+#[test]
+fn check_picks_creates_no_route() {
+    let e = env();
+    let b = broker(&e, with_oauth());
+    assert_eq!(
+        check_picks(&with_oauth(), &picks(&[ID_OAUTH]), &store(), Some(&b)),
+        None
+    );
+    assert!(b.routes.sandboxes().is_empty());
+}
+
+#[test]
+fn forget_revokes_routes() {
+    let e = env();
+    let b = broker(&e, with_oauth());
+    let list = with_oauth();
+    let p = picks(&[ID_OAUTH]);
+    resolve(&list, &p, &[], &store(), "a", Some(&b)).unwrap();
+    resolve(&list, &p, &[], &store(), "b", Some(&b)).unwrap();
+    save(&e.home, "a", &SandboxMcp::default()).unwrap();
+    forget(&e.home, "a", Some(&b)).unwrap();
+    assert_eq!(b.routes.sandboxes(), vec!["b"]);
+    assert!(load(&e.home, "a").unwrap().is_none());
+    // Without the proxy the file still goes (its routes lead nowhere once
+    // the sandbox is gone).
+    save(&e.home, "b", &SandboxMcp::default()).unwrap();
+    forget(&e.home, "b", None).unwrap();
+    assert!(load(&e.home, "b").unwrap().is_none());
+}
+
+#[test]
+fn unpicking_on_apply_revokes_route() {
+    let e = env();
+    let list = with_oauth();
+    let b = broker(&e, list.clone());
+    let run = |p: &EntryPicks, sandbox: &str| {
+        apply(
+            &e.home,
+            &e.dir,
+            sandbox,
+            &list,
+            p,
+            &store(),
+            Some(&b),
+            Some(AgentType::Claude),
+            false,
+            1,
+        )
+        .unwrap()
+    };
+    run(&picks(&[ID_OAUTH]), "sb");
+    // Another sandbox's route to the same server is not touched.
+    resolve(&list, &picks(&[ID_OAUTH]), &[], &store(), "other", Some(&b)).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&read(&e, ".claude/.claude.json")).unwrap();
+    let url = doc["mcpServers"]["notion"]["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(url.starts_with(&guest_prefix(&b)), "{url}");
+    assert!(doc["mcpServers"]["notion"]
+        .get("headers")
+        .is_none_or(|h| h.as_object().is_none_or(|m| m.is_empty())));
+    let token = url
+        .trim_start_matches(&guest_prefix(&b))
+        .split('/')
+        .next()
+        .unwrap()
+        .to_string();
+    use nanosb_mcp_broker::RouteTable;
+    assert!(b.routes.get(&token).is_some());
+    // Applying the same set again keeps the route (and the URL).
+    run(&picks(&[ID_OAUTH]), "sb");
+    assert!(b.routes.get(&token).is_some());
+    // Unticked: its route goes, the other sandbox's stays.
+    run(&picks(&[ID_GH]), "sb");
+    assert!(b.routes.get(&token).is_none());
+    assert_eq!(b.routes.sandboxes(), vec!["other"]);
+    let doc: serde_json::Value = serde_json::from_str(&read(&e, ".claude/.claude.json")).unwrap();
+    assert!(doc["mcpServers"].get("notion").is_none());
+}
+
+#[test]
+fn switching_a_server_to_oauth_shows_as_a_change_to_apply() {
+    let e = env();
+    let mut list = entries();
+    let mut plain = oauth_entry();
+    plain.auth = crate::mcp_store::McpAuth::None;
+    list.push(plain);
+    apply(
+        &e.home,
+        &e.dir,
+        "sb",
+        &list,
+        &picks(&[ID_OAUTH]),
+        &store(),
+        None,
+        Some(AgentType::Claude),
+        false,
+        1,
+    )
+    .unwrap();
+    let v = view(&e.home, &e.dir, "sb", &list, true, None, vec![], true).unwrap();
+    assert_eq!(v.pending_changes, 0);
+    // Same changed_ms: only the sign-in differs.
+    let v = view(
+        &e.home,
+        &e.dir,
+        "sb",
+        &with_oauth(),
+        true,
+        None,
+        vec![],
+        true,
+    )
+    .unwrap();
+    assert_eq!(v.pending_ids, vec![ID_OAUTH]);
+}
+
+/// Every agent that reads MCP servers, created with a signed-in server:
+/// its generated file points at the proxy (no header, no upstream URL);
+/// Codex's entry has no `http_headers`. SSE is skipped by Codex, Goose and
+/// OpenCode as for any SSE server.
+#[test]
+fn every_agent_config_points_at_the_proxy() {
+    use sandbox::AgentType::*;
+    let mut sse = oauth_entry();
+    sse.id = "00000000000000b2".into();
+    sse.name = "sentry".into();
+    sse.transport = McpTransportSetting::Sse {
+        url: "https://mcp.sentry.dev/sse".into(),
+        headers: vec![],
+    };
+    let mut list = entries();
+    list.push(oauth_entry());
+    list.push(sse.clone());
+    for (agent, sse_ok) in [
+        (Claude, true),
+        (Cursor, true),
+        (Gemini, true),
+        (Crush, true),
+        (Codex, false),
+        (Goose, false),
+        (Opencode, false),
+    ] {
+        let e = env();
+        let b = broker(&e, list.clone());
+        let mut config = sandbox::AgentSandboxConfig {
+            agent_type: Some(agent),
+            ..Default::default()
+        };
+        config.sandbox.name = "sb".into();
+        let rec = prepare_create(
+            &list,
+            &picks(&[ID_OAUTH, &sse.id]),
+            &store(),
+            "sb",
+            Some(&b),
+            &mut config,
+        )
+        .unwrap();
+        let (plan, _) = nanosb_host::agent::deploy_plan_for(&config, &e.dir).unwrap();
+        nanosb_host::agent::materialize_plan(&e.dir, &plan).unwrap();
+        let rel = rec.file.clone().unwrap();
+        let text = read(&e, &rel);
+        let prefix = guest_prefix(&b);
+        assert!(
+            text.contains(&prefix) && text.contains("/v1/mcp?ws=1"),
+            "{agent:?}: the guest URL:\n{text}"
+        );
+        assert!(
+            !text.contains("mcp.notion.com"),
+            "{agent:?}: never the upstream:\n{text}"
+        );
+        assert!(!text.contains("X-Team"), "{agent:?}: no header:\n{text}");
+        assert_eq!(
+            text.contains("/sse"),
+            sse_ok,
+            "{agent:?}: the SSE server:\n{text}"
+        );
+        assert!(!text.contains("mcp.sentry.dev"), "{agent:?}:\n{text}");
+        if agent == Codex {
+            let doc: toml_edit::DocumentMut = text.parse().unwrap();
+            let notion = &doc["mcp_servers"]["notion"];
+            assert!(
+                notion["url"].as_str().unwrap().starts_with(&prefix),
+                "{text}"
+            );
+            assert!(notion.get("http_headers").is_none(), "{text}");
+        }
+    }
+}
+
+fn oauth_sse() -> McpEntry {
+    let mut sse = oauth_entry();
+    sse.id = "00000000000000b2".into();
+    sse.name = "sentry".into();
+    sse.transport = McpTransportSetting::Sse {
+        url: "https://mcp.sentry.dev/sse".into(),
+        headers: vec![],
+    };
+    sse
+}
+
+/// A recreate whose set loses a signed-in server (a store default switched
+/// off, the saved picks unchanged): the commands keep the routes the new
+/// record names ([`routed`] + [`prune_routes`], as `record_mcp` does).
+#[test]
+fn recreate_that_drops_an_oauth_server_revokes_its_route() {
+    let e = env();
+    let mut list = with_oauth();
+    list.iter_mut().find(|x| x.id == ID_OAUTH).unwrap().default = true;
+    let b = broker(&e, list.clone());
+    let mut config = sandbox::AgentSandboxConfig {
+        agent_type: Some(AgentType::Claude),
+        ..Default::default()
+    };
+    let rec = prepare_create(&list, &picks(&[]), &store(), "sb", Some(&b), &mut config).unwrap();
+    prune_routes(Some(&b), "sb", &routed(&list, &rec));
+    record_created(&e.home, &e.dir, "sb", rec, 1).unwrap();
+    assert_eq!(b.routes.entries_of("sb"), vec![ID_OAUTH]);
+    // The default is switched off; the recreate keeps the saved picks.
+    list.iter_mut().find(|x| x.id == ID_OAUTH).unwrap().default = false;
+    let saved = load(&e.home, "sb").unwrap().unwrap();
+    let mut config = sandbox::AgentSandboxConfig {
+        agent_type: Some(AgentType::Claude),
+        ..Default::default()
+    };
+    let rec = prepare_recreate(&list, &saved, &store(), "sb", Some(&b), &mut config).unwrap();
+    assert!(!rec.applied_hashes.contains_key(ID_OAUTH));
+    prune_routes(Some(&b), "sb", &routed(&list, &rec));
+    assert!(b.routes.entries_of("sb").is_empty());
+}
+
+#[test]
+fn a_refused_create_or_apply_takes_back_its_new_routes() {
+    let e = env();
+    let list = with_oauth();
+    let b = broker(&e, list.clone());
+    // A create refused after its routes were made (no record yet).
+    let mut config = sandbox::AgentSandboxConfig {
+        agent_type: Some(AgentType::Claude),
+        ..Default::default()
+    };
+    prepare_create(
+        &list,
+        &picks(&[ID_OAUTH]),
+        &store(),
+        "sb",
+        Some(&b),
+        &mut config,
+    )
+    .unwrap();
+    assert_eq!(b.routes.entries_of("sb"), vec![ID_OAUTH]);
+    prune_to_saved(&e.home, Some(&b), "sb", &list);
+    assert!(b.routes.entries_of("sb").is_empty());
+
+    // An Apply refused on a later server (its secret is missing): the
+    // signed-in server's new route goes.
+    let mut later = entries()[0].clone();
+    later.id = "00000000000000c1".into();
+    later.name = "gh2".into();
+    let mut with_later = list.clone();
+    with_later.push(later);
+    let err = apply(
+        &e.home,
+        &e.dir,
+        "sb",
+        &with_later,
+        &picks(&[ID_OAUTH, "00000000000000c1"]),
+        &MemoryStore::default(),
+        Some(&b),
+        Some(AgentType::Claude),
+        false,
+        1,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("GITHUB_TOKEN"), "{}", err.message);
+    assert!(b.routes.entries_of("sb").is_empty());
+
+    // Applied, then an Apply refused at the merge: the applied route stays.
+    let only = EntryPicks {
+        picked: vec![ID_OAUTH.into()],
+        excluded: vec![ID_LIN.into()],
+    };
+    apply(
+        &e.home,
+        &e.dir,
+        "sb",
+        &list,
+        &only,
+        &store(),
+        Some(&b),
+        Some(AgentType::Claude),
+        false,
+        1,
+    )
+    .unwrap();
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&read(&e, ".claude/.claude.json")).unwrap();
+    doc["mcpServers"]["linear"] = serde_json::json!({"command": "not-the-app"});
+    put(&e, ".claude/.claude.json", &doc.to_string());
+    let err = apply(
+        &e.home,
+        &e.dir,
+        "sb",
+        &list,
+        &picks(&[ID_OAUTH]),
+        &store(),
+        Some(&b),
+        Some(AgentType::Claude),
+        false,
+        2,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("did not add"), "{}", err.message);
+    assert_eq!(b.routes.entries_of("sb"), vec![ID_OAUTH]);
+}
+
+#[test]
+fn a_skipped_sse_server_keeps_no_route() {
+    let mut list = with_oauth();
+    list.push(oauth_sse());
+    let only = EntryPicks {
+        picked: vec![ID_OAUTH.into(), oauth_sse().id],
+        excluded: vec![ID_LIN.into()],
+    };
+    for (agent, want) in [
+        (AgentType::Codex, vec![ID_OAUTH.to_string()]),
+        (AgentType::Goose, vec![ID_OAUTH.to_string()]),
+        (AgentType::Opencode, vec![ID_OAUTH.to_string()]),
+        (
+            AgentType::Claude,
+            vec![ID_OAUTH.to_string(), oauth_sse().id],
+        ),
+    ] {
+        let e = env();
+        let b = broker(&e, list.clone());
+        let r = apply(
+            &e.home,
+            &e.dir,
+            "sb",
+            &list,
+            &only,
+            &store(),
+            Some(&b),
+            Some(agent),
+            false,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            b.routes.entries_of("sb"),
+            want,
+            "{agent:?} ({:?})",
+            r.skipped
+        );
     }
 }
