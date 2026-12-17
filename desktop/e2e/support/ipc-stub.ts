@@ -54,6 +54,7 @@ import { gridDims } from "../../src/workspace";
 import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
 import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
 import type { CreateCheck } from "../../src/ipc/bindings/CreateCheck";
+import { UpdateStub } from "./stub-updates";
 import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, restartStepIds, sketchStartup, startStepIds, startupAt, stopStepIds } from "./stub-startup";
 
 declare global {
@@ -165,7 +166,7 @@ const PROJECT = "~/devdone-labs/nanosandbox";
 const BOOTSTRAP: AppBootstrap = {
   version: "0.3.0",
   runtime: {
-    helper_socket: "~/.nanosandbox/helper.sock",
+    helper_socket: "~/.nanosandbox/desktop/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
     capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
@@ -512,6 +513,7 @@ class StubBackend {
   private readonly settings = new SettingsStub();
   private readonly skills = new SkillsStub();
   private readonly mcp = new McpStub();
+  private readonly updates = new UpdateStub(BOOTSTRAP.runtime.app_version);
   private readonly volumes: VolumesStub;
 
   constructor(private readonly screen: StubScreen) {
@@ -1040,6 +1042,8 @@ class StubBackend {
       default: {
         const runtime = this.runtime.handle(cmd);
         if (runtime !== undefined) return runtime;
+        const update = this.updates.handle(cmd);
+        if (update !== undefined) return update;
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const volume = this.volumes.handle(cmd, args);

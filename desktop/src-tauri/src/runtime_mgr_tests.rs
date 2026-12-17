@@ -38,6 +38,7 @@ fn cfg(dir: &Path, socket: &Path, runtime_dir: Option<PathBuf>) -> RuntimeCfg {
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
+        versions_in_use: |_| Some(Vec::new()),
         free_bytes: |_| None,
         host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
         file_checks: |_| Vec::new(),

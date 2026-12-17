@@ -108,8 +108,9 @@ the other. The script owns `~/.nanosandbox/{bin,libs,guest-bin}`; the desktop
 app keeps its runtime in `~/.nanosandbox/desktop/runtime/<version>/` and its
 own helper socket. Both use the same sandboxes, images and volumes. Sharing
 them needs both runtimes at 0.4.0 or later (the image cache locks);
-`nanosb doctor` warns when one is older. `nanosb doctor` and the desktop
-app's startup screen run the same checks (`nanosb_host::doctor`: platform and
+`nanosb doctor` warns when one is older. `nanosb doctor`, the TUI (before it
+opens; a failed check stops it) and the desktop app's startup screen run the
+same checks (`nanosb_host::doctor`: platform and
 virtualization — Hypervisor.framework, or `/dev/kvm` readable and writable —
 the VM firmware, `gvproxy`, the guest exec agent and the hypervisor
 entitlement); `--format json` lists each one under `checks` (`id`, `name`,

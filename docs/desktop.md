@@ -95,7 +95,8 @@ Or download an installer from the GitHub release (`v<VERSION>`):
 - macOS: `nanosandbox-desktop-darwin-arm64.dmg` — drag **Nanosandbox** to
   Applications and run it from there (a helper started from a mounted `.dmg`
   keeps that image busy until it exits). A `.dmg` downloaded in a browser is
-  quarantined, and the app is ad-hoc signed (no Developer ID), so the first
+  quarantined, and the app is not notarized (it is signed with the project's
+  self-signed certificate, not an Apple Developer ID), so the first
   launch is blocked: open *System Settings → Privacy & Security* and click
   **Open Anyway**.
 - Linux: `nanosandbox-desktop-linux-amd64.deb` (`sudo apt install ./…deb`) or
@@ -113,11 +114,17 @@ files (`$NANOSB_HOME/bin`, `libs`, `guest-bin`, `entitlements.plist`), and
 its helper listens on its own socket. Sandboxes and images are shared (see
 [Runtime](#runtime)).
 
-When a release is cut without the Apple signing secrets, the macOS app is
-**ad-hoc signed** (with the hypervisor entitlement) and not notarized:
-Gatekeeper blocks the first launch of the downloaded app until it is allowed
-in *System Settings → Privacy & Security* (or the quarantine attribute is
-removed with `xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`).
+The macOS release is signed with the project's **self-signed code-signing
+certificate** (`APPLE_CERTIFICATE`, see Packaging → Release), with the
+hypervisor entitlement and the hardened runtime, and is **not notarized**
+(that needs a paid Apple Developer ID). Gatekeeper therefore blocks the first
+launch of a `.dmg` downloaded in a browser until it is allowed in *System
+Settings → Privacy & Security* (or the quarantine attribute is removed with
+`xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`);
+`install-desktop.sh` and in-app updates set no quarantine flag. Unlike an
+ad-hoc signature, the certificate gives every release the same identity, so
+macOS keeps the app's keychain access and permissions across updates. Without
+the secrets the release is ad-hoc signed.
 
 ## Build and run from source
 
@@ -206,8 +213,9 @@ APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
 executable and both sidecars; `bundle-sidecars.sh` signs the copies first
 (including `libkrunfw`, which Tauri does not sign because it sits in
 Resources). The identity comes from `APPLE_SIGNING_IDENTITY`: `-` is ad-hoc
-(dev builds and releases without secrets), anything else a Developer ID with
-hardened runtime and secure timestamp.
+(dev builds and releases without secrets); anything else (the self-signed
+certificate or a Developer ID) signs with the hardened runtime and a secure
+timestamp.
 
 **Release** (`.github/workflows/release.yml`, jobs `build-desktop-macos` and
 `build-desktop-linux`, on every `v*` tag): consumes the runtime bundles built
@@ -224,10 +232,48 @@ attaches `install-desktop.sh`, `uninstall-desktop.sh` and
 `nanosandbox-desktop-icon.png` (from `desktop/src-tauri/icons/128x128@2x.png`,
 256×256, the Linux menu icon), all listed in `checksums-desktop.sha256`.
 
+**Update bundles and manifest** (plan:
+[`docs/plans/2026-12-16-desktop-and-runtime-updates.md`](plans/2026-12-16-desktop-and-runtime-updates.md)).
+When the repository secret `TAURI_SIGNING_PRIVATE_KEY` is set, both desktop
+jobs add `src-tauri/tauri.updater.conf.json` (`createUpdaterArtifacts`) to the
+build, with `plugins.updater.pubkey` set from the committed `updater.pub` (the
+bundler checks the key pair against it), and `publish-desktop` also attaches the Tauri updater bundles with their
+minisign signatures: `nanosandbox-desktop-darwin-arm64.app.tar.gz` (+ `.sig`)
+and `nanosandbox-desktop-linux-amd64.AppImage.sig` (the AppImage is its own
+update bundle; the `.deb` has none). Then `publish-update-manifest` builds
+`latest.json` with `scripts/desktop/update-manifest.py`, which verifies every
+bundle's signature against `desktop/src-tauri/updater.pub`, refuses
+pre-release versions and skips a version not higher than the one published,
+checks that each bundle URL downloads, and uploads it to the fixed
+`desktop-stable` release (created with `--latest=false`; installed apps poll
+`https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json`).
+Without the secret the release has no update bundles and the manifest is left
+as is (a warning says so). The app does not read the manifest yet (step U2 of
+the plan).
+
+One-time key setup. The updater key is its own minisign key, not the one that
+signs the release checksums (decision D1); keep an offline backup of it and
+its password: a lost key means installed apps can never update in-app again.
+
+```bash
+npm --prefix desktop run tauri -- signer generate -w ~/.tauri/nanosandbox-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/nanosandbox-updater.key
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD      # the password chosen above
+cp ~/.tauri/nanosandbox-updater.key.pub desktop/src-tauri/updater.pub   # commit it
+```
+
+To pull a bad release, upload the previous version's `latest.json` to
+`desktop-stable` (`gh release upload desktop-stable latest.json --clobber`):
+apps not yet updated stay where they are; apps already on the bad version
+only move on to a higher one, so the fix ships as a new patch release.
+
 **Dry run.** `workflow_dispatch` with `dry_run: true` runs every build job,
 the desktop ones included, from any branch, and skips `publish` and
-`publish-desktop`; the `.dmg`, `.deb` and `.AppImage` stay as the run's
-artifacts (`desktop-darwin-arm64`, `desktop-linux-amd64`, 7 days). A
+`publish-desktop`; the `.dmg`, `.deb` and `.AppImage` (and, with the
+updater key, the update bundles and signatures) stay as the run's
+artifacts (`desktop-darwin-arm64`, `desktop-linux-amd64`, 7 days).
+`publish-update-manifest` still builds and checks `latest.json` and
+publishes nothing. A
 `version` input sets the version (`scripts/set-version.sh`) as a tag would;
 without it a branch run builds the `VERSION` file's version:
 
@@ -243,12 +289,30 @@ macOS signing and notarization are driven by repository secrets:
 
 | Secret | Used for |
 |---|---|
-| `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD` | Developer ID signing of the app, sidecars and `libkrunfw` |
-| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with the certificate) |
+| `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD` | Signing of the app, sidecars and `libkrunfw`: today the project's self-signed code-signing certificate (CN *Nanosandbox Code Signing (self-signed)*, RSA-3072, valid to 2036), later a Developer ID |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with a Developer ID certificate) |
 
-Without the certificate secrets the job ad-hoc signs and emits a workflow
-warning; without the notary secrets it skips notarization with a warning. No
-certificate or secret is stored in the repository.
+A self-signed certificate (subject = issuer) is trusted for code signing on
+the CI runner only (`security add-trusted-cert`, so `codesign` accepts it)
+and never notarized. Without the certificate secrets the job ad-hoc signs
+and emits a workflow warning; without the notary secrets it skips
+notarization with a warning. No certificate or secret is stored in the
+repository. Switching to a Developer ID later is a change of these two
+secrets (plus the notary ones); users then get one more identity change.
+
+One-time setup of the self-signed certificate (done 2026-12-17; keep the
+`.p12` and its password backed up with the updater key):
+
+```bash
+openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout key.pem -out cert.pem \
+  -subj "/CN=Nanosandbox Code Signing (self-signed)/O=Nanosandbox" \
+  -addext "basicConstraints=critical,CA:false" -addext "keyUsage=critical,digitalSignature" \
+  -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -inkey key.pem -in cert.pem -out codesign.p12 \
+  -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1   # macOS `security import` reads this format
+openssl base64 -A -in codesign.p12 | gh secret set APPLE_CERTIFICATE
+gh secret set APPLE_CERTIFICATE_PASSWORD
+```
 
 **Versioning.** `desktop/package.json` and `desktop/src-tauri/tauri.conf.json`
 carry the product version; `scripts/set-version.sh` rewrites both with every
@@ -348,10 +412,15 @@ whole version folder again the same way, then restarts the helper.
 
 Versions sit side by side: a new app version adds its own folder, and the
 running helper and sandboxes of the previous version keep their files. Once
-the helper answering is the app's version and **no sandbox runs** (a
-sandbox's supervisor runs from its version folder), the other version
-folders are removed, with any `.staging-*` / `.old-*` folder whose process
-is gone. The folder the answering helper runs from is never removed.
+the helper answering is the app's version, the other version folders are
+removed, with any `.staging-*` / `.old-*` folder whose process is gone —
+except the folders running sandboxes use. A sandbox's supervisor runs the
+helper's own program (`<version>/bin/nanosb-runtime`), so the app reads each
+running supervisor's program path (`proc_pidpath` on macOS,
+`/proc/<pid>/exe` on Linux; `runtime_mgr::versions_in_use`) and keeps those
+folders, removing them later once their sandboxes stop. When a running
+supervisor's program cannot be read, nothing is removed. The folder the
+answering helper runs from is never removed.
 
 The bundle itself is never touched.
 
@@ -461,8 +530,12 @@ outlives the app), giving it **20 s** to answer. The window opens at once:
 after 0.5 s the status bar says "Starting the runtime…", and pages wait
 (loading, not an error) until it answers.
 
-A running helper **older** than the app's (decision R2) is replaced
-automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
+A running helper **older** than the app's is replaced **at launch** — the
+first start after an app update, before the workspace shows — even while
+sandboxes run (decision D3 of the update plan): their supervisors are
+separate processes that keep running from their own version folder, and the
+new helper lists and drives them. Later in a session (decision R2) it is
+replaced automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
 a live supervisor): the app takes `helper.spawn.lock` (so no other front end
 starts a helper meanwhile), counts the sandboxes again, stops the old helper
 gracefully and starts the new one. A create already in flight through the old
@@ -629,6 +702,54 @@ the Workspace drawer) needs the helper's `fs_write_relay` capability (a 0.3.0
 helper drops the upload's data frames, so every upload through it would hang):
 without it the Upload buttons are disabled with that reason as their tooltip,
 and the commands refuse with `Unsupported`.
+
+### Updates
+
+Plan: [`docs/plans/2026-12-16-desktop-and-runtime-updates.md`](plans/2026-12-16-desktop-and-runtime-updates.md)
+(U2; the release side is under Packaging → Release). The app updates itself
+with the Tauri updater plugin (`desktop/src-tauri/src/updater.rs`, glue in
+`commands/update.rs`):
+
+- **Where it looks.** `latest.json` on the fixed `desktop-stable` release
+  (`https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json`);
+  `NANOSB_UPDATE_URL` replaces it (a test manifest; release builds take
+  `https://` only). Every download is checked against the public key built
+  into the app: `build.rs` embeds `desktop/src-tauri/updater.pub` when the
+  file exists. A build without it (a dev build, or a release before the key
+  was set up) has updates **off** and says so.
+- **When.** Once the startup screen is through, then every 12 hours while
+  the app is open, if `settings.json` `updates.auto_check` is on (default
+  on). Check now runs one at once (`update_check`).
+- **What it does** depends on how the app was installed (`InstallKind`):
+  the macOS `.app` in a folder the user can write and the Linux AppImage
+  (`$APPIMAGE`) download the new version in the background and keep it
+  until **Restart to update** (`update_restart`: install, the runtime quit
+  policy R1, then `AppHandle::restart`). With `updates.install_on_quit`
+  (default off) a downloaded update is also installed when the app quits.
+  Nothing restarts on its own. The Linux `.deb` (and an `.app` the user
+  cannot replace) only learns that a version exists and gets the command
+  that installs it (`install-desktop.sh`). A development build has updates
+  off.
+- **Sandboxes keep running.** Their supervisors are separate processes; the
+  updated app installs its own runtime into a new version folder at its
+  first launch (the startup screen's "Updating Nanosandbox") and leaves the
+  old folder to the sandboxes still using it.
+- **In the app** (sketch 7d / 7e; `desktop/src/updates.ts`,
+  `nsb-settings-about.ts`): Settings → About → **Updates** shows the state
+  in its first row (up to date with Check now · Checking… · Downloading X
+  with its bytes and bar · *Nanosandbox X is ready* with **Restart to
+  update** and What's new · *X is available* with the install command and
+  Copy · *Could not check for updates* with the reason · *Updates are off*
+  with why), then **Check for updates automatically**, **Install when I
+  quit** (in-app installs only) and **Last checked** with Check now when the
+  first row has none. A ready (or, for a notice install, available) version
+  is announced once per version with a notification (info, stays until
+  dismissed) carrying **Restart to update** (or **Open About**). The status
+  bar shows nothing for updates.
+- **State.** `update_get` returns `UpdateInfo` (`phase`: `off`, `idle`,
+  `checking`, `up_to_date`, `available`, `downloading` with bytes, `ready`,
+  `failed`; the install kind, the last check, the two settings and, for a
+  notice install, the command); every change is broadcast as `app://update`.
 
 ### Data paths
 
@@ -3235,8 +3356,9 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   so `/destroy` keeps them (use `/kill`).
 - **An import cannot be cancelled** once Apply starts (each entry waits up
   to 5 minutes for its sandbox to run).
-- **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
-  signed and not notarized (see [Install](#install)).
+- **Not notarized.** The macOS build is signed with a self-signed
+  certificate (ad-hoc without the secrets) and not notarized: a `.dmg`
+  downloaded in a browser needs *Open Anyway* once (see [Install](#install)).
 - **The helper often outlives the app.** The app starts it detached from
   its version folder `$NANOSB_HOME/desktop/runtime/<version>/` (a copy, so
   it keeps running when the app is updated, moved or deleted, or an

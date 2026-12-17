@@ -418,6 +418,8 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
   <button data-s="rt-old">7c · Older runtime</button>
+  <button data-s="upd">7d · Update ready</button>
+  <button data-s="upd-deb">7e · Update notice (.deb, light)</button>
   <button data-s="arch">8 · Architecture</button>
 </nav>
 <p class="sk-note" id="note"></p>
@@ -1811,11 +1813,106 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.3.0</div></div>
         </div>
         <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox is up to date</label><span class="help">Checked 2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Install when I quit</label><span class="help">A downloaded update is installed when the app quits, so the next start runs it</span></div><span><span class="tog"></span></span></div>
+        </div>
+        <div class="card">
           <div class="row"><label>App version</label><span>0.3.0</span></div>
           <div class="row"><label>Runtime</label><span>0.3.0 · protocol 1.0.0</span></div>
           <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
           <div class="row"><label>Source</label><span><a class="link">github.com/nanosandboxai/nanosandbox</a></span></div>
           <div class="row"><label>Docs</label><span><a class="link">nanosandboxai.github.io</a></span></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 7d UPDATE READY -->
+<section class="screen" id="upd" data-note="In-app updates (docs/desktop.md, Runtime → Updates; plan docs/plans/2026-12-16-desktop-and-runtime-updates.md). The app checks the update manifest at launch, once the startup screen is through, and every 12 hours while Check for updates automatically is on (default on); Check now checks at once. On the macOS app and the Linux AppImage a new version downloads in the background (the Updates row shows “Downloading 0.4.1 · 38 MB of 96 MB” with a bar) and its signature is checked; then the app tells you once with a notification (info, stays until dismissed: “Nanosandbox 0.4.1 is ready”, “Running sandboxes keep running.”, Restart to update) and Settings → About → Updates shows the version with Restart to update (filled) and What’s new (opens the release notes in the browser). Nothing restarts on its own; with Install when I quit on, a downloaded update is installed when the app quits. Restart to update keeps sandboxes running (their terminals reconnect) and the new version’s startup screen shows “Updating Nanosandbox” (6c). Other rows of the Updates card: Checking… (spinner), Nanosandbox is up to date · Checked 2 minutes ago, Could not check for updates · the reason (warning text, Check now again), and Updates are off · why (a build without the update key or a development build; the switches are hidden). The status bar shows nothing for updates.">
+<div class="win" data-rail="set">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="setA">
+      <nav>
+        <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
+        <div class="sgrp">Sandboxes</div>
+        <a><svg><use href="#i-box"/></svg>Sandboxes</a>
+        <a><svg><use href="#i-key"/></svg>Provider keys</a>
+        <div class="sgrp">System</div>
+        <a><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
+        <a><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
+        <a><svg><use href="#i-keyboard"/></svg>Keyboard shortcuts</a>
+        <div class="sgrp">App</div>
+        <a class="on"><svg><use href="#i-info"/></svg>About</a>
+      </nav>
+      <div class="content" style="display:flex">
+        <div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
+        <div class="card" style="display:flex;gap:14px;align-items:center">
+          <img src="../logo.svg" alt="Nanosandbox" width="48" height="48">
+          <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.4.0</div></div>
+        </div>
+        <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox 0.4.1 is ready</label><span class="help">Downloaded and checked. Running sandboxes keep running. <a class="link">What’s new</a></span></div><span><span class="btn primary">Restart to update</span></span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Install when I quit</label><span class="help">A downloaded update is installed when the app quits, so the next start runs it</span></div><span><span class="tog"></span></span></div>
+          <div class="row"><div class="lab"><label>Last checked</label><span class="help">2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+        </div>
+        <div class="card">
+          <div class="row"><label>App version</label><span>0.4.0</span></div>
+          <div class="row"><label>Runtime</label><span>0.4.0 · protocol 1.1.0</span></div>
+          <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+  <div slot="status"></div>
+  <div class="toaster">
+    <div class="tst"><svg class="b"><use href="#b-info"/></svg><div><b>Nanosandbox 0.4.1 is ready</b><div class="m">Running sandboxes keep running.</div><div class="a"><span class="btn sm primary">Restart to update</span></div></div><svg class="b x"><use href="#b-x"/></svg></div>
+  </div>
+</div>
+</section>
+
+<!-- 7e UPDATE NOTICE (.deb, light) -->
+<section class="screen" id="upd-deb" data-note="An install the app cannot replace itself — the Linux .deb, or an app in a folder you cannot write — only learns that a new version exists: the notification and the Updates row say “Nanosandbox 0.4.1 is available” with the command that installs it in a mono box with Copy (install-desktop.sh, which verifies the download). No download and no Install when I quit row. Drawn in the light theme.">
+<div class="win light" data-rail="set">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="setA">
+      <nav>
+        <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
+        <div class="sgrp">Sandboxes</div>
+        <a><svg><use href="#i-box"/></svg>Sandboxes</a>
+        <a><svg><use href="#i-key"/></svg>Provider keys</a>
+        <div class="sgrp">System</div>
+        <a><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
+        <a><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
+        <a><svg><use href="#i-keyboard"/></svg>Keyboard shortcuts</a>
+        <div class="sgrp">App</div>
+        <a class="on"><svg><use href="#i-info"/></svg>About</a>
+      </nav>
+      <div class="content" style="display:flex">
+        <div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
+        <div class="card" style="display:flex;gap:14px;align-items:center">
+          <img src="../logo.svg" alt="Nanosandbox" width="48" height="48">
+          <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.4.0</div></div>
+        </div>
+        <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox 0.4.1 is available</label><span class="help">This install can’t update itself. Run this command to install it: <a class="link">What’s new</a></span></div><span></span></div>
+          <div class="su-cmd" style="margin:0 0 8px"><code>curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.sh | NANOSB_DESKTOP_FORMAT=deb bash</code><span class="btn"><svg class="b"><use href="#b-copy"/></svg>Copy</span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Last checked</label><span class="help">2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+        </div>
+        <div class="card">
+          <div class="row"><label>App version</label><span>0.4.0</span></div>
+          <div class="row"><label>Runtime</label><span>0.4.0 · protocol 1.1.0</span></div>
+          <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
         </div>
       </div>
     </div></div>

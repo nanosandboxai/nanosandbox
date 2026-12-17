@@ -406,6 +406,33 @@ pub struct AppearanceSettings {
     pub extra: Map<String, Value>,
 }
 
+/// In-app updates ([`crate::updater`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct UpdateSettings {
+    /// Look for a new version at launch and every 12 hours.
+    pub auto_check: bool,
+    /// Install a downloaded update when the app quits (else only on
+    /// "Restart to update").
+    pub install_on_quit: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            install_on_quit: false,
+            extra: Map::new(),
+        }
+    }
+}
+
 /// `settings.json`. Never holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -427,6 +454,8 @@ pub struct Settings {
     pub mcp: McpSettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
+    /// In-app updates: automatic checks, install on quit.
+    pub updates: UpdateSettings,
     /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
     /// binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`
     /// (unbound). An action that is not listed keeps its default; ids this
@@ -452,6 +481,7 @@ impl Default for Settings {
             mcp: McpSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
+            updates: UpdateSettings::default(),
             shortcuts: BTreeMap::new(),
             extra: Map::new(),
         }
@@ -797,6 +827,7 @@ const SECTION_KEYS: &[&str] = &[
     "mcp",
     "terminal",
     "appearance",
+    "updates",
     "shortcuts",
 ];
 
@@ -828,6 +859,7 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
+        updates: lenient("updates", value.get("updates"), &mut notices),
         shortcuts: tolerant_shortcuts(value.get("shortcuts"), &mut notices),
         extra: match value {
             Value::Object(fields) => fields

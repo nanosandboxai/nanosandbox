@@ -86,6 +86,9 @@ pub struct RuntimeCfg {
     pub preflight: fn(&Path, &RuntimeCfg) -> preflight::Report,
     /// Sandboxes running on this `$NANOSB_HOME` ([`running_sandboxes`]); a seam for tests.
     pub running_sandboxes: fn(&Path) -> usize,
+    /// The app's runtime versions the running sandboxes' supervisors run
+    /// from ([`versions_in_use`]); a seam for tests.
+    pub versions_in_use: fn(&Path) -> Option<Vec<String>>,
     /// Free bytes on the filesystem holding a path ([`preflight::free_bytes`];
     /// `None`: unknown), checked before installing the bundled runtime; a seam for tests.
     pub free_bytes: fn(&Path) -> Option<u64>,
@@ -282,6 +285,7 @@ impl RuntimeCfg {
             version_of: helper_version_of,
             preflight: real_preflight,
             running_sandboxes,
+            versions_in_use,
             free_bytes: preflight::free_bytes,
             host_checks: real_host_checks,
             file_checks: real_file_checks,
@@ -339,6 +343,71 @@ pub fn running_sandboxes(nanosb_home: &Path) -> usize {
         .filter(|e| e.path().is_dir())
         .filter(|e| nanosb_host::supervisor::client::SupervisorClient::at(e.path()).is_running())
         .count()
+}
+
+/// The app's runtime versions (folder names under `desktop/runtime`) the
+/// running sandboxes' supervisors run from. A supervisor runs the helper's
+/// own executable (`<version>/bin/nanosb-runtime`, `nanosb_host::agent::spawn`),
+/// so its program path names the folder. A sandbox started by another
+/// installation (the CLI) runs from elsewhere and does not count. `None`
+/// when a running sandbox's supervisor cannot be read: then nothing may go.
+pub fn versions_in_use(nanosb_home: &Path) -> Option<Vec<String>> {
+    versions_in_use_with(nanosb_home, process_exe)
+}
+
+/// [`versions_in_use`] with the pid → program lookup as a seam.
+pub fn versions_in_use_with(
+    nanosb_home: &Path,
+    exe_of: impl Fn(i32) -> Option<PathBuf>,
+) -> Option<Vec<String>> {
+    let root = crate::bundled::runtime_root(nanosb_home);
+    let mut out: Vec<String> = Vec::new();
+    let Ok(entries) = std::fs::read_dir(nanosb_home.join("sandboxes")) else {
+        return Some(out);
+    };
+    for e in entries.flatten().filter(|e| e.path().is_dir()) {
+        let client = nanosb_host::supervisor::client::SupervisorClient::at(e.path());
+        if !client.is_running() {
+            continue;
+        }
+        let pid = client.read_state()?.supervisor_pid?;
+        let exe = exe_of(pid)?;
+        if let Some(v) = version_of_exe(&root, &exe) {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The version folder `exe` runs from, when it is under `root`
+/// (`<root>/<version>/bin/…`).
+pub fn version_of_exe(root: &Path, exe: &Path) -> Option<String> {
+    let rest = exe.strip_prefix(root).ok()?;
+    let first = rest.components().next()?;
+    Some(first.as_os_str().to_string_lossy().into_owned())
+}
+
+/// The program a process runs (`None` when it is gone or cannot be read).
+#[cfg(target_os = "macos")]
+fn process_exe(pid: i32) -> Option<PathBuf> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE bytes, as proc_pidpath requires.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from(
+        String::from_utf8_lossy(&buf).into_owned(),
+    )))
+}
+
+/// The program a process runs (`None` when it is gone or cannot be read).
+#[cfg(not(target_os = "macos"))]
+fn process_exe(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
 /// The bundled helper's location: Tauri places `externalBin` sidecars next to

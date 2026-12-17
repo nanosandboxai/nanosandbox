@@ -10,8 +10,12 @@
 // script before the page loads), else no missing file.
 // `startup_get` answers the startup screen's steps: a normal launch, ready
 // (the screen never shows), unless `window.__NSB_STARTUP__` (an init script)
-// is "first" (a first launch that copies, checks and starts, then Ready) or
-// "fail" (step 1 failed: no access to /dev/kvm). `startup_retry` (recorded in
+// is "first" (a first launch that copies, checks and starts, then Ready),
+// "update" (an app update from 0.2.9 with 2 sandboxes running: installed and
+// checked, the runtime starting) or "fail" (step 1 failed: no access to
+// /dev/kvm). "first" holds at 40 MB of 92 MB and "update" at Start the
+// runtime (sketch 6b / 6c) until `window.__NSB_STARTUP_GO__` is set, so a
+// test or a parity capture sees a still state. `startup_retry` (recorded in
 // `__NSB_RUNTIME_CALLS__`) re-runs them, and they pass.
 import { emit } from "@tauri-apps/api/event";
 import type { RuntimeFiles } from "../../src/ipc/bindings/RuntimeFiles";
@@ -39,7 +43,7 @@ declare global {
     /** `runtime_restart` / `runtime_repair` / `runtime_log_open` / `startup_retry` calls, in order. */
     __NSB_RUNTIME_CALLS__?: string[];
     /** The startup screen's scenario (unset: a normal launch, ready). */
-    __NSB_STARTUP__?: "first" | "fail";
+    __NSB_STARTUP__?: "first" | "update" | "fail";
     /** Set by a test to let a held first-launch install finish (see `run`). */
     __NSB_STARTUP_GO__?: boolean;
   }
@@ -79,11 +83,11 @@ class StartupStub {
   constructor(version: string) {
     const scenario = window.__NSB_STARTUP__;
     this.c = {
-      reason: scenario === "first" ? "first_launch" : "launch",
+      reason: scenario === "first" ? "first_launch" : scenario === "update" ? "update" : "launch",
       phase: scenario ? "running" : "ready",
       version,
-      previous_version: null,
-      running_sandboxes: 0,
+      previous_version: scenario === "update" ? "0.2.9" : null,
+      running_sandboxes: scenario === "update" ? 2 : 0,
       platform: "macOS 15.2 · arm64",
       steps: LABELS.map(([id, label]) => step(id, label, scenario ? {} : { status: "done", detail: STUB_DONE[id] })),
       log: [],
@@ -91,6 +95,7 @@ class StartupStub {
     };
     if (scenario === "fail") this.fail();
     else if (scenario === "first") void this.run(true);
+    else if (scenario === "update") void this.update();
   }
 
   private fail(): void {
@@ -127,13 +132,13 @@ class StartupStub {
     await this.set((c) => ({ ...c, phase: "running", steps: LABELS.map(([id, label]) => step(id, label)) }));
     await this.mark("host", { status: "done", detail: STUB_DONE.host });
     if (copy) {
-      for (const done of [0, 18, 40, 66]) {
+      for (const done of [0, 18, 40]) {
         await this.mark("install", { status: "running", detail: `Copying files · ${done} MB of 92 MB`, progress: { done_bytes: done * MB, total_bytes: 92 * MB } });
         await delay(250);
       }
-      // Hold mid-copy until the test has looked at the running install, so a
-      // slow page load never finds it already done.
-      while (!window.__NSB_STARTUP_GO__) await delay(50);
+      // Hold mid-copy (sketch 6b's 40 MB) until the test has looked at the
+      // running install, so a slow page load never finds it already done.
+      await go();
     }
     await this.mark("install", { status: "done", detail: copy ? STUB_DONE.install : "Already installed", progress: null });
     for (const id of ["files", "start", "data"]) {
@@ -145,6 +150,20 @@ class StartupStub {
     await this.set((c) => ({ ...c, phase: "ready" }));
   }
 
+  /** An app update (sketch 6c): installed and checked, then hold while the runtime starts. */
+  private async update(): Promise<void> {
+    await delay(50);
+    await this.mark("host", { status: "done", detail: STUB_DONE.host });
+    await this.mark("install", { status: "done", detail: STUB_DONE.install });
+    await this.mark("files", { status: "done", detail: STUB_DONE.files });
+    await this.mark("start", { status: "running", detail: "Starting the runtime…" });
+    await go();
+    await this.mark("start", { status: "done", detail: STUB_DONE.start });
+    await this.mark("data", { status: "done", detail: STUB_DONE.data });
+    await delay(120);
+    await this.set((c) => ({ ...c, phase: "ready" }));
+  }
+
   get(): LaunchChecks {
     return this.c;
   }
@@ -152,6 +171,11 @@ class StartupStub {
   retry(): void {
     void this.run(false);
   }
+}
+
+/** Wait for `window.__NSB_STARTUP_GO__`. */
+async function go(): Promise<void> {
+  while (!window.__NSB_STARTUP_GO__) await delay(50);
 }
 
 function label(id: string): string {

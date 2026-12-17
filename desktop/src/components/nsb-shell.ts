@@ -65,6 +65,8 @@ import { windowAction } from "../window";
 import { noticeStore, notify } from "../notices";
 import { OPEN_SETTINGS_EVENT, errorText, notifyError, type SettingsTarget } from "../errors";
 import type { NsbSettings } from "./nsb-settings";
+import type { SettingsSection } from "../settings-search";
+import { OPEN_ABOUT_EVENT, startUpdates } from "../updates";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, warnBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
@@ -192,6 +194,8 @@ export class NsbShell extends LitElement {
   private readonly onOpenSettings = (e: Event) => {
     if (e instanceof CustomEvent && (e.detail === "storage" || e.detail === "keys")) void this.openSettings(e.detail);
   };
+  /** The update notification's "Open About". */
+  private readonly onOpenAbout = () => void this.openSettingsSection("about");
   /** A notification's "Repair installation" (`requestRepair` in errors.ts): the banner's flow, confirm included. */
   private readonly onRuntimeAction = (e: Event) => {
     if (e instanceof CustomEvent && e.detail === "repair") void this.askRuntime("repair");
@@ -283,6 +287,10 @@ export class NsbShell extends LitElement {
     void this.subscribe();
     void this.load();
     void noticeStore.start();
+    window.addEventListener(OPEN_ABOUT_EVENT, this.onOpenAbout);
+    // In-app updates: follow the core's state; the ready notification and
+    // Settings → About read it (updates.ts).
+    void startUpdates();
   }
 
   disconnectedCallback(): void {
@@ -291,6 +299,7 @@ export class NsbShell extends LitElement {
     window.removeEventListener("blur", this.onFocusChange);
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener(OPEN_SETTINGS_EVENT, this.onOpenSettings);
+    window.removeEventListener(OPEN_ABOUT_EVENT, this.onOpenAbout);
     window.removeEventListener(RUNTIME_ACTION_EVENT, this.onRuntimeAction);
     document.removeEventListener("visibilitychange", this.onFocusChange);
     for (const un of this.unlisten) un();
@@ -551,6 +560,14 @@ export class NsbShell extends LitElement {
 
   /** Show Settings → `section` (an error's "Open storage"). */
   async openSettings(section: SettingsTarget): Promise<void> {
+    this.sheet = this.palette = this.importPath = null;
+    this.view = "settings";
+    await this.updateComplete;
+    this.shadowRoot?.querySelector<NsbSettings>("nsb-settings")?.select(section);
+  }
+
+  /** Show any Settings section. */
+  async openSettingsSection(section: SettingsSection): Promise<void> {
     this.sheet = this.palette = this.importPath = null;
     this.view = "settings";
     await this.updateComplete;

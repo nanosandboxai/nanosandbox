@@ -42,6 +42,7 @@ pub mod stopped;
 pub mod stopping;
 pub mod store;
 pub mod timing;
+pub mod updater;
 pub mod validation;
 pub mod vault;
 pub mod watchers;
@@ -106,8 +107,13 @@ pub fn run() {
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
+        .manage(commands::update::monitor())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // In-app updates (updater.rs): the key comes from `updater::PUBKEY`,
+        // the manifest URL from `commands::update`; the config's empty
+        // `plugins.updater.pubkey` is only there because the plugin needs one.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             if let Some(main) = tauri::Manager::get_webview_window(app, "main") {
@@ -126,6 +132,7 @@ pub fn run() {
             .with_bundle(bundle);
             tauri::Manager::manage(app, monitor);
             commands::runtime::spawn_supervisor(app.handle())?;
+            commands::update::spawn_checker(app.handle())?;
             // settings.json values that fell back to built-ins.
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()
@@ -167,6 +174,9 @@ pub fn run() {
             commands::runtime::runtime_state,
             commands::runtime::startup_get,
             commands::runtime::startup_retry,
+            commands::update::update_get,
+            commands::update::update_check,
+            commands::update::update_restart,
             commands::runtime::runtime_restart,
             commands::runtime::runtime_repair,
             commands::runtime::runtime_info,
@@ -323,9 +333,12 @@ pub fn run() {
             }
             // Decision R1: stop the helper only if this app started it and
             // nothing else uses it (runtime_sup::RuntimeMonitor::quit).
-            // Any future updater restart (`AppHandle::restart`) exits without
-            // this event: it must call `commands::runtime::on_exit` first.
+            // The updater's restart (`AppHandle::restart`) exits without
+            // this event: `update_restart` calls `commands::runtime::on_exit`
+            // itself. A downloaded update is installed here when
+            // `updates.install_on_quit` is on.
             if matches!(event, tauri::RunEvent::Exit) {
+                commands::update::on_exit(app);
                 commands::runtime::on_exit(app);
             }
         });

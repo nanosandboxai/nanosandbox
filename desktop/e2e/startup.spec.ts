@@ -7,7 +7,7 @@ import { openScreen } from "./support/app";
 
 const screen = (page: Page) => page.locator("nsb-shell nsb-startup");
 
-async function scenario(page: Page, which: "first" | "fail"): Promise<void> {
+async function scenario(page: Page, which: "first" | "update" | "fail"): Promise<void> {
   await page.addInitScript((s) => {
     window.__NSB_STARTUP__ = s;
   }, which);
@@ -34,6 +34,26 @@ test("a_first_launch_shows_the_install_then_the_workspace", async ({ page }) => 
   await expect(screen(page).getByRole("log")).toContainText("Check this computer: macOS 15.2");
   // Let the install finish: every step passes, then the screen gives way to
   // the workspace ("Ready" in between is covered by tests/nsb-startup.test.ts).
+  await page.evaluate(() => {
+    window.__NSB_STARTUP_GO__ = true;
+  });
+  await expect(screen(page)).toHaveCount(0, { timeout: 10_000 });
+  await expect(page.locator("nsb-workspace")).toBeVisible();
+});
+
+test("an_update_names_both_versions_and_the_sandboxes_that_keep_running", async ({ page }) => {
+  await scenario(page, "update");
+  await openScreen(page, "first");
+  await expect(screen(page).getByRole("heading")).toHaveText("Updating Nanosandbox");
+  await expect(screen(page)).toContainText("Runtime 0.2.9 → 0.3.0 · 2 sandboxes keep running");
+  for (const id of ["host", "install", "files"]) {
+    await expect(screen(page).locator(`nsb-step[data-step="${id}"]`)).toHaveAttribute("status", "done");
+  }
+  await expect(screen(page).locator('nsb-step[data-step="install"]')).toContainText("Copied 92 MB to ~/.nanosandbox/desktop/runtime/0.3.0");
+  const start = screen(page).locator('nsb-step[data-step="start"]');
+  await expect(start).toHaveAttribute("status", "running");
+  await expect(start).toContainText("Starting the runtime…");
+  await expect(screen(page).locator('nsb-step[data-step="data"]')).not.toHaveAttribute("status", "done");
   await page.evaluate(() => {
     window.__NSB_STARTUP_GO__ = true;
   });
