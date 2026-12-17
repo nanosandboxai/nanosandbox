@@ -50,7 +50,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("keys", "Keys", "api key", "anthropic", "openai", "gemini", "openrouter", "token", "credentials", "provider"),
   entry("keys", "Secret store", "vault", "encrypted", "encryption", "secrets"),
   entry("keys", "Encrypted store", "vault", "reset", "key file", "secrets.vault"),
-  entry("keys", "Import from Keychain", "keychain", "secret service", "migrate", "import"),
   entry("keys", "From your login shell", "shell", "dock", "environment", "env"),
   entry("keys", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
   entry("storage", "Runtime", "helper", "nanosb-runtime"),

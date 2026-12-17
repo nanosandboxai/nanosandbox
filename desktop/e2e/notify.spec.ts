@@ -66,7 +66,8 @@ test("a_full_disk_says_so_plainly_and_opens_storage", async ({ page }) => {
   await page.locator("nsb-sandboxes").getByRole("row", { name: /codex-7be210/ }).click();
   const drawer = page.locator("nsb-sandbox-drawer");
   await expect(drawer.getByRole("heading", { name: "codex-7be210" })).toBeVisible();
-  await drawer.getByRole("button", { name: "Fork", exact: true }).click();
+  await drawer.getByRole("button", { name: /^More actions/ }).click();
+  await page.getByRole("menuitem", { name: "Fork" }).click();
 
   const toast = toasts(page).first();
   await expect(toast).toContainText("Not enough disk space to start a sandbox");

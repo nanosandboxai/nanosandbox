@@ -1,9 +1,20 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
+import "@nanosandbox/ui/progress";
+import "@nanosandbox/ui/splitter";
+import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { sandboxAction, sandboxStopAndRemove, sandboxesProjectWork, sandboxesPruneStopped } from "../ipc/client";
+import {
+  sandboxAction,
+  sandboxStopAndRemove,
+  sandboxesDrawerWidthGet,
+  sandboxesDrawerWidthSet,
+  sandboxesProjectWork,
+  sandboxesPruneStopped
+} from "../ipc/client";
+import { SANDBOXES_DRAWER_WIDTH, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -20,6 +31,7 @@ import {
   type SandboxFilter
 } from "../sandboxes";
 import {
+  ACTION_DOING,
   ACTION_ICON,
   ACTION_LABEL,
   dotClass,
@@ -49,21 +61,29 @@ const SANDBOX: Noun = ["sandbox", "sandboxes"];
 export const COLUMN_WIDTHS = [3.55, 16.97, 19.68, 10.69, 8.78, 8.62, 10.93, 8.05, 12.73] as const;
 
 /**
- * {@link COLUMN_WIDTHS} with the drawer open (700 px table): Name takes
- * 1.7 % from Agent / image, so names like `opencode-91aa4e` stay whole.
+ * {@link COLUMN_WIDTHS} with the drawer open (672 px table, cells padded
+ * 6 px): 24 / 128 / 120 / 74 / 60 / 58 / 76 / 40 / 92 px, so Name
+ * (`opencode-91aa4e`) and Agent / image (`claude · opus-4`) stay whole, as
+ * the sketch shows; the row actions' 92 px come from Uptime (its `14m` needs
+ * 40) and the tighter padding.
  */
-export const COLUMN_WIDTHS_DRAWER = [3.55, 18.7, 17.95, 10.69, 8.78, 8.62, 10.93, 8.05, 12.73] as const;
+export const COLUMN_WIDTHS_DRAWER = [3.57, 19.05, 17.86, 11.01, 8.93, 8.63, 11.31, 5.95, 13.69] as const;
 
 /** The table's natural width (px); narrower windows scroll it. */
 export const TABLE_MIN_WIDTH = 788;
 
 /**
- * The table's width (px) with the drawer open: the 700 px beside the 420 px
- * drawer at the default 1180 px window, so every row action stays in view.
- * Cells pad 8 px instead of 12 and the actions pack tighter (3 × 28 px + 2 ×
- * 2 px gap + 4 px = 92 px, inside the 13.17 % column).
+ * The table's width (px) with the drawer open: it fits beside the drawer at
+ * its default 440 px and its 8 px splitter in the default 1180 px window
+ * (680 px there, less the wrap's 8 px padding), so every row action stays
+ * in view; a wider drawer scrolls the table. Cells pad 6 px instead of 12
+ * and the actions pack tighter (3 × 28 px + 2 × 2 px gap + 4 px = 92 px,
+ * inside the 13.69 % column).
  */
-export const TABLE_MIN_WIDTH_DRAWER = 700;
+export const TABLE_MIN_WIDTH_DRAWER = 672;
+
+/** Wait after the last splitter move before saving the width (ms). */
+export const WIDTH_SAVE_MS = 300;
 
 /** CPU samples kept per sandbox for the table's sparkline. */
 export const SPARK_SAMPLES = 5;
@@ -95,7 +115,12 @@ export class NsbSandboxes extends LitElement {
     picked: { state: true },
     confirmRun: { state: true },
     cpuHistory: { state: true },
-    importPath: { state: true }
+    usage: { state: true },
+    drawerWidth: { state: true },
+    dragWidth: { state: true },
+    pageWidth: { state: true },
+    importPath: { state: true },
+    inflight: { state: true }
   };
 
   rows: SandboxRow[] = [];
@@ -110,8 +135,23 @@ export class NsbSandboxes extends LitElement {
   picked: string[] = [];
   /** A staying confirm's progress or error (bulk delete). */
   confirmRun: ConfirmRun = CONFIRM_IDLE;
+  /** Row actions under way, by sandbox name: ends when the action's promise settles. */
+  inflight: Record<string, SandboxAction> = {};
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
+  /** The last 2 min of usage per sandbox (the drawer's sparklines), from the same `metrics`. */
+  usage: Record<string, UsageSample[]> = {};
+  /** The drawer's saved width (workspace.json `sandboxes_drawer_width`). */
+  drawerWidth: number = SANDBOXES_DRAWER_WIDTH.default;
+  /** The width while the splitter is dragged (not saved yet). */
+  dragWidth: number | null = null;
+  /** This page's width (the drawer is at most half of it). */
+  pageWidth = 0;
+  private widthMoved = false;
+  /** Each row's start time when the samples were last pruned. */
+  private startedSeen = new Map<string, number | null>();
+  private widthSave: ReturnType<typeof setTimeout> | null = null;
+  private resize: ResizeObserver | null = null;
   /** The manifest the Import sheet shows, or null when it is closed. */
   importPath: string | null = null;
   private unlistenDrop: UnlistenFn | null = null;
@@ -182,7 +222,7 @@ export class NsbSandboxes extends LitElement {
       min-height: 0;
     }
     .split.open {
-      grid-template-columns: 1fr 420px;
+      grid-template-columns: minmax(0, 1fr) 8px var(--drawer-w, 440px);
     }
     .tablewrap {
       overflow: auto;
@@ -220,8 +260,8 @@ export class NsbSandboxes extends LitElement {
     }
     .split.open th,
     .split.open td {
-      padding-left: 8px;
-      padding-right: 8px;
+      padding-left: 6px;
+      padding-right: 6px;
     }
     .split.open td.acts {
       padding: 4px 4px 4px 0;
@@ -362,6 +402,11 @@ export class NsbSandboxes extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.tick = setInterval(() => (this.now = Date.now()), 5000);
+    void this.loadDrawerWidth();
+    if (typeof ResizeObserver !== "undefined") {
+      this.resize = new ResizeObserver((entries) => (this.pageWidth = Math.round(entries[0]?.contentRect.width ?? 0)));
+      this.resize.observe(this);
+    }
     // A dropped sandbox.yml opens the Import sheet, unless the drawer is open
     // (its Files tab uploads dropped files).
     void onManifestDrop((path) => {
@@ -380,6 +425,59 @@ export class NsbSandboxes extends LitElement {
     this.tick = null;
     this.unlistenDrop?.();
     this.unlistenDrop = null;
+    this.resize?.disconnect();
+    this.resize = null;
+    this.flushWidth();
+  }
+
+  /** The saved drawer width; the default stays if it cannot be read (or the splitter moved meanwhile). */
+  private async loadDrawerWidth(): Promise<void> {
+    try {
+      const width = await sandboxesDrawerWidthGet();
+      if (!this.widthMoved) this.drawerWidth = width;
+    } catch (err) {
+      console.warn(`nanosb: could not read the Sandboxes drawer width: ${errorText(err)}`);
+    }
+  }
+
+  /** Keep the drawer at `width` and save it a moment later (one write per burst of keys). */
+  private setDrawerWidth(width: number): void {
+    this.widthMoved = true;
+    this.dragWidth = null;
+    this.drawerWidth = width;
+    if (this.widthSave) clearTimeout(this.widthSave);
+    this.widthSave = setTimeout(() => this.flushWidth(), WIDTH_SAVE_MS);
+  }
+
+  private flushWidth(): void {
+    if (!this.widthSave) return;
+    clearTimeout(this.widthSave);
+    this.widthSave = null;
+    sandboxesDrawerWidthSet(this.drawerWidth).catch((err: unknown) => notifyError("Could not save the drawer width", err, { source: "sandboxes" }));
+  }
+
+  /** The splitter on the drawer's left edge (reverse: moving it left widens the drawer). */
+  private renderSplitter(width: number) {
+    const { min, max } = sandboxesDrawerBounds(this.pageWidth);
+    return html`<nsb-splitter
+      reverse
+      label="Resize details"
+      title="Drag to resize · double-click to reset"
+      .value=${width}
+      .min=${min}
+      .max=${max}
+      @input=${(e: CustomEvent<NumberDetail>) => (this.dragWidth = e.detail.value)}
+      @change=${(e: CustomEvent<NumberDetail>) => this.setDrawerWidth(e.detail.value)}
+      @reset=${() => this.setDrawerWidth(SANDBOXES_DRAWER_WIDTH.default)}
+    ></nsb-splitter>`;
+  }
+
+  /** Close the drawer and put focus back on its table row. */
+  private async closeDrawer(): Promise<void> {
+    const name = this.selected;
+    this.selected = null;
+    await this.updateComplete;
+    if (name) [...this.renderRoot.querySelectorAll<HTMLElement>("tbody tr")].find((tr) => tr.dataset.name === name)?.focus();
   }
 
   /** Apply a backend patch to the rows (the shell does the same to its copy). */
@@ -392,14 +490,36 @@ export class NsbSandboxes extends LitElement {
     if (changed.has("rows") || changed.has("filter") || changed.has("query") || changed.has("picked")) {
       this.picked = keepShown(this.picked, this.visibleRows.map((r) => r.name));
     }
+    if (changed.has("rows")) this.pruneSamples();
     if (!changed.has("metrics")) return;
     const before = changed.get("metrics") as Record<string, MetricsEvent> | undefined;
     const next = { ...this.cpuHistory };
+    const usage = { ...this.usage };
+    const t = Date.now();
     for (const [name, m] of Object.entries(this.metrics)) {
       if (before?.[name] === m) continue;
       next[name] = [...(next[name] ?? []), m.cpu_pct].slice(-SPARK_SAMPLES);
+      usage[name] = pushUsage(usage[name] ?? [], m, t);
     }
     this.cpuHistory = next;
+    this.usage = usage;
+  }
+
+  /**
+   * Drop the usage samples of sandboxes no longer listed, and of one that
+   * started again (a new start time, or starting): its sparklines begin anew.
+   */
+  private pruneSamples(): void {
+    const keep = (name: string): boolean => {
+      const row = this.rows.find((r) => r.name === name);
+      return !!row && row.state !== "starting" && row.started_at_ms === (this.startedSeen.get(name) ?? row.started_at_ms);
+    };
+    const drop = (map: Record<string, unknown>) => Object.keys(map).some((n) => !keep(n));
+    if (drop(this.usage) || drop(this.cpuHistory)) {
+      this.usage = Object.fromEntries(Object.entries(this.usage).filter(([n]) => keep(n)));
+      this.cpuHistory = Object.fromEntries(Object.entries(this.cpuHistory).filter(([n]) => keep(n)));
+    }
+    this.startedSeen = new Map(this.rows.map((r) => [r.name, r.started_at_ms]));
   }
 
   get visibleRows(): SandboxRow[] {
@@ -420,34 +540,63 @@ export class NsbSandboxes extends LitElement {
     }
   }
 
+  /** Mark `action` as under way on `name` until `fn` settles (the row and drawer show a spinner). */
+  private async track<T>(name: string, action: SandboxAction, fn: () => Promise<T>): Promise<T> {
+    this.inflight = { ...this.inflight, [name]: action };
+    try {
+      return await fn();
+    } finally {
+      const { [name]: _done, ...rest } = this.inflight;
+      this.inflight = rest;
+    }
+  }
+
   /** Ask for confirmation when the action is destructive, else run it. */
   requestAction(name: string, action: SandboxAction): void {
+    if (this.inflight[name]) return;
     if (!needsConfirm(action)) {
-      void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => sandboxAction(name, action));
+      void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => this.track(name, action, () => sandboxAction(name, action)));
       return;
     }
     if (action === "remove") {
-      // The core stops and waits for a sandbox that is not stopped (its row
-      // may be stale), saves its project work, then removes it: the dialog
-      // stays busy meanwhile and keeps a refusal.
-      const stopped = this.rows.find((r) => r.name === name);
-      this.confirm = {
-        title: `${ACTION_LABEL[action]} ${name}?`,
-        body: "The sandbox and its state are deleted. This cannot be undone.",
-        label: ACTION_LABEL[action],
-        stay: true,
-        run: async (progress) => {
-          progress?.(stopped && !isStopped(stopped) ? "Stopping…" : "Removing…");
-          await sandboxStopAndRemove(name);
-        }
-      };
+      void this.askRemove(name);
       return;
     }
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
       body: "The sandbox is stopped immediately without a graceful shutdown.",
       label: ACTION_LABEL[action],
-      run: () => sandboxAction(name, action)
+      run: () => this.track(name, action, () => sandboxAction(name, action))
+    };
+  }
+
+  /**
+   * Confirm a remove (sketch 2c″): "It is removed with its state.", "It is
+   * stopped first." and "Stop and remove" for a running one, "Project work
+   * is saved to its branch first." when it has some. The core stops and
+   * waits for a sandbox that is not stopped (its row may be stale), saves
+   * its project work, then removes it: the dialog stays busy meanwhile and
+   * keeps a refusal.
+   */
+  private async askRemove(name: string): Promise<void> {
+    const row = this.rows.find((r) => r.name === name);
+    const running = !!row && !isStopped(row);
+    // If the core cannot tell, say so anyway (the save runs whenever there is a clone).
+    const work = await sandboxesProjectWork([name]).catch((): string[] => [name]);
+    this.confirm = {
+      title: `Remove ${name}?`,
+      body: [
+        "It is removed with its state.",
+        ...(running ? ["It is stopped first."] : []),
+        ...(work.includes(name) ? ["Project work is saved to its branch first."] : []),
+        "This cannot be undone."
+      ].join(" "),
+      label: running ? "Stop and remove" : "Remove",
+      stay: true,
+      run: async (progress) => {
+        progress?.(running ? "Stopping…" : "Removing…");
+        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+      }
     };
   }
 
@@ -562,30 +711,43 @@ export class NsbSandboxes extends LitElement {
     return html`<tr
       class="pickable ${row.name === this.selected ? "sel" : ""} ${picked ? "picked" : ""}"
       tabindex="0"
+      data-name=${row.name}
       @click=${() => (this.selected = row.name)}
-      @keydown=${(e: KeyboardEvent) => rowKeydown(e, row.name, this.picked, this.setPicked)}
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.key === "Escape" && this.selected !== null && e.target === e.currentTarget) {
+          e.preventDefault();
+          void this.closeDrawer();
+          return;
+        }
+        rowKeydown(e, row.name, this.picked, this.setPicked);
+      }}
     >
       <td class="pk">${renderRowBox(row.name, row.name, this.picked, this.setPicked)}</td>
       <td><b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
-      <td><span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span></td>
+      <td>${row.state === "starting"
+        ? html`<span class="st" role="status"><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>Starting</span>`
+        : html`<span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span>`}</td>
       ${this.renderCpu(row, m)}
       <td class=${live && m ? "" : "muted"}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
       ${row.ports.length > 0 ? html`<td><span class="mono">${row.ports.join(", ")}</span></td>` : html`<td class="muted">—</td>`}
       <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
       <td class="acts" @click=${(e: Event) => e.stopPropagation()}>
         <span class="rowact">
-          ${rowActions(row, this.capabilities).map(
-            (a) => html`<button
+          ${rowActions(row, this.capabilities).map((a) => {
+            const busy = a.action !== "open" && this.inflight[row.name] === a.action;
+            const label = busy ? `${ACTION_DOING[a.action as SandboxAction]} ${row.name}` : `${a.label} ${row.name}`;
+            return html`<button
               class="ib"
-              aria-label="${a.label} ${row.name}"
-              title=${a.disabled ?? `${a.label} ${row.name}`}
-              ?disabled=${a.disabled !== null}
+              aria-label=${label}
+              aria-busy=${busy ? "true" : nothing}
+              title=${a.disabled ?? label}
+              ?disabled=${a.disabled !== null || this.inflight[row.name] !== undefined}
               @click=${() => this.rowAction(row, a)}
             >
-              ${barIcon(ACTION_ICON[a.action])}
-            </button>`
-          )}
+              ${busy ? html`<nsb-progress circular plain size="14" aria-hidden="true"></nsb-progress>` : barIcon(ACTION_ICON[a.action])}
+            </button>`;
+          })}
         </span>
       </td>
     </tr>`;
@@ -622,6 +784,7 @@ export class NsbSandboxes extends LitElement {
     const ids = rows.map((r) => r.name);
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
     const stopped = this.rows.filter(isStopped).length;
+    const drawerW = clampSandboxesDrawer(this.dragWidth ?? this.drawerWidth, this.pageWidth);
     return html`
       <div class="pagehead">
         <h2>Sandboxes</h2>
@@ -646,7 +809,7 @@ export class NsbSandboxes extends LitElement {
           )}
         </div>
       </div>
-      <div class="split ${selected ? "open" : ""}">
+      <div class="split ${selected ? "open" : ""}" style=${selected ? `--drawer-w:${drawerW}px` : ""}>
         <div class="tablewrap">
           ${rows.length === 0
             ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
@@ -656,14 +819,17 @@ export class NsbSandboxes extends LitElement {
                 <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
               </table>`}
         </div>
+        ${selected ? this.renderSplitter(drawerW) : nothing}
         ${selected
           ? html`<nsb-sandbox-drawer
               .row=${selected}
               .metrics=${this.metrics[selected.name] ?? null}
+              .usage=${this.usage[selected.name] ?? []}
               .capabilities=${this.capabilities}
               .now=${this.now}
+              .inflight=${this.inflight[selected.name] ?? null}
               @nsb-action=${(e: CustomEvent<SandboxActionDetail>) => this.requestAction(e.detail.name, e.detail.action)}
-              @nsb-close=${() => (this.selected = null)}
+              @nsb-close=${() => void this.closeDrawer()}
               @nsb-confirm=${(e: CustomEvent<Confirm>) => (this.confirm = e.detail)}
             ></nsb-sandbox-drawer>`
           : nothing}

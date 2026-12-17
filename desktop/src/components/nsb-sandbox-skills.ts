@@ -22,7 +22,10 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxSkillsView } from "../ipc/bindings/SandboxSkillsView";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/chip";
+import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/dialog";
+import { noPending, type SectionPending } from "../panel-changes";
 import { barIcon, barIconStyles } from "./icons";
 import "./nsb-skill-picker";
 import type { RecreatedDetail } from "./nsb-panel-env";
@@ -52,7 +55,9 @@ interface Failure {
  * Changed files (`variant="panel"`) and the Sandboxes drawer's Skills tab
  * (`variant="drawer"`), around the shared picker (`nsb-skill-picker`).
  *
- * Ticks are staged, never saved by themselves: the bar
+ * In the panel the picker lists only the sandbox's skills, each with a
+ * remove button; in the drawer it is a checklist of the whole store.
+ * Ticks and removes are staged, never saved by themselves: the bar
  * "N changes not applied" (also shown when a skill it uses changed in the
  * store since it was applied, `pending_changes`) has **Discard** (back to
  * the sandbox's picks) and **Apply** (`sandbox_skills_apply`: the skill
@@ -87,6 +92,7 @@ export class NsbSandboxSkills extends LitElement {
   static properties = {
     sandbox: {},
     variant: {},
+    sharedBar: { type: Boolean, attribute: "shared-bar" },
     status: {},
     active: { type: Boolean },
     view: { state: true },
@@ -100,6 +106,8 @@ export class NsbSandboxSkills extends LitElement {
 
   sandbox = "";
   variant: "panel" | "drawer" = "panel";
+  /** The sandbox panel draws one changes bar for Skills and MCP servers: no bar or restart dialog here; it reports `nsb-pending`. */
+  sharedBar = false;
   status = "";
   /** The view holding it shows (false: hidden); shown again, it reads the sandbox again. */
   active = true;
@@ -118,6 +126,8 @@ export class NsbSandboxSkills extends LitElement {
   failure: Failure | null = null;
   /** Bumped by every read: an older answer is dropped. */
   private loadSeq = 0;
+  /** The last `nsb-pending` sent (only a change is sent again). */
+  private lastPending = "";
 
   static styles = [
     boxSizing,
@@ -158,28 +168,21 @@ export class NsbSandboxSkills extends LitElement {
         font-weight: 600;
         color: var(--text-subtle);
       }
-      .cap {
-        font-size: 10.5px;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--text-muted);
-        font-weight: 600;
-      }
       .head {
         display: flex;
         align-items: center;
         gap: 8px;
         min-height: 26px;
       }
-      .head .n {
-        font: 11px var(--mono);
-        color: var(--text-muted);
-      }
       .ro {
         display: flex;
         flex-direction: column;
       }
       .ro div {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
         padding: 5px 0;
         border-top: 1px solid var(--border-subtle);
         font: 12px var(--mono);
@@ -187,6 +190,12 @@ export class NsbSandboxSkills extends LitElement {
       }
       .ro div:first-child {
         border-top: 0;
+      }
+      .ro .f {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .error {
         margin-top: 8px;
@@ -261,32 +270,62 @@ export class NsbSandboxSkills extends LitElement {
     }
   }
 
-  private discard(): void {
+  /** Back to the sandbox's picks (the bar's Discard). */
+  discardStaged(): void {
     this.staged = this.view?.picks ?? NO_SKILL_PICKS;
+  }
+
+  /** What this section holds and has not applied (`nsb-pending` with `shared-bar`). */
+  pending(): SectionPending {
+    const view = this.view;
+    if (!view || !view.managed || !view.supported) return { ...noPending("skills", this.sandbox), restartPending: view?.restart_pending ?? false, busy: this.busy };
+    const bar = applyBar(view, this.skills, this.staged);
+    return { kind: "skills", sandbox: this.sandbox, count: bar.count, staged: bar.staged, restartPending: view.restart_pending, busy: this.busy };
+  }
+
+  protected updated(): void {
+    if (!this.sharedBar) return;
+    const p = this.pending();
+    const key = JSON.stringify(p);
+    if (key === this.lastPending) return;
+    this.lastPending = key;
+    this.dispatchEvent(new CustomEvent<SectionPending>("nsb-pending", { detail: p, bubbles: true, composed: true }));
+  }
+
+  /**
+   * Write the staged picks into the sandbox: what it applied (`n` changes,
+   * whether the sandbox runs), or null when nothing was staged or it failed
+   * (its dialog says why). No restart dialog: the caller decides.
+   */
+  async applyStaged(): Promise<{ sandbox: string; n: number; running: boolean } | null> {
+    const view = this.view;
+    if (!view || this.busy) return null;
+    const sandbox = this.sandbox;
+    const picks = this.staged;
+    const n = applyBar(view, this.skills, picks).count;
+    if (n === 0) return null;
+    this.busy = true;
+    try {
+      const result = await sandboxSkillsApply(sandbox, picks, this);
+      if (sandbox === this.sandbox) await this.load(true);
+      return { sandbox, n, running: result.running };
+    } catch (err) {
+      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks, canRecreate: view.can_recreate };
+      else notifyError(`Could not apply the skills of ${sandbox}`, err, { source: SOURCE });
+      return null;
+    } finally {
+      this.busy = false;
+    }
   }
 
   /** Write the staged picks into the sandbox; a running one asks to restart. */
   async apply(): Promise<void> {
-    const view = this.view;
-    if (!view || this.busy) return;
-    const sandbox = this.sandbox;
-    const picks = this.staged;
-    const n = applyBar(view, this.skills, picks).count;
-    this.busy = true;
-    try {
-      const result = await sandboxSkillsApply(sandbox, picks, this);
-      const still = sandbox === this.sandbox;
-      if (still) await this.load(true);
-      if (!result.running) notify({ tone: "success", title: SAVED_FOR_NEXT_START, detail: sandbox, source: SOURCE });
-      else if (still) this.asking = { sandbox, n };
-      // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
-      else notify({ tone: "info", title: `Skills applied to ${sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
-    } catch (err) {
-      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks, canRecreate: view.can_recreate };
-      else notifyError(`Could not apply the skills of ${sandbox}`, err, { source: SOURCE });
-    } finally {
-      this.busy = false;
-    }
+    const r = await this.applyStaged();
+    if (!r) return;
+    if (!r.running) notify({ tone: "success", title: SAVED_FOR_NEXT_START, detail: r.sandbox, source: SOURCE });
+    else if (r.sandbox === this.sandbox) this.asking = { sandbox: r.sandbox, n: r.n };
+    // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
+    else notify({ tone: "info", title: `Skills applied to ${r.sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
   }
 
   /** `sandbox`'s restart (the panel's More → Restart); it loads the applied skills. */
@@ -326,18 +365,33 @@ export class NsbSandboxSkills extends LitElement {
     }
   }
 
-  private head(n: number) {
-    return this.variant === "panel" ? html`<div class="head"><span class="cap">Skills</span><span class="n">${n}</span></div>` : html`<div class="head"><h4>Skills</h4></div>`;
+  private head() {
+    return html`<div class="head"><h4>Skills</h4></div>`;
+  }
+
+  /** The panel's folding section (as the picker's) around read-only content or an error. */
+  private section(n: number, content: unknown) {
+    return this.variant === "panel"
+      ? html`<nsb-disclosure heading="Skills" .count=${n} persist="panel.skills">${content}</nsb-disclosure>`
+      : html`${this.head()}${content}`;
   }
 
   private renderReadOnly(view: SandboxSkillsView) {
-    return html`${this.head(view.readonly_files.length)}
-      ${view.readonly_files.length === 0 ? html`<p class="note">No skill files.</p>` : html`<div class="ro">${view.readonly_files.map((f) => html`<div>${f}</div>`)}</div>`}
-      <p class="note" role="note">${SET_BY_SANDBOX_YML}</p>`;
+    return this.section(
+      view.readonly_files.length,
+      view.readonly_files.length === 0
+        ? nothing
+        : html`<div class="ro">
+            ${view.readonly_files.map((f) => html`<div><span class="f">${f}</span><nsb-chip title=${SET_BY_SANDBOX_YML}>sandbox.yml</nsb-chip></div>`)}
+          </div>`
+    );
   }
 
   private renderDialogs() {
-    return html`<nsb-dialog
+    // With the shared bar the panel owns the one restart dialog.
+    const restart = this.sharedBar
+      ? nothing
+      : html`<nsb-dialog
         class="restart"
         heading=${this.asking === null ? "" : restartTitle(this.asking.sandbox, this.asking.n)}
         .open=${this.asking !== null}
@@ -346,7 +400,8 @@ export class NsbSandboxSkills extends LitElement {
         ${RESTART_BODY}
         <nsb-button slot="actions" data-close="later">Later</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="restart">Restart now</nsb-button>
-      </nsb-dialog>
+      </nsb-dialog>`;
+    return html`${restart}
       <nsb-dialog
         class="apply-error"
         heading="Could not apply the skills of ${this.failure?.sandbox ?? this.sandbox}"
@@ -365,21 +420,28 @@ export class NsbSandboxSkills extends LitElement {
   }
 
   render() {
-    if (this.loadError) return html`${this.head(0)}<p class="note">${this.loadError}</p>`;
+    if (this.loadError) return this.section(0, html`<p class="note">${this.loadError}</p>`);
     const view = this.view;
     if (!view) return nothing;
     if (!view.managed) return this.renderReadOnly(view);
     const bar = applyBar(view, this.skills, this.staged);
     return html`<nsb-skill-picker
+        sandbox=${this.sandbox}
         .skills=${this.skills}
+        .yml=${view.readonly_files}
         .picks=${this.staged}
         variant=${this.variant === "panel" ? "panel" : "form"}
         .note=${view.supported ? "" : UNSUPPORTED_AGENT}
         ?disabled=${!view.supported || this.busy}
+        ?pending=${bar.show && view.supported}
         @change=${(e: CustomEvent<EntryPicks>) => (this.staged = e.detail)}
         @nsb-skills-added=${() => void skillsList().then((s) => (this.skills = s), () => undefined)}
       ></nsb-skill-picker>
-      ${view.restart_pending
+      ${this.sharedBar ? this.renderDialogs() : this.renderBars(view, bar)}`;
+  }
+
+  private renderBars(view: SandboxSkillsView, bar: ReturnType<typeof applyBar>) {
+    return html`${view.restart_pending
         ? html`<div class="bar restart-line" role="status">
             ${barIcon("dot")}<span>${RESTART_TO_LOAD}</span>
             <nsb-button size="sm" variant="tonal" ?disabled=${this.busy} @click=${() => void this.restart()}>Restart</nsb-button>
@@ -388,7 +450,7 @@ export class NsbSandboxSkills extends LitElement {
       ${bar.show && view.supported
         ? html`<div class="bar unapplied" role="status">
             ${barIcon("dot")}<span>${unappliedText(bar.count)}</span>
-            <nsb-button size="sm" variant="ghost" ?disabled=${bar.staged === 0 || this.busy} @click=${() => this.discard()}>Discard</nsb-button>
+            <nsb-button size="sm" variant="ghost" ?disabled=${bar.staged === 0 || this.busy} @click=${() => this.discardStaged()}>Discard</nsb-button>
             <nsb-button size="sm" variant="filled" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.apply()}>Apply</nsb-button>
           </div>`
         : nothing}

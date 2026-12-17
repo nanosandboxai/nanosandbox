@@ -128,7 +128,7 @@ for (const width of [1180, 560]) {
     await page.setViewportSize({ width, height: 900 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-ws-drawer");
-    await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
+    await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
     const picker = drawer.locator("nsb-entry-picker");
     await expect(picker.getByRole("button", { name: "New secret" })).toBeVisible();
     const b = await picker.evaluate((el) => {

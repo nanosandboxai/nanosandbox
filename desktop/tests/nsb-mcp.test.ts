@@ -8,6 +8,8 @@ import type { McpInput } from "../src/ipc/bindings/McpInput";
 import { clearIpc, stubIpc } from "./support/ipc";
 
 const { noticeStore } = await import("../src/notices");
+const { resetMcpAuthForTests } = await import("../src/mcp-auth");
+const { resetMcpCheckForTests } = await import("../src/mcp-check");
 const { OAUTH_TEST_TEXT, addLabel, addNotice, fieldError, kvItems, rowHint, rowPlaceholder, testLine } = await import("../src/mcp-page");
 type KvRow = import("../src/mcp-page").KvRow;
 await import("../src/components/nsb-mcp");
@@ -91,6 +93,8 @@ const fire = (el: Element | null, type: string, detail: unknown) => el!.dispatch
 afterEach(() => {
   document.body.innerHTML = "";
   noticeStore.reset();
+  resetMcpAuthForTests();
+  resetMcpCheckForTests();
   clearIpc();
 });
 
@@ -114,9 +118,9 @@ describe("mcp-page rules", () => {
       { key: "A", value: null, secret: true },
       { key: "B", value: "x", secret: false }
     ]);
-    expect(testLine({ ok: true, server_name: "s", server_version: "1.0", tools: 14, error: null, oauth: false }).text).toBe("Connected: s 1.0 · 14 tools");
-    expect(testLine({ ok: false, server_name: null, server_version: null, tools: null, error: "HTTP 401", oauth: false })).toEqual({ ok: false, text: "HTTP 401" });
-    expect(testLine({ ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true })).toEqual({ ok: true, text: OAUTH_TEST_TEXT });
+    expect(testLine({ ok: true, server_name: "s", server_version: "1.0", tools: 14, error: null, oauth: false, needs_key: false }).text).toBe("Connected: s 1.0 · 14 tools");
+    expect(testLine({ ok: false, server_name: null, server_version: null, tools: null, error: "HTTP 401", oauth: false, needs_key: false })).toEqual({ ok: false, text: "HTTP 401" });
+    expect(testLine({ ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true, needs_key: false })).toEqual({ ok: true, text: OAUTH_TEST_TEXT });
   });
 
   it("marks_required_optional_and_formatted_rows", () => {
@@ -320,6 +324,222 @@ describe("nsb-mcp", () => {
     await settle(el);
     expect(calls.find(([c]) => c === "mcp_set_default")![1]).toEqual({ id: "d2", on: true });
     expect(text(el)).toContain("2 MCP servers · 2 default");
+  });
+
+  it("an_oauth_server_shows_connected_and_disconnects", async () => {
+    const oauth: McpEntry = { ...SERVERS[1], auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] }, check: { result: "oauth", checked_ms: Date.now(), detail: null } };
+    let state: "signed_in" | "signed_out" = "signed_in";
+    const calls = stub({
+      mcp_list: () => [SERVERS[0], oauth],
+      mcp_auth_status: () => [{ id: "d2", state, expires_ms: null, error: null }],
+      mcp_sign_out: () => ((state = "signed_out"), { id: "d2", state, expires_ms: null, error: null })
+    });
+    const el = await page();
+    const rows = [...el.shadowRoot!.querySelectorAll("tbody tr")];
+    // A local server has no action; no status chip in the description any more.
+    expect(rows[0].querySelector(".act")).toBeNull();
+    expect(rows[1].querySelector("nsb-chip.auth")).toBeNull();
+    expect(rows[1].querySelector(".act")!.textContent?.replace(/\s+/g, " ").trim()).toBe("ConnectedDisconnect");
+    const btn = rows[1].querySelector<HTMLElement>('nsb-button[label="Disconnect sentry"]')!;
+    btn.click();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "mcp_sign_out").map(([, a]) => a)).toEqual([{ id: "d2" }]);
+    expect(rows[1].querySelector('nsb-button[label="Connect sentry"]')!.textContent?.trim()).toBe("Connect");
+    expect(noticeStore.items.map((n) => n.title)).toEqual(["Disconnected from sentry"]);
+    // Never checked again: the saved check is fresh.
+    expect(calls.map(([c]) => c)).not.toContain("mcp_check");
+  });
+
+  it("connecting_shows_cancel_in_panel_and_page", async () => {
+    const oauth: McpEntry = { ...SERVERS[1], auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] }, check: { result: "oauth", checked_ms: Date.now(), detail: null } };
+    const calls = stub({
+      mcp_list: () => [SERVERS[0], oauth],
+      mcp_auth_status: () => [{ id: "d2", state: "signing_in", expires_ms: null, error: null }],
+      mcp_sign_in_cancel: () => ({ id: "d2", state: "signed_out", expires_ms: null, error: null })
+    });
+    const el = await page();
+    const row = el.shadowRoot!.querySelectorAll("tbody tr")[1];
+    expect(row.querySelector("td.conn .act")!.textContent).toContain("Connecting");
+    const cancel = row.querySelector<HTMLElement>('nsb-button[label="Cancel connecting sentry"]')!;
+    expect(cancel.textContent?.trim()).toBe("Cancel");
+    cancel.click();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "mcp_sign_in_cancel").map(([, a]) => a)).toEqual([{ id: "d2" }]);
+    expect(row.querySelector('nsb-button[label="Connect sentry"]')).not.toBeNull();
+    expect(noticeStore.items).toEqual([]);
+  });
+
+  it("mcp_page_has_a_connection_column", async () => {
+    const oauth: McpEntry = { ...SERVERS[1], auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] }, check: { result: "oauth", checked_ms: Date.now(), detail: null } };
+    stub({ mcp_list: () => [SERVERS[0], oauth], mcp_auth_status: () => [{ id: "d2", state: "signed_out", expires_ms: null, error: null }] });
+    const el = await page();
+    const heads = [...el.shadowRoot!.querySelectorAll("thead th")].map((th) => th.textContent!.trim());
+    expect(heads.slice(1)).toEqual(["Name", "Description", "Transport", "Source", "Default", "Connection", ""]);
+    expect(el.shadowRoot!.querySelectorAll("colgroup col").length).toBe(heads.length);
+    const rows = [...el.shadowRoot!.querySelectorAll("tbody tr")];
+    for (const r of rows) {
+      const cells = r.querySelectorAll("td");
+      expect(cells.length).toBe(heads.length);
+      // Connection is the cell before the actions; the actions are only Edit and Delete.
+      expect(cells[cells.length - 2].classList.contains("conn")).toBe(true);
+      expect(cells[cells.length - 1].querySelector(".act")).toBeNull();
+      expect([...cells[cells.length - 1].querySelectorAll("nsb-icon-button, nsb-button")].map((b) => b.getAttribute("label")!.split(" ")[0])).toEqual(["Edit", "Delete"]);
+    }
+    // A local server's Connection is empty; the remote one's holds its action.
+    expect(rows[0].querySelector("td.conn")!.textContent!.trim()).toBe("");
+    expect(rows[1].querySelector('td.conn nsb-button[label="Connect sentry"]')).not.toBeNull();
+  });
+
+  it("connect_is_off_while_the_sign_in_proxy_is_not_running", async () => {
+    const oauth: McpEntry = { ...SERVERS[1], auth: { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] }, check: { result: "oauth", checked_ms: Date.now(), detail: null } };
+    const calls = stub({
+      mcp_list: () => [SERVERS[0], oauth],
+      mcp_auth_status: () => {
+        throw { code: "Internal", message: "The app's MCP sign-in proxy isn't running" };
+      }
+    });
+    const el = await page();
+    const btn = el.shadowRoot!.querySelectorAll("tbody tr")[1].querySelector<HTMLElement & { disabled: boolean }>('nsb-button[label="Connect sentry"]')!;
+    expect(btn.textContent?.trim()).toBe("Connect");
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute("title")).toBe("The app's MCP sign-in proxy isn't running.");
+    btn.click();
+    await settle(el);
+    expect(calls.map(([c]) => c)).not.toContain("mcp_sign_in");
+  });
+
+  it("a_server_is_checked_once_when_the_page_shows_it_and_check_again_retries", async () => {
+    let answer: unknown = { code: "Conflict", message: "Authorization: its value is missing from the secret store" };
+    const calls = stub({
+      mcp_check: () => {
+        if (typeof answer === "object" && answer !== null && "code" in answer) throw answer;
+        return answer;
+      }
+    });
+    const el = await page();
+    await settle(el);
+    // sentry (remote, never checked) once; github (local) never.
+    expect(calls.filter(([c]) => c === "mcp_check").map(([, a]) => a)).toEqual([{ id: "d2" }]);
+    const row = el.shadowRoot!.querySelectorAll("tbody tr")[1];
+    const note = row.querySelector<HTMLElement>(".act .act-note")!;
+    expect(note.textContent).toBe("Couldn't check");
+    expect(note.getAttribute("title")).toContain("missing from the secret store");
+    // A refusal is not tried again on every read.
+    await el.load();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "mcp_check")).toHaveLength(1);
+    answer = { ...SERVERS[1], check: { result: "none", checked_ms: Date.now(), detail: null } };
+    row.querySelector<HTMLElement>('nsb-button[label="Check sentry again"]')!.click();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "mcp_check")).toHaveLength(2);
+  });
+
+  const confirmButtons = (el: Element) => [...(q(el, "nsb-dialog.confirm")?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim());
+  const deleteHandlers = (running: string[]) => ({
+    mcp_usage: (a: Record<string, unknown>) => (a.id === "d2" ? ["sb-a", "sb-b"] : []),
+    mcp_delete: () => ({ sandboxes_updated: ["sb-a", "sb-b"], sandboxes_unreadable: [] }),
+    sandbox_mcp_get: (a: Record<string, unknown>) => ({ sandbox: a.sandbox, picks: { picked: [], excluded: ["d1"] } }),
+    sandbox_mcp_apply: (a: Record<string, unknown>) => ({ servers: 0, skipped: [], running: running.includes(a.sandbox as string) }),
+    sandbox_action: () => null
+  });
+  const steps = (calls: [string, Record<string, unknown>][]) =>
+    calls.filter(([c]) => c === "mcp_delete" || c.startsWith("sandbox_")).map(([c, a]) => [c, String(a.sandbox ?? a.name ?? (a.ids as string[]).join(",")), a.action ?? ""].filter(Boolean).join(" "));
+
+  it("delete_used_mcp_server_asks_and_restarts_running_sandboxes", async () => {
+    const calls = stub(deleteHandlers(["sb-b"]));
+    const el = await page();
+    await (el as HTMLElement & { requestDelete(s: McpEntry): Promise<void> }).requestDelete(SERVERS[1]);
+    await settle(el);
+    const body = q(el, "nsb-dialog.confirm")!.textContent!;
+    expect(body).toContain("Used by sb-a and sb-b.");
+    expect(body).toContain("running ones restart to drop it");
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete", "Delete and restart"]);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    expect(steps(calls)).toEqual(["mcp_delete d2", "sandbox_mcp_get sb-a", "sandbox_mcp_apply sb-a", "sandbox_mcp_get sb-b", "sandbox_mcp_apply sb-b", "sandbox_action sb-b restart"]);
+    expect(calls.find(([c]) => c === "sandbox_mcp_apply")?.[1]).toEqual({ sandbox: "sb-a", picks: { picked: [], excluded: ["d1"] } });
+    expect(noticeStore.items.map((n) => [n.tone, n.title, n.detail])).toEqual([["success", "sentry deleted", "Restarted sb-b. Applied to sb-a (stopped: loads on next start)."]]);
+  });
+
+  it("a_restart_that_fails_after_a_good_apply_says_it_was_updated", async () => {
+    stub({ ...deleteHandlers(["sb-a", "sb-b"]), sandbox_action: (a) => {
+      if (a.name === "sb-b") throw { code: "Conflict", message: "sb-b is busy" };
+      return null;
+    } });
+    const el = await page();
+    await (el as HTMLElement & { requestDelete(s: McpEntry): Promise<void> }).requestDelete(SERVERS[1]);
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    expect(noticeStore.items).toHaveLength(1);
+    expect(noticeStore.items[0].tone).toBe("error");
+    expect(noticeStore.items[0].title).toBe("sentry deleted; sb-b was updated but could not restart");
+    expect(noticeStore.items[0].detail).toContain("Restarted sb-a.");
+  });
+
+  it("delete_and_restart_keeps_the_dialog_busy_until_done", async () => {
+    let release: () => void = () => undefined;
+    stub({ ...deleteHandlers(["sb-a"]), mcp_usage: () => ["sb-a"], sandbox_action: () => new Promise((r) => (release = () => r(null))) });
+    const el = await page();
+    await (el as HTMLElement & { requestDelete(s: McpEntry): Promise<void> }).requestDelete(SERVERS[1]);
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.confirm")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector(".confirm-status")?.textContent).toBe("Restarting sb-a");
+    release();
+    await settle(el);
+    expect(dialog.open).toBe(false);
+    expect(noticeStore.items.map((n) => n.title)).toEqual(["sentry deleted"]);
+  });
+
+  it("a_usage_that_cant_be_read_says_so_with_the_single_delete", async () => {
+    stub({ mcp_usage: () => {
+      throw { code: "Internal", message: "boom" };
+    } });
+    const el = await page();
+    await (el as HTMLElement & { requestDelete(s: McpEntry): Promise<void> }).requestDelete(SERVERS[1]);
+    await settle(el);
+    expect(q(el, "nsb-dialog.confirm")!.textContent).toContain("The app couldn't tell which sandboxes use it.");
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete"]);
+  });
+
+  it("delete_then_restart_later_marks_sandboxes_pending", async () => {
+    const calls = stub(deleteHandlers(["sb-b"]));
+    const el = await page();
+    await (el as HTMLElement & { requestDelete(s: McpEntry): Promise<void> }).requestDelete(SERVERS[1]);
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "alt" } }));
+    await settle(el);
+    expect(steps(calls)).toEqual(["mcp_delete d2"]);
+    expect(noticeStore.items.map((n) => n.title)).toEqual(["sentry deleted"]);
+    // The panel then counts it as not applied (`pending_ids`: applied, gone from the store; sandbox_mcp.rs `view`).
+    noticeStore.reset();
+    clearIpc();
+    await import("../src/components/nsb-sandbox-mcp");
+    stubIpc({
+      sandbox_mcp_get: () => ({ sandbox: "sb-a", managed: true, supported: true, agent: "claude", effective: [], picks: { picked: [], excluded: [] }, pending_changes: 1, pending_ids: ["d2"], restart_pending: false, yml: [], skipped_ids: [], conflict_ids: [], can_recreate: true }),
+      mcp_list: () => [SERVERS[0]],
+      mcp_auth_status: () => []
+    });
+    const panel = document.createElement("nsb-sandbox-mcp") as HTMLElement & { sandbox: string; updateComplete: Promise<unknown> };
+    panel.sandbox = "sb-a";
+    document.body.append(panel);
+    await settle(panel);
+    expect(panel.shadowRoot!.querySelector(".unapplied")?.textContent).toContain("1 change not applied");
+  });
+
+  it("bulk_delete_and_restart_applies_every_sandbox_once", async () => {
+    const calls = stub({ ...deleteHandlers(["sb-a"]), mcp_usage: () => ["sb-a"] });
+    const el = (await page()) as HTMLElement & { picked: string[]; requestBulkDelete(): Promise<void>; updateComplete: Promise<unknown> };
+    el.picked = ["d1", "d2"];
+    await el.requestBulkDelete();
+    await settle(el);
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete", "Delete and restart"]);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    expect(steps(calls)).toEqual(["mcp_delete d1,d2", "sandbox_mcp_get sb-a", "sandbox_mcp_apply sb-a", "sandbox_action sb-a restart"]);
   });
 
   it("says_what_an_empty_store_is_for", async () => {

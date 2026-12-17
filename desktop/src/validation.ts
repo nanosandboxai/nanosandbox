@@ -198,6 +198,10 @@ export const RULES = {
   skillName: { maxlength: SKILL_NAME_MAX, required: true, validate: skillNameError } satisfies FieldRules,
   /** A skill catalog's Name: 1–64 characters, unique among the catalogs (any case; the store checks). */
   catalogName: { maxlength: CATALOG_NAME_MAX, required: true } satisfies FieldRules,
+  /** A pull request's Title: 1–256 characters (the core refuses a blank one: "Title: Enter a title"). */
+  prTitle: { maxlength: 256, required: true } satisfies FieldRules,
+  /** A pull request's Description: Markdown, at most 64 KiB. */
+  prBody: { maxlength: 65_536 } satisfies FieldRules,
   /** A skill catalog's URL: https://, or http:// to localhost / 127.0.0.1 only. */
   catalogUrl: { kind: "url", required: true, validate: catalogUrlError } satisfies FieldRules,
   /** An MCP server's Name: letters, digits, - and _, 1–64 (a key in the agent's config), unique in the store. */

@@ -7,8 +7,9 @@ import type { SkillEntry } from "./SkillEntry";
  */
 export type SandboxSkillsView = { sandbox: string, 
 /**
- * Created or imported in the app (as `SandboxEnv.managed`): its
- * skills can be changed. Others show `readonly_files`.
+ * Its skills can be changed: created or imported in the app, or any
+ * other sandbox the app can adopt ([`adopt`]). Goose and Aider
+ * sandboxes the app did not create stay read-only.
  */
 managed: boolean, 
 /**
@@ -33,8 +34,9 @@ pending_ids: Array<string>,
  */
 restart_pending: boolean, 
 /**
- * An unmanaged sandbox's skill files under its agent's skills folder
- * in `state/` (names only).
+ * Skill files it has that no store skill made (its sandbox.yml's, the
+ * TUI's or the CLI's; names only): shown with a `sandbox.yml` chip.
+ * Read-only sandboxes list all their skill files here.
  */
 readonly_files: Array<string>, 
 /**

@@ -96,6 +96,10 @@ export class PagesStub {
       }
       case "fs_upload":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], String(args.dest));
+      case "window_zoom":
+        // The core's zoom (macOS Fill); a bar double-click follows the system setting.
+        (window.__NSB_WINDOW_CALLS__ ??= []).push(args.doubleClick ? "window_zoom:bar" : "window_zoom");
+        return null;
       case "fs_upload_workspace":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], "/home/developer/.uploads");
       default: {

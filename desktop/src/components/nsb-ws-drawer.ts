@@ -5,8 +5,8 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { FileDiff } from "../ipc/bindings/FileDiff";
-import { sandboxMcpGet } from "../ipc/mcp";
 import "./nsb-sandbox-mcp";
+import type { NsbSandboxMcp } from "./nsb-sandbox-mcp";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
@@ -14,23 +14,24 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
 import {
   fsUploadWorkspace,
+  onPaneFiles,
   onUpload,
   paneChangedFiles,
   paneDiff,
   paneFileDiff,
   sandboxAction,
-  snapshotList,
   toApiError
 } from "../ipc/client";
 import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, duration } from "../format";
-import { fileSize, percent, uploadBlocked } from "../drawer";
+import { deltaParts, fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/progress";
@@ -43,6 +44,13 @@ import "./nsb-drawer-snapshots";
 import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
 import "./nsb-sandbox-skills";
+import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
+import "./nsb-branch-changes";
+import "./nsb-pr-dialog";
+import { paneBranch } from "../ipc/branch";
+import type { BranchSummary } from "../ipc/bindings/BranchSummary";
+import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
+import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
@@ -51,9 +59,9 @@ export interface ShowDetail {
   error: boolean;
 }
 
-/** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there; Shell focuses the terminal). */
+/** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there). */
 export interface PanelActionDetail {
-  action: "kill" | "shell";
+  action: "kill";
   id: number;
 }
 
@@ -67,11 +75,11 @@ export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 /** Below this panel width the actions bar shows icons only (with tooltips). */
 export const NARROW_PANEL = 300;
 
-/** Shell's tooltip on a headless pane (no exec PTY, so nothing to focus). */
-export const HEADLESS_SHELL = "Headless sandboxes have no shell";
+/** A Folder pane's Changed files with nothing changed since its sandbox started. */
+export const FOLDER_NO_CHANGES = "No changes since the sandbox started.";
 
-/** Which count chip's sheet is open. */
-export type PanelSheet = "env" | "mcp" | "snapshots";
+/** Which sheet is open: Env (the actions bar) or Snapshots (the More menu). */
+export type PanelSheet = "env" | "snapshots";
 
 /** A file's inline preview: loading, its diff, or why it could not be read. */
 type Preview = { kind: "loading" } | { kind: "diff"; diff: FileDiff } | { kind: "error"; text: string };
@@ -103,18 +111,8 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
   }
 }
 
-/** "+18 −2" parts of a changed file (zero sides left out; nothing for a binary). */
-export function deltaParts(f: ChangedFile): { add: string | null; del: string | null } {
-  return {
-    add: f.added !== null && f.added > 0 ? `+${f.added}` : null,
-    del: f.removed !== null && f.removed > 0 ? `−${f.removed}` : null
-  };
-}
+export { deltaParts };
 
-/** How many variables the sandbox gets: the store entries it uses (one per variable). */
-export function envCount(env: SandboxEnv): number {
-  return new Set(env.entries.filter((r) => r.ticked).map((r) => r.variable)).size;
-}
 
 /**
  * The Workspace's sandbox panel (variant C of
@@ -122,28 +120,35 @@ export function envCount(env: SandboxEnv): number {
  * Workspace's splitter), following the focused pane:
  *
  * - **Summary card:** status dot, name, model chip, uptime and More
- *   (`nsb-menu`: Restart, Stop and Kill — both confirmed — Open in
- *   Sandboxes, Copy name); project and branch; CPU and RAM meters from the
- *   `metrics` feed (only with the runtime's `metrics` capability); and the
- *   **Env N**, **MCP N**, **Snapshots N** counts, each opening an
- *   `nsb-sheet` (Env: `nsb-panel-env`, the sandbox picker on what it uses
- *   from the Secrets and Environment stores; MCP: `nsb-sandbox-mcp`, the
- *   MCP picker on its store servers plus its sandbox.yml's read-only rows,
- *   with Apply and the restart dialog; Snapshots: the Sandboxes drawer's
- *   tab).
- * - **Changed files:** `git status` of the pane's project clone with +/−
- *   line counts; a click shows the file's first 40 diff lines inline, a
- *   second hides them. A pane that works directly in its folder (no clone)
- *   has nothing to review: the section says so (and Diff is off).
- * - **MCP servers** (below Skills, sketch 3h): `nsb-sandbox-mcp`, the MCP
- *   picker on the sandbox's store servers and its sandbox.yml's, with the
- *   staged-change bar, Apply and the restart dialog (as the MCP sheet).
- * - **Skills** (below Changed files, sketch 3f / 3g): `nsb-sandbox-skills`,
- *   the skill picker on the sandbox's picks with the staged-change bar,
- *   Apply and the restart dialog (not for a create that failed).
+ *   (`nsb-menu`: Restart, Stop and Kill — both confirmed — Snapshots (the
+ *   Sandboxes drawer's tab in an `nsb-sheet`, with the runtime's
+ *   `snapshots` capability), Open in Sandboxes, Copy name); project and
+ *   branch; CPU and RAM meters from the `metrics` feed (only with the
+ *   runtime's `metrics` capability).
+ * - Three sections that fold (the kit `nsb-disclosure`, each remembered:
+ *   `panel.skills`, `panel.mcp`, `panel.files`), sketch 3f–3h:
+ *   - **Skills:** `nsb-sandbox-skills`, the skill picker on the sandbox's
+ *     picks (not for a create that failed).
+ *   - **MCP servers:** `nsb-sandbox-mcp`, the MCP picker on the sandbox's
+ *     store servers and its sandbox.yml's.
+ *   - **Changed files:** `git status` of the pane's project clone with +/−
+ *     line counts; a click shows the file's first 40 diff lines inline, a
+ *     second hides them. A pane that works directly in its folder (no
+ *     clone) has nothing to review: the section says so (and Diff is off).
+ * - **Changes bar** (above the actions, only when there is something to
+ *   say): Skills and MCP servers stage their ticks (`shared-bar`, each
+ *   reports `nsb-pending`); the bar reads "N changes not applied" with
+ *   what they are ("2 skills, 1 MCP server"), Discard (both sections back
+ *   to what the sandbox has) and Apply (skills, then MCP servers; a
+ *   failure stops there, its section's dialog says why, and what applied
+ *   stays applied). A running sandbox then gets one dialog, "Restart <name>
+ *   to load N changes?" (Later / Restart now); a stopped one a
+ *   notification. Applied but not restarted: "Restart to load changes"
+ *   with Restart.
  * - **Actions bar:** Diff (the workspace output), Upload (into
  *   [`WORKSPACE_UPLOAD_DEST`], the Files tab's upload rules, progress
- *   here), Env (the Env sheet), Shell (focuses the pane's terminal). Under
+ *   here), Env (the Env sheet: `nsb-panel-env`, the sandbox picker on what
+ *   it uses from the Secrets and Environment stores). Under
  *   [`NARROW_PANEL`] px: icons only, with tooltips.
  *
  * Fires `nsb-show` (ShowDetail), `nsb-panel-action` (PanelActionDetail),
@@ -163,13 +168,17 @@ export class NsbWsDrawer extends LitElement {
     filesError: { state: true },
     expanded: { state: true },
     previews: { state: true },
-    mcp: { state: true },
     env: { state: true },
     store: { state: true },
-    snapshots: { state: true },
+    pendings: { state: true },
+    applying: { state: true },
+    restartAsk: { state: true },
     sheet: { state: true },
     confirm: { state: true },
-    upload: { state: true }
+    upload: { state: true },
+    branch: { state: true },
+    screen: { state: true },
+    prOpen: { state: true }
   };
 
   pane: Pane | null = null;
@@ -190,18 +199,28 @@ export class NsbWsDrawer extends LitElement {
   /** The changed file whose preview shows. */
   expanded: string | null = null;
   previews: Map<string, Preview> = new Map();
-  /** The MCP servers the sandbox uses (store servers + its sandbox.yml's; null until read). */
-  mcp: number | null = null;
   /** The sandbox's environment (null until read, or when it cannot be). */
   env: SandboxEnv | null = null;
   store = "encrypted secret store";
-  /** The sandbox's snapshot count (null until read, or without the capability). */
-  snapshots: number | null = null;
+  /** What Skills and MCP servers hold and have not applied (their `nsb-pending`). */
+  pendings: SectionPending[] = [];
+  /** The changes bar's Apply runs. */
+  applying = false;
+  /** The one restart dialog after Apply (for its sandbox). */
+  restartAsk: { sandbox: string; applied: Applied } | null = null;
   sheet: PanelSheet | null = null;
   /** A destructive action waiting for its OK (Stop, a snapshot's Restore or delete). */
   confirm: Confirm | null = null;
   /** The upload this drawer started, while it runs. */
   upload: UploadProgress | null = null;
+  /** A Git repo pane's branch row (null: a Folder pane, no clone, or not read yet). */
+  branch: BranchSummary | null = null;
+  /** The panel's body, or the Changes screen of its branch (sketch 3i). */
+  screen: "panel" | "changes" = "panel";
+  /** The Create PR dialog (sketch 3j) is open. */
+  prOpen = false;
+  /** Bumped by every branch read: an older answer is dropped. */
+  private branchGen = 0;
 
   private loadedFor: number | null = null;
   /** The status of the pane when its env was last read (a change reads it again). */
@@ -209,6 +228,7 @@ export class NsbWsDrawer extends LitElement {
   /** Bumped by every changed-files load: a preview answer from before it is dropped. */
   private filesGen = 0;
   private unlistenUpload: UnlistenFn | null = null;
+  private unlistenFiles: UnlistenFn | null = null;
   /** Progress that arrived before `fs_upload` returned its id (latest per id). */
   private readonly early = new Map<number, UploadProgress>();
   /** An `fs_upload` call is in flight (its id is not known yet). */
@@ -219,12 +239,29 @@ export class NsbWsDrawer extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.listenUploads();
+    void this.listenFiles();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unlistenUpload?.();
     this.unlistenUpload = null;
+    this.unlistenFiles?.();
+    this.unlistenFiles = null;
+  }
+
+  /** Live Changed files: the app reports a changed clone (`files_watch.rs`). */
+  private async listenFiles(): Promise<void> {
+    try {
+      const un = await onPaneFiles((id) => {
+        if (this.pane?.id === id) void this.refreshFiles();
+          void this.loadBranch();
+      });
+      if (this.isConnected) this.unlistenFiles = un;
+      else un();
+    } catch (err) {
+      console.warn(`nanosb: live changed files unavailable: ${toApiError(err).message}`);
+    }
   }
 
   private has(cap: string): boolean {
@@ -305,6 +342,11 @@ export class NsbWsDrawer extends LitElement {
       this.loadedFor = id;
       this.loadedStatus = status;
       this.sheet = null;
+      this.pendings = [];
+      this.restartAsk = null;
+      this.branch = null;
+      this.screen = "panel";
+      this.prOpen = false;
       void this.load();
     } else if (pane && status !== this.loadedStatus) {
       // The same pane started, stopped or was recreated: what Apply and
@@ -323,9 +365,7 @@ export class NsbWsDrawer extends LitElement {
   /** (Re)load everything the panel shows for the focused pane. */
   async load(): Promise<void> {
     const pane = this.pane;
-    this.mcp = null;
     this.env = null;
-    this.snapshots = null;
     if (!pane) {
       this.files = [];
       this.filesError = null;
@@ -338,7 +378,26 @@ export class NsbWsDrawer extends LitElement {
       await this.loadEnv(pane);
       return;
     }
-    await Promise.all([this.loadFiles(), this.loadMcp(pane), this.loadEnv(pane), this.loadSnapshots(pane)]);
+    await Promise.all([this.loadFiles(), this.loadEnv(pane), this.loadBranch()]);
+  }
+
+  /** Read the branch row of a Git repo pane (none for a Folder pane). */
+  async loadBranch(): Promise<void> {
+    const pane = this.pane;
+    const gen = ++this.branchGen;
+    if (!pane || pane.folder) {
+      this.branch = null;
+      return;
+    }
+    const id = pane.id;
+    try {
+      const branch = await paneBranch(id);
+      if (this.still(id) && gen === this.branchGen) this.branch = branch;
+    } catch (err) {
+      // The row is left out; the list below still shows the uncommitted files.
+      console.info(`nanosb: no branch row for pane ${id}: ${toApiError(err).message}`);
+      if (this.still(id) && gen === this.branchGen) this.branch = null;
+    }
   }
 
   /** (Re)load the changed files; open previews are read again when shown. */
@@ -349,24 +408,13 @@ export class NsbWsDrawer extends LitElement {
     this.expanded = null;
     this.previews = new Map();
     this.filesGen++;
-    if (!pane || pane.folder) return;
+    if (!pane) return;
     const id = pane.id;
     try {
       const files = await paneChangedFiles(id);
       if (this.still(id)) this.files = files;
     } catch (err) {
       if (this.still(id)) this.filesError = errorText(err);
-    }
-  }
-
-  /** The MCP count: the store servers it uses (but one its sandbox.yml names) and its sandbox.yml's enabled ones. */
-  private async loadMcp(pane: Pane): Promise<void> {
-    try {
-      const v = await sandboxMcpGet(pane.sandbox);
-      const used = v.effective.filter((e) => !v.conflict_ids.includes(e.id)).length;
-      if (this.still(pane.id)) this.mcp = used + v.yml.filter((y) => y.enabled).length;
-    } catch (err) {
-      console.info(`nanosb: no MCP servers for pane ${pane.id}: ${toApiError(err).message}`);
     }
   }
 
@@ -377,22 +425,44 @@ export class NsbWsDrawer extends LitElement {
       this.env = env;
       if (secrets) this.store = secrets.store;
     } catch (err) {
-      // The Env chip then shows no count; its sheet says why.
+      // The Env sheet says why.
       console.info(`nanosb: no environment for ${pane.sandbox}: ${toApiError(err).message}`);
     }
   }
 
-  private async loadSnapshots(pane: Pane): Promise<void> {
-    if (!this.has("snapshots")) return;
+  // ── changed files ───────────────────────────────────────────────────────
+
+  /**
+   * Read the changed files again in place (the clone changed): the list is
+   * replaced without a reset, an open preview stays open and is read again
+   * (it closes when its file is no longer listed); a failure keeps the list.
+   */
+  async refreshFiles(): Promise<void> {
+    const pane = this.pane;
+    if (!pane) return;
+    const id = pane.id;
+    const gen = ++this.filesGen;
+    const current = () => this.still(id) && this.filesGen === gen;
     try {
-      const rows = await snapshotList(pane.sandbox);
-      if (this.still(pane.id)) this.snapshots = rows.length;
+      const files = await paneChangedFiles(id);
+      if (!current()) return;
+      this.files = files;
+      this.filesError = null;
+      const open = this.expanded;
+      // The open preview stays as it was until its new diff arrives (no "Loading…" flash).
+      const shown = open === null ? undefined : this.previews.get(open);
+      this.previews = open !== null && shown ? new Map([[open, shown]]) : new Map();
+      if (open === null) return;
+      if (!files.some((f) => f.path === open)) {
+        this.expanded = null;
+        return;
+      }
+      const diff = await paneFileDiff(id, open);
+      if (current() && this.expanded === open) this.setPreview(open, { kind: "diff", diff });
     } catch (err) {
-      console.info(`nanosb: no snapshots for ${pane.sandbox}: ${toApiError(err).message}`);
+      console.info(`nanosb: changed files of pane ${id} not read again: ${toApiError(err).message}`);
     }
   }
-
-  // ── changed files ───────────────────────────────────────────────────────
 
   /** Show `path`'s inline diff preview; a second click hides it. */
   async toggle(path: string): Promise<void> {
@@ -466,6 +536,9 @@ export class NsbWsDrawer extends LitElement {
       case "kill":
         this.emit("kill", pane.id);
         return;
+      case "snapshots":
+        this.sheet = "snapshots";
+        return;
       case "sandboxes":
         this.dispatchEvent(new CustomEvent<string>("nsb-open-sandbox", { detail: name, bubbles: true, composed: true }));
         return;
@@ -498,12 +571,85 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private closeSheet(): void {
-    const was = this.sheet;
     this.sheet = null;
-    // Snapshots may have been taken or deleted in the sheet.
-    if (was === "snapshots" && this.pane) void this.loadSnapshots(this.pane);
-    // MCP servers may have been applied in the sheet.
-    if (was === "mcp" && this.pane) void this.loadMcp(this.pane);
+  }
+
+  // ── changes bar ─────────────────────────────────────────────────────────
+
+  private onPending(e: CustomEvent<SectionPending>): void {
+    const p = e.detail;
+    this.pendings = [...this.pendings.filter((x) => x.kind !== p.kind), p];
+  }
+
+  private sections(): { skills: NsbSandboxSkills | null; mcp: NsbSandboxMcp | null } {
+    return {
+      skills: this.renderRoot.querySelector<NsbSandboxSkills>("nsb-sandbox-skills.skills"),
+      mcp: this.renderRoot.querySelector<NsbSandboxMcp>("nsb-sandbox-mcp.mcp")
+    };
+  }
+
+  /** Discard: both sections back to what the sandbox has. */
+  discardChanges(): void {
+    const { skills, mcp } = this.sections();
+    skills?.discardStaged();
+    mcp?.discardStaged();
+  }
+
+  /**
+   * Apply: skills, then MCP servers. A failure stops there (its section's
+   * dialog says why; what applied stays applied). A running sandbox then
+   * gets one restart dialog, a stopped one a notification.
+   */
+  async applyChanges(): Promise<void> {
+    const pane = this.pane;
+    if (!pane || this.applying) return;
+    const sandbox = pane.sandbox;
+    const { skills, mcp } = this.sections();
+    const applied: Applied = {};
+    let running = false;
+    let failed = false;
+    this.applying = true;
+    try {
+      for (const [kind, el] of [
+        ["skills", skills],
+        ["mcp", mcp]
+      ] as const) {
+        if (!el || el.pending().count === 0) continue;
+        const r = await el.applyStaged();
+        if (!r) {
+          failed = true;
+          break;
+        }
+        applied[kind] = r.n;
+        running = running || r.running;
+      }
+    } finally {
+      this.applying = false;
+    }
+    if (Object.keys(applied).length === 0) return;
+    if (!running) notify({ tone: "success", title: savedTitle(applied), detail: sandbox, source: "workspace-drawer" });
+    // A failure's dialog is open: no second one; the bar says Restart to load changes.
+    else if (failed) return;
+    else if (this.pane?.sandbox === sandbox) this.restartAsk = { sandbox, applied };
+    // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
+    else notify({ tone: "info", title: `Changes applied to ${sandbox}`, detail: RESTART_TO_LOAD, source: "workspace-drawer" });
+  }
+
+  /** The sandbox's restart (as More → Restart): it loads what was applied. */
+  async restartFor(sandbox: string): Promise<void> {
+    try {
+      await sandboxAction(sandbox, "restart");
+      notify({ tone: "info", title: `Restarting ${sandbox}`, source: "workspace-drawer" });
+    } catch (err) {
+      notifyError(`Could not restart ${sandbox}`, err, { source: "workspace-drawer" });
+    }
+  }
+
+  private restartClosed(value: string): void {
+    const ask = this.restartAsk;
+    this.restartAsk = null;
+    // Later, Esc or the scrim: it keeps running; the bar says Restart to load changes.
+    if (ask && value === "restart") void this.restartFor(ask.sandbox);
   }
 
   // ── render ──────────────────────────────────────────────────────────────
@@ -521,6 +667,7 @@ export class NsbWsDrawer extends LitElement {
       { value: "stop", label: "Stop", icon: kitIcon("stop"), disabled: !running },
       { value: "kill", label: "Kill", icon: kitIcon("x"), danger: true },
       { separator: true },
+      ...(this.has("snapshots") ? [{ value: "snapshots", label: "Snapshots", icon: kitIcon("snapshot") }] : []),
       { value: "sandboxes", label: "Open in Sandboxes", icon: kitIcon("open") },
       { value: "copy", label: "Copy name", icon: kitIcon("copy") }
     ];
@@ -545,10 +692,6 @@ export class NsbWsDrawer extends LitElement {
     </div>`;
   }
 
-  private renderCount(sheet: PanelSheet, label: string, n: number | null) {
-    return html`<nsb-chip class="count" interactive haspopup="dialog" @click=${() => (this.sheet = sheet)}>${n === null ? label : `${label} ${n}`}</nsb-chip>`;
-  }
-
   private renderSummary(pane: Pane) {
     const name = pane.display_name ?? pane.agent ?? pane.sandbox;
     const up = this.uptime();
@@ -570,10 +713,6 @@ export class NsbWsDrawer extends LitElement {
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
       </div>
       ${this.renderMeters()}
-      <div class="counts">
-        ${this.renderCount("env", "Env", this.env ? envCount(this.env) : null)} ${this.renderCount("mcp", "MCP", this.mcp)}
-        ${this.has("snapshots") ? this.renderCount("snapshots", "Snapshots", this.snapshots) : nothing}
-      </div>
     </section>`;
   }
 
@@ -582,6 +721,7 @@ export class NsbWsDrawer extends LitElement {
     if (!p || p.kind === "loading") return html`<div class="diffprev" role="status"><div class="h">Loading…</div></div>`;
     if (p.kind === "error") return html`<div class="diffprev"><div class="m">${p.text}</div></div>`;
     const d = p.diff;
+    if (d.note) return html`<div class="diffprev"><div class="h">${d.note}</div></div>`;
     if (d.folder) return html`<div class="diffprev"><div class="h">Folder: no preview.</div></div>`;
     if (d.binary) return html`<div class="diffprev"><div class="h">Binary file: no preview.</div></div>`;
     if (d.lines.length === 0) return html`<div class="diffprev"><div class="h">No line changes.</div></div>`;
@@ -591,11 +731,27 @@ export class NsbWsDrawer extends LitElement {
     </div>`;
   }
 
+  /** The branch row above the uncommitted files (sketch 3f): a click opens the Changes screen. */
+  private renderBranchRow() {
+    const b = this.branch;
+    if (!b) return nothing;
+    const add = b.added > 0 ? `+${b.added}` : null;
+    const del = b.removed > 0 ? `−${b.removed}` : null;
+    return html`<div class="brow">
+      <button class="bmain" title="Show all changes on ${b.branch}" @click=${() => (this.screen = "changes")}>
+        <nsb-chip tone="info">⎇ ${b.branch}</nsb-chip>
+        <span class="to">→ ${b.base_name}</span>
+        <span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>
+      </button>
+      <nsb-button size="sm" title="Push ${b.branch} and open a pull request" @click=${() => (this.prOpen = true)}>${kitIcon("pr", "icon")}Create PR</nsb-button>
+    </div>`;
+  }
+
   private renderFiles() {
-    if (this.pane?.folder) return html`<p class="note folder">Works directly in the folder: nothing to review.</p>`;
     if (this.filesError) return html`<p class="note">${this.filesError}</p>`;
-    if (this.files.length === 0) return html`<p class="note">No changes.</p>`;
-    return html`<div class="list">
+    // A Folder pane lists what changed in the folder since its sandbox started (`folder_changes.rs`).
+    if (this.files.length === 0) return html`${this.renderBranchRow()}<p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p>`;
+    return html`${this.renderBranchRow()}<div class="list">
       ${this.files.map((f) => {
         const open = this.expanded === f.path;
         const { add, del } = deltaParts(f);
@@ -636,9 +792,6 @@ export class NsbWsDrawer extends LitElement {
         : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
       ${this.renderAction("upload", "Upload", blocked ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || blocked !== null)}
       ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
-      ${pane.mode === "Headless"
-        ? this.renderAction("term", "Shell", HEADLESS_SHELL, () => undefined, true)
-        : this.renderAction("term", "Shell", "Focus this sandbox's terminal", () => this.emit("shell", pane.id))}
     </div>`;
   }
 
@@ -662,11 +815,6 @@ export class NsbWsDrawer extends LitElement {
             : html`<p class="note">This sandbox's environment could not be read.</p>`
           : nothing}
       </nsb-sheet>
-      <nsb-sheet class="mcp-sheet" heading="MCP servers" sub="${pane.sandbox} · changes apply after a restart" .open=${s === "mcp"} @close=${() => this.closeSheet()}>
-        ${createFailed(pane)
-          ? html`<p class="note">This sandbox was not created.</p>`
-          : html`<nsb-sandbox-mcp variant="drawer" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${s === "mcp"}></nsb-sandbox-mcp>`}
-      </nsb-sheet>
       ${this.has("snapshots")
         ? html`<nsb-sheet class="snapshots" heading="Snapshots" sub=${pane.sandbox} .open=${s === "snapshots"} @close=${() => this.closeSheet()}>
             ${s !== "snapshots"
@@ -681,6 +829,36 @@ export class NsbWsDrawer extends LitElement {
                 : html`<p class="note" role="status">Loading…</p>`}
           </nsb-sheet>`
         : nothing}`;
+  }
+
+  private renderChanges(pane: Pane) {
+    const b = changesBar(pane.sandbox, this.pendings);
+    if (b.state === "none") return nothing;
+    if (b.state === "restart") {
+      return html`<div class="changes restart-line" role="status">
+        ${barIcon("dot")}<span class="msg">${RESTART_TO_LOAD}</span>
+        <nsb-button size="sm" variant="tonal" ?disabled=${b.busy || this.applying} @click=${() => void this.restartFor(pane.sandbox)}>Restart</nsb-button>
+      </div>`;
+    }
+    return html`<div class="changes unapplied" role="status">
+      ${barIcon("dot")}<span class="msg">${unappliedText(b.count)}<span class="k">${b.detail}</span></span>
+      <nsb-button size="sm" variant="ghost" ?disabled=${!b.canDiscard || b.busy || this.applying} @click=${() => this.discardChanges()}>Discard</nsb-button>
+      <nsb-button size="sm" variant="filled" ?loading=${this.applying} ?disabled=${b.busy || this.applying} @click=${() => void this.applyChanges()}>Apply</nsb-button>
+    </div>`;
+  }
+
+  private renderRestart() {
+    const ask = this.restartAsk;
+    return html`<nsb-dialog
+      class="restart"
+      heading=${ask ? changesRestartTitle(ask.sandbox, ask.applied) : ""}
+      .open=${ask !== null}
+      @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
+    >
+      ${RESTART_BODY}
+      <nsb-button slot="actions" data-close="later">Later</nsb-button>
+      <nsb-button slot="actions" variant="filled" data-close="restart">Restart now</nsb-button>
+    </nsb-dialog>`;
   }
 
   private renderConfirm() {
@@ -703,18 +881,36 @@ export class NsbWsDrawer extends LitElement {
     if (!pane) return html`<p class="note empty">Focus a pane to see its sandbox.</p>`;
     return html`
       ${this.renderSummary(pane)}
-      <div class="body">
+      ${this.screen === "changes" && this.branch
+        ? html`<nsb-branch-changes
+            .paneId=${pane.id}
+            @nsb-back=${() => (this.screen = "panel")}
+            @nsb-create-pr=${() => (this.prOpen = true)}
+          ></nsb-branch-changes>`
+        : nothing}
+      <!-- Hidden, not removed, on the Changes screen: staged ticks in Skills and MCP servers stay. -->
+      <div class="body" ?hidden=${this.screen === "changes" && this.branch !== null} @nsb-pending=${(e: CustomEvent<SectionPending>) => this.onPending(e)}>
+        ${createFailed(pane)
+          ? nothing
+          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>
+              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
         <section class="files" aria-label="Changed files">
-          <div class="secthd">
-            <span class="cap">Changed files</span>${pane.folder ? nothing : html`<span class="n">${this.files.length}</span>
-                  <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>`}
-          </div>
-          ${this.renderFiles()}
+          <nsb-disclosure heading="Changed files" .count=${this.files.length} persist="panel.files">
+            <nsb-icon-button slot="actions" label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>
+            ${this.renderFiles()}
+          </nsb-disclosure>
         </section>
-        ${createFailed(pane) ? nothing : html`<nsb-sandbox-skills class="skills" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>`}
-        ${createFailed(pane) ? nothing : html`<nsb-sandbox-mcp class="mcp" variant="panel" .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
       </div>
-      ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
+      ${this.renderChanges(pane)} ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
+      ${this.renderRestart()}
+      ${this.branch
+        ? html`<nsb-pr-dialog
+            .paneId=${pane.id}
+            .open=${this.prOpen}
+            @nsb-pr-closed=${() => (this.prOpen = false)}
+            @nsb-pr-created=${() => void this.loadBranch()}
+          ></nsb-pr-dialog>`
+        : nothing}
     `;
   }
 }

@@ -9,6 +9,7 @@ import type { CatalogList } from "../ipc/bindings/CatalogList";
 import type { CatalogSourceEntry } from "../ipc/bindings/CatalogSourceEntry";
 import type { ImportCandidate } from "../ipc/bindings/ImportCandidate";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
+import { IN_THIS_SANDBOX, NAME_SET_BY_YML } from "../skill-picks";
 import { SKILLS_SOURCE, addItem, addLabel, addNotice, catalogKey, fileKey, installedKey, offlineNote } from "../skills";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
@@ -31,7 +32,7 @@ export type AddSheetTab = "installed" | "catalog" | "import";
  * `"sandbox"` (the skill picker): adds to the store if needed, and the
  * picker picks every skill it answers for its sandbox (staged, not
  * applied); a skill the store has can be ticked too (Installed tab, or its
- * catalog row). Both go through the same {@link NsbSkillAddSheet.submit}.
+ * catalog row) unless the sandbox has it (`inSandbox`: "In this sandbox"). Both go through the same {@link NsbSkillAddSheet.submit}.
  */
 export type AddSheetMode = "store" | "sandbox";
 
@@ -77,6 +78,8 @@ function picked(v: unknown): string | null {
 export class NsbSkillAddSheet extends LitElement {
   static properties = {
     mode: {},
+    inSandbox: { attribute: false },
+    nameTaken: { attribute: false },
     open: { state: true },
     tab: { state: true },
     query: { state: true },
@@ -92,6 +95,10 @@ export class NsbSkillAddSheet extends LitElement {
   };
 
   mode: AddSheetMode = "store";
+  /** Sandbox mode: the ids the sandbox has already (their rows say "In this sandbox", no tick). */
+  inSandbox: string[] = [];
+  /** Sandbox mode: ids whose name the sandbox's sandbox.yml uses (no tick: Apply would overwrite its own). */
+  nameTaken: string[] = [];
   open = false;
   tab: AddSheetTab = "catalog";
   /** The search box (all tabs). */
@@ -182,13 +189,13 @@ export class NsbSkillAddSheet extends LitElement {
     `
   ];
 
-  /** Open on the Catalog tab with nothing ticked, and read the store, the catalog and its sources. */
-  async show(): Promise<void> {
+  /** Open on `tab` (default Catalog) with nothing ticked, and read the store, the catalog and its sources. */
+  async show(tab: AddSheetTab = "catalog"): Promise<void> {
     this.checked = [];
     this.query = "";
     this.sourceFilter = "";
     this.candidates = [];
-    this.tab = "catalog";
+    this.tab = tab;
     this.open = true;
     await this.load();
   }
@@ -215,10 +222,15 @@ export class NsbSkillAddSheet extends LitElement {
     return q === "" || name.toLowerCase().includes(q) || description.toLowerCase().includes(q);
   }
 
-  /** In `store` mode a stored skill is already there: no tick (in `sandbox` mode it can be picked). */
+  /** Why a stored skill has no tick: in `store` mode it is there already; in `sandbox` mode only when the sandbox has it. */
+  private storedBlock(id: string): { blocked?: string } {
+    if (this.mode === "store") return { blocked: "Installed" };
+    if (this.inSandbox.includes(id)) return { blocked: IN_THIS_SANDBOX };
+    return this.nameTaken.includes(id) ? { blocked: NAME_SET_BY_YML } : {};
+  }
+
   private installedRows(): Row[] {
-    const stored = this.mode === "store";
-    return this.installed.map((s) => ({ key: installedKey(s.id), name: s.name, description: s.description, ...(stored ? { blocked: "Installed" } : {}) }));
+    return this.installed.map((s) => ({ key: installedKey(s.id), name: s.name, description: s.description, ...this.storedBlock(s.id) }));
   }
 
   private catalogRows(): Row[] {
@@ -230,7 +242,7 @@ export class NsbSkillAddSheet extends LitElement {
         const row = { name: i.name, description: i.description, source: i.source_name };
         if (i.installed_id === null) return { ...row, key: catalogKey(i) };
         // Stored already: the store row (sandbox mode picks it; its tick is shared with the Installed tab).
-        return this.mode === "store" ? { ...row, key: catalogKey(i), blocked: "Installed" } : { ...row, key: installedKey(i.installed_id) };
+        return this.mode === "store" ? { ...row, key: catalogKey(i), blocked: "Installed" } : { ...row, key: installedKey(i.installed_id), ...this.storedBlock(i.installed_id) };
       });
   }
 

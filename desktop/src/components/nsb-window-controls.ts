@@ -1,6 +1,7 @@
-import { LitElement, css, html, svg } from "lit";
+import { LitElement, css, html, nothing, svg } from "lit";
 import { boxSizing } from "../styles/shared";
 import { windowAction } from "../window";
+import { call } from "../ipc/client";
 
 /** How long a press on zoom must last to toggle full screen instead. */
 export const LONG_PRESS_MS = 500;
@@ -18,11 +19,21 @@ const GLYPHS = {
  * not hovered, traffic-light colours with their glyphs (×, −, ⤢) when it is,
  * dimmed while the window is unfocused. Zoom toggles maximised; ⌥-click or a
  * long press on it toggles full screen.
+ *
+ * On macOS the window has the system's own traffic lights in its overlay
+ * title bar (`window_native_controls`, `tauri.macos.conf.json`
+ * `trafficLightPosition`): this element then draws nothing and keeps their
+ * space (`native`), so macOS's zoom, Fill, tiling and full screen work as in
+ * any Mac app.
  */
 export class NsbWindowControls extends LitElement {
   static properties = {
-    focused: { type: Boolean, reflect: true }
+    focused: { type: Boolean, reflect: true },
+    native: { type: Boolean, reflect: true }
   };
+
+  /** The system draws the controls (macOS): only their space is kept. */
+  native = false;
 
   /** The window has keyboard focus (unfocused → dimmed dots). */
   focused = true;
@@ -40,6 +51,11 @@ export class NsbWindowControls extends LitElement {
       gap: 8px;
       padding: 0 4px;
       flex: none;
+    }
+    /* The native traffic lights' space (three 12 px buttons 8 px apart, as the dots). */
+    :host([native]) {
+      width: 60px;
+      height: 14px;
     }
     button {
       width: 12px;
@@ -94,6 +110,10 @@ export class NsbWindowControls extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.focused = document.hasFocus();
+    void call<boolean>("window_native_controls").then(
+      (native) => (this.native = native),
+      () => (this.native = false)
+    );
     window.addEventListener("focus", this.onFocusChange);
     window.addEventListener("blur", this.onFocusChange);
   }
@@ -132,6 +152,7 @@ export class NsbWindowControls extends LitElement {
   }
 
   render() {
+    if (this.native) return nothing;
     return html`<button class="close" title="Close window" aria-label="Close window" @click=${() => void windowAction("close")}>
         <svg viewBox="0 0 12 12" aria-hidden="true">${GLYPHS.close}</svg></button
       ><button class="minimize" title="Minimise" aria-label="Minimise window" @click=${() => void windowAction("minimize")}>

@@ -180,8 +180,11 @@ describe("data-driven keymap", () => {
     expect(refusal("Meta+Ctrl+KeyF", true)).toBe("Owned by the macOS menu (View → Toggle Full Screen)");
     expect(refusal("Ctrl+KeyQ", false)).toBe("Quits the app on every platform");
     expect(refusal("Meta+KeyM", false)).toBe("");
-    expect(lockedKeys(true).map((l) => l.binding)).toEqual(["Meta+KeyQ", "Meta+KeyM", "Meta+Ctrl+KeyF", "Slash"]);
-    expect(lockedKeys(false).map((l) => l.binding)).toEqual(["Ctrl+KeyQ", "Slash"]);
+    expect(lockedKeys(true).map((l) => l.binding)).toEqual(["Meta+KeyQ", "Meta+KeyM", "Meta+Ctrl+KeyF", "Slash", "Meta+Period"]);
+    expect(lockedKeys(false).map((l) => l.binding)).toEqual(["Ctrl+KeyQ", "Slash", "Ctrl+Shift+Period"]);
+    // The Sandboxes drawer's ••• key can't be given to another action.
+    expect(refusal("Meta+Period", true)).toBe("Opens the Sandboxes drawer's ••• menu");
+    expect(refusal("Ctrl+Shift+Period", false)).toBe("Opens the Sandboxes drawer's ••• menu");
     expect(lockedKeys(true)[1]?.reason).toMatch(/^Owned by the macOS menu/);
   });
 

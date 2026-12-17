@@ -35,7 +35,7 @@ import {
   visibleSteps,
   WAITING_STEP as WAITING
 } from "../panes";
-import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
+import { barIcon, barIconStyles, iconButtonStyles, kitIcon } from "./icons";
 import type { AgentStateDetail, NsbTerminal } from "./nsb-terminal";
 import { agentWaitSteps, type AgentWait } from "../agent-ready";
 import type { NsbLogView } from "./nsb-log-view";
@@ -283,6 +283,10 @@ export class NsbPane extends LitElement {
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
     }
     .menu button {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
       text-align: left;
       padding: 5px 8px;
       border-radius: 4px;
@@ -294,6 +298,13 @@ export class NsbPane extends LitElement {
     }
     .menu button.danger {
       color: var(--err);
+    }
+    .menu button .i {
+      flex: none;
+      color: var(--text-muted);
+    }
+    .menu button.danger .i {
+      color: currentColor;
     }
     .body {
       flex: 1;
@@ -812,9 +823,9 @@ export class NsbPane extends LitElement {
   /** The stopped pane's Start menu: what Start does, a new conversation, or one to choose. */
   private startItems(): MenuItem[] {
     return [
-      { value: "continue", label: "Continue last conversation" },
-      { value: "new", label: "New conversation" },
-      { value: "choose", label: "Choose conversation" }
+      { value: "continue", label: "Continue last conversation", icon: kitIcon("play") },
+      { value: "new", label: "New conversation", icon: kitIcon("plus") },
+      { value: "choose", label: "Choose conversation", icon: kitIcon("chat") }
     ];
   }
 
@@ -889,20 +900,20 @@ export class NsbPane extends LitElement {
     return html`<div class="menu" role="menu">
       ${stopped
         ? pane !== null && canStart(pane)
-          ? html`<button role="menuitem" @click=${() => void this.start()}>Start</button>`
+          ? html`<button role="menuitem" @click=${() => void this.start()}>${barIcon("play")}Start</button>`
           : nothing
         : failed || settling
           ? nothing
           : html`<button role="menuitem" @click=${() => {
                 this.menuOpen = false;
                 void this.reconnect();
-              }}>Reconnect</button>
+              }}>${barIcon("refresh")}Reconnect</button>
               ${pane !== null && continuesConversation(pane)
-                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>New conversation</button>
-                    <button role="menuitem" @click=${() => this.openConversations()}>Conversations</button>`
+                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>${barIcon("plus")}New conversation</button>
+                    <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Conversations</button>`
                 : nothing}`}
-      <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
-      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
+      <button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>
+      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>
     </div>`;
   }
 

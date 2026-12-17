@@ -11,6 +11,7 @@ import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/tooltip";
 import { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { NsbSelect } from "@nanosandbox/ui/select";
+import type { ProjectSetup } from "../ipc/bindings/ProjectSetup";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
@@ -19,8 +20,7 @@ import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
-import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
-import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
+import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectSetupGet, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
 import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
@@ -35,6 +35,10 @@ import "./nsb-mcp-picker";
 import { mcpList } from "../ipc/mcp";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import { NO_MCP_TEXT, agentHasMcp } from "../mcp";
+import { effectiveMcpIds } from "../mcp-picks";
+import { connectNotice } from "../mcp-check";
+import { MCP_CHANGED_EVENT, type McpChangedDetail } from "../mcp-sync";
+import { notify } from "../notices";
 import { skillsList } from "../ipc/skills";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
 import { UNSUPPORTED_AGENT, skillsSupported } from "../skill-picks";
@@ -62,6 +66,8 @@ import {
   permissionOptions,
   resourcesSummary,
   projectIsGit,
+  projectName,
+  setupHelp,
   projectModes,
   timeoutFromSecs,
   timeoutToSecs,
@@ -104,12 +110,14 @@ export interface CreatedDetail {
  * Create sends its picks as `skills` (an oh-my agent can't use skills: a
  * note, the boxes off). MCP servers, after it, is the MCP picker
  * (`nsb-mcp-picker`): Create sends its picks as `mcp` (Aider and the oh-my
- * agents can't use MCP servers: a note, the boxes off).
+ * agents can't use MCP servers: a note, the boxes off). Ticking a remote
+ * server checks it at once (its row then ends in Connect or Add token);
+ * Create never waits for a check, and afterwards one notification names
+ * the servers still waiting for the user.
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
-    importing: { state: true },
     catalog: { attribute: false },
     recent: { attribute: false },
     initial: { attribute: false },
@@ -135,6 +143,7 @@ export class NsbNewAgent extends LitElement {
     envRows: { state: true },
     skills: { state: true },
     mcpServers: { state: true },
+    setupFrom: { state: true },
     files: { state: true }
   };
 
@@ -199,6 +208,12 @@ export class NsbNewAgent extends LitElement {
   mcpServers: McpEntry[] = [];
   private envStore = "encrypted secret store";
 
+  /** The project whose last sandbox's setup ticked the pickers (its folder name), or null. */
+  setupFrom: string | null = null;
+  /** A picker was ticked by hand (or prefilled): a project's saved setup no longer replaces it. */
+  private picksTouched = false;
+  private setupSeq = 0;
+
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
   private modeTouched = false;
   /** vCPUs / memory typed in this sheet: an agent switch keeps them (untouched ones follow the agent). */
@@ -214,24 +229,17 @@ export class NsbNewAgent extends LitElement {
   /** How long the sheet waits for `agent_check` before Create goes ahead without it. */
   static checkTimeoutMs = 10_000;
 
-  /** The launch Keychain import still runs: a saved key may not show as found yet. */
-  importing = false;
-  private stopWatch: (() => void) | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
+    window.addEventListener(MCP_CHANGED_EVENT, this.onMcpChanged);
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
     void this.loadStores();
     void this.loadSkills();
     void this.loadMcp();
     void this.loadFiles();
-    this.stopWatch = watchKeychainImport((importing) => {
-      this.importing = importing;
-      // The import ended: provider status changed, read it again.
-      if (!importing) void this.loadCatalog();
-    });
   }
 
   /** Read both stores for the picker (also after its dialog added an entry). */
@@ -261,6 +269,19 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
+  /** The MCP store changed (a server's check came back, a sign-in turned on): read it again. */
+  private readonly onMcpChanged = (e: Event): void => {
+    if ((e as CustomEvent<McpChangedDetail>).detail.sandbox === null) void this.loadMcp();
+  };
+
+  /** After Create: one notification when MCP servers it uses still need the user (Connect, Add token). */
+  private tellWhatMcpNeeds(req: NewAgentReq): void {
+    if (!agentHasMcp(req.agent)) return;
+    const used = effectiveMcpIds(this.mcpServers, req.mcp);
+    const notice = connectNotice(req.name ?? `The new ${req.agent} sandbox`, this.mcpServers.filter((s) => used.has(s.id)));
+    if (notice) notify(notice);
+  }
+
   /** Read the MCP store for the MCP servers group (also after its Add servers sheet added some). */
   private async loadMcp(): Promise<void> {
     try {
@@ -281,6 +302,7 @@ export class NsbNewAgent extends LitElement {
       ?disabled=${!supported}
       @change=${(e: CustomEvent<EntryPicks>) => {
         if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.picksTouched = true;
         this.set({ mcp: e.detail });
       }}
       @nsb-mcp-added=${() => void this.loadMcp()}
@@ -297,6 +319,7 @@ export class NsbNewAgent extends LitElement {
       ?disabled=${!supported}
       @change=${(e: CustomEvent<EntryPicks>) => {
         if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.picksTouched = true;
         this.set({ skills: e.detail });
       }}
       @nsb-skills-added=${() => void this.loadSkills()}
@@ -337,6 +360,7 @@ export class NsbNewAgent extends LitElement {
       @change=${(e: CustomEvent<EntryPicks>) => {
         // Only the picker's own change carries picks (a kit control's composed change does not).
         if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.picksTouched = true;
         this.set({ picks: e.detail });
       }}
       @nsb-store-saved=${() => void this.loadStores()}
@@ -348,8 +372,7 @@ export class NsbNewAgent extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
-    this.stopWatch?.();
-    this.stopWatch = null;
+    window.removeEventListener(MCP_CHANGED_EVENT, this.onMcpChanged);
     if (this.checkTimer !== null) clearTimeout(this.checkTimer);
     this.checkTimer = null;
   }
@@ -524,7 +547,10 @@ export class NsbNewAgent extends LitElement {
         // A Conflict here is the app's own sentence ("Can't be expressed as a single /add line: …").
         this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${errorText(e)}`;
       });
-    if (!patch || "project" in patch) void this.loadProjectInfo();
+    if (!patch || "project" in patch) {
+      void this.loadProjectInfo();
+      void this.loadSetup();
+    }
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
     this.scheduleCheck();
   }
@@ -574,6 +600,34 @@ export class NsbNewAgent extends LitElement {
         this.checking = false;
       }
       console.warn(`nanosb: agent_check failed: ${toApiError(err).message}`);
+    }
+  }
+
+  /**
+   * Tick the Skills, MCP servers and Secrets & variables pickers as the
+   * project's last sandbox had them (`project_setup_get`), until one is
+   * ticked by hand; a project with none goes back to the store defaults.
+   */
+  private async loadSetup(): Promise<void> {
+    const seq = ++this.setupSeq;
+    const i = this.initial;
+    if (this.picksTouched || i.skills !== undefined || i.mcp !== undefined || i.picks !== undefined) return;
+    const project = this.req.project;
+    let setup: ProjectSetup | null = null;
+    try {
+      setup = project ? await projectSetupGet(project) : null;
+    } catch (err) {
+      console.warn(`nanosb: could not read the project's setup: ${toApiError(err).message}`);
+    }
+    if (seq !== this.setupSeq || this.picksTouched) return;
+    if (setup) {
+      const picks = this.envRows.length > 0 ? knownPicks(this.envRows, setup.picks) : setup.picks;
+      this.setupFrom = projectName(project ?? "");
+      this.set({ skills: setup.skills, mcp: setup.mcp, picks });
+    } else if (this.setupFrom !== null) {
+      this.setupFrom = null;
+      const none = { picked: [], excluded: [] };
+      this.set({ skills: none, mcp: none, picks: none });
     }
   }
 
@@ -742,7 +796,10 @@ export class NsbNewAgent extends LitElement {
     this.busy = true;
     this.error = null;
     try {
-      const paneId = await agentCreate(this.req);
+      const req = this.req;
+      const paneId = await agentCreate(req);
+      // Never waits for a server's check: what is known now.
+      this.tellWhatMcpNeeds(req);
       this.dispatchEvent(new CustomEvent<CreatedDetail>("nsb-created", { detail: { paneId }, bubbles: true, composed: true }));
     } catch (err) {
       this.error = errorText(err);
@@ -782,9 +839,8 @@ export class NsbNewAgent extends LitElement {
    */
   private renderCredentials() {
     const state = credentialState(this.check.credentials, this.checking);
-    const importing = this.importing ? html`<div class="importing" role="status">${IMPORTING_TEXT}</div>` : nothing;
     const open = html`<nsb-button size="sm" variant="outline" @click=${() => this.openProviderKeys()}>Open Provider keys</nsb-button>`;
-    const muted = (text: string) => html`<div class="creds">${importing}<span class="muted">${text}</span></div>`;
+    const muted = (text: string) => html`<div class="creds"><span class="muted">${text}</span></div>`;
     switch (state.kind) {
       case "checking":
         return muted("Checking…");
@@ -796,15 +852,15 @@ export class NsbNewAgent extends LitElement {
         return muted("No key set. You sign in, or set a key, inside the terminal.");
       case "found":
         return html`<div class="creds">
-          ${importing}${state.keys.map((k) => html`<span class="uses">Uses <nsb-chip>${k.key}${barIcon("dot", "i sm")}</nsb-chip> <span class="muted">${k.source ? SOURCE_TEXT[k.source] : ""}</span></span>`)}
+          ${state.keys.map((k) => html`<span class="uses">Uses <nsb-chip>${k.key}${barIcon("dot", "i sm")}</nsb-chip> <span class="muted">${k.source ? SOURCE_TEXT[k.source] : ""}</span></span>`)}
         </div>`;
       case "missing":
         return html`<div class="creds missing">
-          ${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}${state.store ? html`<br />The secret store can't be read: ${state.store}.` : nothing}</span>${open}
+          <span class="needs">Needs one of: ${state.keys.join(", ")}${state.store ? html`<br />The secret store can't be read: ${state.store}.` : nothing}</span>${open}
         </div>`;
       case "store":
         return html`<div class="creds missing">
-          ${importing}<span class="needs">The secret store can't be read: ${state.problem}. Saved keys show as missing until it is fixed or reset.</span>${open}
+          <span class="needs">The secret store can't be read: ${state.problem}. Saved keys show as missing until it is fixed or reset.</span>${open}
         </div>`;
     }
   }
@@ -898,6 +954,7 @@ export class NsbNewAgent extends LitElement {
           >
           <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
         </div>
+        ${this.setupFrom ? html`<p class="help setup">${setupHelp(this.setupFrom)}</p>` : nothing}
         ${r.project ? this.renderProjectMode() : nothing}
         ${folder
           ? nothing

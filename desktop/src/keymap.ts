@@ -222,7 +222,7 @@ export const MAC_MENU_KEYS: readonly MenuKey[] = [
   { binding: "Meta+Ctrl+KeyF", item: "Toggle Full Screen", source: '"Toggle Full Screen", Some("Ctrl+Cmd+F")' }
 ];
 
-/** Quit, the macOS menu's window keys and `/`: fixed, shown with a lock. */
+/** Quit, the macOS menu's window keys, `/` and the Sandboxes drawer's ••• key: fixed, shown with a lock. */
 export function lockedKeys(mac: boolean = isMac()): LockedKey[] {
   const menu = "Owned by the macOS menu";
   return [
@@ -233,7 +233,12 @@ export function lockedKeys(mac: boolean = isMac()): LockedKey[] {
           { binding: "Meta+Ctrl+KeyF", action: "Full screen on / off", reason: `${menu} (View → Toggle Full Screen)` }
         ]
       : []),
-    { binding: "Slash", action: "Command palette (outside a terminal)", reason: "Typing / outside a terminal or text field opens the palette" }
+    { binding: "Slash", action: "Command palette (outside a terminal)", reason: "Typing / outside a terminal or text field opens the palette" },
+    {
+      binding: mac ? "Meta+Period" : "Ctrl+Shift+Period",
+      action: "More actions (Sandboxes drawer)",
+      reason: "Opens the Sandboxes drawer's ••• menu"
+    }
   ];
 }
 

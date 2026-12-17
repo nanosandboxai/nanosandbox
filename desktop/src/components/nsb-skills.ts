@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { notify } from "../notices";
+import { notify, type NotifyOptions } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { skillCatalogs, skillDelete, skillSetDefault, skillUsage, skillUpdate, skillUpdatePreview, skillsCatalog, skillsList } from "../ipc/skills";
@@ -9,7 +9,9 @@ import type { CatalogItem } from "../ipc/bindings/CatalogItem";
 import type { CatalogList } from "../ipc/bindings/CatalogList";
 import type { CatalogSourceEntry } from "../ipc/bindings/CatalogSourceEntry";
 import type { SkillEntry } from "../ipc/bindings/SkillEntry";
-import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
+import type { SkillDeleteResult } from "../ipc/bindings/SkillDeleteResult";
+import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody } from "../store-restart";
+import { bulkNotice, count, keepShown, runBulk, shortList } from "../bulk";
 import { SKILL, SKILLS_SOURCE, sourceChip } from "../skills";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
@@ -21,15 +23,13 @@ import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import { drawerStyles } from "./drawer.styles";
 import { BAR_ICONS, barIcon, barIconStyles } from "./icons";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
-import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
 import "./nsb-skill-add-sheet";
 import type { NsbSkillAddSheet } from "./nsb-skill-add-sheet";
 import "./nsb-skill-catalogs";
 import type { NsbSkillCatalogs } from "./nsb-skill-catalogs";
 import "./nsb-skill-dialog";
 import type { NsbSkillDialog } from "./nsb-skill-dialog";
-
-const SANDBOX: Noun = ["sandbox", "sandboxes"];
 
 /** Column widths (%) of the sketch's Skills table (5i): checkbox, Name, Description, Source, Default, actions. */
 export const SKILL_COLUMNS = [2.5, 20, 37.5, 14, 8, 18] as const;
@@ -70,6 +70,7 @@ export class NsbSkills extends LitElement {
     error: { state: true },
     picked: { state: true },
     confirm: { state: true },
+    confirmRun: { state: true },
     switching: { state: true },
     refreshing: { state: true },
     updating: { state: true },
@@ -86,6 +87,8 @@ export class NsbSkills extends LitElement {
   error: string | null = null;
   picked: string[] = [];
   confirm: Confirm | null = null;
+  /** Delete and restart's progress or error while its confirm stays open. */
+  confirmRun: ConfirmRun = CONFIRM_IDLE;
   switching: string[] = [];
   /** A Refresh is running. */
   refreshing = false;
@@ -337,29 +340,53 @@ export class NsbSkills extends LitElement {
     }
   }
 
-  /** Delete one skill, after the danger confirm (which says how many sandboxes use it, when it can tell). */
+  /**
+   * Delete one skill, after the danger confirm. When sandboxes use it the
+   * confirm names them and offers **Delete and restart** (the dialog stays
+   * open and busy while it applies each and restarts the running ones,
+   * `store-restart.ts`) or **Delete** (each shows the change as not applied
+   * in its panel until its next Apply). When the usage can't be read it
+   * says so and keeps the single Delete.
+   */
   async requestDelete(skill: SkillEntry): Promise<void> {
-    const users = await skillUsage(skill.id).catch(() => [] as string[]);
-    const used = users.length > 0 ? `Used by ${count(users.length, SANDBOX)}. ` : "";
+    const users = await skillUsage(skill.id).catch(() => null);
+    const remove = async (): Promise<SkillDeleteResult> => {
+      const result = await skillDelete(skill.id);
+      this.skills = this.skills.filter((s) => s.id !== skill.id);
+      return result;
+    };
+    const deleted = (result: SkillDeleteResult): NotifyOptions => {
+      const skipped = result.sandboxes_unreadable;
+      return skipped.length === 0
+        ? { tone: "success", title: `${skill.name} deleted`, source: SKILLS_SOURCE }
+        : {
+            tone: "warning",
+            title: `${skill.name} deleted`,
+            detail: `The skills of ${shortList(skipped)} could not be updated: their saved skills file can't be read.`,
+            source: SKILLS_SOURCE
+          };
+    };
+    const title = `Delete ${skill.name}?`;
+    if (users === null || users.length === 0) {
+      this.confirm = {
+        title,
+        body: `Removes ${skill.name} from the store and from the sandboxes that chose it. Running sandboxes keep its files until their skills are applied.${users === null ? ` ${USAGE_UNKNOWN}` : ""}`,
+        label: "Delete",
+        run: async () => void notify(deleted(await remove()))
+      };
+      return;
+    }
     this.confirm = {
-      title: `Delete ${skill.name}?`,
-      body: `${used}Removes ${skill.name} from the store and from the sandboxes that chose it. Running sandboxes keep its files until their skills are applied.`,
-      label: "Delete",
-      run: async () => {
-        const result = await skillDelete(skill.id);
-        this.skills = this.skills.filter((s) => s.id !== skill.id);
-        const skipped = result.sandboxes_unreadable;
-        notify(
-          skipped.length === 0
-            ? { tone: "success", title: `${skill.name} deleted`, source: SKILLS_SOURCE }
-            : {
-                tone: "warning",
-                title: `${skill.name} deleted`,
-                detail: `The skills of ${shortList(skipped)} could not be updated: their saved skills file can't be read.`,
-                source: SKILLS_SOURCE
-              }
-        );
-      }
+      title,
+      body: usedDeleteBody(skill.name, users),
+      label: DELETE_AND_RESTART,
+      stay: true,
+      run: async (progress = () => undefined) => {
+        progress(`Deleting ${skill.name}`);
+        const base = deleted(await remove());
+        notify(deleteAndRestartNotice(base, await applyAndRestart("skills", users, progress)));
+      },
+      alt: { label: DELETE_ONLY, run: async () => void notify(deleted(await remove())) }
     };
   }
 
@@ -368,39 +395,80 @@ export class NsbSkills extends LitElement {
   };
 
   /**
-   * Confirm (saying how many sandboxes use any of them, each counted once, when it can tell),
-   * then delete every ticked skill one by one; one notification says how it went.
+   * Confirm (naming the sandboxes that use any of them, each once, when it
+   * can tell), then delete every ticked skill one by one. With
+   * **Delete and restart** only the sandboxes that used a skill actually
+   * removed are applied and restarted; one notification says how both went.
    */
   async requestBulkDelete(): Promise<void> {
     const skills = this.skills.filter((s) => this.picked.includes(s.id));
     if (skills.length === 0) return;
-    const users = new Set<string>();
-    for (const s of skills) for (const sandbox of await skillUsage(s.id).catch(() => [] as string[])) users.add(sandbox);
-    const used = users.size > 0 ? `Used by ${count(users.size, SANDBOX)}. ` : "";
+    // Each skill's users (null: its usage could not be read).
+    const usage = new Map<string, string[] | null>();
+    for (const s of skills) usage.set(s.name, await skillUsage(s.id).catch(() => null));
+    const users = new Set([...usage.values()].flatMap((u) => u ?? []));
+    const unknown = [...usage.values()].some((u) => u === null);
+    const names = shortList(skills.map((s) => s.name));
+    const remove = async () => {
+      this.picked = [];
+      const report = await runBulk(
+        skills.map((s) => ({ label: s.name, item: s, skip: null })),
+        async (s) => {
+          await skillDelete(s.id);
+        }
+      );
+      await this.load();
+      return report;
+    };
+    const title = `Delete ${count(skills.length, SKILL)}?`;
+    if (users.size === 0) {
+      this.confirm = {
+        title,
+        body: `Removes ${names} from the store and from the sandboxes that chose them.${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+        label: "Delete",
+        run: async () => void notify(bulkNotice(await remove(), SKILL, SKILLS_SOURCE))
+      };
+      return;
+    }
     this.confirm = {
-      title: `Delete ${count(skills.length, SKILL)}?`,
-      body: `${used}Removes ${shortList(skills.map((s) => s.name))} from the store and from the sandboxes that chose them.`,
-      label: "Delete",
-      run: async () => {
-        this.picked = [];
-        const report = await runBulk(
-          skills.map((s) => ({ label: s.name, item: s, skip: null })),
-          async (s) => {
-            await skillDelete(s.id);
-          }
-        );
-        notify(bulkNotice(report, SKILL, SKILLS_SOURCE));
-        await this.load();
-      }
+      title,
+      body: `${usedDeleteBody(names, [...users])}${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+      label: DELETE_AND_RESTART,
+      stay: true,
+      run: async (progress = () => undefined) => {
+        progress(`Deleting ${names}`);
+        const report = await remove();
+        // Only the sandboxes that used a skill that is gone now.
+        const affected = [...new Set(report.removed.flatMap((name) => usage.get(name) ?? []))];
+        notify(deleteAndRestartNotice(bulkNotice(report, SKILL, SKILLS_SOURCE), await applyAndRestart("skills", affected, progress)));
+      },
+      alt: { label: DELETE_ONLY, run: async () => void notify(bulkNotice(await remove(), SKILL, SKILLS_SOURCE)) }
     };
   }
 
-  private async confirmed(): Promise<void> {
-    const c = this.confirm;
+  private confirmClosed(ok: boolean, value: string): void {
+    if (ok || value === "alt") {
+      void this.confirmed(value === "alt");
+      return;
+    }
     this.confirm = null;
+    this.confirmRun = CONFIRM_IDLE;
+  }
+
+  /** The confirm's OK (`alt`: its second action, e.g. Delete without the restart). */
+  private async confirmed(alt = false): Promise<void> {
+    const c = this.confirm;
     if (!c) return;
+    // Delete and restart: the dialog stays open and busy, its error stays in it.
+    if (c.stay && !alt) {
+      if (this.confirmRun.busy !== null) return;
+      if (await runStaying(c, (st) => (this.confirmRun = st))) this.confirm = null;
+      else await this.load();
+      return;
+    }
+    this.confirm = null;
     try {
-      await c.run();
+      await (alt && c.alt ? c.alt.run() : c.run());
     } catch (err) {
       notifyError(failedTitle(c), err, { source: SKILLS_SOURCE });
       await this.load();
@@ -502,7 +570,7 @@ export class NsbSkills extends LitElement {
           void this.load();
         }}
       ></nsb-skill-catalogs>
-      ${this.renderUpdate()} ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
+      ${this.renderUpdate()} ${renderConfirmDialog(this, this.confirm, (ok, value) => this.confirmClosed(ok, value), this.confirmRun)}
     `;
   }
 }

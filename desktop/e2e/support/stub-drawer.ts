@@ -6,6 +6,9 @@ import type { FsEntryDto } from "../../src/ipc/bindings/FsEntryDto";
 import type { FsPreview } from "../../src/ipc/bindings/FsPreview";
 import type { LogEvent } from "../../src/ipc/bindings/LogEvent";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
+import type { RecentLogs } from "../../src/ipc/bindings/RecentLogs";
+import type { LastRun } from "../../src/ipc/bindings/LastRun";
+import type { SandboxDetails } from "../../src/ipc/bindings/SandboxDetails";
 import type { SnapshotRow } from "../../src/ipc/bindings/SnapshotRow";
 import type { VolumeRow } from "../../src/ipc/bindings/VolumeRow";
 import type { ImagePullEvent } from "../../src/ipc/bindings/ImagePullEvent";
@@ -42,6 +45,41 @@ export const LOG_LINES: LogLineDto[] = LOG_SOURCE.map(([h, m, s, source, data], 
   source,
   data
 }));
+
+/**
+ * opencode-91aa4e (stopped, no supervisor): its last lines come from the log
+ * file (`source: "file"`); the first has no time of its own (`timestamp_ms` 0).
+ */
+export const FILE_LINES: LogLineDto[] = [
+  { cursor: "", timestamp_ms: 0, source: "system", data: "supervisor log opened" },
+  ...([
+    [13, 58, 41, "exec-agent   pty session 1 closed"],
+    [14, 2, 7, "supervisor   stop requested"],
+    [14, 2, 7, "exec-agent   SIGTERM → opencode (pid 214)"],
+    [14, 2, 8, "exec-agent   opencode exited 0"],
+    [14, 2, 8, "supervisor   state running → stopped (exit 0)"]
+  ] as const).map(([h, m, sec, data]) => ({ cursor: "", timestamp_ms: at(h, m, sec), source: "system", data }))
+];
+
+/** The drawer's Last run card (`sandbox_last_run`): only the stopped opencode-91aa4e has one. */
+function lastRun(name: string): LastRun | null {
+  if (name !== "opencode-91aa4e") return null;
+  const stopped = at(14, 2, 8);
+  return { started_ms: stopped - (72 * 60_000), stopped_ms: stopped, exit_code: 0, failed: false, reason: null };
+}
+
+/** The drawer's details (`sandbox_details`): claude-a3f9c1 as the sketch (2 vCPU · 2 GB · no timeout). */
+function details(name: string): SandboxDetails {
+  const project = name.startsWith("web") || name.startsWith("pg") ? null : "/home/developer/nanosandbox";
+  return {
+    cpus: 2,
+    memory_mb: name === "claude-a3f9c1" ? 2048 : 4096,
+    timeout_secs: 0,
+    workdir: project,
+    ports: name === "web-preview" ? ["3000 → 3000"] : name === "pg-test" ? ["5432 → 5432"] : [],
+    home: "/Users/me"
+  };
+}
 
 const dir = (path: string, name: string): FsEntryDto => ({ name, path: `${path === "/" ? "" : path}/${name}`, kind: "dir", size: 0, mtime_ms: null });
 const file = (path: string, name: string, size: number): FsEntryDto => ({ name, path: `${path}/${name}`, kind: "file", size, mtime_ms: null });
@@ -204,7 +242,21 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
     case "logs_stop":
       return null;
     case "logs_recent":
-      return LOG_LINES.slice(-Number(args.n ?? 4));
+      // The next N reads fail as an unreadable log file (e2e/sandbox-drawer.spec.ts).
+      if ((window.__NSB_LOG_READ_FAILS__ ?? 0) > 0) {
+        window.__NSB_LOG_READ_FAILS__ = (window.__NSB_LOG_READ_FAILS__ ?? 0) - 1;
+        throw { code: "Internal", message: `Couldn't read the log of ${String(args.sandbox)}: Permission denied (os error 13)` };
+      }
+      if (args.sandbox === "opencode-91aa4e") return { lines: FILE_LINES, source: "file" } satisfies RecentLogs;
+      return { lines: LOG_LINES.slice(-Number(args.n ?? 20)), source: "live" } satisfies RecentLogs;
+    case "sandbox_last_run":
+      return lastRun(String(args.name));
+    case "sandbox_details":
+      return details(String(args.name));
+    case "sandbox_reveal_project":
+      return null;
+    case "sandbox_boot_phase":
+      return args.name === "goose-c41d08" ? "Starting microVM" : null;
     case "fs_list":
       return TREE[String(args.path)] ?? [];
     case "fs_read":

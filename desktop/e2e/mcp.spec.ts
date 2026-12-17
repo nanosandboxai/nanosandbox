@@ -102,13 +102,146 @@ test("new_remote_server_tests_its_connection", async ({ page }) => {
   await dialog.getByLabel("URL", { exact: true }).fill("https://denied.example/mcp");
   await dialog.getByRole("button", { name: "Test connection" }).click();
   await expect(dialog.locator(".result")).toContainText("HTTP 401");
-  // A server that signs in with OAuth is reachable: the agent signs in.
+  // A server that signs in with OAuth is reachable: Test picks OAuth, signed in in the app.
   await dialog.getByLabel("URL", { exact: true }).fill("https://mcp.oauth.example/mcp");
   await dialog.getByRole("button", { name: "Test connection" }).click();
-  await expect(dialog.locator(".result")).toContainText("Signs in with OAuth");
+  await expect(dialog.locator(".result")).toContainText("This server signs in with OAuth. Connect it from the MCP page after saving.");
+  await expect(dialog.getByRole("combobox", { name: "Sign-in" })).toContainText("OAuth, signed in in the app");
   await dialog.locator("nsb-button.save").click();
   await expect(toasts(page)).toContainText("tracker added");
   await expect(row(view, "tracker")).toContainText("Remote");
+  // Checked once after saving: it signs in with OAuth, so its row ends in Connect.
+  await expect(row(view, "tracker").getByRole("button", { name: "Connect tracker" })).toBeVisible();
+  const saved = await page.evaluate(() => window.__NSB_MCP_SAVES__?.at(-1));
+  expect(saved?.auth).toEqual({ kind: "oauth", client_id: null, client_secret: null, scopes: [] });
+});
+
+test("connect_then_disconnect_on_the_page", async ({ page }) => {
+  const view = await openPage(page);
+  const sentry = row(view, "sentry");
+  // A remote server is checked when the page shows it; its row ends in one plain action.
+  await expect.poll(() => page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toContain("0000000000000d02");
+  const connect = sentry.locator("td.conn").getByRole("button", { name: "Connect sentry" });
+  await expect(connect).toBeVisible();
+  await expect(sentry.locator("td.conn nsb-button.connect")).toHaveText("Connect");
+  // No status chip, and a local server has no action.
+  await expect(sentry.locator("nsb-chip.auth")).toHaveCount(0);
+  await expect(row(view, "github").locator(".act")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_MCP_CHECKS__)).not.toContain("0000000000000d01");
+  await connect.click();
+  await expect(toasts(page)).toContainText("Connected to sentry");
+  await expect(sentry.locator("td.conn .act-note")).toHaveText("Connected");
+  expect(await page.evaluate(() => window.__NSB_MCP_SIGN_INS__)).toEqual(["0000000000000d02"]);
+  // Disconnect shows on hover (or focus).
+  const disconnect = sentry.getByRole("button", { name: "Disconnect sentry" });
+  await sentry.hover();
+  await expect(disconnect).toHaveCSS("opacity", "1");
+  await disconnect.click();
+  await expect(toasts(page).filter({ hasText: "Disconnected from sentry" })).toHaveCount(1);
+  await expect(sentry.getByRole("button", { name: "Connect sentry" })).toBeVisible();
+  expect(await page.evaluate(() => window.__NSB_MCP_SIGN_OUTS__)).toEqual(["0000000000000d02"]);
+});
+
+test("cancel_connecting_from_the_page", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_SIGN_IN_WAITS__ = true));
+  const view = await openPage(page);
+  const sentry = row(view, "sentry");
+  await sentry.getByRole("button", { name: "Connect sentry" }).click();
+  // The browser never comes back: Connecting, with Cancel beside it.
+  await expect(sentry.getByRole("status", { name: "Connecting sentry" })).toBeVisible();
+  const cancel = sentry.locator("td.conn").getByRole("button", { name: "Cancel connecting sentry" });
+  await expect(sentry.locator("td.conn nsb-button.cancel")).toHaveText("Cancel");
+  await cancel.click();
+  await expect(sentry.getByRole("button", { name: "Connect sentry" })).toBeVisible();
+  await expect(sentry.getByRole("status", { name: "Connecting sentry" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_MCP_SIGN_IN_CANCELS__)).toEqual(["0000000000000d02"]);
+  // Nothing to tell: no error, no "Connected".
+  await expect(toasts(page)).toHaveCount(0);
+});
+
+test("the_connection_column_lines_up_and_actions_keep_edit_and_delete", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_CHECK__ = { "legacy-docs": "unknown" }));
+  const view = await openPage(page);
+  await expect(view.locator("thead th").nth(6)).toHaveText("Connection");
+  const sentry = row(view, "sentry");
+  const docs = row(view, "legacy-docs");
+  await expect(docs.getByRole("button", { name: "Check legacy-docs again" })).toBeVisible();
+  // Each action starts on the column's left edge, on every row.
+  const left = async (r: Locator) => (await r.locator("td.conn .act").boundingBox())!.x;
+  const cell = (await sentry.locator("td.conn").boundingBox())!;
+  expect(Math.abs((await left(sentry)) - (await left(docs)))).toBeLessThan(1);
+  expect((await left(sentry)) - cell.x).toBeLessThan(16);
+  // A local server's Connection is empty; the last cell holds only Edit and Delete.
+  await expect(row(view, "github").locator("td.conn")).toHaveText("");
+  await expect(sentry.locator("td").last().locator("nsb-icon-button")).toHaveCount(2);
+  await expect(sentry.locator("td").last().locator(".act")).toHaveCount(0);
+});
+
+test("connection_actions_fit_their_cell_at_the_minimum_width", async ({ page }) => {
+  // The window's minimum width (tauri.conf.json minWidth 900): the widest
+  // states ("Couldn't check" + Check again, Connecting + Cancel) fit in
+  // the Connection cell, never clipped.
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.addInitScript(() => {
+    window.__NSB_MCP_CHECK__ = { "legacy-docs": "unknown" };
+    window.__NSB_MCP_SIGN_IN_WAITS__ = true;
+  });
+  const view = await openPage(page);
+  const sentry = row(view, "sentry");
+  const docs = row(view, "legacy-docs");
+  await sentry.getByRole("button", { name: "Connect sentry" }).click();
+  await expect(sentry.getByRole("button", { name: "Cancel connecting sentry" })).toBeVisible();
+  await expect(docs.getByRole("button", { name: "Check legacy-docs again" })).toBeVisible();
+  for (const r of [sentry, docs]) {
+    const conn = r.locator("td.conn");
+    const cell = (await conn.boundingBox())!;
+    // The cell's content box: its right padding is not room for the action.
+    const pad = await conn.evaluate((td) => parseFloat(getComputedStyle(td).paddingRight));
+    const right = cell.x + cell.width - pad + 0.5;
+    const act = (await conn.locator(".act").boundingBox())!;
+    const btn = (await conn.locator(".act nsb-button").last().boundingBox())!;
+    expect(act.x).toBeGreaterThanOrEqual(cell.x);
+    expect(act.x + act.width).toBeLessThanOrEqual(right);
+    expect(btn.x + btn.width).toBeLessThanOrEqual(right);
+  }
+});
+
+test("an_expired_sign_in_offers_reconnect", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_AUTH__ = { sentry: "expired" }));
+  const view = await openPage(page);
+  await expect(row(view, "sentry").getByRole("button", { name: "Reconnect sentry" })).toBeVisible();
+});
+
+test("a_failed_refresh_offers_try_again_not_connect", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_AUTH__ = { sentry: "refresh_failed" }));
+  const view = await openPage(page);
+  const sentry = row(view, "sentry");
+  await expect(sentry.locator("td.conn")).toContainText("Couldn't refresh");
+  await expect(sentry.getByRole("button", { name: "Connect sentry" })).toHaveCount(0);
+  // The note and its button share one line.
+  const note = (await sentry.locator(".act-note").boundingBox())!;
+  const btn = (await sentry.getByRole("button", { name: "Try refreshing sentry again" }).boundingBox())!;
+  expect(Math.abs(note.y + note.height / 2 - (btn.y + btn.height / 2))).toBeLessThanOrEqual(1);
+  await sentry.getByRole("button", { name: "Try refreshing sentry again" }).click();
+  await expect(sentry.locator("td.conn")).toContainText("Connected");
+  expect(await page.evaluate(() => window.__NSB_MCP_RETRIES__)).toEqual(["0000000000000d02"]);
+});
+
+test("a_server_that_wants_a_token_opens_edit_on_its_headers", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_CHECK__ = { "legacy-docs": "key" }));
+  const view = await openPage(page);
+  await row(view, "legacy-docs").getByRole("button", { name: "Add token for legacy-docs" }).click();
+  const dialog = view.locator("nsb-mcp-dialog.editor");
+  await expect(dialog.getByRole("dialog", { name: "Edit legacy-docs" })).toBeVisible();
+  await expect(dialog.getByLabel("Header 1 name")).toHaveValue("Authorization");
+  await expect(dialog.getByLabel("Value of Authorization")).toBeFocused();
+});
+
+test("a_moved_proxy_is_notified_at_start", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_BROKER_NOTES__ = { moved: { kind: "moved", from: 41000, to: 41007 }, routes_set_aside: null, routes_error: null }));
+  await openPage(page);
+  await expect(toasts(page)).toContainText("MCP sign-in moved to port 41007: restart sandboxes that use signed-in servers");
+  await expect(toasts(page)).toHaveCount(1);
 });
 
 test("edit_keeps_a_stored_secret", async ({ page }) => {
@@ -138,9 +271,39 @@ test("bulk_delete_names_the_sandboxes_and_deletes_in_one_call", async ({ page })
   await view.locator(".selbar").getByRole("button", { name: "Delete" }).click();
   await expect(view.getByRole("alertdialog", { name: "Delete 2 MCP servers?" })).toBeVisible();
   await expect(view.locator("nsb-dialog.confirm[open]")).toContainText("Used by sb-a and sb-b.");
-  await view.locator("nsb-dialog.confirm nsb-button", { hasText: "Delete" }).click();
+  // Delete (restart later): the store's delete only.
+  await view.locator("nsb-dialog.confirm[open]").getByRole("button", { name: "Delete", exact: true }).click();
   await expect(rows(view)).toHaveCount(2);
   await expect(toasts(page)).toContainText("Deleted 2 MCP servers");
+});
+
+/** Delete github, which claude-a3f9c1 uses (a default), from its row. */
+async function deleteUsed(page: Page, flags: Record<string, unknown> = {}): Promise<Locator> {
+  await page.addInitScript((f: Record<string, unknown>) => Object.assign(window, { __NSB_MCP_USAGE__: { github: ["claude-a3f9c1"] } }, f), flags);
+  const view = await openPage(page);
+  await row(view, "github").getByRole("button", { name: "Delete github" }).click();
+  const confirm = view.locator("nsb-dialog.confirm[open]");
+  await expect(view.getByRole("alertdialog", { name: "Delete github?" })).toBeVisible();
+  await expect(confirm).toContainText("Used by claude-a3f9c1.");
+  await expect(confirm).toContainText("running ones restart to drop it");
+  return confirm;
+}
+
+test("delete_used_mcp_server_asks_and_restarts_running_sandboxes", async ({ page }) => {
+  const confirm = await deleteUsed(page);
+  await confirm.getByRole("button", { name: "Delete and restart" }).click();
+  await expect(toasts(page)).toContainText("github deleted");
+  await expect(toasts(page)).toContainText("Restarted claude-a3f9c1.");
+  expect(await page.evaluate(() => (window.__NSB_MCP_APPLIES__ ?? []).map((a) => a.sandbox))).toEqual(["claude-a3f9c1"]);
+  expect(await page.evaluate(() => window.__NSB_RESTARTS__ ?? [])).toEqual(["claude-a3f9c1"]);
+});
+
+test("delete_then_restart_later_marks_sandboxes_pending", async ({ page }) => {
+  const confirm = await deleteUsed(page);
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(toasts(page)).toContainText("github deleted");
+  expect(await page.evaluate(() => window.__NSB_MCP_APPLIES__ ?? [])).toEqual([]);
+  expect(await page.evaluate(() => window.__NSB_RESTARTS__ ?? [])).toEqual([]);
 });
 
 test("catalogs_add_one_and_refuse_an_unreachable_one", async ({ page }) => {

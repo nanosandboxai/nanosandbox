@@ -19,7 +19,12 @@ error: string | null,
 /**
  * The server signs in with OAuth (it answered 401 asking for a Bearer
  * token, or publishes OAuth metadata) and no Authorization header was
- * given: the agent asks the user to sign in in a browser the first
- * time it uses it. `ok` is then true (it was reached).
+ * given: the user connects it once in the app. `ok` is then true (it
+ * was reached).
  */
-oauth: boolean, };
+oauth: boolean, 
+/**
+ * It refused the request (HTTP 401 or 403) with no OAuth signs: it
+ * needs a key or token in its headers.
+ */
+needs_key: boolean, };

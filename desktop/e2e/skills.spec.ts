@@ -1,6 +1,7 @@
 // The Skills page (sketch 5i-5l) on the IPC stub (stub-skills.ts): Add
 // skills from the catalog and a folder in one call, a partial failure,
-// bulk delete, and Add catalog with its URL rule.
+// bulk delete, deleting a skill sandboxes use (Delete and restart, or
+// Delete), and Add catalog with its URL rule.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 import { STUB_FOLDER } from "./support/stub-pages";
@@ -84,11 +85,51 @@ test("bulk_delete_removes_the_ticked_skills_with_one_notification", async ({ pag
   await view.locator(".selbar").getByRole("button", { name: "Delete" }).click();
   const confirm = view.getByRole("alertdialog", { name: "Delete 2 skills?" });
   await expect(confirm).toBeVisible();
-  // Each sandbox counted once.
-  await expect(view.locator("nsb-dialog.confirm[open]")).toContainText("Used by 2 sandboxes.");
-  await view.locator("nsb-dialog.confirm nsb-button", { hasText: "Delete" }).click();
+  // Each sandbox named once.
+  await expect(view.locator("nsb-dialog.confirm[open]")).toContainText("Used by sb-a and sb-b.");
+  // Delete (restart later): the store's delete only.
+  await view.locator("nsb-dialog.confirm[open]").getByRole("button", { name: "Delete", exact: true }).click();
   await expect(rows(view)).toHaveCount(2);
   await expect(toasts(page)).toContainText("2 skills removed");
+});
+
+/** Delete release-notes, which claude-a3f9c1 uses (a default), from its row. */
+async function deleteUsed(page: Page, flags: Record<string, unknown> = {}): Promise<Locator> {
+  await page.addInitScript((f: Record<string, unknown>) => Object.assign(window, { __NSB_SKILL_USAGE__: { "release-notes": ["claude-a3f9c1"] } }, f), flags);
+  await openScreen(page, "skills");
+  const view = page.locator("nsb-skills");
+  await row(view, "release-notes").getByRole("button", { name: "Delete release-notes" }).click();
+  const confirm = view.locator("nsb-dialog.confirm[open]");
+  await expect(view.getByRole("alertdialog", { name: "Delete release-notes?" })).toBeVisible();
+  await expect(confirm).toContainText("Used by claude-a3f9c1.");
+  await expect(confirm).toContainText("running ones restart to drop it");
+  return confirm;
+}
+
+test("delete_used_skill_asks_and_restarts_running_sandboxes", async ({ page }) => {
+  const confirm = await deleteUsed(page);
+  await confirm.getByRole("button", { name: "Delete and restart" }).click();
+  await expect(toasts(page)).toContainText("release-notes deleted");
+  await expect(toasts(page)).toContainText("Restarted claude-a3f9c1.");
+  // Applied as the panel's Apply, then restarted as its Restart now.
+  expect(await page.evaluate(() => (window.__NSB_SKILL_APPLIES__ ?? []).map((a) => a.sandbox))).toEqual(["claude-a3f9c1"]);
+  expect(await page.evaluate(() => window.__NSB_RESTARTS__ ?? [])).toEqual(["claude-a3f9c1"]);
+});
+
+test("delete_and_restart_only_applies_a_stopped_sandbox", async ({ page }) => {
+  const confirm = await deleteUsed(page, { __NSB_SKILL_APPLY_STOPPED__: true });
+  await confirm.getByRole("button", { name: "Delete and restart" }).click();
+  await expect(toasts(page)).toContainText("Applied to claude-a3f9c1 (stopped: loads on next start).");
+  expect(await page.evaluate(() => (window.__NSB_SKILL_APPLIES__ ?? []).length)).toBe(1);
+  expect(await page.evaluate(() => window.__NSB_RESTARTS__ ?? [])).toEqual([]);
+});
+
+test("delete_then_restart_later_marks_sandboxes_pending", async ({ page }) => {
+  const confirm = await deleteUsed(page);
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(toasts(page)).toContainText("release-notes deleted");
+  expect(await page.evaluate(() => window.__NSB_SKILL_APPLIES__ ?? [])).toEqual([]);
+  expect(await page.evaluate(() => window.__NSB_RESTARTS__ ?? [])).toEqual([]);
 });
 
 test("the_default_switch_saves_at_once", async ({ page }) => {

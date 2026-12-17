@@ -233,12 +233,6 @@ export const newAgentStyles = css`
     font: 11.5px var(--sans);
     color: var(--text-muted);
   }
-  /* The launch Keychain import still runs (status text, not an action). */
-  .importing {
-    margin: 0 0 6px;
-    font-size: 12px;
-    color: var(--text-muted);
-  }
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -256,9 +250,6 @@ export const newAgentStyles = css`
     align-items: center;
     gap: 6px;
     min-width: 0;
-  }
-  .creds .importing {
-    flex-basis: 100%;
   }
   .creds.missing {
     padding: 6px 6px 6px 10px;

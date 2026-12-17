@@ -19,7 +19,6 @@ import {
   providerKeySave,
   providerKeySet,
   providerKeys,
-  secretStoreImportKeychain,
   secretStoreReset,
   secretStoreStatus
 } from "../ipc/settings";
@@ -42,7 +41,6 @@ import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm-dialog";
 import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
-import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
 
 /** The kit's credential-source chip per source (Variant A's colours, mark and label). */
 export const SOURCE_CHIP: Record<KeySource, ChipSource> = {
@@ -101,9 +99,9 @@ interface KeyForm {
  * never logged) that stores the value in the app's encrypted secret store;
  * Save copies the value the app already sees; Remove (the stored value) and
  * Delete (an added key: value and row) ask first (`nsb-dialog`, danger).
- * The Secret store card says what the store protects, resets it (danger)
- * and retries the one-time import from the Keychain; a store that cannot
- * be read is a page notice with its reason and Reset.
+ * The Secret store card says what the store protects and resets it
+ * (danger); a store that cannot be read is a page notice with its reason
+ * and Reset.
  * The From your login shell card holds the login-shell import (provider
  * key names only, once at launch; its result under the label). The app-wide
  * environment variables are on the Environment page.
@@ -119,18 +117,14 @@ export class NsbSettingsKeys extends LitElement {
     busy: { state: true },
     error: { state: true },
     confirm: { state: true },
-    asking: { state: true },
-    importing: { state: true }
+    asking: { state: true }
   };
 
   query = "";
   settings: Settings = defaultSettings();
   data: ProviderKeys | null = null;
-  /** The secret store's state (paths, problem, last Keychain import). */
+  /** The secret store's state (paths, problem). */
   vault: SecretStoreStatus | null = null;
-  /** The launch Keychain import still runs: saved keys may not show yet. */
-  importing = false;
-  private stopWatch: (() => void) | null = null;
   /** The last key form opened (kept while its dialog fades out). */
   form: KeyForm | null = null;
   /** The key form's dialog is open. */
@@ -200,16 +194,6 @@ export class NsbSettingsKeys extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.load();
-    this.stopWatch = watchKeychainImport((importing) => {
-      this.importing = importing;
-      if (!importing) void this.load();
-    });
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.stopWatch?.();
-    this.stopWatch = null;
   }
 
   async load(): Promise<void> {
@@ -221,7 +205,7 @@ export class NsbSettingsKeys extends LitElement {
     }
   }
 
-  /** A secret-store action (Reset / Import), then the keys again (their sources changed). */
+  /** A secret-store action (Reset), then the keys again (their sources changed). */
   private async runStore(what: () => Promise<SecretStoreStatus>, done: string, doing: string): Promise<void> {
     this.busy = true;
     try {
@@ -244,10 +228,6 @@ export class NsbSettingsKeys extends LitElement {
       label: "Reset secret store",
       run: () => this.runStore(secretStoreReset, "Secret store reset", "Could not reset the secret store")
     });
-  }
-
-  private importKeychain(): Promise<void> {
-    return this.runStore(secretStoreImportKeychain, "Imported from the Keychain", "Could not import from the Keychain");
   }
 
   /** Run a confirmed action and notify its outcome (`doing` titles a failure). Never a key value. */
@@ -494,19 +474,7 @@ export class NsbSettingsKeys extends LitElement {
     </nsb-card>`;
   }
 
-  /** What the last Keychain import did (counts only). */
-  private importHelp(v: SecretStoreStatus): string {
-    const k = v.keychain;
-    if (v.importing) return "Importing from the Keychain…";
-    if (!k.ran) return "Copies what earlier versions kept in the Keychain, once";
-    if (k.unavailable !== null && k.imported.length === 0 && k.failed.length === 0) return "No keychain on this computer: nothing to import";
-    const n = k.imported.length;
-    const done = n === 0 ? "Nothing to import" : `Imported ${n} secret${n === 1 ? "" : "s"}`;
-    if (k.failed.length === 0 && !k.error) return done;
-    return `${k.failed.length} could not be read (${k.error ?? "unknown error"}); imported ${n}`;
-  }
-
-  /** The Secret store card: what it protects, Reset, the Keychain import. */
+  /** The Secret store card: what it protects, and Reset. */
   private renderStore(v: SecretStoreStatus) {
     const q = this.query;
     const where = v.count === null ? v.vault : `${v.vault} · ${v.count} value${v.count === 1 ? "" : "s"}`;
@@ -525,15 +493,6 @@ export class NsbSettingsKeys extends LitElement {
         q,
         html`<nsb-button size="sm" variant="danger" label="Reset secret store" ?disabled=${this.busy} @click=${() => this.askReset()}>Reset secret store</nsb-button>`,
         html`<span class="mono" title=${`Key file: ${v.key_file}`}>${where}</span>`
-      )}
-      ${findRow(
-        "keys",
-        "Import from Keychain",
-        q,
-        html`<nsb-button size="sm" variant="outline" label="Import from Keychain" ?loading=${v.importing} ?disabled=${this.busy || v.importing || v.problem !== null} @click=${() => void this.importKeychain()}
-          >Import from Keychain</nsb-button
-        >`,
-        this.importHelp(v)
       )}
     </nsb-card>`;
   }
@@ -635,7 +594,6 @@ export class NsbSettingsKeys extends LitElement {
         sub="Keys agents use to reach model providers. Stored encrypted by Nanosandbox — never shown again, never written in plain text."
       >
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-        ${this.importing ? html`<div class="hint importing" role="status">${IMPORTING_TEXT}</div>` : nothing}
         ${this.vault?.problem
           ? html`<div class="notice" role="alert">
               The secret store can't be read: ${this.vault.problem}. Saved keys show as Missing and nothing can be saved until it is fixed or reset.

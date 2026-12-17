@@ -4,9 +4,10 @@ import { barIconStyles } from "./icons";
 
 /**
  * The sandbox panel (`nsb-ws-drawer`), variant C of
- * `desktop/design/sketches/panel-variants.html`: `.summary` card, the
- * changed files (`.secthd`, `.file` rows, `.diffprev`) and the fixed
- * actions `.bar`.
+ * `desktop/design/sketches/panel-variants.html` (sections: index.html
+ * 3f–3h): `.summary` card, the folding sections (Skills, MCP servers,
+ * Changed files with `.file` rows and `.diffprev`), the `.changes` bar and
+ * the fixed actions `.bar`.
  */
 export const wsDrawerStyles = css`
   ${boxSizing}
@@ -108,13 +109,7 @@ export const wsDrawerStyles = css`
   .meters nsb-progress {
     color: var(--accent-2);
   }
-  .counts {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  /* ── changed files ── */
+  /* ── sections: Skills, MCP servers, Changed files (each folds) ── */
   .body {
     flex: 1;
     min-height: 0;
@@ -122,7 +117,7 @@ export const wsDrawerStyles = css`
     padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 14px;
   }
   .files {
     display: flex;
@@ -133,26 +128,6 @@ export const wsDrawerStyles = css`
   .skills,
   .mcp {
     flex: none;
-    margin-top: 8px;
-  }
-  .secthd {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .cap {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
-    font-weight: 600;
-  }
-  .secthd .n {
-    font: 11px var(--mono);
-    color: var(--text-muted);
-  }
-  .secthd nsb-icon-button {
-    margin-left: auto;
   }
   .list {
     display: flex;
@@ -249,11 +224,95 @@ export const wsDrawerStyles = css`
   .diffprev .more {
     color: var(--text-muted);
   }
+  /* ── branch row (sketch 3f): above the uncommitted files, opens the Changes screen ── */
+  .brow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 6px;
+    padding: 4px 4px 4px 6px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    min-width: 0;
+  }
+  .brow .bmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    font: 12px var(--sans);
+    text-align: left;
+    cursor: pointer;
+  }
+  .brow .bmain:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  .brow nsb-chip {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .brow .to {
+    white-space: nowrap;
+  }
+  .brow .tot {
+    margin-left: auto;
+    font: 11.5px var(--mono);
+    white-space: nowrap;
+  }
+  .add {
+    color: var(--ok);
+  }
+  .del {
+    color: var(--err);
+  }
+  .body[hidden] {
+    display: none;
+  }
   .upload {
     display: flex;
     flex-direction: column;
     gap: 6px;
     padding: 0 12px 10px;
+  }
+
+  /* ── changes bar: what Skills and MCP servers hold, above the actions ── */
+  .changes {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 8px 8px;
+    padding: 6px 6px 6px 10px;
+    border-radius: 6px;
+    background: rgba(var(--accent-rgb), 0.08);
+    font-size: 12px;
+    color: var(--text-subtle);
+  }
+  .changes svg {
+    flex: none;
+    color: var(--accent);
+  }
+  .changes .msg {
+    flex: 1;
+    min-width: 0;
+  }
+  .changes .k {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .changes .k:empty {
+    display: none;
   }
 
   /* ── actions bar ── */

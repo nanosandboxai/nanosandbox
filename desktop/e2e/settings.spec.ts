@@ -105,7 +105,8 @@ test("secret_store_reset_asks_first_and_empties_the_store", async ({ page }) => 
   const view = await openSettings(page, "keys");
   const card = view.getByRole("region", { name: "Secret store" });
   await expect(card).toContainText("secrets.vault · 2 values");
-  await expect(card).toContainText("Imported 2 secrets");
+  // No Keychain import any more.
+  await expect(card).not.toContainText("Keychain");
   await view.getByRole("button", { name: "Reset secret store" }).click();
   const confirm = page.getByRole("alertdialog", { name: "Reset the secret store?" });
   await expect(confirm).toBeVisible();

@@ -43,7 +43,7 @@ test("a_confirm_dialog_wraps_tab_both_ways", async ({ page }) => {
 test("a_sheet_and_a_dialog_nested_in_it_keep_the_focus_inside", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
-  await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
+  await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
   const sheet = drawer.locator("nsb-sheet[open]");
   await expect.poll(() => focusInside(sheet)).toBe(true);

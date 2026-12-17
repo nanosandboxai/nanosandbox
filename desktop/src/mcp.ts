@@ -72,10 +72,10 @@ export function agentName(agent: string): string {
 
 /** An empty New server input (Local). */
 export function blankInput(): McpInput {
-  return { id: null, name: "", description: "", transport: { kind: "stdio", command: "", args: [], env: [] }, default: false };
+  return { id: null, name: "", description: "", transport: { kind: "stdio", command: "", args: [], env: [] }, default: false, auth: { kind: "none" } };
 }
 
-/** The dialog's input for editing `entry`: secret rows carry no value (left empty keeps the stored one). */
+/** The dialog's input for editing `entry`: secret rows (and an OAuth client secret) carry no value (left empty keeps the stored one). */
 export function inputOf(entry: McpEntry): McpInput {
   const rows = (items: McpItem[]) =>
     items.map((i) => ({
@@ -91,6 +91,7 @@ export function inputOf(entry: McpEntry): McpInput {
     name: entry.name,
     description: entry.description,
     transport: t.kind === "stdio" ? { kind: "stdio", command: t.command, args: [...t.args], env: rows(t.env) } : { kind: t.kind, url: t.url, headers: rows(t.headers) },
-    default: entry.default
+    default: entry.default,
+    auth: entry.auth?.kind === "oauth" ? { kind: "oauth", client_id: entry.auth.client_id, client_secret: null, scopes: [...entry.auth.scopes] } : { kind: "none" }
   };
 }

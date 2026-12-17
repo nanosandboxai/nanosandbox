@@ -1,11 +1,19 @@
 // Test-only stub data for the MCP servers page and each sandbox's MCP
 // servers (sketch 5m-5p): the MCP store, the official registry's catalog,
 // imports, Test connection and the sandbox panel (see ipc-stub.ts).
-// Stateful: adds, edits, deletes, defaults, catalogs and applies stick.
+// Stateful: adds, edits, deletes, defaults, catalogs, applies, sign-ins,
+// checks and ignores stick. sentry signs in with OAuth in the app (not
+// signed in at start).
+import { emit } from "@tauri-apps/api/event";
+import type { BrokerNotes } from "../../src/ipc/bindings/BrokerNotes";
 import type { CatalogMcp } from "../../src/ipc/bindings/CatalogMcp";
 import type { EntryPicks } from "../../src/ipc/bindings/EntryPicks";
 import type { McpAddItem } from "../../src/ipc/bindings/McpAddItem";
 import type { McpAddResult } from "../../src/ipc/bindings/McpAddResult";
+import type { McpAuth } from "../../src/ipc/bindings/McpAuth";
+import type { McpAuthState } from "../../src/ipc/bindings/McpAuthState";
+import type { McpAuthStatus } from "../../src/ipc/bindings/McpAuthStatus";
+import type { McpCheckResult } from "../../src/ipc/bindings/McpCheckResult";
 import type { McpCatalogEntry } from "../../src/ipc/bindings/McpCatalogEntry";
 import type { McpCatalogInput } from "../../src/ipc/bindings/McpCatalogInput";
 import type { McpEntry } from "../../src/ipc/bindings/McpEntry";
@@ -32,6 +40,8 @@ declare global {
     __NSB_MCP_NO_RECREATE__?: boolean;
     /** `mcp_usage`: the sandboxes using each server, by name. */
     __NSB_MCP_USAGE__?: Record<string, string[]>;
+    /** A sandbox's MCP picks before any Apply (default: none, so only the defaults). */
+    __NSB_MCP_SANDBOX_PICKS__?: EntryPicks;
     /** `mcp_test` calls' inputs, in order. */
     __NSB_MCP_TESTS__?: McpInput[];
     /** `mcp_save` calls' inputs, in order. */
@@ -40,6 +50,29 @@ declare global {
     __NSB_MCP_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
     /** `sandbox_mcp_save_picks` calls, in order. */
     __NSB_MCP_PICK_SAVES__?: { sandbox: string; picks: EntryPicks }[];
+    /** OAuth servers' sign-in state at start, by name (default: sentry not signed in). */
+    __NSB_MCP_AUTH__?: Record<string, McpAuthState>;
+    /** `mcp_auth_status` refuses (the proxy isn't running). */
+    __NSB_MCP_AUTH_DOWN__?: boolean;
+    /** `mcp_sign_in` / `mcp_sign_out` calls (server ids), in order. */
+    __NSB_MCP_SIGN_INS__?: string[];
+    __NSB_MCP_SIGN_OUTS__?: string[];
+    /** The browser never comes back: `mcp_sign_in` waits until `mcp_sign_in_cancel`. */
+    __NSB_MCP_SIGN_IN_WAITS__?: boolean;
+    /** `mcp_auth_retry` calls (server ids), in order. */
+    __NSB_MCP_RETRIES__?: string[];
+    /** `mcp_sign_in_cancel` calls (server ids), in order. */
+    __NSB_MCP_SIGN_IN_CANCELS__?: string[];
+    /** `mcp_check`'s answer by server name (default: oauth for an OAuth server or an `oauth`/`linear`/`sentry` URL, key for a `denied` URL, else none). */
+    __NSB_MCP_CHECK__?: Record<string, McpCheckResult>;
+    /** `mcp_check` answers after this many ms (default 30). */
+    __NSB_MCP_CHECK_DELAY_MS__?: number;
+    /** `mcp_check` calls (server ids), in order. */
+    __NSB_MCP_CHECKS__?: string[];
+    /** Servers saved as checked at start, by name (their check as `__NSB_MCP_CHECK__` or the default says). */
+    __NSB_MCP_CHECKED__?: string[];
+    /** What `mcp_broker_notes` answers (default: nothing to tell). */
+    __NSB_MCP_BROKER_NOTES__?: BrokerNotes;
   }
 }
 
@@ -47,9 +80,11 @@ const err = (code: string, message: string) => ({ code, message });
 
 const item = (key: string, value: string | null, secret = false): McpItem => ({ key, value: secret ? null : value, secret_id: secret ? `5ec${key.length.toString(16).padStart(13, "0")}` : null });
 
-function entry(id: string, name: string, description: string, source: McpSource, transport: McpTransportSetting, on = false): McpEntry {
-  return { id, name, description, source, transport, default: on, changed_ms: 0 };
+function entry(id: string, name: string, description: string, source: McpSource, transport: McpTransportSetting, on = false, auth: McpAuth = { kind: "none" }): McpEntry {
+  return { id, name, description, source, transport, default: on, changed_ms: 0, auth };
 }
+
+const OAUTH: McpAuth = { kind: "oauth", client_id: null, client_secret_id: null, scopes: [] };
 
 const OFFICIAL = "official";
 
@@ -131,13 +166,36 @@ function storedItems(list: McpItemInput[], old: McpItem[]): McpItem[] {
 export class McpStub {
   private servers: McpEntry[] = [
     entry("0000000000000d01", "github", "Repositories, issues and pull requests", { kind: "custom", from: null }, { kind: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: [item("GITHUB_TOKEN", null, true)] }, true),
-    entry("0000000000000d02", "sentry", "Errors and performance issues", { kind: "catalog", catalog: OFFICIAL, server: "io.sentry/sentry", version: "1.0.0" }, { kind: "http", url: "https://mcp.sentry.dev/mcp", headers: [item("Authorization", null, true)] }),
+    entry("0000000000000d02", "sentry", "Errors and performance issues", { kind: "catalog", catalog: OFFICIAL, server: "io.sentry/sentry", version: "1.0.0" }, { kind: "http", url: "https://mcp.sentry.dev/mcp", headers: [] }, false, OAUTH),
     entry("0000000000000d03", "postgres", "Read-only SQL on the dev database", { kind: "imported", from: "/Users/me/.cursor/mcp.json" }, { kind: "stdio", command: "uvx", args: ["mcp-server-postgres", "postgres://localhost/dev"], env: [] }),
     entry("0000000000000d04", "legacy-docs", "Docs search over SSE", { kind: "custom", from: null }, { kind: "sse", url: "https://docs.example.com/sse", headers: [] })
   ];
   private catalogs: McpCatalogEntry[] = [{ id: OFFICIAL, name: "Official MCP registry", url: "https://registry.modelcontextprotocol.io", enabled: true, builtin: true, count: 3, last_error: null, fetched_ms: Date.UTC(2026, 11, 14) }];
   private next = 0x200;
   private sandboxes = new Map<string, { picks: EntryPicks; restart: boolean }>();
+  /** OAuth servers' sign-in state, by id (read from `__NSB_MCP_AUTH__` on first use). */
+  private signIns: Map<string, McpAuthState> | null = null;
+  /** Sign-ins waiting for a browser that never comes back (`__NSB_MCP_SIGN_IN_WAITS__`), by id. */
+  private readonly waiting = new Map<string, (st: McpAuthStatus) => void>();
+  private seeded = false;
+
+  private authStates(): Map<string, McpAuthState> {
+    this.signIns ??= new Map(this.servers.filter((s) => s.auth?.kind === "oauth").map((s) => [s.id, window.__NSB_MCP_AUTH__?.[s.name] ?? "signed_out"]));
+    return this.signIns;
+  }
+
+  private status(id: string): McpAuthStatus {
+    const state = this.authStates().get(id) ?? "signed_out";
+    return { id, state, expires_ms: null, error: state === "refresh_failed" ? "The server can't be reached: connection refused" : null };
+  }
+
+  /** Change `id`'s sign-in and tell the app (`app://mcp-auth`), as the core does. */
+  private setAuth(id: string, state: McpAuthState): McpAuthStatus {
+    this.authStates().set(id, state);
+    const st = this.status(id);
+    void emit<McpAuthStatus>("app://mcp-auth", st);
+    return st;
+  }
 
   private id(): string {
     return (this.next++).toString(16).padStart(16, "0");
@@ -152,7 +210,19 @@ export class McpStub {
     const t = input.transport;
     const transport: McpTransportSetting = t.kind === "stdio" ? { kind: "stdio", command: t.command, args: t.args, env: storedItems(t.env, old) } : { kind: t.kind, url: t.url, headers: storedItems(t.headers, old) };
     const nextSource: McpSource = source ?? (was ? (was.source.kind === "catalog" ? { kind: "custom", from: was.source.server } : was.source) : { kind: "custom", from: null });
-    const next = entry(was?.id ?? this.id(), input.name, input.description, nextSource, transport, input.default);
+    const auth: McpAuth =
+      input.auth === undefined
+        ? (was?.auth ?? { kind: "none" })
+        : input.auth.kind === "none"
+          ? { kind: "none" }
+          : { kind: "oauth", client_id: input.auth.client_id, client_secret_id: input.auth.client_id === null ? null : input.auth.client_secret !== null ? "5ec00000000000c1" : was?.auth?.kind === "oauth" ? was.auth.client_secret_id : null, scopes: input.auth.scopes };
+    const next = entry(was?.id ?? this.id(), input.name, input.description, nextSource, transport, input.default, auth);
+    // As mcp_store.rs: an edit of the URL, the headers or the sign-in clears the check and the ignore.
+    if (was && JSON.stringify([was.transport, was.auth]) === JSON.stringify([transport, auth])) {
+      if (was.check) next.check = was.check;
+      if (was.sign_in_ignored) next.sign_in_ignored = true;
+    }
+    if (auth.kind === "oauth" && !this.authStates().has(next.id)) this.authStates().set(next.id, "signed_out");
     this.servers = was ? this.servers.map((s) => (s.id === was.id ? next : s)) : [...this.servers, next];
     return next;
   }
@@ -178,11 +248,11 @@ export class McpStub {
 
   private test(input: McpInput): McpTestResult {
     (window.__NSB_MCP_TESTS__ ??= []).push(input);
-    if (input.transport.kind === "stdio") return { ok: false, server_name: null, server_version: null, tools: null, error: "Test connection is for remote servers only.", oauth: false };
-    if (input.transport.url.includes("denied")) return { ok: false, server_name: null, server_version: null, tools: null, error: "The server refused the credentials (HTTP 401). Check the headers.", oauth: false };
-    // A server that signs in with OAuth (Linear, Notion, …): reachable, the agent signs in.
-    if (input.transport.url.includes("oauth") || input.transport.url.includes("linear")) return { ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true };
-    return { ok: true, server_name: "sentry-mcp", server_version: "1.2.0", tools: 14, error: null, oauth: false };
+    if (input.transport.kind === "stdio") return { ok: false, server_name: null, server_version: null, tools: null, error: "Test connection is for remote servers only.", oauth: false, needs_key: false };
+    if (input.transport.url.includes("denied")) return { ok: false, server_name: null, server_version: null, tools: null, error: "The server refused the credentials (HTTP 401). Check the headers.", oauth: false, needs_key: true };
+    // A server that signs in with OAuth (Linear, Sentry, …): reachable; the app signs in to it.
+    if (["oauth", "linear", "sentry"].some((k) => input.transport.kind !== "stdio" && input.transport.url.includes(k))) return { ok: true, server_name: null, server_version: null, tools: null, error: null, oauth: true, needs_key: false };
+    return { ok: true, server_name: "sentry-mcp", server_version: "1.2.0", tools: 14, error: null, oauth: false, needs_key: false };
   }
 
   private saveCatalog(input: McpCatalogInput): McpCatalogEntry {
@@ -192,9 +262,46 @@ export class McpStub {
     return added;
   }
 
+  /** What the stub's check finds for `e` (the probe of mcp_catalog.rs `classify`). */
+  private classify(e: McpEntry): McpCheckResult {
+    const set = window.__NSB_MCP_CHECK__?.[e.name];
+    if (set) return set;
+    if (e.transport.kind === "stdio") return "none";
+    if (e.auth?.kind === "oauth" || ["oauth", "linear", "sentry"].some((k) => e.transport.kind !== "stdio" && e.transport.url.includes(k))) return "oauth";
+    return e.transport.url.includes("denied") ? "key" : "none";
+  }
+
+  /** As commands/mcp.rs `mcp_check`: save the check; an OAuth answer turns OAuth on when no header is a secret. */
+  private check(id: string): Promise<McpEntry> {
+    (window.__NSB_MCP_CHECKS__ ??= []).push(id);
+    const e = this.servers.find((s) => s.id === id);
+    if (!e) return Promise.reject(err("NotFound", `No MCP server ${id}`));
+    if (e.transport.kind === "stdio") return Promise.reject(err("Conflict", `${e.name} runs inside the sandbox: only a remote server is checked`));
+    return new Promise((resolve) =>
+      setTimeout(() => {
+        const now = this.servers.find((s) => s.id === id) ?? e;
+        const result = this.classify(now);
+        const secrets = now.transport.kind !== "stdio" && now.transport.headers.some((h) => h.secret_id !== null);
+        const switched = result === "oauth" && now.auth?.kind !== "oauth" && !secrets;
+        const next: McpEntry = { ...now, check: { result, checked_ms: Date.now(), detail: result === "unknown" ? "No answer in 8 s" : null }, ...(switched ? { auth: OAUTH } : {}) };
+        if (switched && !this.authStates().has(id)) this.authStates().set(id, "signed_out");
+        this.servers = this.servers.map((s) => (s.id === id ? next : s));
+        resolve(next);
+      }, window.__NSB_MCP_CHECK_DELAY_MS__ ?? 30)
+    );
+  }
+
+  /** Servers named in `__NSB_MCP_CHECKED__` start with a saved check. */
+  private seedChecks(): void {
+    if (this.seeded) return;
+    this.seeded = true;
+    const names = window.__NSB_MCP_CHECKED__ ?? [];
+    this.servers = this.servers.map((s) => (names.includes(s.name) ? { ...s, check: { result: this.classify(s), checked_ms: Date.now(), detail: null } } : s));
+  }
+
   private view(sandbox: string): SandboxMcpView {
     const agent = window.__NSB_MCP_AGENT__ ?? "claude";
-    const mine = this.sandboxes.get(sandbox) ?? { picks: { picked: [], excluded: [] }, restart: false };
+    const mine = this.sandboxes.get(sandbox) ?? { picks: window.__NSB_MCP_SANDBOX_PICKS__ ?? { picked: [], excluded: [] }, restart: false };
     const effective = this.servers.filter((s) => mine.picks.picked.includes(s.id) || (s.default && !mine.picks.excluded.includes(s.id)));
     const noSse = agent === "codex" || agent === "goose" || agent === "opencode";
     return {
@@ -231,7 +338,13 @@ export class McpStub {
 
   /** Answer this module's commands; `undefined` for any other. */
   handle(cmd: string, args: Record<string, unknown>): unknown {
+    this.seedChecks();
     switch (cmd) {
+      case "mcp_check":
+        return this.check(String(args.id));
+      case "mcp_ignore":
+        this.servers = this.servers.map((s) => (s.id === args.id ? { ...s, sign_in_ignored: args.ignored === true } : s));
+        return this.servers.find((s) => s.id === args.id);
       case "mcp_list":
         return this.servers;
       case "mcp_save":
@@ -275,6 +388,40 @@ export class McpStub {
       case "mcp_catalog_delete":
         this.catalogs = this.catalogs.filter((c) => c.id !== args.id);
         return null;
+      case "mcp_auth_status":
+        if (window.__NSB_MCP_AUTH_DOWN__) throw err("Internal", "The app's MCP sign-in proxy isn't running: it can't listen on 127.0.0.1 (address in use)");
+        return this.servers.filter((s) => s.auth?.kind === "oauth").map((s) => this.status(s.id));
+      case "mcp_sign_in": {
+        const id = String(args.id);
+        (window.__NSB_MCP_SIGN_INS__ ??= []).push(id);
+        this.setAuth(id, "signing_in");
+        // As the core: a cancel ends the sign-in with the server's real state.
+        if (window.__NSB_MCP_SIGN_IN_WAITS__) return new Promise<McpAuthStatus>((resolve) => this.waiting.set(id, resolve));
+        // The browser comes back a moment later.
+        return new Promise<McpAuthStatus>((resolve) => setTimeout(() => resolve(this.setAuth(id, "signed_in")), 150));
+      }
+      case "mcp_sign_in_cancel": {
+        const id = String(args.id);
+        (window.__NSB_MCP_SIGN_IN_CANCELS__ ??= []).push(id);
+        if (this.authStates().get(id) !== "signing_in") return this.status(id);
+        const st = this.setAuth(id, "signed_out");
+        this.waiting.get(id)?.(st);
+        this.waiting.delete(id);
+        return st;
+      }
+      case "mcp_auth_retry": {
+        const id = String(args.id);
+        (window.__NSB_MCP_RETRIES__ ??= []).push(id);
+        // As the core: the refresh works this time.
+        return this.setAuth(id, "signed_in");
+      }
+      case "mcp_sign_out": {
+        const id = String(args.id);
+        (window.__NSB_MCP_SIGN_OUTS__ ??= []).push(id);
+        return this.setAuth(id, "signed_out");
+      }
+      case "mcp_broker_notes":
+        return window.__NSB_MCP_BROKER_NOTES__ ?? { moved: null, routes_set_aside: null, routes_error: null };
       case "sandbox_mcp_get":
         return this.view(String(args.sandbox));
       case "sandbox_mcp_apply":

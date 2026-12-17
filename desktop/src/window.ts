@@ -2,14 +2,20 @@
 // `decorations: false`). Every action goes through the Tauri window API with
 // the narrow `core:window:allow-*` permissions in capabilities/default.json.
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { toApiError } from "./ipc/client";
-
-/** What a window control (or ⌘M / ⌃⌘F, a double-click on the bar) does. */
-export type WindowAction = "close" | "minimize" | "zoom" | "fullscreen";
+import { call, toApiError } from "./ipc/client";
 
 /**
- * Close (the app quits; sandboxes keep running), minimise, zoom (toggle
- * maximised) or toggle full screen. A failure is logged, never thrown: the
+ * What a window control (or ⌘M / ⌃⌘F) does; `bar-double-click` is a
+ * double-click on empty bar space, which follows the user's macOS setting
+ * (Fill, Minimize or nothing).
+ */
+export type WindowAction = "close" | "minimize" | "zoom" | "bar-double-click" | "fullscreen";
+
+/**
+ * Close (the app quits; sandboxes keep running), minimise, zoom (macOS:
+ * the system's Fill, the screen's whole visible frame with no gaps, and
+ * back; elsewhere: toggle maximised; `window_zoom` in the core) or toggle
+ * full screen. A failure is logged, never thrown: the
  * window simply stays as it is.
  */
 export async function windowAction(action: WindowAction): Promise<void> {
@@ -23,7 +29,8 @@ export async function windowAction(action: WindowAction): Promise<void> {
         await w.minimize();
         return;
       case "zoom":
-        await w.toggleMaximize();
+      case "bar-double-click":
+        await call<void>("window_zoom", { doubleClick: action === "bar-double-click" });
         return;
       case "fullscreen":
         await w.setFullscreen(!(await w.isFullscreen()));

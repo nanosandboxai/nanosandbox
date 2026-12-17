@@ -1,13 +1,16 @@
-// The Workspace's sandbox panel (panel-variants.html, variant C): summary
-// card, count chips that open sheets, changed files with the inline diff
-// preview, the actions bar (icons only when narrow) and the Env sheet host.
+// The Workspace's sandbox panel (panel-variants.html, variant C; sections
+// index.html 3f–3h): summary card, the folding Skills / MCP servers /
+// Changed files sections (inline diff preview), the shared changes bar,
+// the actions bar (icons only when narrow) and the Env / Snapshots sheets.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangedFile } from "../src/ipc/bindings/ChangedFile";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { SandboxEnv } from "../src/ipc/bindings/SandboxEnv";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
-import { HEADLESS_SHELL, NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import { FOLDER_NO_CHANGES, NARROW_PANEL, deltaParts, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import type { NsbDisclosure } from "@nanosandbox/ui/disclosure";
+import type { McpEntry } from "../src/ipc/bindings/McpEntry";
 import "../src/components/nsb-ws-drawer";
 import type { NsbPanelEnv } from "../src/components/nsb-panel-env";
 import type { NsbSheet } from "@nanosandbox/ui/sheet";
@@ -97,14 +100,19 @@ async function mount(props: Partial<NsbWsDrawer> = {}, over: IpcHandlers = {}): 
   document.body.append(el);
   await el.updateComplete;
   await vi.waitFor(() => expect(root(el).querySelectorAll("button.file").length).toBe(FILES.length));
-  await vi.waitFor(() => expect(text(root(el).querySelector(".counts"))).toBe("Env 3 MCP 1 Snapshots 2"));
+  await vi.waitFor(() => expect(el.env).not.toBeNull());
   return el;
 }
 
 afterEach(() => {
+  // A remove moves focus to a row inside the panel: drop it before the tree goes (happy-dom keeps a detached focus).
+  (document.activeElement as HTMLElement | null)?.blur?.();
   document.body.innerHTML = "";
+  localStorage.clear();
   clearIpc();
 });
+
+const filesSection = (el: NsbWsDrawer) => root(el).querySelector<NsbDisclosure>("section.files nsb-disclosure")!;
 
 describe("nsb-ws-drawer", () => {
   it("keeps_the_skills_sections_staged_ticks_across_workspace_snapshots", async () => {
@@ -115,11 +123,12 @@ describe("nsb-ws-drawer", () => {
     await vi.waitFor(() => expect(section().shadowRoot?.querySelector("nsb-skill-picker")).not.toBeNull());
     const picker = section().shadowRoot!.querySelector("nsb-skill-picker")!;
     await (picker as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-    const box = picker.shadowRoot!.querySelector<HTMLElement & { checked: boolean }>('.it[data-id="c"] nsb-checkbox')!;
-    box.checked = true;
-    box.dispatchEvent(new CustomEvent("change", { detail: { checked: true }, bubbles: true, composed: true }));
+    // The panel lists only the sandbox's skills: remove the default it has.
+    picker.shadowRoot!.querySelector<HTMLElement>('.it[data-id="a"] nsb-icon-button.rm')!.click();
     await section().updateComplete;
-    expect(section().staged).toEqual({ picked: ["c"], excluded: [] });
+    await new Promise((r) => setTimeout(r, 0));
+    (picker.shadowRoot!.activeElement as HTMLElement | null)?.blur();
+    expect(section().staged).toEqual({ picked: [], excluded: ["a"] });
     // Workspace snapshots replace the pane object: the same pane, then a restart (Loading) and back.
     for (const status of [{ kind: "Connected" }, { kind: "Loading", step: "Image" }, { kind: "Connected" }] as Pane["status"][]) {
       el.pane = { ...PANE, status };
@@ -128,17 +137,22 @@ describe("nsb-ws-drawer", () => {
       await section().updateComplete;
     }
     expect(section()).toBe(root(el).querySelector("nsb-sandbox-skills"));
-    expect(section().staged).toEqual({ picked: ["c"], excluded: [] });
-    expect(text(section().shadowRoot!.querySelector(".unapplied"))).toContain("1 change not applied");
+    expect(section().staged).toEqual({ picked: [], excluded: ["a"] });
+    // The panel's one changes bar counts it (the section draws none of its own).
+    await vi.waitFor(() => expect(text(root(el).querySelector(".changes.unapplied"))).toContain("1 change not applied"));
+    expect(section().shadowRoot!.querySelector(".unapplied")).toBeNull();
   });
 
-  it("shows_the_mcp_servers_section_below_skills", async () => {
+  it("orders_the_sections_skills_mcp_servers_then_changed_files", async () => {
     const el = await mount();
     const body = root(el).querySelector(".body")!;
-    const sections = [...body.children].map((c) => c.localName);
-    expect(sections.indexOf("nsb-sandbox-mcp")).toBe(sections.indexOf("nsb-sandbox-skills") + 1);
-    const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string }>("nsb-sandbox-mcp")!;
-    expect([mcp.sandbox, mcp.variant]).toEqual([PANE.sandbox, "panel"]);
+    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files"]);
+    const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
+    expect([mcp.sandbox, mcp.variant, mcp.sharedBar]).toEqual([PANE.sandbox, "panel", true]);
+    // Changed files folds (remembered as panel.files); its Refresh stays on the header line.
+    const files = filesSection(el);
+    expect([files.heading, files.count, files.persist, files.open]).toEqual(["Changed files", 4, "panel.files", true]);
+    expect(files.querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changed files");
     // Its sandbox.yml server, read-only, under the panel's MCP servers cap.
     await vi.waitFor(() => expect(text(mcp.shadowRoot?.querySelector("nsb-mcp-picker")?.shadowRoot?.querySelector(".it.yml"))).toContain("github"));
   });
@@ -152,27 +166,50 @@ describe("nsb-ws-drawer", () => {
     expect(text(r.querySelector(".meters"))).toBe("CPU 38 % RAM 1.2 GB / 4.0 GB");
     const bars = [...r.querySelectorAll<HTMLElement & { value: number }>(".meters nsb-progress")].map((p) => Math.round(p.value));
     expect(bars).toEqual([38, 30]);
-    // The More menu: Restart, Stop, Kill, Open in Sandboxes, Copy name (no "…").
+    // The More menu: Restart, Stop, Kill, Snapshots, Open in Sandboxes, Copy name (no "…").
     const menu = r.querySelector<NsbMenu>("nsb-menu");
-    expect(menu?.items.flatMap((i) => ("label" in i ? [i.label] : []))).toEqual(["Restart", "Stop", "Kill", "Open in Sandboxes", "Copy name"]);
+    expect(menu?.items.flatMap((i) => ("label" in i ? [i.label] : []))).toEqual(["Restart", "Stop", "Kill", "Snapshots", "Open in Sandboxes", "Copy name"]);
+    // No Env / MCP / Snapshots count chips.
+    expect(r.querySelector(".counts, nsb-chip.count")).toBeNull();
     expect(r.querySelector("nsb-menu nsb-icon-button")?.getAttribute("label")).toBe("More actions for claude-3cf31efa");
   });
 
-  it("a_folder_pane_has_nothing_to_review", async () => {
-    stubIpc(handlers());
+  it("a_folder_pane_lists_what_changed_since_the_sandbox_started", async () => {
+    stubIpc(
+      handlers({
+        pane_changed_files: () => [
+          { status: "M", path: "sandbox.yml", added: null, removed: null },
+          { status: "A", path: "todo-app/new.rs", added: 2, removed: 0 }
+        ],
+        pane_file_diff: (a) =>
+          a.path === "sandbox.yml"
+            ? { lines: [" a: 2"], truncated: false, binary: false, folder: false }
+            : { lines: ["+fn a() {}", "+fn b() {}"], truncated: false, binary: false, folder: false }
+      })
+    );
     const el = document.createElement("nsb-ws-drawer");
     Object.assign(el, { pane: { ...PANE, branch: null, folder: true }, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 });
     document.body.append(el);
     await el.updateComplete;
     const r = root(el);
-    await vi.waitFor(() => expect(text(r.querySelector(".counts"))).toBe("Env 3 MCP 1 Snapshots 2"));
-    expect(text(r.querySelector(".body .note"))).toBe("Works directly in the folder: nothing to review.");
-    expect(r.querySelectorAll("button.file")).toHaveLength(0);
-    expect(ipcCalls).not.toContain("pane_changed_files");
-    expect(r.querySelector('nsb-icon-button[label="Refresh changed files"]')).toBeNull();
+    await vi.waitFor(() => expect(r.querySelectorAll("button.file")).toHaveLength(2));
+    expect(ipcCalls).toContain("pane_changed_files");
+    expect(filesSection(el).count).toBe(2);
+    expect(filesSection(el).querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changed files");
+    // A changed file previews as it is now (no earlier copy to diff).
+    r.querySelector<HTMLButtonElement>("button.file")?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("a: 2"));
+    r.querySelectorAll<HTMLButtonElement>("button.file")[1]?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("+fn a() {}+fn b() {}"));
     expect(text(r.querySelector(".where"))).toBe("examples ·folder");
+    // Diff (the whole clone diff) stays off: there is no clone.
     const diff = [...r.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")].find((b) => b.textContent?.includes("Diff"));
     expect(diff?.disabled).toBe(true);
+    // Nothing changed yet.
+    stubIpc(handlers({ pane_changed_files: () => [] }));
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect(text(r.querySelector(".files .note"))).toBe(FOLDER_NO_CHANGES);
   });
 
   it("hides_the_meters_without_the_metrics_capability", async () => {
@@ -187,38 +224,27 @@ describe("nsb-ws-drawer", () => {
     expect(text(root(el).querySelector(".summary .line"))).toBe("claude opus-4");
   });
 
-  it("opens_a_sheet_from_each_count_chip", async () => {
+  it("opens_env_from_the_actions_bar_and_snapshots_from_the_more_menu", async () => {
     const el = await mount();
     const r = root(el);
-    const chips = [...r.querySelectorAll<HTMLElementTagNameMap["nsb-chip"]>("nsb-chip.count")];
-    // The kit's interactive chip, not a hand-rolled button around it.
-    expect(r.querySelector("button.count")).toBeNull();
-    expect(chips.map((c) => [c.interactive, c.haspopup])).toEqual([
-      [true, "dialog"],
-      [true, "dialog"],
-      [true, "dialog"]
-    ]);
     const open = () => [...r.querySelectorAll<NsbSheet>("nsb-sheet")].filter((s) => s.open).map((s) => s.heading);
     expect(open()).toEqual([]);
-    chips[0]?.click();
+    // The MCP servers sheet is gone: MCP servers is the panel's own section.
+    expect(r.querySelector("nsb-sheet.mcp-sheet")).toBeNull();
+    [...r.querySelectorAll<HTMLElement>(".bar nsb-button")].find((b) => text(b) === "Env")?.click();
     await el.updateComplete;
     expect(open()).toEqual(["Environment"]);
     const env = r.querySelector<NsbPanelEnv>("nsb-panel-env");
     expect([env?.sandbox, env?.env?.entries.length, env?.store]).toEqual(["claude-3cf31efa", 5, "encrypted secret store"]);
     el.sheet = null;
-    chips[1]?.click();
-    await el.updateComplete;
-    expect(open()).toEqual(["MCP servers"]);
-    expect(r.querySelector<HTMLElement & { sandbox: string; variant: string }>("nsb-sheet.mcp-sheet nsb-sandbox-mcp")?.sandbox).toBe("claude-3cf31efa");
-    el.sheet = null;
-    chips[2]?.click();
+    await el.onMenu("snapshots");
     await el.updateComplete;
     expect(open()).toEqual(["Snapshots"]);
     expect(r.querySelector<HTMLElement & { sandbox: string }>("nsb-drawer-snapshots")?.sandbox).toBe("claude-3cf31efa");
-    // Without the snapshots capability there is no Snapshots chip.
+    // Without the snapshots capability the More menu has no Snapshots.
     el.capabilities = ["metrics"];
     await el.updateComplete;
-    expect(text(r.querySelector(".counts"))).toBe("Env 3 MCP 1");
+    expect(r.querySelector<NsbMenu>("nsb-menu")?.items.some((i) => "value" in i && i.value === "snapshots")).toBe(false);
   });
 
   it("lists_changed_files_with_counts_and_toggles_the_diff_preview", async () => {
@@ -227,7 +253,7 @@ describe("nsb-ws-drawer", () => {
     const rows = [...r.querySelectorAll<HTMLButtonElement>("button.file")];
     expect(rows.map((b) => text(b))).toEqual(["M src/supervisor/client.rs +18 −2", "M src/lib.rs +1", "? tests/retry.rs +42", "M logo.png"]);
     expect(rows[0]?.querySelector(".path")?.getAttribute("title")).toBe("src/supervisor/client.rs");
-    expect(text(r.querySelector(".secthd"))).toBe("Changed files4");
+    expect([filesSection(el).heading, filesSection(el).count]).toEqual(["Changed files", 4]);
     rows[0]?.click();
     await vi.waitFor(() => expect(r.querySelectorAll(".diffprev div").length).toBe(5));
     expect(rows[0]?.getAttribute("aria-expanded")).toBe("true");
@@ -272,11 +298,11 @@ describe("nsb-ws-drawer", () => {
     const el = await mount();
     const r = root(el);
     const labels = () => [...r.querySelectorAll<HTMLElement & { label: string }>(".bar nsb-button")].map((b) => [text(b), b.label, b.hasAttribute("icon-only")]);
+    // No Shell: the terminal is beside the panel.
     expect(labels()).toEqual([
       ["Diff", "", false],
       ["Upload", "", false],
-      ["Env", "", false],
-      ["Shell", "", false]
+      ["Env", "", false]
     ]);
     expect(r.querySelectorAll(".bar nsb-tooltip")).toHaveLength(0);
     el.width = NARROW_PANEL - 1;
@@ -284,21 +310,19 @@ describe("nsb-ws-drawer", () => {
     expect(labels()).toEqual([
       ["", "Diff", true],
       ["", "Upload", true],
-      ["", "Env", true],
-      ["", "Shell", true]
+      ["", "Env", true]
     ]);
     const tips = [...r.querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].map((t) => t.text);
     expect(tips).toEqual([
       "Show the diff of this sandbox's work",
       "Upload host files into claude-3cf31efa:/home/developer/.uploads",
-      "Environment variables of claude-3cf31efa",
-      "Focus this sandbox's terminal"
+      "Environment variables of claude-3cf31efa"
     ]);
     // Every bar button carries an SVG icon.
     expect([...r.querySelectorAll(".bar nsb-button")].every((b) => b.querySelector('svg[slot="icon"]') !== null)).toBe(true);
   });
 
-  it("bar_actions_show_the_diff_open_env_and_ask_for_the_shell", async () => {
+  it("bar_actions_show_the_diff_and_open_env", async () => {
     const el = await mount({}, { pane_diff: () => "M\tsrc/lib.rs" });
     const r = root(el);
     const seen: unknown[] = [];
@@ -310,8 +334,7 @@ describe("nsb-ws-drawer", () => {
     bar[2]?.click();
     await el.updateComplete;
     expect(el.sheet).toBe("env");
-    bar[3]?.click();
-    expect(seen.at(-1)).toEqual({ action: "shell", id: 1 });
+    expect(bar).toHaveLength(3);
   });
 
   it("stop_asks_first_and_restart_runs_at_once", async () => {
@@ -344,7 +367,7 @@ describe("nsb-ws-drawer", () => {
     r.querySelector<HTMLButtonElement>("button.file")?.click();
     await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Loading…"));
     // Refresh while the preview is in flight, then reopen the same file.
-    r.querySelector<HTMLElement>(".secthd nsb-icon-button")?.click();
+    filesSection(el).querySelector<HTMLElement>('nsb-icon-button[slot="actions"]')?.click();
     await vi.waitFor(() => expect(r.querySelector(".diffprev")).toBeNull());
     answer({ lines: ["@@ stale @@"], truncated: false, binary: false, folder: false });
     await new Promise((res) => setTimeout(res, 0));
@@ -364,15 +387,6 @@ describe("nsb-ws-drawer", () => {
     el.row = { ...ROW, state: "stopped" };
     await el.updateComplete;
     expect(r.querySelector<HTMLElement & { state: string }>("nsb-drawer-snapshots")?.state).toBe("stopped");
-  });
-
-  it("disables_shell_on_a_headless_pane", async () => {
-    const el = await mount({ pane: { ...PANE, mode: "Headless" } });
-    const shell = [...root(el).querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")][3];
-    expect([text(shell), shell?.disabled, shell?.title]).toEqual(["Shell", true, HEADLESS_SHELL]);
-    el.width = NARROW_PANEL - 1;
-    await el.updateComplete;
-    expect([...root(el).querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].at(-1)?.text).toBe(HEADLESS_SHELL);
   });
 
   it("reads_the_env_again_when_the_pane_finishes_starting", async () => {
@@ -402,10 +416,159 @@ describe("nsb-ws-drawer", () => {
     expect(reads).toBe(before + 1);
   });
 
+  it("reads_the_changed_files_again_in_place_when_the_clone_changes", async () => {
+    let files = FILES;
+    let diffs = 0;
+    const el = await mount({}, { pane_changed_files: () => files, pane_file_diff: (a) => ({ lines: [`+v${++diffs} ${String(a.path)}`], truncated: false, binary: false, folder: false }) });
+    const r = root(el);
+    r.querySelector<HTMLButtonElement>("button.file")?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("+v1 src/supervisor/client.rs"));
+    // The agent wrote a new file: the list grows, the open preview stays open and is read again.
+    files = [...FILES, { status: "?", path: "src/new.rs", added: 3, removed: 0 }];
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect(r.querySelectorAll("button.file")).toHaveLength(5);
+    expect(filesSection(el).count).toBe(5);
+    expect(text(r.querySelector(".diffprev"))).toBe("+v2 src/supervisor/client.rs");
+    expect(r.querySelector("button.file")?.getAttribute("aria-expanded")).toBe("true");
+    // Its file is gone (reverted): the preview closes.
+    files = FILES.slice(1);
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect(r.querySelector(".diffprev")).toBeNull();
+    expect(r.querySelectorAll("button.file")).toHaveLength(3);
+    // A failed read keeps the list as it was.
+    files = undefined as unknown as ChangedFile[];
+    stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "Internal", message: "git failed" }) }));
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect(r.querySelectorAll("button.file")).toHaveLength(3);
+    expect(r.querySelector(".files .note")).toBeNull();
+  });
+
+  describe("changes bar", () => {
+    // Defaults: the panel lists them, and its remove button stages a change.
+    const skill = { id: "s1", name: "pdf", description: "Read PDF files", source: { kind: "custom" as const, from: null }, default: true, content_hash: "h", changed_ms: 0 };
+    const server: McpEntry = {
+      id: "m1",
+      name: "linear",
+      description: "Linear issues",
+      source: { kind: "custom", from: null },
+      transport: { kind: "http", url: "https://linear.example/mcp", headers: [] },
+      default: true,
+      changed_ms: 0
+    };
+    const NONE = { picked: [] as string[], excluded: [] as string[] };
+    function changes(running: boolean, restartPending = false): { over: IpcHandlers; calls: [string, unknown][] } {
+      const calls: [string, unknown][] = [];
+      const over: IpcHandlers = {
+        sandbox_skills_get: () => ({ sandbox: PANE.sandbox, managed: true, supported: true, effective: [], picks: NONE, pending_changes: 0, pending_ids: [], restart_pending: restartPending, readonly_files: [], can_recreate: true }),
+        skills_list: () => [skill],
+        sandbox_mcp_get: () => ({ sandbox: PANE.sandbox, managed: true, supported: true, agent: "claude", effective: [], picks: NONE, pending_changes: 0, pending_ids: [], restart_pending: false, yml: [], skipped_ids: [], conflict_ids: [], can_recreate: true }),
+        mcp_list: () => [server],
+        sandbox_skills_apply: (a) => {
+          calls.push(["sandbox_skills_apply", a]);
+          return { running };
+        },
+        sandbox_mcp_apply: (a) => {
+          calls.push(["sandbox_mcp_apply", a]);
+          return { servers: 1, skipped: [], running };
+        },
+        sandbox_action: (a) => void calls.push(["sandbox_action", [a.name, a.action]])
+      };
+      return { over, calls };
+    }
+    /** Remove a row of a section's picker (skills or mcp) from the sandbox: a staged change. */
+    async function remove(el: NsbWsDrawer, section: "nsb-sandbox-skills" | "nsb-sandbox-mcp", id: string): Promise<void> {
+      const host = root(el).querySelector<HTMLElement & { updateComplete: Promise<unknown> }>(section)!;
+      const pickerTag = section === "nsb-sandbox-skills" ? "nsb-skill-picker" : "nsb-mcp-picker";
+      const rm = () => host.shadowRoot?.querySelector(pickerTag)?.shadowRoot?.querySelector<HTMLElement>(`.it[data-id="${id}"] nsb-icon-button.rm`);
+      await vi.waitFor(() => expect(rm()).not.toBeNull());
+      rm()!.click();
+      await host.updateComplete;
+      // Focus moved to the next row or Add; drop it (happy-dom keeps focus on detached nodes).
+      await new Promise((r) => setTimeout(r, 0));
+      (host.shadowRoot!.querySelector(pickerTag)!.shadowRoot!.activeElement as HTMLElement | null)?.blur();
+    }
+    const bar = (el: NsbWsDrawer) => root(el).querySelector<HTMLElement>(".changes");
+    const button = (el: NsbWsDrawer, label: string) => [...(bar(el)?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])].find((b) => text(b) === label);
+
+    it("counts_both_sections_and_marks_their_headers", async () => {
+      const { over } = changes(true);
+      const el = await mount({}, over);
+      expect(bar(el)).toBeNull();
+      await remove(el, "nsb-sandbox-skills", "s1");
+      await remove(el, "nsb-sandbox-mcp", "m1");
+      await vi.waitFor(() => expect(text(bar(el)?.querySelector(".msg"))).toBe("2 changes not applied1 skill, 1 MCP server"));
+      expect(bar(el)?.getAttribute("role")).toBe("status");
+      // Each section's header carries the dot.
+      const dots = ["nsb-sandbox-skills", "nsb-sandbox-mcp"].map((t) => {
+        const host = root(el).querySelector(t)!;
+        const picker = host.shadowRoot!.querySelector(t === "nsb-sandbox-skills" ? "nsb-skill-picker" : "nsb-mcp-picker")!;
+        return picker.shadowRoot!.querySelector<NsbDisclosure>("nsb-disclosure")!.dot;
+      });
+      expect(dots).toEqual([true, true]);
+      // The bar sits just above the actions bar.
+      expect(bar(el)?.nextElementSibling?.classList.contains("bar")).toBe(true);
+    });
+
+    it("discard_puts_both_sections_back", async () => {
+      const { over, calls } = changes(true);
+      const el = await mount({}, over);
+      await remove(el, "nsb-sandbox-skills", "s1");
+      await remove(el, "nsb-sandbox-mcp", "m1");
+      await vi.waitFor(() => expect(button(el, "Discard")?.disabled).toBe(false));
+      button(el, "Discard")?.click();
+      await vi.waitFor(() => expect(bar(el)).toBeNull());
+      expect(calls).toEqual([]);
+    });
+
+    it("apply_writes_skills_then_mcp_and_asks_once_to_restart", async () => {
+      const { over, calls } = changes(true);
+      const el = await mount({}, over);
+      await remove(el, "nsb-sandbox-skills", "s1");
+      await remove(el, "nsb-sandbox-mcp", "m1");
+      await vi.waitFor(() => expect(button(el, "Apply")).toBeDefined());
+      await el.applyChanges();
+      expect(calls.map(([c]) => c)).toEqual(["sandbox_skills_apply", "sandbox_mcp_apply"]);
+      expect(calls[0]?.[1]).toEqual({ sandbox: PANE.sandbox, picks: { picked: [], excluded: ["s1"] } });
+      expect(calls[1]?.[1]).toEqual({ sandbox: PANE.sandbox, picks: { picked: [], excluded: ["m1"] } });
+      await el.updateComplete;
+      const dialog = root(el).querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.restart")!;
+      expect([dialog.open, dialog.heading]).toEqual([true, "Restart claude-3cf31efa to load 2 changes?"]);
+      // The sections draw no restart dialog of their own.
+      for (const t of ["nsb-sandbox-skills", "nsb-sandbox-mcp"]) {
+        const d = root(el).querySelector(t)!.shadowRoot!.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.restart");
+        expect(d?.open ?? false).toBe(false);
+      }
+      dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "restart" } }));
+      await vi.waitFor(() => expect(calls.at(-1)).toEqual(["sandbox_action", [PANE.sandbox, "restart"]]));
+    });
+
+    it("apply_on_a_stopped_sandbox_notifies_without_a_dialog", async () => {
+      const { over } = changes(false);
+      const el = await mount({}, over);
+      await remove(el, "nsb-sandbox-skills", "s1");
+      await remove(el, "nsb-sandbox-mcp", "m1");
+      await vi.waitFor(() => expect(button(el, "Apply")).toBeDefined());
+      await el.applyChanges();
+      await el.updateComplete;
+      expect(root(el).querySelector<HTMLElement & { open: boolean }>("nsb-dialog.restart")?.open).toBe(false);
+      expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Skills and MCP servers saved — loads on next start", detail: PANE.sandbox });
+    });
+
+    it("says_restart_to_load_changes_until_it_restarts", async () => {
+      const { over, calls } = changes(true, true);
+      const el = await mount({}, over);
+      await vi.waitFor(() => expect(text(bar(el)?.querySelector(".msg"))).toBe("Restart to load changes"));
+      button(el, "Restart")?.click();
+      await vi.waitFor(() => expect(calls).toEqual([["sandbox_action", [PANE.sandbox, "restart"]]]));
+    });
+  });
+
   it("helpers", () => {
     expect(deltaParts({ status: "D", path: "x", added: 0, removed: 9 })).toEqual({ add: null, del: "−9" });
     expect(deltaParts({ status: "M", path: "x", added: null, removed: null })).toEqual({ add: null, del: null });
-    expect(envCount(ENV)).toBe(3);
     expect(panelTone(PANE, null)).toBe("ok");
     expect(panelTone({ ...PANE, status: { kind: "Loading", step: "x" } }, null)).toBe("warn");
     expect(panelTone(PANE, { ...ROW, state: "error" })).toBe("error");

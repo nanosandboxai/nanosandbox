@@ -3,7 +3,7 @@
 //   vi.mock("@tauri-apps/api/window", async () => (await import("./support/window")).windowModule());
 // and read `windowCalls` (cleared by `resetWindow`).
 
-/** Every window call, in order: `close`, `minimize`, `toggleMaximize`, `setFullscreen:true|false`. */
+/** Every window call, in order: `close`, `minimize`, `setFullscreen:true|false` (zoom is the core's `window_zoom`, stubbed per test). */
 export const windowCalls: string[] = [];
 
 /** The fake window's state. */
@@ -19,7 +19,6 @@ export function windowModule() {
   const current = {
     close: async () => void windowCalls.push("close"),
     minimize: async () => void windowCalls.push("minimize"),
-    toggleMaximize: async () => void windowCalls.push("toggleMaximize"),
     isFullscreen: async () => windowState.fullscreen,
     setFullscreen: async (on: boolean) => {
       windowCalls.push(`setFullscreen:${on}`);

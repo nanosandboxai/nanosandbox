@@ -86,7 +86,8 @@ describe("keyboard shortcuts section", () => {
       "Quit",
       "Minimise the window",
       "Full screen on / off",
-      "Command palette (outside a terminal)"
+      "Command palette (outside a terminal)",
+      "More actions (Sandboxes drawer)"
     ]);
     expect(rows(el).map((r) => r.querySelector<NsbShortcutField>("nsb-shortcut-field")?.value)).toEqual([
       "Meta+Digit",
@@ -101,7 +102,8 @@ describe("keyboard shortcuts section", () => {
       "Meta+KeyQ",
       "Meta+KeyM",
       "Meta+Ctrl+KeyF",
-      "Slash"
+      "Slash",
+      "Meta+Period"
     ]);
     expect(field(el, "Select tab 1–9")?.digits).toBe(true);
     expect(field(el, "New sandbox")?.mac).toBe(true);
@@ -125,7 +127,7 @@ describe("keyboard shortcuts section", () => {
     expect(field(el, "Quit")?.value).toBe("Ctrl+KeyQ");
     expect(field(el, "Command palette")?.value).toBe("Ctrl+Shift+KeyP");
     expect(row(el, "Next tab")?.help).toBe("Also Ctrl+Shift+PageDown");
-    expect(rows(el).filter((r) => r.querySelector("[role=img]")).map((r) => r.label)).toEqual(["Quit", "Command palette (outside a terminal)"]);
+    expect(rows(el).filter((r) => r.querySelector("[role=img]")).map((r) => r.label)).toEqual(["Quit", "Command palette (outside a terminal)", "More actions (Sandboxes drawer)"]);
   });
 
   it("rebinds_live_and_resets_a_row", async () => {

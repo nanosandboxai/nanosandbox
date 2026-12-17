@@ -54,6 +54,10 @@ import { gridDims } from "../../src/workspace";
 import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
 import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
 import type { CreateCheck } from "../../src/ipc/bindings/CreateCheck";
+import type { BranchChanges } from "../../src/ipc/bindings/BranchChanges";
+import type { BranchSummary } from "../../src/ipc/bindings/BranchSummary";
+import type { PrInfo } from "../../src/ipc/bindings/PrInfo";
+import type { PrRequest } from "../../src/ipc/bindings/PrRequest";
 import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, restartStepIds, sketchStartup, startStepIds, startupAt, stopStepIds } from "./stub-startup";
 
 declare global {
@@ -66,6 +70,11 @@ declare global {
     __NSB_STOPPED_PANE__?: boolean | "plain";
     /** A restart's reboot takes 3 s (a Stop can come in meanwhile). */
     __NSB_SLOW_RESTART__?: boolean;
+    /**
+     * While true `sandbox_action` stays pending (rows show their in-flight
+     * spinner); `__NSB_HOLD_ACTIONS__ = false` lets the held ones answer.
+     */
+    __NSB_HOLD_ACTIONS__?: boolean;
     /** `sandbox_action` restarts, by sandbox name. */
     __NSB_RESTARTS__?: string[];
     /** `pane_retry` calls, by pane id. */
@@ -96,6 +105,14 @@ declare global {
     __NSB_SLOW_SESSIONS__?: number;
     /** `pane_sessions` lists no conversation. */
     __NSB_NO_SESSIONS__?: boolean;
+    /** How many `logs_recent` reads fail as an unreadable log file. */
+    __NSB_LOG_READ_FAILS__?: number;
+    /** `sandboxes_drawer_width_set` widths, in order (e2e/sandbox-drawer.spec.ts). */
+    __NSB_SB_DRAWER_WIDTHS__?: number[];
+    /** `pane_pr_create` requests, in order. */
+    __NSB_PR_CREATES__?: PrRequest[];
+    /** `pane_pr_info` says gh is not installed (Create is Push and open on GitHub). */
+    __NSB_NO_GH__?: boolean;
   }
 }
 
@@ -168,7 +185,7 @@ const BOOTSTRAP: AppBootstrap = {
     helper_socket: "~/.nanosandbox/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
-    capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
+    capabilities: ["lifecycle", "restart", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
     source: "SpawnedBundled",
     compatible: true,
     runtime_exe: "nanosb-runtime",
@@ -182,7 +199,19 @@ function sandboxes(now: number): SandboxRow[] {
   const ago = (ms: number) => now - ms;
   const base = { exit_code: null, ports: [], project: null, branch: null, labels: {} };
   return [
-    { ...base, name: "claude-a3f9c1", image: "ghcr.io/nanosandboxai/claude:latest", agent: "claude", model: "opus-4", state: "running", project: PROJECT, branch: "nanosb/a3f9c1", started_at_ms: ago(14 * 60_000) },
+    {
+      ...base,
+      name: "claude-a3f9c1",
+      image: "ghcr.io/nanosandboxai/claude:latest",
+      agent: "claude",
+      model: "opus-4",
+      state: "running",
+      project: PROJECT,
+      branch: "nanosb/a3f9c1",
+      started_at_ms: ago(14 * 60_000),
+      // As the core reads them (the drawer's folded Labels).
+      labels: { "nanosb.agent": "claude", "nanosb.model": "opus-4", "nanosb.project": PROJECT, "nanosb.branch": "nanosb/a3f9c1" }
+    },
     { ...base, name: "codex-7be210", image: "ghcr.io/nanosandboxai/codex:latest", agent: "codex", model: "gpt-5", state: "running", project: PROJECT, branch: "nanosb/7be210", started_at_ms: ago(9 * 60_000) },
     { ...base, name: "goose-c41d08", image: "ghcr.io/nanosandboxai/goose:1.12", agent: "goose", model: "sonnet", state: "starting", project: PROJECT, branch: "nanosb/c41d08", started_at_ms: ago(2_000) },
     { ...base, name: "opencode-91aa4e", image: "ghcr.io/nanosandboxai/opencode:latest", agent: "opencode", model: null, state: "stopped", exit_code: 0, project: PROJECT, started_at_ms: ago(30 * 60_000) },
@@ -333,6 +362,37 @@ const FILES: ChangedFile[] = [
   { status: "M", path: "crates/host/src/lib.rs", added: 1, removed: 0 },
   { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0 }
 ];
+
+/** Sketch 3i: the claude pane's branch (its commits and uncommitted files against main). */
+const BRANCH_FILES: ChangedFile[] = [
+  ...FILES,
+  { status: "M", path: "docs/desktop.md", added: 4, removed: 1 },
+  { status: "D", path: "crates/host/src/old_retry.rs", added: 0, removed: 2 }
+];
+const BRANCH: BranchSummary = { project: "nanosandbox", branch: "nanosb/a3f9c1", base_name: "main", commits: 3, uncommitted: 3, files: 5, added: 65, removed: 5, large: false };
+const NOW_MS = Date.now();
+const BRANCH_CHANGES: BranchChanges = {
+  summary: BRANCH,
+  files: BRANCH_FILES,
+  truncated: false,
+  earlier: [
+    { reference: "refs/nanosb/77c2e0", name: "nanosb/77c2e0", committed_ms: NOW_MS - 2 * 86_400_000, files: 2, added: 12, removed: 3 },
+    { reference: "refs/nanosb/1b9d44", name: "nanosb/1b9d44", committed_ms: NOW_MS - 8 * 86_400_000, files: 9, added: 140, removed: 38 }
+  ]
+};
+function prInfo(): PrInfo {
+  return {
+    branch: "nanosb/a3f9c1",
+    base_name: "main",
+    bases: ["main", "release"],
+    remote: "github.com/acme/nanosandbox",
+    gh: !window.__NSB_NO_GH__,
+    title: "Retry the supervisor connect",
+    body: "- Retry the supervisor connect\n- Add retry tests\n- Drop the old retry helper",
+    uncommitted: 3,
+    problem: null
+  };
+}
 
 /** pane_file_diff: the sketch's preview of client.rs; the others a short hunk. */
 function fileDiff(path: string): FileDiff {
@@ -501,6 +561,21 @@ function stubDrawerWidth(set?: number): number {
   }
   const saved = Number(window.sessionStorage.getItem(DRAWER_WIDTH_KEY));
   return saved > 0 ? saved : 340;
+}
+
+/** Session key standing in for workspace.json's `sandboxes_drawer_width`. */
+const SB_DRAWER_WIDTH_KEY = "nsb-stub.sandboxes_drawer_width";
+
+/** The Sandboxes drawer width the stub has saved (440 by default); with `set`, save it clamped to 420–720 as the core does. */
+function stubSandboxesDrawerWidth(set?: number): number {
+  if (set !== undefined) {
+    const width = Math.min(720, Math.max(420, Math.round(set)));
+    window.sessionStorage.setItem(SB_DRAWER_WIDTH_KEY, String(width));
+    window.__NSB_SB_DRAWER_WIDTHS__ = [...(window.__NSB_SB_DRAWER_WIDTHS__ ?? []), width];
+    return width;
+  }
+  const saved = Number(window.sessionStorage.getItem(SB_DRAWER_WIDTH_KEY));
+  return saved > 0 ? saved : 440;
 }
 
 class StubBackend {
@@ -929,6 +1004,12 @@ class StubBackend {
         this.rows = this.rows.filter((r) => r.name !== args.name);
         return null;
       case "sandbox_action":
+        if (window.__NSB_HOLD_ACTIONS__) {
+          return (async () => {
+            while (window.__NSB_HOLD_ACTIONS__) await new Promise((r) => setTimeout(r, 50));
+            return this.handle(cmd, args);
+          })();
+        }
         // A runtime refusal for the notifications test (e2e/notify.spec.ts).
         if (args.name === "web-preview" && args.action === "kill") {
           throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
@@ -976,6 +1057,25 @@ class StubBackend {
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_file_diff":
         return fileDiff(String(args.path));
+      case "pane_branch":
+        return id === 1 && !window.__NSB_FOLDER_PANE__ ? BRANCH : null;
+      case "pane_branch_changes":
+        return BRANCH_CHANGES;
+      case "pane_earlier_files":
+        return [{ status: "A", path: "crates/host/src/old_retry.rs", added: 12, removed: 0 }];
+      case "pane_branch_file_diff":
+        return fileDiff(String(args.path));
+      case "pane_branch_open":
+        return null;
+      case "pane_pr_info":
+        return prInfo();
+      case "pane_pr_create": {
+        (window.__NSB_PR_CREATES__ ??= []).push(args.req as PrRequest);
+        const gh = !window.__NSB_NO_GH__;
+        return gh
+          ? { url: "https://github.com/acme/nanosandbox/pull/42", created: true }
+          : { url: "https://github.com/acme/nanosandbox/compare/main...nanosb/a3f9c1?expand=1", created: false };
+      }
       case "pane_env_list": {
         const sandbox = this.envs.get(id);
         return sandbox === undefined ? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }] : this.settings.envListOf(sandbox);
@@ -1000,6 +1100,10 @@ class StubBackend {
         return stubDrawerWidth();
       case "drawer_width_set":
         return stubDrawerWidth(typeof args.width === "number" ? args.width : undefined);
+      case "sandboxes_drawer_width_get":
+        return stubSandboxesDrawerWidth();
+      case "sandboxes_drawer_width_set":
+        return stubSandboxesDrawerWidth(typeof args.width === "number" ? args.width : undefined);
       case "pane_kill":
         // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
         // its stop's steps (with Saving project work for a clone), then goes away.
@@ -1029,6 +1133,11 @@ class StubBackend {
         return recentEntries(Date.now());
       case "project_status":
         return projectStatus(String(args.project));
+      case "project_setup_get":
+        // ~/devdone-labs/cloud's last sandbox used sql-conventions and left out the default release-notes.
+        return args.project === "~/devdone-labs/cloud"
+          ? { sandbox: "claude-77c2e0", skills: { picked: ["0000000000000c03"], excluded: ["0000000000000c02"] }, mcp: { picked: [], excluded: [] }, picks: { picked: [], excluded: [] }, saved_ms: 0 }
+          : null;
       case "agent_check":
         return this.check(args.req as NewAgentReq);
       case "project_branches":

@@ -6,7 +6,13 @@ const ipc = vi.hoisted(() => ({
   pruned: 0,
   /** `name:action` the stub refuses. */
   fail: "" as string,
-  follows: [] as [string, number | null][]
+  /** When set, `sandboxAction` waits for it before answering. */
+  hold: null as Promise<void> | null,
+  follows: [] as [string, number | null][],
+  /** `sandboxes_drawer_width_set` widths, in order. */
+  widths: [] as number[],
+  /** What `sandboxes_drawer_width_get` answers. */
+  savedWidth: 440
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -15,6 +21,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     ...real,
     sandboxAction: async (name: string, action: string) => {
       ipc.actions.push([name, action]);
+      if (ipc.hold) await ipc.hold;
       if (`${name}:${action}` === ipc.fail) throw { code: "Conflict", message: `invalid_state: sandbox '${name}' is busy` };
     },
     sandboxStopAndRemove: async (name: string) => {
@@ -32,7 +39,14 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return { id: ipc.follows.length };
     },
     logsStop: async () => {},
-    logsRecent: async () => []
+    logsRecent: async () => ({ lines: [], source: "file" }),
+    sandboxLastRun: async () => null,
+    sandboxDetails: async () => ({ cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: [], home: null }),
+    sandboxesDrawerWidthGet: async () => ipc.savedWidth,
+    sandboxesDrawerWidthSet: async (width: number) => {
+      ipc.widths.push(width);
+      return Math.min(720, Math.max(420, width));
+    }
   };
 });
 
@@ -84,6 +98,62 @@ function confirmDialog(el: Element): (HTMLElement & { open: boolean; heading: st
 }
 
 describe("nsb-sandboxes", () => {
+  it("row_action_shows_a_spinner_until_it_settles", async () => {
+    ipc.actions = [];
+    ipc.fail = "";
+    let release!: () => void;
+    ipc.hold = new Promise<void>((r) => (release = r));
+    const el = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle", "restart"]);
+    const btns = () => [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button") ?? [])];
+    const restart = () => btns().find((b) => b.getAttribute("aria-label")?.startsWith("Restart") || b.getAttribute("aria-label")?.startsWith("Restarting"))!;
+    expect(restart().querySelector("nsb-progress")).toBeNull();
+    restart().click();
+    await el.updateComplete;
+    expect(restart().getAttribute("aria-label")).toBe("Restarting old");
+    expect(restart().getAttribute("aria-busy")).toBe("true");
+    expect(restart().disabled).toBe(true);
+    expect(restart().querySelector("nsb-progress")).not.toBeNull();
+    // The other row buttons are disabled meanwhile.
+    expect(btns().every((b) => b.disabled)).toBe(true);
+    release();
+    await vi.waitFor(() => expect(restart().getAttribute("aria-busy")).toBeNull());
+    expect(restart().querySelector("nsb-progress")).toBeNull();
+    expect(restart().querySelector("svg")).not.toBeNull();
+    expect(btns().every((b) => !b.disabled)).toBe(true);
+    ipc.hold = null;
+    el.remove();
+  });
+
+  it("row_action_spinner_ends_when_the_action_fails", async () => {
+    ipc.actions = [];
+    ipc.fail = "old:restart";
+    let release!: () => void;
+    ipc.hold = new Promise<void>((r) => (release = r));
+    const el = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle", "restart"]);
+    const restart = () => el.shadowRoot!.querySelector<HTMLButtonElement>(".rowact button")!;
+    restart().click();
+    await el.updateComplete;
+    expect(restart().getAttribute("aria-busy")).toBe("true");
+    release();
+    await vi.waitFor(() => expect(restart().getAttribute("aria-busy")).toBeNull());
+    expect(restart().disabled).toBe(false);
+    expect(noticeStore.items[0]).toMatchObject({ title: "Could not restart old" });
+    ipc.hold = null;
+    ipc.fail = "";
+    el.remove();
+  });
+
+  it("starting_row_shows_a_spinner_with_the_status", async () => {
+    const el = await mount([row("boot", "starting")]);
+    const st = el.shadowRoot!.querySelector(".st")!;
+    expect(st.querySelector("nsb-progress")).not.toBeNull();
+    expect(st.querySelector(".dot")).toBeNull();
+    expect(st.textContent).toContain("Starting");
+    // Kill stays available.
+    expect(el.shadowRoot!.querySelector('.rowact button[aria-label="Kill boot"]')).not.toBeNull();
+    el.remove();
+  });
+
   it("slash_logs_selects_the_sandbox_and_opens_its_logs_tab", async () => {
     ipc.follows = [];
     const el = await mount([row("web", "running"), row("db", "running")], ["lifecycle", "logs"]);
@@ -326,50 +396,125 @@ describe("nsb-sandboxes", () => {
     click(el, "tbody tr");
     await el.updateComplete;
     const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
-    await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    const t = (drawer?.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
-    expect(t).toContain("claude-a");
-    expect(t).toContain("claude · opus-4 · nanosb/a3f9c1");
+    await drawer?.updateComplete;
+    const overview = drawer?.shadowRoot?.querySelector("nsb-sandbox-overview");
+    await overview?.updateComplete;
+    const t = (overview?.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
+    expect(drawer?.shadowRoot?.querySelector("h3")?.textContent).toBe("claude-a");
+    // No agent · project subtitle: the agent is in the table.
+    expect(drawer?.shadowRoot?.textContent).not.toContain("claude · opus-4");
     expect(t).toContain("12%");
     expect(t).toContain("812 MB");
     expect(t).toContain("2.0 GB");
-    // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs,
-    // Recent logs and Snapshot/Fork are hidden (each needs its capability);
-    // Env, Skills and MCP are the app's own lists and stay.
-    const tabs = [...(drawer?.shadowRoot?.querySelectorAll(".dtabs button") ?? [])];
-    expect(tabs.map((t) => [t.textContent?.trim(), t.className])).toEqual([
-      ["Overview", "on"],
-      ["Env", ""],
-      ["Skills", ""],
-      ["MCP", ""]
-    ]);
-    expect(t).not.toContain("Recent logs");
-    const actions = [...(drawer?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
-    expect(actions.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Pause", true],
-      ["Kill", false]
-    ]);
-    // Stop lives in the More menu.
-    drawer?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.click();
-    await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    const menu = [...(drawer?.shadowRoot?.querySelectorAll(".menu button") ?? [])].map((b) => b.textContent?.trim());
-    expect(menu).toEqual(["Stop", "Close details"]);
-    const open = drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary");
-    expect(open?.disabled).toBe(false);
+    // The drawer got the page's usage history for its sparklines.
+    expect(drawer?.usage.map((u) => u.cpu)).toEqual([12.4]);
+    // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs are
+    // hidden (each needs its capability); Env, Skills and MCP stay.
+    expect((drawer?.shadowRoot?.querySelector("nsb-tabs") as unknown as { tabs: { label: string }[] }).tabs.map((x) => x.label)).toEqual(["Overview", "Env", "Skills", "MCP"]);
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
-    open?.click();
+    drawer?.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();
     expect(opened).toEqual(["claude-a"]);
     el.remove();
   });
 
-  it("disables_open_terminal_for_a_stopped_sandbox", async () => {
-    const el = await mount([row("old", "stopped")]);
+  it("stopped_sandbox_drawer_offers_start", async () => {
+    const el = await mount([row("old", "stopped")], ["lifecycle", "restart"]);
     click(el, "tbody tr");
     await el.updateComplete;
     const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
-    await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    expect(drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+    await drawer?.updateComplete;
+    const primary = drawer?.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary");
+    expect(primary?.textContent?.trim()).toBe("Start");
+    primary?.click();
+    await vi.waitFor(() => expect(ipc.actions).toContainEqual(["old", "restart"]));
+    el.remove();
+  });
+
+  it("remove_keeps_the_safe_flow_and_confirm", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "";
+    const el = await mount([row("web", "running"), row("old", "stopped")]);
+    // From the drawer's ••• → Remove: the page's confirm, never a bare remove.
+    el.selected = "web";
+    await el.updateComplete;
+    const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
+    await drawer?.updateComplete;
+    drawer?.shadowRoot?.querySelector("nsb-menu.more")?.dispatchEvent(new CustomEvent("select", { detail: { value: "remove" }, bubbles: true, composed: true }));
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
+    const c = confirmDialog(el);
+    expect(c?.heading).toBe("Remove web?");
+    expect(c?.tone).toBe("danger");
+    // Running: stopped first; web has a clone: its work is saved first.
+    expect(c?.textContent).toContain("It is removed with its state. It is stopped first. Project work is saved to its branch first. This cannot be undone.");
+    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and remove");
+    expect(ipc.actions).toEqual([]);
+    go?.click();
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["web", "stop-and-remove"]]));
+    el.remove();
+
+    // A stopped one with no project work: plain Remove.
+    const el2 = await mount([row("old", "stopped")]);
+    el2.requestAction("old", "remove");
+    await vi.waitFor(() => expect(confirmDialog(el2)?.open).toBe(true));
+    expect(confirmDialog(el2)?.textContent).toContain("It is removed with its state. This cannot be undone.");
+    expect([...(confirmDialog(el2)?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toContain("Remove");
+    el2.remove();
+  });
+
+  it("width_drag_is_saved", async () => {
+    ipc.widths.length = 0;
+    ipc.savedWidth = 520;
+    const el = await mount([row("web", "running")]);
+    el.selected = "web";
+    await vi.waitFor(() => expect(el.drawerWidth).toBe(520));
+    await el.updateComplete;
+    const split = () => el.shadowRoot?.querySelector<HTMLElement & { value: number; min: number; max: number; reverse: boolean }>("nsb-splitter");
+    expect([split()?.value, split()?.min, split()?.max, split()?.reverse]).toEqual([520, 420, 720, true]);
+    expect(el.shadowRoot?.querySelector<HTMLElement>(".split")?.style.getPropertyValue("--drawer-w")).toBe("520px");
+    // A drag shows at once and saves once, after it ends.
+    split()?.dispatchEvent(new CustomEvent("input", { detail: { value: 600 } }));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector<HTMLElement>(".split")?.style.getPropertyValue("--drawer-w")).toBe("600px");
+    expect(ipc.widths).toEqual([]);
+    split()?.dispatchEvent(new CustomEvent("change", { detail: { value: 610 } }));
+    split()?.dispatchEvent(new CustomEvent("change", { detail: { value: 620 } }));
+    await vi.waitFor(() => expect(ipc.widths).toEqual([620]));
+    // Double-click resets to the default.
+    split()?.dispatchEvent(new CustomEvent("reset"));
+    await vi.waitFor(() => expect(ipc.widths).toEqual([620, 440]));
+    ipc.savedWidth = 440;
+    el.remove();
+  });
+
+  it("usage_samples_are_dropped_for_gone_and_restarted_sandboxes", async () => {
+    const m = (name: string, cpu: number) => ({ name, cpu_pct: cpu, mem_bytes: 1, mem_total_bytes: 0, disk_bytes: 1 });
+    const el = await mount([row("a", "running", { started_at_ms: 1000 }), row("b", "running", { started_at_ms: 1000 })]);
+    el.metrics = { a: m("a", 10), b: m("b", 20) };
+    await el.updateComplete;
+    el.metrics = { a: m("a", 11), b: m("b", 21) };
+    await el.updateComplete;
+    expect([el.usage.a?.length, el.usage.b?.length, el.cpuHistory.a?.length]).toEqual([2, 2, 2]);
+    // b is gone; a started again (a new start time): both lose their samples.
+    el.rows = [row("a", "running", { started_at_ms: 5000 })];
+    await el.updateComplete;
+    expect([el.usage.a, el.usage.b, el.cpuHistory.a, el.cpuHistory.b]).toEqual([undefined, undefined, undefined, undefined]);
+    el.metrics = { a: m("a", 12) };
+    await el.updateComplete;
+    expect(el.usage.a?.map((u) => u.cpu)).toEqual([12]);
+    el.remove();
+  });
+
+  it("esc_closes_the_drawer_and_focuses_its_row", async () => {
+    const el = await mount([row("web", "running")]);
+    click(el, "tbody tr");
+    await el.updateComplete;
+    const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
+    const tr = el.shadowRoot?.querySelector<HTMLElement>('tbody tr[data-name="web"]');
+    const focused = vi.spyOn(tr!, "focus");
+    drawer?.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
+    await vi.waitFor(() => expect(el.selected).toBeNull());
+    await vi.waitFor(() => expect(focused).toHaveBeenCalled());
     el.remove();
   });
 
@@ -378,9 +523,9 @@ describe("nsb-sandboxes", () => {
     ipc.fail = "web:stop-and-remove";
     const el = await mount([row("web", "running")]);
     el.requestAction("web", "remove");
-    await el.updateComplete;
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
     const c = confirmDialog(el);
-    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Remove");
+    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and remove");
     go?.click();
     await el.updateComplete;
     expect(c?.querySelector('[role="status"]')?.textContent).toBe("Stopping…");

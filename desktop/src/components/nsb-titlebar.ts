@@ -191,7 +191,7 @@ export class NsbTitlebar extends LitElement {
       e.stopPropagation();
       if (e.type === "mousedown") {
         e.preventDefault();
-        void windowAction("zoom");
+        void windowAction("bar-double-click");
       }
     };
     this.addEventListener("mousedown", onDouble);

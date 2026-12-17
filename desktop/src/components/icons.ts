@@ -68,6 +68,17 @@ export const BAR_ICONS = {
   lock: svg`<rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>`,
   edit: svg`<path d="M10.5 3.2 12.8 5.5 6 12.3H3.7V10z"/><path d="m9.2 4.5 2.3 2.3"/>`,
   reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`,
+  // index.html b-snapshot (the panel's More → Snapshots).
+  snapshot: svg`<circle cx="8" cy="8" r="5.5"/><path d="M8 5.2V8l2 1.4"/>`,
+  // index.html b-fork (sketch 2c″: the Sandboxes drawer's More → Fork).
+  fork: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="11.5" cy="3.8" r="1.5"/><circle cx="8" cy="12.2" r="1.5"/><path d="M4.5 5.3v1.2A1.5 1.5 0 0 0 6 8h4a1.5 1.5 0 0 0 1.5-1.5V5.3M8 8v2.7"/>`,
+  // Sketch 3f / 3i / 3j: the Changes screen's back arrow and Create PR (Open in editor uses `open`).
+  back: svg`<path d="M13 8H3M7 4 3 8l4 4"/>`,
+  // The pane's More / Start menus: Conversations, Choose conversation.
+  chat: svg`<path d="M2.5 4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H7l-3 2.5v-2.5h-.5a1 1 0 0 1-1-1z"/>`,
+  pr: svg`<circle cx="4.5" cy="3.8" r="1.5"/><circle cx="4.5" cy="12.2" r="1.5"/><circle cx="11.5" cy="12.2" r="1.5"/><path d="M4.5 5.3v5.4M11.5 10.7V6.5a1.5 1.5 0 0 0-1.5-1.5H7.5M9 3.5 7.5 5 9 6.5"/>`,
+  // Sketch 3h: a picker row with a problem (its reason in the tooltip).
+  warn: svg`<path d="M8 2.5 1.8 13.5h12.4z"/><path d="M8 6.8v3M8 11.6h.01"/>`,
   // panel-variants.html (variant C's actions bar).
   diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
   upload: svg`<path d="M8 11V3M5 6l3-3 3 3M3 13h10"/>`,

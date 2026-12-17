@@ -8,7 +8,8 @@ import type { YmlServer } from "./YmlServer";
  */
 export type SandboxMcpView = { sandbox: string, 
 /**
- * Created or imported in the app: its servers can be changed.
+ * Its servers can be changed: created or imported in the app, or any
+ * other sandbox whose agent uses MCP servers ([`adopt`]).
  */
 managed: boolean, 
 /**

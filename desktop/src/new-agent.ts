@@ -182,6 +182,17 @@ export function projectModes(git: boolean | null): { value: string; label: strin
 }
 
 /** Help under Project as in Folder mode. */
+/** The last path part of a project folder (its name in the New sandbox sheet). */
+export function projectName(project: string): string {
+  const parts = project.split("/").filter((p) => p !== "");
+  return parts[parts.length - 1] ?? project;
+}
+
+/** The line under Project when the pickers start as the project's last sandbox had them. */
+export function setupHelp(name: string): string {
+  return `Skills, MCP servers, secrets and variables start as in your last sandbox in ${name}.`;
+}
+
 export const FOLDER_HELP = "The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.";
 
 /**

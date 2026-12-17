@@ -14,15 +14,21 @@ export type IpcHandlers = Record<string, (args: Record<string, unknown>) => unkn
 /** Every command the stub was asked, in order. */
 export const ipcCalls: string[] = [];
 
-/** Answer IPC with `handlers`; an unknown command rejects with `Unsupported`. */
-export function stubIpc(handlers: IpcHandlers): void {
+/**
+ * Answer IPC with `handlers`; an unknown command rejects with `Unsupported`.
+ * `events`: Tauri events work too (`listen`, and `emit` from the test).
+ */
+export function stubIpc(handlers: IpcHandlers, opts: { events?: boolean } = {}): void {
   ipcCalls.length = 0;
-  mockIPC((cmd, args) => {
-    ipcCalls.push(cmd);
-    const handler = handlers[cmd];
-    if (!handler) throw { code: "Unsupported", message: `${cmd} is not stubbed` } satisfies ApiError;
-    return handler((args ?? {}) as Record<string, unknown>);
-  });
+  mockIPC(
+    (cmd, args) => {
+      ipcCalls.push(cmd);
+      const handler = handlers[cmd];
+      if (!handler) throw { code: "Unsupported", message: `${cmd} is not stubbed` } satisfies ApiError;
+      return handler((args ?? {}) as Record<string, unknown>);
+    },
+    { shouldMockEvents: opts.events === true }
+  );
 }
 
 /** Remove the stub (call from `afterEach`). */

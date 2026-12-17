@@ -17,14 +17,14 @@ test("window_controls_and_double_click_drive_the_window", async ({ page }) => {
   await controls.getByRole("button", { name: "Zoom window" }).click();
   await controls.getByRole("button", { name: "Zoom window" }).click({ modifiers: ["Alt"] });
   await controls.getByRole("button", { name: "Close window" }).click();
-  await expect.poll(() => windowCalls(page)).toEqual(["minimize", "toggle_maximize", "is_fullscreen", "set_fullscreen:true", "close"]);
+  await expect.poll(() => windowCalls(page)).toEqual(["minimize", "window_zoom", "is_fullscreen", "set_fullscreen:true", "close"]);
   // Hovering the group colours the dots (close: #ff5f57).
   await controls.hover();
   await expect(controls.getByRole("button", { name: "Close window" })).toHaveCSS("background-color", "rgb(255, 95, 87)");
-  // A double-click on empty bar space toggles maximised; one on the search box does not.
+  // A double-click on empty bar space zooms (the system's setting); one on the search box does not.
   await page.locator("nsb-titlebar .drag").first().dblclick();
   await page.locator("nsb-titlebar .search").dblclick();
-  await expect.poll(async () => (await windowCalls(page)).filter((c) => c === "toggle_maximize").length).toBe(2);
+  await expect.poll(async () => (await windowCalls(page)).filter((c) => c === "window_zoom:bar").length).toBe(1);
 });
 
 test("project_menu_keyboard_and_split_menu_import", async ({ page }) => {

@@ -121,14 +121,13 @@ test("parity_env_app", async ({ page }) => {
   await page.screenshot({ path: "design/parity/env-app.png" });
 });
 
-// The panel's Env sheet is the sandbox picker: a tick is saved at once and
-// marked "applies when you recreate", the Env count follows, and Apply and
-// recreate asks first.
+// The panel's Env sheet (the actions bar's Env) is the sandbox picker: a
+// tick is saved at once and marked "applies when you recreate", and Apply
+// and recreate asks first.
 test("panel_env_sheet_picks_an_entry_and_applies_on_recreate", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
-  await expect(drawer.locator(".counts")).toContainText("Env 3");
-  await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
+  await drawer.locator(".bar").getByRole("button", { name: /^Env/ }).click();
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
   const env = drawer.locator("nsb-panel-env");
   const picker = env.locator("nsb-entry-picker");
@@ -136,7 +135,6 @@ test("panel_env_sheet_picks_an_entry_and_applies_on_recreate", async ({ page }) 
   await expect(env.locator(".pending")).toHaveCount(0);
   await picker.getByRole("checkbox", { name: /^Use staging-api / }).click();
   await expect(env.locator(".pending")).toContainText("Saved. Applies when you recreate the sandbox.");
-  await expect(drawer.locator(".counts")).toContainText("Env 4");
   // No "saved" notification for an instant save.
   await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
   // Picking the other key for a variable replaces the default here.

@@ -177,17 +177,14 @@ test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
   await expect(preview.locator(".m")).toHaveText("-        let conn = connect(path)?;");
   await row.click();
   await expect(preview).toHaveCount(0);
-  // The summary card: name, model, branch, meters from the metrics feed, counts.
+  // The summary card: name, model, branch, meters from the metrics feed (no count chips).
   const summary = drawer.locator(".summary");
   await expect(summary).toContainText("claude");
   await expect(summary).toContainText("nanosb/a3f9c1");
   await expect(summary.locator(".meters")).toContainText("RAM 812 MB / 4.0 GB");
-  await expect(summary.locator(".counts")).toHaveText(/Env 3\s*MCP 2\s*Snapshots 2/);
-  // The MCP chip opens its sheet.
-  await summary.locator(".counts").getByRole("button", { name: /^MCP/ }).click();
-  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
-  // The sandbox's MCP servers: the store's (github, a default) and its sandbox.yml's (fs, read-only).
-  const picker = drawer.locator("nsb-sheet.mcp-sheet nsb-mcp-picker");
+  await expect(summary.locator(".counts")).toHaveCount(0);
+  // The sandbox's MCP servers, its own section: the store's (github, a default) and its sandbox.yml's (fs, read-only).
+  const picker = drawer.locator(".body > nsb-sandbox-mcp nsb-mcp-picker");
   await expect(picker.locator(".it[data-id]")).toContainText(["github"]);
   await expect(picker.locator(".it.yml")).toContainText("fs");
 });
@@ -201,9 +198,9 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
   await page.keyboard.press("Home");
   await expect(split).toHaveAttribute("aria-valuenow", "260");
   const bar = ws.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" });
-  for (const name of ["Diff", "Upload", "Env", "Shell"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
-  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(4);
-  // At 300 px the labels come back and the four buttons still fit the bar.
+  for (const name of ["Diff", "Upload", "Env"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(3);
+  // At 300 px the labels come back and the three buttons still fit the bar.
   await ws.evaluate((el: HTMLElement & { drawerWidth: number }) => (el.drawerWidth = 300));
   await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(0);
   const fits = async () => {
@@ -212,7 +209,7 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
     return (last?.x ?? 0) + (last?.width ?? 0) <= (box?.x ?? 0) + (box?.width ?? 0);
   };
   expect(await fits()).toBe(true);
-  for (const label of ["Diff", "Upload", "Env", "Shell"]) {
+  for (const label of ["Diff", "Upload", "Env"]) {
     const b = bar.getByRole("button", { name: label, exact: true });
     expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   }

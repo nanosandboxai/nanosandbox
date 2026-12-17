@@ -3,7 +3,8 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
-import { MCP_CHANGED_ELSEWHERE, MCP_SAVED_FOR_NEXT_START, NO_MCP_PICKS, mcpApplyBar, mcpRestartTitle, stagedMcpIds } from "../mcp-picks";
+import { MCP_CHANGED_ELSEWHERE, MCP_SAVED_FOR_NEXT_START, NO_MCP_PICKS, effectiveMcpIds, mcpApplyBar, mcpRestartTitle, stagedMcpIds } from "../mcp-picks";
+import { connectNotice } from "../mcp-check";
 import { NO_MCP_TEXT } from "../mcp";
 import { sandboxAction } from "../ipc/client";
 import { sandboxRecreate } from "../ipc/env";
@@ -13,6 +14,8 @@ import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
 import type { SandboxMcpView } from "../ipc/bindings/SandboxMcpView";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/disclosure";
+import { noPending, type SectionPending } from "../panel-changes";
 import "@nanosandbox/ui/dialog";
 import { barIcon, barIconStyles } from "./icons";
 import "./nsb-mcp-picker";
@@ -41,7 +44,9 @@ interface Failure {
  * Skills (`variant="panel"`, it replaces the read-only "from sandbox.yml"
  * sheet) and the Sandboxes drawer's MCP tab (`variant="drawer"`), around
  * the shared picker (`nsb-mcp-picker`). The same flow as
- * `nsb-sandbox-skills`: ticks are staged; the bar "N changes not applied"
+ * `nsb-sandbox-skills` (the panel lists only the sandbox's servers, each
+ * with a remove button; the drawer a checklist): ticks and removes are
+ * staged; the bar "N changes not applied"
  * has **Discard** and **Apply** (`sandbox_mcp_apply`: only the MCP section
  * of the agent's own config is changed). Applied to a running sandbox, a
  * dialog asks "Restart <name> to load N MCP changes?" (**Later** /
@@ -52,12 +57,17 @@ interface Failure {
  * A sandbox the app did not create shows its sandbox.yml servers read-only;
  * an agent with no MCP (Aider, the oh-my agents) says "This agent can't use
  * MCP servers." with the boxes off; rows the agent skips (SSE on Codex,
- * Goose, OpenCode) say so.
+ * Goose, OpenCode) say so. A remote server that needs the user ends in
+ * **Connect** or **Add token** (the picker, `mcp-check.ts`): a sign-in
+ * never stages a change or asks for a restart, and after an Apply one
+ * notification names the servers still waiting ("sentry needs you to
+ * connect"); nothing waits for a server's check.
  */
 export class NsbSandboxMcp extends LitElement {
   static properties = {
     sandbox: {},
     variant: {},
+    sharedBar: { type: Boolean, attribute: "shared-bar" },
     status: {},
     active: { type: Boolean },
     view: { state: true },
@@ -71,6 +81,8 @@ export class NsbSandboxMcp extends LitElement {
 
   sandbox = "";
   variant: "panel" | "drawer" = "panel";
+  /** The sandbox panel draws one changes bar for Skills and MCP servers: no bar or restart dialog here; it reports `nsb-pending`. */
+  sharedBar = false;
   status = "";
   /** The view holding it shows (false: hidden); shown again, it reads the sandbox again. */
   active = true;
@@ -89,6 +101,8 @@ export class NsbSandboxMcp extends LitElement {
   failure: Failure | null = null;
   /** Bumped by every read: an older answer is dropped. */
   private loadSeq = 0;
+  /** The last `nsb-pending` sent (only a change is sent again). */
+  private lastPending = "";
 
   static styles = [
     boxSizing,
@@ -231,32 +245,78 @@ export class NsbSandboxMcp extends LitElement {
     }
   }
 
-  private discard(): void {
+  /** Back to the sandbox's picks (the bar's Discard). */
+  discardStaged(): void {
     this.staged = this.view?.picks ?? NO_MCP_PICKS;
+  }
+
+  /** What this section holds and has not applied (`nsb-pending` with `shared-bar`). */
+  pending(): SectionPending {
+    const view = this.view;
+    if (!view || !view.managed || !view.supported) return { ...noPending("mcp", this.sandbox), restartPending: view?.restart_pending ?? false, busy: this.busy };
+    const bar = mcpApplyBar(view, this.servers, this.staged);
+    return { kind: "mcp", sandbox: this.sandbox, count: bar.count, staged: bar.staged, restartPending: view.restart_pending, busy: this.busy };
+  }
+
+  protected updated(): void {
+    if (!this.sharedBar) return;
+    const p = this.pending();
+    const key = JSON.stringify(p);
+    if (key === this.lastPending) return;
+    this.lastPending = key;
+    this.dispatchEvent(new CustomEvent<SectionPending>("nsb-pending", { detail: p, bubbles: true, composed: true }));
+  }
+
+  /**
+   * Write the staged picks into the sandbox: what it applied (`n` changes,
+   * whether the sandbox runs), or null when nothing was staged or it failed
+   * (its dialog says why). No restart dialog: the caller decides.
+   */
+  async applyStaged(): Promise<{ sandbox: string; n: number; running: boolean } | null> {
+    const view = this.view;
+    if (!view || this.busy) return null;
+    const sandbox = this.sandbox;
+    const picks = this.staged;
+    const n = mcpApplyBar(view, this.servers, picks).count;
+    if (n === 0) return null;
+    this.busy = true;
+    try {
+      const result = await sandboxMcpApply(sandbox, picks, this);
+      if (sandbox === this.sandbox) await this.load(true);
+      this.tellWhatTheyNeed(sandbox, picks, view);
+      return { sandbox, n, running: result.running };
+    } catch (err) {
+      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks, canRecreate: view.can_recreate };
+      else notifyError(`Could not apply the MCP servers of ${sandbox}`, err, { source: SOURCE });
+      return null;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /**
+   * After an Apply: one notification when servers `sandbox` now uses still
+   * need the user (Connect, Add token), unless they're ignored. Never a
+   * dialog, and a check still running counts as nothing to ask.
+   */
+  private tellWhatTheyNeed(sandbox: string, picks: EntryPicks, view: SandboxMcpView): void {
+    const used = effectiveMcpIds(this.servers, picks);
+    const left = new Set([...view.conflict_ids, ...view.skipped_ids]);
+    const notice = connectNotice(
+      sandbox,
+      this.servers.filter((s) => used.has(s.id) && !left.has(s.id))
+    );
+    if (notice) notify(notice);
   }
 
   /** Write the staged picks into the sandbox; a running one asks to restart. */
   async apply(): Promise<void> {
-    const view = this.view;
-    if (!view || this.busy) return;
-    const sandbox = this.sandbox;
-    const picks = this.staged;
-    const n = mcpApplyBar(view, this.servers, picks).count;
-    this.busy = true;
-    try {
-      const result = await sandboxMcpApply(sandbox, picks, this);
-      const still = sandbox === this.sandbox;
-      if (still) await this.load(true);
-      if (!result.running) notify({ tone: "success", title: MCP_SAVED_FOR_NEXT_START, detail: sandbox, source: SOURCE });
-      else if (still) this.asking = { sandbox, n };
-      // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
-      else notify({ tone: "info", title: `MCP servers applied to ${sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
-    } catch (err) {
-      if (sandbox === this.sandbox) this.failure = { sandbox, error: errorText(err), picks, canRecreate: view.can_recreate };
-      else notifyError(`Could not apply the MCP servers of ${sandbox}`, err, { source: SOURCE });
-    } finally {
-      this.busy = false;
-    }
+    const r = await this.applyStaged();
+    if (!r) return;
+    if (!r.running) notify({ tone: "success", title: MCP_SAVED_FOR_NEXT_START, detail: r.sandbox, source: SOURCE });
+    else if (r.sandbox === this.sandbox) this.asking = { sandbox: r.sandbox, n: r.n };
+    // The panel moved to another sandbox meanwhile: no dialog for one it no longer shows.
+    else notify({ tone: "info", title: `MCP servers applied to ${r.sandbox}`, detail: RESTART_TO_LOAD, source: SOURCE });
   }
 
   /** `sandbox`'s restart (the panel's More → Restart); it loads the applied servers. */
@@ -297,12 +357,15 @@ export class NsbSandboxMcp extends LitElement {
   }
 
   private renderReadOnly(view: SandboxMcpView) {
-    return html`<nsb-mcp-picker .servers=${[]} .yml=${view.yml} variant=${this.variant === "panel" ? "panel" : "form"} disabled></nsb-mcp-picker>
-      <p class="note" role="note">${view.yml.length === 0 ? "No MCP servers. " : ""}Set by sandbox.yml</p>`;
+    // Each sandbox.yml row carries its own sandbox.yml chip: no extra note.
+    return html`<nsb-mcp-picker .servers=${[]} .yml=${view.yml} variant=${this.variant === "panel" ? "panel" : "form"} disabled></nsb-mcp-picker>`;
   }
 
   private renderDialogs() {
-    return html`<nsb-dialog
+    // With the shared bar the panel owns the one restart dialog.
+    const restart = this.sharedBar
+      ? nothing
+      : html`<nsb-dialog
         class="restart"
         heading=${this.asking === null ? "" : mcpRestartTitle(this.asking.sandbox, this.asking.n)}
         .open=${this.asking !== null}
@@ -311,7 +374,8 @@ export class NsbSandboxMcp extends LitElement {
         ${RESTART_BODY}
         <nsb-button slot="actions" data-close="later">Later</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="restart">Restart now</nsb-button>
-      </nsb-dialog>
+      </nsb-dialog>`;
+    return html`${restart}
       <nsb-dialog
         class="apply-error"
         heading="Could not apply the MCP servers of ${this.failure?.sandbox ?? this.sandbox}"
@@ -330,12 +394,17 @@ export class NsbSandboxMcp extends LitElement {
   }
 
   render() {
-    if (this.loadError) return html`<p class="note">${this.loadError}</p>`;
+    if (this.loadError) {
+      return this.variant === "panel"
+        ? html`<nsb-disclosure heading="MCP servers" persist="panel.mcp"><p class="note">${this.loadError}</p></nsb-disclosure>`
+        : html`<p class="note">${this.loadError}</p>`;
+    }
     const view = this.view;
     if (!view) return nothing;
     if (!view.managed) return this.renderReadOnly(view);
     const bar = mcpApplyBar(view, this.servers, this.staged);
     return html`<nsb-mcp-picker
+        sandbox=${this.sandbox}
         .servers=${this.servers}
         .picks=${this.staged}
         .yml=${view.yml}
@@ -345,10 +414,15 @@ export class NsbSandboxMcp extends LitElement {
         variant=${this.variant === "panel" ? "panel" : "form"}
         .note=${view.supported ? "" : NO_MCP_TEXT}
         ?disabled=${!view.supported || this.busy}
+        ?pending=${bar.show && view.supported}
         @change=${(e: CustomEvent<EntryPicks>) => (this.staged = e.detail)}
         @nsb-mcp-added=${() => void mcpList().then((s) => (this.servers = s), () => undefined)}
       ></nsb-mcp-picker>
-      ${view.restart_pending
+      ${this.sharedBar ? this.renderDialogs() : this.renderBars(view, bar)}`;
+  }
+
+  private renderBars(view: SandboxMcpView, bar: ReturnType<typeof mcpApplyBar>) {
+    return html`${view.restart_pending
         ? html`<div class="bar restart-line" role="status">
             ${barIcon("dot")}<span>${RESTART_TO_LOAD}</span>
             <nsb-button size="sm" variant="tonal" ?disabled=${this.busy} @click=${() => void this.restart()}>Restart</nsb-button>
@@ -357,7 +431,7 @@ export class NsbSandboxMcp extends LitElement {
       ${bar.show && view.supported
         ? html`<div class="bar unapplied" role="status">
             ${barIcon("dot")}<span>${unappliedText(bar.count)}</span>
-            <nsb-button size="sm" variant="ghost" ?disabled=${bar.staged === 0 || this.busy} @click=${() => this.discard()}>Discard</nsb-button>
+            <nsb-button size="sm" variant="ghost" ?disabled=${bar.staged === 0 || this.busy} @click=${() => this.discardStaged()}>Discard</nsb-button>
             <nsb-button size="sm" variant="filled" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.apply()}>Apply</nsb-button>
           </div>`
         : nothing}

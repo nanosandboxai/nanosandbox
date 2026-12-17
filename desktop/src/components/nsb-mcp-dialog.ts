@@ -6,6 +6,7 @@ import { boxSizing } from "../styles/shared";
 import { RULES, fieldRules, problem } from "../validation";
 import { mcpAdd, mcpSave, mcpSetDefault, mcpTest } from "../ipc/mcp";
 import type { McpEntry } from "../ipc/bindings/McpEntry";
+import type { McpAuthInput } from "../ipc/bindings/McpAuthInput";
 import type { McpInput } from "../ipc/bindings/McpInput";
 import type { McpSource } from "../ipc/bindings/McpSource";
 import { MCP_SOURCE, blankInput, inputOf } from "../mcp";
@@ -16,9 +17,11 @@ import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
+import type { SelectOption } from "@nanosandbox/ui/select";
 import type { CheckedDetail, NsbSwitch } from "@nanosandbox/ui/switch";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { BAR_ICONS, barIcon, barIconStyles } from "./icons";
@@ -30,6 +33,7 @@ export interface McpSavedDetail {
 }
 
 type Kind = "stdio" | "http" | "sse";
+type Auth = "none" | "oauth";
 
 /** What the dialog edits: both transports' fields, so switching Local / Remote loses nothing. */
 interface Form {
@@ -43,6 +47,16 @@ interface Form {
   url: string;
   headers: KvRow[];
   default: boolean;
+  /** Remote only: how the app reaches it. */
+  auth: Auth;
+  /** "Use my own OAuth app" was chosen (or the server has a client ID). */
+  ownApp: boolean;
+  clientId: string;
+  /** Typed only; empty keeps a stored one. */
+  clientSecret: string;
+  /** The store keeps a client secret for it. */
+  secretStored: boolean;
+  scopes: string[];
 }
 
 const WHERE: SegmentedOption[] = [
@@ -53,18 +67,42 @@ const REMOTE: SegmentedOption[] = [
   { value: "http", label: "Streamable HTTP" },
   { value: "sse", label: "SSE" }
 ];
+const AUTH: SelectOption[] = [
+  { value: "none", label: "None or headers" },
+  { value: "oauth", label: "OAuth, signed in in the app" }
+];
 
-function formOf(input: McpInput, editing: boolean): Form {
+function formOf(input: McpInput, editing: boolean, secretStored = false): Form {
   const t = input.transport;
-  const base = { id: input.id, name: input.name, description: input.description, default: input.default, command: "", args: [] as string[], env: [] as KvRow[], url: "", headers: [] as KvRow[] };
+  const a = input.auth;
+  const auth =
+    a?.kind === "oauth"
+      ? { auth: "oauth" as const, ownApp: a.client_id !== null, clientId: a.client_id ?? "", clientSecret: "", secretStored, scopes: [...a.scopes] }
+      : { auth: "none" as const, ownApp: false, clientId: "", clientSecret: "", secretStored: false, scopes: [] as string[] };
+  const base = { id: input.id, name: input.name, description: input.description, default: input.default, command: "", args: [] as string[], env: [] as KvRow[], url: "", headers: [] as KvRow[], ...auth };
   if (t.kind === "stdio") return { ...base, kind: "stdio", command: t.command, args: [...t.args], env: kvRows(t.env, editing) };
   return { ...base, kind: t.kind, url: t.url, headers: kvRows(t.headers, editing) };
+}
+
+/** The sign-in as sent: none for a Local server; the own app's client ID (and a typed secret; null keeps the stored one) only when chosen. */
+/** Client secret's message: a secret typed with no Client ID would be dropped by {@link authOf}, so Save stays off. */
+export const SECRET_WITHOUT_ID = "Add the Client ID this secret belongs to.";
+
+/** The Client secret field's own problem ("" when none). */
+function secretProblem(f: Form): string {
+  return f.auth === "oauth" && f.ownApp && f.clientId.trim() === "" && f.clientSecret !== "" ? SECRET_WITHOUT_ID : "";
+}
+
+function authOf(f: Form): McpAuthInput {
+  if (f.kind === "stdio" || f.auth === "none") return { kind: "none" };
+  const id = f.ownApp ? f.clientId.trim() : "";
+  return { kind: "oauth", client_id: id === "" ? null : id, client_secret: id !== "" && f.clientSecret !== "" ? f.clientSecret : null, scopes: [...f.scopes] };
 }
 
 function toInput(f: Form): McpInput {
   const transport: McpInput["transport"] =
     f.kind === "stdio" ? { kind: "stdio", command: f.command.trim(), args: [...f.args], env: kvItems(f.env) } : { kind: f.kind, url: f.url.trim(), headers: kvItems(f.headers) };
-  return { id: f.id, name: f.name.trim(), description: f.description, transport, default: f.default };
+  return { id: f.id, name: f.name.trim(), description: f.description, transport, default: f.default, auth: authOf(f) };
 }
 
 /**
@@ -76,7 +114,11 @@ function toInput(f: Form): McpInput {
  * shows an empty value ("Stored — leave empty to keep") and is sent as
  * `value: null`. *Default for all sandboxes*. Remote only: **Test
  * connection** (`mcp_test`, never stored) says "Connected: <name> <version>
- * · N tools" or why not, inline. Save goes through `mcp_save` (or, for a
+ * · N tools" or why not, inline; a server that asks for OAuth picks
+ * **Sign-in** "OAuth, signed in in the app" and says to sign in from the MCP
+ * page after saving. Sign-in (Remote): "None or headers" or OAuth signed in
+ * in the app; "Use my own OAuth app" shows Client ID and Client secret (a
+ * stored secret shows empty, kept unless retyped). Save goes through `mcp_save` (or, for a
  * catalog server that needed input, `mcp_add` with its catalog source);
  * a refusal that starts with "Name:", "URL:", "Command:", "Header:" or
  * "Variable:" goes under that field, any other stays in the dialog. Editing
@@ -178,8 +220,8 @@ export class NsbMcpDialog extends LitElement {
     `
   ];
 
-  private reset(input: McpInput, editing: boolean): void {
-    this.form = formOf(input, editing);
+  private reset(input: McpInput, editing: boolean, secretStored = false): void {
+    this.form = formOf(input, editing, secretStored);
     this.error = "";
     this.fieldErrors = {};
     this.test = null;
@@ -195,13 +237,30 @@ export class NsbMcpDialog extends LitElement {
     this.open = true;
   }
 
-  /** Open on `entry` (its stored secrets empty, kept unless retyped). */
-  openEdit(entry: McpEntry): void {
+  /**
+   * Open on `entry` (its stored secrets empty, kept unless retyped).
+   * `focus: "headers"` (a row's Add token): the first header's value gets
+   * the focus (`key`: that header's, when it has one); a server with no
+   * header gets an `Authorization` secret row.
+   */
+  async openEdit(entry: McpEntry, opts: { focus?: "headers"; key?: string | null } = {}): Promise<void> {
     const input = inputOf(entry);
-    this.reset(input, true);
+    this.reset(input, true, entry.auth?.kind === "oauth" && entry.auth.client_secret_id !== null);
     this.was = toInput(this.form);
     this.fromCatalog = entry.source.kind === "catalog";
+    const headers = opts.focus === "headers" && this.remote();
+    if (headers && this.form.headers.length === 0) {
+      this.form = { ...this.form, headers: [{ key: "Authorization", value: "", secret: true, required: false, format: null, stored: false }] };
+    }
     this.open = true;
+    if (!headers) return;
+    await this.updateComplete;
+    // After the dialog's own first focus (its Name field).
+    await new Promise((r) => setTimeout(r, 0));
+    const named = opts.key ? [...this.renderRoot.querySelectorAll<HTMLElement>(".headers .kv")].find((r) => r.dataset.key === opts.key) : undefined;
+    const field = (named ?? this.renderRoot).querySelector<HTMLElement>(named ? "nsb-text-field.value" : ".headers .kv nsb-text-field.value");
+    field?.scrollIntoView?.({ block: "nearest" });
+    field?.focus();
   }
 
   /**
@@ -253,6 +312,7 @@ export class NsbMcpDialog extends LitElement {
     if (problem(f.name, RULES.mcpName) !== "") return true;
     if (this.remote()) {
       if (problem(f.url, RULES.mcpUrl) !== "") return true;
+      if (secretProblem(f) !== "") return true;
       return f.headers.some((r) => problem(r.key, RULES.mcpHeader) !== "" || problem(r.value, RULES.envValue) !== "");
     }
     if (f.command.trim() === "") return true;
@@ -265,7 +325,10 @@ export class NsbMcpDialog extends LitElement {
     this.testing = true;
     this.test = null;
     try {
-      this.test = testLine(await mcpTest(toInput(this.form)));
+      const result = await mcpTest(toInput(this.form));
+      this.test = testLine(result);
+      // It signs in with OAuth: the app does that (not a patch: the line stays).
+      if (result.oauth) this.form = { ...this.form, auth: "oauth" };
     } catch (err) {
       this.test = { ok: false, text: errorText(err) };
     } finally {
@@ -419,6 +482,46 @@ export class NsbMcpDialog extends LitElement {
       ${this.renderKv(f.env, false)}`;
   }
 
+  private renderAuth() {
+    const f = this.form;
+    const own = f.auth === "oauth" && f.ownApp;
+    return html`<nsb-row label="Sign-in" help="How the app reaches this server">
+        <nsb-select class="auth" .options=${AUTH} .value=${live(f.auth)} @change=${(e: CustomEvent<ValueDetail>) => this.patch({ auth: e.detail.value as Auth })}></nsb-select>
+      </nsb-row>
+      ${f.auth === "oauth" && !own
+        ? html`<nsb-row label="OAuth app" help="The app registers itself with the server">
+            <nsb-button size="sm" variant="ghost" class="own-app" @click=${() => this.patch({ ownApp: true })}>Use my own OAuth app</nsb-button>
+          </nsb-row>`
+        : nothing}
+      ${own
+        ? html`<nsb-row label="Client ID" help="For a server that doesn't let apps register themselves, such as GitHub">
+              <!-- free text: the client ID as the server issued it; mcp_save checks it ("Client ID: …") -->
+              <nsb-text-field
+                class="client-id"
+                mono
+                placeholder="Iv1.0123456789abcdef"
+                .error=${this.fieldErrors.clientId ?? ""}
+                .value=${live(f.clientId)}
+                @input=${(e: CustomEvent<ValueDetail>) => this.patch({ clientId: e.detail.value })}
+                @keydown=${(e: KeyboardEvent) => this.enter(e)}
+              ></nsb-text-field>
+            </nsb-row>
+            <nsb-row label="Client secret" help="Kept in the app's encrypted store">
+              <nsb-text-field
+                class="client-secret"
+                mono
+                type="password"
+                placeholder=${f.secretStored ? "Stored — leave empty to keep" : "Optional"}
+                ${fieldRules(RULES.secretValue)}
+                .error=${this.fieldErrors.clientSecret ?? secretProblem(f)}
+                .value=${live(f.clientSecret)}
+                @input=${(e: CustomEvent<ValueDetail>) => this.patch({ clientSecret: e.detail.value })}
+                @keydown=${(e: KeyboardEvent) => this.enter(e)}
+              ></nsb-text-field>
+            </nsb-row>`
+        : nothing}`;
+  }
+
   private renderRemote() {
     const f = this.form;
     return html`<nsb-row label="Transport" help="Streamable HTTP for current servers; SSE for older ones">
@@ -441,7 +544,7 @@ export class NsbMcpDialog extends LitElement {
           ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Add header</nsb-button
         >
       </nsb-row>
-      ${this.renderKv(f.headers, true)}
+      ${this.renderKv(f.headers, true)} ${this.renderAuth()}
       <nsb-row label="Connection">
         <span slot="help" class="result ${this.test === null ? "" : this.test.ok ? "ok" : "bad"}" role="status"
           >${this.testing ? "Connecting…" : (this.test?.text ?? "Connects once with these settings; nothing is saved")}</span

@@ -27,6 +27,7 @@ import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import type { TabItem } from "@nanosandbox/ui/tabs";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import "./nsb-mcp-dialog";
+import { IN_THIS_SANDBOX, NAME_SET_BY_YML } from "../skill-picks";
 import type { McpSavedDetail, NsbMcpDialog } from "./nsb-mcp-dialog";
 
 export type McpAddTab = "installed" | "catalog" | "import";
@@ -35,7 +36,8 @@ export type McpAddTab = "installed" | "catalog" | "import";
  * Where the sheet adds to. `"store"` (the MCP servers page): the store.
  * `"sandbox"` (a sandbox's MCP picker): adds to the store if needed, and the
  * picker picks every server it answers; a stored server can be ticked too
- * (Installed tab, or its catalog row).
+ * (Installed tab, or its catalog row) unless the sandbox has it
+ * (`inSandbox`: "In this sandbox").
  */
 export type McpAddMode = "store" | "sandbox";
 
@@ -88,6 +90,8 @@ function picked(v: unknown): string | null {
 export class NsbMcpAddSheet extends LitElement {
   static properties = {
     mode: {},
+    inSandbox: { attribute: false },
+    nameTaken: { attribute: false },
     open: { state: true },
     tab: { state: true },
     query: { state: true },
@@ -104,6 +108,10 @@ export class NsbMcpAddSheet extends LitElement {
   };
 
   mode: McpAddMode = "store";
+  /** Sandbox mode: the ids the sandbox has already (their rows say "In this sandbox", no tick). */
+  inSandbox: string[] = [];
+  /** Sandbox mode: ids whose name the sandbox's sandbox.yml uses (no tick: Apply would overwrite its own). */
+  nameTaken: string[] = [];
   open = false;
   tab: McpAddTab = "catalog";
   query = "";
@@ -219,13 +227,13 @@ export class NsbMcpAddSheet extends LitElement {
     if (this.timer !== null) clearTimeout(this.timer);
   }
 
-  /** Open on the Catalog tab with nothing ticked, and read the store, the catalog and the import locations. */
-  async show(): Promise<void> {
+  /** Open on `tab` (default Catalog) with nothing ticked, and read the store, the catalog and the import locations. */
+  async show(tab: McpAddTab = "catalog"): Promise<void> {
     this.checked = [];
     this.choice = {};
     this.query = "";
     this.candidates = [];
-    this.tab = "catalog";
+    this.tab = tab;
     this.open = true;
     await this.load();
   }
@@ -272,14 +280,20 @@ export class NsbMcpAddSheet extends LitElement {
     return q === "" || texts.some((t) => t.toLowerCase().includes(q));
   }
 
+  /** Why a stored server has no tick: in `store` mode it is there already; in `sandbox` mode only when the sandbox has it. */
+  private storedBlock(id: string): { blocked?: string } {
+    if (this.mode === "store") return { blocked: "Installed" };
+    if (this.inSandbox.includes(id)) return { blocked: IN_THIS_SANDBOX };
+    return this.nameTaken.includes(id) ? { blocked: NAME_SET_BY_YML } : {};
+  }
+
   private installedRows(): Row[] {
-    const stored = this.mode === "store";
     return this.installed.map((s) => ({
       key: installedKey(s.id),
       name: s.name,
       description: s.description || transportSummary(s.transport),
       chips: [transportLabel(s.transport)],
-      ...(stored ? { blocked: "Installed" } : {})
+      ...this.storedBlock(s.id)
     }));
   }
 
@@ -291,7 +305,7 @@ export class NsbMcpAddSheet extends LitElement {
     return (this.catalog?.items ?? []).map((i) => {
       const row = { name: i.title || i.server, sub: i.server, description: i.description, chips: [i.source_name], item: i };
       if (i.installed_id !== null) {
-        return this.mode === "store" ? { ...row, key: catalogKey(i), blocked: "Installed" } : { ...row, key: installedKey(i.installed_id) };
+        return this.mode === "store" ? { ...row, key: catalogKey(i), blocked: "Installed" } : { ...row, key: installedKey(i.installed_id), ...this.storedBlock(i.installed_id) };
       }
       if (i.options.length === 0) return { ...row, key: catalogKey(i), blocked: "No way to run it is listed", error: true };
       return { ...row, key: catalogKey(i) };

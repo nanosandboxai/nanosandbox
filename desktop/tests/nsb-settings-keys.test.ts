@@ -56,8 +56,6 @@ function vaultData(over: Partial<SecretStoreStatus> = {}): SecretStoreStatus {
     key_file: "/home/u/.nanosandbox/desktop/secrets.key",
     count: 2,
     problem: null,
-    keychain: { ran: true, at_ms: 1, imported: ["ANTHROPIC_API_KEY", "env:GH_TOKEN", "OPENAI_API_KEY"], failed: [], error: null, unavailable: null },
-    importing: false,
     ...over
   };
 }
@@ -79,11 +77,6 @@ function backend(data = keysData(), vault = vaultData()): Calls {
     secret_store_reset: () => {
       calls.store.push("reset");
       return vaultData({ count: 0 });
-    },
-    secret_store_import_keychain: () => {
-      calls.store.push("import");
-      if (vault.keychain.error) throw { code: "Conflict", message: "Could not import 1 secret from the Keychain (keychain read X: denied); imported 0." };
-      return vaultData();
     },
     key_add: (a) => {
       calls.add.push(a);
@@ -502,7 +495,7 @@ describe("provider keys section", () => {
     await vi.waitFor(() => expect(calls.save).toEqual([{ key: "OPENROUTER_API_KEY" }]));
   });
 
-  it("secret_store_card_shows_where_and_the_last_import", async () => {
+  it("secret_store_card_shows_where_and_has_no_keychain_import", async () => {
     backend();
     const el = await mount();
     await vi.waitFor(() => expect(el.vault).not.toBeNull());
@@ -510,7 +503,8 @@ describe("provider keys section", () => {
     const card = el.shadowRoot?.querySelector('nsb-card[aria-label="Secret store"]');
     expect(card?.getAttribute("hint")).toBe("Protects copies and backups of the store file; not other software running as you.");
     expect(text(card)).toContain("secrets.vault · 2 values");
-    expect(card?.querySelector('nsb-row[label="Import from Keychain"]')?.getAttribute("help")).toBe("Imported 3 secrets");
+    // The app no longer reads the Keychain: no import row.
+    expect(card?.querySelector('nsb-row[label="Import from Keychain"]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
   });
 
@@ -531,34 +525,12 @@ describe("provider keys section", () => {
     expect(el.vault?.count).toBe(0);
   });
 
-  it("an_unreadable_store_is_a_page_notice_and_import_waits_for_reset", async () => {
+  it("an_unreadable_store_is_a_page_notice", async () => {
     backend(keysData(), vaultData({ count: null, problem: "secrets.vault could not be decrypted: it was changed, or secrets.key is not its key" }));
     const el = await mount();
     await vi.waitFor(() => expect(el.vault).not.toBeNull());
     await el.updateComplete;
     const alert = el.shadowRoot?.querySelector('[role="alert"]');
     expect(text(alert)).toContain("The secret store can't be read: secrets.vault could not be decrypted");
-    const imp = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])].find((b) => text(b) === "Import from Keychain");
-    expect(imp?.disabled).toBe(true);
-  });
-
-  it("a_failed_import_is_shown_and_retried_from_settings", async () => {
-    const calls = backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: ["X"], error: "keychain read X: denied", unavailable: null } }));
-    const el = await mount();
-    await vi.waitFor(() => expect(el.vault).not.toBeNull());
-    await el.updateComplete;
-    const row = el.shadowRoot?.querySelector('nsb-row[label="Import from Keychain"]');
-    expect(row?.getAttribute("help")).toBe("1 could not be read (keychain read X: denied); imported 0");
-    row?.querySelector<HTMLElement>("nsb-button")?.click();
-    await vi.waitFor(() => expect(calls.store).toEqual(["import"]));
-    await vi.waitFor(() => expect(noticeTitle()).toBe("Could not import from the Keychain"));
-  });
-
-  it("no_keychain_is_nothing_to_import_not_a_failure", async () => {
-    backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: [], error: null, unavailable: "no D-Bus session" } }));
-    const el = await mount();
-    await vi.waitFor(() => expect(el.vault).not.toBeNull());
-    await el.updateComplete;
-    expect(el.shadowRoot?.querySelector('nsb-row[label="Import from Keychain"]')?.getAttribute("help")).toBe("No keychain on this computer: nothing to import");
   });
 });

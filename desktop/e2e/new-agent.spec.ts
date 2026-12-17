@@ -623,3 +623,43 @@ test("the_form_is_in_titled_groups_and_resources_open_with_edit", async ({ page,
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 });
+
+test("a_projects_last_sandbox_ticks_the_pickers_until_one_is_ticked_by_hand", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const picker = sheet.locator("nsb-skill-picker");
+  const box = (name: string) => picker.locator(".it", { hasText: name }).locator("nsb-checkbox");
+  // No saved setup for the first project: the store defaults, no line under Project.
+  await expect(box("release-notes")).toHaveAttribute("checked", "");
+  await expect(sheet.locator(".help.setup")).toHaveCount(0);
+  // A project with one: its last sandbox's ticks, said under Project.
+  const project = sheet.locator("nsb-combobox#project").locator("input");
+  await project.fill("~/devdone-labs/cloud");
+  await project.press("Enter");
+  await expect(sheet.locator(".help.setup")).toHaveText("Skills, MCP servers, secrets and variables start as in your last sandbox in cloud.");
+  await expect(box("sql-conventions")).toHaveAttribute("checked", "");
+  await expect(box("release-notes")).not.toHaveAttribute("checked", "");
+  // Back to a project with none: the defaults again.
+  await project.fill("~/devdone-labs/nanosandbox");
+  await project.press("Enter");
+  await expect(sheet.locator(".help.setup")).toHaveCount(0);
+  await expect(box("release-notes")).toHaveAttribute("checked", "");
+});
+
+test("ticking_a_remote_server_checks_it_and_create_names_what_it_needs", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_MCP_CHECK_DELAY_MS__ = 50));
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const picker = sheet.locator("nsb-mcp-picker");
+  // Nothing is checked until it is ticked.
+  await expect(picker.locator(".it[data-id]")).toHaveCount(4);
+  expect(await page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toEqual([]);
+  await picker.getByRole("checkbox", { name: "Use sentry", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_MCP_CHECKS__ ?? [])).toEqual(["0000000000000d02"]);
+  await expect(picker.getByRole("button", { name: "Connect sentry" })).toBeVisible();
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await expect(sheet).toBeHidden();
+  await expect(page.locator("nsb-app-toaster")).toContainText("sentry needs you to connect");
+});

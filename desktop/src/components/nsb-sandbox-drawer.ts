@@ -1,16 +1,32 @@
 import { LitElement, css, html, nothing } from "lit";
+import "@nanosandbox/ui/tabs";
+import type { TabItem } from "@nanosandbox/ui/tabs";
+import type { NsbMenu } from "@nanosandbox/ui/menu";
 import { notify, type NotifyOptions } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { logsRecent, sandboxFork, snapshotCreate } from "../ipc/client";
-import type { LogLineDto } from "../ipc/bindings/LogLineDto";
+import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
+import { modHeld } from "../keymap";
+import { sandboxRecreate } from "../ipc/env";
+import { sandboxMcpGet } from "../ipc/mcp";
+import { sandboxSkillsGet } from "../ipc/skills";
+import type { LastRun } from "../ipc/bindings/LastRun";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
+import type { SandboxMcpView } from "../ipc/bindings/SandboxMcpView";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { bytes, duration } from "../format";
-import { RECENT_LOG_LINES, formatLogLine, visibleTabs, type DrawerTab } from "../drawer";
+import type { SandboxSkillsView } from "../ipc/bindings/SandboxSkillsView";
+import { visibleTabs, type DrawerTab } from "../drawer";
+import { authStatus, onAuthChanged } from "../mcp-auth";
+import { onCheckChanged } from "../mcp-check";
+import { MCP_CHANGED_EVENT, type McpChangedDetail } from "../mcp-sync";
+import { SKILLS_CHANGED_EVENT, type SkillsChangedDetail } from "../skills-sync";
+import { mcpTab, skillsTab, type MenuAction, type TabStatus, type UsageSample } from "../sandbox-drawer";
+import { requestConfirm } from "./confirm-dialog";
 import { drawerStyles } from "./drawer.styles";
-import { barIcon, type BarIconName } from "./icons";
+import { type BarIconName } from "./icons";
+import { headerStyles, renderHeader } from "./sandbox-drawer-header";
+import "./sandbox-drawer-overview";
 import { shortId } from "./nsb-drawer-snapshots";
 import "./nsb-drawer-env";
 import "./nsb-drawer-files";
@@ -30,7 +46,7 @@ export interface SandboxActionDetail {
   action: SandboxAction;
 }
 
-/** Status-dot modifier class for a row state. */
+/** Status-dot modifier class for a row state (the table's dots). */
 export function dotClass(state: SandboxRow["state"]): string {
   switch (state) {
     case "running":
@@ -54,7 +70,17 @@ export const ACTION_LABEL: Record<SandboxAction, string> = {
   remove: "Remove"
 };
 
-/** One action button: a sandbox action, or opening its terminal. */
+/** The in-flight wording of an action ("Restarting web"). */
+export const ACTION_DOING: Record<SandboxAction, string> = {
+  stop: "Stopping",
+  kill: "Killing",
+  pause: "Pausing",
+  resume: "Resuming",
+  restart: "Restarting",
+  remove: "Removing"
+};
+
+/** One table-row action button: a sandbox action, or opening its terminal. */
 export interface ActionButton {
   action: SandboxAction | "open";
   label: string;
@@ -71,10 +97,11 @@ function needsCap(action: SandboxAction, capabilities: readonly string[], cap: s
 }
 
 /**
- * The state's main actions, as the sketch lays them out (row: open, pause,
- * kill icons for a running sandbox, restart and remove for a stopped one; the
- * drawer: Pause/Kill). An action the runtime lacks is shown disabled with the
- * reason; Stop lives in the drawer's More menu.
+ * A table row's state actions (sketch 2 `.rowact`): pause and kill for a
+ * running sandbox, kill while starting, resume and kill when paused,
+ * restart and remove when stopped. An action the runtime lacks is shown
+ * disabled with the reason. (The drawer's header has its own set:
+ * `headerPlan` in sandbox-drawer.ts.)
  */
 export function primaryActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
   const kill: ActionButton = { action: "kill", label: ACTION_LABEL.kill, disabled: null };
@@ -107,125 +134,82 @@ export const ACTION_ICON: Record<SandboxAction | "open", BarIconName> = {
   remove: "x"
 };
 
+const SOURCE = "sandbox-drawer";
+
+/** How often a starting sandbox's boot phase is read (ms). */
+export const PHASE_POLL_MS = 1000;
+
 /**
- * The 420 px sandbox detail drawer (sketch screen 2 `.drawer`): header with
- * Open terminal and a More menu (Stop, Close), the tabs (Overview · Logs ·
- * Files · Snapshots · Env · Skills — each hidden when the runtime lacks its
- * capability), and on Overview the metric cards, facts, recent logs and the
- * Snapshot / Fork / Pause / Kill actions. Fires `nsb-action`,
- * `nsb-open-terminal` and `nsb-close`; tabs fire `nsb-confirm` for
- * destructive actions.
+ * The Sandboxes detail drawer (sketch 2c / 2c′ / 2c″ / 2c‴): the header
+ * (sandbox-drawer-header.ts: name, the state's actions, •••, ×; the status
+ * line), the kit tabs (Overview · Logs · Files · Snapshots · Env · Skills ·
+ * MCP; a tab the runtime or the agent can't serve is hidden; Skills and MCP
+ * carry their count and a dot) and the shown tab. Overview is
+ * `nsb-sandbox-overview`. No action bar: every action is in the header.
+ * Esc closes it (`nsb-close`), ⌘. opens •••. Fires `nsb-action`,
+ * `nsb-open-terminal`, `nsb-close`; tabs and Recreate fire `nsb-confirm`.
  */
 export class NsbSandboxDrawer extends LitElement {
   static properties = {
     row: { attribute: false },
     metrics: { attribute: false },
+    usage: { attribute: false },
     capabilities: { attribute: false },
     now: { type: Number },
     tab: {},
     logTail: { attribute: false },
-    menuOpen: { state: true },
-    recent: { state: true },
-    error: { state: true },
-    busy: { state: true }
+    inflight: { attribute: false },
+    menuBusy: { state: true },
+    lastRun: { state: true },
+    skillsView: { state: true },
+    mcpView: { state: true },
+    statusTick: { state: true },
+    bootPhase: { state: true }
   };
 
-  menuOpen = false;
   row: SandboxRow | null = null;
   metrics: MetricsEvent | null = null;
+  /** The last 2 min of usage samples (kept by the page from its metrics). */
+  usage: UsageSample[] = [];
   capabilities: string[] = [];
   now = Date.now();
   tab: DrawerTab = "overview";
   /** History lines the Logs tab starts with (`/logs n`); null = the default. */
   logTail: number | null = null;
-  /** The Overview's Recent logs (null until loaded). */
-  recent: LogLineDto[] | null = null;
-  /** Why the Overview's Recent logs could not be read (a page state). */
-  error: string | null = null;
-  busy = false;
+  /** The action under way for this sandbox (set by the page while its promise is pending). */
+  inflight: SandboxAction | null = null;
+  /** A ••• action runs (Snapshot, Fork, Reveal folder). */
+  menuBusy = false;
+  /** The last run of a stopped sandbox (status line, Last run card). */
+  lastRun: LastRun | null = null;
+  skillsView: SandboxSkillsView | null = null;
+  mcpView: SandboxMcpView | null = null;
+  /** Bumped when a server's sign-in or check changes (the MCP dot reads them). */
+  statusTick = 0;
+  /** A starting sandbox's boot phase label (`sandbox_boot_phase`, read every second while it starts). */
+  bootPhase: string | null = null;
+  private phaseTimer: ReturnType<typeof setInterval> | null = null;
 
-  /** The sandbox whose Recent logs are shown ("" = load again). */
-  private recentFor = "";
-  /** The sandbox the Overview's result line belongs to. */
-  private shownFor = "";
+  /** The sandbox (and state) the views and last run were read for. */
+  private readFor = "";
+  private readonly cleanup: (() => void)[] = [];
 
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
+    ${headerStyles}
     :host {
       display: flex;
       flex-direction: column;
       min-height: 0;
-      border-left: 1px solid var(--border);
+      min-width: 0;
       background: var(--bg-surface);
     }
-    .dh {
-      padding: 14px 16px 0;
-    }
-    .t {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    h3 {
-      margin: 0;
-      font-size: 15px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .t .r {
-      margin-left: auto;
-      display: flex;
-      gap: 6px;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-      margin-top: 4px;
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ok);
-      flex: none;
-    }
-    .dot.w {
-      background: var(--warn);
-    }
-    .dot.e {
-      background: var(--err);
-    }
-    .dot.i {
-      background: var(--idle);
-    }
-    .dtabs {
-      display: flex;
-      gap: 14px;
-      padding: 10px 16px 0;
-      border-bottom: 1px solid var(--border-subtle);
-      font-size: 12.5px;
-      color: var(--text-muted);
-    }
-    .dtabs button {
-      padding: 0 0 8px;
-      border: 0;
-      border-bottom: 2px solid transparent;
-      margin-bottom: -1px;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      cursor: pointer;
-    }
-    .dtabs button:hover {
-      color: var(--text-subtle);
-    }
-    .dtabs button.on {
-      color: var(--text);
-      border-bottom-color: var(--accent);
+    nsb-tabs {
+      padding: 0 10px;
     }
     .dbody {
-      padding: 14px 16px;
+      padding: 12px 16px;
       display: flex;
       flex-direction: column;
       gap: 14px;
@@ -233,81 +217,146 @@ export class NsbSandboxDrawer extends LitElement {
       min-height: 0;
       flex: 1;
     }
-    .cards {
-      display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
-      gap: 8px;
-    }
-    .card {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px;
-      background: var(--bg-elevated);
-    }
-    .card .l {
-      font-size: 11px;
-      color: var(--text-muted);
-    }
-    .card .v {
-      font-size: 17px;
-      font-weight: 600;
-      margin-top: 2px;
-    }
-    .actions {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .more {
-      position: relative;
-    }
-    .menu {
-      position: absolute;
-      top: 30px;
-      right: 0;
-      z-index: 5;
-      min-width: 140px;
-      display: flex;
-      flex-direction: column;
-      padding: 4px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-elevated);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-    }
-    .menu button {
-      text-align: left;
-      border: 0;
-      border-radius: 4px;
-      background: transparent;
-      color: var(--text);
-      padding: 5px 8px;
-      font: 12px var(--sans);
-      cursor: pointer;
-    }
-    .menu button:hover {
-      background: var(--bg-input);
-    }
   `;
+
+  private readonly onSkills = (e: Event): void => {
+    const d = (e as CustomEvent<SkillsChangedDetail>).detail;
+    if (this.row && (d.sandbox === null || d.sandbox === this.row.name)) void this.loadSkills(this.row.name);
+  };
+
+  private readonly onMcp = (e: Event): void => {
+    const d = (e as CustomEvent<McpChangedDetail>).detail;
+    if (this.row && (d.sandbox === null || d.sandbox === this.row.name)) void this.loadMcp(this.row.name);
+  };
+
+  private readonly onKey = (e: KeyboardEvent): void => {
+    // ⌘. on macOS, Ctrl+Shift+. elsewhere (the app's modifier; locked in keymap.ts).
+    if (e.code === "Period" && modHeld(e)) {
+      e.preventDefault();
+      void this.openMenu();
+      return;
+    }
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    // Esc inside a dialog or sheet closes that first (an open menu or list
+    // takes its Esc itself: defaultPrevented).
+    const inOverlay = e.composedPath().some((n) => n instanceof Element && (/^NSB-(DIALOG|SHEET)$/.test(n.tagName) || (n instanceof HTMLDialogElement && n.open)));
+    if (inOverlay) return;
+    // A kit tooltip that shows takes the Esc on the document, after this
+    // listener: decide once the event has gone everywhere.
+    setTimeout(() => {
+      if (!e.defaultPrevented) this.close();
+    }, 0);
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener(SKILLS_CHANGED_EVENT, this.onSkills);
+    window.addEventListener(MCP_CHANGED_EVENT, this.onMcp);
+    this.cleanup.push(onAuthChanged(() => this.statusTick++), onCheckChanged(() => this.statusTick++));
+    this.addEventListener("keydown", this.onKey);
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener(SKILLS_CHANGED_EVENT, this.onSkills);
+    window.removeEventListener(MCP_CHANGED_EVENT, this.onMcp);
+    this.cleanup.splice(0).forEach((f) => f());
+    this.removeEventListener("keydown", this.onKey);
+    this.readFor = "";
+    this.stopPhase();
+  }
+
+  /** Read the boot phase now and every second while `name` starts. */
+  private followPhase(name: string): void {
+    this.stopPhase();
+    const read = async () => {
+      try {
+        const phase = await sandboxBootPhase(name);
+        if (this.row?.name === name && this.row.state === "starting") this.bootPhase = phase;
+      } catch (err) {
+        console.warn(`nanosb: could not read the boot phase of ${name}: ${errorText(err)}`);
+      }
+    };
+    void read();
+    this.phaseTimer = setInterval(() => void read(), PHASE_POLL_MS);
+  }
+
+  private stopPhase(): void {
+    if (this.phaseTimer) clearInterval(this.phaseTimer);
+    this.phaseTimer = null;
+    this.bootPhase = null;
+  }
 
   private has(cap: string): boolean {
     return this.capabilities.includes(cap);
   }
 
   protected willUpdate(): void {
-    const name = this.row?.name ?? "";
-    if (name !== this.shownFor) {
-      this.shownFor = name;
-      this.error = null;
+    const row = this.row;
+    if (row) {
+      const key = `${row.name}\n${row.state}`;
+      if (key !== this.readFor) {
+        const sameName = this.readFor.split("\n")[0] === row.name;
+        this.readFor = key;
+        this.lastRun = null;
+        if (row.state === "stopped" || row.state === "error") void this.loadLastRun(row.name);
+        if (row.state === "starting") this.followPhase(row.name);
+        else this.stopPhase();
+        if (!sameName) {
+          // A ••• action of the sandbox shown before does not busy this one.
+          this.menuBusy = false;
+          this.skillsView = null;
+          this.mcpView = null;
+          void this.loadSkills(row.name);
+          void this.loadMcp(row.name);
+        }
+      }
     }
-    // A tab the runtime cannot serve falls back to Overview.
-    if (!visibleTabs(this.capabilities).some((t) => t.key === this.tab)) this.tab = "overview";
-    // Coming back to Overview shows fresh Recent logs.
-    if (this.tab !== "overview") this.recentFor = "";
-    if (this.tab === "overview" && name && name !== this.recentFor) {
-      this.recentFor = name;
-      void this.loadRecent(name);
+    // A tab the runtime or the agent cannot serve falls back to Overview.
+    if (!this.tabs().some((t) => t.value === this.tab)) this.tab = "overview";
+  }
+
+  private async loadLastRun(name: string): Promise<void> {
+    try {
+      const r = await sandboxLastRun(name);
+      if (this.row?.name === name && (this.row.state === "stopped" || this.row.state === "error")) this.lastRun = r;
+    } catch (err) {
+      console.warn(`nanosb: could not read the last run of ${name}: ${errorText(err)}`);
     }
+  }
+
+  private async loadSkills(name: string): Promise<void> {
+    try {
+      const v = await sandboxSkillsGet(name);
+      if (this.row?.name === name) this.skillsView = v;
+    } catch (err) {
+      console.warn(`nanosb: could not read the skills of ${name}: ${errorText(err)}`);
+    }
+  }
+
+  private async loadMcp(name: string): Promise<void> {
+    try {
+      const v = await sandboxMcpGet(name);
+      if (this.row?.name === name) this.mcpView = v;
+    } catch (err) {
+      console.warn(`nanosb: could not read the MCP servers of ${name}: ${errorText(err)}`);
+    }
+  }
+
+  /** The Skills and MCP tabs' count, dot and visibility. */
+  tabStatus(): { skills: TabStatus; mcp: TabStatus } {
+    void this.statusTick;
+    return { skills: skillsTab(this.skillsView), mcp: mcpTab(this.mcpView, authStatus) };
+  }
+
+  /** The tabs shown: the runtime's capabilities, then the agent's (Skills, MCP). */
+  private tabs(): TabItem[] {
+    const st = this.tabStatus();
+    return visibleTabs(this.capabilities).flatMap((t): TabItem[] => {
+      const s = t.key === "skills" ? st.skills : t.key === "mcp" ? st.mcp : null;
+      if (s?.hidden) return [];
+      return [{ value: t.key, label: t.label, ...(s && s.count !== undefined ? { count: s.count } : {}), ...(s?.dot ? { dot: true, dotLabel: s.dotLabel } : {}) }];
+    });
   }
 
   /** `/logs n`: show the Logs tab, starting with the last `tail` lines. */
@@ -320,15 +369,9 @@ export class NsbSandboxDrawer extends LitElement {
     if (already) this.renderRoot.querySelector<NsbDrawerLogs>("nsb-drawer-logs")?.restart();
   }
 
-  private async loadRecent(name: string): Promise<void> {
-    this.recent = null;
-    if (!this.has("logs")) return;
-    try {
-      const lines = await logsRecent(name, RECENT_LOG_LINES);
-      if (this.row?.name === name) this.recent = lines;
-    } catch (err) {
-      if (this.row?.name === name) this.error = `Recent logs: ${errorText(err)}`;
-    }
+  /** ⌘.: open the ••• menu. */
+  async openMenu(): Promise<void> {
+    await this.renderRoot.querySelector<NsbMenu>("nsb-menu.more")?.show();
   }
 
   private emit(action: SandboxAction) {
@@ -343,127 +386,100 @@ export class NsbSandboxDrawer extends LitElement {
   }
 
   private openTerminal(name: string) {
-    this.dispatchEvent(
-      new CustomEvent<OpenTerminalDetail>("nsb-open-terminal", {
-        detail: { name },
-        bubbles: true,
-        composed: true
-      })
-    );
-  }
-
-  private facts(row: SandboxRow): [string, string][] {
-    const out: [string, string][] = [["image", row.image], ["state", row.state]];
-    if (row.exit_code !== null) out.push(["exit code", String(row.exit_code)]);
-    if (row.started_at_ms !== null) {
-      out.push(["started", new Date(row.started_at_ms).toLocaleString()]);
-      if (row.state === "running") out.push(["uptime", duration(this.now - row.started_at_ms)]);
-    }
-    if (row.project) out.push(["project", row.project]);
-    if (row.branch) out.push(["branch", row.branch]);
-    out.push(["ports", row.ports.length > 0 ? row.ports.join(", ") : "none published"]);
-    for (const [k, v] of Object.entries(row.labels)) out.push([k, v]);
-    return out;
+    this.dispatchEvent(new CustomEvent<OpenTerminalDetail>("nsb-open-terminal", { detail: { name }, bubbles: true, composed: true }));
   }
 
   private close(): void {
-    this.menuOpen = false;
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
-  /** Run an Overview action and notify its outcome (`doing` titles a failure). */
-  private async act(doing: string, fn: () => Promise<NotifyOptions>): Promise<void> {
-    this.busy = true;
+  /** Run a ••• action and notify its outcome (`doing` titles a failure). */
+  private async act(doing: string, fn: () => Promise<NotifyOptions | null>): Promise<void> {
+    const name = this.row?.name;
+    this.menuBusy = true;
     try {
-      notify(await fn());
+      const n = await fn();
+      if (n) notify(n);
     } catch (err) {
-      notifyError(doing, err, { source: "sandbox-drawer" });
+      notifyError(doing, err, { source: SOURCE });
     } finally {
-      this.busy = false;
+      if (this.row?.name === name) this.menuBusy = false;
     }
   }
 
-  private snapshot(name: string): void {
-    void this.act(`Could not snapshot ${name}`, async () => ({
-      tone: "success",
-      title: `Snapshot ${shortId((await snapshotCreate(name)).id)} created`,
-      detail: "See the Snapshots tab.",
-      source: "sandbox-drawer"
-    }));
+  private onMenu(value: MenuAction): void {
+    const row = this.row;
+    if (!row) return;
+    const name = row.name;
+    switch (value) {
+      case "snapshot":
+        void this.act(`Could not snapshot ${name}`, async () => ({
+          tone: "success",
+          title: `Snapshot ${shortId((await snapshotCreate(name)).id)} created`,
+          detail: "See the Snapshots tab.",
+          source: SOURCE
+        }));
+        return;
+      case "fork":
+        void this.act(`Could not fork ${name}`, async () => ({
+          tone: "success",
+          title: `Forked into ${await sandboxFork(name)}`,
+          detail: "The fork is stopped.",
+          source: SOURCE
+        }));
+        return;
+      case "recreate":
+        requestConfirm(this, {
+          title: `Recreate ${name}?`,
+          body: `${name} is removed and created again from its saved request. Project work is saved to its branch first.`,
+          label: "Recreate",
+          stay: true,
+          run: async () => {
+            // ••• shows the spinner while it runs, as the other menu actions.
+            this.menuBusy = true;
+            try {
+              await sandboxRecreate(name);
+              notify({ tone: "success", title: `Recreating ${name}`, source: SOURCE });
+            } finally {
+              if (this.row?.name === name) this.menuBusy = false;
+            }
+          }
+        });
+        return;
+      case "copy":
+        void this.act("Could not copy the name", async () => {
+          await navigator.clipboard.writeText(name);
+          return { tone: "success", title: "Name copied", source: SOURCE };
+        });
+        return;
+      case "reveal":
+        void this.act(`Could not show the folder of ${name}`, async () => {
+          await sandboxRevealProject(name);
+          return null;
+        });
+        return;
+      case "remove":
+        this.emit("remove");
+        return;
+    }
   }
 
-  private fork(name: string): void {
-    void this.act(`Could not fork ${name}`, async () => ({
-      tone: "success",
-      title: `Forked into ${await sandboxFork(name)}`,
-      detail: "The fork is stopped.",
-      source: "sandbox-drawer"
-    }));
-  }
-
-  private renderMenu(row: SandboxRow) {
-    if (!this.menuOpen) return nothing;
-    return html`<div class="menu" role="menu">
-      ${row.state === "running"
-        ? html`<button
-            role="menuitem"
-            @click=${() => {
-              this.menuOpen = false;
-              this.emit("stop");
-            }}
-          >
-            Stop
-          </button>`
-        : nothing}
-      <button role="menuitem" @click=${() => this.close()}>Close details</button>
-    </div>`;
-  }
-
-  private renderOverview(row: SandboxRow) {
-    const m = this.metrics;
-    const live = row.state === "running";
-    const snapshots = this.has("snapshots");
-    return html`
-      <div class="cards">
-        <div class="card"><div class="l">CPU</div><div class="v">${live && m ? `${Math.round(m.cpu_pct)}%` : "—"}</div></div>
-        <div class="card"><div class="l">Memory</div><div class="v">${live && m ? bytes(m.mem_bytes) : "—"}</div></div>
-        <div class="card"><div class="l">Disk</div><div class="v">${m ? bytes(m.disk_bytes) : "—"}</div></div>
-      </div>
-      <div class="kv">${this.facts(row).map(([k, v]) => html`<span>${k}</span><span>${v}</span>`)}</div>
-      ${this.has("logs")
-        ? html`<div>
-            <h4>Recent logs</h4>
-            <div class="logs">${this.recent === null
-                ? html`<span class="muted">Loading…</span>`
-                : this.recent.length === 0
-                  ? html`<span class="muted">No log lines yet.</span>`
-                  : this.recent.map(formatLogLine).join("\n")}</div>
-          </div>`
-        : nothing}
-      <div class="actions">
-        ${snapshots
-          ? html`<button class="btn" ?disabled=${this.busy} title="Snapshot ${row.name} now" @click=${() => this.snapshot(row.name)}>Snapshot</button>
-              <button class="btn" ?disabled=${this.busy} title="Snapshot ${row.name} and fork it into a new sandbox" @click=${() => this.fork(row.name)}>Fork</button>`
-          : nothing}
-        ${primaryActions(row, this.capabilities).map(
-          (a) => html`<button
-            class="btn ${a.action === "kill" || a.action === "remove" ? "danger" : ""}"
-            ?disabled=${a.disabled !== null}
-            title=${a.disabled ?? `${a.label} ${row.name}`}
-            @click=${() => a.action !== "open" && this.emit(a.action)}
-          >
-            ${a.label}
-          </button>`
-        )}
-      </div>
-      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-    `;
+  private canRecreate(): boolean {
+    return this.skillsView?.can_recreate === true || this.mcpView?.can_recreate === true;
   }
 
   private renderTab(row: SandboxRow) {
     switch (this.tab) {
       case "overview":
-        return this.renderOverview(row);
+        return html`<nsb-sandbox-overview
+          .row=${row}
+          .metrics=${this.metrics}
+          .usage=${this.usage}
+          .lastRun=${this.lastRun}
+          .now=${this.now}
+          .logsTab=${this.has("logs")}
+          @nsb-open-logs=${() => (this.tab = "logs")}
+        ></nsb-sandbox-overview>`;
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
@@ -482,38 +498,25 @@ export class NsbSandboxDrawer extends LitElement {
   render() {
     const row = this.row;
     if (!row) return nothing;
-    const subtitle = [row.agent, row.model, row.branch, row.project].filter((v): v is string => !!v);
-    const live = row.state === "running";
     return html`
-      <div class="dh">
-        <div class="t">
-          <span class="dot ${dotClass(row.state)}"></span>
-          <h3>${row.name}</h3>
-          <span class="r">
-            <button
-              class="btn primary"
-              ?disabled=${!live}
-              title=${live ? "Open a terminal in this sandbox" : "The sandbox is not running"}
-              @click=${() => this.openTerminal(row.name)}
-            >
-              Open terminal
-            </button>
-            <span class="more">
-              <button class="btn" aria-label="More actions" title="More actions" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>${barIcon("more")}</button>
-              ${this.renderMenu(row)}
-            </span>
-          </span>
-        </div>
-        <div class="sub">${subtitle.length > 0 ? subtitle.join(" · ") : row.image}</div>
-      </div>
-      <div class="dtabs" role="tablist">
-        ${visibleTabs(this.capabilities).map(
-          (t) => html`<button role="tab" class=${t.key === this.tab ? "on" : ""} aria-selected=${t.key === this.tab} @click=${() => (this.tab = t.key)}>
-            ${t.label}
-          </button>`
-        )}
-      </div>
-      <div class="dbody">${this.renderTab(row)}</div>
+      ${renderHeader({
+        row,
+        capabilities: this.capabilities,
+        now: this.now,
+        lastRun: this.lastRun,
+        phase: this.bootPhase,
+        inflight: this.inflight,
+        menuBusy: this.menuBusy,
+        canRecreate: this.canRecreate(),
+        onAction: (a) => this.emit(a),
+        onOpen: () => this.openTerminal(row.name),
+        // The Logs tab follows the end of the log.
+        onShowLog: () => (this.tab = "logs"),
+        onMenu: (v) => this.onMenu(v),
+        onClose: () => this.close()
+      })}
+      <nsb-tabs compact label="${row.name} details" .tabs=${this.tabs()} .value=${this.tab} @change=${(e: CustomEvent<{ value: string }>) => (this.tab = e.detail.value as DrawerTab)}></nsb-tabs>
+      <div class="dbody" role="tabpanel" aria-label=${this.tabs().find((t) => t.value === this.tab)?.label ?? ""}>${this.renderTab(row)}</div>
     `;
   }
 }

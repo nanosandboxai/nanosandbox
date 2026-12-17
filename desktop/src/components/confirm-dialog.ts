@@ -19,6 +19,12 @@ export interface Confirm {
    * notifies a failure.
    */
   stay?: boolean;
+  /**
+   * A second way to go ahead, drawn as a danger outline button before the
+   * solid one (e.g. **Delete** beside **Delete and restart**); its close
+   * value is `"alt"`.
+   */
+  alt?: { label: string; run: () => Promise<void> };
 }
 
 /** A staying confirm's run: its status line while busy, or its error. */
@@ -65,9 +71,11 @@ const shown = new WeakMap<object, Confirm>();
 
 /**
  * A destructive confirm as the kit's `nsb-dialog` (`tone="danger"`, an
- * alertdialog): the title, the body, **Cancel** and the solid danger
- * `c.label`. Open while `c` is set; Esc, the scrim and Cancel close it with
- * `closed(false)`, the confirm button with `closed(true)`. Focus is trapped
+ * alertdialog): the title, the body, **Cancel**, `c.alt`'s danger outline
+ * button when set, and the solid danger `c.label`. Open while `c` is set;
+ * Esc, the scrim and Cancel close it with `closed(false, value)`, the
+ * confirm button with `closed(true, "confirm")`, the alt button with
+ * `closed(false, "alt")`. Focus is trapped
  * and starts on Cancel. Render it once per view (`owner`, usually the view
  * itself) and keep it in the tree (`live`: the dialog may have closed itself
  * since the last render). While it fades out after `c` was cleared it keeps
@@ -76,7 +84,7 @@ const shown = new WeakMap<object, Confirm>();
 export function renderConfirmDialog(
   owner: object,
   c: Confirm | null,
-  closed: (confirmed: boolean) => void,
+  closed: (confirmed: boolean, value: string) => void,
   run: ConfirmRun = CONFIRM_IDLE
 ) {
   if (c) shown.set(owner, c);
@@ -91,7 +99,7 @@ export function renderConfirmDialog(
     heading=${last?.title ?? ""}
     ?persistent=${busy}
     .open=${live(c !== null)}
-    @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm")}
+    @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm", e.detail.value)}
   >
     ${last?.body ?? ""}
     ${busy || run.error
@@ -101,8 +109,9 @@ export function renderConfirmDialog(
         </div>`
       : nothing}
     <nsb-button slot="actions" data-close="cancel" ?disabled=${busy}>Cancel</nsb-button>
+    ${last?.alt ? html`<nsb-button slot="actions" class="alt" variant="danger" data-close="alt" ?disabled=${busy}>${last.alt.label}</nsb-button>` : nothing}
     ${stay
-      ? html`<nsb-button slot="actions" variant="danger" solid ?loading=${busy} @click=${() => !busy && closed(true)}>${last?.label ?? ""}</nsb-button>`
+      ? html`<nsb-button slot="actions" variant="danger" solid ?loading=${busy} @click=${() => !busy && closed(true, "confirm")}>${last?.label ?? ""}</nsb-button>`
       : html`<nsb-button slot="actions" variant="danger" solid data-close="confirm">${last?.label ?? ""}</nsb-button>`}
   </nsb-dialog>`;
 }

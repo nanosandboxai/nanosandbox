@@ -71,7 +71,7 @@ export function keyDelete(name: string): Promise<ProviderKeys> {
 
 // ── secret store (paths, names and counts only) ──────────────────────────
 
-/** The encrypted secret store: where it is, whether it can be read, the last Keychain import. */
+/** The encrypted secret store: where it is and whether it can be read. */
 export function secretStoreStatus(): Promise<SecretStoreStatus> {
   return call<SecretStoreStatus>("secret_store_status");
 }
@@ -81,10 +81,6 @@ export function secretStoreReset(): Promise<SecretStoreStatus> {
   return call<SecretStoreStatus>("secret_store_reset");
 }
 
-/** Import what earlier versions kept in the OS keychain (the retry). */
-export function secretStoreImportKeychain(): Promise<SecretStoreStatus> {
-  return call<SecretStoreStatus>("secret_store_import_keychain");
-}
 
 // ── storage ──────────────────────────────────────────────────────────────
 

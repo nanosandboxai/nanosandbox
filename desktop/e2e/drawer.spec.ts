@@ -5,8 +5,9 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
   await openScreen(page, "sb");
   const drawer = page.locator("nsb-sandbox-drawer");
   await expect(drawer.getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
-  // Overview: Recent logs are real lines (the runtime's last four).
-  await expect(drawer.locator(".logs")).toContainText("metrics cpu=12% mem=812M");
+  // Overview: Recent logs are real lines (the runtime's last 20).
+  await expect(drawer.locator("nsb-sandbox-overview .logs")).toContainText("metrics cpu=12% mem=812M");
+  await expect(drawer.locator("nsb-sandbox-overview .logs")).toContainText("state starting → running");
 
   await drawer.getByRole("tab", { name: "Logs" }).click();
   await expect(drawer.getByRole("log")).toContainText("state starting → running");
@@ -29,10 +30,11 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
   await expect(env.getByRole("textbox")).toHaveCount(0);
 });
 
+// Kill is not in the drawer (sketch 2c′): the table row keeps it.
 test("kill_asks_for_confirmation", async ({ page }) => {
   await openScreen(page, "sb");
-  const drawer = page.locator("nsb-sandbox-drawer");
-  await drawer.getByRole("button", { name: "Kill", exact: true }).click();
+  await expect(page.locator("nsb-sandbox-drawer").getByRole("button", { name: /^Kill/ })).toHaveCount(0);
+  await page.locator("nsb-sandboxes").getByRole("button", { name: "Kill claude-a3f9c1" }).click();
   await expect(page.getByRole("alertdialog", { name: "Kill claude-a3f9c1?" })).toBeVisible();
 });
 
@@ -137,24 +139,31 @@ test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
     };
   });
   expect(fit.scrolls).toBe(false);
+  // Every cell's content fits: names and agents stay whole (no ellipsis), nothing spills.
+  const cut = await page.locator("nsb-sandboxes").evaluate((el) =>
+    [...el.shadowRoot!.querySelectorAll<HTMLElement>("tbody td:not(.acts):not(.pk)")]
+      .filter((td) => td.scrollWidth > td.clientWidth + 0.5 || [...td.querySelectorAll<HTMLElement>("b, .mono")].some((n) => n.scrollWidth > n.clientWidth + 0.5))
+      .map((td) => td.textContent?.trim())
+  );
+  expect(cut).toEqual([]);
   expect(fit.buttons).toBeGreaterThan(6);
   expect(fit.hidden).toEqual([]);
 });
 
-// The panel's counts are the kit's interactive chip: one tab stop each, and
-// Enter or Space opens its sheet (no hand-rolled button around the chip).
-test("panel_count_chips_open_their_sheets_from_the_keyboard", async ({ page }) => {
+// The panel has no count chips: Env opens from the actions bar (Enter
+// works), Snapshots from the More menu.
+test("panel_env_opens_from_the_actions_bar_with_the_keyboard", async ({ page }) => {
   await openScreen(page, "ws");
-  const counts = page.locator("nsb-ws-drawer .counts");
-  await expect(counts.locator("nsb-chip[interactive]")).toHaveCount(3);
-  const mcp = counts.getByRole("button", { name: /^MCP/ });
-  await expect(mcp).toHaveAttribute("aria-haspopup", "dialog");
-  await mcp.focus();
+  const drawer = page.locator("nsb-ws-drawer");
+  await expect(drawer.locator(".counts")).toHaveCount(0);
+  await expect(drawer.locator(".bar").getByRole("button", { name: "Shell" })).toHaveCount(0);
+  const env = drawer.locator(".bar").getByRole("button", { name: /^Env/ });
+  await env.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeHidden();
-  await counts.getByRole("button", { name: /^Env/ }).focus();
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeHidden();
+  await env.focus();
   await page.keyboard.press("Space");
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
 });

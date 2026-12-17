@@ -10,6 +10,9 @@ import type { McpEntry } from "../ipc/bindings/McpEntry";
 import { count, keepShown, listNames, shortList } from "../bulk";
 import { MCP_SERVER, MCP_SOURCE, mcpSourceChip, transportLabel, transportSummary } from "../mcp";
 import { MCP_COLUMNS, MCP_EMPTY, mcpSummary } from "../mcp-page";
+import { authStatus, cancelSignIn, onAuthChanged, proxyIsDown, refreshMcpAuth, retryAuth, signIn, signOut } from "../mcp-auth";
+import { MCP_CHECK_CHANGED, checkFailure, ensureChecked, isChecking, rowAction } from "../mcp-check";
+import { renderRowAction, rowActionStyles } from "./mcp-row-action";
 import type { NotifyOptions } from "../notices";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
@@ -19,18 +22,14 @@ import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import { drawerStyles } from "./drawer.styles";
 import { BAR_ICONS, barIcon, barIconStyles } from "./icons";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
-import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
 import "./nsb-mcp-add-sheet";
 import type { NsbMcpAddSheet } from "./nsb-mcp-add-sheet";
 import "./nsb-mcp-catalogs";
 import type { NsbMcpCatalogs } from "./nsb-mcp-catalogs";
 import "./nsb-mcp-dialog";
+import { DELETE_AND_RESTART, DELETE_ONLY, USAGE_UNKNOWN, applyAndRestart, deleteAndRestartNotice, usedDeleteBody } from "../store-restart";
 import type { NsbMcpDialog } from "./nsb-mcp-dialog";
-
-/** "Used by sb-a and sb-b. " (nothing when no sandbox uses them, or it can't tell). */
-function usedBy(sandboxes: readonly string[]): string {
-  return sandboxes.length === 0 ? "" : `Used by ${shortList(sandboxes)}. `;
-}
 
 /** The delete's one notification: `title`, or a warning naming the sandboxes whose MCP file could not be updated. */
 function deletedNotice(title: string, result: McpDeleteResult): NotifyOptions {
@@ -46,7 +45,18 @@ function deletedNotice(title: string, result: McpDeleteResult): NotifyOptions {
  * switch, *Default for all sandboxes*, that saves at once; a refusal is
  * notified and the switch goes back), Edit (`nsb-mcp-dialog`) and Delete
  * (danger confirm naming the sandboxes that use it) — with bulk delete in
- * one `mcp_delete` call. Toolbar: Refresh (re-reads the store and fetches
+ * one `mcp_delete` call. A remote server's Connection cell (before Edit and
+ * Delete, left-aligned; empty for a local server or one that needs
+ * nothing) holds its status and one plain action (`mcp-check.ts`
+ * `rowAction`, the Design table): "Checking" while its check runs;
+ * **Connect** / **Reconnect** for one that signs in with OAuth in the app
+ * (`mcp-auth.ts`: the system browser opens; "Connecting" with **Cancel**
+ * meanwhile; a notification says how it went), "Connected" with **Disconnect** (on
+ * hover or focus) once signed in; **Add token** (Edit on its Headers);
+ * "Couldn't check" with **Check again**. A server ignored in sandboxes
+ * keeps its action here. Every remote server whose check is missing or
+ * older than 24 h is checked when the page shows it (so one added here is
+ * checked once after saving). Toolbar: Refresh (re-reads the store and fetches
  * the catalogs), Catalogs (`nsb-mcp-catalogs`), New server and Add servers
  * (`nsb-mcp-add-sheet`). Every result is a notification.
  */
@@ -58,6 +68,7 @@ export class NsbMcp extends LitElement {
     error: { state: true },
     picked: { state: true },
     confirm: { state: true },
+    confirmRun: { state: true },
     switching: { state: true },
     refreshing: { state: true }
   };
@@ -69,6 +80,8 @@ export class NsbMcp extends LitElement {
   error: string | null = null;
   picked: string[] = [];
   confirm: Confirm | null = null;
+  /** Delete and restart's progress or error while its confirm stays open. */
+  confirmRun: ConfirmRun = CONFIRM_IDLE;
   switching: string[] = [];
   refreshing = false;
 
@@ -77,6 +90,7 @@ export class NsbMcp extends LitElement {
     ${drawerStyles}
     ${bulkStyles}
     ${barIconStyles}
+    ${rowActionStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -134,6 +148,14 @@ export class NsbMcp extends LitElement {
     .rowact {
       gap: 2px;
     }
+    /* Connection: the status and its action, left-aligned so the rows line up. */
+    td.conn {
+      overflow: hidden;
+    }
+    /* It fits at the window's minimum width (900 px); larger text wraps the action under its status instead of clipping it. */
+    td.conn .act {
+      flex-wrap: wrap;
+    }
     .blank {
       padding: 56px 16px;
       text-align: center;
@@ -150,22 +172,41 @@ export class NsbMcp extends LitElement {
     }
   `;
 
+  private stopAuth: (() => void) | null = null;
+  /** A check started (its row says Checking) or ended (its answer is in the store: read it again). */
+  private readonly onCheck = (e: Event): void => {
+    const id = (e as CustomEvent<string>).detail;
+    if (!isChecking(id) && this.loaded) void this.load();
+    else this.requestUpdate();
+  };
+
   connectedCallback(): void {
     super.connectedCallback();
+    this.stopAuth = onAuthChanged(() => this.requestUpdate());
+    window.addEventListener(MCP_CHECK_CHANGED, this.onCheck);
     void this.load();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.stopAuth?.();
+    this.stopAuth = null;
+    window.removeEventListener(MCP_CHECK_CHANGED, this.onCheck);
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("servers") || changed.has("picked")) this.picked = keepShown(this.picked, this.servers.map((s) => s.id));
   }
 
-  /** Read the store and the catalogs (for the Source chips). */
+  /** Read the store, the catalogs (for the Source chips) and every sign-in. */
   async load(): Promise<void> {
     try {
-      const [servers, catalogs] = await Promise.all([mcpList(), mcpCatalogs().catch(() => null)]);
+      const [servers, catalogs] = await Promise.all([mcpList(), mcpCatalogs().catch(() => null), refreshMcpAuth()]);
       this.servers = servers;
       if (catalogs !== null) this.catalogs = catalogs;
       this.error = null;
+      // Shown here: a server never checked (just added) or checked over a day ago is checked now.
+      ensureChecked(servers);
     } catch (err) {
       this.error = errorText(err);
     } finally {
@@ -206,9 +247,9 @@ export class NsbMcp extends LitElement {
     this.editor()?.openNew();
   }
 
-  /** Open the editor on `server`. */
-  openEdit(server: McpEntry): void {
-    this.editor()?.openEdit(server);
+  /** Open the editor on `server` (`headers`: Add token, its Headers focused). */
+  openEdit(server: McpEntry, focus?: "headers", key: string | null = null): void {
+    void this.editor()?.openEdit(server, focus ? { focus, key } : {});
   }
 
   /** Open Catalogs. */
@@ -230,18 +271,40 @@ export class NsbMcp extends LitElement {
     }
   }
 
-  /** Delete one server, after the danger confirm (which names the sandboxes using it, when it can tell). */
+  /**
+   * Delete one server, after the danger confirm. When sandboxes use it the
+   * confirm names them and offers **Delete and restart** (then apply each
+   * and restart the running ones, `store-restart.ts`) or **Delete** (each
+   * shows the change as not applied in its panel until its next Apply).
+   */
   async requestDelete(server: McpEntry): Promise<void> {
-    const users = await mcpUsage(server.id).catch(() => [] as string[]);
+    const users = await mcpUsage(server.id).catch(() => null);
+    const remove = async (): Promise<McpDeleteResult> => {
+      const result = await mcpDelete([server.id]);
+      this.servers = this.servers.filter((s) => s.id !== server.id);
+      return result;
+    };
+    const title = `Delete ${server.name}?`;
+    if (users === null || users.length === 0) {
+      this.confirm = {
+        title,
+        body: `Removes ${server.name} and its secrets from the store and from the sandboxes that chose it. Running sandboxes keep it until their MCP servers are applied.${users === null ? ` ${USAGE_UNKNOWN}` : ""}`,
+        label: "Delete",
+        run: async () => void notify(deletedNotice(`${server.name} deleted`, await remove()))
+      };
+      return;
+    }
     this.confirm = {
-      title: `Delete ${server.name}?`,
-      body: `${usedBy(users)}Removes ${server.name} and its secrets from the store and from the sandboxes that chose it. Running sandboxes keep it until their MCP servers are applied.`,
-      label: "Delete",
-      run: async () => {
-        const result = await mcpDelete([server.id]);
-        this.servers = this.servers.filter((s) => s.id !== server.id);
-        notify(deletedNotice(`${server.name} deleted`, result));
-      }
+      title,
+      body: usedDeleteBody(server.name, users, " and its secrets"),
+      label: DELETE_AND_RESTART,
+      stay: true,
+      run: async (progress = () => undefined) => {
+        progress(`Deleting ${server.name}`);
+        const base = deletedNotice(`${server.name} deleted`, await remove());
+        notify(deleteAndRestartNotice(base, await applyAndRestart("mcp", users, progress)));
+      },
+      alt: { label: DELETE_ONLY, run: async () => void notify(deletedNotice(`${server.name} deleted`, await remove())) }
     };
   }
 
@@ -249,31 +312,77 @@ export class NsbMcp extends LitElement {
     this.picked = next;
   };
 
-  /** Confirm (naming the sandboxes that use any of them, each once), then delete every ticked server in one call. */
+  /**
+   * Confirm (naming the sandboxes that use any of them, each once), then
+   * delete every ticked server in one `mcp_delete` call. That call deletes
+   * all of them or none (it throws), so Delete and restart applies every
+   * sandbox that used any of them only after it succeeded.
+   */
   async requestBulkDelete(): Promise<void> {
     const servers = this.servers.filter((s) => this.picked.includes(s.id));
     if (servers.length === 0) return;
     const users = new Set<string>();
-    for (const s of servers) for (const sandbox of await mcpUsage(s.id).catch(() => [] as string[])) users.add(sandbox);
+    let unknown = false;
+    for (const s of servers) {
+      const u = await mcpUsage(s.id).catch(() => null);
+      if (u === null) unknown = true;
+      for (const sandbox of u ?? []) users.add(sandbox);
+    }
+    const names = shortList(servers.map((s) => s.name));
+    const deleted = `Deleted ${count(servers.length, MCP_SERVER)}`;
+    const remove = async (): Promise<McpDeleteResult> => {
+      this.picked = [];
+      const result = await mcpDelete(servers.map((s) => s.id));
+      await this.load();
+      return result;
+    };
+    const title = `Delete ${count(servers.length, MCP_SERVER)}?`;
+    if (users.size === 0) {
+      this.confirm = {
+        title,
+        body: `Removes ${names} and their secrets from the store and from the sandboxes that chose them.${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+        label: "Delete",
+        run: async () => void notify(deletedNotice(deleted, await remove()))
+      };
+      return;
+    }
     this.confirm = {
-      title: `Delete ${count(servers.length, MCP_SERVER)}?`,
-      body: `${usedBy([...users])}Removes ${shortList(servers.map((s) => s.name))} and their secrets from the store and from the sandboxes that chose them.`,
-      label: "Delete",
-      run: async () => {
-        this.picked = [];
-        const result = await mcpDelete(servers.map((s) => s.id));
-        notify(deletedNotice(`Deleted ${count(servers.length, MCP_SERVER)}`, result));
-        await this.load();
-      }
+      title,
+      body: `${usedDeleteBody(names, [...users], " and their secrets")}${unknown ? ` ${USAGE_UNKNOWN}` : ""}`,
+      label: DELETE_AND_RESTART,
+      stay: true,
+      run: async (progress = () => undefined) => {
+        progress(`Deleting ${names}`);
+        const base = deletedNotice(deleted, await remove());
+        notify(deleteAndRestartNotice(base, await applyAndRestart("mcp", [...users], progress)));
+      },
+      alt: { label: DELETE_ONLY, run: async () => void notify(deletedNotice(deleted, await remove())) }
     };
   }
 
-  private async confirmed(): Promise<void> {
-    const c = this.confirm;
+  private confirmClosed(ok: boolean, value: string): void {
+    if (ok || value === "alt") {
+      void this.confirmed(value === "alt");
+      return;
+    }
     this.confirm = null;
+    this.confirmRun = CONFIRM_IDLE;
+  }
+
+  /** The confirm's OK (`alt`: its second action, e.g. Delete without the restart). */
+  private async confirmed(alt = false): Promise<void> {
+    const c = this.confirm;
     if (!c) return;
+    // Delete and restart: the dialog stays open and busy, its error stays in it.
+    if (c.stay && !alt) {
+      if (this.confirmRun.busy !== null) return;
+      if (await runStaying(c, (st) => (this.confirmRun = st))) this.confirm = null;
+      else await this.load();
+      return;
+    }
+    this.confirm = null;
     try {
-      await c.run();
+      await (alt && c.alt ? c.alt.run() : c.run());
     } catch (err) {
       notifyError(failedTitle(c), err, { source: MCP_SOURCE });
       await this.load();
@@ -294,6 +403,7 @@ export class NsbMcp extends LitElement {
   private renderRow(s: McpEntry) {
     const chip = mcpSourceChip(s, this.catalogs);
     const desc = s.description || transportSummary(s.transport);
+    const action = rowAction(s, authStatus(s.id), { place: "page", checking: isChecking(s.id), proxyDown: proxyIsDown(s), failure: checkFailure(s) });
     return html`<tr class="pickable ${this.picked.includes(s.id) ? "picked" : ""}" tabindex="0" @keydown=${(ev: KeyboardEvent) => rowKeydown(ev, s.id, this.picked, this.setPicked)}>
       <td class="pk">${renderRowBox(s.id, s.name, this.picked, this.setPicked)}</td>
       <td class="name" title=${s.name}>${s.name}</td>
@@ -308,6 +418,16 @@ export class NsbMcp extends LitElement {
           ?disabled=${this.switching.includes(s.id)}
           @change=${(ev: Event) => void this.setDefault(s, (ev.currentTarget as NsbSwitch).checked)}
         ></nsb-switch>
+      </td>
+      <td class="conn">
+        ${renderRowAction(s, action, {
+          connect: () => void signIn(s.id, s.name, "page"),
+          cancel: () => void cancelSignIn(s.id, s.name),
+          disconnect: () => void signOut(s.id, s.name),
+          addToken: (key) => this.openEdit(s, "headers", key),
+          checkAgain: () => ensureChecked([s], { force: true }),
+          retry: () => void retryAuth(s.id, s.name)
+        })}
       </td>
       <td>
         <span class="rowact">
@@ -337,6 +457,7 @@ export class NsbMcp extends LitElement {
           <th>Transport</th>
           <th>Source</th>
           <th title="Default for all sandboxes">Default</th>
+          <th>Connection</th>
           <th></th>
         </tr>
       </thead>
@@ -362,7 +483,7 @@ export class NsbMcp extends LitElement {
       <nsb-mcp-add-sheet mode="store" @nsb-mcp-added=${() => void this.load()}></nsb-mcp-add-sheet>
       <nsb-mcp-dialog class="editor" @nsb-mcp-saved=${() => void this.load()}></nsb-mcp-dialog>
       <nsb-mcp-catalogs @nsb-mcp-catalogs-changed=${() => void this.load()}></nsb-mcp-catalogs>
-      ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
+      ${renderConfirmDialog(this, this.confirm, (ok, value) => this.confirmClosed(ok, value), this.confirmRun)}
     `;
   }
 }

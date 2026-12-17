@@ -279,9 +279,7 @@ export class SettingsStub {
       vault: "/Users/me/.nanosandbox/desktop/secrets.vault",
       key_file: "/Users/me/.nanosandbox/desktop/secrets.key",
       count: this.vaultCount,
-      problem: null,
-      keychain: { ran: true, at_ms: 0, imported: ["ANTHROPIC_API_KEY", "MY_PROXY_TOKEN"], failed: [], error: null, unavailable: null },
-      importing: false
+      problem: null
     };
   }
 
@@ -356,8 +354,6 @@ export class SettingsStub {
         // Every stored value is gone: those rows fall back to their next source.
         this.vaultCount = 0;
         this.keys = this.keys.map((r) => ({ ...r, stored: false, source: r.source === "Stored" ? "Missing" : r.source }));
-        return this.secretStore();
-      case "secret_store_import_keychain":
         return this.secretStore();
       case "provider_keys":
         return this.providerKeys();

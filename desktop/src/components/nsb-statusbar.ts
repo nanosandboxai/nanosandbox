@@ -23,15 +23,13 @@ export function connectionState(bootstrap: AppBootstrap | null, error: ApiError 
 /** The chip tone's dot class. */
 const DOT = { ok: "", idle: "i", warn: "w", err: "e" } as const;
 
-/** Tooltips for status-bar values the runtime does not report yet. */
-export const CPU_UNKNOWN = "Host CPU usage is not reported by the runtime yet";
-export const ADMITS_UNKNOWN = "Admission headroom is not reported by the runtime yet";
 
 /**
  * 24 px status bar (sketch `.status`): the runtime chip (a dot and Starting /
  * Running / Restarting / Needs attention; a click opens Settings → Runtime &
- * storage), runtime/protocol, running/starting counts; right: CPU and RAM
- * with mini meters and the admission headroom.
+ * storage), runtime/protocol, running/starting counts; right: the host's
+ * RAM with a mini meter. Host CPU usage and admission headroom are left out
+ * until the runtime reports them (never a placeholder).
  */
 export class NsbStatusbar extends LitElement {
   static properties = {
@@ -164,11 +162,7 @@ export class NsbStatusbar extends LitElement {
         ? nothing
         : html`<span>${this.running} running${this.starting > 0 ? ` · ${this.starting} starting` : ""}</span>`}
       <span class="r">
-        ${host
-          ? html`<span title="${CPU_UNKNOWN} (${host.cpu_count} cores)"
-                >CPU —<span class="meter"><i style="width:0%"></i></span></span
-              >${this.renderMemory(host)}<span title=${ADMITS_UNKNOWN}>admits —</span>`
-          : nothing}
+        ${host ? this.renderMemory(host) : nothing}
       </span>
     `;
   }

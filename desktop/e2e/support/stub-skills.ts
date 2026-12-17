@@ -26,6 +26,8 @@ declare global {
     __NSB_SKILLS_NO_RECREATE__?: boolean;
     /** `skill_usage`: the sandboxes using each skill, by skill name. */
     __NSB_SKILL_USAGE__?: Record<string, string[]>;
+    /** A sandbox's skill picks before any Apply (default: none, so only the defaults). */
+    __NSB_SKILL_SANDBOX_PICKS__?: EntryPicks;
     /** `sandbox_skills_apply` calls, in order. */
     __NSB_SKILL_APPLIES__?: { sandbox: string; picks: EntryPicks }[];
     /** `sandbox_skills_save_picks` calls, in order. */
@@ -137,7 +139,7 @@ export class SkillsStub {
   }
 
   private sandboxView(sandbox: string): SandboxSkillsView {
-    const mine = this.sandboxes.get(sandbox) ?? { picks: { picked: [], excluded: [] }, restart: false };
+    const mine = this.sandboxes.get(sandbox) ?? { picks: window.__NSB_SKILL_SANDBOX_PICKS__ ?? { picked: [], excluded: [] }, restart: false };
     const effective = this.skills.filter((s) => mine.picks.picked.includes(s.id) || (s.default && !mine.picks.excluded.includes(s.id)));
     return { sandbox, managed: true, supported: window.__NSB_SKILLS_UNSUPPORTED__ !== true, effective, picks: mine.picks, pending_changes: 0, pending_ids: [], restart_pending: mine.restart, readonly_files: [], can_recreate: window.__NSB_SKILLS_NO_RECREATE__ !== true };
   }

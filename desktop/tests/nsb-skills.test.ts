@@ -318,7 +318,7 @@ describe("nsb-skills", () => {
     row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
     await settle(el);
     expect(calls.find(([c]) => c === "skill_usage")?.[1]).toEqual({ id: "s1" });
-    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by 2 sandboxes.");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by sb-a and sb-b.");
     // One nobody uses: no count.
     (el as HTMLElement & { confirm: unknown }).confirm = null;
     await settle(el);
@@ -333,7 +333,8 @@ describe("nsb-skills", () => {
     const el = await mountPage();
     row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
     await settle(el);
-    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    // Delete (no restart): the store's delete only.
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "alt" } }));
     await settle(el);
     const notes = noticeStore.items;
     expect(notes).toHaveLength(1);
@@ -351,7 +352,7 @@ describe("nsb-skills", () => {
     await settle(el);
     expect(calls.filter(([c]) => c === "skill_usage").map(([, a]) => a.id)).toEqual(["s1", "s2"]);
     // Each sandbox once: sb-b uses both.
-    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by 3 sandboxes.");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by sb-a, sb-b and sb-c.");
     // None used, or the usage can't be read: no count.
     (el as HTMLElement & { confirm: unknown }).confirm = null;
     stub({ skill_usage: () => { throw { code: "Internal", message: "boom" }; } });
@@ -359,6 +360,180 @@ describe("nsb-skills", () => {
     await settle(el);
     expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes code-review and k8s-debug");
     expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("The app couldn't tell which sandboxes use it.");
+  });
+
+  /** The confirm's buttons, in order. */
+  const confirmButtons = (el: Element) => [...(q(el, "nsb-dialog.confirm")?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim());
+  /** `sandbox_skills_*` and `sandbox_action` for sandboxes `running` (the others stopped). */
+  const sandboxHandlers = (running: string[]) => ({
+    sandbox_skills_get: (a: Record<string, unknown>) => ({ sandbox: a.sandbox, picks: { picked: ["s2"], excluded: [] } }),
+    sandbox_skills_apply: (a: Record<string, unknown>) => ({ written: 0, removed: 1, running: running.includes(a.sandbox as string) }),
+    sandbox_action: () => null
+  });
+
+  it("delete_used_skill_asks_and_restarts_running_sandboxes", async () => {
+    const calls = stub({ skill_usage: (a) => (a.id === "s1" ? ["sb-a", "sb-b"] : []), skill_delete: () => ({ sandboxes_updated: ["sb-a", "sb-b"], sandboxes_unreadable: [] }), ...sandboxHandlers(["sb-a"]) });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    const body = q(el, "nsb-dialog.confirm")!.textContent!;
+    expect(body).toContain("Used by sb-a and sb-b.");
+    expect(body).toContain("running ones restart to drop it");
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete", "Delete and restart"]);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    // Delete, then each sandbox applied with its saved picks; only the running one restarts.
+    const steps = calls
+      .filter(([c]) => c === "skill_delete" || c.startsWith("sandbox_"))
+      .map(([c, a]) => [c, String(a.sandbox ?? a.name ?? a.id), a.action ?? ""].filter(Boolean).join(" "));
+    expect(steps).toEqual([
+      "skill_delete s1",
+      "sandbox_skills_get sb-a",
+      "sandbox_skills_apply sb-a",
+      "sandbox_action sb-a restart",
+      "sandbox_skills_get sb-b",
+      "sandbox_skills_apply sb-b"
+    ]);
+    expect(calls.find(([c, a]) => c === "sandbox_skills_apply" && a.sandbox === "sb-b")?.[1]).toEqual({ sandbox: "sb-b", picks: { picked: ["s2"], excluded: [] } });
+    expect(calls.filter(([c]) => c === "sandbox_action").map(([, a]) => a)).toEqual([{ name: "sb-a", action: "restart" }]);
+    expect(noticeStore.items.map((n) => [n.tone, n.title, n.detail])).toEqual([["success", "code-review deleted", "Restarted sb-a. Applied to sb-b (stopped: loads on next start)."]]);
+  });
+
+  it("delete_and_restart_names_a_sandbox_whose_apply_failed", async () => {
+    stub({
+      skill_usage: () => ["sb-a", "sb-b"],
+      skill_delete: () => ({ sandboxes_updated: [], sandboxes_unreadable: [] }),
+      ...sandboxHandlers(["sb-a"]),
+      sandbox_skills_apply: (a) => {
+        if (a.sandbox === "sb-b") throw { code: "Conflict", message: "disk full" };
+        return { written: 0, removed: 1, running: true };
+      }
+    });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    expect(noticeStore.items).toHaveLength(1);
+    expect(noticeStore.items[0].tone).toBe("error");
+    expect(noticeStore.items[0].title).toBe("code-review deleted; could not apply to sb-b");
+    expect(noticeStore.items[0].detail).toContain("Restarted sb-a.");
+    expect(noticeStore.items[0].detail).toContain("sb-b: Disk full");
+    expect(noticeStore.items[0].raw).toContain("sb-b: Conflict: disk full");
+  });
+
+  it("delete_and_restart_keeps_the_dialog_busy_until_done", async () => {
+    let release: () => void = () => undefined;
+    const calls = stub({
+      skill_usage: () => ["sb-a"],
+      skill_delete: () => ({ sandboxes_updated: ["sb-a"], sandboxes_unreadable: [] }),
+      ...sandboxHandlers(["sb-a"]),
+      sandbox_skills_apply: () => new Promise((r) => (release = () => r({ written: 0, removed: 1, running: true })))
+    });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    const dialog = q<HTMLElement & { open: boolean; persistent: boolean }>(el, "nsb-dialog.confirm")!;
+    // The solid button runs it in place (no data-close): the dialog stays open, busy.
+    [...dialog.querySelectorAll<HTMLElement>("nsb-button")].find((b) => b.textContent?.trim() === "Delete and restart")!.click();
+    await settle(el);
+    expect(dialog.open).toBe(true);
+    expect(dialog.persistent).toBe(true);
+    expect(dialog.querySelector(".confirm-status")?.textContent).toBe("Applying to sb-a");
+    // Cancel and Delete are off while it runs; nothing restarted yet.
+    expect([...dialog.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button")].filter((b) => b.disabled).map((b) => b.textContent?.trim())).toEqual(["Cancel", "Delete"]);
+    expect(calls.map(([c]) => c)).not.toContain("sandbox_action");
+    release();
+    await settle(el);
+    expect(calls.filter(([c]) => c === "sandbox_action")).toHaveLength(1);
+    expect(dialog.open).toBe(false);
+    expect(noticeStore.items.map((n) => n.title)).toEqual(["code-review deleted"]);
+  });
+
+  it("delete_and_restart_shows_a_failed_delete_in_the_dialog", async () => {
+    const calls = stub({
+      skill_usage: () => ["sb-a"],
+      skill_delete: () => {
+        throw { code: "Conflict", message: "settings.json is locked" };
+      },
+      ...sandboxHandlers(["sb-a"])
+    });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    const dialog = q<HTMLElement & { open: boolean }>(el, "nsb-dialog.confirm")!;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("locked");
+    expect(calls.map(([c]) => c).filter((c) => c.startsWith("sandbox_"))).toEqual([]);
+    expect(noticeStore.items).toEqual([]);
+  });
+
+  it("bulk_delete_with_a_failure_sends_one_notice_and_restarts_only_affected", async () => {
+    const used: Record<string, string[]> = { s1: ["sb-a"], s2: ["sb-b"] };
+    const calls = stub({
+      skill_usage: (a) => used[a.id as string] ?? [],
+      skill_delete: (a) => {
+        if (a.id === "s2") throw { code: "Conflict", message: "k8s-debug is busy" };
+        return { sandboxes_updated: [], sandboxes_unreadable: [] };
+      },
+      ...sandboxHandlers(["sb-a", "sb-b"])
+    });
+    const el = (await mountPage()) as Awaited<ReturnType<typeof mountPage>> & { picked: string[]; requestBulkDelete(): Promise<void> };
+    el.picked = ["s1", "s2"];
+    await el.requestBulkDelete();
+    await settle(el);
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Used by sb-a and sb-b.");
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await settle(el);
+    // Only sb-a used a skill that is gone now.
+    expect(calls.filter(([c]) => c.startsWith("sandbox_")).map(([c, a]) => `${c} ${String(a.sandbox ?? a.name)}`)).toEqual([
+      "sandbox_skills_get sb-a",
+      "sandbox_skills_apply sb-a",
+      "sandbox_action sb-a"
+    ]);
+    expect(noticeStore.items).toHaveLength(1);
+    const n = noticeStore.items[0];
+    expect([n.tone, n.title]).toEqual(["warning", "1 skill removed, 1 failed"]);
+    expect(n.detail).toContain("k8s-debug: ");
+    expect(n.detail).toContain("Restarted sb-a.");
+  });
+
+  it("delete_then_restart_later_marks_sandboxes_pending", async () => {
+    const calls = stub({ skill_usage: () => ["sb-a"], skill_delete: () => ({ sandboxes_updated: ["sb-a"], sandboxes_unreadable: [] }), ...sandboxHandlers(["sb-a"]) });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    q(el, "nsb-dialog.confirm")!.dispatchEvent(new CustomEvent("close", { detail: { value: "alt" } }));
+    await settle(el);
+    // Delete only: nothing applied, nothing restarted.
+    expect(calls.map(([c]) => c)).toContain("skill_delete");
+    expect(calls.map(([c]) => c).filter((c) => c.startsWith("sandbox_"))).toEqual([]);
+    expect(noticeStore.items.map((n) => n.title)).toEqual(["code-review deleted"]);
+    // Its panel then shows the change as not applied: `sandbox_skills_get` lists the
+    // deleted skill in `pending_ids` (applied, no longer in the store; sandbox_skills.rs `view`).
+    noticeStore.reset();
+    clearIpc();
+    await import("../src/components/nsb-sandbox-skills");
+    stubIpc({
+      sandbox_skills_get: () => ({ sandbox: "sb-a", managed: true, supported: true, effective: [], picks: { picked: [], excluded: [] }, pending_changes: 1, pending_ids: ["s1"], restart_pending: false, readonly_files: [], can_recreate: true }),
+      skills_list: () => SKILLS.filter((x) => x.id !== "s1")
+    });
+    const panel = document.createElement("nsb-sandbox-skills") as HTMLElement & { sandbox: string; updateComplete: Promise<unknown> };
+    panel.sandbox = "sb-a";
+    document.body.append(panel);
+    await settle(panel);
+    expect(panel.shadowRoot!.querySelector(".unapplied")?.textContent).toContain("1 change not applied");
+  });
+
+  it("an_unused_skill_keeps_a_single_delete", async () => {
+    stub({ skill_usage: () => [] });
+    const el = await mountPage();
+    row(el, "code-review").querySelector<HTMLElement>('nsb-icon-button[label="Delete code-review"]')!.click();
+    await settle(el);
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete"]);
   });
 
   it("the_delete_confirm_still_opens_when_the_usage_cant_be_read", async () => {
@@ -368,5 +543,8 @@ describe("nsb-skills", () => {
     await settle(el);
     expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("Removes code-review");
     expect(q(el, "nsb-dialog.confirm")?.textContent).not.toContain("Used by");
+    // Never quietly the unused confirm: it says it couldn't tell, with the single Delete.
+    expect(q(el, "nsb-dialog.confirm")?.textContent).toContain("The app couldn't tell which sandboxes use it.");
+    expect(confirmButtons(el)).toEqual(["Cancel", "Delete"]);
   });
 });

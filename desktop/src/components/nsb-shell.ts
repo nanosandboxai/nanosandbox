@@ -57,6 +57,7 @@ import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
 import { noticeStore, notify } from "../notices";
+import { followBrokerNotes, followMcpAuth } from "../mcp-auth";
 import { OPEN_SETTINGS_EVENT, errorText, notifyError, type SettingsTarget } from "../errors";
 import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
@@ -278,6 +279,10 @@ export class NsbShell extends LitElement {
     ]);
     if (this.isConnected) this.unlisten = unlisteners;
     else for (const un of unlisteners) un();
+    // MCP sign-ins (the page, pickers and panel follow them) and what the
+    // sign-in proxy's start had to tell, pulled once it is listened for.
+    void followMcpAuth();
+    void followBrokerNotes();
     // A state pushed before the listener existed.
     try {
       const st = await runtimeState();

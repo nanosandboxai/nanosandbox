@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import "../src/components/nsb-statusbar";
-import { ADMITS_UNKNOWN, CPU_UNKNOWN, type NsbStatusbar } from "../src/components/nsb-statusbar";
+import { type NsbStatusbar } from "../src/components/nsb-statusbar";
 import { bootstrapFixture } from "./fixtures";
 import { OPEN_SETTINGS_EVENT } from "../src/errors";
 import type { RuntimeState } from "../src/ipc/bindings/RuntimeState";
@@ -32,21 +32,20 @@ describe("nsb-statusbar", () => {
     expect(chip?.textContent?.trim()).toBe("Running");
     expect(chip?.getAttribute("label")).toBe("Runtime: Running. Open Runtime & storage");
     const meters = [...(el.shadowRoot?.querySelectorAll(".meter i") ?? [])].map((i) => i.getAttribute("style"));
-    expect(meters).toEqual(["width:0%", "width:50%"]);
+    expect(meters).toEqual(["width:50%"]);
     el.remove();
   });
 
-  // No runtime verb reports host CPU usage or admission headroom yet: shown as
-  // "—" with a tooltip, never a made-up number.
-  it("marks_cpu_usage_and_admission_as_unknown", async () => {
+  // No runtime verb reports host CPU usage or admission headroom yet: they
+  // are left out (no "—" placeholder, never a made-up number).
+  it("leaves_out_cpu_usage_and_admission", async () => {
     const el = await mount();
     el.bootstrap = bootstrapFixture();
     await el.updateComplete;
     const t = text(el);
-    expect(t).toContain("CPU —");
-    expect(t).toContain("admits —");
-    const titles = [...(el.shadowRoot?.querySelectorAll(".r [title]") ?? [])].map((e) => e.getAttribute("title"));
-    expect(titles).toEqual([`${CPU_UNKNOWN} (10 cores)`, ADMITS_UNKNOWN]);
+    expect(t).not.toContain("CPU");
+    expect(t).not.toContain("admits");
+    expect(t).toContain("RAM 8/16 GB");
     el.remove();
   });
 

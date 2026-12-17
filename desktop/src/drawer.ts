@@ -1,4 +1,5 @@
 // Pure helpers for the sandbox detail drawer's tabs and the Volumes view.
+import type { ChangedFile } from "./ipc/bindings/ChangedFile";
 import type { LogLineDto } from "./ipc/bindings/LogLineDto";
 import type { VolumeRow } from "./ipc/bindings/VolumeRow";
 import { bytes } from "./format";
@@ -47,9 +48,6 @@ export function uploadBlocked(capabilities: readonly string[]): string | null {
 
 /** Lines the Logs tab keeps (older ones scroll away). */
 export const MAX_LOG_LINES = 2000;
-
-/** Lines the Overview's Recent logs shows. */
-export const RECENT_LOG_LINES = 4;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -120,4 +118,12 @@ export function volumeSummary(rows: readonly VolumeRow[]): string {
 /** Upload progress as a percentage (0–100). */
 export function percent(sent: number, total: number): number {
   return total <= 0 ? 100 : Math.min(100, Math.round((100 * sent) / total));
+}
+
+/** "+18 −2" parts of a changed file (zero sides left out; nothing for a binary). */
+export function deltaParts(f: ChangedFile): { add: string | null; del: string | null } {
+  return {
+    add: f.added !== null && f.added > 0 ? `+${f.added}` : null,
+    del: f.removed !== null && f.removed > 0 ? `−${f.removed}` : null
+  };
 }

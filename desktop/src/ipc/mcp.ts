@@ -1,12 +1,15 @@
 // Typed wrappers for the MCP store, its catalogs, imports, Test connection
 // and each sandbox's MCP servers (commands/mcp.rs). Secret values travel
 // only toward the core (a save or a test); the core never sends one back.
-import { call } from "./client";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { call, inTauri } from "./client";
 import { announceMcpChanged } from "../mcp-sync";
+import type { BrokerNotes } from "./bindings/BrokerNotes";
 import type { EntryPicks } from "./bindings/EntryPicks";
 import type { McpAddItem } from "./bindings/McpAddItem";
 import type { McpAddResult } from "./bindings/McpAddResult";
 import type { McpApplyResult } from "./bindings/McpApplyResult";
+import type { McpAuthStatus } from "./bindings/McpAuthStatus";
 import type { McpCatalogEntry } from "./bindings/McpCatalogEntry";
 import type { McpCatalogInput } from "./bindings/McpCatalogInput";
 import type { McpCatalogList } from "./bindings/McpCatalogList";
@@ -78,6 +81,25 @@ export function mcpTest(input: McpInput): Promise<McpTestResult> {
   return call<McpTestResult>("mcp_test", { input });
 }
 
+/**
+ * Probe remote server `id` (as Test connection, 8 s), save what it needs on
+ * the entry (`check`) and, for one that signs in with OAuth and has no secret
+ * headers, turn OAuth on. Refuses a local server, and a secret header whose
+ * value is missing from the secret store (Conflict).
+ */
+export async function mcpCheck(id: string): Promise<McpEntry> {
+  const out = await call<McpEntry>("mcp_check", { id });
+  announceMcpChanged(null);
+  return out;
+}
+
+/** Ignore (or not) what server `id`'s check asks for; an edit of its URL, headers or sign-in clears it. */
+export async function mcpIgnore(id: string, ignored: boolean): Promise<McpEntry> {
+  const out = await call<McpEntry>("mcp_ignore", { id, ignored });
+  announceMcpChanged(null);
+  return out;
+}
+
 export function mcpCatalogs(): Promise<McpCatalogEntry[]> {
   return call<McpCatalogEntry[]>("mcp_catalogs");
 }
@@ -113,4 +135,51 @@ export async function sandboxMcpApply(sandbox: string, picks: EntryPicks, origin
 export async function sandboxMcpSavePicks(sandbox: string, picks: EntryPicks, origin: unknown = null): Promise<void> {
   await call<null>("sandbox_mcp_save_picks", { sandbox, picks });
   announceMcpChanged(sandbox, origin);
+}
+
+// ── sign-in (commands/mcp_auth.rs; no token ever crosses IPC) ───────────
+
+/** A sign-in changed, or one started (desktop/src-tauri/src/dto.rs `MCP_AUTH_EVENT`). */
+export const MCP_AUTH_EVENT = "app://mcp-auth";
+/** What the sign-in proxy's start had to tell (`MCP_BROKER_EVENT`). */
+export const MCP_BROKER_EVENT = "app://mcp-broker";
+
+/** The sign-in state of every server in the store that signs in with OAuth in the app. */
+export function mcpAuthStatus(): Promise<McpAuthStatus[]> {
+  return call<McpAuthStatus[]>("mcp_auth_status");
+}
+
+/** Sign in to server `id` in the system browser; resolves when the browser comes back (5 minutes at most). */
+export function mcpSignIn(id: string): Promise<McpAuthStatus> {
+  return call<McpAuthStatus>("mcp_sign_in", { id });
+}
+
+/** Refresh the kept sign-in of server `id` again (after "Couldn't refresh"); resolves with the state it ends in (also sent as `app://mcp-auth`). */
+export function mcpAuthRetry(id: string): Promise<McpAuthStatus> {
+  return call<McpAuthStatus>("mcp_auth_retry", { id });
+}
+
+/** Cancel the sign-in of server `id` under way; resolves with its real state (also sent as `app://mcp-auth`). */
+export function mcpSignInCancel(id: string): Promise<McpAuthStatus> {
+  return call<McpAuthStatus>("mcp_sign_in_cancel", { id });
+}
+
+/** Sign out of server `id`: its stored sign-in is deleted. */
+export function mcpSignOut(id: string): Promise<McpAuthStatus> {
+  return call<McpAuthStatus>("mcp_sign_out", { id });
+}
+
+/** What the proxy's start had to tell at this launch (its event may have gone out before the page listened). */
+export function mcpBrokerNotes(): Promise<BrokerNotes> {
+  return call<BrokerNotes>("mcp_broker_notes");
+}
+
+export async function onMcpAuth(cb: (status: McpAuthStatus) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<McpAuthStatus>(MCP_AUTH_EVENT, (event) => cb(event.payload));
+}
+
+export async function onMcpBroker(cb: (notes: BrokerNotes) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<BrokerNotes>(MCP_BROKER_EVENT, (event) => cb(event.payload));
 }

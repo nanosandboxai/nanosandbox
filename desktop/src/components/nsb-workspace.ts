@@ -580,7 +580,6 @@ export class NsbWorkspace extends LitElement {
 
   private onPanelAction(d: PanelActionDetail): void {
     if (d.action === "kill") this.askKill(d.id);
-    else void this.focusPane(d.id, true);
   }
 
   private renderDrawer(width: number) {

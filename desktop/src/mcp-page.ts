@@ -12,8 +12,8 @@ import type { McpInput } from "./ipc/bindings/McpInput";
 import type { McpItemInput } from "./ipc/bindings/McpItemInput";
 import type { McpTestResult } from "./ipc/bindings/McpTestResult";
 
-/** Column widths (%) of the MCP servers table: checkbox, Name, Description, Transport, Source, Default, actions. */
-export const MCP_COLUMNS = [2.5, 18, 34.5, 11, 14, 8, 12] as const;
+/** Column widths (%) of the MCP servers table: checkbox, Name, Description, Transport, Source, Default, Connection, actions (Edit, Delete). */
+export const MCP_COLUMNS = [2.5, 15, 17, 11, 13, 8, 24, 9.5] as const;
 
 /** What the empty MCP servers page says. */
 export const MCP_EMPTY = "No MCP servers yet. An MCP server gives an agent tools: issues, docs, databases. Add some from a catalog or another tool's config, or set one up.";
@@ -76,14 +76,16 @@ export function addNotice(ok: number, failed: readonly AddFailure[], verb: "Adde
 }
 
 /** The dialog's field a save refusal is about ("Name: …" → name); null: the dialog's own line. */
-export type McpField = "name" | "url" | "command" | "header" | "variable";
+export type McpField = "name" | "url" | "command" | "header" | "variable" | "clientId" | "clientSecret";
 
 const FIELD_PREFIX: [string, McpField][] = [
   ["Name:", "name"],
   ["URL:", "url"],
   ["Command:", "command"],
   ["Header:", "header"],
-  ["Variable:", "variable"]
+  ["Variable:", "variable"],
+  ["Client ID:", "clientId"],
+  ["Client secret:", "clientSecret"]
 ];
 
 /** Split a refusal into its field and the message to show under it. */
@@ -132,8 +134,8 @@ export function kvItems(rows: readonly KvRow[]): McpItemInput[] {
   }));
 }
 
-/** Test connection on a server that signs in with OAuth (mcp_catalog.rs `OAUTH_NOTE`). */
-export const OAUTH_TEST_TEXT = "Reachable. Signs in with OAuth: the agent asks you to sign in (a browser link) the first time it uses it.";
+/** Test connection on a server that signs in with OAuth: the dialog picks OAuth, signed in in the app. */
+export const OAUTH_TEST_TEXT = "This server signs in with OAuth. Connect it from the MCP page after saving.";
 
 /** A value field's placeholder: kept, required or optional, and how it is sent. */
 export function rowPlaceholder(r: KvRow): string {

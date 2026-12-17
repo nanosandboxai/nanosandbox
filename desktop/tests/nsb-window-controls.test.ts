@@ -2,6 +2,7 @@
 // and the bar's double-click, against a stubbed `@tauri-apps/api/window`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetWindow, windowCalls } from "./support/window";
+import { clearIpc, stubIpc } from "./support/ipc";
 
 vi.mock("@tauri-apps/api/window", async () => (await import("./support/window")).windowModule());
 
@@ -25,8 +26,13 @@ function dot(el: HTMLElement, cls: string): HTMLButtonElement {
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("nsb-window-controls", () => {
-  beforeEach(() => resetWindow());
+  beforeEach(() => {
+    resetWindow();
+    // Zoom is the core's `window_zoom` (macOS Fill; the bar's double-click follows the system setting).
+    stubIpc({ window_zoom: (a) => void windowCalls.push(a.doubleClick ? "zoom:bar" : "zoom") });
+  });
   afterEach(() => {
+    clearIpc();
     vi.useRealTimers();
     document.body.replaceChildren();
   });
@@ -47,7 +53,7 @@ describe("nsb-window-controls", () => {
     dot(el, "zoom").click();
     dot(el, "zoom").dispatchEvent(new MouseEvent("click", { altKey: true, bubbles: true }));
     await settle();
-    expect(windowCalls).toEqual(["close", "minimize", "toggleMaximize", "setFullscreen:true"]);
+    expect(windowCalls).toEqual(["close", "minimize", "zoom", "setFullscreen:true"]);
     // ⌥-click again leaves full screen.
     dot(el, "zoom").dispatchEvent(new MouseEvent("click", { altKey: true, bubbles: true }));
     await settle();
@@ -69,7 +75,7 @@ describe("nsb-window-controls", () => {
     zoom.dispatchEvent(new PointerEvent("pointerup", { button: 0 }));
     zoom.click();
     await vi.advanceTimersByTimeAsync(LONG_PRESS_MS + 10);
-    expect(windowCalls).toEqual(["setFullscreen:true", "toggleMaximize"]);
+    expect(windowCalls).toEqual(["setFullscreen:true", "zoom"]);
   });
 
   it("dims_while_the_window_is_unfocused", async () => {
@@ -109,8 +115,25 @@ describe("nsb-window-controls", () => {
     press(root?.querySelector("button"), 2);
     await settle();
     document.removeEventListener("mousedown", spy);
-    expect(windowCalls).toEqual(["toggleMaximize"]);
+    expect(windowCalls).toEqual(["zoom:bar"]);
     expect(twice.defaultPrevented).toBe(true);
     expect(reachedDocument).toEqual([1, 2]);
+  });
+});
+
+describe("nsb-window-controls on macOS", () => {
+  afterEach(() => {
+    clearIpc();
+    document.body.replaceChildren();
+  });
+
+  it("draws_no_dots_and_keeps_their_space_for_the_native_traffic_lights", async () => {
+    stubIpc({ window_native_controls: () => true });
+    const el = document.createElement("nsb-window-controls");
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.native).toBe(true));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelectorAll("button").length).toBe(0);
+    expect(el.hasAttribute("native")).toBe(true);
   });
 });

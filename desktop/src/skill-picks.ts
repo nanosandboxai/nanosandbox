@@ -25,6 +25,13 @@ export const UNSUPPORTED_AGENT = "This agent can't use skills yet";
 
 /** A sandbox the app did not create: its skill files are read-only. */
 export const SET_BY_SANDBOX_YML = "Set by sandbox.yml";
+/** A store skill named like one of the sandbox's own skill files: Apply would overwrite that file. */
+export const SKILL_NAME_TAKEN = "Its name is set by sandbox.yml: rename it in the store to use it here.";
+
+/** An Add sheet's row (sandbox mode) for an item the sandbox has already: no tick. */
+export const IN_THIS_SANDBOX = "In this sandbox";
+/** An Add sheet's row (sandbox mode) whose name the sandbox's sandbox.yml uses: no tick. */
+export const NAME_SET_BY_YML = "Name set by sandbox.yml";
 
 /** What the pick rules read of a store entry (a skill, or an MCP server: `mcp-picks.ts`). */
 export type PickEntry = Pick<SkillEntry, "id" | "default">;

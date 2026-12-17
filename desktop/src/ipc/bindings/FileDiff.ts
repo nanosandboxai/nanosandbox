@@ -20,4 +20,9 @@ binary: boolean,
 /**
  * An untracked folder (`git status` lists `dir/`): no lines.
  */
-folder: boolean, };
+folder: boolean, 
+/**
+ * A line shown instead of a diff (a Folder pane's changed or deleted
+ * file: no earlier version to compare, `folder_changes`).
+ */
+note?: string, };
