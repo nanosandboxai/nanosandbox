@@ -1,0 +1,28 @@
+[package]
+name = "nanosb-mcp-broker"
+version.workspace = true
+edition = "2021"
+description = "Host-side OAuth sign-in and MCP proxy for the desktop (no TUI, no FFI, no Tauri)"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosandbox"
+authors = ["DevDone Labs"]
+
+[lib]
+name = "nanosb_mcp_broker"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
+sha2 = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+url = { version = "2", features = ["serde"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }

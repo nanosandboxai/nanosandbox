@@ -16,6 +16,8 @@ members = [
     "crates/host",
     # Shared slash-command parser/help/completion (no TUI, no FFI).
     "crates/commands",
+    # Host-side MCP OAuth sign-in broker + proxy (no TUI, no FFI, no Tauri).
+    "crates/mcp-broker",
     # Language SDKs.
     "sdk/rust",
     # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.

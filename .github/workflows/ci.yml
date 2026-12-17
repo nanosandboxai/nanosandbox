@@ -70,6 +70,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          components: clippy
 
       - name: Cache cargo
         uses: actions/cache@v6
@@ -107,7 +109,7 @@ jobs:
       - name: Sandbox builds without libkrun (no-vm)
         run: |
           cargo test -p sandbox --no-default-features --test no_vm
-          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop
+          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop nanosb-mcp-broker
 
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib
@@ -125,6 +127,10 @@ jobs:
           export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
           export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
           HOME="$test_home" cargo test -p nanosb-desktop
+          # The MCP sign-in broker crate (the live discovery test stays
+          # #[ignore]d: no --ignored here).
+          HOME="$test_home" cargo test -p nanosb-mcp-broker
+          HOME="$test_home" cargo clippy -p nanosb-mcp-broker --all-targets --no-deps -- -D warnings
           if [ -e "$test_home/.nanosandbox" ]; then
             echo "::error::desktop tests wrote into \$HOME/.nanosandbox"
             find "$test_home/.nanosandbox" | head -20
