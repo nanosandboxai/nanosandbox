@@ -195,7 +195,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `watchers` | Sandbox list poll (1 s while visible, 5 s hidden), per-row metrics |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
-| `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
+| `vault`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`) — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
 | `sandbox_skills` | A sandbox's [skills at create](#skills-at-create): `$NANOSB_HOME/desktop/sandbox-skills/<sandbox>.json` (picks, `written`, `applied_hashes`), resolving picks from the store into the agent config (`prepare_create`), `skill_paths`, and dropping a deleted skill from every sandbox (`drop_skill`, `usage`) |
@@ -501,6 +501,7 @@ and the commands refuse with `Unsupported`.
 | Lists / status | Rust watcher polls `list` and diffs → `app://sandboxes` event |
 | Metrics | `metrics` per visible sandbox row |
 | Logs | `logs_follow` → Channel |
+| Recent logs, Last run, details, boot phase, Reveal folder (Sandboxes drawer) | `logs_recent` → `RecentLogs` (live, else the log file); `sandbox_last_run` → `LastRun` (`state.json`); `sandbox_details` → `SandboxDetails` (`config.json`); `sandbox_boot_phase` (`state.json` `boot`); `sandbox_reveal_project` (`config.json` labels); see [Sandboxes drawer](#sandboxes-drawer) |
 
 ### Persistence
 
@@ -508,12 +509,13 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 
 | File | Contents |
 |---|---|
-| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
+| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width?, sandboxes_drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `sandboxes_drawer_width`: the [Sandboxes drawer](#sandboxes-drawer)'s width in px, its own field (a separate panel), clamped to 420–720 on load and on save, absent until its splitter is used = 440; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `sandbox-env/<sandbox>.json` | Version 2: the store entries a sandbox picks and the defaults it excludes, its env file and creation request (see [Environment variables](#environment-variables)); no values; deleted with the sandbox. Only sandboxes created in the app have one |
 | `sandbox-skills/<sandbox>.json` | Version 1: the store skills a sandbox picks and the defaults it excludes, the skill files the app wrote under its `state/` (`written`), each skill's applied hash, `restart_pending`, `applied_ms`, and for an imported sandbox `agent_name` and `prompt` (see [Skills at create](#skills-at-create), [Skills from sandbox.yml](#skills-from-sandboxyml)); deleted with the sandbox. Only sandboxes created or imported in the app have one |
+| `sandbox-mcp/<sandbox>.json` | Version 1: the store MCP servers a sandbox picks and the defaults it excludes, the server names the app wrote into its agent's file, applied hashes and `restart_pending` (see [MCP servers per sandbox](#mcp-servers-per-sandbox)); deleted with the sandbox |
+| `mcp-broker/routes.json` | Version 1: the MCP sign-in proxy's routes, `{version, port, routes: {<token>: {sandbox, entry_id}}}`, 0600 in a 0700 folder (each route token is a capability: keep the file private); no OAuth tokens (sign-ins are in the secret store as `mcp-oauth:<id>`). A bad file is moved to `routes.json.bad-<ms>`; an unreadable one is left alone (see [Signing in to MCP servers](#signing-in-to-mcp-servers)) |
 | `store.migrating`, `store.migrated` | The [move into the stores](#moving-to-the-stores): its journal while it runs (ids and account names only) and the marker written once it is done |
 | `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and the Secrets store's values (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
-| `secrets.migrated` | The one-time Keychain import's outcome (names imported and names that could not be read, never a value), 0600 |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
 | `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { entries: [{ id, name, variable, value, default, changed_ms }] }, secrets: { entries: [{ id, name, variable, default, changed_ms }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the encrypted secret store; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.entries` / `secrets.entries`: the [Environment and Secrets stores](#environment-variables) — a Secret entry has no value here (it lives in the encrypted secret store as `secret:<id>`; one found here is dropped with a notice), changed only through the store commands, a `settings_set` patch that would change them is `Conflict`; earlier versions' `env.vars` is moved into them once and removed). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
 
@@ -554,8 +556,8 @@ and the empty Workspace show it); Settings sits at its bottom.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card, changed files with an inline diff preview, [skills](#skills-in-the-sandbox-panel), actions bar: Diff, **Upload**, Env, Shell). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
-| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files with an inline diff preview; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
+| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions (while one is under way its icon button, in the row and the drawer, shows a spinner and is disabled, named "Restarting <name>", the row's other buttons off meanwhile, until the action answers; a starting sandbox shows a spinner and "Starting" in its State cell), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
@@ -632,19 +634,29 @@ with our own window controls at its left end. Per platform:
   stays — rounded corners, shadow, native full screen — with
   `titleBarStyle: "Overlay"` (transparent title bar, content from y = 0) and
   `hiddenTitle`, dark `theme` and `backgroundColor` (the area behind the
-  WebView and the full-screen reveal stay dark), minimum 900×600. AppKit's
-  close / minimise / zoom buttons are hidden from Rust
-  (`window_menu::hide_native_buttons`: `standardWindowButton(…).setHidden(true)`
-  on the main thread through `objc2-app-kit`), at startup and again on every
-  resize, since AppKit shows them again after full-screen transitions.
+  WebView and the full-screen reveal stay dark), minimum 900×600. The
+  window keeps **macOS's own traffic lights** (close, minimise, zoom with
+  the system's Fill, tiling and full-screen menu on hover), placed in the
+  title bar where the app's dots would be (`trafficLightPosition` x 14,
+  y 15, centred in the 42 px bar); the WebView draws no dots there and
+  keeps their 60 px empty (`window_native_controls` → `nsb-window-controls`
+  `native`).
 
-The controls are three 12 px dots in macOS order: close, minimise, zoom. They
+On Linux the controls are the WebView's three 12 px dots in macOS order: close, minimise, zoom. They
 are grey while the window is focused, take the traffic-light colours and their
 glyphs (×, −, ⤢) when the group is hovered, and dim while the window is
 unfocused. Close closes the window (the app quits; sandboxes keep running),
-minimise minimises, zoom toggles maximised; ⌥-click or a long press on zoom
-toggles full screen. Empty bar space and the separators drag the window and
-a double-click there toggles maximised; the controls never drag. The calls
+minimise minimises, zoom fills the screen; ⌥-click or a long press on zoom
+toggles full screen. Zoom (the Linux dot, Window → Zoom and a double-click
+on the bar) is the core's `window_zoom` (`window_menu.rs`): on macOS it
+works like the system's **Fill**: the window takes the screen's visible
+frame (above the Dock; up to the top edge when the menu bar hides itself,
+`NSMenu.menuBarVisible`, as the system's own windows do; else below the
+menu bar) and a second zoom puts back its earlier frame; on Linux it
+toggles maximised. Empty bar space and the separators drag the
+window and a double-click there follows the macOS setting "Double-click a
+window's title bar to" (`AppleActionOnDoubleClick`: Fill, the default;
+Minimize; or nothing); the controls never drag. The other calls
 go through the Tauri window API with only the permissions they need
 (`capabilities/default.json`: `core:window:allow-start-dragging`,
 `-close`, `-minimize`, `-toggle-maximize`, `-set-fullscreen`). Keys have one
@@ -811,8 +823,7 @@ Every choice is saved by the Rust core to `settings.json` (see
   session. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,
   **Reset secret store** (danger confirm; deletes the vault and its key file,
-  so every stored key and secret then shows *Missing*) and **Import from
-  Keychain** (the one-time import's result and its retry). A store that
+  so every stored key and secret then shows *Missing*). A store that
   cannot be read shows a notice with the reason above the keys. The last
   card, **From your login shell**, holds *Import from login shell* (off by
   default; see [Provider keys: security](#provider-keys-security) for what it runs) with its last
@@ -987,7 +998,8 @@ mode 0600 when the sandbox is created. Picks saved in a sandbox's panel
 while it is still starting (or being recreated) are kept and stay pending,
 since the sandbox did not get them; anything older in the file was left by
 an earlier sandbox of the same name and is replaced. The file is deleted
-with the sandbox (`/kill`, `/destroy`, Remove, *Remove stopped*, `/gc`);
+with the sandbox (Remove, *Remove stopped*, `/gc`); `/kill` and
+`/destroy` only stop it, so it keeps its file and starts again as before;
 the entries stay in their stores. An older app refuses a version 2 file
 (it says it was saved by a newer Nanosandbox).
 
@@ -1013,9 +1025,9 @@ secret's value under `env:<NAME>`) and each sandbox's own variables
 (`sandbox-env/<sandbox>.json` version 1 `vars`, a secret's value under
 `sandbox:<sandbox>:<NAME>`), and pushed Secrets into running sandboxes
 through the runtime. The first launch of this version moves them once
-(`entry_migrate.rs`), right after the one-time Keychain import, whatever its
-outcome (a value a partial import left only in the Keychain moves without it
-and shows as *Value missing*): an app-wide
+(`entry_migrate.rs`, when the secret store can be read; a value an earlier
+version kept only in the OS keychain moves without it and shows as *Value
+missing*: set it again on the Secrets page): an app-wide
 variable becomes an entry of the matching store named after it, default on
 (its secret value moved to `secret:<id>`); a sandbox's own variable becomes
 an entry, default off, picked by that sandbox — sandboxes with the same
@@ -1038,8 +1050,7 @@ its own variables can't be changed, created again under its name or
 recreated: the app says "Your variables haven't been moved to the new
 Secrets and Environment pages yet. Restart the app to move them." (a write
 would drop them). A sandbox file deleted since a crashed move is not made
-again when the move finishes. After the move the Keychain import no longer looks for
-`env:*` / `sandbox:*:*` accounts. **Downgrading the app after the move is
+again when the move finishes. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.
 
@@ -1224,7 +1235,7 @@ async runtime, as catalog calls are blocking network I/O):
   it; their files in `state/` stay until their skills are applied),
   `skill_usage(id)` (the sandboxes that use it: picked, or a default they
   don't exclude; the Skills page's delete confirm, and its bulk delete
-  confirm for the ticked skills together, says "Used by N sandboxes").
+  confirm for the ticked skills together, names them: "Used by a and b.").
 - `skills_catalog(refresh)` → `CatalogList { items, fetched_ms, offline }`,
   each `CatalogItem { name, description, tags, source_id, source_name,
   installed_id, update_available }`. The list holds the switched-on
@@ -1289,10 +1300,29 @@ IPC wrappers in `desktop/src/ipc/skills.ts`):
   `skill_set_default`; a refusal is notified and the switch goes back),
   then *Update*, *Edit* and *Delete*. [Bulk delete](#bulk-delete) deletes
   through `skill_delete`, one skill at a time, with one result notification.
-  Delete asks first in the danger dialog, which starts "Used by N
-  sandboxes." when `skill_usage` names any (left out when none does or it
-  can't be read); the bulk delete's confirm does the same for the ticked
-  skills, each sandbox counted once.
+  Delete asks first in the danger dialog. When `skill_usage` names any
+  sandbox (the bulk delete's confirm: any of the ticked skills, each
+  sandbox once) it names them ("Used by claude-a3f9c1 and codex-7be210.",
+  a short list), says deleting removes it from them and that running ones
+  restart to drop it, and offers two actions (sketch 5i′):
+  **Delete and restart** (deletes, then applies each of those sandboxes
+  with its saved picks, `sandbox_skills_apply` as the panel's Apply, and
+  restarts the running ones, `sandbox_action restart` as its Restart now;
+  a stopped one is only applied; the dialog stays open and busy meanwhile
+  ("Deleting <name>", "Applying to <sandbox>", "Restarting <sandbox>"), and a
+  failed delete stays in it; then one notification: "<name> deleted" with
+  "Restarted a. Applied to b (stopped: loads on next start).", or an error
+  naming the sandboxes whose apply failed ("could not apply to b") or whose
+  restart failed after a good apply ("b was updated but could not
+  restart"); a bulk delete puts its own failures in the same notification
+  and applies only the sandboxes that used a skill actually removed;
+  `desktop/src/store-restart.ts`) and **Delete** (the store's delete
+  only: each of those sandboxes then shows the change as "1 change not
+  applied" in its panel, as the deleted skill is still in its
+  `applied_hashes` (`pending_ids`), until its next Apply). A skill no
+  sandbox uses keeps the one **Delete**; when its usage can't be read the
+  confirm adds "The app couldn't tell which sandboxes use it." and keeps the
+  one **Delete**.
 - **Refresh** runs `skills_catalog(refresh: true)` (every enabled source is
   fetched and installed catalog skills are checked; it can take a while, the
   button spins meanwhile) and notifies "Catalogs refreshed" (with the number
@@ -1400,7 +1430,8 @@ counts the skills whose pick or `content_hash` differs from
 `applied_hashes` (a store edit or catalog update counts); an unmanaged
 sandbox gets only `readonly_files`, the skill names found in its agent's
 skills folder under `state/` (Goose and Aider: their whole file,
-`.goosehints` or `CONVENTIONS.md`, when it exists) ("Set by sandbox.yml").
+`.goosehints` or `CONVENTIONS.md`, when it exists), each shown with a
+`sandbox.yml` chip.
 
 `sandbox_skills_apply(sandbox, picks)` → `ApplyResult { written, removed,
 running }` updates a running or stopped sandbox in place
@@ -1444,27 +1475,66 @@ brings it back (`sandbox_skills::mark_started`, in
 the sandbox's `state.json` `started_at` is at or after `applied_ms` (a
 start in the TUI, the CLI or while the app was closed).
 
+#### Project setup
+
+A sandbox's own records (its skills, MCP servers and Secrets /
+Environment picks) stay through Kill (it only stops the sandbox) and go
+when it is removed; a new sandbox has none, so the **project** keeps a copy:
+`$NANOSB_HOME/desktop/project-setup.json` (0600, `project_setup.rs`,
+`{version: 1, projects: {<project path>: {sandbox, skills, mcp, picks,
+saved_ms}}}`, ids only, at most 200 projects, the oldest saved dropped
+first; an unreadable file reads as empty). It is saved when a sandbox of
+the project is created (`commands/agents.rs` `created`), and one part at
+a time on every skills or MCP Apply (and the picks saved before a
+Recreate) and every Env sheet tick (`remember_setup`; the project is the
+pane's, else the sandbox's saved request). Kill never removes it. The New
+sandbox sheet reads it when a project is chosen (`project_setup_get`):
+the Skills, MCP servers and Secrets & variables pickers start ticked as
+the project's last sandbox had them, with the line "Skills, MCP servers,
+secrets and variables start as in your last sandbox in <project>." under
+Project; a project with none goes back to the store defaults. A picker
+ticked by hand, or a prefilled request (Retry, Recent), is never
+replaced.
+
 #### Skills in the sandbox panel
 
-The sandbox panel's **Skills** section, below Changed files, and the
-Sandboxes drawer's **Skills** tab are one component
+The sandbox panel's **Skills** section (its first, above MCP servers and
+Changed files) and the Sandboxes drawer's **Skills** tab are one component
 (`desktop/src/components/nsb-sandbox-skills.ts`, sketch 3f / 3g) around the
 skill picker (`nsb-skill-picker.ts`), which the New sandbox sheet's Skills
 group uses too. It reads `sandbox_skills_get` and the store
 (`skills_list`):
 
-- Every store skill is a row: a checkbox (ticked = the sandbox uses it: a
-  default it does not exclude, or one it picks), the name, a `default`
-  chip, the description. The head counts the ticked ones ("Skills 2").
-  Unticking a default records it in `excluded`; ticking a skill that is no
-  default records it in `picked` (`desktop/src/skill-picks.ts`, the TS
-  mirror of `skill_store::effective`; Rust stays authoritative).
+- **In the sandbox panel** the section lists only the skills the sandbox
+  has (a default it does not exclude, or one it picks, staged changes
+  included): the name (its description as the name's tooltip), a
+  `default` chip, and a remove button (an x icon, *Remove from <sandbox>*)
+  at the row's right end. No checkboxes. Remove stages the same un-pick
+  as unticking (a default goes into `excluded`, a pick out of `picked`):
+  the row goes, focus moves to the next row's remove button (else the
+  previous one's, else Add skills), the changes bar counts it and
+  **Discard** brings it back. The head counts the skills it really uses (a
+  store skill named like one of its own files is listed with its warning
+  but not counted, and the Add sheet says "Name set by sandbox.yml" for it). An empty section says "No skills in this
+  sandbox." with Add skills still on its header line.
+- **In the drawer tab and the New sandbox sheet** every store skill is a
+  row: a checkbox (ticked = the sandbox uses it), the name, a `default`
+  chip, and the description under the name. The head counts the ticked
+  ones ("Skills 2 of 4"). Unticking a default records it in `excluded`;
+  ticking a skill that is no default records it in `picked`
+  (`desktop/src/skill-picks.ts`, the TS mirror of
+  `skill_store::effective`; Rust stays authoritative).
 - **Add skills** opens the Add skills sheet in sandbox mode: a skill the
-  store has can be ticked (Installed tab, or its catalog row), the others
-  are added to the store first; every skill it answers is ticked here
-  (staged). Its one notification says "Picked N skills".
-- Ticks are staged, never saved by themselves: the bar "N changes not
-  applied" with **Discard** (back to the sandbox's picks; off when only the
+  store has can be ticked (Installed tab, or its catalog row) unless the
+  sandbox has it ("In this sandbox", no tick); the others are added to the
+  store first; every skill it answers is picked here (staged). From the
+  panel it opens on Installed when the store has a skill the sandbox does
+  not, so a removed skill (or a default it leaves out) is added back
+  there. Its one notification says "Picked N skills".
+- Ticks and removes are staged, never saved by themselves. In the panel they go to
+  its shared [changes bar](#sandbox-panel) with the MCP servers' ticks
+  (one Apply, one restart dialog); the drawer's tab has its own bar, the
+  one described here: "N changes not applied" with **Discard** (back to the sandbox's picks; off when only the
   store changed) and **Apply**. The bar also shows when a skill it uses
   changed in the store since it was applied, or its picks were saved but
   not applied (`pending_ids`); the count is the distinct skills staged or
@@ -1491,8 +1561,17 @@ group uses too. It reads `sandbox_skills_get` and the store
   and close when the panel follows another pane; an Apply that ends after
   the panel moved on only notifies.
 - A sandbox the app did not create or import (TUI, CLI, `nanosb apply`)
-  lists its skill files read-only, "Set by sandbox.yml". An agent with no skill files (the oh-my agents) says
-  "This agent can't use skills yet" and its boxes and Add skills are off.
+  is managed too (`sandbox_skills::adopt`): its own skill files are rows
+  with a `sandbox.yml` chip (a ticked, disabled box in the drawer tab; no
+  remove button in the panel), never written or
+  removed by the app (the record's `yml`); a store skill whose files it
+  already has byte for byte counts as picked and applied; a store skill
+  named like one of its own files can't be ticked; the store's defaults it
+  lacks are excluded, so nothing is staged until a box is ticked. The
+  record is written on the first Apply (or saved picks); the view writes
+  nothing. A Goose or Aider sandbox from outside the app stays read-only
+  (its skills share one whole file with other text). An agent with no skill files (the oh-my agents) says
+  "This agent can't use skills yet" and its boxes, remove buttons and Add skills are off.
 - The section reads the view again when the pane's status changes (a
   restart clears "Restart to load changes") or the Workspace is shown
   again; staged ticks are kept then.
@@ -1610,7 +1689,7 @@ too and carries them into the new record (`sandbox_skills::prepare_recreate`;
 the request's own prompt, when it has one, wins, as in the deploy plan). A Goose or Aider **registry agent
 with skills of its own** gets no record: those skills share the whole file
 with the store's and Apply could not rebuild them, so its skills are
-read-only in the app ("Set by sandbox.yml"; an import that creates or
+read-only in the app (each file with a `sandbox.yml` chip; an import that creates or
 recreates it, whether or not it then starts, drops an earlier record).
 
 None of this fails the import. Each entry's result row lists what it did
@@ -1631,8 +1710,9 @@ sandboxes**, catalogs, picks per sandbox with Apply and a restart, and an
 
 **Store** (`desktop/src-tauri/src/mcp_store.rs`). Each server is a
 `settings.json` `mcp.entries` item `{id, name, description, source,
-transport, default, changed_ms}`; `settings_set` refuses any change under
-`mcp` (only the page's commands change it).
+transport, auth, check, sign_in_ignored, default, changed_ms}`;
+`settings_set` refuses any change under `mcp` (only the page's commands
+change it).
 
 - **name** — letters, digits, `-` and `_`, 1–64 characters, starting with a
   letter or digit, unique in the store: it becomes the server's key in the
@@ -1653,6 +1733,12 @@ transport, default, changed_ms}`; `settings_set` refuses any change under
 - **source** — `{"kind": "catalog", "catalog", "server", "version"}`,
   `{"kind": "custom", "from"}` or `{"kind": "imported", "from"}`. Editing a
   catalog server makes it custom (the dialog says so).
+- **auth** — `{"kind": "none"}` or `{"kind": "oauth", "client_id",
+  "client_secret_id", "scopes"}` (Remote only; see
+  [Signing in to MCP servers](#signing-in-to-mcp-servers)). An edit whose
+  input leaves `auth` out keeps the stored sign-in.
+- **check**, **sign_in_ignored** — the saved check and the Ignore flag
+  ([Connect rows](#mcp-store)).
 - **changed_ms** rises when anything the agent's config gets from it
   changes (transport, items, a secret's value) or its default: a sandbox
   using it then shows the change as not applied.
@@ -1667,9 +1753,22 @@ secret" log warning does not reach the app's log.
 
 **Page** (`nsb-mcp`). Toolbar Refresh, Catalogs…, New server, Add servers;
 rows with the Transport chip (Local / Remote / Remote · SSE), the Source
-chip, the Default switch, Edit and Delete (the confirm names the sandboxes
-using it; they drop it from their picks, their config keeps it until
-Apply); bulk delete. **New / Edit** (`nsb-mcp-dialog`): Name, Description,
+chip, the Default switch, a **Connection** column holding the row's
+[Connect action](#mcp-store) (left-aligned so the rows line up; empty for a
+local server or one that needs nothing), then Edit and Delete; bulk delete. Delete (and bulk
+delete) asks in the danger dialog; when sandboxes use the server(s)
+(`mcp_usage`) it names them, says deleting removes it and its secrets from
+them and that running ones restart to drop it, and offers **Delete and
+restart** (deletes, then `sandbox_mcp_apply` on each with its saved picks
+and `sandbox_action restart` on the running ones, the panel's Apply and
+Restart now, with the dialog open and busy meanwhile; one notification, an
+error naming any sandbox whose apply or restart failed;
+`desktop/src/store-restart.ts`; `mcp_delete` deletes all ticked servers or
+none, so a bulk delete applies only after it succeeded) or **Delete** (they drop it
+from their picks; their config keeps it, and their panel shows "1 change
+not applied" (`pending_ids`), until their next Apply). Sketch 5m′. A server
+no sandbox uses keeps the one **Delete** (with "The app couldn't tell which
+sandboxes use it." when its usage can't be read). **New / Edit** (`nsb-mcp-dialog`): Name, Description,
 Local/Remote, command and args or URL, env or header rows each with a
 Secret toggle, Default for all sandboxes. **Test connection** (Remote only,
 `mcp_test`): the app sends MCP `initialize` (then `tools/list`) to the URL
@@ -1677,6 +1776,66 @@ with the headers, secrets resolved from the store, within 8 s, and shows
 the server's name, version and tool count, or the error (unreachable,
 HTTP 401/403 "refused the credentials", "not an MCP endpoint"). Nothing is
 stored, and a Local server is never started on the host.
+
+**Saved check** (`mcp_check`, Remote only): the same probe, for a stored
+server (one check per server at a time; a second caller gets the first's
+result), saved on it as `check` `{result, checked_ms, detail}`: `none`
+(it answered `initialize`), `oauth` (a 401 with `WWW-Authenticate: Bearer`,
+or OAuth metadata at its origin; when a token was sent and refused, the
+Bearer challenge must carry `resource_metadata`), `key` (401/403 without
+those) or `unknown` (timeout,
+network error, 5xx; `detail` says why). An `oauth` result on a server with
+no sign-in, no secret header and no `Authorization` header switches it to
+OAuth, a change sandboxes
+that applied it show as not applied; nothing else a check saves is.
+`mcp_ignore` sets `sign_in_ignored`. An edit of the URL, the headers or the
+sign-in clears both, and a check that ran across any edit is not saved.
+
+**Connect rows** (`desktop/src/mcp-check.ts`, `components/mcp-row-action.ts`).
+The UI calls `mcp_check` when a remote server is ticked or added (the
+panel's and the drawer's Add servers sheet, the New sandbox sheet's MCP
+group), once after a server is saved on the MCP page (New, catalog add,
+import), and when a sandbox's list or the MCP page shows a server whose
+`check` is missing or older than 24 h: each server on its own, at most one
+check in flight per server (`ensureChecked`), started at most once per
+settings in 24 h, and never awaited by Apply or Create (a slow server shows
+"Checking" until the core's 8 s limit answers `unknown`). A check the core
+refuses (a local server, a secret header whose value is missing from the
+secret store) is kept for the session for those settings: the page shows
+*Couldn't check* with the reason as its tooltip, and **Check again** tries
+it anew. Each row then ends in one plain accent action (the kit button's
+`text` variant in the accent ink, which passes WCAG AA in both themes where
+the light theme's `--accent` does not; `rowAction`, a pure mapping). The New
+sandbox sheet also checks what is ticked when it opens (defaults, a
+project's last picks):
+
+| State | Sandbox list (panel, drawer, New sandbox) | MCP page |
+|---|---|---|
+| `mcp_check` in flight | "Checking" + spinner | same |
+| OAuth, not signed in (no usable sign-in: none stored, it can't be read, or a sign-in that ended in an error) | **Connect** → `mcp_sign_in` | same |
+| Signing in | "Connecting" + spinner + **Cancel** → `mcp_sign_in_cancel` | same |
+| Signed in | nothing | "Connected" + **Disconnect** (on hover or focus) |
+| Sign-in expired | **Reconnect** | same |
+| Signed in, but its refresh failed (the server or the network: `refresh_failed`; the sign-in is kept) | "Couldn't refresh" (the reason as its tooltip) + **Try again** → `mcp_auth_retry` (refreshes now; a second failure is notified) | same |
+| The sign-in proxy still starting (launch: `starting`) | nothing yet (read again on `app://mcp-broker`, which goes out once the start ended) | same |
+| `key` (or `oauth` kept because the server has secret headers: the token was refused) | **Add token** → Edit with its Headers focused (an `Authorization` secret row added when it has none) | same |
+| A secret header's value missing from the secret store (the check is refused) | **Add token** on that header, tooltip "The value of <key> is missing" | same |
+| `unknown`, or another refused check | nothing | "Couldn't check" + **Check again** |
+| Sign-in proxy not running | **Connect** off, the proxy text as its tooltip | same |
+| `sign_in_ignored` | nothing | the action stays |
+
+A row that needs action (Connect, Reconnect, Add token) gets **Ignore** in
+its More menu in a sandbox's list (`mcp_ignore`; every sandbox's list
+drops the action; an edit of the URL, headers or sign-in brings it back).
+The warning icon stays only for real problems (an SSE server the agent
+skips, a name sandbox.yml uses). After an Apply (panel, drawer) or a
+Create, one notification names the servers that sandbox uses that still
+need the user and aren't ignored: "sentry needs you to connect" / "context7
+needs you to add a token" (both clauses when both), with the sandbox's name
+in its detail; a server still being checked is not named. Connect's
+notifications are "Connected to <name>" / "Disconnected from <name>". What
+Connect, Cancel and Disconnect do is in
+[Signing in to MCP servers](#signing-in-to-mcp-servers).
 
 **Add servers** (`nsb-mcp-add-sheet`): tabs Installed / Catalog / Import,
 ticks kept across tabs, one result notification naming any failure.
@@ -1701,12 +1860,13 @@ One model covers every server, whatever the catalog gives:
 
 - **No credentials** — sent as is.
 - **OAuth** — most hosted servers (Linear, Sentry, Notion, …) take no
-  header: on first use the agent gets a 401 asking for a Bearer token,
-  finds the server's OAuth metadata and prints a sign-in link, which the
-  app opens on the host. **Test connection** recognises them (a 401 with
-  `WWW-Authenticate: Bearer …`, or `/.well-known/oauth-protected-resource`
-  at the server's origin, when no `Authorization` header is set) and says
-  "Reachable. Signs in with OAuth…" instead of an error.
+  header: the app signs in once on the host (the row shows **Connect**)
+  and agents reach the server through the app's sign-in proxy, which adds
+  the token ([Signing in to MCP servers](#signing-in-to-mcp-servers)).
+  **Test connection** and the saved check recognise them (a 401 with
+  `WWW-Authenticate: Bearer …`, or OAuth protected-resource or
+  authorization-server metadata at the server's origin) and say "Signs in
+  with OAuth: connect it once in the app." instead of an error.
 - **API key or token** — an env variable (local) or header (remote), each
   item `{key, value | secret_id, required, format}`:
   - `required` (from the catalog's `isRequired`, or a value template that
@@ -1721,6 +1881,167 @@ One model covers every server, whatever the catalog gives:
     placeholder named like a key/token/secret/password is a secret.
     Placeholders that have a value or default (also in a remote URL) are
     filled in; a URL placeholder with neither makes the dialog open.
+
+##### Signing in to MCP servers
+
+Plan `docs/superpowers/plans/2026-12-16-mcp-sign-in-broker.md`; code
+`crates/mcp-broker` (no Tauri, no FFI), `desktop/src-tauri/src/mcp_broker.rs`
+and `commands/mcp_auth.rs`. A server that signs in with OAuth is signed in
+**once, on the Mac, in the app**; every sandbox's agent then uses it with no
+sign-in in the VM and no token in the VM.
+
+- **Which servers.** A Remote server (HTTP or SSE) whose **Sign-in** is
+  *OAuth, signed in in the app* (`McpEntry.auth` = `McpAuth::OAuth`). The
+  saved check switches a server to it on its own when the server asks for
+  OAuth and has no secret header and no `Authorization` header; the dialog
+  can set it by hand. Its other, non-secret headers are still sent.
+- **Signing in** (`mcp_sign_in`, the row's **Connect** / **Reconnect**).
+  The app finds the server's authorization server (RFC 9728 protected-resource
+  metadata from the `WWW-Authenticate` header, else the well-known paths;
+  then RFC 8414 or OpenID metadata; the authorization, token and
+  registration endpoints must be https, or http only on this Mac's
+  loopback, else the sign-in is refused), registers itself as a client
+  (dynamic client registration, RFC 7591, client name "Nanosandbox") on
+  every Connect and every Reconnect (each sign-in has a new loopback port,
+  so a client registered earlier would not match its redirect URI) unless
+  the server has its own client ID (**Use my own OAuth app**: Client ID and
+  an optional Client secret, kept in the secret store as `mcp:<id>`), and opens
+  the system browser on the authorization page with PKCE S256, `state` and
+  `resource` (RFC 8707, the server's canonical URL). The answer comes to a
+  one-off listener on `http://127.0.0.1:<free port>/callback`, which takes
+  one request with the right `state`, says "Signed in. You can close this
+  tab." and closes; it waits 5 minutes at most. A server without S256 is
+  refused. Scopes come from the challenge's `scope`, else the server's
+  `scopes_supported`.
+- **Tokens** belong to the store entry, not to a sandbox: one sign-in
+  serves every sandbox. They are kept in the app's encrypted secret store as
+  `mcp-oauth:<entry id>` (issuer, token endpoint, client, refresh token,
+  access token and its expiry, scope, resource), never in `settings.json`
+  and never in a sandbox. The access token is refreshed when less than 60 s
+  is left, one refresh at a time per server (a server that rotates refresh
+  tokens gets one request), and once more after the server answers 401. A
+  refresh the server refuses marks the sign-in expired: the row shows
+  **Reconnect**, the grant stays until you sign in again or disconnect. A
+  refresh that fails otherwise (the network is down, the server answers
+  5xx) keeps the sign-in: the row shows "Couldn't refresh" with **Try
+  again**. The grant is read from the secret store once and kept in memory
+  (a refresh, a sign-in and a sign-out keep that copy current), so a proxied
+  request does not lock and decrypt the store.
+- **The proxy.** The app runs a small HTTP proxy on `127.0.0.1` only. A
+  sandbox reaches it at `http://192.168.127.254:<port>`, gvproxy's address
+  for the Mac's loopback. For an OAuth server the agent's config gets
+  `http://192.168.127.254:<port>/r/<route token><the server's path>` and no
+  headers (`mcp_broker::guest_url`). The proxy adds a fresh
+  `Authorization: Bearer`, the entry's non-secret headers and the upstream
+  `Host`; it drops the agent's own `Authorization`, `Cookie` and hop-by-hop
+  headers, never follows a redirect (502 "The server redirected to another
+  address"), passes `Mcp-Session-Id` both ways and streams replies (SSE
+  included) as they arrive. Request bodies up to 16 MiB are held so a
+  `POST` can be sent again after a 401 refresh (a larger one gets 413). An
+  SSE `endpoint` event on the server's origin is rewritten to the route; one
+  on another origin ends the stream. A bearer goes only to the origin of
+  the `resource` it was issued for (`Keeper::bearer_for`).
+- **Routes.** Each (sandbox, server) pair gets its own route: a 256-bit
+  random token in the URL path, compared in constant time and never logged;
+  it is the only access check, so a sandbox reaches only its own servers.
+  Routes are kept in `$NANOSB_HOME/desktop/mcp-broker/routes.json` (version
+  1, `{version, port, routes: {<token>: {sandbox, entry_id}}}`, 0600 in a
+  0700 folder, atomic writes). A route reads the entry's origin and headers
+  on every request, so an edit of its headers, or of its URL within the same
+  origin, takes effect at once for the requests the agent sends; a change
+  of the URL's path needs **Apply** (the agent's file carries the path, and
+  the agent requests that path). The bearer goes to any path on the
+  server's origin, not only the entry's path (accepted: legacy SSE servers
+  post to other paths, see the limitations below). A sandbox keeps routes
+  only to the OAuth servers its agent's file names (pruned after Apply,
+  create, recreate and import); deleting a sandbox revokes its routes (one
+  deleted at launch, before the proxy has started, once it has).
+  Deleting a server, switching it off OAuth or moving its URL to another
+  origin deletes its sign-in and revokes its routes everywhere.
+- **Answers the agent sees.** An unknown route, and every `/.well-known/*`
+  path, is 404. A server with no usable sign-in is 401 with a plain body
+  ("Not signed in", "Sign-in expired") and **no** `WWW-Authenticate`, so the
+  agent never starts its own OAuth flow against the proxy; it reports an
+  error, and the row shows Connect or Reconnect.
+- **No restart after signing in.** The agent's config always points at the
+  proxy, so Connect, a refresh, Reconnect and Disconnect never change the
+  sandbox: the next request uses the new state.
+- **Disconnect** (`mcp_sign_out`) deletes the server's sign-in; its routes
+  stay, so connecting again needs nothing in the sandboxes. Without a
+  running proxy the sign-in is deleted from the secret store directly.
+- **Ignore** (`mcp_ignore`) only hides the row's action in sandbox lists;
+  it changes nothing in the sign-in.
+- **Cancel** (`mcp_sign_in_cancel`), beside "Connecting" in every view
+  that shows it, stops the sign-in: its loopback listener closes and its
+  port is freed, the server's sign-out ticket moves on so a result the flow
+  still brings is never kept, and `app://mcp-auth` carries the server's real
+  state: signed out, or the sign-in it already had (a cancelled
+  **Reconnect** keeps its grant and stays signed in or expired).
+  `mcp_sign_in` then returns that state and sends it once more
+  (`finish_sign_in`, so a cancel that came before its first "signing in"
+  event never leaves that event the last), and no error is notified. With
+  nothing under way it only returns the status. Removing a row in a
+  sandbox's list (panel or drawer) cancels the sign-in that row's Connect
+  started; a sign-in started on the MCP page or another sandbox's list goes
+  on (`mcp-auth.ts` records the view that started each one,
+  `signInOrigin`). "Signing in" comes only from the core's set of sign-ins
+  under way: `mcp_auth_status` never reports one the core no longer runs,
+  and every view reads it when it loads.
+- **The port** is chosen by the OS on the first start and kept in
+  `settings.json` `mcp.broker.port` (which `settings_set` refuses, like the
+  rest of `mcp`), so agent configs stay valid across launches: the proxy
+  comes back on the same port with the same routes. When that port is taken
+  at a later start, the proxy takes a new one, saves it, re-applies MCP to
+  every sandbox with routes (each then shows "Restart to load changes") and
+  one notification says "MCP sign-in moved to port <port>: restart sandboxes
+  that use signed-in servers". Any other start failure leaves the proxy
+  down: OAuth rows show Connect off with "The app's MCP sign-in proxy isn't
+  running", and creating or applying a sandbox with an OAuth server is
+  refused. Until the start ends, OAuth rows read `starting` (no action;
+  Connect is refused with "The app's MCP sign-in proxy is starting"); when
+  it ends, started or not, `app://mcp-broker` goes out (with what there is
+  to tell, maybe nothing) and every view reads the sign-ins again.
+- **A bad `routes.json`.** A file that can't be parsed, or that a newer app
+  wrote, is moved aside to `routes.json.bad-<ms>` before anything writes.
+  Its routes went with it (and a server's config hash doesn't carry the
+  route, so no sandbox would show changes to apply), so the app re-applies
+  MCP, as after a port move, to every sandbox whose saved record has a
+  signed-in server (`mcp_broker::reapply_after_start`): each gets new
+  routes, a running one shows "Restart to load changes", and a notification
+  says the MCP servers were applied again and sandboxes that use signed-in
+  servers need a restart. A file that can't be read at all is left alone and
+  never overwritten: no route is written until the next launch, and a
+  notification says new sandboxes can't use signed-in servers until it is
+  fixed. Either way the notes are also kept for a window that loaded later
+  (`mcp_broker_notes`).
+
+**Limitations of signing in:**
+
+- **The app must be open.** The proxy runs inside the app: while it is
+  closed, agents get "connection refused" for OAuth servers. Reopening the
+  app brings the proxy back on the same port with the same routes; no
+  sandbox needs a restart.
+- **Sandboxes on the TSI fallback can't reach the proxy.** Without
+  `gvproxy` there is no `192.168.127.254`; the agent gets a connection
+  error. The row shows no warning for this yet.
+- **Servers without dynamic client registration** (GitHub, for example)
+  need your own OAuth app: register one with the callback
+  `http://127.0.0.1/callback`. The app listens on a random loopback port
+  each time (`http://127.0.0.1:<port>/callback`), so the provider must
+  accept any port on a loopback redirect, as RFC 8252 (section 7.3) asks; a
+  provider that pins the exact port registered won't work with the app.
+  Then **Use my own OAuth app** in the dialog. Otherwise use a token in a
+  header. Each sign-in (Connect or Reconnect) registers the app again,
+  unless you use your own OAuth app.
+- **The bearer is scoped to the server's origin, not its path.** Legacy SSE
+  servers post to other paths on the same origin (`/messages`), so a token
+  for `https://host/a` is also sent to `https://host/b` through the same
+  route. Accepted: the route still goes only to its own server's origin.
+- **A same-name sandbox can inherit routes.** Routes are keyed by sandbox
+  name. A sandbox deleted while the proxy was down keeps its routes in
+  `routes.json`; a new sandbox created later with the same name then uses
+  them (they lead only to the servers the old one had, with your own
+  sign-ins).
 
 ##### MCP catalogs
 
@@ -1770,23 +2091,42 @@ its picked servers plus every default it does not exclude.
   start". A failed Apply offers Recreate with the ticked servers.
 - **Agents** — Aider and the oh-my agents read no MCP servers ("This agent
   can't use MCP servers."). Codex, Goose and OpenCode have no SSE
-  transport: an `sse` server is left out of their config and its row says
-  so.
+  transport: an `sse` server is left out of their config and its row shows
+  a warning icon after its chips; the icon's tooltip says why (hover or
+  keyboard focus). A row whose name sandbox.yml already uses gets the same
+  icon, in the MCP and the Skills pickers; the reason is never a cut-off
+  line beside the name.
 - **sandbox.yml** — an imported sandbox keeps its `sandbox.yml` servers as
   read-only rows ("sandbox.yml" chip) and the store's defaults excluded; a
   store server with the same name as one of them can't be ticked and is
-  refused. A sandbox not created in the app shows only its sandbox.yml
-  servers.
+  refused. A sandbox not created in the app is managed too
+  (`sandbox_mcp::adopt`): its sandbox.yml servers are read-only rows, the
+  store's defaults are excluded, and its record is written on the first
+  Apply; Apply still changes only the servers the app writes.
+- **Empty sections** — a section with nothing to list (no store servers or
+  skills yet, none set by sandbox.yml) shows only its header, its count 0
+  and its list button (*Add servers*, *Add skills*): no empty-state line.
 - Deleting a sandbox deletes its record; a restart or start after an Apply
   clears "Restart to load changes".
 
 The panel: the sandbox panel lists the sandbox's MCP servers in its own
-**MCP servers** section below Skills (`nsb-sandbox-mcp`, the same staged
-ticks, Apply and restart dialog), and its **MCP N** chip opens the same
-section in a sheet (replacing the earlier read-only "from sandbox.yml"
-list); the Sandboxes drawer has an **MCP** tab; both and the New sandbox
-group use the same picker (`nsb-mcp-picker`) and stay in step through the
-`nsb-sandbox-mcp-changed` window event.
+folding **MCP servers** section below Skills (`nsb-sandbox-mcp`): only the
+servers the sandbox has (staged changes included), each with its chips,
+the warning icon for a real problem, then at the row's right end its
+Connect action (**Connect**, **Reconnect**, **Add token**, or "Checking"),
+the More menu with **Ignore** for a row that needs action, and a remove
+button (*Remove from <sandbox>*);
+then its sandbox.yml's servers, read-only, without one (an `off` chip for
+one its sandbox.yml turns off). Remove stages the un-pick (a default is
+excluded, a pick dropped); **Add servers** adds one back (the sheet opens
+on Installed; servers the sandbox has say "In this sandbox"). An empty
+section says "No MCP servers in this sandbox.". Apply and the restart
+dialog ("Restart <name> to load N MCP changes?", for a removal as for an
+addition; a stopped sandbox only gets "MCP servers saved — loads on next
+start") go through the panel's shared [changes bar](#sandbox-panel),
+together with Skills. There is no MCP sheet or count chip. The Sandboxes drawer has an **MCP** tab (a checklist of every store server)
+with its own bar; both and the New sandbox group use the same picker (`nsb-mcp-picker`) and
+stay in step through the `nsb-sandbox-mcp-changed` window event.
 
 #### Secret store
 
@@ -1824,28 +2164,11 @@ plain file. The app never asks for a password or shows a system prompt for it.
   backup, a sync folder, a copied file) is unreadable without the key file.
   **Not** against software running as your user, which can read both files.
   Deleting the key file makes the vault unreadable (use Reset to start over).
-- **One-time Keychain import** (`keychain_migrate.rs`, the only user of the
-  `keyring` crate). Earlier versions kept these values in the macOS Keychain
-  / Linux Secret Service (service `ai.nanosandbox.desktop`). On the first
-  launch with the new store the app reads, in the background, every account
-  it knows about — the catalog's and the added provider key names, and,
-  before the [move to the stores](#moving-to-the-stores), every secret
-  app-wide variable in `settings.json` and every secret in version 1
-  `sandbox-env/*.json` — and copies the ones the store does not hold yet
-  (macOS may ask one last time for each entry). The keychain is read with no
-  store lock held, so the app keeps reading and saving secrets while a prompt
-  waits; one short write then adds only the accounts still absent (a value
-  saved meanwhile wins). While it runs, Settings → Provider keys and the New
-  sandbox sheet say "Importing your saved keys…" and refresh when it ends,
-  and a sandbox create waits for it (up to 10 s) so keys still being
-  imported count as found. No keychain at all (Linux without a Secret Service
-  or D-Bus) is a quiet "nothing to import", not a failure. The outcome (names
-  only) goes to `secrets.migrated`, so it is not retried on every launch; the
-  app never reads the keychain again unless you press **Import from
-  Keychain** in Settings (the retry after a failure, which is also reported
-  once as a notification). The keychain entries are not deleted; remove them
-  with Keychain Access if you like. An unreadable store stops the import
-  before anything is read (no marker is written, so it runs after a Reset).
+- **No OS keychain.** The app never reads or writes the macOS Keychain or
+  the Linux Secret Service. Values earlier versions kept there are not
+  imported: set them again (Settings → Provider keys, the Secrets page);
+  until then they show *Missing* / *Value missing*. The old Keychain entries
+  (service `ai.nanosandbox.desktop`) can be removed with Keychain Access.
 
 #### Provider keys: security
 
@@ -1857,11 +2180,10 @@ plain file. The app never asks for a password or shows a system prompt for it.
   (`settings.json` holds no secret). It reads them from the store only when
   it resolves a key, and passes them only into the sandbox being created.
 - The store sits behind a `SecretStore` trait; tests use the in-memory fake
-  or a vault in a temp dir, and building the real keychain reader (the
-  one-time import) in a test build panics, so no test can touch the real
-  Keychain / Secret Service or `~/.nanosandbox`.
+  or a vault in a temp dir, so no test touches the real secret store or
+  `~/.nanosandbox`.
 - Only provider key names the catalog knows, or that the user added (Add
-  key), can be saved, removed or imported. `settings.json` keeps an added
+  key), can be saved or removed. `settings.json` keeps an added
   key's name and agents only; its value lives in the secret store. `key_add`
   takes an optional value once (never logged or returned) and `key_delete`
   removes the added entry first (so a read-only `settings.json` fails
@@ -1972,7 +2294,11 @@ splitter's 260–560 px:
   connection), name, model chip, uptime and **More** (the kit's `nsb-menu`:
   *Restart* — `sandbox_action restart`; *Stop* — confirmed in an
   `nsb-dialog`, then `sandbox_action stop`; *Kill* — the Workspace's kill
-  confirm, i.e. `pane_kill` with the clone teardown; *Open in Sandboxes* —
+  confirm, i.e. `pane_kill` with the clone teardown; *Snapshots* — only
+  with the runtime's `snapshots` capability, the Sandboxes drawer's
+  Snapshots tab in an `nsb-sheet` (its Restore and delete confirm in the
+  panel; "Loading…" until the sandbox's row, and so its state, is known);
+  *Open in Sandboxes* —
   the Sandboxes view with the sandbox selected; *Copy name*). Then the
   project and the branch chip, and the **CPU** and **RAM** meters
   (`nsb-progress`) from the live metrics feed: the Workspace reports the
@@ -1982,15 +2308,59 @@ splitter's 260–560 px:
   `memory_total_bytes` (0 when the runtime does not say: RAM shows the used
   size alone). The meters are hidden when the runtime lacks the `metrics`
   capability; they show the metrics as they arrive even before the sandbox's
-  Sandboxes row is loaded. Last, the counts **Env N** (the sandbox's own and inherited
-  variables, each name once; `sandbox_env_get`), **MCP N** (the store servers it uses plus its
-  `sandbox.yml`'s, `sandbox_mcp_get`) and **Snapshots N** (`snapshot_list`; only with the
-  `snapshots` capability), each the kit's interactive chip
-  (`nsb-chip interactive`, a button) opening an `nsb-sheet`: Env (below), the
-  sandbox's [MCP servers](#mcp-servers-per-sandbox) (the MCP picker with
-  Apply), and the Sandboxes drawer's Snapshots tab
-  (its Restore and delete confirm in the panel; "Loading…" until the
-  sandbox's row, and so its state, is known).
+  Sandboxes row is loaded. There are no count chips: Env is in the actions
+  bar, MCP servers is its own section, Snapshots is in More.
+- Three sections, each folding (the kit's `nsb-disclosure`: a header button
+  with a chevron, the title, the count and a dot while it holds changes not
+  applied; its list button — *Add skills*, *Add servers*, Refresh — stays
+  on the header line; the open state is remembered per section in
+  `localStorage`, `nsb-disclosure:panel.skills` / `panel.mcp` /
+  `panel.files`), sketch 3f–3h, top to bottom:
+- **Skills** — the [Skills section](#skills-in-the-sandbox-panel) (not for a
+  create that failed).
+- **MCP servers** — the sandbox's [MCP servers](#mcp-servers-per-sandbox)
+  (the MCP picker on its store servers and its sandbox.yml's).
+- **Branch row** (Git repo panes, above the files; `pane_branch` →
+  `BranchSummary`, `desktop/src-tauri/src/branch_changes.rs`): the
+  clone's branch, → the project repo's branch it started from (its
+  current branch, else the start commit's short id), and `+N −M` of
+  everything on the branch against the commit the pane started from
+  (`git diff <base>` of the working tree: commits and uncommitted work
+  together, `--no-renames`, plus untracked files counted as new), with
+  **Create PR**. A click on the row opens the **Changes screen**
+  (`nsb-branch-changes`, sketch 3i) in the panel: the panel's sections are
+  hidden (not removed, so staged ticks stay) under the summary card; the
+  back arrow or Esc returns. It shows project · base → branch, commits /
+  uncommitted / files and `+/−`, a *Large diff* chip past 100 files or
+  5,000 changed lines (the list stops at 500 files with a note), the
+  files (a click shows the file's diff against the start inline, at most
+  400 lines, `pane_branch_file_diff`; on hover *Open in editor* opens the
+  clone's file with the system's default app and *More* has *Copy path*
+  and *Show in Finder*, `pane_branch_open`, both refusing a path that
+  leaves the clone), and **Earlier work**: the project's branches kept
+  from killed sandboxes (`refs/nanosb/*` in the project repo, newest first,
+  at most 20, not the pane's own), each with its age and `+/−` against
+  where it left the base branch; a click lists its files the same way,
+  read-only (`pane_earlier_files`). The screen follows the clone live
+  (`app://pane-files`). Every git command is the hardened `host_git`.
+- **Create PR** (`nsb-pr-dialog`, sketch 3j; `pull_request.rs`) — a kit
+  dialog: Title (the branch's first commit subject, else the branch name;
+  required, ≤ 256), Description (the commit subjects as a list), Base
+  branch (the project repo's branches but `nanosb/*`, the start branch
+  first), Draft (only with `gh`), and *Commit N uncommitted files first*
+  (on; off leaves them out). `pane_pr_create` commits them if asked (the
+  title as message, the project repo's `user.name` / `user.email`, hooks
+  and signing off), moves the branch into the project repo (`git fetch
+  <clone> +refs/heads/<branch>:refs/heads/<branch>`, as Sync), pushes it
+  to `origin` with the user's own git and credentials (never a prompt:
+  `GIT_TERMINAL_PROMPT=0`) and runs `gh pr create --base --head --title
+  --body [--draft]` in the project repo. A notification says "Pull request
+  created for <branch>" with **Open**. Without `gh` (looked up on `PATH`,
+  `/opt/homebrew/bin`, `/usr/local/bin`) or not signed in
+  (`gh auth status`), the button is **Push and open on GitHub**: it pushes
+  and opens the remote's compare page in the browser. A project with no
+  `origin`, or one not on GitHub, says so in the dialog and Create stays
+  off; git's or gh's own error stays in the dialog.
 - **Changed files** — `pane_changed_files`: `git status --porcelain -z` (raw,
   unquoted paths, so non-ASCII and quoted names get counts and previews) of the
   pane's project clone with +/− line counts from `git diff --numstat -z
@@ -2004,17 +2374,53 @@ splitter's 260–560 px:
   untracked file as `+` lines, read without following symlinks and at most
   1 MiB; an untracked folder says "Folder: no preview"); a second click hides
   it, and an answer that arrives after a refresh is dropped. Only a path `git status` lists is read. A
-  pane with no project clone says so; a [Folder](#project-as-git-repo-or-folder) pane says "Works
-  directly in the folder: nothing to review." (no list, no refresh; its
-  summary shows a `folder` chip instead of a branch, and **Diff** is off).
-- **Skills** — below Changed files: the [Skills section](#skills-in-the-sandbox-panel)
-  (not for a create that failed).
+  pane with no project clone says so. A [Folder](#project-as-git-repo-or-folder)
+  pane, which has no clone and maybe no git history, lists what changed in
+  the folder **since its sandbox started** (`folder_changes.rs`): when the
+  app first sees the sandbox it records every file's size and modification
+  time, `$NANOSB_HOME/desktop/folder-baseline/<sandbox>.json` (0600). It
+  lasts the sandbox's whole life: a restart, Stop / Start or an app
+  restart keep it, and so does Kill (it only stops the sandbox), so
+  earlier changes stay listed; the sandbox's removal deletes it. It leaves out `.git`, `node_modules`,
+  `target`, `.venv`, `venv`, `__pycache__`, `.next`, `.cache`, `.gradle`
+  and `.terraform`, at most 50,000 files (past that, new files are not
+  told apart). The list is `A` new, `M` changed, `D` deleted since then;
+  a new text file shows its line count and previews as `+` lines; a
+  changed one previews as it is now (no earlier copy is kept to diff
+  against); a deleted one says "Deleted since the sandbox started."
+  (`FileDiff.note`); symlinks are never followed. With nothing changed it
+  says "No changes since the sandbox started." Its summary shows a `folder`
+  chip instead of a branch, and **Diff** (the whole clone diff) is off.
+  The list follows the agent live: one thread watches every pane's clone
+  and every Folder pane's folder
+  (`files_watch.rs`, the `notify` crate: FSEvents on macOS, inotify on
+  Linux; the VM writes the clone through its host mount, so the host sees
+  each change). A change that can alter `git status` (any file but git's
+  own internals, of which the index, `HEAD` and refs count) is reported
+  once the pane's changes settle (0.4 s quiet, at most every 2 s in a
+  burst) as `app://pane-files` with the pane id; the panel then reads the
+  list again in place (`refreshFiles`: an open preview stays open and is
+  read again, and closes when its file is gone; a failed read keeps the
+  list). The watched clones follow the workspace's panes every 3 s.
+  Refresh stays for a host without a file watcher.
+- **Changes bar** (above the actions, only when there is something to
+  say) — Skills and MCP servers stage their ticks and report them
+  (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It
+  reads "N changes not applied" with what they are under it ("2 skills,
+  1 MCP server"), **Discard** (both sections back to what the sandbox has;
+  off when only the store changed) and **Apply**: the skills, then the MCP
+  servers. A failure stops there (that section's error dialog says why;
+  what applied stays applied). A running sandbox then gets one dialog,
+  "Restart <name> to load N changes?" (it names the section when only one
+  applied: "… N skill changes?", "… N MCP changes?"), Later / Restart now;
+  a stopped one the notification "Skills and MCP servers saved — loads on
+  next start" (or the one section's). Applied but not restarted: "Restart
+  to load changes" with **Restart**.
 - **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
-  Workspace's output area), **Upload** (above), **Env** (the Env sheet) and
-  **Shell** (focuses the pane's terminal: the desktop has no separate shell
-  session; the pane's terminal is the sandbox's exec PTY; disabled on a
-  headless pane, "Headless sandboxes have no shell"). Under 300 px the
-  bar shows icons only, each with an `nsb-tooltip` and an accessible name.
+  Workspace's output area), **Upload** (above) and **Env** (the Env sheet).
+  There is no Shell action: the pane's terminal beside the panel is the
+  sandbox's exec PTY. Under 300 px the bar shows icons only, each with an
+  `nsb-tooltip` and an accessible name.
 
 The **Env sheet** (`nsb-panel-env`) is the [sandbox picker](#environment-variables)
 (`nsb-entry-picker`) on what the sandbox uses: a tick is saved at once
@@ -2025,8 +2431,8 @@ the new pane; off with the reason under it when it can't run), and
 **Changed since start** when an entry it uses was edited after it started.
 *Load .env file* / *Remove* set or clear its env file
 (`sandbox_env_file_set`). A failed save is a [notification](#notifications)
-and the ticks go back. The **Env N** count is the number of variables it
-uses. A sandbox the app did not create shows a note instead of the picker.
+and the ticks go back. A sandbox the app did not create shows a note
+instead of the picker.
 
 ### Project as: Git repo or Folder
 
@@ -2065,8 +2471,8 @@ picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |
 Git; saved with the creation request, so a recreate keeps it):
 
 - **Git repo** — the project is cloned (`git clone --local`) and the clone,
-  on its `nanosb/<id>` branch, is what the sandbox mounts at
-  `/home/developer` (`nanosb_host::agent::deploy_plan_with_clone`: the
+  on its `nanosb/<id>` branch, is what the sandbox mounts at its project
+  folder (below) (`nanosb_host::agent::deploy_plan_with_clone`: the
   workspace mount is `ProjectMount::worktree_base`, also for a multi-repo
   clone base or a plain folder's copy), so the folder changes only through
   `/sync` / `/apply`; review, `/discard` and teardown work on that clone
@@ -2076,14 +2482,34 @@ Git; saved with the creation request, so a recreate keeps it):
 - **Folder** — the agent works directly in the folder: no clone, no branch
   (Branch hidden; help: "The agent edits files in this folder directly.
   Nothing is copied, and there is no branch to review."). `prepare` keeps the
-  project (path, mount point `/home/developer`) and sets the runtime config's
-  existing `workspace_mode: shared`; `nanosb_host::agent::create_agent` skips
-  the project mount for a shared workspace (`create_project_mount`: no clone,
-  no branch; the host writes nothing into the folder), so the deploy plan
-  mounts the folder itself read-write at `/home/developer`. The agent-state
-  mounts nested under the home (`.claude`, `.nanosandbox`, …) need mount
-  points, so the guest may create those empty directories in the folder. No runtime or protocol
-  change; the TUI's own create path (`setup_project_mount`) is unchanged.
+  project (path, mount point: its project folder, below) and sets the
+  runtime config's existing `workspace_mode: shared`;
+  `nanosb_host::agent::create_agent` skips the project mount for a shared
+  workspace (`create_project_mount`: no clone, no branch; the host writes
+  nothing into the folder), so the deploy plan mounts the folder itself
+  read-write there. No runtime or protocol change; the TUI's own create path
+  (`setup_project_mount`) is unchanged.
+
+**The project's folder.** A sandbox the app creates mounts its project
+(clone or folder) in a folder of its own under the guest home, named after
+the project, `/home/developer/<project>` (`new_agent::project_mount_point`:
+letters, digits, `.`, `_` and `-`, anything else becomes `-`, never a
+leading `.` or `-`, `project` when nothing is left), and makes it the
+sandbox's `workdir`; the terminal session starts there
+(`commands::pty::pane_request` sends it as the exec `cwd`). Claude never
+keeps workspace trust for the home folder itself ("Yes lasts for this
+session only"), so with the project in its own folder the trust the sandbox
+is created with is kept: the agents' config (`config_gen`
+`generate_all_for`) trusts the home and the project folder (Claude
+`projects.<path>.hasTrustDialogAccepted`, Codex `[projects."<path>"]
+trust_level = "trusted"`), and Claude starts without the "Accessing
+workspace" prompt. The agent-state mounts (`.claude`, `.nanosandbox`, …)
+stay in the home, beside the project, no longer inside it. `/discard`
+resets the clone in the guest at that folder and `/mounts` shows it
+(`clone_ops::discard_guest_args_at`, `mounts_at`; the sandbox's `workdir`,
+`commands::workflow::guest_workspace`). Sandboxes created before keep
+`/home/developer` until recreated; the CLI, the TUI and `sandbox.yml`
+(`project.mount_point`) keep their default.
 
 The default follows the folder: Git repo for a git repository (one or several
 repos), Folder otherwise, until Project as is picked by hand; a new project
@@ -2376,7 +2802,8 @@ alone, or a Gemini chat holding only its `<session_context>`, no longer
 continues anything. Goose keeps its may-continue rule: its database file is
 enough on the host, and its wrapper asks goose in the guest.
 
-The workdir is `config.json`'s `workdir` (default `/home/developer`). The
+The workdir is `config.json`'s `workdir` (the project's folder for a
+sandbox the app created, else `/home/developer`). The
 flag is added only with a conversation found: Claude Code, Goose, Cursor
 and Oh My Claude exit when there is none to continue. Codex and Goose run
 through `sh -c <script> sh <agent> …`; that is their agent, not a shell
@@ -2727,6 +3154,126 @@ The header chip always has short state words — **Starting**, **Live**,
 **Exited 3**, **Disconnected**, **Failed**, **Stopping**, **Stopped** — and never shrinks;
 the detail is in the body and the chip's tooltip, never a cut-off message.
 
+### Sandboxes drawer
+
+A row click opens the Sandboxes page's detail drawer (`nsb-sandbox-drawer`,
+sketch 2c–2c‴) right of the table. Everything it can do is in its header;
+there is no action bar.
+
+- **Header, line 1:** the status dot and the name (one line; a long name is
+  cut with "…" and its full name is the tooltip; the buttons never shrink or
+  move), then at the right end the state's actions, **•••** and **×**
+  (Close details, Esc). The actions follow the live state:
+  - Running: **Open terminal** (sends the sandbox to the Workspace), then
+    the Restart and Stop icon buttons.
+  - Stopped: **Start** (the restart action, as the row's).
+  - Error: **Start** and **Show log** (opens the Logs tab at the end).
+  - Starting: a spinner with "Starting", and **Stop** (the row's Kill path
+    for a starting sandbox, behind its confirm).
+  - Paused: **Resume** and the Stop icon button.
+  - Kill is not in the drawer: the table row and the ⌘K palette keep it.
+  - A pressed action shows the kit spinner and its in-flight name
+    ("Restarting claude-a3f9c1"; Start reads "Starting"); the other buttons
+    are disabled until it answers, and a failure is a notification.
+- **Header, line 2:** only the status line: "Running · up 14 min" (tooltip
+  "Started today 12:01"), "Stopped · exit 0 · 2 h ago", "Failed · exit 1 ·
+  3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot
+  phase from `state.json` `boot`, `sandbox_boot_phase`, read every second
+  while it starts), "Paused" (`state.json` has no paused time); the exact time is
+  the tooltip. No agent · project subtitle: the agent is in the table, the
+  project in the details.
+- **••• menu** (⌘., or Ctrl+Shift+. on Linux, from anywhere in the drawer;
+  Esc closes the menu first, the drawer on a second Esc): Snapshot, Fork
+  (both with the `snapshots` capability), Recreate (only for a sandbox the
+  app created: its saved request, after the danger confirm; project work is
+  saved to its branch first; ••• spins while it runs), Copy name, Reveal
+  folder (only with a project: `sandbox_reveal_project`, the `nanosb.project`
+  folder in Finder / the file manager), a separator, then **Remove**. An item that does not apply is left
+  out. Remove keeps the safe flow (stop → wait → save project work → remove,
+  `sandbox_stop_and_remove`) behind the danger confirm "Remove
+  <name>?" · "It is removed with its state. [It is stopped first.] [Project
+  work is saved to its branch first.] This cannot be undone." whose button
+  reads **Stop and remove** for a running sandbox. The same confirm guards
+  the table row's Remove.
+- **Tabs** (the kit's `nsb-tabs`, `compact`): Overview · Logs · Files ·
+  Snapshots · Env · Skills · MCP. Logs, Files and Snapshots need their
+  runtime capability; MCP is hidden for an agent with no MCP (Aider, the
+  oh-my agents), Skills for one with no skills; a hidden tab is never shown
+  greyed. Skills and MCP carry their count (the sandbox's skills / servers)
+  and a dot whose tooltip says why: "2 changes not applied", "1 server needs
+  Connect", "1 server needs a token" (from `sandbox_skills_get` /
+  `sandbox_mcp_get` and the saved checks and sign-ins, refreshed by
+  `nsb-sandbox-skills-changed`, `nsb-sandbox-mcp-changed`, a sign-in change
+  and a check).
+- **Overview** (`nsb-sandbox-overview`):
+  - Running: one card of live usage (CPU "12% of 2 vCPU", Memory "812 MB /
+    2 GB", Disk) with the kit's `nsb-sparkline` of the last 2 minutes of the
+    metrics the page already gets (an in-memory history, no extra polling).
+  - Stopped or failed: a **Last run** card (Ran for, Stopped, Exit code; a
+    failed run adds its reason).
+  - The details: Image; Project (the folder with `~`; a click copies the
+    full path and notifies "Path copied"; the branch and "mounted at" the
+    guest workdir under it); Resources ("2 vCPU · 4 GB · no timeout");
+    Ports; Labels folded (remembered as `sandboxes.labels`) with their count.
+  - **Recent logs:** the last 20 lines, re-read every 5 s while a running
+    sandbox's Overview shows, from the log file when no supervisor answers
+    (a file line without a time of its own has no time column). A first read
+    slower than 300 ms shows the kit skeleton; no lines is "No output yet"; a
+    read that fails is a muted "Couldn't read the log." with its reason as
+    the tooltip and **Try again**, never a notification. **Open Logs tab**
+    under the box.
+- **Width:** the drawer's left edge is the kit `nsb-splitter`: drag, ← / →,
+  Home / End; double-click resets to 440 px. 420–720 px and at most half the
+  page; the width is saved (one write per burst) and restored on the next
+  launch. At the default 440 px in the default window the table beside it
+  keeps every row action in view.
+- **Keys** (scoped to the drawer): Esc closes the drawer and puts focus
+  back on its table row (Esc on the selected row closes it too; an open
+  menu, dialog, sheet or a showing tooltip takes its Esc first); ⌘. (Ctrl+Shift+.
+  on Linux) opens •••, and is a locked key in Settings → Keyboard shortcuts so
+  no other action can take it; ← / → move between tabs (kit). The ••• and ×
+  buttons are named "More actions" and "Close details"; the key is only in
+  their tooltips.
+
+It reads these from the core beyond the sandbox's table row:
+
+- **Last run** (`sandbox_last_run` → `LastRun`, `stopped::last_run`): for a
+  sandbox that is not running, read from its `state.json` with no runtime
+  call — `started_ms` (`started_at`), `stopped_ms` (`exited_at_ms`; a
+  terminal state written by an older supervisor has none, so the file's
+  modification time, the moment that state was written, stands in; a state
+  that still reads starting or running, its supervisor gone, has no stop
+  time), `exit_code`, and
+  `failed` / `reason` read exactly as a [stopped pane](#a-pane-whose-sandbox-is-not-running)
+  reads them (the recorded `failure`, else the VM's last log lines for an
+  exit the app did not ask for; a plain stop has no reason). `null` while
+  the sandbox runs or starts, or when it has no `state.json`.
+- **Recent logs** (`logs_recent(sandbox, n ≤ 50)` → `RecentLogs`
+  `{lines, source}`): while the sandbox's supervisor runs and answers, the
+  runtime's last lines (`source: "live"`); otherwise — a stopped sandbox, or
+  a supervisor that did not answer — the tail of
+  `<sandbox dir>/logs/supervisor.log` (the file Show log reads, colour codes
+  removed, each line's leading time as `timestamp_ms`, `source: "file"`).
+  No file yet gives no lines ("No output yet"); a file that can't be read is
+  an `ApiError` "Couldn't read the log of <sandbox>: <reason>", which the
+  drawer shows muted with Try again.
+- **Details** (`sandbox_details` → `SandboxDetails`): `cpus`, `memory_mb`,
+  `timeout_secs` (0 = no timeout), the guest `workdir` and the published
+  ports (`network.port_mappings`, "3000 → 3000") from the sandbox's saved
+  `config.json` (never its environment), plus the host home so the project
+  reads `~/…`. Fields the file lacks are `null`; no runtime call.
+- **Reveal folder** (`sandbox_reveal_project`): the `nanosb.project` label's
+  folder, read from the saved `config.json` with no runtime call (an existing
+  absolute folder; never a path the UI sends), shown in Finder / the file
+  manager.
+- **Boot phase** (`sandbox_boot_phase` → the label or `null`): a starting
+  sandbox's `state.json` `boot` phase as `boot::phase_label` names it
+  ("Image", "Starting microVM", …); `null` once it runs.
+- **Width** (`sandboxes_drawer_width_get` / `sandboxes_drawer_width_set`):
+  its own `workspace.json` field `sandboxes_drawer_width`, separate from the
+  Workspace panel's `drawer_width`; 420–720 px (clamped on set and on load),
+  440 until its splitter is used, and not written before.
+
 ## Import sandbox.yml
 
 *Import sandbox.yml* in the toolbar's New sandbox chevron menu or the ⌘K palette (an *Actions* row; the Sandboxes page has no button for it), or a `.yml`/`.yaml` file dropped
@@ -2837,7 +3384,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
 | `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard` |
-| `/mounts` | The clone's mount (`RW host → /home/developer`) and its source repos |
+| `/mounts` | The clone's mount (`RW host → <the project's folder>`, `/home/developer` for an older sandbox) and its source repos |
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
 | `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
@@ -2914,8 +3461,9 @@ The WebView checks what may be bound:
 
 - **Locked** (shown with a lock and why, never rebindable): ⌘Q / Ctrl+Q
   (quit), on macOS ⌘M and ⌃⌘F (owned by the macOS menu: Window → Minimize,
-  View → Toggle Full Screen; this release does not rebuild the menu), and `/`
-  (palette outside a terminal).
+  View → Toggle Full Screen; this release does not rebuild the menu), `/`
+  (palette outside a terminal) and ⌘. / Ctrl+Shift+. (the Sandboxes drawer's
+  ••• menu).
 - **Refused** (the recorder says why): a key without Meta or Ctrl (F1–F12
   aside), Ctrl+C / Ctrl+D / Ctrl+Z / Ctrl+L / Ctrl+R on any platform (the
   terminal needs them), on Linux any Ctrl+<letter> without Shift or Alt
@@ -3001,6 +3549,12 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   of a pane with a project clone (clone teardown) was not run live.
 
 ## Known limitations
+
+- **MCP sign-in needs the app open.** OAuth MCP servers work only while
+  the app runs (its proxy adds the token), only from sandboxes with
+  `gvproxy` networking, and a server without dynamic client registration
+  needs your own OAuth app or a token. The full list is under
+  [Signing in to MCP servers](#signing-in-to-mcp-servers).
 
 - **Conversation resume not run against real agents.** The store paths, the
   continue flags and the no-session behaviour were read from the agents'

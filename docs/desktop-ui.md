@@ -35,7 +35,7 @@ and defining a tag twice throws.
 
 | Tag | Use it for |
 |-----|------------|
-| `nsb-button` | Any action. One `filled` per view; `danger solid` only to confirm a destructive act. |
+| `nsb-button` | Any action. One `filled` per view; `danger solid` only to confirm a destructive act; `text` for a list row's one plain action (Connect, Add token). |
 | `nsb-icon-button` | A glyph-only action (always with a `label`). |
 | `nsb-text-field` | Free text, secrets, numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | One of a known list; never a native `<select>`. |
@@ -47,13 +47,14 @@ and defining a tag twice throws.
 | `nsb-shortcut-field` | A keyboard shortcut (key caps); click records the next combination, refusals say why. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for empty states. `heading` / `hint` slots take markup (the Settings search mark). |
 | `nsb-section` | A screen or Settings section heading with actions. |
+| `nsb-disclosure` | A panel or drawer section that folds: chevron, title, count, a dot for changes not applied; its list button stays on the header line; `persist` remembers the open state. |
 | `nsb-divider` | Hairlines between rows, groups, toolbar items. |
 | `nsb-splitter` | A drag handle that resizes the region next to it (keyboard too). |
 | `nsb-row` | Every form or Settings line (the row rule below). |
 | `nsb-chip` | Short status or id labels; `source` for credential sources; `interactive` (+ `haspopup`) for a count that opens a sheet (the panel's Env / MCP / Snapshots). |
 | `nsb-badge` | A count or "new" dot on a rail item or tab. |
 | `nsb-status-dot` | A sandbox's state next to its name. |
-| `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
+| `nsb-tooltip` | Naming an icon button (label + shortcut), or the reason behind a list row's warning icon (`wrap`; `rowWarning()` in `desktop/src/components/row-warning.ts`, never a cut-off reason line); never interactive content. |
 | `nsb-toast` | Something finished or failed, out of the way. In the app only through `notify()` (see Notifications). |
 | `nsb-banner` | A problem with the app itself, under the title bar. |
 | `nsb-progress` | Work under way; determinate when known. |

@@ -41,7 +41,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 
 ### Catalogue (one line each)
 
-- `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act.
+- `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act; `text` for a list row's one plain action (Connect, Add token).
 - `nsb-icon-button` glyph-only action; always give it a `label`.
 - `nsb-text-field` free text, secrets, numbers with units, search, several lines (`multiline`); `kind` + a rule from `validation.ts` (section 6b).
 - `nsb-select` one of a known list; never a native `<select>`.
@@ -53,6 +53,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-shortcut-field` a keyboard shortcut as key caps; click records, Esc cancels, Backspace clears.
 - `nsb-card` group of rows or a stat tile; `empty` for empty states; `heading` / `hint` slots for markup.
 - `nsb-section` screen or Settings section heading with actions.
+- `nsb-disclosure` a panel or drawer section that folds (chevron, count, dot for changes not applied; list button on its header line; `persist` remembers it).
 - `nsb-divider` hairline between rows, groups, toolbar items.
 - `nsb-splitter` drag handle that resizes the region next to it; the host lays out both sides.
 - `nsb-row` every form or Settings line (see the row rule).
@@ -60,6 +61,10 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-badge` count or "new" dot on a rail item or tab.
 - `nsb-status-dot` sandbox state next to its name.
 - `nsb-tooltip` names an icon button (label + shortcut); never interactive content.
+  A list row's problem (an MCP server its agent skips, a name sandbox.yml
+  uses) is a warning icon after its chips with the reason in a `wrap`
+  tooltip: `rowWarning()` (`desktop/src/components/row-warning.ts`), never a
+  cut-off reason line.
 - `nsb-toast` something finished or failed, out of the way; in the app only through `notify()` (section 6a).
 - `nsb-banner` a problem with the app itself, under the title bar.
 - `nsb-progress` work under way; determinate when known.

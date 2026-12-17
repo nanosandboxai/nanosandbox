@@ -162,7 +162,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 </section>
 
 <!-- C -->
-<section class="v" id="C" data-note="<b>C · Summary card + actions bar (Linear / Raycast style).</b> A summary card at the top (status, resources as meters, project and branch), then the changed files as the main list, where clicking a file shows an inline diff preview. Env and MCP are counts that open a sheet. A fixed actions bar at the bottom holds the four most-used actions (View diff, Upload, Env, Shell). Most focused on 'what is my agent changing', least room for settings.">
+<section class="v" id="C" data-note="<b>C · Summary card + actions bar (Linear / Raycast style).</b> A summary card at the top (status, resources as meters, project and branch), then the changed files as the main list, where clicking a file shows an inline diff preview. A fixed actions bar at the bottom holds the most-used actions (View diff, Upload, Env). Most focused on 'what is my agent changing', least room for settings. The chosen variant; its sections (Skills, MCP servers, Changed files, each folding) and the shared changes bar are drawn in index.html 3f–3h, which supersede this drawing's count chips and Shell.">
 <div class="win">
   <div class="term"><div class="h"><span class="dot"></span>claude <span class="muted mono">3cf31efa</span></div>&gt; add a retry to the supervisor client</div>
   <div class="split"><i></i></div>
@@ -171,7 +171,6 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
       <div style="display:flex;align-items:center;gap:8px"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="muted" style="margin-left:auto;font-size:11.5px">up 14m</span><span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
       <div class="muted" style="font-size:12px">examples · <span class="chip br">⎇ nanosb/3cf31efa</span></div>
       <div class="meters"><div>CPU 38 %<div class="meter"><i style="width:38%"></i></div></div><div>RAM 1.2 / 4 GB<div class="meter"><i style="width:30%"></i></div></div></div>
-      <div style="display:flex;gap:6px"><span class="chip">Env 4</span><span class="chip">MCP 0</span><span class="chip">Snapshots 2</span></div>
     </div>
     <div class="body">
       <div class="secthd"><span class="cap">Changed files</span><span class="n">3</span><span class="r"><span class="ib" title="Refresh"><svg class="i"><use href="#refresh"/></svg></span></span></div>
@@ -182,7 +181,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
         <div class="row"><span class="st a">A</span><span class="mono">tests/retry.rs</span><span class="r">+42</span></div>
       </div>
     </div>
-    <div class="bar"><span class="btn"><svg class="i"><use href="#diff"/></svg>Diff</span><span class="btn"><svg class="i"><use href="#upload"/></svg>Upload</span><span class="btn"><svg class="i"><use href="#lock"/></svg>Env</span><span class="btn"><svg class="i"><use href="#term"/></svg>Shell</span></div>
+    <div class="bar"><span class="btn"><svg class="i"><use href="#diff"/></svg>Diff</span><span class="btn"><svg class="i"><use href="#upload"/></svg>Upload</span><span class="btn"><svg class="i"><use href="#lock"/></svg>Env</span></div>
   </aside>
 </div>
 </section>
