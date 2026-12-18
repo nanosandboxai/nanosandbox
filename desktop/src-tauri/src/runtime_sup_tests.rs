@@ -14,6 +14,12 @@ use crate::runtime_mgr::SpawnedHelper;
 
 /// The helper's file name (`nanosb-runtime.exe` on Windows).
 const HELPER: &str = crate::runtime_mgr::RUNTIME_EXE;
+/// libkrunfw's place in a runtime folder and in the bundle's resources
+/// alike (Windows keeps every support file in `bin\`).
+#[cfg(unix)]
+const FW: &str = "libs/libkrunfw.5.dylib";
+#[cfg(windows)]
+const FW: &str = "bin/libkrunfw.dll";
 
 /// Mode 0755 (Unix; Windows has no exec bit).
 fn make_executable(path: &Path) {
@@ -810,16 +816,24 @@ fn app_bundle(dir: &Path) -> Bundle {
         std::fs::write(p, body).unwrap();
         make_executable(p);
     };
+    let layout = crate::bundled::Layout::HOST;
     let bundle = Bundle {
-        helper: dir.join("app/nanosb-runtime"),
+        helper: dir.join("app").join(HELPER),
         sidecar_dir: dir.join("app"),
         resources: dir.join("res"),
-        layout: crate::bundled::Layout::Unix,
+        layout,
     };
     put(&bundle.helper, "#!/bin/sh\nv=0.4.0\n");
-    put(&dir.join("app/gvproxy"), "gvproxy");
-    put(&dir.join("res/libs/libkrunfw.5.dylib"), "fw-new");
-    put(&dir.join("res/guest-bin/exec-agent"), "agent");
+    put(&dir.join("res").join(FW), "fw-new");
+    if layout == crate::bundled::Layout::Windows {
+        put(&dir.join("app/gvproxy.exe"), "gvproxy");
+        for f in ["krun.dll", "krun-init", "exec-agent"] {
+            put(&dir.join("res/bin").join(f), f);
+        }
+    } else {
+        put(&dir.join("app/gvproxy"), "gvproxy");
+        put(&dir.join("res/guest-bin/exec-agent"), "agent");
+    }
     bundle
 }
 
@@ -831,22 +845,19 @@ fn launch_cfg(dir: &Path) -> RuntimeCfg {
     let rt = own_dir(dir);
     std::fs::remove_dir_all(&rt).unwrap();
     std::fs::create_dir_all(&rt).unwrap();
-    executable(&c.nanosb_home.join("bin/nanosb-runtime"), Some("9.9.9"));
-    std::fs::create_dir_all(c.nanosb_home.join("libs")).unwrap();
-    std::fs::write(c.nanosb_home.join("libs/libkrunfw.5.dylib"), "fw-cli").unwrap();
+    executable(&c.nanosb_home.join("bin").join(HELPER), Some("9.9.9"));
+    std::fs::create_dir_all(c.nanosb_home.join(FW).parent().unwrap()).unwrap();
+    std::fs::write(c.nanosb_home.join(FW), "fw-cli").unwrap();
     c
 }
 
 /// The CLI's files are exactly as [`launch_cfg`] left them.
 fn assert_cli_untouched(home: &Path) {
     assert_eq!(
-        std::fs::read_to_string(home.join("bin/nanosb-runtime")).unwrap(),
+        std::fs::read_to_string(home.join("bin").join(HELPER)).unwrap(),
         "#!/bin/sh\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-cli"
-    );
+    assert_eq!(std::fs::read_to_string(home.join(FW)).unwrap(), "fw-cli");
     assert!(!home.join("guest-bin").exists());
     assert!(!home.join("entitlements.plist").exists());
 }
@@ -864,13 +875,10 @@ fn the_launch_installs_the_bundle_into_its_version_folder_and_starts_it() {
     );
     mon.check(&deps(&sp, &st, &hooks));
     assert!(bundled::is_complete(&rt));
-    assert_eq!(
-        std::fs::read_to_string(rt.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-new"
-    );
+    assert_eq!(std::fs::read_to_string(rt.join(FW)).unwrap(), "fw-new");
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
-        &[rt.join("bin/nanosb-runtime")],
+        &[rt.join("bin").join(HELPER)],
         "the app's own helper, never the CLI's"
     );
     assert_eq!(mon.status().unwrap().source, RuntimeSource::SpawnedBundled);
@@ -943,13 +951,10 @@ fn repair_copies_the_version_folder_again_and_restarts() {
     mon.check(&d);
     // Damaged after the install: the launch check would not notice the
     // contents, Repair copies everything again.
-    std::fs::write(rt.join("libs/libkrunfw.5.dylib"), "zzzzzz").unwrap();
+    std::fs::write(rt.join(FW), "zzzzzz").unwrap();
     let status = mon.repair(&d).unwrap();
     assert_eq!(status.source, RuntimeSource::SpawnedBundled);
-    assert_eq!(
-        std::fs::read_to_string(rt.join("libs/libkrunfw.5.dylib")).unwrap(),
-        "fw-new"
-    );
+    assert_eq!(std::fs::read_to_string(rt.join(FW)).unwrap(), "fw-new");
     assert_eq!(*st.calls.lock().unwrap(), 1, "restarted");
     assert_cli_untouched(&home);
 }
@@ -966,7 +971,7 @@ fn other_versions_are_pruned_once_the_apps_helper_answers_and_nothing_runs() {
     let root = c.nanosb_home.join("desktop/runtime");
     // The previous app version's folder; its helper still serves.
     let previous = root.join("0.3.1");
-    executable(&previous.join("bin/nanosb-runtime"), None);
+    executable(&previous.join("bin").join(HELPER), None);
     let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
     let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));
     let sp = FakeSpawner::default();
@@ -1416,7 +1421,6 @@ fn failed_machine_checks_are_runtime_file_problems() {
 /// `--self-check`'s monitor: an older helper found serving is never
 /// stopped; the app's runtime, installed beside it, waits for its restart
 /// (`update_pending`, said once), and nothing is pruned meanwhile.
-#[cfg(unix)]
 #[test]
 fn without_replace_running_an_older_helper_keeps_serving() {
     let dir = tempfile::tempdir().unwrap();
@@ -1463,7 +1467,6 @@ fn without_replace_running_an_older_helper_keeps_serving() {
 /// versions: a helper found serving that already reports the app's version
 /// predates the install (its folder may have been the one replaced) and
 /// never does; once the app's own helper answers, the other versions go.
-#[cfg(unix)]
 #[test]
 fn a_helper_from_before_the_install_never_prunes() {
     let dir = tempfile::tempdir().unwrap();
