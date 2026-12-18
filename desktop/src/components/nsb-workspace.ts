@@ -595,9 +595,19 @@ export class NsbWorkspace extends LitElement {
       .active=${this.active}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
-      @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.pane(e.detail.paneId)?.switchConversation(e.detail.sessionId)}
+      @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.panelConversation(e.detail)}
       @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}
     ></nsb-ws-drawer>`;
+  }
+
+  /** The panel's Sessions Attach: the pane switches to that conversation (it must be rendered to). */
+  private async panelConversation(d: PanelConversationDetail): Promise<void> {
+    const pane = this.pane(d.paneId);
+    if (!pane) {
+      notifyError("Could not open the conversation", { code: "NotFound", message: "Its pane isn't shown in the Workspace. Show the pane and try again." }, { source: "workspace" });
+      return;
+    }
+    await pane.switchConversation(d.sessionId);
   }
 
   // ── render ──────────────────────────────────────────────────────────────

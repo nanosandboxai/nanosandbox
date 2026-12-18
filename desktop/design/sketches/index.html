@@ -1577,7 +1577,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3k SANDBOX PANEL · SESSIONS, DELETE -->
-<section class="screen" id="panel-sessions" data-note="3k · Sessions with many conversations, and Delete. The section lists the newest 10 of the pane's 12 saved conversations, then Show all (plain accent text, kit nsb-button variant text) under the rows; Show all lists every one (up to the 200 the app reads) and becomes Show fewer. Skills, MCP servers and Changed files are folded. Delete on Fix the flaky upload test opens the kit danger dialog: Delete this conversation? naming the title, It is removed from Claude's saved conversations and can't be restored., Cancel / Delete (danger solid). Delete removes it from the agent's own store (one file per conversation: Claude Code, Codex, Gemini; the app refuses anything outside the sandbox's state folder or behind a link), the list is read again and a notification says Conversation deleted with its title. The conversation the running pane has open can't be deleted (its Delete is off, the tooltip says to switch first). Agents whose store is a database (OpenCode, Crush, Cursor) show no Delete.">
+<section class="screen" id="panel-sessions" data-note="3k · Sessions with many conversations, and Delete. The section lists the newest 10 of the pane's 12 saved conversations, then Show all (plain accent text, kit nsb-button variant text) under the rows; Show all lists every one (up to the 200 the app reads) and becomes Show fewer. Skills, MCP servers and Changed files are folded. Delete on Fix the flaky upload test opens the kit danger dialog: Delete this conversation? naming the title, It is removed from Claude's saved conversations and can't be restored., Cancel / Delete (danger solid). Delete removes it from the agent's own store (one file per conversation: Claude Code, Codex, Gemini; the app refuses anything outside the sandbox's state folder or behind a link), the list is read again and a notification says Conversation deleted with its title. The conversation the running pane has open can't be deleted (its Delete is off, the tooltip says to switch first); nor can one the running agent wrote to since its session opened (a /clear or /resume inside the agent moves it to another file): that row gets an In use chip and its Delete is off with the tooltip Claude is writing to this conversation (its Attach stays). For Claude Code the body adds Its sub-agent transcripts and to-dos are not removed. Agents whose store is a database (OpenCode, Crush, Cursor) show no Delete.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -1625,7 +1625,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   </div>
   <div class="scrim dlg-scrim"><div class="dlg confirm">
     <header><h3>Delete this conversation?</h3></header>
-    <div class="bd">“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored.</div>
+    <div class="bd">“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored. Its sub-agent transcripts and to-dos are not removed.</div>
     <footer><span class="btn">Cancel</span><span class="btn dsolid">Delete</span></footer>
   </div></div>
   <div slot="status"></div>

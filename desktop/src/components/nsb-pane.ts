@@ -815,22 +815,24 @@ export class NsbPane extends LitElement {
   async switchConversation(id: string | null): Promise<void> {
     const pane = this.pane;
     if (!pane) return;
-    try {
-      if (isStopped(pane)) {
-        await (id === null ? this.start(true) : this.start(false, id));
-        return;
-      }
-      if (id === null) {
-        await this.newConversation();
-        return;
-      }
+    if (isStopped(pane)) {
       try {
-        await paneResumeSession(pane.id, id);
-      } catch (err) {
-        notifyError("Could not open the conversation", err, { source: "pane" });
-        return;
+        await (id === null ? this.start(true) : this.start(false, id));
+      } finally {
+        conversationChanged(pane.id);
       }
+      return;
+    }
+    if (id === null) {
+      // New conversation says so itself (also from the pane menu).
+      await this.newConversation();
+      return;
+    }
+    try {
+      await paneResumeSession(pane.id, id);
       await this.reconnect({ fresh: true });
+    } catch (err) {
+      notifyError("Could not open the conversation", err, { source: "pane" });
     } finally {
       conversationChanged(pane.id);
     }

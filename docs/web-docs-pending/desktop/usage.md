@@ -182,8 +182,12 @@ tab):
   *Show all*). The arrow icon at a row's end switches the pane to that
   conversation: the agent restarts on it, and the conversation you leave
   stays saved. The trash icon deletes a conversation after you confirm; it
-  can't be restored. You can't delete the conversation the running pane
-  has open: switch to another one first. Deleting works for Claude Code,
+  can't be restored (for Claude Code, its sub-agent transcripts and
+  to-dos stay). You can't delete the conversation the running pane has
+  open, nor one the agent wrote to since the pane started it (marked *In
+  use*): switch to another one or stop the pane first. The app only knows
+  about its own panes: a TUI or CLI attached to the same sandbox is not
+  checked. Deleting works for Claude Code,
   Codex and Gemini, which keep one file per conversation; OpenCode, Crush
   and Cursor keep theirs in a database, so their rows have no trash icon.
   A shell or headless pane has no Sessions section.

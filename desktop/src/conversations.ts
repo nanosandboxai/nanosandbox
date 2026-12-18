@@ -81,9 +81,21 @@ export function cantDeleteOpenTip(pane: string): string {
   return `Open in ${pane}: switch to another conversation to delete it`;
 }
 
-/** The delete confirm's body (sketch 3k): the title, then what happens. */
-export function deleteBody(title: string, agentName: string): string {
-  return `“${title}”. It is removed from ${agentName}'s saved conversations and can't be restored.`;
+/** Agents whose conversation has sub-agent transcripts and to-dos beside its file (Claude Code's store). */
+const CLAUDE_STORE = ["claude", "oh-my-claude"];
+
+/**
+ * The delete confirm's body (sketch 3k): the title, then what happens; for
+ * Claude Code, that its sub-agent transcripts and to-dos for it stay.
+ */
+export function deleteBody(title: string, agentName: string, agent = ""): string {
+  const extras = CLAUDE_STORE.includes(agent) ? " Its sub-agent transcripts and to-dos are not removed." : "";
+  return `“${title}”. It is removed from ${agentName}'s saved conversations and can't be restored.${extras}`;
+}
+
+/** Delete's tooltip on a conversation the running agent wrote to since its session opened (`SessionList.in_use`). */
+export function inUseTip(agentName: string): string {
+  return `${agentName} is writing to this conversation`;
 }
 
 /** The delete confirm's title. */

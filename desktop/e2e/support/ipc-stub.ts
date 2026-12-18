@@ -761,11 +761,11 @@ class StubBackend {
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true, can_delete: false };
+    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true, can_delete: false, in_use: [] };
     const gone = this.deleted.get(id) ?? new Set<string>();
     const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()).filter((s) => !gone.has(s.id));
     const current = this.current.get(id) ?? sessions[0]?.id ?? null;
-    return { sessions, current: sessions.some((s) => s.id === current) ? current : null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent) };
+    return { sessions, current: sessions.some((s) => s.id === current) ? current : null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: [] };
   }
 
   /** Conversations `pane_session_delete` removed, by pane. */

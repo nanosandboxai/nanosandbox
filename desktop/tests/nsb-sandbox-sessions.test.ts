@@ -22,7 +22,7 @@ function session(id: string, title: string, agoMin: number, messages: number | n
 const SESSIONS = [session("s-new", "Parser refactor", 3, 24), session("s-mid", "Fix the flaky upload test", 120, 9), session("s-old", "Untitled", 3000, null)];
 
 function list(p: Partial<SessionList> = {}): SessionList {
-  return { sessions: SESSIONS, current: "s-new", supported: true, readable: true, can_delete: true, ...p };
+  return { sessions: SESSIONS, current: "s-new", supported: true, readable: true, can_delete: true, in_use: [], ...p };
 }
 
 type Calls = [string, Record<string, unknown>][];
@@ -125,7 +125,9 @@ describe("nsb-sandbox-sessions", () => {
     await el.updateComplete;
     const dialog = q(el, "nsb-dialog.confirm")!;
     expect(dialog.getAttribute("heading")).toBe("Delete this conversation?");
-    expect(dialog.textContent).toContain("“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored.");
+    expect(dialog.textContent).toContain(
+      "“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored. Its sub-agent transcripts and to-dos are not removed."
+    );
     // Cancel deletes nothing.
     dialog.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
     await el.updateComplete;
@@ -148,8 +150,28 @@ describe("nsb-sandbox-sessions", () => {
     expect(titles(el)).toHaveLength(3);
   });
 
+  it("rows_the_running_agent_wrote_to_are_in_use", async () => {
+    // After Attach to s-new, a /clear inside the agent moved it to s-mid.
+    stub({ list: list({ in_use: ["s-mid", "s-new"] }) });
+    const el = await mount();
+    const [cur, mid, old] = rows(el);
+    expect(cur.querySelector("nsb-chip")?.textContent).toBe("Current");
+    expect(mid.querySelector("nsb-chip")?.textContent).toBe("In use");
+    expect(button(mid, "delete")?.disabled).toBe(true);
+    expect(button(mid, "delete")?.parentElement?.getAttribute("title")).toBe("Claude is writing to this conversation");
+    // Attach stays on an In use row (only the Current one is off).
+    expect(button(mid, "attach")?.disabled).toBe(false);
+    expect(button(old, "delete")?.disabled).toBe(false);
+    // A stopped pane: nothing is in use.
+    el.remove();
+    stub({ list: list({ in_use: ["s-mid"] }) });
+    const stopped = await mount({ stopped: true, status: "Stopped" });
+    expect(button(rows(stopped)[1], "delete")?.disabled).toBe(false);
+    expect(rows(stopped)[1].querySelector("nsb-chip")).toBeNull();
+  });
+
   it("remove_hidden_for_database_store_agents", async () => {
-    stub({ list: list({ can_delete: false }) });
+    stub({ list: list({ can_delete: false, in_use: [] }) });
     const el = await mount({ agent: "opencode" });
     expect(rows(el)).toHaveLength(3);
     expect(qa(el, "nsb-icon-button.delete")).toHaveLength(0);
@@ -190,7 +212,7 @@ describe("nsb-sandbox-sessions", () => {
     let el = await mount();
     expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
     el.remove();
-    stub({ list: list({ sessions: [], current: null, supported: false, can_delete: false }) });
+    stub({ list: list({ sessions: [], current: null, supported: false, can_delete: false, in_use: [] }) });
     el = await mount({ agent: "aider" });
     expect(q(el, ".note")?.textContent).toBe("This agent can't open a saved conversation.");
     el.remove();

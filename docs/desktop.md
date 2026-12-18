@@ -3478,9 +3478,14 @@ and two icon buttons at the row's right end:
   this conversation?*: "“<title>”. It is removed from <agent>'s saved
   conversations and can't be restored.", Cancel / Delete), then
   `pane_session_delete` removes it from the agent's own store and a
-  notification says *Conversation deleted*. Off on the *Current* row of a
-  running pane (the tooltip says to switch first); hidden when
-  `SessionList.can_delete` is false.
+  notification says *Conversation deleted*; for Claude Code the body adds
+  "Its sub-agent transcripts and to-dos are not removed.". Off on the
+  *Current* row of a running pane (the tooltip says to switch first), and
+  on a row *In use* (`SessionList.in_use`: its file changed since the
+  pane's session opened, so the agent may be writing to it after a
+  `/clear` or `/resume` inside it; tooltip "<agent> is writing to this
+  conversation"; Attach stays); hidden when `SessionList.can_delete` is
+  false.
 
 `pane_session_delete` (`sessions::delete_session`) deletes only from a store
 that keeps one file per conversation, and only the file(s) the readers'
@@ -3494,8 +3499,21 @@ own full listing returns for that id:
 
 Every file must be a regular file whose canonical path is the same path
 under the sandbox's canonical `state/` folder (inside it, no link on the
-way); every file is checked before any is removed. The conversation a
-running pane has open (`Connected` or loading) is refused (`Conflict`).
+way); every file is checked before any is removed. Each remove then walks from
+`state/` again without following a link (`fsio::remove_beneath`: `openat`
+with `O_DIRECTORY | O_NOFOLLOW` per folder, `fstatat(AT_SYMLINK_NOFOLLOW)`
+then `unlinkat` on the last folder), because the guest shares `state/` and
+could swap a folder for a link between the check and the remove. On
+Windows each folder and the file are checked with `symlink_metadata` and
+the file is removed by path: a folder swapped for a junction in between
+would still be followed (the guest's file share can't create one). The
+delete looks for every file of the id, past the listing's caps (a Codex id
+with more than one rollout). The conversation a running pane has open
+(`Connected` or loading) is refused (`Conflict`), and so is any
+conversation whose file changed since that pane's session opened (the
+open time `PtyPanes::opened_ms`; the newest file when it is not known).
+"Running" means the app's own pane: a TUI or CLI attached to the same
+sandbox is not seen by this check.
 OpenCode, Crush and Goose (SQLite stores), Cursor (a database per chat) and
 Oh My OpenAgent are never written: `can_delete` is false and the button is
 hidden. Claude Code's other per-conversation data (a `<id>/` folder of

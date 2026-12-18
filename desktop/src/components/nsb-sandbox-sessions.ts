@@ -16,6 +16,7 @@ import {
   cantDeleteOpenTip,
   deleteBody,
   deleteLabel,
+  inUseTip,
   openInTip,
   sessionMeta,
   shownSessions,
@@ -53,7 +54,10 @@ export interface PanelConversationDetail {
  *   Conversations sheet). Off on the Current row.
  * - **Delete** (`Delete <title>`): the kit danger confirm, then
  *   `pane_session_delete` and a notification. Off on the Current row of a
- *   running pane (its tooltip says why); hidden when the agent's store
+ *   running pane (its tooltip says why), and on a row the running agent
+ *   wrote to since its session opened (`in_use`: an "In use" chip, the
+ *   tooltip "<agent> is writing to this conversation"; Attach stays);
+ *   hidden when the agent's store
  *   can't delete (`can_delete` false: a database store).
  *
  * The newest {@link PANEL_SESSIONS} show, then Show all. Empty: "No saved
@@ -243,7 +247,7 @@ export class NsbSandboxSessions extends LitElement {
     const paneId = this.paneId;
     this.confirm = {
       title: DELETE_TITLE,
-      body: deleteBody(s.title, agentName(this.agent)),
+      body: deleteBody(s.title, agentName(this.agent), this.agent),
       label: "Delete",
       run: async () => {
         try {
@@ -268,12 +272,15 @@ export class NsbSandboxSessions extends LitElement {
     if (ok && c) void c.run();
   }
 
-  private row(s: AgentSession, current: string | null, canDelete: boolean, now: number) {
+  private row(s: AgentSession, current: string | null, inUse: string[], canDelete: boolean, now: number) {
     const isCurrent = s.id === current;
+    // Written since the pane's session opened: the agent may be on it (a /clear or /resume inside it).
+    const busy = !isCurrent && inUse.includes(s.id);
     const pane = this.paneName;
+    const deleteTip = isCurrent ? cantDeleteOpenTip(pane) : busy ? inUseTip(agentName(this.agent)) : null;
     return html`<div class="it" data-session=${s.id}>
       <span class="lab">
-        <span class="tl"><span class="t" title=${s.title}>${s.title}</span>${isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : nothing}</span>
+        <span class="tl"><span class="t" title=${s.title}>${s.title}</span>${isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : busy ? html`<nsb-chip class="in-use">In use</nsb-chip>` : nothing}</span>
         <span class="m">${sessionMeta(s, now)}</span>
       </span>
       <span class="why" title=${isCurrent ? openInTip(pane) : nothing}
@@ -282,8 +289,8 @@ export class NsbSandboxSessions extends LitElement {
         ></span
       >
       ${canDelete
-        ? html`<span class="why" title=${isCurrent ? cantDeleteOpenTip(pane) : nothing}
-            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} ?disabled=${isCurrent} @click=${() => this.askDelete(s)}
+        ? html`<span class="why" title=${deleteTip ?? nothing}
+            ><nsb-icon-button class="delete" size="sm" label=${deleteLabel(s.title)} ?disabled=${deleteTip !== null} @click=${() => this.askDelete(s)}
               >${barIcon("trash")}</nsb-icon-button
             ></span
           >`
@@ -307,9 +314,10 @@ export class NsbSandboxSessions extends LitElement {
     const now = Date.now();
     // A stopped pane runs no conversation (as the Conversations sheet).
     const current = this.stopped ? null : list.current;
+    const inUse = this.stopped ? [] : list.in_use;
     const more = list.sessions.length > PANEL_SESSIONS;
     return html`<div class="rows">
-        ${shownSessions(list.sessions, this.all).map((s) => this.row(s, current, list.can_delete, now))}
+        ${shownSessions(list.sessions, this.all).map((s) => this.row(s, current, inUse, list.can_delete, now))}
       </div>
       ${more
         ? html`<nsb-button class="all" size="sm" variant="text" @click=${() => (this.all = !this.all)}
