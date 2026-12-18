@@ -202,7 +202,12 @@ their panes.
   from the [latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest).
   The runtime (`nanosb-runtime`, gvproxy, libkrunfw, exec-agent) is bundled; an
   already installed runtime takes precedence.
-- **Platforms:** macOS arm64 and Linux x86_64. Windows is not supported.
+- **Platforms:** macOS arm64, Linux x86_64 and Windows 11 x64. On Windows the
+  release builds `nanosandbox-desktop-windows-amd64-setup.exe` (per-user NSIS
+  installer, unsigned: SmartScreen asks once); the installer, the bundled
+  runtime's install and update, microVM sandboxes end to end through the
+  desktop core and the installed app's GUI were verified on a Windows 11 x64
+  test machine (2026-12-18; see [`docs/desktop.md`](docs/desktop.md#platforms)).
 - **Build / run from source:**
 
 ```bash

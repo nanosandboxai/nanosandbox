@@ -72,26 +72,27 @@ spawn `nanosb supervise` and never call image verbs, so they are unaffected.
 (the resident agent is up); a consumer should treat their absence as "no exec
 here" rather than retrying. See §3.3.
 
-**On Windows VM sandboxes are not supported yet** (no VM driver), so the helper
-advertises only `lifecycle`, `handles`, `volumes` and `wait`. It omits `exec`,
-`exec_pty`, `fs`, `logs`, `metrics`, `networking`, `ephemeral`, `secrets`,
-`snapshots`, `pause` and `restart`, because no sandbox can be created or run
-there. See §3 for how the verbs behave.
+**On Windows** VM sandboxes run through the WHP driver (`whp.rs`), and the
+helper advertises the same capabilities as on macOS and Linux. Only when the
+driver is unavailable (its support files `krun.dll`, `libkrunfw.dll`,
+`krun-init` are missing, or Windows Hypervisor Platform is off) does it
+advertise just `lifecycle`, `handles` and `wait`, omitting everything that needs
+a sandbox to be created or run. See §3 for how the verbs behave then.
 
 ## 3. Process contract
 
 - The runtime helper binary is **`nanosb-runtime`** (`src/bin/nanosb_runtime.rs`).
   It serves the protocol on a local socket and is the only process a consumer
   needs to speak to. On macOS/Linux the control endpoint is a Unix socket.
-  On Windows (where VM sandboxes are not supported yet) it is a per-user
-  named pipe derived from the same path, and, lacking a VM driver, the helper
+  On Windows it is a per-user named pipe derived from the same path. When
+  the WHP driver is unavailable there, the helper
   serves `volumes/*`, `ping`, `list`, `get`, `remove`, `status`, `wait` and snapshot
   list/remove itself. Verbs that need a VM (`create`, `start`, `restart`,
   `exec*`, `shell`, `attach*`, `pause`/`resume`, `fs/*`, `metrics*`,
   `mount_add`, `snapshot` create/restore/fork) answer `unsupported`. Verbs
   proxied to a sandbox's supervisor (`stop`, `kill`, `drain`, `touch`,
   `modify`, `logs`, `secrets/*`) answer `invalid_state`, since no supervisor
-  can be running.
+  can be running. With the driver, every verb behaves as on macOS and Linux.
 - `nanosb-runtime serve [--socket PATH]` is idempotent. If a live helper
   already accepts connections on the socket, it prints
   `nanosb-runtime: already serving on <path>` and exits 0 without unlinking the
@@ -211,9 +212,14 @@ with no exec channel (no `vsock_socket`) has nothing to wait for.
 the VM boot (replacing a stale file a killed supervisor left, which used to
 make every connect fail with "Connection refused" until the boot ended). A
 socket that a live supervisor answers on is never taken: a second
-supervisor for the same sandbox exits 1 at once ("… is already supervised")
-without writing `state.json`, and a supervisor only ever removes the socket
-file it bound itself (same device and inode). Until
+supervisor for the same sandbox exits 1 at once ("… is already supervised";
+on Windows also when every pipe instance stays busy) without writing
+`state.json`. An endpoint owned by another user (for example a socket file a
+`sudo` run left) is never taken either: the supervisor exits 1 with "the
+control socket is owned by another user". A supervisor only ever removes the
+socket file it bound itself (same device and inode). The boot-time server's
+accept loop is the endpoint's only one: once the start is over it passes
+every connection on to the full server. Until
 the guest agent answers it serves only: `ping`, `status` (`starting`, with
 the boot phases in `state.json`), and `stop` / `kill` / `remove` / `drain`,
 which are acknowledged at once; every other verb answers `invalid_state`
@@ -257,6 +263,15 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   (`ExecClient::probe`), not just for the socket to exist. It records the
   result as `exec_ready` in `state.json`: an additive boolean that older state
   files read as `false`. It also restricts `exec.sock` to mode `0600`.
+- **Supervisor identity.** With `supervisor_pid` the supervisor writes
+  `supervisor_created`, its own process creation stamp (an opaque `u64` from
+  the kernel: `GetProcessTimes` on Windows, `proc_pidinfo` on macOS,
+  `/proc/<pid>/stat` ticks and the boot id on Linux). A client that must act
+  on the recorded pid (the desktop's force stop on Windows) acts only when the
+  live process's stamp is **equal**, so a reused pid is never signalled,
+  whatever the clock did. The field is optional and additive: older files read
+  as absent, it is omitted when unreadable, and the node agent and the shim,
+  which read `state.json` only through `nanosb supervise`, need no change.
 - **Exec channel v2** (epic #288). The agent serves connections concurrently
   (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
   framing, exact bytes, and persistent sessions that survive a disconnect. The

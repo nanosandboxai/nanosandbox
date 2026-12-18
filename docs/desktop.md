@@ -29,7 +29,7 @@ Binding visual spec: `desktop/design/sketches/`; parity screenshots:
 | macOS Apple Silicon (arm64) | Supported. Release artifact: `.dmg` |
 | Linux x86_64 | Supported (WebKitGTK 4.1). Release artifacts: `.deb`, `.AppImage` |
 | Linux arm64, macOS x86_64 | Not built by the release pipeline |
-| Windows | Not supported |
+| Windows 11 x64 | Supported ([Windows](#windows)). Release artifact: `nanosandbox-desktop-windows-amd64-setup.exe` (NSIS, per-user, unsigned). Verified on a Windows 11 x64 test machine: the installer, the bundled runtime's install and update in `$NANOSB_HOME\bin` (`nanosb-desktop --self-check`), microVM sandboxes end to end through the desktop core (create, terminal, skills/MCP Apply, MCP proxy from the guest, kill, remove) and the installed app's GUI, checked interactively (2026-12-18) |
 
 ## Install
 
@@ -41,6 +41,13 @@ Download the installer from the GitHub release (`v<VERSION>`):
 - Linux: `nanosandbox-desktop-linux-amd64.deb` (`sudo apt install ./…deb`) or
   `nanosandbox-desktop-linux-amd64.AppImage` (`chmod +x`, run). `/dev/kvm`
   must be accessible, as for the CLI.
+- Windows 11 x64: `nanosandbox-desktop-windows-amd64-setup.exe` — a per-user
+  installer (no administrator rights; it installs into
+  `%LOCALAPPDATA%\Nanosandbox` and registers under `HKCU`). It downloads and
+  runs Microsoft's WebView2 bootstrapper when WebView2 is missing (Windows 11
+  ships it). The machine needs what the CLI needs: virtualization on in the
+  firmware and the Windows Hypervisor Platform feature (see
+  [`windows.md`](windows.md)).
 
 The app **bundles the runtime** (`nanosb-runtime`, `gvproxy`, `libkrunfw`,
 `exec-agent`) and manages it: it installs or updates it into
@@ -54,11 +61,19 @@ Gatekeeper blocks the first launch of the downloaded app until it is allowed
 in *System Settings → Privacy & Security* (or the quarantine attribute is
 removed with `xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`).
 
+The Windows installer is **not signed** yet (no Authenticode certificate):
+Microsoft Defender SmartScreen shows "Windows protected your PC" for the
+downloaded file; choose *More info → Run anyway*. Check the file against
+`checksums-desktop.sha256` from the same release first.
+
 ## Build and run from source
 
 Requirements: Rust 1.94, Node 22, and on Linux the WebKitGTK stack
 (`libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
-librsvg2-dev libayatana-appindicator3-dev`).
+librsvg2-dev libayatana-appindicator3-dev`). On Windows: Rust 1.100.1 (as the
+Windows backend crates need; `RUSTUP_TOOLCHAIN=1.100.1`), the MSVC build
+tools, WebView2 (part of Windows 11) and Git for Windows (Git Bash runs
+`bundle-sidecars.sh`).
 
 ```bash
 npm --prefix ui ci                        # the linked UI kit (file:../ui) first
@@ -120,8 +135,34 @@ scripts/desktop/bundle-sidecars.sh dist/nanosandbox-runtime-darwin-arm64.tar.gz
 
 # 2. Build the installers (macOS: app,dmg; Linux: deb,appimage).
 APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
-  --config src-tauri/tauri.bundle.conf.json --bundles app,dmg
+  --config src-tauri/tauri.bundle.conf.json --bundles app,dmg -- --profile desktop-release
 ```
+
+On Windows (from Git Bash), the input is the Windows runtime bundle
+`nanosandbox-runtime-windows-amd64.zip` (`scripts/sdk/build-runtime-bundle.ps1`)
+or an installed `%USERPROFILE%\.nanosandbox`, and the installer is NSIS:
+
+```bash
+scripts/desktop/bundle-sidecars.sh dist/nanosandbox-runtime-windows-amd64.zip   # or "$USERPROFILE/.nanosandbox"
+npm --prefix desktop run tauri -- build \
+  --config src-tauri/tauri.bundle.conf.json --bundles nsis -- --profile desktop-release
+# -> target/desktop-release/bundle/nsis/Nanosandbox_<version>_x64-setup.exe
+```
+
+Installer builds use the Cargo profile `desktop-release` (root
+`Cargo.toml`: `release` plus fat LTO and `opt-level = "z"`), passed to cargo
+after `--`; the app binary is then under `target/desktop-release/` (or
+`target/<triple>/desktop-release/`). nanosb-desktop links no libkrun, so it can
+take LTO, which `release` cannot (the CLI links `libkrun.a`). Plain
+`release` builds it about 70 % larger, over the 15 MB budget. The same
+profile serves all three platforms, panics unwind everywhere. The Windows
+exe has its own **22 MB** budget (decided 2026-12-17): on x86_64 MSVC the
+unwind cleanup code and tables cost about 7.8 MB in this binary (19.5 MiB with
+unwinding, 12.1 MiB with `panic = "abort"`), and aborting the whole app on a
+panic was not wanted.
+
+`scripts/desktop/bundle-sidecars.sh --clean` removes the staged files of
+every platform (`desktop/src-tauri/binaries/`, `desktop/src-tauri/runtime/`).
 
 `bundle-sidecars.sh` maps the runtime bundle layout into the app:
 
@@ -133,6 +174,28 @@ APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
 | `guest-bin/exec-agent` | `<resources>/runtime/guest-bin/exec-agent` | `resources` |
 | `entitlements.plist` | `<resources>/runtime/entitlements.plist` | `resources` |
 
+On Windows the runtime keeps its install layout, everything in `bin\`,
+because the helper loads `krun.dll` and `libkrunfw.dll` from its own folder:
+
+| Windows runtime bundle | In the app | Tauri mechanism |
+|---|---|---|
+| `bin\nanosb-runtime.exe` | next to `nanosb-desktop.exe` in `%LOCALAPPDATA%\Nanosandbox` (`nanosb-runtime.exe`) | `externalBin` |
+| `bin\gvproxy.exe` | next to `nanosb-desktop.exe` in `%LOCALAPPDATA%\Nanosandbox` (`gvproxy.exe`) | `externalBin` |
+| `bin\krun.dll`, `bin\libkrunfw.dll`, `bin\krun-init`, `bin\exec-agent`, `bin\libkrunfw.docker-netfilter` (when present) | `<install dir>\runtime\bin\` | `resources` |
+
+The app installs all of them together into `$NANOSB_HOME\bin` (the same
+layout `install.ps1` and the SDKs produce) and always runs the helper from
+there, never the sidecar copy, which has no DLLs beside it. The bundle config
+maps the whole staged `runtime/` folder (`"resources": {"runtime":
+"runtime/"}`), so one config serves every platform: macOS and Linux get
+`runtime/libs/`, `runtime/guest-bin/` and `runtime/entitlements.plist` as
+before, Windows `runtime/bin/`. Its `bundle.windows` section sets the NSIS
+installer: `installMode: currentUser` (no administrator rights),
+`webviewInstallMode: downloadBootstrapper` (silent), the `icons/icon.ico`
+installer icon. There is no Windows signing step: the installer and the app
+are unsigned (a signing identity can be added later through Tauri's
+`bundle.windows.signCommand` / `certificateThumbprint`).
+
 **Signing (macOS).** `desktop/src-tauri/entitlements.plist` (hypervisor +
 `cs.disable-library-validation`, so the hardened-runtime helper can load a
 `libkrunfw` installed by the CLI/SDK) is applied by Tauri to the app
@@ -142,13 +205,22 @@ Resources). The identity comes from `APPLE_SIGNING_IDENTITY`: `-` is ad-hoc
 (dev builds and releases without secrets), anything else a Developer ID with
 hardened runtime and secure timestamp.
 
-**Release** (`.github/workflows/release.yml`, jobs `build-desktop-macos` and
-`build-desktop-linux`, on every `v*` tag): consumes the runtime bundles built
-by the same workflow, stages them, builds the installers, gates the app binary
-at 15 MB, and attaches `nanosandbox-desktop-darwin-arm64.dmg`,
-`nanosandbox-desktop-linux-amd64.deb` and
-`nanosandbox-desktop-linux-amd64.AppImage` to the release (with their own
-`checksums-desktop.sha256`). The installers are attached by a separate
+**Release** (`.github/workflows/release.yml`, jobs `build-desktop-macos`,
+`build-desktop-linux` and `build-desktop-windows`, on every `v*` tag):
+consumes the runtime bundles built by the same workflow (Windows: the
+`nanosandbox-runtime-windows-amd64.zip` in `build-windows`'
+`release-windows-amd64` artifact), stages them, builds the installers, gates
+the app binary at 15 MB (Windows: 22 MB, see above; installer over 40 MB: a
+warning), and attaches
+`nanosandbox-desktop-darwin-arm64.dmg`,
+`nanosandbox-desktop-linux-amd64.deb`,
+`nanosandbox-desktop-linux-amd64.AppImage` and
+`nanosandbox-desktop-windows-amd64-setup.exe` to the release (with their own
+`checksums-desktop.sha256`). CI's `desktop-windows` job (`ci.yml`) runs the
+desktop core tests and clippy on Windows (with `HOME`, `USERPROFILE` and
+`NANOSB_HOME` pointed at a temp dir, failing if the real
+`%USERPROFILE%\.nanosandbox` changes), the UI kit and frontend tests, the
+Playwright Chromium project, and an NSIS build with a stub runtime. The installers are attached by a separate
 `publish-desktop` job that runs only after `publish` succeeded, so a failing
 desktop build never blocks the CLI, SDK and runtime release. They are
 **best-effort until a release dry run has exercised these jobs**: a release
@@ -232,8 +304,9 @@ version):
   Meanwhile a helper the app starts (at launch, or after one died) is the
   one installed in `$NANOSB_HOME/bin`, never the newer bundled one beside the
   older files.
-  An explicit **Restart runtime** installs it at once (renames never disturb
-  running processes) and then starts the helper from `$NANOSB_HOME/bin`.
+  An explicit **Restart runtime** waits the same way (it restarts the helper
+  installed in `$NANOSB_HOME/bin`); once no sandbox runs it installs the
+  update and starts the new helper from `$NANOSB_HOME/bin`.
   There must be room on the disk for the files plus 64 MB. When an install
   fails (a full disk, a copy error) nothing is left changed, and the app
   starts the helper already installed in `$NANOSB_HOME/bin` — it matches the
@@ -247,19 +320,32 @@ version):
   commit removes it with the `.prev` copies and any `.<name>.staging-<pid>`
   temp file a cut-short copy left. A leftover marker or `.prev` file at
   launch means an install was interrupted (a crash, a forced quit): the app
-  finishes it (whatever the versions or running sandboxes — the set is mixed
-  already), or puts the `.prev` files back when it cannot (no room, a build
-  without a bundle). It finishes only an install of its own bundled version:
-  a marker naming another version (an older app launched after a newer one
-  crashed mid-update, or the reverse) is undone first — the `.prev` files go
-  back — and then the usual version comparison decides. One narrow case
-  stays mixed: a crash midway through the commit that follows a successful
-  start (some `.prev` copies already deleted, the marker still there) of
-  another app version. Undoing it puts back only the `.prev` copies that
-  remain; **Repair installation** makes the set whole again.
-- same version, or an installed runtime **newer** than the bundle, or a
-  bundle whose version cannot be read: only **missing** files are copied; the
-  installed runtime wins.
+  finishes it (whatever the versions or running sandboxes — the set on disk
+  is mixed already, finishing is the way back to a whole set, and the swap
+  lock keeps new starts out meanwhile; the one exception to "never while a
+  sandbox runs"), or puts the `.prev` files back when it cannot (no room, a
+  build without a bundle). It finishes only an install of its own bundled
+  version: a marker naming another version (an older app launched after a
+  newer one crashed mid-update, or the reverse) is undone first — the
+  `.prev` files go back — and then the usual version comparison decides. A
+  commit first marks the marker `committed`; a commit cut short (some `.prev`
+  copies already deleted) is then finished at the next launch, never rolled
+  back, so no mix of old and new files is put back.
+- **The new helper must answer.** Only a helper started after the install
+  commits it: a helper found running predates the new files, whatever
+  version it reports. The app restarts its own helper for it right away,
+  the older-helper way (holding `helper.spawn.lock`, counting sandboxes
+  again, starting the new helper at once). A helper another tool started
+  keeps serving: the update is shown as outdated (Restart runtime, which
+  asks first, applies it), the `.prev` files stay, and "The runtime update
+  is installed. It takes effect when the runtime restarts" is said once.
+- same version: only **missing** files are copied. An installed runtime
+  **newer** than the bundle, one that does not report its version, or a
+  bundle whose version cannot be read: nothing is copied (a file from
+  another version beside them would make a mixed set, e.g. the netfilter
+  marker beside a `libkrunfw` without the overlay); the installed runtime
+  wins. With no helper installed, the bundle's set is installed whatever its
+  version.
 - an installed helper that does not report its version is replaced only if
   the app staged it itself (`$NANOSB_HOME/desktop/runtime-files.json` lists
   every file the app wrote); otherwise it is left alone and a notification
@@ -267,6 +353,45 @@ version):
   is a symbolic link (e.g. to your own build) is never renamed or replaced,
   not even by a repair; nothing is updated beside it and a notification says
   so.
+
+**How the files land.** One install at a time per `$NANOSB_HOME`
+(`desktop/runtime-install.lock`, also held by commit and rollback; when
+another process holds it for over 2 s, a launch tries again at the next
+check and `--self-check` fails). Every file is first copied to a
+`.<name>.staging-<pid>` temp file beside it (owner-writable, so a read-only
+source works) and flushed to disk. Then, holding `helper.spawn.lock` (no
+app instance spawns a helper meanwhile) and on Windows the runtime swap
+lock (`$NANOSB_HOME\bin\runtime.swap.lock`, see [Windows](#windows)),
+and after counting the running sandboxes again, the files are swapped in
+one short burst: each installed file is renamed to `.prev`, then the temp
+file moves into place by `nanosb_platform::fs::replace_file` (`rename(2)`
+plus a directory `fsync` on macOS and Linux, `MoveFileExW` on Windows),
+the helper last. The burst ends with the set stamp
+`$NANOSB_HOME/desktop/runtime-set.json` (size and sha256 of every file of
+the set); while the installed helper is the one recorded there, any other
+file of the set that differs is a mixed set, a blocking runtime-file
+problem with **Repair installation** as its fix. A helper replaced by
+another installer (install script, SDK provisioner) makes the stamp moot.
+
+**Self-check without a window.** `nanosb-desktop --self-check [<report
+file>]` (the flag anywhere; `--self-check=<x>` is refused) runs the
+launch's runtime steps and exits: install or update the bundled runtime
+into `$NANOSB_HOME`, start the installed helper (pre-flight included), then
+check that the app carries a complete bundle (every required file), that
+every bundled file is installed and identical, that a helper answers a new
+`hello`, that a helper it started runs from `$NANOSB_HOME/bin`, and that no
+runtime file, mixed set or machine check blocks a sandbox. It never stops
+a helper it did not start (no older-helper replacement either): an update
+installed under one waits for that helper's restart. At the end the
+helper it started is stopped only by the quit rule (R1); where other
+clients cannot be counted (Windows, Linux) it is left running and its pid
+is in the report. It prints a JSON report (also written to `<report file>`:
+a Windows release build has no console, so run it with `start /wait` or
+`Start-Process -Wait` to get the exit status) and exits 0 when every check
+passes, 1 when one fails, 2 for bad arguments, 3 when the report file
+cannot be written, 4 when the update is installed but a helper from before
+it still serves, 101 on a crash. Installers and test machines use it with
+a scratch `NANOSB_HOME` (`desktop/src-tauri/src/self_check.rs`).
 
 Every copied file has the macOS quarantine flag (`com.apple.quarantine`)
 removed, so Gatekeeper does not refuse a helper or `libkrunfw` copied out of
@@ -291,7 +416,7 @@ host look for it:
 
 | File | Where | Needed by |
 |------|-------|-----------|
-| exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); must be an ELF executable | interactive sandboxes only |
+| exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); Windows: else `exec-agent` beside the helper, in `$NANOSB_HOME\bin` where the app installs it (the host looks there too when it creates a sandbox); must be an ELF executable | interactive sandboxes only |
 | runtime program | the `nanosb-runtime` the helper runs from (the host also runs it as each sandbox's supervisor; a bare name on `PATH` is not checked); must be an executable file — a dev build whose `target/` was cleaned under a running helper loses it | every sandbox: "The runtime program is missing (<path>)." |
 | `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in the runtime's firmware folder — `$NANOSB_HOME/libs`, or `~/.nanosandbox/libs` when only that one holds it (or `NANOSB_HOME` is not an existing absolute folder); the one folder the VM's macOS Seatbelt profile may read — then the system library folders; must start like a Mach-O/ELF library | every sandbox |
 | `gvproxy` | in the runtime's order: an executable one on `PATH`, else the first that exists in `$NANOSB_HOME/bin`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders; the one found must be executable | optional: without it sandboxes start with simpler (TSI) networking and may clash on ports — a **warning** |
@@ -381,7 +506,9 @@ pid with the same command line; the supervisor still `__supervise
 <sandbox>`) gets `SIGKILL`. A state that still says the sandbox runs (same
 supervisor, same start, checked again right before the write) is then
 recorded `stopped` (exit code 137), and the socket removed if nothing
-answers on it. A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
+answers on it. (Windows has no command lines: the supervisor must be proven
+by a held connection to its own control pipe instead; see
+[Windows](#windows).) A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
 the project work and creates the sandbox again; Remove saves and removes),
 with one notification: "claude-2cc52af2 stopped answering, so it was stopped
 by force." When no live process is the sandbox's, nothing is signalled and
@@ -490,6 +617,127 @@ the Workspace drawer) needs the helper's `fs_write_relay` capability (a 0.3.0
 helper drops the upload's data frames, so every upload through it would hang):
 without it the Upload buttons are disabled with that reason as their tooltip,
 and the commands refuse with `Unsupported`.
+
+### Windows
+
+The Rust core runs on Windows 11 x64 with the same behaviour; only the OS
+calls differ, all through `nanosb-platform` (no `libc` or `std::os::unix`
+outside `#[cfg(unix)]`):
+
+- **Helper and supervisors** are reached over named pipes
+  (`nanosb_platform::local`; the `helper.sock` / `control.sock` paths are
+  marker files). There is no Unix-socket path limit. "The socket exists" is a
+  connect: a marker with no pipe behind it is stale. The helper's pid comes
+  from `GetNamedPipeServerProcessId` (the pipe server's user is checked
+  first); other clients cannot be counted, so on quit the helper is left
+  running.
+- **Process control**: the helper is started detached (no console, out of
+  the app's job); Stop ends it with `TerminateProcess` (it has no stop
+  event); the connection that named its pid is held until the stop is over,
+  and the kill is sent only while the helper still holds its end. A wedged
+  sandbox is stopped through its supervisor's stop event, then
+  `TerminateProcess`, only on a process handle
+  (`nanosb_platform::process::ProcessHandle`; while held, the pid cannot be
+  reused) opened on a proven supervisor. It is proven either by a held
+  connection to that sandbox's own control pipe whose server pid is the one
+  `state.json` records, or by its creation stamp being **equal** to the
+  `supervisor_created` the supervisor recorded from its own process (the
+  kernel's creation record, so clock changes cannot matter). A different
+  stamp, or a creation time after the run's `started_at`, means the pid was
+  reused: the stop is recorded and nothing signalled, so a crashed sandbox
+  stays removable. A creation time *before* `started_at` proves nothing (the
+  clock may have stepped back), so a sandbox whose supervisor recorded no
+  stamp (an older runtime) relies on the pipe alone. Only "no such process"
+  counts as exited; a runtime process the app may not open (one started from
+  an administrator window) is refused with a message saying so. The exit is
+  confirmed on the handle before `stopped` is recorded; a closed connection
+  is not an exit. The process table's image name is never proof. The VM and
+  `gvproxy.exe` are never signalled by pid: they sit in the supervisor's
+  kill-on-close jobs and end with it. When nothing decides, a process
+  running the runtime's image is refused ("could not make sure which
+  process runs it") and any other is a reused pid. Probes of a pipe wait at most 250 ms (a busy pipe is a
+  served one), never the platform connect's 5 s.
+- **Files**: no modes; files and folders the stores create are restricted to
+  the user (`restrict_to_user`, a no-op inside the profile, whose ACL already
+  does that). Atomic writes replace with `MoveFileExW` (retried while a reader
+  holds the target) and skip the directory fsync. The vault's folder is
+  restricted at every open, and refused when it is a link (as every store
+  refuses a linked `desktop` folder, see [Secret store](#secret-store); the
+  check is repeated after restricting, so a junction planted in between is
+  still refused); every folder the helper log creates is
+  restricted. Files the app reads from a guest-writable folder (upload, the
+  untracked-file preview) are opened with `open_nofollow`, which refuses
+  links, junctions and other name surrogates. The vault's lock is
+  `LockFileEx`. A sandbox folder's fingerprint uses the folder's file id
+  (`FileIdInfo`, through `nanosb_platform::fs::path_file_id`) in place of the
+  inode, with its birth time and `started_at`.
+- **Home and paths**: the home folder is the profile (`USERPROFILE`); project
+  paths are `C:\…`, `C:/…`, `\\server\share…`, `~`, `~\…` or `~/…` ("Use a
+  full path (starting with a drive letter, \\ or ~)"); on macOS and Linux
+  they stay `/…`, `~` or `~/…`.
+- **Pre-flight**: no entitlement or exec bits. The machine checks of
+  `nanosb doctor` run once per app run with the runtime files (Windows 11,
+  x64, firmware virtualization, Windows Hypervisor Platform, a WHP
+  partition as this user); a failure stops New sandbox, with its own fix.
+  The runtime files are `krun.dll`, `libkrunfw.dll`, `krun-init` and
+  `gvproxy.exe` beside the helper that runs (`NANOSB_DEPS_DIR` when set;
+  `$NANOSB_HOME\bin` while no helper is known) and the exec agent there or
+  in the guest-bin folder; a missing `gvproxy.exe` blocks (every networked
+  sandbox needs it). The helper version check runs without a console
+  window.
+- **Bundled runtime**: sidecars `nanosb-runtime.exe` and `gvproxy.exe`, the
+  other files under the resources' `runtime\bin\`, all installed into
+  `$NANOSB_HOME\bin` at every launch by the same rules as on macOS and Linux
+  (bundle newer: replace what differs, keep `.prev` until the new helper
+  answers, roll back if it never does; otherwise only missing files; never
+  while a sandbox runs). The bundled helper is never started from the app's
+  folder (its support files are not beside it there): the app always starts
+  the one installed in `$NANOSB_HOME\bin`, so an app update (the NSIS
+  installer replacing `%LOCALAPPDATA%\Nanosandbox`) never touches a running
+  helper. Only the support files of the allow-list are installed
+  (`krun.dll`, `libkrunfw.dll`, `krun-init`, `exec-agent`, the netfilter
+  marker when present). A running program's image or a loaded DLL can be
+  renamed but not overwritten or deleted, so in the swap burst each
+  installed file is renamed to `<name>.prev` and the new one then lands by
+  `nanosb_platform::fs::replace_file` (`MoveFileExW`, write-through,
+  retried for about a second while a reader holds it); processes using the
+  old files keep working. The app never stops a helper to free files: an
+  old helper keeps serving from its renamed image until it is restarted
+  (see "The new helper must answer" above). **Runtime swap lock:** a sandbox
+  start holds `$NANOSB_HOME\bin\runtime.swap.lock` shared
+  (`nanosb_platform::sys::lock_shared`, in the runtime's WHP driver
+  `whp.rs`) from before it reads the support files until its boot process
+  is ready and gvproxy runs; the swap burst holds it exclusive. A start
+  during a swap waits for it and gets the new set; an install waits for a
+  start in progress. A supervisor takes the same lock shared as soon as it
+  starts (`runtime::runtime::hold_support_files`, before it binds its
+  control socket) and keeps it until its first VM start has read the
+  files, so a burst also waits for a supervisor that exists but does not
+  yet show up as running. So a CLI, TUI or SDK whose helper starts a sandbox
+  during an update never gets half of each set. A runtime from before this
+  lock does not take it and cannot be protected: the burst keeps its window
+  to a few renames, and the set stamp reports a mixed set left on disk. A
+  `.prev` still in use at commit (a supervisor loaded it) is moved aside
+  under a staging name, as is a new helper still running when an update is
+  rolled back; the next install removes them once nothing uses them. The
+  `--version` probe gets 15 s on Windows (a first run is often held up by
+  an anti-malware scan) and a run cut off by the timeout is not cached.
+- **API keys from the shell**: there is no login shell to ask; a GUI app gets
+  the user's full environment, so the import reads the app's own. A command
+  run with a time limit sits in a kill-on-close Job Object, so whatever it
+  started ends with it.
+- **MCP import**: Claude Desktop's config is
+  `%APPDATA%\Claude\claude_desktop_config.json`; Cursor and Codex sit under
+  the profile as on macOS.
+- **git / gh** run without a console window; `gh.exe` is looked up on `PATH`.
+
+The Windows test runs set `HOME`, `USERPROFILE` and `NANOSB_HOME` to a
+scratch folder (the tests themselves do not enforce it; `%APPDATA%` is only
+read, for the MCP import list). Unix-only tests (modes, FIFOs, shell
+scripts, `lsof`) are `#[cfg(unix)]`; the link-refusal tests have Windows
+variants with junctions (no privilege needed) and file symlinks where the
+user may create them, and the helper spawn has Windows variants with `.cmd`
+stand-ins.
 
 ### Data paths
 
@@ -641,6 +889,23 @@ with our own window controls at its left end. Per platform:
   y 15, centred in the 42 px bar); the WebView draws no dots there and
   keeps their 60 px empty (`window_native_controls` → `nsb-window-controls`
   `native`).
+
+On **Windows** (sketch 1g) the window has no system title bar either
+(`decorations: false`), and the app draws Windows caption buttons at the
+bar's **right** end instead of the dots at its left (the separator goes with
+them): Minimize, Maximize and Close, each 46 px wide and as tall as the bar,
+with 10 px glyphs of 1 px stroke (`nsb-window-controls` `win`, chosen by
+`isWindows()` in `keymap.ts`; the bar `nsb-titlebar` places them). Hover
+lightens the button (`rgba(255,255,255,.08)`) and its glyph; Close hovers
+`#c42b1c` with a white glyph; pressed is a little darker; an unfocused window
+dims the glyphs. While the window is maximised Maximize is **Restore down**
+(its glyph and title): the state is read with `isMaximized` and kept current
+by `onResized` (`watchMaximized` in `window.ts`; both are covered by
+`core:default`, no extra permission). Maximize / Restore is `window_zoom`
+(toggle maximised), Minimize and Close are the window API's. Empty bar space
+drags the window and a double-click there maximises / restores. There is no
+Snap Layouts flyout over Maximize (that needs the system's own caption);
+Win+Arrow and edge snapping work as usual.
 
 On Linux the controls are the WebView's three 12 px dots in macOS order: close, minimise, zoom. They
 are grey while the window is focused, take the traffic-light colours and their
@@ -2150,6 +2415,21 @@ plain file. The app never asks for a password or shows a system prompt for it.
   `O_EXCL | O_NOFOLLOW` (a stale one is removed first). A damaged key file is
   reported (with Reset) even before the first vault exists. Decrypted buffers and the map's
   strings are wiped (`zeroize`) when dropped.
+- **The data folder must be a real folder.** `$NANOSB_HOME/desktop` (the
+  vault, `settings.json`, `workspace.json`, `recent.json` and every other
+  store under it) is refused when it is a link (a symlink; on Windows also a
+  junction), on every platform. Every store checks the folder by its path
+  (`persist::refuse_linked_desktop`, `check_desktop_dir`) before it reads or
+  writes, so nothing is read, created, restricted or written through it: at
+  launch the settings and the workspace start empty, settings are read-only,
+  and the reason is shown once. The message says what to do: "… is a link.
+  The app keeps its data only in a real folder: replace the link with the
+  folder it points to (move that folder to …), or point NANOSB_HOME at a
+  folder whose `desktop` folder is a real folder." Only `desktop` itself is
+  checked: a `$NANOSB_HOME` that is a link is fine. This is new on macOS and
+  Linux too, where earlier versions followed such a link (a `desktop` folder
+  kept in a dotfiles or synced folder through a symlink must be moved back
+  into place).
 - **Failures are never an empty store.** A truncated or changed vault, a vault
   written by a newer app, or a missing or wrong key file makes every read and
   write fail with the reason (no value in it): Settings → Provider keys shows
@@ -3415,6 +3695,11 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | ⌘M | Ctrl+Shift+M | Minimise the window |
 | ⌃⌘F | Ctrl+Shift+F | Full screen on / off |
 
+On **Windows** the defaults are Linux's (Ctrl+Shift, shown as `Ctrl+Shift+…`) except
+**F11** for full screen and no default for minimise (the system's Win+Down
+minimises; a key can still be set in Settings → Keyboard shortcuts): an action's
+optional `windows` column in `keymap.ts` falls back to its Linux one.
+
 On macOS Ctrl stays with the terminal, and ⌘M / ⌃⌘F are the app menu's
 items, not page keys. On Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
@@ -3485,9 +3770,11 @@ A budget is only marked met when it was measured.
 
 | Metric | Budget | Measured | Status |
 |---|---|---|---|
-| App binary `nanosb-desktop` (release, frontend embedded, stripped) | ≤ 15 MB | 12,887,520 B (12.3 MiB), macOS arm64 (`--features tauri/custom-protocol`, as `tauri build` builds it; 12,826,240 B as signed in the `.app`) | **Met** (macOS). Linux x86_64 is gated in CI (`desktop-frontend` job) |
+| App binary `nanosb-desktop` (profile `desktop-release`, frontend embedded, stripped) | ≤ 15 MB | macOS arm64, 2026-12-17: **13,857,552 B (13.2 MiB)** (`cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol`, as `tauri build` builds it); the plain `release` profile gives 23,648,016 B (22.6 MiB). (2026-12-08: 12,887,520 B with `release`, before the app grew) | **Met** (macOS). Linux x86_64 is gated in CI (`desktop-frontend` job), not measured locally |
 | Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
 | Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
+| App binary `nanosb-desktop.exe`, Windows x64 (profile `desktop-release`, frontend embedded) | ≤ 22 MB (Windows budget: MSVC unwind code) | **20,492,288 B (19.5 MiB)**, 2026-12-17 on the Windows 11 test VM (`tauri build --bundles nsis -- --profile desktop-release`); `release`: 25,669,632 B | **Met** |
+| Installer, Windows x64 NSIS `-setup.exe` incl. runtime | ≤ 40 MB | 22,709,518 B (21.7 MiB), runtime from a 0.3.0 Windows install zip | **Met** |
 | Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | 4 live panes on 4 `alpine:latest` sandboxes, 30 s idle, release binary with the frontend embedded: app process **96.3 MB** RSS. WebKit's helper processes for the window add WebContent 77.9 MB, GPU 30.6 MB, Networking 9.5 MB (214 MB in all) | **Met for the app process**; not met if the WebKit processes are counted |
 | Cold start to interactive shell (runtime up) | ≤ 400 ms | launch → first output of a restored pane: **557–714 ms** warm (5 runs; all 4 panes 593–739 ms), 2151 ms on the very first launch of a fresh binary. Launch → first `app_bootstrap` IPC alone: 414–497 ms warm. Release binary, helper already running, 4 panes restored from `workspace.json` (`NANOSB_DESKTOP_TIMING=1`) | **Not met** |
 | Keystroke echo p95 | ≤ 5 ms | live, keystroke → its echo at the end of the app's Rust path (`exec_pty` → `PtyReader` → `Bridge`), 200 keys: p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms (p95 was 11.0 ms before the bridge flushed quiet output at once). The WebView's render is not included | **Met** for the core path; WebView half not measured |

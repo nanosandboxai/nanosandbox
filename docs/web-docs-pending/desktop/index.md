@@ -27,7 +27,7 @@ rebuilds the grid and reattaches every pane whose sandbox still runs.
 | macOS Apple Silicon (arm64) | Supported — `.dmg` |
 | Linux x86_64 (KVM) | Supported — `.deb`, `.AppImage` |
 | Linux arm64, macOS Intel | No release build |
-| Windows | Not supported |
+| Windows 11 x64 | Supported — per-user `-setup.exe` (unsigned) |
 
 ## Install
 
@@ -40,6 +40,11 @@ Download from the [latest release](https://github.com/nanosandboxai/nanosandbox/
   (`sudo apt install ./nanosandbox-desktop-linux-amd64.deb`) or
   `nanosandbox-desktop-linux-amd64.AppImage` (`chmod +x` it and run it). Your
   user needs access to `/dev/kvm`, as for the CLI.
+- **Windows 11 x64:** `nanosandbox-desktop-windows-amd64-setup.exe`,
+  a per-user installer (no administrator rights). It is not signed yet, so
+  SmartScreen shows "Windows protected your PC": choose *More info → Run
+  anyway* after checking the file against `checksums-desktop.sha256`. Windows
+  Hypervisor Platform must be on, as for the CLI.
 
 The runtime (`nanosb-runtime`, gvproxy, libkrunfw and the guest exec agent) is
 **bundled**, and the app manages it — no separate install step. On every
@@ -84,7 +89,6 @@ a helper that could not listen there.
 
 ## Known limitations
 
-- Not yet live-verified end to end on a microVM.
 - Terminal output can mangle a multi-byte character split across two reads
   inside the guest (a guest exec-agent fix is planned).
 - On macOS, apps started from Finder or the Dock do not see variables exported

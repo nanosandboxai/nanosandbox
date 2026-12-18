@@ -30,7 +30,9 @@ place to see and clean up everything the runtime owns.
 
 ### Non-goals (v1)
 
-- Windows: not supported (runtime is macOS + Linux only).
+- ~~Windows: not supported (runtime is macOS + Linux only).~~ **Superseded** by
+  [`2026-12-16-desktop-windows-design.md`](2026-12-16-desktop-windows-design.md):
+  the desktop app now supports Windows 11 x64.
 - Cloud sandboxes (protocol has `SandboxClient::cloud`; UI for it is later).
 - A visual `sandbox.yml` editor beyond a "New sandbox from file" import.
 - Replacing the TUI. Both front ends ship.

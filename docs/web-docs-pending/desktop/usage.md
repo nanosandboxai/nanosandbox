@@ -536,6 +536,14 @@ Changing a value changes it for every sandbox that uses it, from its next
 recreate. Deleting an entry that sandboxes use asks first and names them.
 Provider keys stay in Settings → Provider keys.
 
+The app keeps its data, the encrypted secret store included, in
+`$NANOSB_HOME/desktop` (by default `~/.nanosandbox/desktop`). That folder must
+be a real folder: if it is a link (a symlink, or a junction on Windows), the
+app neither reads nor saves anything there and says so at launch. To fix it,
+move the folder the link points to into its place (replacing the link), or
+point `NANOSB_HOME` at a folder whose `desktop` folder is a real folder.
+`NANOSB_HOME` itself may be a link.
+
 ## Environment
 
 The **Environment** page (the braces icon in the rail, after Secrets) is the

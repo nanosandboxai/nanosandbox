@@ -617,6 +617,30 @@ protocol frame changes.
 `true` once the in-guest exec agent answered a handshake on `exec.sock`. This
 field is additive, and readers that don't know it must ignore it.
 
+Next to `supervisor_pid`, `state.json` may carry `supervisor_created`, an
+optional unsigned 64-bit integer: the supervisor process's own creation
+stamp, which it reads from the kernel at start. The encoding is fixed; a
+different encoding would need a new field name:
+
+- **Windows:** the `GetProcessTimes` creation FILETIME (100 ns ticks since
+  1601-01-01 UTC) as `(dwHighDateTime << 32) | dwLowDateTime`.
+- **macOS:** `pbi_start_tvsec * 1_000_000 + pbi_start_tvusec` from
+  `proc_pidinfo(PROC_PIDTBSDINFO)`.
+- **Linux:** FNV-1a 64 (offset basis `0xcbf29ce484222325`, prime
+  `0x100000001b3`) over the bytes of the trimmed text of
+  `/proc/sys/kernel/random/boot_id`, followed by the process's `starttime`
+  (`/proc/<pid>/stat` field 22, clock ticks since boot) as 8 little-endian
+  bytes. When the boot id cannot be read there is no stamp and the field is
+  omitted.
+
+Compare it only for equality with the same stamp read from a live process
+(`nanosb_platform::process::ProcessHandle::creation_stamp`): equal means that
+pid is still this supervisor, different means the pid was reused. Clock
+changes do not affect it. A reader that cannot read a stamp (or finds none in
+the file) must not treat that as a mismatch. It is omitted when it could not
+be read, and files written before it existed read as absent; it is a file
+field only.
+
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
 ack), the last with `eof: true`.
