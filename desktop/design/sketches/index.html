@@ -31,6 +31,17 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .sk-stage{padding:16px 20px 40px;display:flex;justify-content:center}
 .screen{display:none} .screen.on{display:block}
 
+/* Windows caption buttons (1g): 46 x 38 px, glyphs 10 px, 1 px stroke, at the bar's right end. */
+.win[data-os=windows] .titlebar{padding-right:0}
+.caps{display:flex;align-self:stretch;margin-left:12px}
+.caps span{width:46px;display:grid;place-items:center;color:var(--text-subtle)}
+.caps span svg{width:10px;height:10px;stroke:currentColor;fill:none;stroke-width:1}
+.caps span.h{background:rgba(255,255,255,.08);color:var(--text)}
+.caps span.x.h{background:#c42b1c;color:#fff}
+.caps.dim span{color:var(--text-muted);opacity:.6}
+.capdemo{display:flex;gap:28px;align-items:flex-start;justify-content:center;margin:26px 0 0;color:var(--text-muted);font-size:12px}
+.capdemo .bar{display:flex;height:38px;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--bg-header)}
+.capdemo figure{margin:0;display:flex;flex-direction:column;gap:6px;align-items:center}
 /* Window */
 .win{width:1180px;max-width:100%;height:720px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:grid;grid-template-rows:38px 1fr 24px;box-shadow:0 30px 80px rgba(0,0,0,.55);position:relative}
 .titlebar{display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--border-subtle);background:var(--bg-header)}
@@ -423,6 +434,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="ws-agent">1d · Agent starting</button>
   <button data-s="ws-stop">1e · Stopping, restarting</button>
   <button data-s="ws-conv">1f · Conversations</button>
+  <button data-s="win-title">1g · Windows title bar</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="sb-busy">2a · Row action in flight</button>
   <button data-s="sb-bulk">2b · Bulk delete</button>
@@ -551,6 +563,30 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     </span>
   </footer>
 </template>
+
+<!-- 1g WINDOWS TITLE BAR -->
+<section class="screen" id="win-title" data-note="Windows (decision D2): the window has no system title bar (decorations: false, as on Linux), so the app draws Windows caption buttons at the bar's right end instead of the dots at its left: Minimize, Maximize (Restore down while maximized) and Close, each 46 x 38 px with a 10 px 1 px glyph, as in Windows 11. Hover: a light fill; Close hovers red (#c42b1c) with a white glyph; pressed is a little darker. Unfocused window: glyphs dimmed. The bar's empty space drags the window; a double-click on it maximizes and restores; Win+Up/Down/Left/Right and dragging to a screen edge snap as usual. No Snap Layouts flyout over Maximize (that needs the system caption). Minimize and full screen, which macOS puts in its menu, are keys here: Win+Down and F11. Shortcuts show Ctrl+Shift where macOS shows ⌘. The command bar keeps its place in the middle; the space the dots took on the left goes to the bar.">
+<div class="win" data-rail="ws" data-os="windows">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main" style="display:grid;place-items:center">
+      <div style="text-align:center;color:var(--text-muted);font-size:12.5px;max-width:520px">
+        <div style="color:var(--text);font-size:14px;margin-bottom:6px">Caption button states</div>
+        <div class="capdemo">
+          <figure><div class="bar"><span class="caps"><span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span></div><figcaption>Normal</figcaption></figure>
+          <figure><div class="bar"><span class="caps"><span title="Minimize" class="h"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span></div><figcaption>Hover · Minimize</figcaption></figure>
+          <figure><div class="bar"><span class="caps"><span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x h" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span></div><figcaption>Hover · Close</figcaption></figure>
+        </div>
+        <div class="capdemo">
+          <figure><div class="bar"><span class="caps"><span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Restore down"><svg viewBox="0 0 10 10"><rect x=".5" y="2.5" width="7" height="7"/><path d="M2.5 2.5V.5h7v7h-2"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span></div><figcaption>Maximized · Restore down</figcaption></figure>
+          <figure><div class="bar"><span class="caps dim"><span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></span></div><figcaption>Window not focused</figcaption></figure>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
 
 <!-- 1 WORKSPACE · TABS (default) -->
 <section class="screen on" id="tabs" data-note="Window controls: the three dots at the bar's left end are drawn for Linux; on macOS the window's own traffic lights sit in their place (same size and spacing), so zoom, Fill, tiling and full screen are the system's. Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and the Layout menu) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; the x on hover hides a pane. The sandbox panel on the right (variant C of panel-variants.html) follows the focused pane: a summary card (status, name, model, uptime, More menu with Restart, Stop, Kill, Open in Sandboxes, Copy name; project and branch; CPU and RAM meters; Env, MCP and Snapshots counts that open sheets), the changed files (git status of its clone with +/− counts; a click shows the file's first 40 diff lines inline, a second hides them) and a fixed actions bar (Diff, Upload, Env, Shell; icons only with tooltips under 300 px). The splitter between the panes and the panel drags it from 260 to 560 px (at most half the Workspace; ←/→ and Home/End when focused; double-click resets to 340; the width is remembered). No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
@@ -2483,6 +2519,7 @@ Helper log: Error: hv_vm_create failed (Hypervisor.framework busy)</pre></div>
 const tpl = id => document.getElementById(id).content.cloneNode(true);
 document.querySelectorAll('.win').forEach(w=>{
   w.querySelector('[slot=title]').replaceWith(tpl('tpl-title'));
+  if(w.dataset.os==='windows'){ const t=w.querySelector('.titlebar'); t.querySelector('.lights').remove(); const c=document.createElement('div'); c.className='caps'; c.innerHTML='<span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span>'; t.appendChild(c); }
   const r = tpl('tpl-rail'); r.querySelectorAll('a').forEach(a=>{ if(a.dataset.k===w.dataset.rail) a.classList.add('on'); });
   w.querySelector('[slot=rail]').replaceWith(r);
   w.querySelector('[slot=status]').replaceWith(tpl('tpl-status'));

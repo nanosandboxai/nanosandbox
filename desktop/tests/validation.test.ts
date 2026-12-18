@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
 import { entryNameError, validVariable } from "../src/env-vars";
-import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, projectError, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -31,7 +31,9 @@ function rule(field: string): FieldRules {
     case "secret_value":
       return RULES.secretValue;
     case "project":
-      return RULES.project;
+      return { ...RULES.project, validate: (v: string) => projectError(v, false) };
+    case "project_windows":
+      return { ...RULES.project, validate: (v: string) => projectError(v, true) };
     case "entry_name":
       return RULES.entryName;
     case "entry_variable":

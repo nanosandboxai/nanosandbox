@@ -3,7 +3,7 @@
 // toolbar's two states next to Variant A of toolbar-variants.html. The
 // Settings sections are captured by e2e/settings.spec.ts.
 import { expect, test, type Page } from "@playwright/test";
-import { openScreen } from "./support/app";
+import { forceWindows, openScreen } from "./support/app";
 import type { StubScreen } from "./support/ipc-stub";
 
 /** Screenshot sketch screen `id` as the README describes: nav/note hidden, no frame; `section` picks a Settings section. */
@@ -158,6 +158,28 @@ test.describe("parity", () => {
   test("parity_toolbar_sketches", async ({ page }) => {
     await toolbarSketch(page, 0, "toolbar-default-sketch.png");
     await toolbarSketch(page, 1, "toolbar-menu-sketch.png");
+  });
+
+  // Sketch 1g · Windows title bar: the 42 px bar with the caption buttons at its right end,
+  // sketch (`#win-title`, its window's top strip) and app (platform forced to Windows).
+  test("parity_win_title_app", async ({ page }) => {
+    await forceWindows(page);
+    await page.setViewportSize({ width: 1180, height: 300 });
+    await openScreen(page, "ws");
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: "design/parity/win-title-app.png", clip: { x: 0, y: 0, width: 1180, height: 42 } });
+  });
+
+  test("parity_win_title_sketch", async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "win-title"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({
+      content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}.win{border:0!important;border-radius:0!important;box-shadow:none!important}"
+    });
+    await page.waitForTimeout(600);
+    const win = page.locator(".screen.on .win");
+    const box = (await win.boundingBox())!;
+    await page.screenshot({ path: "design/parity/win-title-sketch.png", clip: { x: box.x, y: box.y, width: box.width, height: 42 } });
   });
 
   // The Workspace pane's start-up steps (goose, mid-pull), sketch and app.

@@ -3,9 +3,11 @@
 // guards against one being reintroduced.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const MARKER = "nsb-dev-mock-ipc";
-const root = new URL("../dist/", import.meta.url).pathname;
+// fileURLToPath, not .pathname: on Windows that is "/C:/…", which fs reads as "C:\C:\…".
+const root = fileURLToPath(new URL("../dist/", import.meta.url));
 
 function files(dir) {
   return readdirSync(dir).flatMap((name) => {

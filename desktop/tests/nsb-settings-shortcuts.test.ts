@@ -130,6 +130,23 @@ describe("keyboard shortcuts section", () => {
     expect(rows(el).filter((r) => r.querySelector("[role=img]")).map((r) => r.label)).toEqual(["Quit", "Command palette (outside a terminal)", "More actions (Sandboxes drawer)"]);
   });
 
+  it("windows_minimise_row_is_unbound_and_hints_win_down", async () => {
+    setPlatform("windows");
+    backend();
+    const el = await mount();
+    expect(field(el, "Minimise the window")?.value).toBe("");
+    expect(row(el, "Minimise the window")?.help).toBe("Win+Down also minimises the window");
+    expect(field(el, "Full screen on / off")?.value).toBe("F11");
+    setPlatform("linux");
+  });
+
+  it("linux_minimise_row_has_no_win_down_hint", async () => {
+    setPlatform("linux");
+    backend();
+    const el = await mount();
+    expect(row(el, "Minimise the window")?.help).toBeFalsy();
+  });
+
   it("rebinds_live_and_resets_a_row", async () => {
     setPlatform("mac");
     const b = backend();

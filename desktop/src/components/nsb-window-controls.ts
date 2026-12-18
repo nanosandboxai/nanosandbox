@@ -1,7 +1,8 @@
 import { LitElement, css, html, nothing, svg } from "lit";
 import { boxSizing } from "../styles/shared";
-import { windowAction } from "../window";
+import { watchMaximized, windowAction } from "../window";
 import { call } from "../ipc/client";
+import { isWindows } from "../keymap";
 
 /** How long a press on zoom must last to toggle full screen instead. */
 export const LONG_PRESS_MS = 500;
@@ -10,6 +11,14 @@ const GLYPHS = {
   close: svg`<path d="M3 3l6 6M9 3l-6 6"/>`,
   minimize: svg`<path d="M2.5 6h7"/>`,
   zoom: svg`<path d="M3 7V3h4M9 5v4H5"/>`
+};
+
+/** Windows caption glyphs (sketch 1g): 10 px, 1 px stroke. */
+const CAPTION = {
+  minimize: svg`<path d="M0 5.5h10"/>`,
+  maximize: svg`<rect x=".5" y=".5" width="9" height="9"/>`,
+  restore: svg`<rect x=".5" y="2.5" width="7" height="7"/><path d="M2.5 2.5V.5h7v7h-2"/>`,
+  close: svg`<path d="M0 0l10 10M10 0L0 10"/>`
 };
 
 /**
@@ -25,12 +34,28 @@ const GLYPHS = {
  * `trafficLightPosition`): this element then draws nothing and keeps their
  * space (`native`), so macOS's zoom, Fill, tiling and full screen work as in
  * any Mac app.
+ *
+ * On Windows (`win`, sketch 1g) it is the caption buttons for the bar's right
+ * end instead: Minimize, Maximize (Restore down while maximised) and Close,
+ * 46 px wide, 10 px glyphs, Close red on hover, glyphs dimmed while the
+ * window is unfocused. The Windows variant stays a button group of its own:
+ * no long press, no Snap Layouts flyout.
  */
 export class NsbWindowControls extends LitElement {
   static properties = {
     focused: { type: Boolean, reflect: true },
-    native: { type: Boolean, reflect: true }
+    native: { type: Boolean, reflect: true },
+    win: { type: Boolean, reflect: true },
+    maximized: { state: true }
   };
+
+  /** Draw Windows caption buttons (default: the app runs on Windows). */
+  win = isWindows();
+
+  /** The window is maximised (Windows: Restore down instead of Maximize). */
+  maximized = false;
+
+  private unwatch: (() => void) | null = null;
 
   /** The system draws the controls (macOS): only their space is kept. */
   native = false;
@@ -105,6 +130,54 @@ export class NsbWindowControls extends LitElement {
     :host(:focus-within) .zoom {
       background: #28c840;
     }
+    /* Windows caption buttons (sketch 1g). */
+    :host([win]) {
+      gap: 0;
+      padding: 0;
+      align-self: stretch;
+    }
+    :host([win]) button.cap {
+      width: 46px;
+      height: auto;
+      align-self: stretch;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--text-subtle);
+      opacity: 1;
+    }
+    :host([win]:not([focused])) button.cap {
+      color: var(--text-muted);
+      opacity: 0.6;
+    }
+    :host([win]) button.cap:hover {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      opacity: 1;
+    }
+    :host([win]) button.cap:active {
+      background: rgba(255, 255, 255, 0.05);
+    }
+    :host([win]) button.cap.close:hover {
+      background: #c42b1c;
+      color: #fff;
+    }
+    :host([win]) button.cap.close:active {
+      background: #b3261a;
+      color: #fff;
+    }
+    :host([win]) button.cap:focus-visible {
+      outline-offset: -2px;
+    }
+    :host([win]) button.cap svg {
+      width: 10px;
+      height: 10px;
+      stroke: currentColor;
+      stroke-width: 1;
+      stroke-linecap: butt;
+      stroke-linejoin: miter;
+      visibility: visible;
+    }
   `;
 
   connectedCallback(): void {
@@ -116,6 +189,7 @@ export class NsbWindowControls extends LitElement {
     );
     window.addEventListener("focus", this.onFocusChange);
     window.addEventListener("blur", this.onFocusChange);
+    if (this.win) this.unwatch = watchMaximized((m) => (this.maximized = m));
   }
 
   disconnectedCallback(): void {
@@ -123,6 +197,8 @@ export class NsbWindowControls extends LitElement {
     window.removeEventListener("focus", this.onFocusChange);
     window.removeEventListener("blur", this.onFocusChange);
     this.cancelPress();
+    this.unwatch?.();
+    this.unwatch = null;
   }
 
   private cancelPress(): void {
@@ -151,7 +227,24 @@ export class NsbWindowControls extends LitElement {
     void windowAction(e.altKey ? "fullscreen" : "zoom");
   }
 
+  private renderWindows() {
+    const max = this.maximized;
+    return html`<button class="cap minimize" title="Minimize" aria-label="Minimize window" @click=${() => void windowAction("minimize")}>
+        <svg viewBox="0 0 10 10" aria-hidden="true">${CAPTION.minimize}</svg></button
+      ><button
+        class="cap maximize"
+        title=${max ? "Restore down" : "Maximize"}
+        aria-label=${max ? "Restore down" : "Maximize window"}
+        @click=${() => void windowAction("zoom")}
+      >
+        <svg viewBox="0 0 10 10" aria-hidden="true">${max ? CAPTION.restore : CAPTION.maximize}</svg></button
+      ><button class="cap close" title="Close" aria-label="Close window" @click=${() => void windowAction("close")}>
+        <svg viewBox="0 0 10 10" aria-hidden="true">${CAPTION.close}</svg>
+      </button>`;
+  }
+
   render() {
+    if (this.win) return this.renderWindows();
     if (this.native) return nothing;
     return html`<button class="close" title="Close window" aria-label="Close window" @click=${() => void windowAction("close")}>
         <svg viewBox="0 0 12 12" aria-hidden="true">${GLYPHS.close}</svg></button

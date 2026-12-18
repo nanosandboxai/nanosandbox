@@ -4,7 +4,7 @@ import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { projectPills, toApiError } from "../ipc/client";
-import { paletteShortcut } from "../keymap";
+import { isWindows, paletteShortcut } from "../keymap";
 import { DRAG_REGION, onDragRegion, windowAction } from "../window";
 import { barIcon, barIconStyles } from "./icons";
 import { projectDetail, sandboxCounts, type ProjectMenuItem } from "./nsb-project-menu";
@@ -36,7 +36,8 @@ export function menuItems(paths: readonly string[], branches: ReadonlyMap<string
 
 /**
  * The 42 px unified toolbar (Variant A of design/sketches/toolbar-variants.html),
- * left to right: our window controls · separator · drag space · the joined
+ * left to right (on Windows the caption buttons move to the right end and the
+ * separator goes, sketch 1g): our window controls · separator · drag space · the joined
  * ≈680 px command group (project segment: folder, bold name, violet
  * `⎇ branch`, chevron │ search segment, opens the palette │ the split
  * (plus icon, New sandbox | chevron) at its right end) · drag space · notifications bell.
@@ -47,12 +48,16 @@ export function menuItems(paths: readonly string[], branches: ReadonlyMap<string
  */
 export class NsbTitlebar extends LitElement {
   static properties = {
+    win: { type: Boolean, reflect: true },
     pill: { attribute: false },
     recent: { attribute: false },
     sandboxes: { attribute: false },
     open: { state: true },
     branches: { state: true }
   };
+
+  /** The app runs on Windows: caption buttons at the right end. */
+  win = isWindows();
 
   /** The selected project, or null for all projects. */
   pill: ProjectPill | null = null;
@@ -85,6 +90,10 @@ export class NsbTitlebar extends LitElement {
         min-width: 0;
         position: relative;
         z-index: 40;
+      }
+      /* Windows: the caption buttons touch the bar's right edge. */
+      :host([win]) {
+        padding-right: 0;
       }
       /* Above an open menu's backdrop: the window stays closable. */
       nsb-window-controls {
@@ -255,9 +264,9 @@ export class NsbTitlebar extends LitElement {
 
   render() {
     const pill = this.pill;
+    const win = this.win;
     return html`
-      <nsb-window-controls></nsb-window-controls>
-      <span class="sep" data-tauri-drag-region></span>
+      ${win ? nothing : html`<nsb-window-controls></nsb-window-controls><span class="sep" data-tauri-drag-region></span>`}
       <span class="drag" data-tauri-drag-region></span>
       <div class="cmd">
         <span class="pop">
@@ -279,6 +288,7 @@ export class NsbTitlebar extends LitElement {
       </div>
       <span class="drag" data-tauri-drag-region></span>
       <nsb-notifications></nsb-notifications>
+      ${win ? html`<nsb-window-controls .win=${true}></nsb-window-controls>` : nothing}
     `;
   }
 }

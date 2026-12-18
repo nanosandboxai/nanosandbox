@@ -11,6 +11,7 @@ import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
 import type { HostCapacityDto } from "./ipc/bindings/HostCapacityDto";
 import { ENTRY_NAME_MAX, ENV_VALUE_MAX, entryNameError, envNameError, envValueError } from "./env-vars";
 import { referenceError } from "./images";
+import { isWindows } from "./keymap";
 
 export type { FieldRules };
 
@@ -85,11 +86,22 @@ export function modelNote(v: string, models: readonly string[]): string {
   return v !== "" && models.length > 0 && !models.includes(v) && modelError(v) === "" ? "Not in this agent's model list. It's passed to the agent as written." : "";
 }
 
-/** A project path: full (`/…` or `~/…`); whether it exists is checked against the folder. */
-export function projectError(v: string): string {
+/** A full Windows path: a drive (`C:\\` or `C:/`), a UNC share (`\\\\server\\share`) or `~\\…`. */
+function isWindowsFullPath(v: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(v) || v.startsWith("\\\\") || v.startsWith("~\\");
+}
+
+/**
+ * A project path, for the platform the app runs on (`windows`): on macOS /
+ * Linux full (`/…`, `~` or `~/…`); on Windows a drive, a UNC share or the
+ * home folder (`~`, `~\\…`, `~/…`). Whether it exists is checked against the
+ * folder. Mirrors `validation.rs` `project_path_for`.
+ */
+export function projectError(v: string, windows: boolean = isWindows()): string {
   if (v === "") return "";
-  if (!(v.startsWith("/") || v === "~" || v.startsWith("~/"))) return "Use a full path (starting with / or ~)";
-  return "";
+  const home = v === "~" || v.startsWith("~/");
+  if (windows) return home || isWindowsFullPath(v) ? "" : "Use a full path (starting with a drive letter, \\\\ or ~)";
+  return home || v.startsWith("/") ? "" : "Use a full path (starting with / or ~)";
 }
 
 /** A headless prompt: required, at most 32 KiB. */
@@ -185,7 +197,7 @@ export const RULES = {
   /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
   model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */
-  project: { kind: "path", validate: projectError } satisfies FieldRules,
+  project: { kind: "path", validate: (v: string) => projectError(v) } satisfies FieldRules,
   /** Headless prompt. */
   prompt: { validate: promptError } satisfies FieldRules,
   /** Environment variable name (`taken`: names already listed). */

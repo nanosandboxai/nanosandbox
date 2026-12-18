@@ -13,3 +13,12 @@ export async function openScreen(page: Page, screen: StubScreen, tab: DrawerTab 
   await page.addInitScript({ path: STUB_BUNDLE });
   await page.goto("/");
 }
+
+/** Make the page report Windows to `isWindows()` (src/keymap.ts). */
+export async function forceWindows(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", configurable: true });
+    Object.defineProperty(navigator, "userAgentData", { value: { platform: "Windows", mobile: false, brands: [] }, configurable: true });
+  });
+}

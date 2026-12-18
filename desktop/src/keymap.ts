@@ -13,6 +13,14 @@ export function isMac(): boolean {
   return /mac/i.test(data?.platform ?? nav.platform ?? "") || /Mac OS X|Macintosh/.test(nav.userAgent);
 }
 
+/** Whether the app runs on Windows (its own caption buttons; F11 for full screen). */
+export function isWindows(): boolean {
+  const nav = typeof navigator === "undefined" ? null : navigator;
+  if (!nav) return false;
+  const data = (nav as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  return /^win/i.test(data?.platform ?? nav.platform ?? "") || /Windows/.test(nav.userAgent);
+}
+
 type Keys = Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key"> & { code?: string };
 
 /**
@@ -63,6 +71,8 @@ export interface Action {
   key: AppKey;
   mac: readonly string[];
   linux: readonly string[];
+  /** Windows' own defaults; absent: the Linux ones. */
+  windows?: readonly string[];
 }
 
 const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
@@ -85,18 +95,20 @@ export const ACTIONS: readonly Action[] = [
   { id: "palette", key: { kind: "palette" }, mac: ["Meta+KeyK"], linux: ["Ctrl+Shift+KeyP"] },
   { id: "new-sandbox", key: { kind: "newAgent" }, mac: ["Meta+KeyN"], linux: ["Ctrl+Shift+KeyN"] },
   { id: "open-folder", key: { kind: "openFolder" }, mac: ["Meta+KeyO"], linux: ["Ctrl+Shift+KeyO"] },
+  // Windows: minimise is the system's Win+Down (no app default); full screen is F11.
   // macOS: ⌘M and ⌃⌘F belong to the app menu (window_menu.rs), never to the page.
-  { id: "minimize", key: { kind: "minimize" }, mac: [], linux: ["Ctrl+Shift+KeyM"] },
-  { id: "fullscreen", key: { kind: "fullscreen" }, mac: [], linux: ["Ctrl+Shift+KeyF"] }
+  { id: "minimize", key: { kind: "minimize" }, mac: [], linux: ["Ctrl+Shift+KeyM"], windows: [] },
+  { id: "fullscreen", key: { kind: "fullscreen" }, mac: [], linux: ["Ctrl+Shift+KeyF"], windows: ["F11"] }
 ];
 
 /** Actions the macOS app menu owns (fixed there: Window → Minimize, View → Toggle Full Screen). */
 export const MENU_OWNED: ReadonlySet<ActionId> = new Set<ActionId>(["minimize", "fullscreen"]);
 
-/** `id`'s built-in bindings on this platform. */
-export function defaultBindings(id: ActionId, mac: boolean = isMac()): readonly string[] {
+/** `id`'s built-in bindings on this platform (Windows' own column, else Linux's). */
+export function defaultBindings(id: ActionId, mac: boolean = isMac(), win: boolean = !mac && isWindows()): readonly string[] {
   const a = ACTIONS.find((x) => x.id === id);
-  return a ? (mac ? a.mac : a.linux) : [];
+  if (!a) return [];
+  return mac ? a.mac : win ? (a.windows ?? a.linux) : a.linux;
 }
 
 /**
@@ -146,7 +158,8 @@ export function comboOf(e: Keys): string | null {
  * `overrides`) is exactly `e`'s combination. Defaults — both: Ctrl+Tab /
  * Ctrl+Shift+Tab (next / previous tab). macOS: ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W,
  * ⌘⇧K, ⌘K, ⌘N, ⌘O (⌘M and ⌃⌘F belong to the app menu's Minimize / Toggle
- * Full Screen, `window_menu.rs`, never to the page). Linux: Ctrl+Shift+1–9,
+ * Full Screen, `window_menu.rs`, never to the page). Windows: as Linux, but F11
+ * is full screen and minimise has no default (the system's Win+Down). Linux: Ctrl+Shift+1–9,
  * +PageDown / +PageUp, +Enter, +W, +K (kill), +P (palette), +N, +O (open
  * folder), +M (minimise), +F (full screen). Plain Tab is never the app's.
  */
@@ -319,7 +332,7 @@ export interface KeyBinding {
 }
 
 /** Every default shortcut, as the platform writes it (Settings → Keyboard shortcuts shows the effective ones). */
-export function keymap(mac: boolean = isMac()): KeyBinding[] {
+export function keymap(mac: boolean = isMac(), win: boolean = !mac && isWindows()): KeyBinding[] {
   const k = (key: string, shift = false) => shortcut(key, { shift, mac });
   return [
     { keys: `${k("1")}–${k("9")}`, action: "Select tab 1–9 / focus pane 1–9 (Workspace)" },
@@ -332,8 +345,9 @@ export function keymap(mac: boolean = isMac()): KeyBinding[] {
     { keys: k("N"), action: "New sandbox" },
     { keys: k("O"), action: "Open a project folder" },
     // macOS: the app menu's items (Window → Minimize, View → Toggle Full Screen).
-    { keys: k("M"), action: "Minimise the window" },
-    { keys: mac ? "⌃⌘F" : k("F"), action: "Full screen on / off" },
+    // Windows: minimise is the system's Win+Down, full screen is F11.
+    { keys: win ? "Win+Down (system)" : k("M"), action: "Minimise the window" },
+    { keys: mac ? "⌃⌘F" : win ? "F11" : k("F"), action: "Full screen on / off" },
     { keys: "/", action: "Command palette (outside a terminal)" }
   ];
 }

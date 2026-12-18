@@ -7,11 +7,17 @@
 export const windowCalls: string[] = [];
 
 /** The fake window's state. */
-export const windowState = { fullscreen: false };
+export const windowState = { fullscreen: false, maximized: false, maximizedReads: 0 };
+
+/** The `onResized` callbacks the app registered (call them to fake a resize). */
+export const resizeListeners: Array<() => void> = [];
 
 export function resetWindow(): void {
   windowCalls.length = 0;
   windowState.fullscreen = false;
+  windowState.maximized = false;
+  windowState.maximizedReads = 0;
+  resizeListeners.length = 0;
 }
 
 /** The module's `getCurrentWindow`, answering the calls the app makes. */
@@ -20,6 +26,14 @@ export function windowModule() {
     close: async () => void windowCalls.push("close"),
     minimize: async () => void windowCalls.push("minimize"),
     isFullscreen: async () => windowState.fullscreen,
+    isMaximized: async () => {
+      windowState.maximizedReads++;
+      return windowState.maximized;
+    },
+    onResized: async (cb: () => void) => {
+      resizeListeners.push(cb);
+      return () => void resizeListeners.splice(resizeListeners.indexOf(cb), 1);
+    },
     setFullscreen: async (on: boolean) => {
       windowCalls.push(`setFullscreen:${on}`);
       windowState.fullscreen = on;

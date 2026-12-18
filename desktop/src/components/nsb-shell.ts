@@ -414,8 +414,9 @@ export class NsbShell extends LitElement {
 
   /**
    * ⌘N New sandbox, ⌘K palette, ⌘O open folder (any view); Ctrl+Shift+N /
-   * +P / +O, and +M minimise / +F full screen, on Linux (on macOS ⌘M / ⌃⌘F
-   * are the app menu's). A plain `/` outside a terminal or text field opens
+   * +P / +O, and +M minimise / +F full screen, on Linux (on Windows F11 is full
+   * screen and minimise is the system's Win+Down; on macOS ⌘M / ⌃⌘F are the
+   * app menu's). A plain `/` outside a terminal or text field opens
    * the palette pre-filled with `/`.
    */
   private handleKey(e: KeyboardEvent): void {

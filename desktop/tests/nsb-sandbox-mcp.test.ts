@@ -80,6 +80,9 @@ function stub(state: StubState): Calls {
     },
     mcp_sign_in: (a) => state.signIn?.(String(a.id)) ?? { id: String(a.id), state: "signed_in", expires_ms: null, error: null },
     mcp_sign_in_cancel: (a) => state.cancel?.(String(a.id)) ?? { id: String(a.id), state: "signed_out", expires_ms: null, error: null },
+    // A remote server's check never settles here: its answer is not what these tests are about,
+    // and an unstubbed command would reject on a later tick and re-render rows mid-assertion.
+    mcp_check: () => new Promise(() => undefined),
     mcp_catalog: () => ({ items: [], fetched_ms: 0, offline: false, errors: [] }),
     mcp_catalogs: () => [],
     mcp_import_locations: () => [],
@@ -470,6 +473,8 @@ describe("the sandbox panel's MCP servers section (variant panel)", () => {
     const b = removeBtn(el, id);
     if (!b) throw new Error(`no remove button for ${id}`);
     b.click();
+    // The row's own focus move runs after its `await updateComplete`: flush those microtasks first, then the timers.
+    await picker(el).updateComplete;
     await settle(el);
     if (!keepFocus) (picker(el).shadowRoot!.activeElement as HTMLElement | null)?.blur();
   }

@@ -32,7 +32,7 @@ declare global {
 }
 
 /** Window commands are recorded, never acted on. */
-const WINDOW_COMMANDS = new Set(["close", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen"]);
+const WINDOW_COMMANDS = new Set(["close", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen", "is_maximized"]);
 
 /** Stateful page data: the selected project sticks. */
 export class PagesStub {
@@ -106,7 +106,7 @@ export class PagesStub {
         const win = /^plugin:window\|(.+)$/.exec(cmd)?.[1];
         if (win === undefined || !WINDOW_COMMANDS.has(win)) return undefined;
         (window.__NSB_WINDOW_CALLS__ ??= []).push(win === "set_fullscreen" ? `${win}:${String(args.value)}` : win);
-        return win === "is_fullscreen" ? false : null;
+        return win === "is_fullscreen" || win === "is_maximized" ? false : null;
       }
     }
   }

@@ -49,3 +49,49 @@ export function onDragRegion(e: Event): boolean {
   const target = e.composedPath()[0];
   return target instanceof HTMLElement && target.hasAttribute(DRAG_REGION);
 }
+
+/**
+ * Call `onChange` with whether the window is maximised now and after every
+ * resize (Windows' Maximize / Restore down glyph). Returns the function that
+ * stops listening. A failure is logged: the glyph then stays as it is.
+ */
+export function watchMaximized(onChange: (maximized: boolean) => void): () => void {
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  // A drag-resize fires dozens of events: one read at a time, one more after it if any came meanwhile.
+  let reading = false;
+  let again = false;
+  const read = async (): Promise<void> => {
+    if (reading) {
+      again = true;
+      return;
+    }
+    reading = true;
+    try {
+      const maximized = await getCurrentWindow().isMaximized();
+      if (!stopped) onChange(maximized);
+    } catch (err) {
+      console.warn(`nanosb: could not read the window state: ${toApiError(err).message}`);
+    } finally {
+      reading = false;
+      if (again && !stopped) {
+        again = false;
+        void read();
+      }
+    }
+  };
+  void read();
+  void getCurrentWindow()
+    .onResized(() => void read())
+    .then(
+      (off) => {
+        if (stopped) off();
+        else unlisten = off;
+      },
+      (err: unknown) => console.warn(`nanosb: could not watch the window size: ${toApiError(err).message}`)
+    );
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}

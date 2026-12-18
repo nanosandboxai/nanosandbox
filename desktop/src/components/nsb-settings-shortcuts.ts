@@ -11,6 +11,7 @@ import {
   conflictOf,
   defaultBindings,
   isMac,
+  isWindows,
   lockedKeys,
   refusal,
   rowOf,
@@ -196,7 +197,9 @@ export class NsbSettingsShortcuts extends LitElement {
     }
     const all = bindings(row.ids[0], mac, this.map);
     const also = !row.digits && all.length > 1 ? `Also ${all.slice(1).map((b) => shortcutText(b, mac)).join(", ")}` : "";
-    return [row.help, also].filter(Boolean).join(" · ") || undefined;
+    // Windows: the system minimises with Win+Down; the app has no default key for it.
+    const system = !mac && isWindows() && row.ids[0] === "minimize" ? "Win+Down also minimises the window" : "";
+    return [row.help, also, system].filter(Boolean).join(" · ") || undefined;
   }
 
   private renderRow(row: ShortcutRow, mac: boolean) {

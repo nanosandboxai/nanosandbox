@@ -27,11 +27,14 @@ export function bootstrapFixture(overrides: Partial<AppBootstrap["runtime"]> = {
   };
 }
 
-/** Make `isMac()` (src/keymap.ts) see macOS or Linux. */
-export function setPlatform(platform: "mac" | "linux"): void {
-  Object.defineProperty(navigator, "platform", { value: platform === "mac" ? "MacIntel" : "Linux x86_64", configurable: true });
-  Object.defineProperty(navigator, "userAgent", {
-    value: platform === "mac" ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" : "Mozilla/5.0 (X11; Linux x86_64)",
-    configurable: true
-  });
+/** Make `isMac()` / `isWindows()` (src/keymap.ts) see macOS, Linux or Windows. */
+export function setPlatform(platform: "mac" | "linux" | "windows"): void {
+  const platforms = { mac: "MacIntel", linux: "Linux x86_64", windows: "Win32" };
+  const agents = {
+    mac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)",
+    linux: "Mozilla/5.0 (X11; Linux x86_64)",
+    windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+  };
+  Object.defineProperty(navigator, "platform", { value: platforms[platform], configurable: true });
+  Object.defineProperty(navigator, "userAgent", { value: agents[platform], configurable: true });
 }
