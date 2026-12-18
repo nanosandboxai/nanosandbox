@@ -162,7 +162,7 @@ struct Term {
 
 impl Term {
     fn open(name: &str) -> Self {
-        let cmd = pane_command(&nanosb_client::sandbox_dir(name)).expect("pane command");
+        let cmd = pane_command(&nanosb_client::sandbox_dir(name), None).expect("pane command");
         let client = SandboxClient::for_sandbox(name).expect("control.sock");
         let session = client
             .sandbox(name.to_string())

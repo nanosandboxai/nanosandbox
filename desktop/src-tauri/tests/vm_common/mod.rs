@@ -127,7 +127,7 @@ pub fn create_shell(
 /// holds `marker` (computed by the guest, so the echoed keystrokes do not
 /// match). Returns everything read.
 pub fn type_and_expect(name: &str, line: &str, marker: &str, when: &str) -> String {
-    let cmd = pane_command(&nanosb_client::sandbox_dir(name)).expect("pane command");
+    let cmd = pane_command(&nanosb_client::sandbox_dir(name), None).expect("pane command");
     let client = SandboxClient::for_sandbox(name).expect("control.sock");
     let session = client
         .sandbox(name.to_string())

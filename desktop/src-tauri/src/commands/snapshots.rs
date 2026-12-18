@@ -146,6 +146,26 @@ pub fn fork(
     Ok(())
 }
 
+/// A fork runs what its source ran: copy the source sandbox's pane command
+/// ([`super::pty::PANE_COMMAND_FILE`]) under `sandboxes_root` to the fork,
+/// when the source has one and the fork's folder exists. Best effort: a
+/// fork without it derives the command from its agent label on first open.
+pub fn copy_pane_command(sandboxes_root: &std::path::Path, from: &str, to: &str) {
+    let dest = sandboxes_root.join(to);
+    if !dest.is_dir() {
+        return;
+    }
+    let copied = super::pty::read_pane_command(&sandboxes_root.join(from))
+        .map_err(|e| e.message)
+        .and_then(|cmd| match cmd {
+            Some(cmd) => super::pty::write_pane_command(&dest, &cmd).map_err(|e| e.to_string()),
+            None => Ok(()),
+        });
+    if let Err(e) = copied {
+        eprintln!("nanosb-desktop: cannot copy the pane command of {from} to {to}: {e}");
+    }
+}
+
 /// Delete `snapshot`.
 pub fn remove(
     client: &SandboxClient,
@@ -209,6 +229,7 @@ pub async fn snapshot_fork(
         let (client, status) = connect(&app)?;
         let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snapshot, &name)?;
+        copy_pane_command(&nanosb_host::supervisor::sandboxes_root(), &sandbox, &name);
         app.state::<Watchers>().nudge();
         Ok(name)
     })
@@ -223,6 +244,7 @@ pub async fn sandbox_fork(app: AppHandle, sandbox: String) -> Result<String, Api
         let snap = create(&client, &status.capabilities, &sandbox)?;
         let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snap.id, &name)?;
+        copy_pane_command(&nanosb_host::supervisor::sandboxes_root(), &sandbox, &name);
         app.state::<Watchers>().nudge();
         Ok(name)
     })
@@ -240,10 +262,37 @@ pub async fn snapshot_remove(app: AppHandle, snapshot: String) -> Result<(), Api
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     use nanosb_client::protocol::{ProtocolError, Response, SandboxInfo};
     use nanosb_client::testserver::FakeHelper;
 
-    use super::*;
+    /// A fork of an interactive sandbox runs its agent, not a shell.
+    #[test]
+    fn a_fork_gets_its_sources_pane_command() {
+        let root = tempfile::tempdir().unwrap();
+        let cmd = crate::commands::pty::PaneCommand {
+            program: "claude".into(),
+            args: vec!["--model".into(), "opus".into()],
+        };
+        crate::commands::pty::write_pane_command(&root.path().join("claude-a"), &cmd).unwrap();
+        std::fs::create_dir_all(root.path().join("claude-a-fork1")).unwrap();
+        copy_pane_command(root.path(), "claude-a", "claude-a-fork1");
+        assert_eq!(
+            crate::commands::pty::read_pane_command(&root.path().join("claude-a-fork1")).unwrap(),
+            Some(cmd)
+        );
+        // No fork folder: nothing is created; a source without one: nothing copied.
+        copy_pane_command(root.path(), "claude-a", "gone");
+        assert!(!root.path().join("gone").exists());
+        std::fs::create_dir_all(root.path().join("shell-fork")).unwrap();
+        copy_pane_command(root.path(), "plain", "shell-fork");
+        assert!(!root
+            .path()
+            .join("shell-fork")
+            .join(crate::commands::pty::PANE_COMMAND_FILE)
+            .exists());
+    }
 
     fn caps() -> Vec<String> {
         vec!["lifecycle".into(), "snapshots".into()]

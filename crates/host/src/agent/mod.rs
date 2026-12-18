@@ -118,6 +118,14 @@ impl CreateProgress {
 /// Receives each [`CreateProgress`] of [`create_agent`].
 pub type ProgressFn = Box<dyn Fn(&CreateProgress) + Send>;
 
+/// Called by [`create_agent`] once an interactive agent's exec-PTY command is
+/// known and before its supervisor is spawned, with the sandbox folder and
+/// that command: the desktop writes its pane command there, so a create cut
+/// off later (the app quit or restarted while the VM boots) still leaves a
+/// sandbox whose terminal runs the agent. An error fails the create (the
+/// project clone is torn down, nothing was spawned).
+pub type BeforeSpawnFn = Box<dyn Fn(&std::path::Path, &ExecPty) -> anyhow::Result<()> + Send>;
+
 /// Request for [`create_agent`].
 pub struct CreateAgent {
     pub config: sandbox::AgentSandboxConfig,
@@ -142,6 +150,8 @@ pub struct CreateAgent {
     /// project's one name (`sandbox::BranchStrategy::ResumeEach`). Empty
     /// everywhere but a desktop recreate of a multi-repo project.
     pub resume_repo_branches: Vec<(PathBuf, String)>,
+    /// See [`BeforeSpawnFn`]; the desktop's create passes one (tests pass none).
+    pub before_spawn: Option<BeforeSpawnFn>,
 }
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
@@ -203,6 +213,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         branch_label,
         resume_branch,
         resume_repo_branches,
+        before_spawn,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
@@ -264,7 +275,11 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
         materialize_plan(&sandbox_dir, &plan)
             .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-        prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)
+        let prepared = prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)?;
+        if let (Some(hook), Some(exec_pty)) = (&before_spawn, &prepared.exec_pty) {
+            hook(&sandbox_dir, exec_pty)?;
+        }
+        Ok(prepared)
     })();
     let prepared = match prepared {
         Ok(p) => p,

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::agents::{kill_and_teardown, SandboxKiller};
-use crate::commands::pty::{PaneCommand, PANE_COMMAND_FILE};
+use crate::commands::pty::{write_pane_command, PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::entry_store::EntryPicks;
@@ -1440,6 +1440,7 @@ pub fn run_create(
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
         resume_repo_branches: prepared.resume_repo_branches,
+        before_spawn: Some(pane_command_hook()),
     };
     let result = std::thread::scope(|s| {
         let spawned = &spawned;
@@ -1588,12 +1589,19 @@ pub fn finish_create(
     Ok(())
 }
 
-fn write_pane_command(dir: &Path, cmd: &PaneCommand) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let json = serde_json::to_vec(cmd)?;
-    let tmp = dir.join(format!(".{PANE_COMMAND_FILE}.tmp"));
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, dir.join(PANE_COMMAND_FILE))
+/// The create's [`nanosb_host::agent::BeforeSpawnFn`]: the pane command is
+/// written before the supervisor starts, so a create cut off while the VM
+/// boots (the app quit or restarted) still leaves the sandbox's terminal
+/// running its agent, not a shell. [`finish_create`] writes it again.
+pub fn pane_command_hook() -> nanosb_host::agent::BeforeSpawnFn {
+    Box::new(|dir, (_sock, program, args)| {
+        let cmd = PaneCommand {
+            program: program.clone(),
+            args: args.clone(),
+        };
+        write_pane_command(dir, &cmd)
+            .map_err(|e| anyhow::anyhow!("Could not write {PANE_COMMAND_FILE}: {e}"))
+    })
 }
 
 #[cfg(test)]
@@ -1602,6 +1610,29 @@ mod tests {
     use nanosb_commands::{parse, ParseResult};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+
+    /// The create writes the pane command before its supervisor starts
+    /// (the hook `create_agent` calls), so a create cut off while the VM
+    /// boots still leaves the agent's command, not a shell.
+    #[test]
+    fn the_create_hook_writes_the_pane_command_before_the_spawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/claude-1");
+        let hook = pane_command_hook();
+        let exec = (
+            dir.join("exec.sock"),
+            "claude".to_string(),
+            vec!["--model".to_string(), "opus".to_string()],
+        );
+        hook(&dir, &exec).unwrap();
+        assert_eq!(
+            crate::commands::pty::read_pane_command(&dir).unwrap(),
+            Some(PaneCommand {
+                program: "claude".into(),
+                args: vec!["--model".into(), "opus".into()]
+            })
+        );
+    }
 
     #[test]
     fn a_project_gets_a_folder_of_its_own_under_the_home() {
@@ -2719,9 +2750,11 @@ mod tests {
             )]
         );
         // desktop-pane.json holds the agent's interactive command (ruling 2b).
-        let cmd =
-            crate::commands::pty::pane_command(&h.root.path().join("sandboxes/claude-a3f9c1d2"))
-                .unwrap();
+        let cmd = crate::commands::pty::read_pane_command(
+            &h.root.path().join("sandboxes/claude-a3f9c1d2"),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(
             cmd,
             PaneCommand {

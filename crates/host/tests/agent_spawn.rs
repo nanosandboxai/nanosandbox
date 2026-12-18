@@ -209,6 +209,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        before_spawn: None,
     })
     .unwrap();
 
@@ -297,6 +298,7 @@ fn create_agent_ignores_stale_stopped_state() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        before_spawn: None,
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
@@ -381,6 +383,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         branch_label: Some("nanosb.branch".to_string()),
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        before_spawn: None,
     }) {
         Ok(_) => panic!("a sandbox in `error` must fail the create"),
         Err(e) => e.to_string(),
@@ -486,6 +489,7 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         branch_label: None,
         resume_branch: false,
         resume_repo_branches: Vec::new(),
+        before_spawn: None,
     })
     .unwrap();
     let clone = created
@@ -515,6 +519,100 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
     if let Some(pm) = created.project.as_mut() {
         pm.teardown().unwrap();
     }
+    match real_home {
+        Some(h) => std::env::set_var("HOME", h),
+        None => std::env::remove_var("HOME"),
+    }
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The `before_spawn` hook runs with the interactive agent's command before
+/// the supervisor is spawned (the desktop writes its pane command there, so
+/// a create cut off later still leaves it), and a failing hook fails the
+/// create without spawning anything.
+#[test]
+fn create_agent_runs_before_spawn_ahead_of_the_supervisor() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("before-spawn");
+    let home = tmp.join("home");
+    let guest_bin = tmp.join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    let real_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", tmp.join("user"));
+    std::env::set_var("NANOSB_HOME", &home);
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    std::env::set_var("NANOSB_ADMISSION", "off");
+
+    // Stub supervisor: records whether the hook's file was already there,
+    // then reports the sandbox failed (ends the create quickly).
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(
+        &stub,
+        &format!(
+            "dir=\"{home}/sandboxes/$2\"\n\
+             [ -f \"$dir/pane.json\" ] && touch \"$dir/seen-by-supervisor\"\n\
+             printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"error\",\"pid\":null,\
+             \"exit_code\":1,\"started_at\":\"now\",\"config_hash\":\"x\"}}' > \"$dir/state.json\"\n",
+            home = home.display(),
+        ),
+    );
+    let config = || {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.interactive = true;
+        config
+    };
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    let err = match create_agent(CreateAgent {
+        config: config(),
+        name: "before-spawn-test".to_string(),
+        exe: stub.clone(),
+        on_progress: None,
+        branch_label: None,
+        resume_branch: false,
+        resume_repo_branches: Vec::new(),
+        before_spawn: Some(Box::new(move |dir, (_sock, program, _args)| {
+            record.lock().unwrap().push(program.clone());
+            std::fs::write(dir.join("pane.json"), program)?;
+            Ok(())
+        })),
+    }) {
+        Ok(_) => panic!("the stub reports `error`"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("Supervisor did not start"), "{err}");
+    assert_eq!(*seen.lock().unwrap(), ["claude"]);
+    let dir = home.join("sandboxes/before-spawn-test");
+    assert!(
+        dir.join("seen-by-supervisor").is_file(),
+        "the hook ran before the supervisor"
+    );
+
+    // A failing hook: nothing is spawned.
+    let err = match create_agent(CreateAgent {
+        config: config(),
+        name: "before-spawn-fails".to_string(),
+        exe: stub,
+        on_progress: None,
+        branch_label: None,
+        resume_branch: false,
+        resume_repo_branches: Vec::new(),
+        before_spawn: Some(Box::new(|_, _| anyhow::bail!("disk full"))),
+    }) {
+        Ok(_) => panic!("a failing hook fails the create"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("disk full"), "{err}");
+    assert!(!home
+        .join("sandboxes/before-spawn-fails/state.json")
+        .exists());
+
     match real_home {
         Some(h) => std::env::set_var("HOME", h),
         None => std::env::remove_var("HOME"),

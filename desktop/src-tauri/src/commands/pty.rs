@@ -33,10 +33,13 @@ use super::workspace;
 pub const PTY_EXIT_EVENT: &str = "app://pty-exit";
 
 /// The per-sandbox file naming the program a terminal pane runs (written by
-/// the desktop's agent creation). Absent → [`DEFAULT_PANE_COMMAND`].
+/// the desktop's agent creation before the supervisor starts, by a fork,
+/// and by [`pane_command`] when it had to derive it). Absent and no agent
+/// known → [`DEFAULT_PANE_COMMAND`].
 pub const PANE_COMMAND_FILE: &str = "desktop-pane.json";
 
-/// What a pane runs when the sandbox has no [`PANE_COMMAND_FILE`].
+/// What a pane runs when the sandbox has no [`PANE_COMMAND_FILE`] and no
+/// agent is known.
 pub const DEFAULT_PANE_COMMAND: (&str, &[&str]) = ("/bin/sh", &["-l"]);
 
 /// Returned by `pty_open`.
@@ -111,25 +114,137 @@ pub struct PaneCommand {
     pub args: Vec<String>,
 }
 
-/// The command a pane in the sandbox at `sandbox_dir` runs.
-pub fn pane_command(sandbox_dir: &Path) -> Result<PaneCommand, ApiError> {
+/// The command a pane in the sandbox at `sandbox_dir` runs: its
+/// [`PANE_COMMAND_FILE`]. When that is missing (a create cut off before it
+/// was written by an older version of the app), the interactive command of
+/// the agent its `nanosb.agent` label names (else `agent`, the pane's), with
+/// its `nanosb.model`, for an interactive sandbox only ([`derived_pane_command`]),
+/// written back to the file unless one appeared meanwhile, so every later
+/// open and Reconnect reads it and the pane can continue conversations.
+/// Otherwise (no agent known, not interactive, not created yet) it is
+/// [`DEFAULT_PANE_COMMAND`] and nothing is written.
+pub fn pane_command(sandbox_dir: &Path, agent: Option<&str>) -> Result<PaneCommand, ApiError> {
+    if let Some(cmd) = read_pane_command(sandbox_dir)? {
+        return Ok(cmd);
+    }
+    let Some(cmd) = derived_pane_command(sandbox_dir, agent) else {
+        return Ok(shell_command());
+    };
+    // A file that appeared meanwhile (a create's or a Fork's) wins.
+    match write_pane_command_if_absent(sandbox_dir, &cmd) {
+        Ok(true) => Ok(cmd),
+        Ok(false) => Ok(read_pane_command(sandbox_dir)?.unwrap_or(cmd)),
+        Err(e) => {
+            eprintln!(
+                "nanosb-desktop: cannot write {}: {e}",
+                sandbox_dir.join(PANE_COMMAND_FILE).display()
+            );
+            Ok(cmd)
+        }
+    }
+}
+
+/// The sandbox's [`PANE_COMMAND_FILE`]; `None` when it has none.
+pub fn read_pane_command(sandbox_dir: &Path) -> Result<Option<PaneCommand>, ApiError> {
     let path = sandbox_dir.join(PANE_COMMAND_FILE);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| {
             ApiError::internal(format!("invalid pane command {}: {e}", path.display()))
         }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PaneCommand {
-            program: DEFAULT_PANE_COMMAND.0.to_string(),
-            args: DEFAULT_PANE_COMMAND
-                .1
-                .iter()
-                .map(|a| a.to_string())
-                .collect(),
-        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ApiError::internal(format!(
             "read pane command {}: {e}",
             path.display()
         ))),
+    }
+}
+
+/// [`DEFAULT_PANE_COMMAND`] as a [`PaneCommand`].
+pub fn shell_command() -> PaneCommand {
+    PaneCommand {
+        program: DEFAULT_PANE_COMMAND.0.to_string(),
+        args: DEFAULT_PANE_COMMAND
+            .1
+            .iter()
+            .map(|a| a.to_string())
+            .collect(),
+    }
+}
+
+/// The interactive command of the sandbox's agent: the `nanosb.agent` label
+/// of its `config.json` (with `nanosb.model`), else `agent`; built as the
+/// create builds it (`AgentCommandBuilder`, default permissions). `None`
+/// when no known agent is named, and for a sandbox that is not interactive
+/// (its `config.json` `command` is not the exec agent, the interactive
+/// wiring), or whose `config.json` can't be read (not created yet).
+pub fn derived_pane_command(sandbox_dir: &Path, agent: Option<&str>) -> Option<PaneCommand> {
+    let config = std::fs::read_to_string(sandbox_dir.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())?;
+    let interactive = config.get("command").and_then(|c| c.as_str())
+        == Some(nanosb_host::deploy::EXEC_AGENT_GUEST_PATH);
+    if !interactive {
+        return None;
+    }
+    let labels = config.get("labels");
+    let label = |key: &str| {
+        labels
+            .and_then(|l| l.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let name = label(crate::dto::label_keys::AGENT).or_else(|| agent.map(str::to_string))?;
+    let agent_type: sandbox::AgentType = name.parse().ok()?;
+    let model = label(crate::dto::label_keys::MODEL);
+    let built = sandbox::deploy::AgentCommandBuilder::build(
+        &agent_type,
+        "",
+        false,
+        true,
+        sandbox::Permissions::default(),
+        model.as_deref(),
+    );
+    Some(PaneCommand {
+        program: built.binary,
+        args: built.args,
+    })
+}
+
+/// A temp file for `cmd` in `dir`, named per write (pid + a counter), so
+/// two writers never share one.
+fn pane_command_temp(dir: &Path, cmd: &PaneCommand) -> std::io::Result<std::path::PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{PANE_COMMAND_FILE}.{}.{n}.tmp",
+        std::process::id()
+    ));
+    std::fs::write(&tmp, serde_json::to_vec(cmd)?)?;
+    Ok(tmp)
+}
+
+/// Write `cmd` as the [`PANE_COMMAND_FILE`] in `dir` (atomic: a temp file,
+/// then a rename; a create and a Fork own the file, so it replaces one).
+pub fn write_pane_command(dir: &Path, cmd: &PaneCommand) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = pane_command_temp(dir, cmd)?;
+    std::fs::rename(&tmp, dir.join(PANE_COMMAND_FILE)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Write `cmd` as the [`PANE_COMMAND_FILE`] in the existing `dir` only if it
+/// has none (atomic, never replacing one that appeared meanwhile: a hard
+/// link fails on an existing name). `Ok(false)`: one was there.
+pub fn write_pane_command_if_absent(dir: &Path, cmd: &PaneCommand) -> std::io::Result<bool> {
+    let tmp = pane_command_temp(dir, cmd)?;
+    let linked = std::fs::hard_link(&tmp, dir.join(PANE_COMMAND_FILE));
+    let _ = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
@@ -691,7 +806,6 @@ fn open_session(
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
     let sandbox_dir = nanosb_client::sandbox_dir(&sandbox);
-    let cmd = pane_command(&sandbox_dir)?;
     let (pane_agent, folder) = app
         .state::<workspace::Workspace>()
         .snapshot()
@@ -700,6 +814,7 @@ fn open_session(
         .find(|p| p.id == pane_id)
         .map(|p| (p.agent, p.folder))
         .unwrap_or((None, false));
+    let cmd = pane_command(&sandbox_dir, pane_agent.as_deref())?;
     let agent = session_agent(&cmd, pane_agent.as_deref());
     let panes = app.state::<PtyPanes>();
     // Straight to the sandbox's control socket: a failure there means the
@@ -912,7 +1027,7 @@ pub fn session_list(
     sandbox_dir: &Path,
     current: Option<&CurrentSession>,
 ) -> SessionList {
-    let Ok(cmd) = pane_command(sandbox_dir) else {
+    let Ok(cmd) = pane_command(sandbox_dir, agent) else {
         return SessionList::default();
     };
     let Some(agent) =
@@ -1119,11 +1234,18 @@ mod tests {
             r#"{"type":"user","message":{"content":"hi"}}"#,
         )
         .unwrap();
-        // No pane command: a login shell.
+        // No pane command and no agent known: a login shell.
+        assert_eq!(session_list(None, false, d, None), SessionList::default());
+        // Not created yet (no config.json): still the shell.
         assert_eq!(
             session_list(Some("claude"), false, d, None),
             SessionList::default()
         );
+        // An interactive sandbox with no pane command: the pane's agent's
+        // command (derived, as the open runs it).
+        std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        assert!(session_list(Some("claude"), false, d, None).supported);
+        std::fs::remove_file(d.join(PANE_COMMAND_FILE)).unwrap();
         std::fs::write(
             d.join(PANE_COMMAND_FILE),
             r#"{"program":"claude","args":[]}"#,
@@ -1318,12 +1440,111 @@ mod tests {
         assert!(!reset_for_open(&panes, &ws, 99), "unknown pane");
     }
 
+    /// `config.json` of an interactive sandbox (its command is the exec
+    /// agent), with no agent label.
+    const INTERACTIVE_CONFIG: &str = r#"{"command":"/agent/exec-agent","labels":{}}"#;
+
     #[test]
-    fn pane_command_defaults_to_a_login_shell() {
+    fn no_agent_known_falls_back_to_the_shell() {
         let dir = tempfile::tempdir().unwrap();
-        let cmd = pane_command(dir.path()).unwrap();
+        let cmd = pane_command(dir.path(), None).unwrap();
         assert_eq!(cmd.program, "/bin/sh");
         assert_eq!(cmd.args, vec!["-l".to_string()]);
+        // An interactive sandbox without an agent label, and a pane naming
+        // none or an unknown one: the shell, and nothing is written.
+        std::fs::write(dir.path().join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        assert_eq!(pane_command(dir.path(), None).unwrap(), shell_command());
+        assert_eq!(
+            pane_command(dir.path(), Some("not-an-agent")).unwrap(),
+            shell_command()
+        );
+        assert!(!dir.path().join(PANE_COMMAND_FILE).exists());
+    }
+
+    /// A sandbox whose create was cut off before it wrote its pane command
+    /// (the app restarted while the VM booted) runs its agent, not a shell,
+    /// and the command is written back for the next open and Reconnect.
+    #[test]
+    fn missing_pane_file_uses_the_agent_label_and_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"name":"claude-1","command":"/agent/exec-agent","labels":{"nanosb.agent":"claude","nanosb.model":"opus"}}"#,
+        )
+        .unwrap();
+        // The label wins over the pane's agent.
+        let cmd = pane_command(dir.path(), Some("aider")).unwrap();
+        let built = sandbox::deploy::AgentCommandBuilder::build(
+            &sandbox::AgentType::Claude,
+            "",
+            false,
+            true,
+            sandbox::Permissions::default(),
+            Some("opus"),
+        );
+        assert_eq!(cmd.program, "claude");
+        assert_eq!(cmd.args, built.args);
+        assert!(!is_shell(&cmd));
+        assert_eq!(read_pane_command(dir.path()).unwrap(), Some(cmd.clone()));
+        // No temp file is left behind.
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // No label: the pane's agent; a wrapped agent (Goose) stays an agent.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        let goose = pane_command(other.path(), Some("goose")).unwrap();
+        assert_eq!(wrapped_program(&goose), Some("goose"));
+        assert!(other.path().join(PANE_COMMAND_FILE).is_file());
+    }
+
+    /// Only an interactive sandbox gets a derived command: a headless or
+    /// plain one (its command is not the exec agent) and one not created yet
+    /// (no config.json) open the shell, and nothing is written.
+    #[test]
+    fn a_sandbox_that_is_not_interactive_keeps_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.json"),
+            r#"{"command":"claude","labels":{"nanosb.agent":"claude"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pane_command(dir.path(), Some("claude")).unwrap(),
+            shell_command()
+        );
+        assert!(!dir.path().join(PANE_COMMAND_FILE).exists());
+        let creating = tempfile::tempdir().unwrap();
+        let new = creating.path().join("new");
+        assert_eq!(pane_command(&new, Some("codex")).unwrap(), shell_command());
+        assert!(!new.exists());
+    }
+
+    /// The write-back never replaces a pane command that appeared meanwhile
+    /// (a create's or a Fork's wins).
+    #[test]
+    fn the_write_back_never_replaces_a_pane_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let theirs = PaneCommand {
+            program: "codex".into(),
+            args: vec![],
+        };
+        let mine = PaneCommand {
+            program: "claude".into(),
+            args: vec![],
+        };
+        write_pane_command(dir.path(), &theirs).unwrap();
+        assert!(!write_pane_command_if_absent(dir.path(), &mine).unwrap());
+        assert_eq!(read_pane_command(dir.path()).unwrap(), Some(theirs));
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(write_pane_command_if_absent(fresh.path(), &mine).unwrap());
+        assert_eq!(read_pane_command(fresh.path()).unwrap(), Some(mine));
+        let left = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(left, 1, "only the pane command, no temp file");
     }
 
     #[test]
@@ -1334,7 +1555,7 @@ mod tests {
             r#"{"program":"claude","args":["--continue"]}"#,
         )
         .unwrap();
-        let cmd = pane_command(dir.path()).unwrap();
+        let cmd = pane_command(dir.path(), Some("aider")).unwrap();
         assert_eq!(
             cmd,
             PaneCommand {
@@ -1348,7 +1569,7 @@ mod tests {
     fn a_malformed_pane_command_is_an_error_not_a_shell() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PANE_COMMAND_FILE), "{").unwrap();
-        let err = pane_command(dir.path()).unwrap_err();
+        let err = pane_command(dir.path(), Some("claude")).unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Internal);
         assert!(err.message.contains(PANE_COMMAND_FILE), "{}", err.message);
     }
