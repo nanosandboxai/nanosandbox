@@ -849,3 +849,82 @@ fn helper_stderr_tail_is_in_error_on_windows() {
         err.message
     );
 }
+
+/// A running sandbox's version folder is recognised however its program
+/// path is spelled: on Windows in another case, with or without the `\\?\`
+/// prefix `canonicalize` adds; never a folder outside the root.
+#[test]
+fn a_supervisors_version_folder_is_found_however_its_path_is_spelled() {
+    let root = Path::new(r"C:\Users\Me\.nanosandbox\desktop\runtime");
+    for exe in [
+        r"C:\Users\Me\.nanosandbox\desktop\runtime\0.3.1\bin\nanosb-runtime.exe",
+        r"c:\users\me\.NANOSANDBOX\Desktop\Runtime\0.3.1\bin\nanosb-runtime.exe",
+        r"\\?\C:\Users\Me\.nanosandbox\desktop\runtime\0.3.1\bin\nanosb-runtime.exe",
+        r"C:/Users/Me/.nanosandbox/desktop/runtime/0.3.1/bin/nanosb-runtime.exe",
+    ] {
+        assert_eq!(
+            version_under(root, Path::new(exe), true).as_deref(),
+            Some("0.3.1"),
+            "{exe}"
+        );
+    }
+    let verbatim_root = Path::new(r"\\?\C:\Users\Me\.nanosandbox\desktop\runtime");
+    assert_eq!(
+        version_under(
+            verbatim_root,
+            Path::new(r"C:\Users\Me\.nanosandbox\desktop\runtime\0.4.0\bin\x.exe"),
+            true
+        )
+        .as_deref(),
+        Some("0.4.0")
+    );
+    assert_eq!(
+        version_under(
+            Path::new(r"\\?\UNC\srv\share\h\desktop\runtime"),
+            Path::new(r"\\srv\share\h\desktop\runtime\0.4.0\bin\x.exe"),
+            true
+        )
+        .as_deref(),
+        Some("0.4.0")
+    );
+    // Elsewhere, or the root itself: not one of the app's folders.
+    assert_eq!(
+        version_under(
+            root,
+            Path::new(r"C:\Users\Me\.nanosandbox\bin\nanosb.exe"),
+            true
+        ),
+        None
+    );
+    assert_eq!(version_under(root, root, true), None);
+    // Unix: exact, case-sensitive components.
+    let unix = Path::new("/h/.nanosandbox/desktop/runtime");
+    assert_eq!(
+        version_under(unix, &unix.join("0.3.1/bin/nanosb-runtime"), false).as_deref(),
+        Some("0.3.1")
+    );
+    assert_eq!(
+        version_under(
+            unix,
+            Path::new("/h/.NANOSANDBOX/desktop/runtime/0.3.1/bin/nanosb-runtime"),
+            false
+        ),
+        None
+    );
+}
+
+/// `version_of_exe` canonicalizes existing paths: a root reached through a
+/// symlink still names the folder of a program under its real path.
+#[cfg(unix)]
+#[test]
+fn version_of_exe_follows_links_to_the_real_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real/desktop/runtime");
+    let exe = real.join("0.3.1/bin/nanosb-runtime");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "x").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
+    let root = link.join("desktop/runtime");
+    assert_eq!(version_of_exe(&root, &exe).as_deref(), Some("0.3.1"));
+}

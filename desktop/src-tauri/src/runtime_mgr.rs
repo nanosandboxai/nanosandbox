@@ -409,11 +409,45 @@ pub fn versions_in_use_with(
 }
 
 /// The version folder `exe` runs from, when it is under `root`
-/// (`<root>/<version>/bin/…`).
+/// (`<root>/<version>/bin/…`). Both are canonicalized when they exist (a
+/// symlinked or `/private`-prefixed path, Windows' 8.3 names); on Windows
+/// the comparison ignores case and the `\\?\` prefix, as the process table
+/// and `canonicalize` spell the same path differently. A running sandbox's
+/// folder must never look like another one, or it would be pruned.
 pub fn version_of_exe(root: &Path, exe: &Path) -> Option<String> {
-    let rest = exe.strip_prefix(root).ok()?;
-    let first = rest.components().next()?;
-    Some(first.as_os_str().to_string_lossy().into_owned())
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    version_under(&canon(root), &canon(exe), cfg!(windows))
+}
+
+/// [`version_of_exe`] on paths as given; `windows`: `\` separators, the
+/// `\\?\` / `\\?\UNC\` prefix dropped, case ignored.
+pub fn version_under(root: &Path, exe: &Path, windows: bool) -> Option<String> {
+    let parts = |p: &Path| -> Vec<String> {
+        let s = p.to_string_lossy().into_owned();
+        if !windows {
+            return p
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+        }
+        let s = match s.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+        };
+        s.split(['/', '\\'])
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (r, e) = (parts(root), parts(exe));
+    let same = |a: &String, b: &String| {
+        if windows {
+            a.to_lowercase() == b.to_lowercase()
+        } else {
+            a == b
+        }
+    };
+    (e.len() > r.len() && r.iter().zip(&e).all(|(a, b)| same(a, b))).then(|| e[r.len()].clone())
 }
 
 /// The program a process runs (`None` when it is gone or cannot be read).
