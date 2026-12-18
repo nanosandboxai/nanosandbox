@@ -118,9 +118,12 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
   }
 }
 
-/** Row actions: open terminal (running only), then the primary actions. */
+/**
+ * Row actions: open terminal (running, or starting: the pane then waits
+ * for the boot and attaches once it runs), then the primary actions.
+ */
 export function rowActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
-  return [...(row.state === "running" ? [OPEN] : []), ...primaryActions(row, capabilities)];
+  return [...(row.state === "running" || row.state === "starting" ? [OPEN] : []), ...primaryActions(row, capabilities)];
 }
 
 /** The icon a table row shows for an action (sketch `.rowact`, icons.ts). */

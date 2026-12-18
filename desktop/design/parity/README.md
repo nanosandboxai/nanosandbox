@@ -285,6 +285,14 @@ checks no cell is cut); `sb-busy-*` and `sb-bulk-*` show the drawer closed and
 did not change. Its fix round (whole names, the boot phase in the status line,
 "More actions" / "Close details" with the key in the tooltip) re-captured the
 `sb-dr-*` app pairs, `sb-app.png`, `sb-logs-app.png` and the two runtime pairs.
+Open terminal on a starting sandbox (the `goose-c41d08` row's chevron before
+its Kill, and the 2c‴ Starting header's Open terminal + Stop in place of the
+"Starting" spinner text) re-captured `sb-sketch.png`, `sb-app.png`, the
+`sb-busy-*` and `sb-bulk-*` pairs, `sb-dr-states-sketch.png` and the `sb-dr-*`
+app captures (`-g "parity_(sketch|app)_sb|parity_sb"`). Open terminal stays
+enabled while an action is in flight (a Start answers only once the sandbox
+runs): `sb-dr-states-sketch.png` (the in-flight cell's Open terminal no longer
+dimmed) and the `sb-busy-*` pair were re-captured for it.
 
 ## Remaining differences
 

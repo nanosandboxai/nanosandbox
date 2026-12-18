@@ -99,6 +99,29 @@ test("workspace_kill_confirms_in_the_kit_dialog", async ({ page }) => {
   await expect(toast).toContainText("claude-a3f9c1");
 });
 
+// The user's case: Start pressed on a stopped row; the core's Restart answers
+// only once the sandbox runs, so while it boots the row reads Starting with
+// the action still in flight. Open terminal stays on (the other buttons are
+// off) and opens the pane, which follows the boot.
+test("open_terminal_stays_on_while_a_start_is_in_flight", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_BOOT_WHILE_HELD__ = true;
+  });
+  await openScreen(page, "sb");
+  const view = page.locator("nsb-sandboxes");
+  await page.evaluate(() => (window.__NSB_HOLD_ACTIONS__ = true));
+  await view.getByRole("button", { name: "Restart opencode-91aa4e" }).click();
+  const row = view.locator("tr", { hasText: "opencode-91aa4e" });
+  await expect(row.locator(".st")).toContainText("Starting");
+  const open = row.getByRole("button", { name: "Open terminal opencode-91aa4e" });
+  await expect(open).toBeEnabled();
+  await expect(row.getByRole("button", { name: "Kill opencode-91aa4e" })).toBeDisabled();
+  await open.click();
+  const pane = page.getByRole("region", { name: /^opencode/ });
+  await expect(pane.locator(".st.now")).toContainText("Checking resources");
+  await page.evaluate(() => (window.__NSB_HOLD_ACTIONS__ = false));
+});
+
 test("sandbox_row_restart_shows_a_spinner_until_it_settles", async ({ page }) => {
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
@@ -109,9 +132,13 @@ test("sandbox_row_restart_shows_a_spinner_until_it_settles", async ({ page }) =>
   await expect(busy).toHaveAttribute("aria-busy", "true");
   await expect(busy.locator("nsb-progress")).toHaveCount(1);
   await expect(view.getByRole("button", { name: "Remove opencode-91aa4e" })).toBeDisabled();
-  // A starting row shows a spinner with its status; Kill stays available.
+  // A starting row shows a spinner with its status; Open terminal (the pane
+  // waits for the boot) and Kill stay available, in that order.
   const goose = view.locator("tr", { hasText: "goose-c41d08" });
   await expect(goose.locator(".st nsb-progress")).toHaveCount(1);
+  await expect(goose.locator(".rowact button")).toHaveCount(2);
+  await expect(goose.locator(".rowact button").first()).toHaveAccessibleName("Open terminal goose-c41d08");
+  await expect(goose.getByRole("button", { name: "Open terminal goose-c41d08" })).toBeEnabled();
   await expect(goose.getByRole("button", { name: "Kill goose-c41d08" })).toBeEnabled();
   await page.evaluate(() => (window.__NSB_HOLD_ACTIONS__ = false));
   await expect(view.getByRole("button", { name: "Restart opencode-91aa4e" })).toBeEnabled();

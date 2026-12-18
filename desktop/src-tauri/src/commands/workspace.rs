@@ -112,13 +112,20 @@ pub struct Workspace {
 }
 
 /// Whether a pane of `agent` in the sandbox at `sandbox_dir` can continue
-/// a conversation ([`crate::resume::can_continue`]); `None` while the
-/// sandbox has no pane command yet (not cached then).
+/// a conversation ([`crate::resume::can_continue`]): its pane command, else
+/// (no [`super::pty::PANE_COMMAND_FILE`], the sandbox exists) the command
+/// the terminal will derive and write back ([`super::pty::pane_command`]);
+/// `None` while the sandbox is still being created (not cached then).
+/// Never writes.
 pub fn pane_resumable(agent: Option<&str>, folder: bool, sandbox_dir: &Path) -> Option<bool> {
-    if !sandbox_dir.join(super::pty::PANE_COMMAND_FILE).is_file() {
-        return None;
-    }
-    let cmd = super::pty::pane_command(sandbox_dir).ok()?;
+    let cmd = match super::pty::read_pane_command(sandbox_dir).ok()? {
+        Some(cmd) => cmd,
+        None if sandbox_dir.join("config.json").is_file() => {
+            super::pty::derived_pane_command(sandbox_dir, agent)
+                .unwrap_or_else(super::pty::shell_command)
+        }
+        None => return None,
+    };
     Some(agent.is_some_and(|a| {
         !super::pty::is_shell(&cmd) && crate::resume::can_continue(a, &cmd, folder)
     }))
@@ -509,6 +516,40 @@ impl Workspace {
         }
         p.startup = Some(startup);
         Ok((p.sandbox.clone(), p.mode))
+    }
+
+    /// Pane `id` follows a start its sandbox is already in (begun outside
+    /// the pane: the Sandboxes page's Start, the CLI): it shows `startup`
+    /// like a Start ([`Workspace::begin_start`]) instead of opening a
+    /// terminal on a sandbox that can't take one yet. Only a pane with no
+    /// live session and no start or create of its own under way (a new pane
+    /// still attaching, a stopped one, also after a failed Start, an exited
+    /// one, a dropped terminal) takes it; `None` otherwise.
+    pub fn begin_follow_start(
+        &self,
+        id: u32,
+        startup: crate::startup::StartupProgress,
+    ) -> Option<(String, crate::store::PaneMode)> {
+        let mut inner = self.lock();
+        let p = inner.store.get_mut(id)?;
+        let own_steps = p.startup.is_some();
+        let idle = match &p.status {
+            PaneStatus::Loading { step } => step == crate::store::ATTACH_STEP && !own_steps,
+            PaneStatus::Stopped { .. } | PaneStatus::Exited { .. } => true,
+            // A failed create keeps its steps: it has no sandbox to follow.
+            PaneStatus::Error { .. } => !own_steps,
+            PaneStatus::Connected | PaneStatus::Stopping => false,
+        };
+        if !idle {
+            return None;
+        }
+        if let Some(step) = startup.active_label() {
+            p.status = PaneStatus::Loading {
+                step: step.to_string(),
+            };
+        }
+        p.startup = Some(startup);
+        Some((p.sandbox.clone(), p.mode))
     }
 
     /// Set pane `id`'s status to `next` only while it is still `expected`
@@ -2477,10 +2518,13 @@ pub fn workspace_snapshot(ws: tauri::State<'_, Workspace>) -> WorkspaceSnapshot 
 
 /// Show `req.sandbox` in a pane: focuses the existing pane for it, else adds
 /// one. Returns the pane id (also its terminal id). An attached pane has no
-/// project clone on record, so `/kill` will not tear one down.
+/// project clone on record, so `/kill` will not tear one down. A sandbox
+/// still starting is followed: the pane shows its boot and attaches once it
+/// runs ([`super::start::follow`]).
 #[tauri::command]
 pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
     let ws = app.state::<Workspace>();
+    let sandbox = req.sandbox.clone();
     let existing = ws.lock().store.find_sandbox(&req.sandbox);
     let id = match existing {
         Some(id) => {
@@ -2499,6 +2543,15 @@ pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
             None,
         ),
     };
+    // A sandbox still starting (Open terminal on a starting row): the pane
+    // shows its boot and attaches once it runs (crate::commands::start::follow).
+    let client = nanosb_host::supervisor::client::SupervisorClient::at(
+        nanosb_host::supervisor::sandboxes_root().join(&sandbox),
+    );
+    let named = crate::commands::logs::check_sandbox_name(&sandbox).is_ok();
+    if named && super::start::follows_start(client.read_state().as_ref(), client.is_running()) {
+        super::start::follow(&app, id)?;
+    }
     emit(&app);
     Ok(id)
 }

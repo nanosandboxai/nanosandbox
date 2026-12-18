@@ -221,7 +221,7 @@ interface HeaderBtn {
   spinner: boolean;
 }
 
-/** What the header draws: primary / second labelled buttons, icon buttons, •••, ×, the starting text and the status line. */
+/** What the header draws: primary / second labelled buttons, icon buttons, •••, × and the status line. */
 function header(el: Element) {
   const root = el.shadowRoot;
   const btn = (b: Element | null | undefined): HeaderBtn | null =>
@@ -241,7 +241,6 @@ function header(el: Element) {
     icons: [...(root?.querySelectorAll(".acts nsb-icon-button.ia") ?? [])].map((b) => btn(b)!),
     more: btn(root?.querySelector('nsb-menu.more nsb-icon-button[slot="trigger"]')),
     close: btn(root?.querySelector("nsb-icon-button.x")),
-    starting: root?.querySelector(".act-spin")?.textContent?.trim() ?? null,
     // The status line's parts, read as it is drawn (" · " between them).
     status: [...(root?.querySelectorAll(".stl > span:not(.m)") ?? [])].map((p) => p.textContent?.trim()).join(" · ")
   };
@@ -512,6 +511,22 @@ describe("drawer helpers", () => {
     expect(kept[0].cursor).toBe("5");
   });
 
+  it("drawer_open_terminal_stays_on_while_a_start_is_in_flight", async () => {
+    // Start pressed on a stopped sandbox: its Restart answers only once it
+    // runs, so the row reads starting with the action still in flight.
+    const el = await mountDrawer(ALL.concat("restart"), { state: "starting", started_at_ms: NOW - 2_000 });
+    el.inflight = "restart";
+    await el.updateComplete;
+    const h = header(el);
+    expect([h.primary?.label, h.primary?.disabled]).toEqual(["Open terminal", false]);
+    expect(h.second?.disabled).toBe(true);
+    const fired: string[] = [];
+    el.addEventListener("nsb-open-terminal", () => fired.push("open"));
+    el.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();
+    expect(fired).toEqual(["open"]);
+    el.remove();
+  });
+
   it("drawer_action_shows_a_spinner_while_in_flight", async () => {
     const el = await mountDrawer(ALL.concat("restart"), { state: "running" });
     el.inflight = "restart";
@@ -520,8 +535,8 @@ describe("drawer helpers", () => {
     const restart = h.icons.find((b) => b.label === "Restarting claude-a");
     expect(restart?.busy).toBe(true);
     expect(restart?.spinner).toBe(true);
-    // Open terminal, Stop and ••• wait; × never does.
-    expect(h.primary?.disabled).toBe(true);
+    // Stop and ••• wait; Open terminal and × never do.
+    expect(h.primary?.disabled).toBe(false);
     expect(h.icons.find((b) => b.label === "Stop claude-a")?.disabled).toBe(true);
     expect(h.more?.disabled).toBe(true);
     expect(h.close?.disabled).toBe(false);
@@ -580,6 +595,18 @@ const MCP: SandboxMcpView = {
 };
 
 describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
+  it("drawer_starting_header_offers_open_terminal", async () => {
+    const el = await mountDrawer([...ALL, "restart"], { state: "starting", started_at_ms: NOW - 12_000 });
+    const h = header(el);
+    // Open terminal (filled; the pane waits for the boot), then Stop; the status line says Starting.
+    expect([h.primary?.label, h.second?.label, h.icons.length]).toEqual(["Open terminal", "Stop", 0]);
+    expect(h.status.startsWith("Starting")).toBe(true);
+    const fired: string[] = [];
+    el.addEventListener("nsb-open-terminal", () => fired.push("open"));
+    el.shadowRoot?.querySelector<HTMLElement>(".acts nsb-button.primary")?.click();
+    expect(fired).toEqual(["open"]);
+    el.remove();
+  });
   it("header_primary_follows_state", async () => {
     const caps = [...ALL, "restart"];
     const el = await mountDrawer(caps, { state: "running" });
@@ -589,7 +616,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
       return header(el);
     };
     let h = await at({ state: "running" });
-    expect([h.primary?.label, h.second, h.icons.map((b) => b.label), h.starting]).toEqual(["Open terminal", null, ["Restart claude-a", "Stop claude-a"], null]);
+    expect([h.primary?.label, h.second, h.icons.map((b) => b.label)]).toEqual(["Open terminal", null, ["Restart claude-a", "Stop claude-a"]]);
     expect(h.status).toBe("Running · up 14 min");
     h = await at({ state: "stopped", exit_code: 0, started_at_ms: null });
     expect([h.primary?.label, h.second, h.icons.length]).toEqual(["Start", null, 0]);
@@ -599,7 +626,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     expect(el.shadowRoot?.querySelector(".stl .e")?.textContent).toBe("Failed");
     ipc.phase = "Starting microVM";
     h = await at({ state: "starting", started_at_ms: NOW - 12_000 });
-    expect([h.primary, h.starting, h.second?.label, h.icons.length]).toEqual([null, "Starting", "Stop", 0]);
+    expect([h.primary?.label, h.second?.label, h.icons.length]).toEqual(["Open terminal", "Stop", 0]);
     // The boot phase from state.json (sandbox_boot_phase), read while it starts.
     await vi.waitFor(() => expect(header(el).status).toBe("Starting · Starting microVM · 12 s"));
     ipc.phase = null;
@@ -614,7 +641,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     expect([h.primary?.label, h.icons.map((b) => b.label)]).toEqual(["Resume", ["Stop claude-a"]]);
     // Back to running: no stale button of an earlier state is left.
     h = await at({ state: "running" });
-    expect([h.primary?.label, h.second, h.starting]).toEqual(["Open terminal", null, null]);
+    expect([h.primary?.label, h.second]).toEqual(["Open terminal", null]);
     // Every state ends in ••• and ×; Kill is never in the drawer.
     // Their names are the words; the shortcut is only in the tooltip.
     expect([h.more?.label, h.close?.label]).toEqual(["More actions", "Close details"]);

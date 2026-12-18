@@ -84,8 +84,8 @@ export interface HeaderButton {
 
 /** The header's actions for the row's state (sketch 2c / 2c′ / 2c‴). */
 export interface HeaderPlan {
-  /** The one filled button; null while starting (a spinner and "Starting" instead). */
-  primary: HeaderButton | null;
+  /** The one filled button. */
+  primary: HeaderButton;
   /** A second labelled button (Error: Show log; Starting: Stop). */
   secondary: HeaderButton | null;
   /** The state's icon buttons (Running: Restart, Stop; Paused: Stop). */
@@ -100,17 +100,19 @@ function capped(action: SandboxAction, label: string, doing: string, icon: Heade
 /**
  * What the header offers for `row`'s live state: Running → Open terminal,
  * Restart, Stop; Stopped → Start (the restart action); Error → Start and
- * Show log; Starting → Stop (the row's Kill path: a starting sandbox is
- * killed, after the row's confirm); Paused → Resume and Stop. Kill is not
+ * Show log; Starting → Open terminal (its pane waits for the boot) and
+ * Stop (the row's Kill path: a starting sandbox is killed, after the row's
+ * confirm); Paused → Resume and Stop. Kill is not
  * otherwise here (the table row and the palette keep it).
  */
 export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan {
   const stop = capped("stop", "Stop", "Stopping", "stop", caps, null);
   const start = capped("restart", "Start", "Starting", "play", caps, "restart");
+  const open: HeaderButton = { kind: "open", label: "Open terminal", icon: "term", disabled: null };
   switch (row.state) {
     case "running":
       return {
-        primary: { kind: "open", label: "Open terminal", icon: "term", disabled: null },
+        primary: open,
         secondary: null,
         icons: [capped("restart", "Restart", "Restarting", "refresh", caps, "restart"), stop]
       };
@@ -120,7 +122,7 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
       return { primary: start, secondary: { kind: "showlog", label: "Show log", disabled: caps.includes("logs") ? null : "Logs need a runtime with the `logs` capability" }, icons: [] };
     case "starting":
       // The row's Kill path for a starting sandbox (its confirm), labelled Stop as the sketch.
-      return { primary: null, secondary: { kind: "action", action: "kill", label: "Stop", doing: "Stopping", disabled: null }, icons: [] };
+      return { primary: open, secondary: { kind: "action", action: "kill", label: "Stop", doing: "Stopping", disabled: null }, icons: [] };
     case "paused":
       return { primary: capped("resume", "Resume", "Resuming", "play", caps, "pause"), secondary: null, icons: [stop] };
   }

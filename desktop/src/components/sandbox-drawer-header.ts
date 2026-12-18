@@ -63,7 +63,7 @@ function labelled(b: HeaderButton, o: HeaderOptions, filled: boolean, busy: bool
   return html`<nsb-button
     class=${filled ? "primary" : "second"}
     variant=${filled ? "filled" : "outline"}
-    ?disabled=${b.disabled !== null || busy}
+    ?disabled=${b.disabled !== null || (busy && b.kind !== "open")}
     aria-busy=${pressed ? "true" : nothing}
     title=${b.disabled ?? (b.kind === "action" ? `${b.label} ${o.row.name}` : b.label)}
     @click=${run}
@@ -96,7 +96,8 @@ function menuEntries(o: HeaderOptions): MenuEntry[] {
  * (one line, ellipsis, full name as tooltip), then right-aligned the
  * state's primary button, its icon buttons, ••• and the close ×; line 2
  * is only the status line. While an action runs its button shows the
- * spinner and the others are disabled; the × never is.
+ * spinner and the others are disabled; Open terminal and the × never are
+ * (a Start answers only once the sandbox runs; its pane follows the boot).
  */
 export function renderHeader(o: HeaderOptions) {
   const { row } = o;
@@ -109,7 +110,7 @@ export function renderHeader(o: HeaderOptions) {
       <nsb-status-dot tone=${stateTone(row.state)} label=${row.state}></nsb-status-dot>
       <h3 title=${row.name}>${row.name}</h3>
       <div class="acts">
-        ${plan.primary ? labelled(plan.primary, o, true, busy) : html`<span class="act-spin" role="status">${spinner()}Starting</span>`}
+        ${labelled(plan.primary, o, true, busy)}
         ${plan.secondary ? labelled(plan.secondary, o, false, busy) : nothing}
         ${plan.icons.map((b) => iconAction(b, o, busy))}
         <nsb-menu class="more" label="Actions for ${row.name}" align="end" .items=${menuEntries(o)} @select=${(e: CustomEvent<{ value: string }>) => o.onMenu(e.detail.value as MenuAction)}>
@@ -167,15 +168,6 @@ export const headerStyles = css`
   }
   .acts nsb-button + nsb-button {
     margin-left: 4px;
-  }
-  .act-spin {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 28px;
-    padding: 0 6px 0 0;
-    font-size: 12px;
-    color: var(--text-subtle);
   }
   .l1 .x {
     flex: none;

@@ -196,7 +196,7 @@ pub fn check_chosen(pane: &crate::store::Pane, sid: &str) -> Result<(), ApiError
         ));
     }
     let dir = nanosb_client::sandbox_dir(&pane.sandbox);
-    let cmd = super::pty::pane_command(&dir)?;
+    let cmd = super::pty::pane_command(&dir, pane.agent.as_deref())?;
     let agent = pane
         .agent
         .as_deref()
@@ -227,17 +227,64 @@ fn start(app: &AppHandle, id: u32, conv: Conversation) -> Result<(), ApiError> {
     panes.request(id, conv);
     emit(app);
     let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+    let stale = nanosb_host::supervisor::client::SupervisorClient::at(dir)
+        .read_state()
+        .map(|s| s.started_at);
+    let req_app = app.clone();
+    let req_sandbox = sandbox.clone();
+    let request: Box<dyn FnOnce() -> Result<(), ApiError> + Send> = Box::new(move || {
+        super::sandboxes::run_action(&req_app, &req_sandbox, SandboxAction::Restart)
+    });
+    spawn_run(app, id, sandbox, mode, stale, request)
+}
+
+/// Whether a pane opened now on a sandbox in `state` (`running`: its
+/// supervisor answers) must follow its start ([`follow`]): it is still
+/// booting, so its terminal can't open yet.
+pub fn follows_start(state: Option<&SupervisorState>, running: bool) -> bool {
+    running && state.is_some_and(|s| s.state == SandboxState::Starting)
+}
+
+/// Pane `id` was opened (Open terminal on the Sandboxes page or drawer) on
+/// a sandbox that is still starting ([`follows_start`]): it shows the boot's
+/// steps as a Start does and attaches once the sandbox runs; a start that
+/// fails shows it stopped with its reason. Nothing is asked of the runtime:
+/// the start is already under way. `false` when the pane can't follow it
+/// ([`Workspace::begin_follow_start`]): it is left as it was.
+pub fn follow(app: &AppHandle, id: u32) -> Result<bool, ApiError> {
+    let ws = app.state::<Workspace>();
+    let interactive = ws
+        .snapshot()
+        .panes
+        .iter()
+        .any(|p| p.id == id && p.mode == PaneMode::Interactive);
+    let now = super::agents::now_ms();
+    let Some((sandbox, mode)) =
+        ws.begin_follow_start(id, StartupProgress::for_start(interactive, now))
+    else {
+        return Ok(false);
+    };
+    // A stopped pane's old session (if any) is over; the terminal opens on attach.
+    app.state::<super::pty::PtyPanes>().close(id);
+    spawn_run(app, id, sandbox, mode, None, Box::new(|| Ok(())))?;
+    Ok(true)
+}
+
+/// Run [`run_start`] for pane `id` on its own thread, with the app's seams.
+fn spawn_run(
+    app: &AppHandle,
+    id: u32,
+    sandbox: String,
+    mode: PaneMode,
+    stale: Option<String>,
+    request: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
+) -> Result<(), ApiError> {
+    let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
     let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
-    let stale = client.read_state().map(|s| s.started_at);
     let app = app.clone();
     std::thread::Builder::new()
         .name(format!("pane-start-{id}"))
         .spawn(move || {
-            let req_app = app.clone();
-            let req_sandbox = sandbox.clone();
-            let request: Box<dyn FnOnce() -> Result<(), ApiError> + Send> = Box::new(move || {
-                super::sandboxes::run_action(&req_app, &req_sandbox, SandboxAction::Restart)
-            });
             let exec_name = sandbox.clone();
             let env = StartEnv {
                 ws: &app.state::<Workspace>(),
@@ -486,5 +533,139 @@ mod tests {
             !ws.create_failed(id),
             "a stopped sandbox exists: not a failed create"
         );
+    }
+
+    /// The row's (or drawer's) Open terminal on a sandbox that is still
+    /// starting: a new pane, or one that showed it stopped, waits for the
+    /// boot with its steps (no terminal open yet, no error), then attaches.
+    #[test]
+    fn a_pane_opened_on_a_starting_sandbox_waits_for_its_boot() {
+        let ws = Workspace::default();
+        let new = ws.add(NewPane::default(), None);
+        let stopped = stopped_pane(&ws);
+        for id in [new, stopped] {
+            ws.begin_follow_start(id, StartupProgress::for_start(true, 0))
+                .unwrap();
+            let pane = ws
+                .snapshot()
+                .panes
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            // Waiting for the boot: a start-up step, not the terminal's attach.
+            assert!(
+                matches!(pane.status, PaneStatus::Loading { ref step } if step != crate::store::ATTACH_STEP),
+                "{:?}",
+                pane.status
+            );
+            let state = script(vec![
+                Some(state(SandboxState::Starting, "run", Some("image"), None)),
+                Some(state(SandboxState::Starting, "run", Some("guest"), None)),
+                Some(state(SandboxState::Running, "run", None, None)),
+            ]);
+            // Someone else started it: nothing to ask for, no old run to skip.
+            run_start(
+                &env(&ws, &state),
+                id,
+                PaneMode::Interactive,
+                None,
+                Box::new(|| Ok(())),
+            )
+            .unwrap();
+            let pane = ws
+                .snapshot()
+                .panes
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            assert_eq!(
+                pane.status,
+                PaneStatus::Loading {
+                    step: crate::store::ATTACH_STEP.into()
+                }
+            );
+            assert!(pane
+                .startup
+                .unwrap()
+                .steps
+                .iter()
+                .any(|s| s.id == "guest" && s.state == StartupStepState::Done));
+        }
+    }
+
+    #[test]
+    fn a_followed_start_that_fails_shows_its_reason() {
+        let ws = Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        ws.begin_follow_start(id, StartupProgress::for_start(true, 0))
+            .unwrap();
+        let state = script(vec![
+            Some(state(SandboxState::Starting, "run", Some("guest"), None)),
+            Some(state(
+                SandboxState::Error,
+                "run",
+                None,
+                Some("the guest agent did not answer within 90 s"),
+            )),
+        ]);
+        run_start(
+            &env(&ws, &state),
+            id,
+            PaneMode::Interactive,
+            None,
+            Box::new(|| Ok(())),
+        )
+        .unwrap_err();
+        let pane = ws
+            .snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert!(matches!(
+            pane.status,
+            PaneStatus::Stopped { failed: true, reason: Some(ref r), .. } if r.contains("did not answer")
+        ));
+    }
+
+    /// Only a pane that shows no live session follows a start; one already
+    /// starting, restarting, stopping or live is left as it is.
+    #[test]
+    fn only_a_pane_without_a_live_session_follows_a_start() {
+        let ws = Workspace::default();
+        let sp = || StartupProgress::for_start(true, 0);
+        let take = |status: PaneStatus| {
+            let id = ws.add(NewPane::default(), None);
+            ws.set_status(id, status);
+            ws.begin_follow_start(id, sp()).is_some()
+        };
+        assert!(take(PaneStatus::Exited { code: Some(0) }));
+        assert!(take(PaneStatus::Error { msg: "x".into() }));
+        assert!(!take(PaneStatus::Connected));
+        assert!(!take(PaneStatus::Stopping));
+        assert!(!take(PaneStatus::Loading {
+            step: crate::restart::RESTART_STEP.into()
+        }));
+        // A pane already following (or starting) keeps its steps.
+        let id = ws.add(NewPane::default(), None);
+        assert!(ws.begin_follow_start(id, sp()).is_some());
+        assert!(ws.begin_follow_start(id, sp()).is_none());
+        assert!(ws.begin_follow_start(999, sp()).is_none());
+        // A pane stopped by a failed Start (its failed steps kept) follows the next one.
+        let id = stopped_pane(&ws);
+        ws.begin_start(id, sp()).unwrap();
+        assert!(ws.fail_start(id, "boom".into(), true, 1));
+        assert!(ws.begin_follow_start(id, sp()).is_some());
+    }
+
+    #[test]
+    fn a_start_is_followed_only_while_its_supervisor_boots_it() {
+        let starting = state(SandboxState::Starting, "run", Some("image"), None);
+        assert!(follows_start(Some(&starting), true));
+        // A state left by a supervisor that died.
+        assert!(!follows_start(Some(&starting), false));
+        let running = state(SandboxState::Running, "run", None, None);
+        assert!(!follows_start(Some(&running), true));
+        assert!(!follows_start(None, true));
     }
 }

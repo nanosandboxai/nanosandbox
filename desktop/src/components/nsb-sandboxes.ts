@@ -742,7 +742,7 @@ export class NsbSandboxes extends LitElement {
               aria-label=${label}
               aria-busy=${busy ? "true" : nothing}
               title=${a.disabled ?? label}
-              ?disabled=${a.disabled !== null || this.inflight[row.name] !== undefined}
+              ?disabled=${a.disabled !== null || (a.action !== "open" && this.inflight[row.name] !== undefined)}
               @click=${() => this.rowAction(row, a)}
             >
               ${busy ? html`<nsb-progress circular plain size="14" aria-hidden="true"></nsb-progress>` : barIcon(ACTION_ICON[a.action])}

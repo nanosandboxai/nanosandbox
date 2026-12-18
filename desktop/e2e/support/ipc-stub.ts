@@ -34,7 +34,9 @@ import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
-import { METRICS_EVENT, PTY_EXIT_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import { METRICS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
+import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
 import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
@@ -75,6 +77,12 @@ declare global {
      * spinner); `__NSB_HOLD_ACTIONS__ = false` lets the held ones answer.
      */
     __NSB_HOLD_ACTIONS__?: boolean;
+    /**
+     * With `__NSB_HOLD_ACTIONS__`: a held Start / Restart of a stopped
+     * sandbox boots meanwhile, so its row reads starting (the core's Restart
+     * answers only once the sandbox runs).
+     */
+    __NSB_BOOT_WHILE_HELD__?: boolean;
     /** `sandbox_action` restarts, by sandbox name. */
     __NSB_RESTARTS__?: string[];
     /** `pane_retry` calls, by pane id. */
@@ -778,7 +786,13 @@ class StubBackend {
     (window.__NSB_STARTS__ ??= []).push({ paneId: id, fresh: freshConversation, sessionId });
     if (sessionId !== null) this.chooseSession(id, sessionId);
     else if (freshConversation) this.fresh.add(id);
-    const ids = startStepIds(p.mode === "Interactive");
+    this.walkStart(id, p.mode === "Interactive");
+    return null;
+  }
+
+  /** Pane `id` walks a Start's steps to "Attaching terminal" (`pane_start`, a followed start). */
+  private walkStart(id: number, interactive: boolean): void {
+    const ids = startStepIds(interactive);
     const at = (i: number) => startupAt(ids, i, Date.now());
     const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
     void this.updatePane(id, { status: loading(0), startup: at(0) });
@@ -789,7 +803,27 @@ class StubBackend {
         await this.updatePane(id, { status: loading(i), startup: at(i) });
       }
     })();
-    return null;
+  }
+
+  /**
+   * `pane_attach` (Sandboxes → Open terminal): focus the sandbox's pane, else
+   * add one; on a sandbox still starting the pane follows its start
+   * (`start::follow`: a pane with no live session shows the Start's steps).
+   */
+  private attach(req: AttachPane): number {
+    const row = this.rows.find((r) => r.name === req.sandbox);
+    let p = this.snap.panes.find((x) => x.sandbox === req.sandbox);
+    if (!p) {
+      p = pane(this.nextId++, { sandbox: req.sandbox, agent: req.agent, model: req.model, project: req.project, branch: req.branch, mode: "Interactive", status: { kind: "Loading", step: "Attaching terminal" } });
+      const added = p;
+      void this.update((s) => ({ ...s, panes: [...s.panes, added], focused: added.id }));
+    } else {
+      const id = p.id;
+      void this.update((s) => ({ ...s, focused: id }));
+    }
+    const idle = ["Exited", "Stopped", "Error"].includes(p.status.kind) || (p.status.kind === "Loading" && p.status.step === "Attaching terminal");
+    if (row?.state === "starting" && idle && !p.startup) this.walkStart(p.id, p.mode === "Interactive");
+    return p.id;
   }
 
   /**
@@ -1005,6 +1039,14 @@ class StubBackend {
         return null;
       case "sandbox_action":
         if (window.__NSB_HOLD_ACTIONS__) {
+          // A held Start / Restart of a stopped sandbox: it boots meanwhile (the
+          // core's Restart answers only once it runs), so its row reads starting.
+          const row = this.rows.find((r) => r.name === args.name);
+          if (window.__NSB_BOOT_WHILE_HELD__ && args.action === "restart" && row && row.state === "stopped") {
+            const starting: SandboxRow = { ...row, state: "starting", exit_code: null };
+            this.rows = this.rows.map((r) => (r.name === row.name ? starting : r));
+            void emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [starting], removed: [] });
+          }
           return (async () => {
             while (window.__NSB_HOLD_ACTIONS__) await new Promise((r) => setTimeout(r, 50));
             return this.handle(cmd, args);
@@ -1036,6 +1078,8 @@ class StubBackend {
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);
       case "pane_boot_log":
         return BOOT_LOG;
+      case "pane_attach":
+        return this.attach(args.req as AttachPane);
       case "pane_start":
         return this.start(id, args.freshConversation === true, typeof args.sessionId === "string" ? args.sessionId : null);
       case "pane_new_conversation":

@@ -805,7 +805,7 @@ and the empty Workspace show it); Settings sits at its bottom.
 | View | What it does |
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files with an inline diff preview; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
-| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions (while one is under way its icon button, in the row and the drawer, shows a spinner and is disabled, named "Restarting <name>", the row's other buttons off meanwhile, until the action answers; a starting sandbox shows a spinner and "Starting" in its State cell), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
+| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions (while one is under way its icon button, in the row and the drawer, shows a spinner and is disabled, named "Restarting <name>", the row's other buttons off meanwhile, until the action answers, except Open terminal: a Start or Restart answers only once the sandbox runs, and its Open terminal stays on while it starts, as the drawer's does; a starting sandbox shows a spinner and "Starting" in its State cell, and Open terminal and Kill as its row actions), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
@@ -3036,6 +3036,25 @@ conversation (`PtyHandle.resumed`) the step's detail starts with
 "Continuing the last conversation" (alone until the agent prints a line,
 then "Continuing the last conversation · <its latest line>").
 
+The pane command (`commands::pty::pane_command`) is the sandbox's
+`desktop-pane.json`. A create in the app writes it right after planning,
+before the supervisor starts (`new_agent::pane_command_hook`, passed as the
+`before_spawn` hook of `nanosb_host::agent::create_agent`, which only the
+desktop calls), and again when it finishes, so a create cut off while the
+VM boots (the app quit or restarted, as `tauri dev` does on a Rust edit)
+still leaves it. A Fork copies its source's file
+(`commands::snapshots::copy_pane_command`). When the file is missing anyway
+(a sandbox whose create was cut off by an older version of the app) and the
+sandbox is interactive (its `config.json` `command` is the exec agent), the
+open builds the agent's interactive command from the sandbox's
+`nanosb.agent` label (with `nanosb.model`; else the pane's agent) as a
+create would (`AgentCommandBuilder`, default permissions) and writes it back
+unless a file appeared meanwhile, so every later open and Reconnect runs the
+agent and its pane can continue conversations. A sandbox from the TUI or CLI
+carries no `nanosb.agent` label, so with no pane agent it still opens the
+login shell `/bin/sh -l`, as does any sandbox that is not interactive;
+nothing is written for them.
+
 #### Conversation resume
 
 A pane's command is saved once (`desktop-pane.json`), but every open
@@ -3430,6 +3449,17 @@ writes its own), then its terminal opens. A start that fails marks its step,
 keeps the pane `Stopped` (failed, the reason) with Start still offered, and
 sends one "Could not start <sandbox>" notification.
 
+**Open terminal on a starting sandbox** (the Sandboxes row's chevron or the
+drawer's Open terminal while the sandbox starts, `pane_attach`): the pane
+can't open a terminal yet, so it follows the start already under way
+(`start::follow`, `Workspace::begin_follow_start`; `state.json` says
+`starting` and its supervisor answers). A new pane, or one that showed the
+sandbox stopped, exited or dropped, shows the same steps as a Start, read
+from the boot phases, and its terminal opens once the sandbox runs; a start
+that fails leaves it `Stopped` with its reason (no notification: the page
+already reports the action it ran). A pane already restarting, stopping or
+live is only focused.
+
 The header chip always has short state words — **Starting**, **Live**,
 **Exited 3**, **Disconnected**, **Failed**, **Stopping**, **Stopped** — and never shrinks;
 the detail is in the body and the chip's tooltip, never a cut-off message.
@@ -3448,13 +3478,16 @@ there is no action bar.
     the Restart and Stop icon buttons.
   - Stopped: **Start** (the restart action, as the row's).
   - Error: **Start** and **Show log** (opens the Logs tab at the end).
-  - Starting: a spinner with "Starting", and **Stop** (the row's Kill path
-    for a starting sandbox, behind its confirm).
+  - Starting: **Open terminal** (its pane shows the boot and attaches once
+    the sandbox runs, see *Open terminal on a starting sandbox*), and
+    **Stop** (the row's Kill path for a starting sandbox, behind its
+    confirm); the status line says Starting.
   - Paused: **Resume** and the Stop icon button.
   - Kill is not in the drawer: the table row and the ⌘K palette keep it.
   - A pressed action shows the kit spinner and its in-flight name
     ("Restarting claude-a3f9c1"; Start reads "Starting"); the other buttons
-    are disabled until it answers, and a failure is a notification.
+    but Open terminal are disabled until it answers, and a failure is a
+    notification.
 - **Header, line 2:** only the status line: "Running · up 14 min" (tooltip
   "Started today 12:01"), "Stopped · exit 0 · 2 h ago", "Failed · exit 1 ·
   3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot

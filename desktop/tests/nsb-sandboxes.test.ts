@@ -154,6 +154,41 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 
+  it("starting_row_offers_open_terminal", async () => {
+    const el = await mount([row("boot", "starting")]);
+    const labels = [...el.shadowRoot!.querySelectorAll(".rowact button")].map((b) => b.getAttribute("aria-label"));
+    // Open terminal first (the pane waits for the boot), then Kill.
+    expect(labels).toEqual(["Open terminal boot", "Kill boot"]);
+    const opened: string[] = [];
+    el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.rowact button[aria-label="Open terminal boot"]')!.click();
+    expect(opened).toEqual(["boot"]);
+    el.remove();
+  });
+
+  it("open_terminal_stays_on_while_a_start_is_in_flight", async () => {
+    ipc.actions = [];
+    ipc.fail = "";
+    let release!: () => void;
+    ipc.hold = new Promise<void>((r) => (release = r));
+    const el = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle", "restart"]);
+    el.shadowRoot!.querySelector<HTMLButtonElement>('.rowact button[aria-label="Restart old"]')!.click();
+    await el.updateComplete;
+    // The Restart answers only once it runs: meanwhile the row reads starting.
+    el.applyPatch({ upserted: [row("old", "starting")], removed: [] });
+    await el.updateComplete;
+    const btn = (label: string) => el.shadowRoot!.querySelector<HTMLButtonElement>(`.rowact button[aria-label="${label}"]`)!;
+    expect(btn("Open terminal old").disabled).toBe(false);
+    expect(btn("Kill old").disabled).toBe(true);
+    const opened: string[] = [];
+    el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
+    btn("Open terminal old").click();
+    expect(opened).toEqual(["old"]);
+    release();
+    ipc.hold = null;
+    el.remove();
+  });
+
   it("slash_logs_selects_the_sandbox_and_opens_its_logs_tab", async () => {
     ipc.follows = [];
     const el = await mount([row("web", "running"), row("db", "running")], ["lifecycle", "logs"]);

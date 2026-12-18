@@ -433,8 +433,9 @@ row opens the drawer beside the table. Its header holds every action:
 
 - the name (a long one is cut, its full name in the tooltip), then the
   state's buttons: **Open terminal**, Restart and Stop while it runs;
-  **Start** when it is stopped (and **Show log** when it failed); **Stop**
-  while it starts; **Resume** and Stop when it is paused. Kill stays on the
+  **Start** when it is stopped (and **Show log** when it failed); **Open
+  terminal** and **Stop** while it starts; **Resume** and Stop when it is
+  paused. Kill stays on the
   table row and in the ⌘K palette.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
   Copy name, Reveal folder (with a project) and Remove. Remove asks first;
@@ -464,7 +465,10 @@ the width is kept for the next launch. Its tabs:
 Tabs the runtime does not support are hidden, and so are Skills and MCP for
 an agent that can't use them. Skills and MCP show their count and a dot when
 changes are not applied or a server needs Connect or a token (its tooltip
-says which). *Open terminal* sends the sandbox to the Workspace.
+says which). *Open terminal* sends the sandbox to the Workspace. It is
+also on a sandbox that is still starting (the row's chevron, or the
+drawer's button): its pane shows the start's steps and opens the terminal
+once the sandbox runs, or says why the start failed.
 
 ## Import sandbox.yml
 

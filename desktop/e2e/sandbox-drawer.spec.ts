@@ -91,11 +91,11 @@ test("header_primary_follows_state_at_420", async ({ page }) => {
   await expect(drawer.getByRole("button", { name: /^Kill/ })).toHaveCount(0);
 
   await select(page, "goose-c41d08");
-  await expect(acts.locator(".act-spin")).toHaveText("Starting");
+  // Open terminal while it starts (the pane waits for the boot), then Stop.
+  await expect(acts.locator("nsb-button.primary")).toHaveText("Open terminal");
   // The boot phase from state.json (sandbox_boot_phase).
   await expect(drawer.locator(".stl")).toContainText("Starting microVM");
   await expect(acts.locator("nsb-button.second")).toHaveText("Stop");
-  await expect(acts.locator("nsb-button.primary")).toHaveCount(0);
 
   await select(page, "opencode-91aa4e");
   await expect(acts.locator("nsb-button.primary")).toHaveText("Start");
