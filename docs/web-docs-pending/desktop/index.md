@@ -58,12 +58,39 @@ it without `sudo`:
 installer writes nothing under `~/.nanosandbox`; the app installs its runtime
 there on first launch.
 
+On **Windows 11 x64**, run the PowerShell installer as your normal user (no
+administrator rights):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
+```
+
+It checks `nanosandbox-desktop-windows-amd64-setup.exe` against
+`checksums-desktop.sha256` the same way and runs it silently. The app goes to
+`%LOCALAPPDATA%\Nanosandbox` with a **Nanosandbox** entry in the Start menu.
+The installer is not signed yet, but a download made by the script gets no
+SmartScreen prompt. Set `$env:NANOSB_VERSION = '0.4.0'` first to install a
+given release. Windows on Arm64 and Windows 10 are refused. If the Windows
+Hypervisor Platform feature is off, the script shows the command that turns
+it on (`Enable-WindowsOptionalFeature -Online -FeatureName
+HypervisorPlatform -All`, as administrator, then restart Windows) and asks
+whether to run it for you in an administrator window. Quit the app before
+you run the installer again to update it.
+
 To uninstall (sandboxes, images and the CLI are kept; add
 `PURGE_DESKTOP_DATA=1` to also remove the app's own data in
 `~/.nanosandbox/desktop`, including its saved keys):
 
 ```bash
 curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.sh | bash
+```
+
+On Windows (quit the app first; add `-RemoveData` when running the file, or
+set `$env:PURGE_DESKTOP_DATA = '1'`, to also remove
+`%USERPROFILE%\.nanosandbox\desktop`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.ps1 | iex"
 ```
 
 ### Download an installer instead
@@ -84,7 +111,7 @@ From the [latest release](https://github.com/nanosandboxai/nanosandbox/releases/
   `sudo usermod -aG kvm $USER`, then log out and back in.
 - **Windows 11 x64:** `nanosandbox-desktop-windows-amd64-setup.exe`,
   a per-user installer (no administrator rights). It is not signed yet, so
-  SmartScreen shows "Windows protected your PC": choose *More info → Run
+  when downloaded in a browser SmartScreen shows "Windows protected your PC": choose *More info → Run
   anyway* after checking the file against `checksums-desktop.sha256`. Windows
   Hypervisor Platform must be on, as for the CLI; the app checks it at
   launch. The app does not update itself on Windows yet: install the next

@@ -43,6 +43,7 @@ Each release (`vX.Y.Z`) carries, next to the macOS and Linux assets:
 | `nanosb-windows-amd64.zip` | The CLI/TUI install zip: `bin\` with `nanosb.exe`, `nanosb-runtime.exe` (SDK helper), `nanosb-win-setup.exe` (machine check), `krun.dll`, `libkrunfw.dll` (guest kernel), `libkrunfw.docker-netfilter`, `gvproxy.exe` (networking), `krun-init` and `exec-agent` (guest side); `install.ps1`, `uninstall.ps1`, `SHA256SUMS`, licenses |
 | `nanosandbox-runtime-windows-amd64.zip` | The runtime bundle the language SDKs install on their own (see [SDKs](#sdks)) |
 | `install.ps1`, `uninstall.ps1` | The per-user installer, also inside the zip |
+| `nanosandbox-desktop-windows-amd64-setup.exe`, `install-desktop.ps1`, `uninstall-desktop.ps1`, `checksums-desktop.sha256` | The desktop app's installer and its scripts (see [Desktop app](#desktop-app)) |
 | `*.sha256`, `checksums-windows-amd64.sha256`, `checksums.sha256` | SHA-256 checksums |
 
 ### One line
@@ -135,6 +136,40 @@ if nothing else uses it.
 | `%USERPROFILE%\.nanosandbox` | the nanosandbox home (`NANOSB_HOME` moves it) |
 | `<home>\bin` | `nanosb.exe` and its support files; `nanosb-runtime.exe` loads `krun.dll`, `libkrunfw.dll` and `krun-init` from its own directory (`NANOSB_DEPS_DIR` overrides) |
 | `<home>\bin\exec-agent` | the in-guest exec agent (`NANOSB_GUEST_BIN_DIR` or `<home>\guest-bin` take precedence) |
+
+## Desktop app
+
+The desktop app (see [`desktop.md`](desktop.md)) is a separate per-user
+installation with its own bundled runtime; it shares sandboxes and images
+with the CLI and never writes the CLI's `<home>\bin`. Install it in
+PowerShell as your normal user (no admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
+```
+
+`install-desktop.ps1` refuses anything but Windows 11 x64 (Arm64 is not
+supported), downloads `nanosandbox-desktop-windows-amd64-setup.exe` and
+`checksums-desktop.sha256` from the release (`$env:NANOSB_VERSION` picks one,
+default the latest) and refuses a mismatch, then runs the NSIS installer
+silently. The app goes to `%LOCALAPPDATA%\Nanosandbox` and registers under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nanosandbox`.
+`Invoke-WebRequest` marks nothing as downloaded from the internet, so the
+unsigned installer starts without the SmartScreen prompt. If the Windows
+Hypervisor Platform is off it prints the `Enable-WindowsOptionalFeature`
+command above and, like `install.ps1`, asks whether to run it in an
+elevated window (`-EnableHypervisorPlatform Yes|No`). A local build installs
+with `-Asset <setup.exe> -Checksums <file>` (or `-SkipVerify`).
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.ps1 | iex"
+```
+
+`uninstall-desktop.ps1` runs the app's own uninstaller silently and keeps
+`<home>\desktop` (the app's runtime copy, settings and secret store) unless
+`-RemoveData` or `PURGE_DESKTOP_DATA=1`; sandboxes, images and the CLI are
+always kept. Both scripts refuse while the app runs. Details:
+[`desktop.md`](desktop.md#install).
 
 ## SDKs
 
