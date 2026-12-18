@@ -81,6 +81,10 @@ files.
   powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
   ```
 
+  If that URL answers 404 (GitHub's "latest" release can be an `sdk-v*` one),
+  use the versioned form, e.g.
+  `irm https://github.com/nanosandboxai/nanosandbox/releases/download/v0.4.0/install-desktop.ps1 | iex`.
+
   It takes the same `NANOSB_VERSION`, `RELEASE_REPO`, `NANOSB_DESKTOP_ASSET`,
   `NANOSB_DESKTOP_CHECKSUMS` and `NANOSB_DESKTOP_SKIP_VERIFY` (also as
   `-Version`, `-Repo`, `-Asset`, `-Checksums`, `-SkipVerify` when run as a
@@ -100,9 +104,15 @@ files.
   off (`Win32_OptionalFeature`, no admin needed) it prints
   `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All`
   and, as `install.ps1` does, asks whether to run it in a separate elevated
-  window (`-EnableHypervisorPlatform Yes|No` answers without asking; outside
-  an interactive console it never asks); it never elevates on its own.
-  Failures throw, so `powershell -File` / `-c` exit with 1.
+  window (`-EnableHypervisorPlatform Yes|No`, or `NANOSB_DESKTOP_ENABLE_WHP`
+  under `iex`, answers without asking; outside an interactive console it never
+  asks); it never elevates on its own, and a declined or failed administrator
+  prompt only warns (the app stays installed). Failures throw, so
+  `powershell -File` / `-c` exit with 1. Under `iex` the script runs in your
+  session's scope, so it sets `$ErrorActionPreference`, `$ProgressPreference`
+  and strict mode only inside its main function: your session keeps its own.
+  It runs on Windows PowerShell 5.1 (TLS 1.2 turned on for the download) and
+  PowerShell 7.
   `NANOSB_DESKTOP_ARCH` / `NANOSB_DESKTOP_WINBUILD` are test-only overrides.
 
 Local builds and tests use `NANOSB_DESKTOP_ASSET` (a local file instead of the
@@ -118,7 +128,10 @@ uninstall entry) and
 real install and uninstall of a freshly built `-setup.exe`: a checksum
 mismatch and Arm64 refused, the exe and the HKCU entry present and then gone,
 nothing written into `$NANOSB_HOME`, the app data kept unless `-RemoveData`,
-the CLI's `bin\` untouched) run in CI's `desktop-windows` (stub runtime) and
+the CLI's `bin\` untouched; one more cycle the documented way, Windows
+PowerShell 5.1 with the script piped into `iex`, checking that the caller's
+session keeps its preferences and strict mode) run in CI's `desktop-windows`
+(stub runtime) and
 release's `build-desktop-windows` (the release installer).
 
 `uninstall-desktop.sh` removes `Nanosandbox.app` from `/Applications` and

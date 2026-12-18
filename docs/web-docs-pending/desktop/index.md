@@ -65,6 +65,10 @@ administrator rights):
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
 ```
 
+If that URL answers 404 (GitHub's "latest" release can be an `sdk-v*` one),
+use the versioned form, e.g.
+`irm https://github.com/nanosandboxai/nanosandbox/releases/download/v0.4.0/install-desktop.ps1 | iex`.
+
 It checks `nanosandbox-desktop-windows-amd64-setup.exe` against
 `checksums-desktop.sha256` the same way and runs it silently. The app goes to
 `%LOCALAPPDATA%\Nanosandbox` with a **Nanosandbox** entry in the Start menu.
@@ -74,7 +78,8 @@ given release. Windows on Arm64 and Windows 10 are refused. If the Windows
 Hypervisor Platform feature is off, the script shows the command that turns
 it on (`Enable-WindowsOptionalFeature -Online -FeatureName
 HypervisorPlatform -All`, as administrator, then restart Windows) and asks
-whether to run it for you in an administrator window. Quit the app before
+whether to run it for you in an administrator window (say no, or decline the
+prompt, and the app stays installed). Quit the app before
 you run the installer again to update it.
 
 To uninstall (sandboxes, images and the CLI are kept; add

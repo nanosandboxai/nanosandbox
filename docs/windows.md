@@ -148,6 +148,10 @@ PowerShell as your normal user (no admin):
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
 ```
 
+If that URL answers 404 (GitHub's "latest" release can be an `sdk-v*` one),
+use the versioned form, e.g.
+`irm https://github.com/nanosandboxai/nanosandbox/releases/download/v0.4.0/install-desktop.ps1 | iex`.
+
 `install-desktop.ps1` refuses anything but Windows 11 x64 (Arm64 is not
 supported), downloads `nanosandbox-desktop-windows-amd64-setup.exe` and
 `checksums-desktop.sha256` from the release (`$env:NANOSB_VERSION` picks one,
@@ -158,7 +162,9 @@ silently. The app goes to `%LOCALAPPDATA%\Nanosandbox` and registers under
 unsigned installer starts without the SmartScreen prompt. If the Windows
 Hypervisor Platform is off it prints the `Enable-WindowsOptionalFeature`
 command above and, like `install.ps1`, asks whether to run it in an
-elevated window (`-EnableHypervisorPlatform Yes|No`). A local build installs
+elevated window (`-EnableHypervisorPlatform Yes|No`, or
+`$env:NANOSB_DESKTOP_ENABLE_WHP` under `iex`); declining that prompt leaves
+the app installed. A local build installs
 with `-Asset <setup.exe> -Checksums <file>` (or `-SkipVerify`).
 
 ```powershell

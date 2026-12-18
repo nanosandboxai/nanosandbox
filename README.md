@@ -69,6 +69,8 @@ nothing under `~/.nanosandbox`.
   powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
   ```
 
+  (If that URL answers 404, use the versioned one:
+  `.../releases/download/v0.4.0/install-desktop.ps1`.)
   It checks `nanosandbox-desktop-windows-amd64-setup.exe` against
   `checksums-desktop.sha256` and runs it silently (a per-user installer into
   `%LOCALAPPDATA%\Nanosandbox`). The installer is not signed yet, but a file
