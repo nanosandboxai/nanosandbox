@@ -196,8 +196,16 @@ pub fn install_kind(
     }
 }
 
-/// Why updates are off, if they are.
-pub fn off_reason(pubkey: Option<&str>, install: InstallKind) -> Option<String> {
+/// The reason a Windows install gives: no update bundle for the NSIS
+/// installer yet, so the app cannot update itself there.
+pub const WINDOWS_OFF: &str =
+    "Updates for Windows aren't available yet; install the new setup.exe over this one.";
+
+/// Why updates are off on `os`, if they are.
+pub fn off_reason(os: &str, pubkey: Option<&str>, install: InstallKind) -> Option<String> {
+    if os == "windows" {
+        return Some(WINDOWS_OFF.into());
+    }
     if pubkey.is_none_or(|k| k.trim().is_empty()) {
         return Some(
             "This build was made without the update key, so it cannot update itself.".into(),

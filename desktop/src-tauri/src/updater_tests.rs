@@ -123,20 +123,30 @@ fn install_kind_follows_where_the_app_runs() {
 
 #[test]
 fn updates_are_off_without_a_key_or_an_installed_app() {
-    assert!(off_reason(None, InstallKind::InApp)
+    assert!(off_reason("macos", None, InstallKind::InApp)
         .unwrap()
         .contains("update key"));
-    assert!(off_reason(Some("  "), InstallKind::InApp).is_some());
-    assert!(off_reason(Some("k"), InstallKind::Unsupported)
+    assert!(off_reason("macos", Some("  "), InstallKind::InApp).is_some());
+    assert!(off_reason("macos", Some("k"), InstallKind::Unsupported)
         .unwrap()
         .contains("not installed from a release"));
-    assert_eq!(off_reason(Some("k"), InstallKind::InApp), None);
-    assert_eq!(off_reason(Some("k"), InstallKind::Notice), None);
+    assert_eq!(off_reason("macos", Some("k"), InstallKind::InApp), None);
+    assert_eq!(off_reason("macos", Some("k"), InstallKind::Notice), None);
+    // Windows: no update bundle yet, whatever the build or install.
+    for install in [InstallKind::InApp, InstallKind::Unsupported] {
+        assert_eq!(
+            off_reason("windows", Some("k"), install).as_deref(),
+            Some(WINDOWS_OFF)
+        );
+    }
+    assert!(off_reason("linux", Some("k"), InstallKind::Unsupported)
+        .unwrap()
+        .contains("not installed from a release"));
 
     let m: UpdateMonitor<u32> = UpdateMonitor::new(
         "0.4.0",
         InstallKind::InApp,
-        off_reason(None, InstallKind::InApp),
+        off_reason("macos", None, InstallKind::InApp),
         None,
     );
     let src = Fake::offering("0.5.0");

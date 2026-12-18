@@ -38,7 +38,7 @@ pub fn monitor() -> Updates {
     UpdateMonitor::new(
         &app_version(),
         install,
-        updater::off_reason(updater::PUBKEY, install),
+        updater::off_reason(os, updater::PUBKEY, install),
         updater::notice_command(os, install),
     )
 }
