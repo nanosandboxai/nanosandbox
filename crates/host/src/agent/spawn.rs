@@ -72,6 +72,8 @@ fn spawn_supervisor_child(
         .stderr(std::process::Stdio::from(supervisor_log_err));
     if foreground {
         cmd.arg("--foreground");
+    } else {
+        nanosb_platform::process::configure_detached(&mut cmd);
     }
     match cmd.spawn() {
         Ok(child) => Ok(child),
@@ -97,7 +99,6 @@ fn admit_then_write(
 
 /// Write the files a supervisor reads at start; returns its log file.
 fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
     // Every front door gets an env salt, so the supervisor records an env
     // digest `nanosb apply` can compare.
@@ -114,13 +115,17 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     std::fs::write(&origin_path, &sp.origin_json)?;
     let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
     let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
-    for path in [
-        &config_path,
-        &deploy_path,
-        &origin_path,
-        &supervisor_log_path,
-    ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            &config_path,
+            &deploy_path,
+            &origin_path,
+            &supervisor_log_path,
+        ] {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        }
     }
     Ok(supervisor_log)
 }

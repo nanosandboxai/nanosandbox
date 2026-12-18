@@ -4,7 +4,7 @@
 // image. Enable with NANOSB_E2E=1 (and optionally NANOSB_TEST_IMAGE). Mirrors
 // the Rust reference smoke (crates/client/tests/live_conformance.rs).
 //
-//   NANOSB_E2E=1 java -cp sdk/kotlin/nanosandbox-kotlin.jar nanosandbox.kt.E2EKt
+//   NANOSB_E2E=1 sdk/kotlin/gradlew -p sdk/kotlin --no-daemon e2e
 
 package nanosandbox.kt
 

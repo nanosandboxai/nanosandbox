@@ -33,13 +33,13 @@ RUBY_LIB="sdk/ruby/lib/nanosandbox.rb"
 GO_RUNTIME="sdk/go/nanosandbox/runtime.go"
 JAVA_SRC="sdk/java/src/main/java/nanosandbox/ManagedRuntime.java"
 PY_RUNTIME="sdk/python/nanosandbox/runtime.py"
-TS_RUNTIME="sdk/typescript/nanosandbox/runtime.mjs"
+TS_RUNTIME="sdk/typescript/nanosandbox/version.mjs"
 CS_RUNTIME="sdk/dotnet/nanosandbox/ManagedRuntime.cs"
 
 # Workspace crates whose Cargo.lock [[package]] version tracks the SDK version.
 CARGO_PACKAGES=(
-  nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-client nanosb-host
-  nanosb-conformance sandbox gateway runtime runtime-config libkrun-sys
+  nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client
+  nanosb-host nanosb-conformance sandbox gateway runtime runtime-config libkrun-sys
 )
 
 read_version() {

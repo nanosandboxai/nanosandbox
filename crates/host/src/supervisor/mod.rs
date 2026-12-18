@@ -13,13 +13,12 @@ pub const SANDBOXES_DIR: &str = ".nanosandbox/sandboxes";
 /// `~/.nanosandbox`. An empty `NANOSB_HOME` counts as unset (it would
 /// otherwise make every state path relative to the working directory).
 pub fn nanosb_home() -> PathBuf {
-    nanosb_home_from(
-        std::env::var("NANOSB_HOME").ok(),
-        std::env::var("HOME").ok(),
-    )
+    nanosb_platform::sys::nanosb_home()
 }
 
-/// [`nanosb_home`] from the values of `NANOSB_HOME` and `HOME`.
+/// [`nanosb_home`]'s Unix rule from explicit values of `NANOSB_HOME` and
+/// `HOME` (Windows uses `%USERPROFILE%` instead of `HOME`; see
+/// [`nanosb_platform::sys::nanosb_home`]).
 pub fn nanosb_home_from(nanosb_home: Option<String>, home: Option<String>) -> PathBuf {
     if let Some(dir) = nanosb_home.filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);

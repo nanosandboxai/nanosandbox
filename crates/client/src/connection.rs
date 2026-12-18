@@ -1,10 +1,10 @@
 //! The wire connection: dial, handshake, and request/response exchange.
 
 use std::io::BufReader;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
     read_message, write_message, Capability, HelloRequest, HelloResponse, Request, Response,
     PROTOCOL_VERSION,
@@ -17,8 +17,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A single connection to a helper or sandbox control socket.
 pub struct Connection {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: LocalStream,
+    reader: BufReader<LocalStream>,
     capabilities: HelloResponse,
     scratch: String,
 }
@@ -32,7 +32,7 @@ impl Connection {
     /// [`Connection::dial`] with a custom read/write timeout (covers the
     /// handshake and every later call on this connection).
     pub fn dial_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
-        let stream = UnixStream::connect(path)
+        let stream = LocalStream::connect(path)
             .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
         stream.set_read_timeout(Some(timeout)).ok();
         stream.set_write_timeout(Some(timeout)).ok();
@@ -140,7 +140,7 @@ impl Connection {
     /// Take the connection apart into its write half and its buffered read
     /// half (plus the read scratch buffer). Both halves refer to the same
     /// socket, so a frame buffered by the reader is never lost.
-    pub(crate) fn into_parts(self) -> (UnixStream, BufReader<UnixStream>, String) {
+    pub(crate) fn into_parts(self) -> (LocalStream, BufReader<LocalStream>, String) {
         (self.stream, self.reader, self.scratch)
     }
 
@@ -159,7 +159,7 @@ impl Connection {
 /// the incompatible helper instead of replacing it. Every read/write is bounded
 /// by `timeout`.
 pub fn probe_hello(path: &Path, timeout: Duration) -> Result<HelloResponse> {
-    let stream = UnixStream::connect(path)
+    let stream = LocalStream::connect(path)
         .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
@@ -181,13 +181,14 @@ pub fn probe_hello(path: &Path, timeout: Duration) -> Result<HelloResponse> {
 /// Upper bound sent by [`probe_hello`]: high enough that any helper answers.
 const PROBE_PROTOCOL_MAX: &str = "65535.65535.65535";
 
-/// Resolve the default helper daemon socket path (`$HOME/.nanosandbox/helper.sock`).
+/// Resolve the default helper daemon socket path (`<nanosb home>/helper.sock`;
+/// a per-user named pipe derived from that path on Windows).
 pub fn default_helper_socket() -> PathBuf {
     nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
 }
 
 /// Resolve a sandbox's control socket path
-/// (`$HOME/.nanosandbox/sandboxes/<name>/control.sock`).
+/// (`<nanosb home>/sandboxes/<name>/control.sock`).
 pub fn sandbox_control_socket(name: &str) -> PathBuf {
     sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
@@ -197,11 +198,9 @@ pub fn sandbox_dir(name: &str) -> PathBuf {
     nanosb_home().join("sandboxes").join(name)
 }
 
-/// `$HOME/.nanosandbox` (overridable with `NANOSB_HOME`).
+/// The nanosandbox state home: `NANOSB_HOME` if set and non-empty, else
+/// `.nanosandbox` under the user's home (`$HOME` on Unix, `%USERPROFILE%` on
+/// Windows). See [`nanosb_platform::sys::nanosb_home`].
 pub fn nanosb_home() -> PathBuf {
-    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
 }

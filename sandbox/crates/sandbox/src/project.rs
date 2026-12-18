@@ -178,30 +178,7 @@ OneDrive/\n\
 .sublime-workspace\n\
 ";
 
-/// Agent-state directories that are nested virtiofs mounts inside the guest
-/// home (the workspace). Git must never walk them: they hold large caches,
-/// logs and SQLite databases and can stall or hang a `git add`/`status`/`commit`
-/// running over the workspace home.
-pub const AGENT_STATE_EXCLUDES: &str = "\
-# nanosandbox: keep git out of the agent-state mounts nested in the workspace home
-.claude/
-.codex/
-.agents/
-.cursor/
-.aider/
-.gemini/
-.nanosandbox/
-.config/cursor/
-.config/goose/
-.config/opencode/
-.config/crush/
-.local/share/goose/
-.local/share/opencode/
-.local/share/crush/
-.local/state/goose/
-.local/state/opencode/
-.cache/opencode/
-";
+pub use runtime_config::AGENT_STATE_EXCLUDES;
 
 /// How the project directory maps to git repos.
 #[derive(Debug, Clone, PartialEq)]
@@ -891,19 +868,25 @@ fn git_init_project(path: &Path) -> Result<(), String> {
 }
 
 /// The state root: `$NANOSB_HOME` when set and non-empty, else
-/// `$HOME/.nanosandbox` (the same rule as `nanosb_host::supervisor::nanosb_home`,
-/// which this crate cannot depend on).
+/// `.nanosandbox` under the user's home (the same rule as
+/// `nanosb_host::supervisor::nanosb_home`; see
+/// [`nanosb_platform::sys::nanosb_home`]).
 fn state_home() -> PathBuf {
-    match std::env::var("NANOSB_HOME") {
-        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => legacy_state_home(),
-    }
+    nanosb_platform::sys::nanosb_home()
 }
 
 /// `$HOME/.nanosandbox`, where clones lived before they followed
-/// `NANOSB_HOME`.
+/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+#[cfg(unix)]
 fn legacy_state_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())).join(".nanosandbox")
+}
+
+/// `$HOME/.nanosandbox`, where clones lived before they followed
+/// `NANOSB_HOME`. Windows never had clones there, so it is the state root.
+#[cfg(not(unix))]
+fn legacy_state_home() -> PathBuf {
+    state_home()
 }
 
 /// Where every project's clones live: `<state root>/clones` (what
@@ -2895,6 +2878,25 @@ mod tests {
         }
     }
 
+    /// A directory link: a symlink on Unix; on Windows a junction (the
+    /// reparse point a normal user can create without Developer Mode).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mklink /J failed: {out:?}");
+        }
+    }
+
     #[test]
     fn has_real_git_dir_accepts_real_dir() {
         let tmp = TempDir::new().unwrap();
@@ -2907,7 +2909,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let elsewhere = TempDir::new().unwrap();
         std::fs::create_dir(elsewhere.path().join(".git")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join(".git"), tmp.path().join(".git")).unwrap();
+        link_dir(&elsewhere.path().join(".git"), &tmp.path().join(".git"));
         assert!(!has_real_git_dir(tmp.path()));
     }
 

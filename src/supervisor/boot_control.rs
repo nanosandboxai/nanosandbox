@@ -16,14 +16,20 @@
 //! Both framings are served: a connection that opens with `hello` speaks the
 //! versioned protocol, any other the legacy `ControlRequest` framing. When the
 //! start is over the full server ([`super::accept_connections`]) takes the
-//! same listener over.
+//! same listener over, together with the connection this server accepted
+//! last (see [`spawn`]).
+//!
+//! The endpoint is a [`LocalListener`]: a Unix socket, or a named pipe on
+//! Windows.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
+
+use nanosb_platform::local::{LocalListener, LocalStream};
 
 use nanosb_protocol::{Capability, HelloResponse, ProtocolError, Request, Response};
 
@@ -87,21 +93,31 @@ impl std::fmt::Display for BindError {
     }
 }
 
-/// The socket a supervisor bound: its listener and the file's identity, so
-/// only that file is ever removed ([`remove_if_ours`]).
+/// The endpoint a supervisor bound: its listener (shared with the accept
+/// threads; it is never dropped before the process exits, since dropping
+/// the last handle removes the endpoint) and, on Unix, the socket file's
+/// identity, so only that file is ever removed ([`Bound::remove_if_ours`]).
 pub struct Bound {
-    pub listener: UnixListener,
+    pub listener: Arc<LocalListener>,
+    #[cfg(unix)]
     dev: u64,
+    #[cfg(unix)]
     ino: u64,
 }
 
 impl Bound {
-    /// Remove `sandbox_dir/control.sock` only if it is still this socket.
+    /// Remove `sandbox_dir/control.sock` only if it is still this socket
+    /// (on Windows, the endpoint's marker file).
     pub fn remove_if_ours(&self, sandbox_dir: &std::path::Path) {
-        remove_if_same(&sandbox_dir.join("control.sock"), self.dev, self.ino);
+        let path = sandbox_dir.join("control.sock");
+        #[cfg(unix)]
+        remove_if_same(&path, self.dev, self.ino);
+        #[cfg(not(unix))]
+        let _ = std::fs::remove_file(&path);
     }
 }
 
+#[cfg(unix)]
 fn remove_if_same(path: &std::path::Path, dev: u64, ino: u64) {
     use std::os::unix::fs::MetadataExt;
     if let Ok(m) = std::fs::symlink_metadata(path) {
@@ -111,49 +127,91 @@ fn remove_if_same(path: &std::path::Path, dev: u64, ino: u64) {
     }
 }
 
-/// Bind `control.sock` in `sandbox_dir` (0600). A file that already exists
-/// is probed first: one a live supervisor answers on is never touched
-/// ([`BindError::AlreadySupervised`]); only a stale one (connection
-/// refused) is replaced. Any other probe error is returned as is.
+/// Bind `control.sock` in `sandbox_dir` (current user only). An endpoint that
+/// already exists is probed first: one a live supervisor answers on is never
+/// touched ([`BindError::AlreadySupervised`]); only a stale one (nothing
+/// accepting) is replaced. Any other probe error is returned as is.
 pub fn bind(sandbox_dir: &std::path::Path) -> Result<Bound, BindError> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let path = sandbox_dir.join("control.sock");
-    match UnixStream::connect(&path) {
+    match LocalStream::connect(&path) {
         Ok(_) => return Err(BindError::AlreadySupervised),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            std::fs::remove_file(&path).map_err(BindError::Io)?;
-        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) => {}
         Err(e) => return Err(BindError::Io(e)),
     }
-    let listener = UnixListener::bind(&path).map_err(BindError::Io)?;
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    let m = std::fs::symlink_metadata(&path).map_err(BindError::Io)?;
+    let listener = bind_endpoint(&path).map_err(BindError::Io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(&path).map_err(BindError::Io)?;
+        Ok(Bound {
+            listener: Arc::new(listener),
+            dev: m.dev(),
+            ino: m.ino(),
+        })
+    }
+    #[cfg(not(unix))]
     Ok(Bound {
-        listener,
-        dev: m.dev(),
-        ino: m.ino(),
+        listener: Arc::new(listener),
     })
+}
+
+/// [`LocalListener::bind`] (it replaces a stale endpoint and restricts it to
+/// the current user).
+#[cfg(unix)]
+fn bind_endpoint(path: &std::path::Path) -> std::io::Result<LocalListener> {
+    LocalListener::bind(path)
+}
+
+/// [`LocalListener::bind`]. A previous supervisor of the same sandbox name
+/// that is still exiting can hold the endpoint (Windows keeps a pipe name
+/// alive until its owner is gone): wait up to 10 s for it to go.
+#[cfg(windows)]
+fn bind_endpoint(path: &std::path::Path) -> std::io::Result<LocalListener> {
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match LocalListener::bind(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                tracing::debug!("control endpoint busy ({e}); retrying");
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Serve `listener` on a thread until `ctl.booting` is cleared. Each
 /// connection is served on its own thread.
-pub fn spawn(listener: UnixListener, ctl: Arc<BootControl>) -> std::thread::JoinHandle<()> {
+///
+/// `accept` blocks, so whoever clears `ctl.booting` must then connect once
+/// to wake the thread. The connection accepted after `booting` was cleared
+/// (that wake-up, or a client that came first) is not served here: the
+/// thread returns it for the full server.
+pub fn spawn(
+    listener: Arc<LocalListener>,
+    ctl: Arc<BootControl>,
+) -> std::thread::JoinHandle<Option<LocalStream>> {
     std::thread::spawn(move || {
-        let _ = listener.set_nonblocking(true);
         while ctl.booting.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok(stream) => {
+                    if !ctl.booting.load(Ordering::SeqCst) {
+                        return Some(stream);
+                    }
                     let ctl = ctl.clone();
                     std::thread::spawn(move || serve(stream, &ctl));
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
             }
         }
+        None
     })
 }
 
-fn write_line<T: serde::Serialize>(stream: &mut UnixStream, msg: &T) -> std::io::Result<()> {
+fn write_line<T: serde::Serialize>(stream: &mut LocalStream, msg: &T) -> std::io::Result<()> {
     let mut buf = serde_json::to_vec(msg).map_err(std::io::Error::other)?;
     buf.push(b'\n');
     stream.write_all(&buf)?;
@@ -161,8 +219,7 @@ fn write_line<T: serde::Serialize>(stream: &mut UnixStream, msg: &T) -> std::io:
 }
 
 /// Serve one connection in boot mode.
-pub fn serve(stream: UnixStream, ctl: &BootControl) {
-    let _ = stream.set_nonblocking(false);
+pub fn serve(stream: LocalStream, ctl: &BootControl) {
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
@@ -255,11 +312,11 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
             ok()
         }
         Request::Kill { signal, .. } => match signal {
-            None | Some(libc::SIGKILL) => {
+            None | Some(SIGKILL) => {
                 ctl.request_stop(true);
                 ok()
             }
-            Some(libc::SIGTERM) => {
+            Some(SIGTERM) => {
                 ctl.request_stop(false);
                 ok()
             }
@@ -272,6 +329,10 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
         )),
     }
 }
+
+/// The protocol's signal numbers (the Unix ones on every host).
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
 
 /// The legacy framing's answer to `req` while the sandbox starts.
 pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse {
@@ -334,8 +395,9 @@ mod tests {
     }
 
     fn roundtrip(sock: &std::path::Path, lines: &[String]) -> Vec<String> {
-        let s = UnixStream::connect(sock).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let s = LocalStream::connect(sock).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         let mut w = s.try_clone().unwrap();
         let mut r = BufReader::new(s);
         lines
@@ -349,38 +411,56 @@ mod tests {
             .collect()
     }
 
+    /// A Unix socket file outlives its listener (a named pipe does not).
+    #[cfg(unix)]
     #[test]
     fn bind_replaces_a_stale_socket_file() {
+        use std::os::unix::net::{UnixListener, UnixStream};
         let dir = tempfile::tempdir().unwrap();
         // A dead supervisor's socket: the file exists, nobody listens.
         drop(UnixListener::bind(dir.path().join("control.sock")).unwrap());
         assert!(UnixStream::connect(dir.path().join("control.sock")).is_err());
         let b = bind(dir.path()).unwrap();
-        assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
         // A second supervisor never steals a live socket.
         assert!(matches!(
             bind(dir.path()),
             Err(BindError::AlreadySupervised)
         ));
-        assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
         b.remove_if_ours(dir.path());
         assert!(!dir.path().join("control.sock").exists());
     }
 
     #[test]
+    fn a_live_endpoint_is_never_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = bind(dir.path()).unwrap();
+        assert!(matches!(
+            bind(dir.path()),
+            Err(BindError::AlreadySupervised)
+        ));
+        assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
+        drop(b);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn only_the_socket_a_supervisor_bound_is_removed() {
         let dir = tempfile::tempdir().unwrap();
         let ours = bind(dir.path()).unwrap();
-        drop(ours.listener);
-        // Another supervisor replaced the stale file meanwhile.
+        let (dev, ino) = (ours.dev, ours.ino);
+        // Dropping the listener removes its socket file.
+        drop(ours);
+        // Another supervisor bound the name meanwhile.
         let theirs = bind(dir.path()).unwrap();
         let stale = Bound {
-            listener: UnixListener::bind(dir.path().join("other.sock")).unwrap(),
-            dev: ours.dev,
-            ino: ours.ino,
+            listener: Arc::new(LocalListener::bind(&dir.path().join("other.sock")).unwrap()),
+            dev,
+            ino,
         };
         stale.remove_if_ours(dir.path());
-        assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
         theirs.remove_if_ours(dir.path());
         assert!(!dir.path().join("control.sock").exists());
     }
@@ -429,7 +509,12 @@ mod tests {
         assert!(r[1].contains("is starting"), "{}", r[1]);
         assert!(r[2].contains("\"ok\""), "{}", r[2]);
 
+        // Clearing `booting` and connecting once ends the server; the
+        // connection it accepted then is handed back for the full server.
         c.booting.store(false, Ordering::SeqCst);
-        t.join().unwrap();
+        let wake = LocalStream::connect(&sock).unwrap();
+        let handed = t.join().unwrap();
+        assert!(handed.is_some(), "the last connection is handed over");
+        drop(wake);
     }
 }

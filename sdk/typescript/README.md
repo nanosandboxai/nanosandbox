@@ -1,7 +1,8 @@
 # nanosandbox — TypeScript/Node SDK
 
 A **stdlib-only** Node protocol client for the nanosandbox helper
-(`nanosb-protocol` v1.0.0). It speaks NDJSON over a Unix stream socket using
+(`nanosb-protocol` 1.0.0 / 1.1.0). It speaks NDJSON over a Unix stream socket
+(a named pipe on Windows) using
 only built-in modules (`node:net`, `node:test`, `node:fs`,
 `node:child_process`) — no npm dependencies.
 
@@ -10,7 +11,9 @@ and the driver contract in `sdk/conformance/SPEC.md`.
 
 ## Requirements
 
-- Node.js ≥ 24 (uses `node:net` Unix sockets and the `node:test` runner).
+- Node.js ≥ 24 (uses `node:net` Unix sockets / named pipes and the `node:test`
+  runner).
+- macOS, Linux, or Windows 11 x64 (see [Windows](#windows)).
 - ESM (`"type": "module"` in `package.json`; sources are `.mjs`).
 
 ## Install
@@ -164,6 +167,133 @@ release version. Config comes from the environment: `NANOSB_HOME`,
 `NANOSB_PROVISIONER`. So `npm install nanosandbox-sdk` is the only setup step
 needed.
 
+## Windows
+
+On Windows every endpoint is still a **path** (`helper.sock`, `rt.socket`, the
+path `nanosb-conformance` prints); the SDK maps it to a named pipe
+`\\.\pipe\nanosb-<16 hex>` exactly as `docs/protocol/protocol.md` §2.1
+specifies (`windowsPipeName(path)` is exported and pure, so it works on every
+OS). Nothing changes in your code.
+
+- **Endpoint file.** A dial fails with `ENOENT` when no file exists at the path,
+  like a missing Unix socket, without opening the pipe.
+- **Server identity check.** Before the first byte is written the SDK checks
+  that the pipe's server runs as the same Windows user (a different user could
+  otherwise squat the predictable pipe name and receive your requests). Node
+  cannot run this check on its own handle, so the SDK starts the embedded
+  `pipe-identity.ps1` checker once per process with
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
+  -NonInteractive -ExecutionPolicy Bypass -File <temp copy>` and asks it once
+  per endpoint. The answer is kept while a **pin** — an idle connection to the
+  pipe that carries no data — stays open; when the helper exits the pin ends
+  and the next dial checks again. The first dial to an endpoint therefore
+  costs a few hundred milliseconds (PowerShell start-up); later dials do not.
+  Neither the checker nor the pin keeps your process alive. A server owned by
+  another user fails with `EACCES` naming the pipe; if PowerShell is missing or
+  blocked (e.g. Constrained Language Mode forbids `Add-Type`) the check fails
+  closed with `EACCES` and the cause.
+- **Busy pipes.** A dial waits up to 5 s while every pipe instance is busy,
+  then fails with `ETIMEDOUT`.
+- **`ManagedRuntime`** looks for `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` →
+  `%NANOSB_HOME%\bin` → `PATH` → the repo `target\debug`), with `NANOSB_HOME`
+  defaulting to `%USERPROFILE%\.nanosandbox`. When it is missing it runs
+  `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo's
+  `scripts\sdk\ensure-runtime.ps1` → an embedded copy) with Windows
+  PowerShell, which downloads `nanosandbox-runtime-windows-amd64.zip` with the
+  same `NANOSB_*` knobs (and the same `NANOSB_VERSION` pin) as on macOS/Linux.
+  It then runs `nanosb-runtime.exe serve --socket <temp dir>\helper.sock`,
+  waits for the endpoint file and terminates the helper on `close()`. No
+  administrator rights are needed.
+
+Tests and the conformance driver run unchanged on Windows; the in-process fake
+helpers listen on the pipe name of their temp path and create its endpoint
+file. Against a running helper:
+
+```powershell
+nanosb-runtime serve --socket C:\Temp\nb\helper.sock
+$env:NANOSB_HELPER_SOCKET = "C:\Temp\nb\helper.sock"
+node --test sdk/typescript/tests/windows-helper.test.mjs   # prints first vs. cached connect latency
+```
+
+## Examples
+
+Two runnable programs live in [`examples/`](examples/). They import the SDK by
+relative path (`../nanosandbox/index.mjs`), so they run from a checkout with no
+install step; they are not part of the npm package. Run them from the
+repository root.
+
+| Example | What it does |
+| --- | --- |
+| `quickstart.mjs` | creates an Alpine microVM, runs `sh -c`, writes and reads back `/tmp/example.txt`, fetches the last 5 log lines, stops and removes it |
+| `docker.mjs` | creates a microVM with Docker enabled, waits up to 180 s for `dockerd` (`docker info` every 3 s), runs `docker run --rm --network host hello-world` |
+
+macOS / Linux:
+
+```bash
+node sdk/typescript/examples/quickstart.mjs                            # start a helper with ManagedRuntime
+node sdk/typescript/examples/quickstart.mjs ~/.nanosandbox/helper.sock  # or use a running helper
+node sdk/typescript/examples/docker.mjs
+```
+
+Windows (PowerShell):
+
+```powershell
+node sdk\typescript\examples\quickstart.mjs
+node sdk\typescript\examples\quickstart.mjs C:\Temp\nb\helper.sock
+node sdk\typescript\examples\docker.mjs
+```
+
+Environment:
+
+- `NANOSB_SOCKET` — helper endpoint when no argument is given. With neither,
+  the example starts its own helper with `ManagedRuntime` (so the
+  `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE`, …
+  settings above apply) and stops it at the end.
+- `NANOSB_EXAMPLE_IMAGE` — quickstart image (default
+  `docker.io/library/alpine:latest`).
+- `NANOSB_DOCKER_IMAGE` — docker example image (default
+  `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`).
+
+Expected output of `quickstart.mjs` (the pid, capabilities, `uname` and log
+lines vary):
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-ts-12345 (running)
+exec exit=0
+  | hello from ts SDK
+  | Linux aarch64
+fs read: written by the ts SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected output of `docker.mjs`:
+
+```text
+mode: managed /tmp/nanosb-e2e-XXXXXX/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker,docker_bridge
+created example-docker-ts-12345 (running)
+dockerd ready after 12 s
+docker run exit=0
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  | ...
+stopped
+removed
+OK
+```
+
+Both exit 0 on success and print `error: <message>` with exit code 1 on any
+failure; the sandbox is force-removed and a managed helper stopped either way.
+`docker.mjs` prints `docker capability not advertised by this helper` and exits
+2 when the helper does not offer Docker.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -173,7 +303,9 @@ shared example in [`../README.md`](../README.md).
 ## Testing
 
 Unit tests exercise the client against an in-process fake NDJSON helper on a
-temp Unix socket:
+temp Unix socket (on Windows a named pipe), plus the Windows pipe-name
+vectors, the identity-check pinning logic and `ManagedRuntime`'s Windows
+decisions (all on every OS):
 
 ```bash
 node --test "sdk/typescript/tests/*.test.mjs"
@@ -185,6 +317,7 @@ against the `nanosb-conformance` harness:
 ```bash
 node sdk/typescript/conformance/run.mjs
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance node sdk/typescript/conformance/run.mjs
+# Windows: target\debug\nanosb-conformance.exe is the default
 ```
 
 Expected output: `40 passed, 0 failed`, exit code 0.
@@ -204,12 +337,26 @@ sdk/typescript/
 ├── nanosandbox/
 │   ├── index.mjs           # public entry point
 │   ├── client.mjs          # SandboxClient (stateless, dial-per-call)
-│   ├── conn.mjs            # NanosbError, Conn, NDJSON line framing
+│   ├── conn.mjs            # NanosbError, Conn, dial, NDJSON line framing
+│   ├── winpipe.mjs         # Windows: pipe name, identity check (pinned), dial
+│   ├── pipe-identity.mjs   # embedded scripts/sdk/pipe-identity.ps1
+│   ├── runtime.mjs         # ManagedRuntime, findRuntimeBin, provisioning
+│   ├── ensure-runtime-ps1.mjs # embedded scripts/sdk/ensure-runtime.ps1
+│   ├── version.mjs         # SDK version from package.json
 │   ├── builders.mjs        # SandboxBuilder, VolumeBuilder
 │   ├── sandbox.mjs         # Sandbox (lifecycle/exec/observability) + AttachSession
 │   └── sandbox-fs.mjs      # Sandbox fs/storage/secrets/snapshots verbs
 ├── tests/
-│   └── client.test.mjs     # unit tests + fake NDJSON helper
+│   ├── client.test.mjs     # unit tests + fake NDJSON helper
+│   ├── winpipe.test.mjs    # pipe-name vectors, checker, pins, Windows dial
+│   ├── runtime.test.mjs    # ManagedRuntime OS decisions, embedded-script sync
+│   ├── windows-helper.test.mjs # opt-in: real helper (NANOSB_HELPER_SOCKET)
+│   ├── e2e.test.mjs        # opt-in: live microVM (NANOSB_E2E=1)
+│   ├── endpoint.mjs        # test support: serve an endpoint on every OS
+│   └── fake-checker.mjs    # test stand-in for pipe-identity.ps1
+├── examples/
+│   ├── quickstart.mjs      # runnable: create, exec, fs, logs, stop, remove
+│   └── docker.mjs          # runnable: Docker-in-VM hello-world
 └── conformance/
     └── run.mjs             # conformance driver
 ```

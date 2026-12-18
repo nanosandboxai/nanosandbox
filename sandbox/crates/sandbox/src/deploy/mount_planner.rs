@@ -950,6 +950,25 @@ mod tests {
         assert!(result.is_err(), "a bare prefix must be rejected");
     }
 
+    /// A directory link: a symlink on Unix; on Windows a junction (the
+    /// reparse point a normal user can create without Developer Mode).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "mklink /J failed: {out:?}");
+        }
+    }
+
     #[test]
     fn test_resolve_agent_config_rejects_symlinked_parent() {
         let dir = tempfile::tempdir().unwrap();
@@ -957,7 +976,7 @@ mod tests {
         std::fs::create_dir_all(sandbox_dir.join("state")).unwrap();
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, sandbox_dir.join("state").join(".omo")).unwrap();
+        link_dir(&outside, &sandbox_dir.join("state").join(".omo"));
 
         let result = resolve_agent_config_host_path(
             &sandbox_dir,
@@ -973,13 +992,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sandbox_dir = dir.path().join("sandbox");
         std::fs::create_dir_all(sandbox_dir.join("state").join(".omo")).unwrap();
-        let outside = dir.path().join("outside.jsonc");
-        std::fs::write(&outside, "{}").unwrap();
-        std::os::unix::fs::symlink(
-            &outside,
-            sandbox_dir.join("state").join(".omo").join("omo.jsonc"),
-        )
-        .unwrap();
+        let link = sandbox_dir.join("state").join(".omo").join("omo.jsonc");
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.jsonc");
+            std::fs::write(&outside, "{}").unwrap();
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+        }
+        // A file symlink needs Developer Mode on Windows; a junction at the
+        // target path is the same kind of reparse point and must be refused.
+        #[cfg(windows)]
+        {
+            let outside = dir.path().join("outside-dir");
+            std::fs::create_dir_all(&outside).unwrap();
+            link_dir(&outside, &link);
+        }
 
         let result = resolve_agent_config_host_path(
             &sandbox_dir,

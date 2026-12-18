@@ -48,14 +48,15 @@ pub use gateway::{ExecOptions, ExecResult, GatewayClient, OutputChunk, Stream};
 
 // VM boot subprocess entry point (macOS HVF workaround — re-invokes nanosb as a
 // clean single-threaded process before Tokio starts, so hv_vm_create() succeeds).
-#[cfg(feature = "vm")]
+// Unix only: it belongs to the libkrun driver, which Windows does not have.
+#[cfg(all(feature = "vm", unix))]
 pub use runtime::runtime::handle_boot_vm_subprocess;
 
 // System prerequisite validation (KVM/HVF availability checks).
 #[cfg(feature = "vm")]
 pub mod validation {
     pub use runtime::runtime::validation::{
-        validate_runtime_prerequisites_detailed, ValidationResult,
+        validate_runtime_prerequisites_detailed, CheckOutcome, CheckStatus, ValidationResult,
     };
 }
 
@@ -83,7 +84,7 @@ pub use config::{
 pub use config::file::{
     apply_cli_overrides, find_sandbox_file, load_sandbox_file, load_sandbox_files,
     load_sandbox_files_isolated, resolve_sandbox_configs, resolve_sandbox_configs_isolated,
-    EnvFileVars, SandboxFile,
+    sandbox_file_listed, EnvFileVars, SandboxFile,
 };
 pub use config::AgentSandboxConfig as SandboxConfig;
 pub use error::{Error, Result};

@@ -55,9 +55,7 @@ pub fn materialize_plan(
     // Agent state dirs hold session state and tokens, so keep them private
     // (0700). OmO's device service refuses a state dir that other users can
     // read (`insecure_state_dir`), which otherwise breaks its sign-in.
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let state = sandbox_dir.join("state");
         let mut state_dirs: Vec<&std::path::Path> = Vec::new();
         state_dirs.push(&state);
@@ -75,7 +73,7 @@ pub fn materialize_plan(
         }
         for dir in state_dirs {
             if dir.exists() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                nanosb_platform::sys::restrict_to_user(dir, true)?;
             }
         }
     }
@@ -242,6 +240,14 @@ fn deploy_plan_with_workspace(
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut rc = config.sandbox.clone();
     rc.runtime_mode = runtime_config::RuntimeMode::Next;
+    // Windows: the exec agent is always in the guest (it boots the disk
+    // image), so every sandbox serves the exec channel: `nanosb exec` works
+    // and the isolated workspace syncs over it (WIN-43).
+    #[cfg(windows)]
+    if rc.vsock_socket.is_none() {
+        rc.vsock_socket = Some(sandbox_dir.join("exec.sock").to_string_lossy().into_owned());
+        rc.vsock_port = Some(crate::deploy::EXEC_VSOCK_PORT);
+    }
     let has_agent = config.agent_type.is_some()
         || config.agent.is_some()
         || config.prompt.is_some()
@@ -482,6 +488,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_writes_agent_config_byte_identical_with_0644() {
         use std::os::unix::fs::PermissionsExt;
@@ -518,6 +525,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_state_dirs_private_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -555,6 +563,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_all_oh_my_state_dirs_private() {
         use std::os::unix::fs::PermissionsExt;

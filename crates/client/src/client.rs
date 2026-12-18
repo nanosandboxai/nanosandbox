@@ -636,8 +636,14 @@ impl Sandbox {
                     ))
                 }
                 Ok(_) => {}
-                // A stopped sandbox's control socket is gone; any transport
-                // failure (direct or proxied by the helper) means it stopped.
+                // A dropped connection mid-teardown (a supervisor still
+                // shutting down) is not stopped yet: keep polling until the
+                // final state is recorded.
+                Err(Error::Protocol(p))
+                    if p.code == nanosb_protocol::ErrorCode::Transport
+                        || p.message.starts_with("transport:") => {}
+                // A stopped sandbox's control socket is gone; any other
+                // failure means it stopped.
                 Err(_) => return Ok(SandboxState::Stopped),
             }
             if Instant::now() >= deadline {
@@ -822,6 +828,7 @@ impl Sandbox {
         Ok(AttachSession {
             conn,
             pending: std::collections::VecDeque::new(),
+            ended: false,
         })
     }
 
@@ -1385,6 +1392,7 @@ impl Sandbox {
 pub struct AttachSession {
     conn: Connection,
     pending: std::collections::VecDeque<GuestEvent>,
+    ended: bool,
 }
 
 impl AttachSession {
@@ -1420,15 +1428,21 @@ impl AttachSession {
     }
 
     /// Read the next guest event, or `None` when the attach stream has ended.
+    /// The workload's `Exit` event (with its code) is returned before the
+    /// end.
     pub fn read_events(&mut self) -> Result<Option<GuestEvent>> {
         if let Some(ev) = self.pending.pop_front() {
             return Ok(Some(ev));
+        }
+        if self.ended {
+            return Ok(None);
         }
         while let Some(resp) = self.conn.next_response()? {
             match resp {
                 Response::Guest(ev) => {
                     if is_stream_end(&ev) {
-                        return Ok(None);
+                        self.ended = true;
+                        return Ok(matches!(ev, GuestEvent::Exit { .. }).then_some(ev));
                     }
                     return Ok(Some(ev));
                 }
@@ -1525,7 +1539,7 @@ impl ExecPtySession {
 
 /// The read half of a split [`ExecPtySession`].
 pub struct PtyReader {
-    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    reader: std::io::BufReader<nanosb_platform::local::LocalStream>,
     scratch: String,
     pending: std::collections::VecDeque<GuestEvent>,
     ended: bool,
@@ -1569,7 +1583,7 @@ impl PtyReader {
 
 /// The write half of a split [`ExecPtySession`]: fire-and-forget frames.
 pub struct PtyWriter {
-    stream: std::os::unix::net::UnixStream,
+    stream: nanosb_platform::local::LocalStream,
 }
 
 impl PtyWriter {
@@ -1620,8 +1634,8 @@ fn read_full(reader: &mut impl std::io::Read, buf: &mut [u8]) -> Result<usize> {
 
 /// A follow stream of log lines (see [`Sandbox::logs_stream`]).
 pub struct LogStream {
-    stream: std::os::unix::net::UnixStream,
-    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    stream: nanosb_platform::local::LocalStream,
+    reader: std::io::BufReader<nanosb_platform::local::LocalStream>,
     scratch: String,
     ended: bool,
 }
@@ -1661,7 +1675,7 @@ impl LogStream {
 
 /// Ends a [`LogStream`] from another thread.
 pub struct LogStreamCloser {
-    stream: std::os::unix::net::UnixStream,
+    stream: nanosb_platform::local::LocalStream,
 }
 
 impl LogStreamCloser {
@@ -1678,8 +1692,8 @@ impl LogStreamCloser {
 
 /// A stream of `image_pull` progress (see [`SandboxClient::image_pull_stream`]).
 pub struct ImagePullStream {
-    stream: std::os::unix::net::UnixStream,
-    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    stream: nanosb_platform::local::LocalStream,
+    reader: std::io::BufReader<nanosb_platform::local::LocalStream>,
     scratch: String,
     ended: bool,
 }
@@ -2243,19 +2257,18 @@ mod tests {
     /// [`FakeHelper`] it only produces output in response to input, so a reader
     /// blocked on the socket proves the writer can make progress concurrently.
     fn echo_pty_server() -> (PathBuf, std::thread::JoinHandle<()>) {
+        use nanosb_platform::local::LocalListener;
         use nanosb_protocol::{read_message, write_message};
         use std::io::BufReader;
-        use std::os::unix::net::UnixListener;
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("nanosb-echo-pty-{}-{n}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = LocalListener::bind(&path).unwrap();
         let handle = std::thread::spawn(move || {
             // Connection 1: `connect`'s capability handshake. Connection 2: the session.
             for _ in 0..2 {
-                let (stream, _) = listener.accept().unwrap();
+                let stream = listener.accept().unwrap();
                 let mut w = stream.try_clone().unwrap();
                 let mut r = BufReader::new(stream);
                 let mut scratch = String::new();

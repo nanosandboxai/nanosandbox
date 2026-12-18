@@ -49,7 +49,9 @@ jobs:
       - run: chmod +x target/debug/nanosb-conformance
       - run: cargo test -p nanosb-client -p nanosandbox-sdk
       - name: package (dry run)
-        run: cargo package -p nanosb-protocol
+        run: |
+          cargo package -p nanosb-protocol
+          cargo package -p nanosb-platform
 
   python:
     name: python
@@ -213,3 +215,213 @@ jobs:
         run: dotnet run --project sdk/dotnet/conformance
       - name: package (dry run)
         run: dotnet pack sdk/dotnet/nanosandbox/Nanosandbox.csproj -c Release -o dist
+
+  # ─── Windows (WIN-62) ───────────────────────────────────────────────────
+  # Every SDK's unit tests and conformance driver run on windows-latest over
+  # named pipes (docs/protocol/protocol.md §2.1) against the Windows build of
+  # the harness, and each SDK's live-helper test does the handshake with a
+  # real nanosb-runtime.exe (scripts/sdk/with-helper.ps1). Hosted runners
+  # have no WHP, so the helper runs without VM support files; the microVM
+  # smoke tests run on the Windows test VM.
+  build-harness-windows:
+    name: build harness + helper (windows)
+    runs-on: windows-latest
+    env:
+      # nanosb-runtime pulls the Windows backend crates, which need Rust 1.100.
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt
+          targets: x86_64-unknown-linux-musl
+      - name: LLVM on PATH
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p nanosb-conformance
+      - run: cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nanosb-windows-bins
+          path: |
+            target/debug/nanosb-conformance.exe
+            target/debug/nanosb-runtime.exe
+          if-no-files-found: error
+
+  rust-windows:
+    name: rust (windows)
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      # nanosb-client's named-pipe transport, its pipe-name vectors, and the
+      # SDK's ManagedRuntime (nanosb-client's helper tests run in ci.yml's
+      # windows-host job).
+      - run: cargo test -p nanosandbox-sdk
+      - run: cargo test -p nanosb-client --lib --test windows_endpoint_vectors
+
+  python-windows:
+    name: python (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: python -m unittest discover -s sdk/python/tests
+      - name: conformance
+        run: python sdk/python/conformance/run.py
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- python -m unittest discover -v -s sdk/python/tests -p test_windows_helper.py
+
+  typescript-windows:
+    name: typescript (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: node --test "sdk/typescript/tests/*.test.mjs"
+      - name: conformance
+        run: node sdk/typescript/conformance/run.mjs
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- node --test sdk/typescript/tests/windows-helper.test.mjs
+
+  go-windows:
+    name: go (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: go vet ./sdk/go/...
+      - run: go test ./sdk/go/...
+      - name: conformance
+        run: go run ./sdk/go/conformance/run.go
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- go test ./sdk/go/tests -run TestLiveHelper -v -count=1
+
+  ruby-windows:
+    name: ruby (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: ruby sdk/ruby/test/test_client.rb
+      - name: conformance
+        run: ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- ruby sdk/ruby/test/test_windows_helper.rb
+
+  java-windows:
+    name: java (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: mvn -q -B -f sdk/java/pom.xml test
+      - name: conformance
+        run: |
+          mvn -q -B -f sdk/java/pom.xml compile
+          java -cp sdk/java/target/classes sdk/java/conformance/Run.java
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- mvn -q -B -f sdk/java/pom.xml test "-Dtest=HelperEndpointTest"
+
+  kotlin-windows:
+    name: kotlin (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: sdk/kotlin/gradlew.bat -p sdk/kotlin --no-daemon smokeTest
+      - name: conformance
+        run: sdk/kotlin/gradlew.bat -p sdk/kotlin --no-daemon conformance
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- sdk/kotlin/gradlew.bat -p sdk/kotlin --no-daemon smokeTest
+
+  dotnet-windows:
+    name: dotnet (windows)
+    needs: [build-harness-windows]
+    runs-on: windows-latest
+    env:
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/download-artifact@v4
+        with:
+          name: nanosb-windows-bins
+          path: target/debug
+      - run: dotnet test sdk/dotnet
+      - name: conformance
+        run: dotnet run --project sdk/dotnet/conformance
+      - name: live helper handshake
+        shell: pwsh
+        run: scripts/sdk/with-helper.ps1 -- dotnet test sdk/dotnet --filter LiveHelperTest

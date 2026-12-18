@@ -50,6 +50,10 @@ sdk/dotnet/**/bin/
 sdk/dotnet/**/obj/
 sdk/dotnet/**/TestResults/
 
+# Python build output (setuptools)
+sdk/python/build/
+sdk/python/*.egg-info/
+
 # Kotlin build output
 sdk/kotlin/classes/
 sdk/kotlin/*.jar

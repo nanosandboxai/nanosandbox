@@ -121,9 +121,7 @@ pub fn session_dir(project_path: &Path) -> PathBuf {
     project_path.to_string_lossy().as_ref().hash(&mut hasher);
     let hash = format!("{:016x}", hasher.finish());
 
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
         .join("sessions")
         .join(hash)
 }
@@ -303,7 +301,7 @@ impl Session {
             sessions.push(SessionListEntry { id, session });
         }
 
-        sessions.sort_by(|a, b| b.session.updated_at.cmp(&a.session.updated_at));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated_at));
         sessions
     }
 

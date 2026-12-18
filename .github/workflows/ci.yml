@@ -86,10 +86,12 @@ jobs:
       - name: Resolve libclang for the libkrun build
         run: |
           set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
-                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
+          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
+                   \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
+                   -print 2>/dev/null | sort -V | tail -1)"
           if [ -z "$lib" ]; then
             echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
+            dpkg -L $(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}') 2>/dev/null | grep -i 'libclang' || true
             exit 1
           fi
           echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
@@ -160,6 +162,11 @@ jobs:
             git status --porcelain -- desktop/src/ipc/bindings
             exit 1
           fi
+
+      # The ext4 builder's image tests run e2fsck -fn on what they build
+      # (e2fsprogs is on the runner) and the sparse-file tests use ext4 holes.
+      - name: Tests (ext4 image builder, sparse files)
+        run: cargo test -p nanosb-ext4 -p nanosb-platform
 
   desktop-frontend:
     name: Desktop frontend + UI kit (Vitest + Playwright + build)
@@ -289,6 +296,53 @@ jobs:
             echo "$tree" | grep -E 'ratatui|tui-term|arboard'
             exit 1
           fi
+
+  windows-host:
+    name: Windows host crates + slim helper
+    runs-on: windows-latest
+    env:
+      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
+      # 1.100; this overrides rust-toolchain.toml for this job only.
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          # rustfmt: libkrun-via-libc's build script formats generated code.
+          components: clippy, rustfmt
+          # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
+          targets: x86_64-unknown-linux-musl
+
+      # clang + ld.lld for that musl cross-build (LLVM is preinstalled).
+      - name: LLVM on PATH
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # Built first: nanosb-client's windows_helper_hello test runs this binary.
+      - name: Build slim helper for Windows
+        run: cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+
+      # Includes nanosb-client's windows_helper_hello (helper answers hello on
+      # a named pipe), so it is not run as a separate step.
+      - name: Test host-side crates
+        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host -p nanosb-ext4
+
+      # Hosted runners have no WHP, so the live microVM tests run on the
+      # Windows test VM; the driver's and CLI's unit tests run here.
+      - name: Test the WHP driver and the CLI (unit)
+        run: |
+          cargo test -p runtime --lib
+          cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
+
+      - name: Clippy (Windows)
+        run: |
+          cargo clippy -p runtime --lib --tests -- -D warnings
+          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
+          cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
 
   docker-coverage:
     name: Docker-only modules at 100% line coverage

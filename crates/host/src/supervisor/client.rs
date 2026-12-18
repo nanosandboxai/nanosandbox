@@ -5,8 +5,8 @@
 use crate::supervisor::{
     sandboxes_root, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
 };
+use nanosb_platform::local::LocalStream;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -90,8 +90,14 @@ impl SupervisorClient {
     /// Check whether the supervisor is actually alive: a connectable control
     /// socket, or a live owner PID for a non-terminal sandbox.
     pub fn is_running(&self) -> bool {
-        if UnixStream::connect(self.control_socket_path()).is_ok() {
-            return true;
+        if LocalStream::connect(&self.control_socket_path()).is_ok() {
+            // The final state (terminal, owner dropped) is written after the
+            // endpoint is closed; a Windows pipe instance can still accept
+            // until the process exits, so it does not count as running.
+            let finished = self
+                .read_state()
+                .is_some_and(|st| !st.state.is_active() && st.supervisor_pid.is_none());
+            return !finished;
         }
         // A terminal (`stopped`/`error`) state means the supervisor finished, so
         // never report it running even if its reaped PID was reused by an
@@ -106,12 +112,7 @@ impl SupervisorClient {
         let Some(pid) = pid else {
             return false;
         };
-        if pid <= 0 {
-            return false;
-        }
-        // kill(pid, 0) sends no signal; EPERM still means the PID exists.
-        let rc = unsafe { libc::kill(pid, 0) };
-        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        nanosb_platform::process::is_alive(pid)
     }
 
     /// Read the current state from state.json (works even when supervisor is stopped).
@@ -123,7 +124,7 @@ impl SupervisorClient {
     }
 
     /// Connect to the control socket.
-    fn connect(&self) -> ClientResult<UnixStream> {
+    fn connect(&self) -> ClientResult<LocalStream> {
         let sock_path = self.control_socket_path();
         if !sock_path.exists() {
             return Err(ClientError::NotRunning(format!(
@@ -132,7 +133,7 @@ impl SupervisorClient {
                 sock_path.display()
             )));
         }
-        let stream = UnixStream::connect(&sock_path).map_err(|e| {
+        let stream = LocalStream::connect(&sock_path).map_err(|e| {
             ClientError::ConnectionFailed(format!("{}: {}", sock_path.display(), e))
         })?;
         stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
@@ -256,7 +257,16 @@ impl SupervisorClient {
                         }
                     }
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                // A read timeout surfaces as `WouldBlock` on Unix and
+                // `TimedOut` on Windows named pipes.
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
                 Err(e) => return Err(ClientError::RequestFailed(format!("read: {}", e))),
             }
         }
@@ -282,8 +292,8 @@ impl SupervisorClient {
 
 /// A live console attach connection: replay + streamed output + input forwarding.
 pub struct AttachConnection {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
+    writer: LocalStream,
+    reader: BufReader<LocalStream>,
 }
 
 impl AttachConnection {
@@ -306,7 +316,7 @@ impl AttachConnection {
         })
     }
 
-    pub fn writer_clone(&self) -> ClientResult<UnixStream> {
+    pub fn writer_clone(&self) -> ClientResult<LocalStream> {
         self.writer
             .try_clone()
             .map_err(|e| ClientError::ConnectionFailed(format!("clone: {}", e)))
@@ -356,12 +366,18 @@ impl SupervisorClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::net::UnixListener;
+    use nanosb_platform::local::LocalListener;
 
     fn reaped_pid() -> i32 {
-        let mut child = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn child");
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("true");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c
+        };
+        let mut child = cmd.spawn().expect("spawn child");
         let pid = child.id() as i32;
         let _ = child.wait();
         pid
@@ -404,7 +420,7 @@ mod tests {
         assert!(live.is_running());
 
         let bound_dir = temp_dir("bound");
-        let _listener = UnixListener::bind(bound_dir.join("control.sock")).unwrap();
+        let _listener = LocalListener::bind(&bound_dir.join("control.sock")).unwrap();
         let bound = SupervisorClient::with_sandbox_dir("bound", bound_dir.clone());
         assert!(bound.is_running());
 

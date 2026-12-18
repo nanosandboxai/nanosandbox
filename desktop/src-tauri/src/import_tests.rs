@@ -60,11 +60,17 @@ sandboxes:
 fn write_state(root: &Path, name: &str, hash: &str) {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
+    // Next to a live control socket ([`listen`]) the state is active.
+    let live = dir.join("control.sock").exists();
     let s = SupervisorState {
         sandbox_name: name.into(),
-        state: SandboxState::Stopped,
+        state: if live {
+            SandboxState::Running
+        } else {
+            SandboxState::Stopped
+        },
         pid: None,
-        exit_code: Some(0),
+        exit_code: (!live).then_some(0),
         started_at: "t".into(),
         config_hash: hash.into(),
         exited_at_ms: None,
@@ -76,10 +82,20 @@ fn write_state(root: &Path, name: &str, hash: &str) {
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }
 
-/// A live control socket makes the sandbox count as running.
+/// A live control socket makes the sandbox count as running. A live
+/// supervisor records an active state: a socket next to a terminal state
+/// with no owner reads as a supervisor that finished
+/// (`SupervisorClient::is_running`), so the recorded state is made `running`.
 fn listen(root: &Path, name: &str) -> UnixListener {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.json");
+    if let Ok(raw) = std::fs::read_to_string(&state) {
+        let mut s: SupervisorState = serde_json::from_str(&raw).unwrap();
+        s.state = SandboxState::Running;
+        s.exit_code = None;
+        std::fs::write(&state, serde_json::to_string(&s).unwrap()).unwrap();
+    }
     UnixListener::bind(dir.join("control.sock")).unwrap()
 }
 

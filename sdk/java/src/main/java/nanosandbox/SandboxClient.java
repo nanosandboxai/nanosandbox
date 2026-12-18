@@ -14,10 +14,14 @@ public final class SandboxClient {
 
     private final String socket;
     private final List<String> caps;
+    private final String protocol;
+    private final String helperVersion;
 
-    private SandboxClient(String socket, List<String> caps) {
+    private SandboxClient(String socket, List<String> caps, String protocol, String helperVersion) {
         this.socket = socket;
         this.caps = caps;
+        this.protocol = protocol;
+        this.helperVersion = helperVersion;
     }
 
     /**
@@ -27,13 +31,27 @@ public final class SandboxClient {
     public static SandboxClient connect(String socketPath) throws IOException, NanosbError {
         try (Connection conn = new Connection(socketPath)) {
             conn.open();
-            return new SandboxClient(socketPath, conn.capabilities());
+            return new SandboxClient(socketPath, conn.capabilities(), conn.protocol(),
+                    conn.hello().getStr("helper_version"));
         }
     }
 
     /** Returns the capabilities advertised by the helper. */
     public List<String> capabilities() {
         return caps;
+    }
+
+    /**
+     * Returns the protocol version negotiated in {@code hello} ({@code 1.0.0}
+     * or {@code 1.1.0}; {@code docker}/{@code docker_bridge} need {@code 1.1.0}).
+     */
+    public String protocolVersion() {
+        return protocol;
+    }
+
+    /** Returns the helper's version from {@code hello_ok} (informational; may be null). */
+    public String helperVersion() {
+        return helperVersion;
     }
 
     /** Reports whether the helper advertises the given capability. */

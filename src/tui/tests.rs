@@ -3416,11 +3416,13 @@ mod interactive_exec_wiring {
 
     #[test]
     fn interactive_docker_runs_agent_resident_with_idle_workload() {
-        let mut rc = runtime::config::SandboxConfig::default();
-        rc.docker = Some(runtime::config::DockerConfig {
-            enabled: true,
+        let mut rc = runtime::config::SandboxConfig {
+            docker: Some(runtime::config::DockerConfig {
+                enabled: true,
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         wire_interactive_exec(
             &mut rc,
             "/agent/exec-agent".into(),
@@ -3468,4 +3470,45 @@ mod interactive_exec_wiring {
         let z = pty_exec_options(0, 0);
         assert_eq!((z.cols, z.rows), (1, 1));
     }
+}
+
+#[tokio::test]
+async fn panel_command_output_shows_over_a_terminal_panel() {
+    // `/disk` reports through the panel; a terminal panel renders its PTY,
+    // not chat history, so the report must show as a popup.
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Terminal;
+    panel.terminal = Some(PanelTerminal::new(80, 24));
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    handle_command(&mut app, Command::Disk, &tx).await;
+    assert!(app.panels[0].chat_history.is_empty());
+    assert!(
+        app.system_messages
+            .iter()
+            .any(|m| m.content.contains("nanosb state disk usage")),
+        "{:?}",
+        app.system_messages
+    );
+    let text = render_screen(&mut app, 100, 40);
+    assert!(text.contains("nanosb state disk usage"), "{text}");
+}
+
+#[tokio::test]
+async fn unbound_ctrl_letter_is_not_text_but_altgr_is() {
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    let key = |c, m| AppEvent::Terminal(Event::Key(KeyEvent::new(KeyCode::Char(c), m)));
+    // Ctrl+G with the global bar focused: no 'g' typed.
+    handle_event(&mut app, key('g', KeyModifiers::CONTROL), &tx).await;
+    assert_eq!(app.global_input.text(), "");
+    // AltGr (Ctrl+Alt on Windows) types the character.
+    let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    handle_event(&mut app, key('@', altgr), &tx).await;
+    handle_event(&mut app, key('x', KeyModifiers::NONE), &tx).await;
+    assert_eq!(app.global_input.text(), "@x");
 }

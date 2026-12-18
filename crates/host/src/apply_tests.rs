@@ -459,14 +459,19 @@ fn plan_of_an_unchanged_docker_sandbox_has_no_side_effects() {
     std::fs::write(dir.join("agent/exec-agent"), b"running agent").unwrap();
     let c = docker_config();
     let first = plan_apply(&c, &dir, false).unwrap();
-    assert_eq!(first.rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
     assert!(first
         .rc
         .mounts
         .iter()
         .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
-    assert!(first.docker.agent_mount.is_some());
-    assert!(first.extra_mounts_json.starts_with(r#"[{"tag":"agent""#));
+    // Unix: Docker plans the resident exec agent. Windows: the exec
+    // channel is always wired and the agent boots the disk image.
+    let agent = cfg!(unix).then_some("/agent/exec-agent");
+    assert_eq!(first.rc.exec_agent.as_deref(), agent);
+    assert_eq!(first.docker.agent_mount.is_some(), cfg!(unix));
+    if cfg!(unix) {
+        assert!(first.extra_mounts_json.starts_with(r#"[{"tag":"agent""#));
+    }
     write_state(&dir, &first.desired_hash, SandboxState::Running);
     let again = plan_apply(&c, &dir, false).unwrap();
     assert_eq!(again.desired_hash, first.desired_hash);
@@ -504,6 +509,6 @@ fn apply_materializes_docker_before_the_spawn_and_keeps_the_hash() {
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");
     assert_eq!(res.unwrap(), Some(42));
     assert!(dir.join("docker-data.img").exists());
-    assert!(dir.join("agent/exec-agent").exists());
+    assert_eq!(dir.join("agent/exec-agent").exists(), cfg!(unix));
     assert_eq!(dry.unwrap().desired_hash, first.desired_hash);
 }

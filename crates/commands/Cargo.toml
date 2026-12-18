@@ -14,3 +14,6 @@ path = "src/lib.rs"
 [dependencies]
 # FFI-free (`vm` feature off): only used for `sandbox::Permissions` parsing.
 sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

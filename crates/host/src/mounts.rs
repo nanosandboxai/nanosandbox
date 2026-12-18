@@ -120,8 +120,9 @@ mod tests {
         let cfg = r#"{"mounts":[{"host_path":"/v/data/sub","container_path":"/d"}]}"#;
         sandbox(root.path(), "live", cfg);
         sandbox(root.path(), "idle", cfg);
-        let _live = std::os::unix::net::UnixListener::bind(
-            root.path()
+        let _live = nanosb_platform::local::LocalListener::bind(
+            &root
+                .path()
                 .join("live")
                 .join(nanosb_protocol::CONTROL_SOCKET_FILE),
         )
@@ -136,6 +137,7 @@ mod tests {
 
     /// A mount spelled through a symlink matches the real backing path, and
     /// the other way round.
+    #[cfg(unix)]
     #[test]
     fn running_mounts_of_matches_through_symlinks() {
         let root = tempfile::tempdir().unwrap();

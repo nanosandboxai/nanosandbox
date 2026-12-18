@@ -270,12 +270,7 @@ pub fn expand_env_vars_lenient(input: &str) -> String {
 /// Lines are parsed as KEY=VALUE. Empty lines and lines starting with `#` are
 /// skipped. The path is resolved relative to `config_dir` if not absolute.
 pub fn load_env_file(path: &str, config_dir: &Path) -> Result<HashMap<String, String>, String> {
-    let resolved = if path.starts_with('/') || path.starts_with('~') {
-        let expanded = shellexpand_tilde(path);
-        std::path::PathBuf::from(expanded)
-    } else {
-        config_dir.join(path)
-    };
+    let resolved = resolve_config_path(path, config_dir);
 
     let content = std::fs::read_to_string(&resolved)
         .map_err(|e| format!("Failed to read env_file '{}': {}", resolved.display(), e))?;
@@ -596,12 +591,7 @@ fn resolve_with_scope(
         let mount_defs = def.mounts.as_ref().or(defaults.mounts.as_ref());
         if let Some(mounts) = mount_defs {
             for m in mounts {
-                let host_path = if m.host.starts_with('/') || m.host.starts_with('~') {
-                    let expanded = shellexpand_tilde(&m.host);
-                    std::path::PathBuf::from(expanded)
-                } else {
-                    config_dir.join(&m.host)
-                };
+                let host_path = resolve_config_path(&m.host, config_dir);
                 config.mounts.push(Mount {
                     mount_type: m.mount_type.unwrap_or(MountType::Bind),
                     ..Mount::bind(host_path, m.container.clone())
@@ -639,12 +629,7 @@ fn resolve_with_scope(
         let proj_def = def.project.as_ref().or(defaults.project.as_ref());
         if let Some(proj) = proj_def {
             let path = if let Some(ref p) = proj.path {
-                let expanded = shellexpand_tilde(p);
-                if expanded.starts_with('/') {
-                    std::path::PathBuf::from(expanded)
-                } else {
-                    config_dir.join(expanded)
-                }
+                resolve_config_path(p, config_dir)
             } else {
                 config_dir.to_path_buf()
             };
@@ -779,9 +764,22 @@ fn resolve_with_scope(
     Ok(results)
 }
 
-/// Expand `~` at the start of a path to the user's home directory.
+/// A path from a config file: `~` expanded, absolute paths kept (`/x`, and on
+/// Windows `C:\x`, `C:/x`, `\\server\share`), anything else relative to the
+/// config file's directory. An unexpanded `~user` form is kept as written.
+pub fn resolve_config_path(path: &str, config_dir: &Path) -> std::path::PathBuf {
+    let expanded = shellexpand_tilde(path);
+    if expanded.starts_with('~') {
+        return std::path::PathBuf::from(expanded);
+    }
+    // `join` keeps an absolute right-hand side as is.
+    config_dir.join(expanded)
+}
+
+/// Expand `~` at the start of a path to the user's home directory
+/// (`~/x`; on Windows also `~\x`).
 fn shellexpand_tilde(path: &str) -> String {
-    if path.starts_with("~/") || path == "~" {
+    if path.starts_with("~/") || path == "~" || (cfg!(windows) && path.starts_with("~\\")) {
         if let Some(home) = dirs::home_dir() {
             return path.replacen('~', &home.to_string_lossy(), 1);
         }
@@ -801,6 +799,30 @@ pub fn find_sandbox_file(dir: &Path) -> Option<std::path::PathBuf> {
         return Some(yaml);
     }
     None
+}
+
+/// The sandbox file a `--config` entry names: the entry itself when it is a
+/// file, or the `sandbox.yml`/`sandbox.yaml` inside it when it is a
+/// directory; canonicalized so different spellings of one file compare equal.
+fn resolved_sandbox_file(entry: &Path) -> Option<std::path::PathBuf> {
+    let file = if entry.is_dir() {
+        find_sandbox_file(entry)?
+    } else {
+        entry.to_path_buf()
+    };
+    std::fs::canonicalize(&file).ok()
+}
+
+/// Whether the sandbox file auto-detected in `dir` is already among
+/// `config_paths` (given as files or directories, relative or absolute), so
+/// it is not loaded twice.
+pub fn sandbox_file_listed(config_paths: &[std::path::PathBuf], dir: &Path) -> bool {
+    let Some(found) = resolved_sandbox_file(dir) else {
+        return false;
+    };
+    config_paths
+        .iter()
+        .any(|p| resolved_sandbox_file(p).as_deref() == Some(found.as_path()))
 }
 
 /// Load a sandbox config file, parse it, expand env vars, and resolve
@@ -2500,7 +2522,7 @@ sandboxes:
             "defaults:\n  image: t:latest\n  env_file: iso.env\nsandboxes:\n  a:\n    env:\n      COPY: \"x-${NANOSB_ISO_TEST_A1B2}\"\n",
         )
         .unwrap();
-        let (configs, vars) = load_sandbox_files_isolated(&[file.clone()]).unwrap();
+        let (configs, vars) = load_sandbox_files_isolated(std::slice::from_ref(&file)).unwrap();
         assert!(
             std::env::var_os("NANOSB_ISO_TEST_A1B2").is_none(),
             "the process environment is untouched"
@@ -2519,5 +2541,135 @@ sandboxes:
         let exported = load_sandbox_files(&[file]).unwrap();
         assert_eq!(exported[0].1.sandbox.env, *env);
         std::env::remove_var("NANOSB_ISO_TEST_A1B2");
+    }
+
+    // ---- WIN-51: config paths on every OS ----
+
+    #[test]
+    fn config_paths_relative_absolute_and_tilde() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path();
+        assert_eq!(resolve_config_path("data", cfg), cfg.join("data"));
+        assert_eq!(resolve_config_path("./a/b", cfg), cfg.join("./a/b"));
+        let abs = cfg.join("abs dir").join("caf\u{e9}");
+        let abs_s = abs.to_string_lossy().to_string();
+        assert_eq!(resolve_config_path(&abs_s, Path::new("/elsewhere")), abs);
+        let home = dirs::home_dir().unwrap();
+        let got = resolve_config_path("~/x", cfg);
+        assert!(got.starts_with(&home), "{got:?}");
+        assert!(got.ends_with("x"));
+    }
+
+    #[test]
+    fn env_file_absolute_with_spaces_and_long_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().join("My Env Files");
+        while deep.as_os_str().len() < 300 {
+            deep.push("a-rather-long-directory-name-0123456789");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let f = deep.join("vars.env");
+        std::fs::write(&f, "A=1\n# c\nB = two words\n").unwrap();
+        let vars = load_env_file(&f.to_string_lossy(), Path::new("/unused")).unwrap();
+        assert_eq!(vars.get("A").map(String::as_str), Some("1"));
+        assert_eq!(vars.get("B").map(String::as_str), Some("two words"));
+        // Relative to the config directory.
+        let rel = load_env_file("vars.env", &deep).unwrap();
+        assert_eq!(rel.len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn config_paths_windows_forms() {
+        let cfg = Path::new(r"C:\cfg dir");
+        for p in [r"D:\data\x", "D:/data/x", r"\\server\share\x"] {
+            assert_eq!(resolve_config_path(p, cfg), Path::new(p), "{p}");
+        }
+        assert_eq!(
+            resolve_config_path(r"sub\dir", cfg),
+            Path::new(r"C:\cfg dir\sub\dir")
+        );
+        let home = dirs::home_dir().unwrap();
+        let got = resolve_config_path(r"~\proj", cfg);
+        assert!(got.starts_with(&home), "{got:?}");
+        assert!(got.ends_with("proj"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mounts_host_and_project_path_windows() {
+        let yaml = r#"
+sandboxes:
+  w:
+    image: alpine:latest
+    mounts:
+      - host: 'D:\shared data\in'
+        container: /in
+      - host: D:/fwd/x
+        container: /fwd
+      - host: rel\sub
+        container: /rel
+      - host: '~\docs'
+        container: /docs
+    project:
+      path: 'E:\code\my repo'
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let cfg = Path::new(r"C:\Users\me\proj");
+        let configs = resolve_sandbox_configs(&file, cfg).unwrap();
+        let c = &configs[0].1;
+        let hosts: Vec<String> = c
+            .sandbox
+            .mounts
+            .iter()
+            .map(|m| m.host_path.to_string_lossy().into_owned())
+            .collect();
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(hosts[0], r"D:\shared data\in");
+        assert_eq!(hosts[1], "D:/fwd/x");
+        assert_eq!(hosts[2], r"C:\Users\me\proj\rel\sub");
+        assert!(Path::new(&hosts[3]).starts_with(&home), "{hosts:?}");
+        assert_eq!(
+            c.sandbox.project.as_ref().unwrap().path,
+            Path::new(r"E:\code\my repo")
+        );
+    }
+
+    /// `--config sandbox.yml` run from the directory that holds it names the
+    /// same file the CWD auto-detection finds, however it is spelled.
+    #[test]
+    fn sandbox_file_listed_matches_the_same_file_however_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sandbox.yml");
+        std::fs::write(&file, "sandboxes: {}\n").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let other_file = other.path().join("sandbox.yml");
+        std::fs::write(&other_file, "sandboxes: {}\n").unwrap();
+
+        // A different spelling of the same file (as `--config` may give it).
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let respelled = dir.path().join("sub").join("..").join("sandbox.yml");
+        assert!(
+            sandbox_file_listed(&[respelled], dir.path()),
+            "respelled path"
+        );
+        assert!(
+            sandbox_file_listed(std::slice::from_ref(&file), dir.path()),
+            "absolute file"
+        );
+        assert!(
+            sandbox_file_listed(&[dir.path().to_path_buf()], dir.path()),
+            "the directory"
+        );
+        assert!(
+            !sandbox_file_listed(&[other_file], dir.path()),
+            "another file"
+        );
+        assert!(!sandbox_file_listed(&[], dir.path()), "nothing listed");
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            !sandbox_file_listed(&[file], empty.path()),
+            "no sandbox file in dir"
+        );
     }
 }

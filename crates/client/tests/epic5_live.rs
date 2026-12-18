@@ -133,8 +133,10 @@ fn epic5_advanced_surface_live() {
     assert_eq!(ulimit.stdout.trim(), "256", "per-exec rlimit not applied");
 
     // S1: exec_default runs the default workload (a shell here).
-    let mut def = ExecDefaultRequest::default();
-    def.args = vec!["-c".into(), "printf default-ok".into()];
+    let def = ExecDefaultRequest {
+        args: vec!["-c".into(), "printf default-ok".into()],
+        ..Default::default()
+    };
     let default = client
         .sandbox(&name)
         .exec_default(def)

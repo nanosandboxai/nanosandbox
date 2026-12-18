@@ -42,6 +42,7 @@
 pub mod auth;
 pub mod boot_progress;
 pub use runtime_config as config;
+pub mod disk_image;
 pub mod error;
 pub mod exec;
 mod exec_frame;
@@ -60,7 +61,7 @@ pub use error::{Error, Result};
 pub use image::{ImageManager, ImageRef, LayerProgress, PruneResult, PullProgressFn, PulledImage};
 pub use oci::OciBundle;
 pub use registry::{SandboxInfo, SandboxRegistry};
-pub use runtime::{detect_runtime, Runtime};
+pub use runtime::{detect_driver, Runtime};
 pub use runtime_config::{
     ConsoleSpec, ExtraMount, Mount, MountType, NetworkConfig, NetworkMode, NetworkScope,
     PortMapping, ProjectConfig, RegistryConfig, RuntimeMode, SandboxConfig, WorkspaceMode,

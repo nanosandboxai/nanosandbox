@@ -15,7 +15,7 @@
   `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
   first, keeps them
 
-`runtime/scripts/build-libkrun.sh` builds that branch at the pinned SHA
+`runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
 (`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.

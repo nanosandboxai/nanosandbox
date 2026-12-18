@@ -220,7 +220,7 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
 /// [`gc_may_be_live`] with the host facts injected.
 pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -> bool {
     let sock = dir.join("control.sock");
-    if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
+    if nanosb_platform::local::LocalStream::connect(&sock).is_ok() {
         return true;
     }
     // `symlink_metadata`: a socket file exists whatever it points at. Only

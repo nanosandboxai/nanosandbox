@@ -89,7 +89,7 @@ async fn test_tui_vm_end_to_end() {
             Ok(None) => break,
             Err(_) => {} // timeout tick, re-check
         }
-        if app.panels.get(0).map(|p| p.mode.clone()) == Some(PanelMode::Terminal) {
+        if app.panels.first().map(|p| p.mode) == Some(PanelMode::Terminal) {
             break;
         }
         if tokio::time::Instant::now() > deadline {
@@ -177,7 +177,7 @@ async fn test_tui_vm_end_to_end() {
             Ok(None) => break,
             Err(_) => {} // timeout tick
         }
-        if app.panels.get(0).map(|p| p.mode.clone()) == Some(PanelMode::Terminal) {
+        if app.panels.first().map(|p| p.mode) == Some(PanelMode::Terminal) {
             break;
         }
         if tokio::time::Instant::now() > reconnect_deadline {
@@ -270,7 +270,7 @@ async fn test_interactive_tty_roundtrip() {
             Ok(None) => break,
             Err(_) => {}
         }
-        if app.panels.first().map(|p| p.mode.clone()) == Some(PanelMode::Terminal) {
+        if app.panels.first().map(|p| p.mode) == Some(PanelMode::Terminal) {
             break;
         }
         if tokio::time::Instant::now() > deadline {
@@ -298,7 +298,7 @@ async fn test_interactive_tty_roundtrip() {
             Ok(None) => break,
             Err(_) => {}
         }
-        if let Some(ref term) = app.panels.first().and_then(|p| p.terminal.as_ref()) {
+        if let Some(term) = app.panels.first().and_then(|p| p.terminal.as_ref()) {
             let text = term.screen().contents();
             if text.contains("TTY_CHECK:yes") {
                 saw_tty_yes = true;
@@ -398,7 +398,7 @@ async fn test_interactive_launches_agent_command() {
             Ok(None) => break,
             Err(_) => {}
         }
-        if let Some(ref term) = app.panels.first().and_then(|p| p.terminal.as_ref()) {
+        if let Some(term) = app.panels.first().and_then(|p| p.terminal.as_ref()) {
             if !term.screen().contents().trim().is_empty() {
                 saw_output = true;
             }

@@ -13,18 +13,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from nanosandbox import NanosbError, SandboxBuilder, SandboxClient, VolumeBuilder  # noqa: E402
-from nanosandbox.client import PROTOCOL_VERSION  # noqa: E402
+from nanosandbox.client import PROTOCOL_MAX, PROTOCOL_MIN, _Conn  # noqa: E402
+
+
+def listen(path: str):
+    """A listener on endpoint ``path`` with the socket API the fake uses
+    (``settimeout``, ``accept``, ``close``): a Unix socket, or on Windows the
+    named pipe the path maps to (plus its endpoint file)."""
+    if os.name == "nt":
+        from nanosandbox._winpipe import PipeListener
+
+        return PipeListener(path)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(path)
+    listener.listen(16)
+    return listener
 
 
 class FakeHelper:
-    """A scripted NDJSON helper on a temp Unix socket."""
+    """A scripted NDJSON helper on a temp endpoint (Unix socket; named pipe
+    on Windows)."""
 
-    def __init__(self) -> None:
+    def __init__(self, protocol: str = PROTOCOL_MAX, capabilities=None) -> None:
         self._dir = tempfile.mkdtemp(prefix="nanosb-py-")
         self.path = os.path.join(self._dir, "helper.sock")
-        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._listener.bind(self.path)
-        self._listener.listen(16)
+        self._listener = listen(self.path)
+        self.protocol = protocol
+        self.capabilities = capabilities or ["lifecycle", "exec", "fs", "logs", "metrics"]
+        self.hellos = []
         self._queue = []
         self._lock = threading.Lock()
         self._last = None
@@ -87,11 +103,13 @@ class FakeHelper:
                 with self._lock:
                     self._last = req
             if req.get("type") == "hello":
+                with self._lock:
+                    self.hellos.append(req)
                 resp = {
                     "type": "hello_ok",
-                    "protocol": PROTOCOL_VERSION,
+                    "protocol": self.protocol,
                     "helper_version": "test",
-                    "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics"],
+                    "capabilities": self.capabilities,
                 }
                 conn.sendall((json.dumps(resp) + "\n").encode())
                 continue
@@ -132,6 +150,68 @@ class ClientTest(unittest.TestCase):
         client = SandboxClient.connect(self.helper.path)
         self.assertIn("lifecycle", client.capabilities())
         self.assertTrue(client.supports("exec"))
+        self.assertEqual(client.protocol_version(), "1.1.0")
+        self.assertEqual(client.helper_version(), "test")
+
+    def test_hello_offers_1_0_0_through_1_1_0(self) -> None:
+        SandboxClient.connect(self.helper.path)
+        hello = self.helper.hellos[0]
+        self.assertEqual(hello["protocol_min"], "1.0.0")
+        self.assertEqual(hello["protocol_max"], "1.1.0")
+        self.assertEqual((PROTOCOL_MIN, PROTOCOL_MAX), ("1.0.0", "1.1.0"))
+        self.assertEqual(hello["client"], "nanosandbox-python")
+
+    def test_missing_endpoint_is_file_not_found(self) -> None:
+        missing = os.path.join(tempfile.gettempdir(), f"nanosb-py-missing-{os.getpid()}.sock")
+        with self.assertRaises(FileNotFoundError):
+            SandboxClient.connect(missing)
+
+    def test_concurrent_read_and_write_on_one_connection(self) -> None:
+        # A read blocked in one thread must not stall a write from another
+        # (on Windows this needs overlapped pipe I/O).
+        self.helper.push({"type": "pong", "version": "7"})
+        conn = _Conn(self.helper.path)
+        got = []
+        reader = threading.Thread(target=lambda: got.append(conn.recv()), daemon=True)
+        reader.start()
+        try:
+            reader.join(0.2)
+            self.assertTrue(reader.is_alive())
+            conn.send({"type": "ping"})
+            reader.join(10)
+            self.assertFalse(reader.is_alive(), "read never completed")
+            self.assertEqual(got[0]["version"], "7")
+        finally:
+            conn.close()
+
+    def test_read_timeout(self) -> None:
+        conn = _Conn(self.helper.path)
+        try:
+            conn._sock.settimeout(0.2)
+            self.assertEqual(conn._sock.gettimeout(), 0.2)
+            with self.assertRaises(socket.timeout):
+                conn.recv()
+        finally:
+            conn.close()
+
+    def test_close_wakes_a_blocked_reader(self) -> None:
+        conn = _Conn(self.helper.path)
+        errors = []
+
+        def read() -> None:
+            try:
+                conn.recv()
+            except (NanosbError, OSError, ValueError) as e:
+                errors.append(e)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(0.2)
+        conn._sock.shutdown(socket.SHUT_RDWR)
+        conn.close()
+        reader.join(10)
+        self.assertFalse(reader.is_alive(), "close did not wake the reader")
+
 
     def test_ping(self) -> None:
         self.helper.push({"type": "pong", "version": "9"})
@@ -422,6 +502,38 @@ class ClientTest(unittest.TestCase):
         )
         client = SandboxClient.connect(self.helper.path)
         self.assertEqual(client.snapshots()[0]["id"], "snap-1")
+
+
+class NegotiationTest(unittest.TestCase):
+    def test_accepts_a_1_0_0_helper(self) -> None:
+        helper = FakeHelper(protocol="1.0.0")
+        try:
+            client = SandboxClient.connect(helper.path)
+            self.assertEqual(client.protocol_version(), "1.0.0")
+        finally:
+            helper.close()
+
+    def test_sees_docker_capabilities_on_1_1_0(self) -> None:
+        helper = FakeHelper(
+            protocol="1.1.0", capabilities=["lifecycle", "exec", "docker", "docker_bridge", "future"]
+        )
+        try:
+            client = SandboxClient.connect(helper.path)
+            self.assertTrue(client.supports("docker"))
+            self.assertTrue(client.supports("docker_bridge"))
+            self.assertFalse(client.supports("snapshots"))
+        finally:
+            helper.close()
+
+    def test_rejects_an_unknown_protocol(self) -> None:
+        for version in ("2.0.0", "0.9.0", "1.2.0"):
+            helper = FakeHelper(protocol=version)
+            try:
+                with self.assertRaises(NanosbError) as ctx:
+                    SandboxClient.connect(helper.path)
+                self.assertEqual(ctx.exception.code, "incompatible_version")
+            finally:
+                helper.close()
 
 
 if __name__ == "__main__":

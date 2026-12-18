@@ -6,6 +6,7 @@ use crate::boot_progress::{BootEvent, BootPhase, BootProgressFn, PullTally};
 use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, RuntimeMode, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::image::{ImageManager, PulledImage};
+#[cfg(not(windows))]
 use crate::oci;
 use crate::oci::OciBundle;
 use crate::runtime::Runtime;
@@ -65,6 +66,43 @@ pub struct Sandbox {
     created_at: DateTime<Utc>,
     /// Structured boot progress (see [`Sandbox::create_with_boot_progress`]).
     boot_progress: Option<BootProgressFn>,
+}
+
+/// Boot `config` from the shared read-only ext4 base image of `pulled`
+/// (built on first use). Returns the sandbox's bundle directory, which holds
+/// no rootfs here but the VM driver's per-sandbox files: the boot files, the
+/// writable disk when there is no supervisor dir (WIN-30) and the VM run
+/// dir. Removed with the sandbox, like a directory-root bundle.
+fn use_disk_image_rootfs(
+    config: &mut SandboxConfig,
+    image_manager: &ImageManager,
+    pulled: &PulledImage,
+    id: &str,
+) -> Result<OciBundle> {
+    let base = image_manager.ext4_base_image(pulled)?;
+    let bundle = OciBundle::create(&image_manager.cache_dir().join("bundles"), id)?;
+    config.rootfs = Some(crate::config::RootfsConfig {
+        source: RootfsSource::DiskImage,
+        path: Some(base.to_string_lossy().into_owned()),
+        fstype: Some("ext4".to_string()),
+        format: Some("raw".to_string()),
+        read_only: true,
+        overlay: true,
+    });
+    Ok(bundle)
+}
+
+/// Whether an OCI image boots in disk mode: from the image's shared ext4
+/// base with the sandbox's own fixed-size writable disk over it, so the
+/// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
+/// on Windows; on macOS and Linux for the next runtime mode, unless
+/// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
+fn disk_mode(config: &SandboxConfig) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    config.runtime_mode == RuntimeMode::Next
+        && std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir")
 }
 
 impl Sandbox {
@@ -145,7 +183,7 @@ impl Sandbox {
             boot(BootEvent::phase(BootPhase::Image));
             debug!("Pulling image: {}", config.image);
             let pulled = match &on_boot {
-                None => image_manager.pull(&config.image).await?,
+                None => image_manager.pull_for_start(&config.image).await?,
                 Some(cb) => {
                     let tally = Arc::new(std::sync::Mutex::new(PullTally::new(&config.image)));
                     let (cb2, t2) = (Arc::clone(cb), Arc::clone(&tally));
@@ -156,7 +194,7 @@ impl Sandbox {
                         }
                     });
                     let pulled = image_manager
-                        .pull_with_progress(&config.image, Some(on_layer))
+                        .pull_for_start_with_progress(&config.image, Some(on_layer))
                         .await?;
                     cb(tally.lock().unwrap_or_else(|e| e.into_inner()).finished());
                     pulled
@@ -171,28 +209,41 @@ impl Sandbox {
                     .or_insert_with(|| value.clone());
             }
 
-            // Create OCI bundle directory (empty rootfs)
-            let bundles_dir = image_manager.cache_dir().join("bundles");
-            let bundle = OciBundle::create(&bundles_dir, &id)?;
+            // Disk mode: the image's shared ext4 base image is the root (WIN-29).
+            if disk_mode(&config) {
+                progress("Preparing disk image...");
+                boot(BootEvent::phase(BootPhase::Rootfs));
+                let bundle = use_disk_image_rootfs(&mut config, &image_manager, &pulled, &id)?;
+                (Some(bundle), Some(pulled), Some(image_manager))
+            } else {
+                #[cfg(windows)]
+                unreachable!("Windows always boots in disk mode");
+                #[cfg(not(windows))]
+                {
+                    // Create OCI bundle directory (empty rootfs)
+                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-            // Extract all layers into the bundle's rootfs. The manifest
-            // config_digest enables the golden-rootfs cache: subsequent
-            // sandboxes for the same image clone the cached tree via
-            // APFS clonefile (macOS) or recursive copy (Linux).
-            progress("Preparing rootfs...");
-            boot(BootEvent::phase(BootPhase::Rootfs));
-            debug!("Creating rootfs from {} layers", pulled.layers.len());
-            image_manager.create_rootfs(
-                &pulled.layers,
-                &bundle.rootfs_path,
-                Some(&pulled.config_digest),
-            )?;
+                    // Extract all layers into the bundle's rootfs. The manifest
+                    // config_digest enables the golden-rootfs cache: subsequent
+                    // sandboxes for the same image clone the cached tree via
+                    // APFS clonefile (macOS) or recursive copy (Linux).
+                    progress("Preparing rootfs...");
+                    boot(BootEvent::phase(BootPhase::Rootfs));
+                    debug!("Creating rootfs from {} layers", pulled.layers.len());
+                    image_manager.create_rootfs(
+                        &pulled.layers,
+                        &bundle.rootfs_path,
+                        Some(&pulled.config_digest),
+                    )?;
 
-            progress("Generating config...");
-            let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-            bundle.write_config(&oci_config)?;
+                    progress("Generating config...");
+                    let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                    bundle.write_config(&oci_config)?;
 
-            (Some(bundle), Some(pulled), Some(image_manager))
+                    (Some(bundle), Some(pulled), Some(image_manager))
+                }
+            }
         };
 
         info!("Sandbox {} created successfully", id);
@@ -249,7 +300,7 @@ impl Sandbox {
                 // Pull the image
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);
-                let pulled_image = image_manager.pull(&config.image).await?;
+                let pulled_image = image_manager.pull_for_start(&config.image).await?;
                 for (key, value) in &pulled_image.env {
                     config
                         .env
@@ -257,25 +308,38 @@ impl Sandbox {
                         .or_insert_with(|| value.clone());
                 }
 
-                // Create OCI bundle directory (empty rootfs)
-                let bundles_dir = image_manager.cache_dir().join("bundles");
-                let bundle = OciBundle::create(&bundles_dir, &id)?;
+                // Disk mode: the image's shared ext4 base image is the root (WIN-29).
+                if disk_mode(&config) {
+                    progress("Preparing disk image...");
+                    let bundle =
+                        use_disk_image_rootfs(&mut config, &image_manager, &pulled_image, &id)?;
+                    (Some(bundle), Some(pulled_image))
+                } else {
+                    #[cfg(windows)]
+                    unreachable!("Windows always boots in disk mode");
+                    #[cfg(not(windows))]
+                    {
+                        // Create OCI bundle directory (empty rootfs)
+                        let bundles_dir = image_manager.cache_dir().join("bundles");
+                        let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-                // Extract all layers into the bundle's rootfs, using the golden
-                // rootfs cache (keyed on config_digest) to avoid re-extraction.
-                progress("Preparing rootfs...");
-                debug!("Creating rootfs from {} layers", pulled_image.layers.len());
-                image_manager.create_rootfs(
-                    &pulled_image.layers,
-                    &bundle.rootfs_path,
-                    Some(&pulled_image.config_digest),
-                )?;
+                        // Extract all layers into the bundle's rootfs, using the golden
+                        // rootfs cache (keyed on config_digest) to avoid re-extraction.
+                        progress("Preparing rootfs...");
+                        debug!("Creating rootfs from {} layers", pulled_image.layers.len());
+                        image_manager.create_rootfs(
+                            &pulled_image.layers,
+                            &bundle.rootfs_path,
+                            Some(&pulled_image.config_digest),
+                        )?;
 
-                progress("Generating config...");
-                let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-                bundle.write_config(&oci_config)?;
+                        progress("Generating config...");
+                        let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                        bundle.write_config(&oci_config)?;
 
-                (Some(bundle), Some(pulled_image))
+                        (Some(bundle), Some(pulled_image))
+                    }
+                }
             };
 
             info!("Sandbox {} created successfully", id);
@@ -486,7 +550,7 @@ impl Sandbox {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, port: u16) -> std::result::Result<(), String> {
-        self.expose_port_to(port, crate::runtime::gvproxy::GUEST_IP)
+        self.expose_port_to(port, crate::runtime::DEFAULT_GUEST_IP)
     }
 
     /// Forward a guest port to an explicit remote host inside the guest stack.
@@ -521,18 +585,19 @@ impl Sandbox {
 
     /// Freeze the VM (SIGSTOP). `exec` and console I/O stall until [`resume`].
     pub fn pause(&mut self) -> Result<()> {
-        self.signal(libc::SIGSTOP)
+        self.runtime_or_err()?.pause(&self.id)
     }
 
     /// Thaw the VM (SIGCONT).
     pub fn resume(&mut self) -> Result<()> {
-        self.signal(libc::SIGCONT)
+        self.runtime_or_err()?.resume(&self.id)
     }
 
     /// Force-stop the VM immediately (SIGKILL), without the graceful SIGTERM
     /// prelude used by [`stop`].
     pub fn kill(&mut self) -> Result<()> {
-        self.signal(libc::SIGKILL)?;
+        self.runtime_or_err()?
+            .stop_vm(&self.id, nanosb_platform::process::StopKind::Force)?;
         self.status = SandboxStatus::Stopped;
         Ok(())
     }
@@ -555,12 +620,10 @@ impl Sandbox {
         }
     }
 
-    fn signal(&self, sig: i32) -> Result<()> {
-        let runtime = self
-            .runtime
+    fn runtime_or_err(&self) -> Result<&Runtime> {
+        self.runtime
             .as_ref()
-            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))?;
-        runtime.signal(&self.id, sig)
+            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))
     }
 
     /// Destroy the sandbox and clean up all resources

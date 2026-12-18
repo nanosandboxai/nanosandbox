@@ -48,6 +48,91 @@ Expected output:
 hello from a microVM
 ```
 
+## Examples
+
+Two runnable programs live in `examples/`, run from the repository root:
+
+- `quickstart` creates a sandbox, runs `sh -c 'echo hello from rust SDK; uname -sm'`,
+  writes `/tmp/example.txt` and reads it back, reads the last 5 log lines,
+  then stops and removes the sandbox.
+- `docker` boots a Docker-enabled sandbox (2 vCPU, 3 GiB, 4 GiB Docker data
+  disk, user `developer`), waits up to 180 s for `docker info` to succeed, and
+  runs `docker run --rm --network host hello-world`.
+
+Both take an optional helper endpoint as their only argument. Given one (or
+`NANOSB_SOCKET`), they connect to that running helper; otherwise they start
+one with `ManagedRuntime` (same lookup and provisioning as below) and stop it
+at the end. They clean up the sandbox even when a step fails, print `OK` last,
+and exit 0 on success or non-zero with the error on stderr.
+
+The Rust `docker` example sets the typed `SandboxSpec::docker`
+(`nanosandbox_sdk::protocol::DockerConfig`); `protocol:` comes from a
+handshake through `nanosandbox_sdk::connection::Connection`, since
+`SandboxClient` does not expose the negotiated version.
+
+macOS / Linux:
+
+```bash
+cargo run -p nanosandbox-sdk --example quickstart                         # managed helper
+cargo run -p nanosandbox-sdk --example quickstart -- /path/to/helper.sock
+cargo run -p nanosandbox-sdk --example docker -- /path/to/helper.sock
+```
+
+Windows (PowerShell; the endpoint is still a path, mapped to a named pipe):
+
+```powershell
+cargo run -p nanosandbox-sdk --example quickstart                            # managed helper
+cargo run -p nanosandbox-sdk --example quickstart -- C:\path\to\helper.sock
+cargo run -p nanosandbox-sdk --example docker -- C:\path\to\helper.sock
+```
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `NANOSB_SOCKET` | both | Helper endpoint to connect to (the argument wins) |
+| `NANOSB_EXAMPLE_IMAGE` | `quickstart` | Image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | `docker` | Image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, ... | both, managed mode | Helper lookup and provisioning (see `ManagedRuntime`) |
+
+Expected `quickstart` output (name suffix is the process id; `mode` shows
+`managed <temp dir>/helper.sock` when no endpoint is given; the `uname` line
+is `Linux aarch64` on Apple Silicon):
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-rust-12345 (running)
+exec exit=0
+  | hello from rust SDK
+  | Linux x86_64
+fs read: written by the rust SDK
+logs: <n> lines
+stopped
+removed
+OK
+```
+
+Expected `docker` output:
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: ...,docker,...
+created example-docker-rust-12345 (running)
+dockerd ready after <n> s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
+
+If the helper does not advertise the `docker` capability, `docker` prints
+`docker capability not advertised by this helper` and exits 2.
+
 ## Usage
 
 The snippet below is a fragment; see the Quickstart for a complete program.

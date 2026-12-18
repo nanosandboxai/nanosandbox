@@ -9,8 +9,8 @@ Sandbox SDK). The authoritative implementation lives in
 ## 1. Substrate: helper-based, no C FFI
 
 The substrate is a single slim helper process, `nanosb-runtime`. Every SDK is a
-**thin protocol client** that talks to the helper over a local Unix socket. There
-is no C FFI and no native addon in any SDK (decision D2). The C ABI is retired.
+**thin protocol client** that talks to the helper over a local socket (a Unix
+socket; a named pipe on Windows, §2.1). There is no C FFI and no native addon in any SDK (decision D2). The C ABI is retired.
 
 All planning stays in the helper. Clients send intent and receive results; they
 never reimplement mount planning, agent command construction, or secret
@@ -37,6 +37,159 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
 - **Blank lines** are skipped (keep-alive). A clean EOF returns no frame. A
   malformed line is answered with a `bad_request` error.
 
+On Windows the same endpoint paths name **named pipes** instead of Unix
+sockets (§2.1). Framing, encoding and every message are identical; only the
+dial differs.
+
+### 2.1 Windows endpoint (named pipe)
+
+The reference implementation is `nanosb_platform::local` (Windows:
+`crates/platform/src/local_windows.rs`); every SDK must behave the same way.
+An endpoint is still identified by a **filesystem path** (`helper.sock`,
+`control.sock`, the path printed by `nanosb-conformance`, the `--socket` of
+`nanosb-runtime serve`), so APIs, configs and docs keep one path type on every
+OS.
+
+**Pipe name.** The path maps to
+
+```
+\\.\pipe\nanosb-<h>
+```
+
+where `<h>` is the first 16 lowercase hex characters (the first 8 bytes) of
+the SHA-256 of the UTF-8 bytes of the *normalised path*:
+
+1. **Absolute.** If the path is absolute it is used as is — no `.`/`..`
+   collapsing, no case or separator changes yet. A path is absolute when,
+   after reading `/` as `\`, it starts with `\\` (UNC `\\server\share`,
+   verbatim `\\?\`, device `\\.\`) or with a drive letter, `:` and a
+   separator (`C:\`). Anything else (`helper.sock`, `.\x`, `\x`, `C:x`) is
+   resolved against the current directory with `GetFullPathNameW`
+   semantics (Rust `std::path::absolute`). Clients should pass absolute
+   paths; every path the helper, the CLI and the harness print is absolute.
+2. **Separators.** Replace every `/` with `\`.
+3. **Verbatim prefix.** `\\?\UNC\server\…` becomes `\\server\…`; any other
+   leading `\\?\` is removed (`\\?\C:\x` → `C:\x`).
+4. **Case.** Lowercase the whole string with the Unicode default *full*
+   lowercase mapping, as Rust's `str::to_lowercase`: `İ` (U+0130) becomes
+   `i̇` (`i` U+0069 + U+0307), and a capital sigma `Σ` becomes final `ς` only
+   when it ends a word (preceded by a cased letter and not followed by one,
+   skipping case-ignorable characters such as `.` and `'`), else `σ`.
+   Python `str.lower`, JavaScript `toLowerCase` and Java
+   `toLowerCase(Locale.ROOT)` do exactly this. Ruby `downcase` maps `İ` but
+   has no final-sigma rule, and Go and .NET lowercase per code point; those
+   three SDKs add the missing cases themselves.
+5. **Hash.** SHA-256 over the UTF-8 encoding; hex-encode the first 8 bytes.
+
+Test vectors: [`sdk/conformance/windows-endpoint-vectors.json`](../../sdk/conformance/windows-endpoint-vectors.json)
+(`path` → `normalized` → `pipe`). Every SDK's unit tests check all of them on
+every OS, and `crates/client/tests/windows_endpoint_vectors.rs` checks them
+against `endpoint_name` on Windows. Two of them for reference:
+
+| Path | Pipe |
+|---|---|
+| `C:\Users\alice\.nanosandbox\helper.sock` (also `c:/users/alice/.nanosandbox/helper.sock`, `\\?\C:\Users\alice\.nanosandbox\helper.sock`) | `\\.\pipe\nanosb-535010f17aeef87b` |
+| `\\?\UNC\fileserver\share\nanosb\helper.sock` | `\\.\pipe\nanosb-c8d731b7e0d01b9d` |
+
+**Endpoint file.** A server creates the pipe first and then an empty file at
+the endpoint path, and removes that file before it stops serving. A client
+**must** fail with "not found" (the `ENOENT` of a Unix socket) when no file
+exists at the path, without opening the pipe: a pipe instance can outlive its
+server for a moment, and the file is what says the endpoint is live.
+
+**Dial.** Open the pipe name with `CreateFileW(GENERIC_READ | GENERIC_WRITE,
+OPEN_EXISTING)` in byte mode, requesting identification-level impersonation
+(`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`) so the server can learn
+who the client is but never act as it. If the open fails with
+`ERROR_PIPE_BUSY` (231), wait with `WaitNamedPipeW` and retry, for up to 5
+seconds in total, then fail with a timeout. A pipe is full duplex: clients
+that read and write the same connection from different threads (streaming
+stdin, attach) must use overlapped or asynchronous I/O, because synchronous
+I/O on one handle is serialised by Windows and a blocked read would stall
+every write. Runtimes that cannot set the impersonation level (Node.js
+`net.connect`, Java channels) open the pipe with their default; their
+identity check below still applies before any byte is sent.
+
+**Server identity check.** Before writing the first byte (the `hello`), the
+client **must** establish that the server runs as the **same Windows user**
+as the client, and otherwise close the connection and fail with a
+permission error naming the pipe. A different user could otherwise create
+the pipe name first (it is derived from a predictable path) and receive the
+client's requests, including secrets. The server side of this is the pipe's
+security descriptor: `nanosb-runtime` and the harness create every pipe with
+the user as **owner** and a protected DACL with a single allow ACE for that
+user, and they reject remote clients. The reference check
+(`verify_server_user`) is:
+
+1. `GetNamedPipeServerProcessId` on the connected handle →
+   `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` → `OpenProcessToken` →
+   `GetTokenInformation(TokenUser)`. If this succeeds, accept if and only if
+   that SID equals the client's own token user SID.
+2. If step 1 fails with `ERROR_ACCESS_DENIED` (5) — a same-user server
+   running elevated, seen from a non-elevated client — read the **owner SID**
+   of the pipe (`GetSecurityInfo(handle, SE_KERNEL_OBJECT,
+   OWNER_SECURITY_INFORMATION)`) and accept if and only if it equals the
+   client's token user SID.
+3. Any other failure rejects.
+
+The owner rule is equally strong against other non-administrator users: no
+one else can make our SID the owner of an object without take-ownership or
+restore privileges, and the user-only DACL means only the owner can add pipe
+instances.
+
+A client runtime that cannot call these Win32 functions on its own handle
+(Node.js; Java, whose minimum JDK 21 has the foreign-function API only as a
+preview) runs steps 1–3 through the checker
+[`scripts/sdk/pipe-identity.ps1`](../../scripts/sdk/pipe-identity.ps1), a
+Windows PowerShell process the SDK starts once and reuses (the SDKs embed a
+copy). The protocol cannot carry this proof itself: a `hello_ok` says nothing
+about who sent it, and the protocol stays unchanged. Starting PowerShell
+costs a few hundred milliseconds, so these clients check **once per endpoint
+per process** and keep the answer valid only while it provably still holds:
+
+1. Open a **pin**: a connection to the pipe that never carries data and stays
+   open (it does not keep the process alive).
+2. Ask the checker about the pipe name. It opens its own connection (no
+   data), applies steps 1–3 and closes it. While the pin is open the pipe
+   object cannot be replaced — no other user can create the name or add an
+   instance to it — so the checked server is the server of every later
+   connection to that name.
+3. Cache "verified" for the pipe name until the pin ends (EOF or error,
+   e.g. the helper exited); the next connection then repeats 1–3.
+
+Every request connection is opened only while a pin is live and verified,
+so the property is the same as the Rust client's: no byte reaches a server
+that does not run as the current user. If PowerShell is missing or blocked
+(for example Constrained Language Mode forbids `Add-Type`), the check fails
+closed with a permission error that names the cause. The helper sees the pin
+as one idle connection per client process and the checker's connection as a
+client that leaves at once. When the minimum JDK becomes 22 the Java SDK can
+switch to the foreign-function API and drop the checker.
+
+| SDK | Pipe I/O | Identity check |
+|---|---|---|
+| Rust (`nanosb-client`) | overlapped `CreateFileW` (`nanosb_platform::local`) | steps 1–3 |
+| Python | overlapped `CreateFileW` via `ctypes`/`_winapi` | steps 1–3 (`ctypes`) |
+| Go | overlapped `CreateFile` via `syscall` | steps 1–3 (`syscall`) |
+| Ruby | overlapped `CreateFileW` via `Fiddle` | steps 1–3 (`Fiddle`) |
+| C#/.NET | `NamedPipeClientStream` (Identification) | steps 1–3 (P/Invoke) |
+| Java, Kotlin | `AsynchronousFileChannel` | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
+| TypeScript/Node | `net.connect` on the pipe name | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
+
+**Helper lifecycle on Windows.** `ManagedRuntime` looks for
+`nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` → `%NANOSB_HOME%\bin` → `PATH` →
+the repo `target\debug`), with `NANOSB_HOME` defaulting to
+`%USERPROFILE%\.nanosandbox`. When it is missing it runs
+`scripts/sdk/ensure-runtime.ps1` (or the copy embedded in the SDK) with
+`powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File`,
+which downloads `nanosandbox-runtime-windows-amd64.zip` from
+`$NANOSB_RUNTIME_URL/v$NANOSB_VERSION/`, verifies `NANOSB_RUNTIME_SHA256`
+when set, honours `NANOSB_OFFLINE=1`, and unpacks it into `NANOSB_HOME`
+(everything in `bin\`: `nanosb-runtime.exe`, `krun.dll`, `libkrunfw.dll`,
+`krun-init`, `gvproxy.exe`, `exec-agent`). It then starts `nanosb-runtime.exe
+serve --socket <private temp dir>\helper.sock`, waits for the endpoint file,
+and terminates the process on close.
+
 ## 3. Handshake: hello / version / capability
 
 Every connection opens with a `hello` request. The helper replies with the
@@ -61,8 +214,9 @@ check capabilities before calling an optional verb.
 - `protocol_min` / `protocol_max` — inclusive range of protocol versions the
   client understands. The helper negotiates the newest version it implements
   (`1.1.0`, then `1.0.0`) that lies in the range, and answers it in `protocol`;
-  a disjoint range gets an `incompatible_version` error. The Rust client
-  (`HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts either answer.
+  a disjoint range gets an `incompatible_version` error. Every SDK (the Rust
+  client via `HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts
+  either answer.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
   advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without

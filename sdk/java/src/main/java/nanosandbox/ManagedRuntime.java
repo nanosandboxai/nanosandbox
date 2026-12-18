@@ -1,9 +1,13 @@
 package nanosandbox;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -13,7 +17,8 @@ import java.util.stream.Stream;
  *
  * <p>Lets a Java SDK user manage real sandboxes without starting the helper by
  * hand. The helper ({@code nanosb-runtime serve}) owns the microVM lifecycle;
- * SDK calls are protocol messages over its Unix socket.
+ * SDK calls are protocol messages over its Unix socket (on Windows, the named
+ * pipe its endpoint path maps to; docs/protocol/protocol.md section 2.1).
  *
  * <p>If the helper is not installed, {@link #start()} provisions it: it runs the
  * shared {@code ensure-runtime.sh} provisioner, which downloads the per-platform
@@ -22,6 +27,14 @@ import java.util.stream.Stream;
  * provisioner is resolved from {@code NANOSB_PROVISIONER}, then the repository's
  * {@code scripts/sdk/ensure-runtime.sh}, then an embedded copy shipped with the
  * SDK.
+ *
+ * <p>On Windows the helper is {@code nanosb-runtime.exe} (looked up in
+ * {@code NANOSB_RUNTIME_BIN}, {@code %NANOSB_HOME%\bin} with {@code NANOSB_HOME}
+ * defaulting to {@code %USERPROFILE%\.nanosandbox}, {@code PATH}, then the repo
+ * {@code target\debug}); the provisioner is {@code ensure-runtime.ps1} (the
+ * same resolution order; the embedded copy is the resource
+ * {@code nanosandbox/ensure-runtime.ps1}), run with {@code powershell.exe
+ * -NoProfile -NonInteractive -ExecutionPolicy Bypass -File}.
  *
  * <p>Provisioning is configured by env: {@code NANOSB_VERSION} selects the
  * runtime version to download; when the user has not set it, the SDK pins it to
@@ -55,36 +68,92 @@ public final class ManagedRuntime implements AutoCloseable {
     this.socket = socket;
   }
 
-  /** Locate the nanosb-runtime helper, in order of preference. */
+  /**
+   * Locate the nanosb-runtime helper, in order of preference:
+   * {@code NANOSB_RUNTIME_BIN}, {@code $NANOSB_HOME/bin} (default
+   * {@code ~/.nanosandbox}; on Windows {@code %USERPROFILE%\.nanosandbox}),
+   * {@code PATH}, then the repository's {@code target/debug}. On Windows the
+   * helper is {@code nanosb-runtime.exe}.
+   */
   public static String findRuntimeBin() {
-    String env = System.getenv("NANOSB_RUNTIME_BIN");
-    if (env != null && Files.exists(Path.of(env))) {
-      return env;
+    return findRuntimeBin(
+        WindowsPipe.isWindows(),
+        System.getenv(),
+        System.getProperty("user.home"),
+        Path.of("").toAbsolutePath());
+  }
+
+  /** {@link #findRuntimeBin()} with the OS, environment and directories given (tests). */
+  static String findRuntimeBin(
+      boolean windows, Map<String, String> env, String userHome, Path cwd) {
+    String exe = runtimeExe(windows);
+    String explicit = getenv(env, "NANOSB_RUNTIME_BIN", windows);
+    if (explicit != null && !explicit.isEmpty() && Files.exists(Path.of(explicit))) {
+      return explicit;
     }
-    String home = System.getenv("NANOSB_HOME");
-    if (home == null) {
-      home = System.getProperty("user.home") + "/.nanosandbox";
-    }
-    Path bundled = Path.of(home, "bin", "nanosb-runtime");
+    Path bundled = nanosbHome(windows, env, userHome).resolve("bin").resolve(exe);
     if (Files.exists(bundled)) {
       return bundled.toString();
     }
-    String path = System.getenv("PATH");
+    String path = getenv(env, "PATH", windows);
     if (path != null) {
-      for (String p : path.split(":")) {
-        Path c = Path.of(p, "nanosb-runtime");
-        if (Files.isExecutable(c)) {
+      for (String p : path.split(windows ? ";" : ":")) {
+        if (p.isEmpty()) {
+          continue;
+        }
+        Path c;
+        try {
+          c = Path.of(p, exe);
+        } catch (InvalidPathException e) {
+          continue;
+        }
+        if (windows ? Files.isRegularFile(c) : Files.isExecutable(c)) {
           return c.toString();
         }
       }
     }
-    Path d = Path.of("").toAbsolutePath();
+    Path d = cwd;
     for (int i = 0; i < 8 && d != null; i++) {
-      Path c = d.resolve("target/debug/nanosb-runtime");
+      Path c = d.resolve("target").resolve("debug").resolve(exe);
       if (Files.exists(c)) {
         return c.toString();
       }
       d = d.getParent();
+    }
+    return null;
+  }
+
+  /** The helper's file name: {@code nanosb-runtime.exe} on Windows. */
+  static String runtimeExe(boolean windows) {
+    return windows ? "nanosb-runtime.exe" : "nanosb-runtime";
+  }
+
+  /**
+   * The install root: {@code NANOSB_HOME}, else {@code .nanosandbox} under
+   * {@code %USERPROFILE%} (Windows) or {@code user.home}.
+   */
+  static Path nanosbHome(boolean windows, Map<String, String> env, String userHome) {
+    String home = getenv(env, "NANOSB_HOME", windows);
+    if (home != null && !home.isEmpty()) {
+      return Path.of(home);
+    }
+    String base = windows ? getenv(env, "USERPROFILE", true) : null;
+    if (base == null || base.isEmpty()) {
+      base = userHome;
+    }
+    return Path.of(base, ".nanosandbox");
+  }
+
+  /** Environment lookup; case-insensitive on Windows ({@code Path} vs {@code PATH}). */
+  static String getenv(Map<String, String> env, String key, boolean windows) {
+    String v = env.get(key);
+    if (v != null || !windows) {
+      return v;
+    }
+    for (Map.Entry<String, String> e : env.entrySet()) {
+      if (e.getKey().equalsIgnoreCase(key)) {
+        return e.getValue();
+      }
     }
     return null;
   }
@@ -187,21 +256,31 @@ public final class ManagedRuntime implements AutoCloseable {
       exit 0
       """;
 
+  /** Resource name of the embedded Windows provisioner (a copy of scripts/sdk/ensure-runtime.ps1). */
+  static final String EMBEDDED_PROVISIONER_PS1 = "ensure-runtime.ps1";
+
   /**
-   * Resolve the {@code ensure-runtime.sh} provisioner. Preference: the
-   * {@code NANOSB_PROVISIONER} env var, then {@code scripts/sdk/ensure-runtime.sh}
-   * relative to the enclosing package/repo, then an embedded copy. Returns
-   * {@code null} only when the embedded copy is the only option (handled by the
-   * caller). Self-contained so the Kotlin SDK can reuse this class unchanged.
+   * Resolve the provisioner ({@code ensure-runtime.sh}; on Windows
+   * {@code ensure-runtime.ps1}). Preference: the {@code NANOSB_PROVISIONER}
+   * env var, then {@code scripts/sdk/ensure-runtime.*} relative to the
+   * enclosing package/repo, then an embedded copy. Returns {@code null} only
+   * when the embedded copy is the only option (handled by the caller).
+   * Self-contained so the Kotlin SDK can reuse this class unchanged.
    */
   static String findProvisioner() {
-    String env = System.getenv("NANOSB_PROVISIONER");
-    if (env != null && Files.exists(Path.of(env))) {
-      return env;
+    return findProvisioner(WindowsPipe.isWindows(), System.getenv(), Path.of("").toAbsolutePath());
+  }
+
+  /** {@link #findProvisioner()} with the OS, environment and directory given (tests). */
+  static String findProvisioner(boolean windows, Map<String, String> env, Path cwd) {
+    String explicit = getenv(env, "NANOSB_PROVISIONER", windows);
+    if (explicit != null && !explicit.isEmpty() && Files.exists(Path.of(explicit))) {
+      return explicit;
     }
-    Path here = Path.of("").toAbsolutePath();
+    String name = windows ? "ensure-runtime.ps1" : "ensure-runtime.sh";
+    Path here = cwd;
     for (int i = 0; i < 8 && here != null; i++) {
-      Path cand = here.resolve("scripts/sdk/ensure-runtime.sh");
+      Path cand = here.resolve("scripts").resolve("sdk").resolve(name);
       if (Files.exists(cand)) {
         return cand.toString();
       }
@@ -210,24 +289,47 @@ public final class ManagedRuntime implements AutoCloseable {
     return null;
   }
 
+  /**
+   * The command that runs a provisioner script: {@code bash <script>}, or on
+   * Windows {@code powershell.exe -NoProfile -NonInteractive -ExecutionPolicy
+   * Bypass -File <script>} from {@code %SystemRoot%\System32}.
+   */
+  static List<String> provisionerCommand(boolean windows, String script, Map<String, String> env) {
+    if (windows) {
+      return PipeIdentity.powershellCommand(getenv(env, "SystemRoot", true), script);
+    }
+    return List.of("bash", script);
+  }
+
   /** Run the provisioner (repo copy if found, else the embedded copy). */
   private static void runProvisioner() throws IOException {
+    boolean windows = WindowsPipe.isWindows();
     String script = findProvisioner();
-    if (script == null) {
-      Path tmp = Files.createTempFile("nanosandbox-ensure-", ".sh");
-      try {
+    if (script != null) {
+      runScript(provisionerCommand(windows, script, System.getenv()));
+      return;
+    }
+    Path tmp = Files.createTempFile("nanosandbox-ensure-", windows ? ".ps1" : ".sh");
+    try {
+      if (windows) {
+        try (InputStream in = ManagedRuntime.class.getResourceAsStream(EMBEDDED_PROVISIONER_PS1)) {
+          if (in == null) {
+            throw new IOException("the embedded nanosandbox/" + EMBEDDED_PROVISIONER_PS1 + " is missing");
+          }
+          Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+        }
+      } else {
         Files.writeString(tmp, EMBEDDED_PROVISIONER);
-        runBash(tmp.toString());
-      } finally {
-        Files.deleteIfExists(tmp);
       }
-    } else {
-      runBash(script);
+      runScript(provisionerCommand(windows, tmp.toString(), System.getenv()));
+    } finally {
+      Files.deleteIfExists(tmp);
     }
   }
 
-  private static void runBash(String script) throws IOException {
-    ProcessBuilder pb = new ProcessBuilder("bash", script);
+  /** Run a provisioner command with NANOSB_VERSION pinned to the SDK version when unset. */
+  private static void runScript(List<String> command) throws IOException {
+    ProcessBuilder pb = new ProcessBuilder(command);
     Map<String, String> penv = pb.environment();
     if (penv.getOrDefault("NANOSB_VERSION", "").isEmpty()) {
       penv.put("NANOSB_VERSION", SDK_VERSION);
@@ -235,14 +337,15 @@ public final class ManagedRuntime implements AutoCloseable {
     pb.inheritIO();
     Process proc = pb.start();
     try {
-      if (!proc.waitFor(120, TimeUnit.SECONDS) || proc.exitValue() != 0) {
-        if (proc.isAlive()) {
-          proc.destroyForcibly();
-        }
-        throw new IOException("ensure-runtime provisioning failed (exit "
-            + proc.exitValue() + ")");
+      if (!proc.waitFor(120, TimeUnit.SECONDS)) {
+        proc.destroyForcibly();
+        throw new IOException("ensure-runtime provisioning timed out");
+      }
+      if (proc.exitValue() != 0) {
+        throw new IOException("ensure-runtime provisioning failed (exit " + proc.exitValue() + ")");
       }
     } catch (InterruptedException e) {
+      proc.destroyForcibly();
       Thread.currentThread().interrupt();
       throw new IOException("interrupted while provisioning runtime", e);
     }

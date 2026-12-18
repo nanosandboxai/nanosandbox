@@ -1,5 +1,6 @@
 // client.test.mjs — unit tests for the TypeScript SDK using an in-process
-// fake NDJSON helper on a temp Unix socket (mirrors sdk/python/tests/test_client.py).
+// fake NDJSON helper on a temp endpoint: a Unix socket, or on Windows a named
+// pipe plus its endpoint file (mirrors sdk/python/tests/test_client.py).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -17,27 +18,28 @@ import {
   SandboxBuilder,
   VolumeBuilder,
   PROTOCOL_VERSION,
+  PROTOCOL_MIN,
+  PROTOCOL_MAX,
 } from "../nanosandbox/index.mjs";
 import { makeLineReader } from "../nanosandbox/conn.mjs";
+import { listenEndpoint } from "./endpoint.mjs";
 
-/** A scripted NDJSON helper on a temp Unix socket. */
+/** A scripted NDJSON helper on a temp endpoint (Unix socket / named pipe). */
 class FakeHelper {
-  constructor() {
+  constructor(opts = {}) {
     this._dir = mkdtempSync(join(tmpdir(), "nanosb-ts-"));
     _tmpDirs.push(this._dir);
     this.path = join(this._dir, "helper.sock");
+    // `protocol: undefined` sends a hello_ok without a version.
+    this.protocol = "protocol" in opts ? opts.protocol : PROTOCOL_VERSION;
     this._queue = [];
     this._requests = [];
-    this._server = createServer({ type: "unix", path: this.path }, (conn) => this._handle(conn));
-    this._ready = new Promise((resolve, reject) => {
-      this._server.once("listening", resolve);
-      this._server.once("error", reject);
-      this._server.listen({ type: "unix", path: this.path });
-    });
+    this._server = createServer((conn) => this._handle(conn));
+    this._endpoint = null;
   }
 
   async start() {
-    await this._ready;
+    this._endpoint = await listenEndpoint(this._server, this.path);
   }
 
   push(obj) {
@@ -83,7 +85,7 @@ class FakeHelper {
           conn.write(
             JSON.stringify({
               type: "hello_ok",
-              protocol: PROTOCOL_VERSION,
+              protocol: this.protocol,
               helper_version: "test",
               capabilities: ["lifecycle", "exec", "fs", "logs", "metrics"],
             }) + "\n",
@@ -114,12 +116,12 @@ class FakeHelper {
   }
 
   close() {
-    this._server.close();
+    this._endpoint?.close();
   }
 }
 
-async function withHelper(fn) {
-  const helper = new FakeHelper();
+async function withHelper(fn, opts) {
+  const helper = new FakeHelper(opts);
   await helper.start();
   try {
     await fn(helper);
@@ -133,6 +135,50 @@ test("handshake and capabilities", async () => {
     const client = await SandboxClient.connect(helper.path);
     assert.ok(client.capabilities().includes("lifecycle"));
     assert.ok(client.supports("exec"));
+  });
+});
+
+test("hello offers 1.0.0..1.1.0 and exposes the negotiated version", async () => {
+  for (const protocol of ["1.0.0", "1.1.0"]) {
+    await withHelper(
+      async (helper) => {
+        const client = await SandboxClient.connect(helper.path);
+        assert.equal(client.protocolVersion(), protocol);
+        assert.equal(client.helperVersion(), "test");
+        const hello = helper.requests().find((r) => r.type === "hello");
+        assert.equal(hello.protocol_min, "1.0.0");
+        assert.equal(hello.protocol_max, "1.1.0");
+        assert.equal(hello.client, "nanosandbox-typescript");
+        assert.equal(typeof hello.sdk_version, "string");
+      },
+      { protocol },
+    );
+  }
+  assert.equal(PROTOCOL_MIN, "1.0.0");
+  assert.equal(PROTOCOL_MAX, "1.1.0");
+});
+
+test("hello rejects a protocol outside 1.0.0..1.1.0", async () => {
+  for (const protocol of ["0.9.0", "1.2.0", "2.0.0", undefined]) {
+    await withHelper(
+      async (helper) => {
+        await assert.rejects(SandboxClient.connect(helper.path), (e) => {
+          assert.ok(e instanceof NanosbError);
+          assert.equal(e.code, "incompatible_version");
+          return true;
+        });
+      },
+      { protocol },
+    );
+  }
+});
+
+test("a missing endpoint fails with ENOENT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nanosb-ts-"));
+  _tmpDirs.push(dir);
+  await assert.rejects(SandboxClient.connect(join(dir, "helper.sock")), (e) => {
+    assert.equal(e.code, "ENOENT");
+    return true;
   });
 });
 

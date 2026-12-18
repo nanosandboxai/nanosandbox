@@ -41,7 +41,23 @@ guest `exec-agent`, then codesigns the binary on macOS. For the desktop app, see
 - **macOS Apple Silicon (arm64)** — stable.
 - **Linux x86_64 (KVM)** — live-verified (see [`docs/live-verification-linux.md`](docs/live-verification-linux.md));
   aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
-- **Windows** — support has been archived (see the `archive/windows-track` branch).
+- **Windows 11 x64** — native Windows Hypervisor Platform (WHP) microVMs through libkrun, run as the
+  normal user; needs virtualization enabled in firmware and the Windows Hypervisor Platform feature
+  (turned on once, as admin). See [`docs/windows.md`](docs/windows.md); live verification of a
+  release install: [`docs/live-verification-windows.md`](docs/live-verification-windows.md).
+
+### Windows
+
+As your normal user (no admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.ps1 | iex"
+```
+
+This downloads `nanosb-windows-amd64.zip` from the latest release, verifies it against its `.sha256` and its `SHA256SUMS`, installs into `%USERPROFILE%\.nanosandbox\bin`, adds
+it to the user `PATH`, checks the machine (`nanosb-win-setup check`) and offers to turn on the Windows
+Hypervisor Platform. Requirements, workspace-mode and Docker differences, and troubleshooting:
+[`docs/windows.md`](docs/windows.md).
 
 ### Build from Source
 
@@ -359,12 +375,13 @@ config and recreates it once.
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_LOG` | Log level for the file log |
+| `NANOSB_IMAGE_MAX_AGE_SECS` | How long a sandbox start uses a cached image tag without asking the registry again (seconds; default `3600`, `0` = always ask). `nanosb pull` always asks |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_SKILLS_LOCAL_CATALOG_URL` | URL of the built-in Nanosandbox skills catalog list, used by the CLI and TUI (the desktop app does not offer this catalog) (default: `skills-local.json` in `nanosandboxai/nanosandbox-ai`; empty: none) |
 | `NANOSB_SKILLS_PUBLIC_CATALOG_URL` | URL of the built-in public skills catalog list (default: `https://openskills.space/api/skills`; empty: none) |
 | `NANOSB_LOCAL_SKILLS_RAW_BASE_URL` | Base URL the Nanosandbox catalog's skill `path`s are read from (default: this repo's `registries/` on `raw.githubusercontent.com`). Must be `https://` (`http://` only for `localhost` / `127.0.0.1`); skill files under any other URL are refused |
 | `NANOSB_SKILLS_HTTP_TIMEOUT_SECS` | Timeout for each skills catalog / skill file request (seconds; default: 10) |
-| `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`) |
+| `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`; on Windows the installed `bin\exec-agent` next to `nanosb.exe` is used when that is empty) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
 | `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
 | `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
@@ -391,11 +408,21 @@ overridable via the `NANOSB_*` environment variables above.
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
   cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
-- The `disk` quota counts allocated bytes in the sandbox dir (and image
-  bundle), not apparent file sizes. With Docker enabled, the sparse
-  `docker-data.img` counts only what the in-VM daemon has written (images,
-  containers, volumes), so its 20 GiB apparent size does not trip the quota,
-  but Docker usage does count toward it.
+- **Disk mode** (default for images on every OS): a sandbox boots from the
+  image's shared read-only ext4 disk with its own writable ext4 disk stacked
+  over it (overlayfs in the guest). The writable disk's size is the `disk`
+  quota (16 GiB when unset), so a write past it fails in the guest with
+  `No space left on device`. The disk is sparse (it uses host space only for
+  what was written), lives in the sandbox dir (stop/start keeps it,
+  `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
+  `disk` quota recreates its writable disk. `NANOSB_OCI_ROOTFS=dir` (macOS,
+  Linux) boots from an extracted directory instead.
+- The host-side check (every 30 s) counts allocated bytes in the sandbox dir
+  (and image bundle), not apparent file sizes, and leaves out the writable
+  disk. With an extracted directory root it is what enforces `disk`. With
+  Docker enabled, the sparse `docker-data.img` counts only what the in-VM
+  daemon has written (images, containers, volumes), so its 20 GiB apparent
+  size does not trip the quota, but Docker usage does count toward it.
 
 Full details: <https://nanosandboxai.github.io/docs/architecture/resource-management>.
 
@@ -440,7 +467,7 @@ sandboxes:
     network:
       enabled: true
       mode: tsi             # tsi (default) | bridge
-      scope: public         # public (default) | private
+      scope: any            # any (default) | public | private | group | none
       ports: ["8080:80"]
       dns: ["1.1.1.1"]
     docker:

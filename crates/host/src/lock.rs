@@ -1,40 +1,21 @@
-//! Cross-process advisory file locks (`flock`) under `$NANOSB_HOME`.
+//! Cross-process advisory file locks under `$NANOSB_HOME`.
 
 use std::fs::File;
 use std::path::Path;
 
-/// Open (creating if needed) `path` and take an exclusive `flock` on it,
-/// blocking until it is free. The lock is released when the returned `File`
-/// is dropped (or the process exits). Creates the parent directory.
-#[cfg(unix)]
+/// Open (creating if needed) `path` and take an exclusive lock on it
+/// (`flock` on Unix, `LockFileEx` on Windows, via
+/// [`nanosb_platform::sys::lock_exclusive`]), blocking until it is free. The
+/// lock is released when the returned `File` is dropped (or the process
+/// exits). Creates the parent directory.
 pub fn lock_exclusive(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::io::AsRawFd;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
-    // SAFETY: `f` owns a valid open descriptor for the duration of the call.
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(f)
+    nanosb_platform::sys::lock_exclusive(path)
 }
 
-/// Non-unix hosts have no `flock`; the runtime is macOS + Linux only.
-#[cfg(not(unix))]
-pub fn lock_exclusive(_path: &Path) -> std::io::Result<File> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "file locks require a unix host",
-    ))
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};

@@ -258,10 +258,7 @@ fn builtin_agent_defaults() -> HashMap<AgentType, AgentComputeDefaults> {
 
 /// Returns the path to the user override file: `~/.nanosandbox/agent_defaults.yaml`.
 pub fn agent_defaults_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".nanosandbox")
-        .join("agent_defaults.yaml")
+    nanosb_platform::sys::nanosb_home().join("agent_defaults.yaml")
 }
 
 /// Load agent compute defaults, merging built-in values with any user overrides.

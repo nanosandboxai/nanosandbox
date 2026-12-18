@@ -43,53 +43,57 @@ const RECONNECT_BACKOFF_MS: u64 = 300;
 /// How long the initial attach keeps retrying (previously 90 attempts at 1 s).
 const ATTACH_BUDGET: Duration = Duration::from_secs(90);
 
-/// Cross-platform stderr redirection helpers.
+/// Stderr redirection while the TUI owns the terminal.
 ///
-/// On Unix, native C libraries (libkrun, gvproxy) write to stderr via fprintf()
-/// which bypasses Rust's logging and corrupts the ratatui alternate screen.
-/// We redirect stderr to /dev/null while the TUI is active.
+/// Native libraries (libkrun, gvproxy) write straight to stderr, bypassing
+/// Rust's logging, which corrupts the ratatui alternate screen. stderr points
+/// at the null device while the TUI is active (`nanosb_platform::stdio`).
 mod stderr_redirect {
-    pub type SavedStderr = i32;
+    use nanosb_platform::stdio;
+
+    pub type SavedStderr = Option<stdio::SavedStderr>;
 
     pub fn save_and_redirect() -> SavedStderr {
-        use std::io;
-        use std::os::fd::AsRawFd;
-        let saved = unsafe { libc::dup(io::stderr().as_raw_fd()) };
-        let dev_null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-        if dev_null >= 0 {
-            unsafe {
-                libc::dup2(dev_null, libc::STDERR_FILENO);
-                libc::close(dev_null);
-            }
-        }
-        saved
+        stdio::silence_stderr_saving().ok()
     }
 
     pub fn restore(saved: SavedStderr) {
-        if saved >= 0 {
-            unsafe {
-                libc::dup2(saved, libc::STDERR_FILENO);
-            }
+        if let Some(saved) = saved {
+            let _ = stdio::restore_stderr(saved);
         }
     }
 
     pub fn redirect_to_null() {
-        let dev_null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-        if dev_null >= 0 {
-            unsafe {
-                libc::dup2(dev_null, libc::STDERR_FILENO);
-                libc::close(dev_null);
-            }
-        }
+        let _ = stdio::silence_stderr();
     }
 
     pub fn restore_and_close(saved: SavedStderr) {
-        if saved >= 0 {
-            unsafe {
-                libc::dup2(saved, libc::STDERR_FILENO);
-                libc::close(saved);
-            }
+        if let Some(saved) = saved {
+            let _ = stdio::restore_and_close_stderr(saved);
         }
+    }
+}
+
+/// Puts the terminal and stderr back when the TUI exits early with an error.
+struct TerminalGuard {
+    saved_stderr: stderr_redirect::SavedStderr,
+    armed: bool,
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            SetCursorStyle::DefaultUserShape,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
+        stderr_redirect::restore(self.saved_stderr);
     }
 }
 
@@ -163,6 +167,8 @@ pub async fn run_tui(
         println!("Run './scripts/install/macos.sh' to install dependencies.");
         #[cfg(target_os = "linux")]
         println!("Run './scripts/install/linux.sh' to install dependencies.");
+        #[cfg(windows)]
+        println!("Run install.ps1 to install dependencies.");
         println!("Run 'nanosb doctor' for full details.");
         anyhow::bail!("Runtime prerequisites not met.");
     }
@@ -253,6 +259,13 @@ pub async fn run_tui(
     // corrupt the ratatui alternate screen or cause panics when the
     // terminal buffer fills up (EAGAIN / os error 35).
     let saved_stderr = stderr_redirect::save_and_redirect();
+    // Restores the terminal and stderr if run_tui returns early with an
+    // error; otherwise the error would go to the null device and the
+    // terminal would stay in raw mode on the alternate screen.
+    let mut terminal_guard = TerminalGuard {
+        saved_stderr,
+        armed: true,
+    };
 
     // Set up terminal.
     enable_raw_mode()?;
@@ -465,6 +478,7 @@ pub async fn run_tui(
     }
 
     // Restore terminal before cleanup so the user sees progress messages.
+    terminal_guard.armed = false;
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
@@ -747,6 +761,48 @@ pub fn scan_dirty_panel_urls(app: &mut App, now: std::time::Instant) {
 /// The one terminal-coupled event ([`AppEvent::OpenTuiTool`]) is returned to
 /// the caller as [`EventOutcome::RunTuiTool`] instead of being executed here.
 pub async fn handle_event(
+    app: &mut App,
+    event: AppEvent,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+) -> EventOutcome {
+    let outcome = handle_event_inner(app, event, tx).await;
+    surface_terminal_notes(app);
+    outcome
+}
+
+/// A terminal panel shows the agent's PTY, never its chat history, so the
+/// notes commands leave there (/exec, /logs, /disk, /env, /agent, /sync,
+/// /copy, ...) would be lost: show them as a popup instead.
+fn surface_terminal_notes(app: &mut App) {
+    let mut notes: Vec<String> = Vec::new();
+    for panel in app
+        .panels
+        .iter_mut()
+        .filter(|p| p.mode == PanelMode::Terminal)
+    {
+        if !panel
+            .chat_history
+            .iter()
+            .any(|m| m.role == MessageRole::System)
+        {
+            continue;
+        }
+        let (system, rest): (Vec<ChatMessage>, Vec<ChatMessage>) = panel
+            .chat_history
+            .drain(..)
+            .partition(|m| m.role == MessageRole::System);
+        panel.chat_history = rest;
+        notes.extend(system.into_iter().map(|m| m.content));
+    }
+    if !notes.is_empty() {
+        app.set_system_message(ChatMessage {
+            role: MessageRole::System,
+            content: notes.join("\n"),
+        });
+    }
+}
+
+async fn handle_event_inner(
     app: &mut App,
     event: AppEvent,
     tx: &mpsc::UnboundedSender<AppEvent>,
@@ -1444,6 +1500,11 @@ fn print_validation_results(validation: &sandbox::validation::ValidationResult) 
     }
 
     // Show passed checks
+    for c in &validation.checks {
+        if c.status == sandbox::validation::CheckStatus::Pass {
+            println!("  [v] {}", c.name);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let checks = [
@@ -1962,10 +2023,11 @@ pub(crate) async fn handle_key_event(
                     KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         app.focus_global();
                     }
-                    KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if !app.panels.is_empty() {
-                            app.zoomed = !app.zoomed;
-                        }
+                    KeyCode::Char('f')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !app.panels.is_empty() =>
+                    {
+                        app.zoomed = !app.zoomed;
                     }
                     _ => {} // Swallow everything else
                 }
@@ -2471,6 +2533,13 @@ pub(crate) async fn handle_key_event(
             }
         }
 
+        // An unbound Ctrl+letter (e.g. Ctrl+G while the global bar already
+        // has focus) is not text. Ctrl+Alt stays text: Windows reports AltGr
+        // as Ctrl+Alt, and AltGr types '@', '\\', '{' on many layouts.
+        KeyCode::Char(_)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) => {}
+
         // Character input.
         KeyCode::Char(c) => {
             app.handle_char(c);
@@ -2549,6 +2618,11 @@ pub(crate) async fn handle_command(
     cmd: Command,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) {
+    Box::pin(handle_command_inner(app, cmd, tx)).await;
+    surface_terminal_notes(app);
+}
+
+async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedSender<AppEvent>) {
     match cmd {
         Command::Quit => {
             if app.input_focus == InputFocus::Panel {
@@ -3176,7 +3250,29 @@ pub(crate) async fn handle_command(
             }
         }
         Command::Restart { target } => {
-            handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart)
+            // A stopped sandbox has no supervisor to ask: start it again from
+            // the panel's config, as /reconnect does.
+            let stopped = app.resolve_panel_target(target.as_deref()).filter(|&i| {
+                app.panels[i].supervisor_name().is_some_and(|n| {
+                    !crate::supervisor::client::SupervisorClient::new(n).is_running()
+                })
+            });
+            match stopped {
+                Some(idx) => {
+                    // A restart re-uses the saved mounts: refuse when the
+                    // clone is gone (as `handle_lifecycle` does for a live one).
+                    if let Some(name) = app.panels[idx].supervisor_name() {
+                        let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+                        if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
+                            app.set_status_message(why);
+                            return;
+                        }
+                    }
+                    app.focused_panel = idx;
+                    Box::pin(handle_command_inner(app, Command::Reconnect, tx)).await;
+                }
+                None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
+            }
         }
         Command::Pause { target } => handle_lifecycle(app, target.as_deref(), LifecycleOp::Pause),
         Command::Resume { target } => handle_lifecycle(app, target.as_deref(), LifecycleOp::Resume),
@@ -4622,10 +4718,10 @@ fn parse_headless_data(state: &mut super::app::HeadlessState, data: &[u8]) {
                         }
                         state.status = "thinking".to_string();
                     }
-                    "completed" => {
-                        if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') {
-                            state.agent_text.push('\n');
-                        }
+                    "completed"
+                        if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') =>
+                    {
+                        state.agent_text.push('\n');
                     }
                     _ => {}
                 }
@@ -5415,6 +5511,17 @@ pub(crate) fn add_agent_from_config(
             });
             return;
         }
+    }
+
+    // The deploy planner reads `config.sandbox.env`, not `panel.env`: carry
+    // the startup env (`-e`, `--env-file`, `.env`) and the auto-detected API
+    // keys over, as `/add` does. Keys from the config file win.
+    for (k, v) in &panel.env {
+        config
+            .sandbox
+            .env
+            .entry(k.clone())
+            .or_insert_with(|| v.clone());
     }
 
     // If config doesn't have a project but --project flag was set,

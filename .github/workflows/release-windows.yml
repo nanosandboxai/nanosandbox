@@ -1,0 +1,215 @@
+name: Release (Windows)
+
+# windows-amd64 release assets (WIN-66), built and install-tested.
+#
+#   nanosb-windows-amd64.zip (+ .sha256)          user install zip for install.ps1 / winget
+#   nanosandbox-runtime-windows-amd64.zip (+ .sha256)
+#                                                 SDK runtime bundle (ManagedRuntime, ensure-runtime.ps1)
+#   install.ps1, uninstall.ps1                    the per-user installer
+#   checksums-windows-amd64.sha256
+#
+# Called by release.yml (workflow_call), whose publish job uploads the
+# `release-windows-amd64` artifact to the GitHub release next to the macOS
+# and Linux assets. Pull requests that touch the Windows packaging, and
+# manual runs, build and install-test the same assets without publishing.
+#
+# Pins (move them together; see docs/windows.md#release-pins):
+#   - nanosanbox-win commit: the `rev` of the nanosb-win-* crates in
+#     runtime/crates/runtime/Cargo.toml. nanosb-win-setup.exe and
+#     install.ps1 / uninstall.ps1 come from that same commit.
+#   - deps-windows-amd64.zip: until nanosanbox-win publishes a `deps-v*`
+#     release, the `deps-windows-amd64` artifact of the successful
+#     release-deps.yml run WIN_DEPS_RUN_ID (built from that same commit),
+#     checked against WIN_DEPS_SHA256. Set WIN_DEPS_RELEASE to the deps-v*
+#     tag once it exists; the zip then comes from that release.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Version (X.Y.Z); empty: the vX.Y.Z tag, else VERSION'
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/release-windows.yml'
+      - 'scripts/release/windows/**'
+      - 'scripts/sdk/build-runtime-bundle.ps1'
+      - 'scripts/sdk/ensure-runtime.ps1'
+      - 'scripts/sdk/with-helper.ps1'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (defaults to VERSION)'
+        required: false
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  WIN_REPO: nanosandboxai/nanosanbox-win
+  # deps-windows-amd64.zip: release-deps.yml run 49844866540 on nanosanbox-win
+  # 5a5937f (== the crates' rev). Its artifact expires 2027-03-16.
+  WIN_DEPS_RUN_ID: '49844866540'
+  WIN_DEPS_RELEASE: ''
+  WIN_DEPS_SHA256: 'cdb1204c029b6d949beee86b69462adbf2a70cf07f5445a09a40ee91ed1f19fc'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  exec-agent:
+    name: exec-agent (x86_64 musl)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash scripts/set-version.sh "${GITHUB_REF#refs/tags/v}"
+      - name: Build
+        working-directory: guest/crates/exec-agent
+        env:
+          RUSTFLAGS: -C linker=rust-lld
+        run: cargo build --release --target x86_64-unknown-linux-musl
+      - run: |
+          cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent exec-agent-x86_64
+          file exec-agent-x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-exec-agent
+          path: exec-agent-x86_64
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build + package (windows-amd64)
+    needs: exec-agent
+    runs-on: windows-latest
+    env:
+      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
+      # 1.100, as in ci.yml's windows-host job.
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and the nanosanbox-win pin
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $v = $env:INPUT_VERSION
+          if (-not $v -and $env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF.Substring('refs/tags/v'.Length) }
+          $v = $v -replace '^v', ''
+          if (-not $v) { $v = (Get-Content VERSION -Raw).Trim() }
+          $toml = Get-Content runtime/crates/runtime/Cargo.toml -Raw
+          $revs = @([regex]::Matches($toml, 'nanosanbox-win", rev = "([0-9a-f]{40})"') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+          if ($revs.Count -ne 1) { throw "expected one nanosanbox-win rev in runtime/crates/runtime/Cargo.toml, found: $($revs -join ', ')" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "win_rev=$($revs[0])" >> $env:GITHUB_OUTPUT
+          Write-Host "version $v, nanosanbox-win $($revs[0])"
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: bash scripts/set-version.sh "${{ steps.version.outputs.version }}"
+
+      - name: Checkout nanosanbox-win at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.WIN_REPO }}
+          ref: ${{ steps.version.outputs.win_rev }}
+          path: _win
+
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          # rustfmt: libkrun-via-libc's build script formats generated code.
+          components: rustfmt
+          # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
+          targets: x86_64-unknown-linux-musl
+
+      # clang + ld.lld for that musl cross-build (LLVM is preinstalled).
+      - name: LLVM on PATH
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Build nanosb-runtime.exe (slim helper)
+        run: cargo build --release -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+
+      - name: Build nanosb-win-setup.exe
+        run: cargo build --release --manifest-path _win/Cargo.toml -p nanosb-win-setup
+
+      - name: deps-windows-amd64.zip from the deps-v* release
+        if: env.WIN_DEPS_RELEASE != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download $env:WIN_DEPS_RELEASE --repo $env:WIN_REPO --pattern deps-windows-amd64.zip --dir _deps
+
+      - name: deps-windows-amd64.zip from the pinned release-deps run
+        if: env.WIN_DEPS_RELEASE == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: deps-windows-amd64
+          path: _deps
+          repository: ${{ env.WIN_REPO }}
+          run-id: ${{ env.WIN_DEPS_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check the deps zip against the pin
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash -Algorithm SHA256 _deps/deps-windows-amd64.zip).Hash.ToLower()
+          if ($h -ne $env:WIN_DEPS_SHA256) { throw "deps-windows-amd64.zip sha256 $h != pinned $env:WIN_DEPS_SHA256" }
+          Write-Host "deps-windows-amd64.zip $h (pinned)"
+
+      # Last build: the inputs above fail fast and independently of it.
+      - name: Build nanosb.exe (full CLI + TUI)
+        run: cargo build --release -p nanosb-cli --bin nanosb
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-exec-agent
+          path: _agent
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $src = if ($env:WIN_DEPS_RELEASE) { "($env:WIN_REPO release $env:WIN_DEPS_RELEASE)" } else { "($env:WIN_REPO release-deps run $env:WIN_DEPS_RUN_ID)" }
+          ./scripts/release/windows/package.ps1 -Version "${{ steps.version.outputs.version }}" `
+            -Nanosb target/release/nanosb.exe -Runtime target/release/nanosb-runtime.exe `
+            -Setup _win/target/release/nanosb-win-setup.exe -ExecAgent _agent/exec-agent-x86_64 `
+            -DepsZip _deps/deps-windows-amd64.zip -InstallerDir _win/install -OutDir dist `
+            -PeCheck _win/deps/check-pe-imports.ps1 `
+            -DepsSource $src
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-amd64
+          path: dist/
+          if-no-files-found: error
+
+  # A fresh runner without Rust: what a user's machine has.
+  verify:
+    name: Install test (windows-amd64)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: dist
+      - name: install.ps1, nanosb --version / doctor, helper hello, ensure-runtime.ps1, uninstall.ps1
+        shell: pwsh
+        run: ./scripts/release/windows/verify.ps1 -Dist dist -Version "${{ needs.build.outputs.version }}"

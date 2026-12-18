@@ -8,6 +8,10 @@ Runs every scenario in `sdk/conformance/scenarios/` against the
 Usage:
     python3 sdk/python/conformance/run.py
     NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance python3 sdk/python/conformance/run.py
+
+On Windows the harness (`target/debug/nanosb-conformance.exe`) serves named
+pipes; the SDK dials them through the same `SandboxClient`/`_Conn`, and the
+per-scenario budget uses a watchdog thread instead of SIGALRM.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from typing import Any, Dict, List, Optional
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +46,30 @@ class _BudgetExceeded(Exception):
 
 def _alarm_handler(signum: int, frame: Any) -> None:
     raise _BudgetExceeded("scenario exceeded time budget")
+
+
+# The harness process of the running scenario, for the Windows watchdog.
+_current_proc: Optional[subprocess.Popen] = None
+
+
+class _Watchdog:
+    """The scenario budget where SIGALRM does not exist (Windows): a timer
+    that kills the harness, which ends any blocked read on its endpoint."""
+
+    def __init__(self, secs: float) -> None:
+        self.fired = False
+        self._timer = threading.Timer(secs, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self) -> None:
+        self.fired = True
+        proc = _current_proc
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
 
 
 def _b64(data: bytes) -> str:
@@ -278,17 +307,19 @@ def _exec_stream_event(state: DriverState):
 
 def run_scenario(bin_path: str, scenario_file: str) -> tuple:
     """Run one scenario; returns (passed, message)."""
-    with open(scenario_file) as fh:
+    with open(scenario_file, encoding="utf-8") as fh:
         scenario = json.load(fh)
     assert_block = scenario.get("assert") or {}
     sid = scenario["id"]
 
+    global _current_proc
     proc = subprocess.Popen(
         [bin_path, "serve", "--scenario", scenario_file],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
+    _current_proc = proc
     try:
         line = proc.stdout.readline().strip()
         if not line.startswith("READY "):
@@ -364,11 +395,15 @@ def run_scenario(bin_path: str, scenario_file: str) -> tuple:
             return False, "; ".join(failures)
         return True, "ok"
     finally:
+        _current_proc = None
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
 
 
 _ACK_KEYS = {
@@ -537,7 +572,8 @@ def find_binary() -> str:
         if not os.path.exists(env):
             sys.exit(f"error: NANOSB_CONFORMANCE_BIN={env} does not exist")
         return env
-    default = os.path.join(_REPO_ROOT, "target", "debug", "nanosb-conformance")
+    exe = "nanosb-conformance.exe" if os.name == "nt" else "nanosb-conformance"
+    default = os.path.join(_REPO_ROOT, "target", "debug", exe)
     if not os.path.exists(default):
         sys.exit(
             f"error: nanosb-conformance binary not found at {default}\n"
@@ -556,13 +592,19 @@ def main() -> int:
     if not scenarios:
         sys.exit(f"error: no scenarios found in {_SCENARIOS_DIR}")
 
-    signal.signal(signal.SIGALRM, _alarm_handler)
+    use_alarm = hasattr(signal, "SIGALRM")
+    if use_alarm:
+        signal.signal(signal.SIGALRM, _alarm_handler)
     passed = 0
     failed = 0
     for scenario_file in scenarios:
-        with open(scenario_file) as fh:
+        with open(scenario_file, encoding="utf-8") as fh:
             sid = json.load(fh)["id"]
-        signal.alarm(_SCENARIO_BUDGET_SECS)
+        watchdog: Optional[_Watchdog] = None
+        if use_alarm:
+            signal.alarm(_SCENARIO_BUDGET_SECS)
+        else:
+            watchdog = _Watchdog(_SCENARIO_BUDGET_SECS)
         try:
             ok, message = run_scenario(bin_path, scenario_file)
         except _BudgetExceeded:
@@ -570,7 +612,12 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 - driver must report, not crash
             ok, message = False, f"driver error: {exc}"
         finally:
-            signal.alarm(0)
+            if use_alarm:
+                signal.alarm(0)
+            elif watchdog is not None:
+                watchdog.cancel()
+        if watchdog is not None and watchdog.fired:
+            ok, message = False, "scenario exceeded time budget"
         if ok:
             passed += 1
             print(f"PASS {sid}")

@@ -5,8 +5,8 @@
 //! prefix + JSON body), so `connect_exec_pty` and `runtime::exec` can be
 //! exercised end-to-end without a VM.
 
+use nanosb_platform::local::{LocalListener, LocalStream};
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,7 +91,7 @@ impl FakeExecAgent {
 pub fn spawn_fake_exec_agent(script: FakeScript) -> FakeExecAgent {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exec.sock");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = LocalListener::bind(&path).unwrap();
     let received = Arc::new(Mutex::new(Vec::new()));
     let eof = Arc::new(AtomicBool::new(false));
     {
@@ -116,7 +116,7 @@ pub fn spawn_fake_exec_agent(script: FakeScript) -> FakeExecAgent {
 }
 
 fn serve(
-    mut s: UnixStream,
+    mut s: LocalStream,
     script: FakeScript,
     received: Arc<Mutex<Vec<(Instant, serde_json::Value)>>>,
     eof: Arc<AtomicBool>,
@@ -205,7 +205,7 @@ fn is_hello(frame: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-fn read_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
+fn read_frame(s: &mut LocalStream) -> Option<Vec<u8>> {
     let mut len = [0u8; 4];
     s.read_exact(&mut len).ok()?;
     let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
@@ -213,7 +213,7 @@ fn read_frame(s: &mut UnixStream) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-fn write_json(s: &mut UnixStream, v: &serde_json::Value) -> std::io::Result<()> {
+fn write_json(s: &mut LocalStream, v: &serde_json::Value) -> std::io::Result<()> {
     let body = serde_json::to_vec(v).unwrap();
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -282,7 +282,7 @@ struct SessState {
     opens: usize,
     attaches: Vec<(String, u64)>,
     stdin: Vec<u8>,
-    attached: Option<UnixStream>,
+    attached: Option<LocalStream>,
     /// Which connection `attached` belongs to.
     attached_conn: u64,
     next_conn: u64,
@@ -357,7 +357,7 @@ impl FakeSessionAgent {
 pub fn spawn_fake_session_agent() -> FakeSessionAgent {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("exec.sock");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = LocalListener::bind(&path).unwrap();
     let state = Arc::new(Mutex::new(SessState::default()));
     {
         let state = state.clone();
@@ -376,7 +376,7 @@ pub fn spawn_fake_session_agent() -> FakeSessionAgent {
     }
 }
 
-fn serve_session(mut s: UnixStream, state: Arc<Mutex<SessState>>) {
+fn serve_session(mut s: LocalStream, state: Arc<Mutex<SessState>>) {
     use nanosb_protocol::exec_v2::{self, kind};
     let Some(first) = read_frame(&mut s) else {
         return;
@@ -398,7 +398,7 @@ fn serve_session(mut s: UnixStream, state: Arc<Mutex<SessState>>) {
         st.next_conn += 1;
         st.next_conn
     };
-    let send = |s: &mut UnixStream, k: u8, v: serde_json::Value| {
+    let send = |s: &mut LocalStream, k: u8, v: serde_json::Value| {
         let _ = s.write_all(&exec_v2::encode_json(k, &v));
     };
     loop {

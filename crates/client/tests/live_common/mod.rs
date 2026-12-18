@@ -30,7 +30,15 @@ pub fn runtime_bin() -> PathBuf {
     if let Ok(p) = std::env::var("NANOSB_RUNTIME_BIN") {
         return PathBuf::from(p);
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/nanosb-runtime")
+    // The helper sits above the test binary in either cargo layout
+    // (`target/debug/deps/<test>` and `target/<triple>/debug/deps/<test>`).
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("nanosb-runtime{}", std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(&name))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("helper not found above {}", exe.display()))
 }
 
 pub fn start_daemon(tag: &str) -> Daemon {
@@ -176,19 +184,21 @@ pub fn supervisor_log(name: &str) -> String {
     .unwrap_or_default()
 }
 
-/// Whether a process with `pid` exists (zombies included).
+/// Whether a process with `pid` exists (zombies included on Unix).
 pub fn pid_alive(pid: i32) -> bool {
-    Command::new("kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    nanosb_platform::process::is_alive(pid)
 }
 
-/// PIDs of `internal-boot-vm` children of `parent` (the VM processes a
-/// supervisor owns). Other sandboxes on the host are not counted.
+/// Whether the process `pid` is suspended (SIGSTOP on Unix, every thread
+/// suspended on Windows), the state `pause` leaves the VM process in.
+pub fn pid_suspended(pid: i32) -> bool {
+    nanosb_platform::process::is_suspended(pid).unwrap_or(false)
+}
+
+/// PIDs of the VM processes `parent` (a supervisor) owns: its
+/// `internal-boot-vm` children on Unix, its `--spec <vm-spec.json>` boot
+/// children on Windows. Other sandboxes on the host are not counted.
+#[cfg(unix)]
 pub fn vm_children(parent: i32) -> Vec<i32> {
     let out = Command::new("pgrep")
         .arg("-P")
@@ -197,6 +207,24 @@ pub fn vm_children(parent: i32) -> Vec<i32> {
         .arg("internal-boot-vm")
         .output()
         .expect("pgrep");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn vm_children(parent: i32) -> Vec<i32> {
+    let script = format!(
+        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | \
+         Where-Object {{ $_.CommandLine -like '*--spec *vm-spec.json*' }} | \
+         ForEach-Object {{ $_.ProcessId }}"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("powershell");
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| l.trim().parse().ok())

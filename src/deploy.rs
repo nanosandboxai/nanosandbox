@@ -65,25 +65,33 @@ pub fn spawn_supervisor_with_pid(
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
 /// so an external parent (the shim) owns and reaps it. Used by
-/// `nanosb supervise --foreground`.
-pub fn spawn_supervisor_foreground(sp: &SupervisorSpawn) -> anyhow::Result<std::process::Child> {
-    nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp)
+/// `nanosb supervise --foreground`. Keep the returned guard for as long as the
+/// child lives: it ties the child's lifetime to the caller where the OS needs it.
+pub fn spawn_supervisor_foreground(
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<(
+    std::process::Child,
+    nanosb_platform::process::OwnedChildGuard,
+)> {
+    let mut child =
+        nanosb_host::agent::spawn_supervisor_foreground(&supervisor_exe_default()?, sp)?;
+    match nanosb_platform::process::own_child(&child) {
+        Ok(guard) => Ok((child, guard)),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            nanosb_host::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!(
+                "failed to take ownership of supervisor: {e}"
+            ))
+        }
+    }
 }
 
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    -1
+    nanosb_platform::process::contract_exit_code(status)
 }
 
 /// Poll until the supervisor reports `Running`, `Error`, or the timeout elapses.
@@ -120,156 +128,12 @@ pub async fn wait_supervisor_running_progress(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
 pub use nanosb_host::apply::sha256_hex;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restart_respawns_only_when_the_request_was_not_delivered() {
-        use nanosb_client::Error;
-        use nanosb_protocol::{ErrorCode, ProtocolError};
-        use std::io::{Error as IoError, ErrorKind};
-
-        // Not delivered / not supported: respawn.
-        assert!(restart_should_respawn(&Error::connect("no socket")));
-        assert!(restart_should_respawn(&Error::Unsupported(
-            "restart".into()
-        )));
-        assert!(restart_should_respawn(&Error::Protocol(
-            ProtocolError::new(ErrorCode::Unsupported, "restart")
-        )));
-        assert!(restart_should_respawn(&Error::Io(IoError::from(
-            ErrorKind::BrokenPipe
-        ))));
-
-        // Delivered: the in-place restart may still be running.
-        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
-            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
-        }
-        for code in [
-            ErrorCode::InvalidState,
-            ErrorCode::Internal,
-            ErrorCode::Timeout,
-        ] {
-            assert!(!restart_should_respawn(&Error::Protocol(
-                ProtocolError::new(code, "x")
-            )));
-        }
-        assert!(!restart_should_respawn(&Error::unexpected("frame")));
-        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
-    }
-
-    fn cfg_with_env(env: &[(&str, &str)]) -> String {
-        let mut c = runtime::config::SandboxConfig::builder()
-            .name("t")
-            .image("alpine")
-            .build();
-        for (k, v) in env {
-            c.env.insert((*k).to_string(), (*v).to_string());
-        }
-        serde_json::to_string(&c).unwrap()
-    }
-
-    #[test]
-    fn extract_boot_env_removes_env_from_config() {
-        let json = cfg_with_env(&[("SECRET", "s3cr3t"), ("PLAIN", "x")]);
-        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert!(cfg.env.is_empty(), "config must carry no env");
-        let env: std::collections::HashMap<String, String> =
-            serde_json::from_str(&env_json).unwrap();
-        assert_eq!(env.get("SECRET").map(String::as_str), Some("s3cr3t"));
-        assert_eq!(env.get("PLAIN").map(String::as_str), Some("x"));
-    }
-
-    #[test]
-    fn extract_boot_env_without_env_yields_empty_map() {
-        let json = cfg_with_env(&[]);
-        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert!(cfg.env.is_empty());
-        let env: std::collections::HashMap<String, String> =
-            serde_json::from_str(&env_json).unwrap();
-        assert!(env.is_empty());
-    }
-
-    #[test]
-    fn extract_boot_env_roundtrip_preserves_non_env_fields() {
-        let json = cfg_with_env(&[("K", "v")]);
-        let (cfg_json, _) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert_eq!(cfg.name, "t");
-        assert_eq!(cfg.image, "alpine");
-    }
-
-    #[test]
-    fn origin_cli_json_shape() {
-        let o = Origin::cli(vec!["A".into(), "B".into()], vec!["/tmp/e".into()]);
-        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
-        assert_eq!(v["source"], "cli");
-        assert_eq!(v["env_keys"][0], "A");
-        assert_eq!(v["env_files"][0], "/tmp/e");
-        assert!(v["manifest_path"].is_null());
-    }
-
-    #[test]
-    fn origin_manifest_json_shape() {
-        let o = Origin::manifest(Some("/p/sandbox.yml".into()), vec!["A".into()]);
-        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
-        assert_eq!(v["source"], "manifest");
-        assert_eq!(v["manifest_path"], "/p/sandbox.yml");
-    }
-
-    #[test]
-    fn origin_default_has_empty_source() {
-        let o = Origin::default();
-        assert!(o.source.is_empty());
-    }
-
-    #[test]
-    fn foreground_spawn_is_reapable_and_maps_exit_code() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let fake = tmp.join("fake-supervisor.sh");
-        std::fs::write(&fake, "#!/bin/sh\nexit 7\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        // Spawning reserves capacity under `$NANOSB_HOME` (admission.lock,
-        // sandboxes/<name>/.reserving); keep that out of the real home. The TUI
-        // tests set NANOSB_HOME process-wide to a temp dir (never restored), so
-        // only set it when nothing has, and leave it set for the same reason.
-        if std::env::var_os("NANOSB_HOME").is_none() {
-            std::env::set_var("NANOSB_HOME", tmp.join("nanosb-home"));
-        }
-        std::env::set_var("NANOSB_BINARY_PATH", &fake);
-        let sp = SupervisorSpawn {
-            name: "fg-spawn-test".to_string(),
-            sandbox_dir: tmp.join("sandbox"),
-            config_json: "{}".to_string(),
-            extra_mounts_json: "[]".to_string(),
-            boot_env_json: "{}".to_string(),
-            origin_json: "{}".to_string(),
-            timeout_secs: 1,
-        };
-        let mut child = spawn_supervisor_foreground(&sp).unwrap();
-        let status = child.wait().unwrap();
-        assert_eq!(exit_code_from_status(status), 7);
-        assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
-
-        std::env::remove_var("NANOSB_BINARY_PATH");
-        // `tmp` (and a NANOSB_HOME inside it) is left for the OS to reclaim:
-        // removing it could pull the home out from under a concurrent test.
-    }
-}
 
 /// Parse `KEY=VALUE` flags and `.env`-style files (later files override earlier).
 pub fn parse_env_vars(
@@ -468,7 +332,152 @@ pub fn restart_sandbox(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_respawns_only_when_the_request_was_not_delivered() {
+        use nanosb_client::Error;
+        use nanosb_protocol::{ErrorCode, ProtocolError};
+        use std::io::{Error as IoError, ErrorKind};
+
+        // Not delivered / not supported: respawn.
+        assert!(restart_should_respawn(&Error::connect("no socket")));
+        assert!(restart_should_respawn(&Error::Unsupported(
+            "restart".into()
+        )));
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::new(ErrorCode::Unsupported, "restart")
+        )));
+        assert!(restart_should_respawn(&Error::Io(IoError::from(
+            ErrorKind::BrokenPipe
+        ))));
+
+        // Delivered: the in-place restart may still be running.
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
+        }
+        for code in [
+            ErrorCode::InvalidState,
+            ErrorCode::Internal,
+            ErrorCode::Timeout,
+        ] {
+            assert!(!restart_should_respawn(&Error::Protocol(
+                ProtocolError::new(code, "x")
+            )));
+        }
+        assert!(!restart_should_respawn(&Error::unexpected("frame")));
+        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
+    }
+
+    fn cfg_with_env(env: &[(&str, &str)]) -> String {
+        let mut c = runtime::config::SandboxConfig::builder()
+            .name("t")
+            .image("alpine")
+            .build();
+        for (k, v) in env {
+            c.env.insert((*k).to_string(), (*v).to_string());
+        }
+        serde_json::to_string(&c).unwrap()
+    }
+
+    #[test]
+    fn extract_boot_env_removes_env_from_config() {
+        let json = cfg_with_env(&[("SECRET", "s3cr3t"), ("PLAIN", "x")]);
+        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert!(cfg.env.is_empty(), "config must carry no env");
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&env_json).unwrap();
+        assert_eq!(env.get("SECRET").map(String::as_str), Some("s3cr3t"));
+        assert_eq!(env.get("PLAIN").map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn extract_boot_env_without_env_yields_empty_map() {
+        let json = cfg_with_env(&[]);
+        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert!(cfg.env.is_empty());
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&env_json).unwrap();
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn extract_boot_env_roundtrip_preserves_non_env_fields() {
+        let json = cfg_with_env(&[("K", "v")]);
+        let (cfg_json, _) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert_eq!(cfg.name, "t");
+        assert_eq!(cfg.image, "alpine");
+    }
+
+    #[test]
+    fn origin_cli_json_shape() {
+        let o = Origin::cli(vec!["A".into(), "B".into()], vec!["/tmp/e".into()]);
+        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
+        assert_eq!(v["source"], "cli");
+        assert_eq!(v["env_keys"][0], "A");
+        assert_eq!(v["env_files"][0], "/tmp/e");
+        assert!(v["manifest_path"].is_null());
+    }
+
+    #[test]
+    fn origin_manifest_json_shape() {
+        let o = Origin::manifest(Some("/p/sandbox.yml".into()), vec!["A".into()]);
+        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
+        assert_eq!(v["source"], "manifest");
+        assert_eq!(v["manifest_path"], "/p/sandbox.yml");
+    }
+
+    #[test]
+    fn origin_default_has_empty_source() {
+        let o = Origin::default();
+        assert!(o.source.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_spawn_is_reapable_and_maps_exit_code() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fake = tmp.join("fake-supervisor.sh");
+        std::fs::write(&fake, "#!/bin/sh\nexit 7\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Spawning reserves capacity under `$NANOSB_HOME` (admission.lock,
+        // sandboxes/<name>/.reserving); keep that out of the real home. The TUI
+        // tests set NANOSB_HOME process-wide to a temp dir (never restored), so
+        // only set it when nothing has, and leave it set for the same reason.
+        if std::env::var_os("NANOSB_HOME").is_none() {
+            std::env::set_var("NANOSB_HOME", tmp.join("nanosb-home"));
+        }
+        std::env::set_var("NANOSB_BINARY_PATH", &fake);
+        let sp = SupervisorSpawn {
+            name: "fg-spawn-test".to_string(),
+            sandbox_dir: tmp.join("sandbox"),
+            config_json: "{}".to_string(),
+            extra_mounts_json: "[]".to_string(),
+            boot_env_json: "{}".to_string(),
+            origin_json: "{}".to_string(),
+            timeout_secs: 1,
+        };
+        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(exit_code_from_status(status), 7);
+        assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
+
+        std::env::remove_var("NANOSB_BINARY_PATH");
+        // `tmp` (and a NANOSB_HOME inside it) is left for the OS to reclaim:
+        // removing it could pull the home out from under a concurrent test.
     }
 }
 

@@ -405,6 +405,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bincode"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36eaf5d7b090263e8150820482d5d93cd964a81e4019913c972f4edcc6edb740"
+dependencies = [
+ "serde",
+ "unty",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1739,6 +1749,69 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
+]
+
+[[package]]
+name = "ffier"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "ffier-bridge",
+ "ffier-builtins",
+ "ffier-impl",
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-bridge"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-builtins"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "ffier-impl",
+ "ffier-rt",
+]
+
+[[package]]
+name = "ffier-gen-rust-client"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "ffier-schema",
+ "serde_json",
+]
+
+[[package]]
+name = "ffier-impl"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "ffier-schema",
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "ffier-rt"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+
+[[package]]
+name = "ffier-schema"
+version = "0.3.0"
+source = "git+https://github.com/mtjhrc/ffier.git?tag=v0.3.0#51fc8b1abb282e06a81ac9658aff6ca23507004a"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3145,6 +3218,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "krun-init-blob"
+version = "0.1.0-2.0.0-dev"
+source = "git+https://github.com/containers/libkrun?rev=f6f5811a91bb44015a4c46b02e529f06e55dc166#f6f5811a91bb44015a4c46b02e529f06e55dc166"
+dependencies = [
+ "ffier",
+ "krun-init-common",
+ "libkrun-via-libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "krun-init-common"
+version = "0.1.0-2.0.0-dev"
+source = "git+https://github.com/containers/libkrun?rev=f6f5811a91bb44015a4c46b02e529f06e55dc166#f6f5811a91bb44015a4c46b02e529f06e55dc166"
+dependencies = [
+ "bincode",
+ "libc",
+ "serde",
+]
+
+[[package]]
 name = "lab"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3176,7 +3272,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf"
 dependencies = [
  "gtk-sys",
- "libloading",
+ "libloading 0.7.4",
  "once_cell",
 ]
 
@@ -3215,6 +3311,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "libkrun-via-libc"
+version = "2.0.0-dev"
+source = "git+https://github.com/containers/libkrun?rev=f6f5811a91bb44015a4c46b02e529f06e55dc166#f6f5811a91bb44015a4c46b02e529f06e55dc166"
+dependencies = [
+ "bitflags 2.13.2",
+ "ffier",
+ "ffier-gen-rust-client",
+ "libloading 0.8.9",
+ "pkg-config",
+]
+
+[[package]]
 name = "libloading"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3222,6 +3330,16 @@ checksum = "b67380fd3b2fbe7527a606e18729d21c6f3951633d0500574c4dc22d2d638b9f"
 dependencies = [
  "cfg-if",
  "winapi",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3495,6 +3613,7 @@ dependencies = [
  "nanosb-client",
  "nanosb-commands",
  "nanosb-host",
+ "nanosb-platform",
  "nanosb-protocol",
  "png",
  "predicates",
@@ -3521,9 +3640,12 @@ dependencies = [
 name = "nanosb-client"
 version = "0.3.0"
 dependencies = [
+ "nanosb-platform",
  "nanosb-protocol",
  "serde_json",
  "tempfile",
+ "vt100",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3531,6 +3653,7 @@ name = "nanosb-commands"
 version = "0.3.0"
 dependencies = [
  "sandbox",
+ "tempfile",
 ]
 
 [[package]]
@@ -3538,6 +3661,7 @@ name = "nanosb-conformance"
 version = "0.3.0"
 dependencies = [
  "nanosb-client",
+ "nanosb-platform",
  "nanosb-protocol",
  "serde",
  "serde_json",
@@ -3581,12 +3705,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanosb-ext4"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "nanosb-platform",
+ "ruzstd",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nanosb-host"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
  "libc",
+ "nanosb-platform",
  "nanosb-protocol",
  "runtime-config",
  "sandbox",
@@ -3617,11 +3755,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanosb-platform"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "sha2 0.11.0",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "nanosb-protocol"
 version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "nanosb-win-net"
+version = "0.1.0"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uds_windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nanosb-win-setup"
+version = "0.1.0"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nanosb-win-vmm"
+version = "0.1.0"
+source = "git+https://github.com/nanosandboxai/nanosanbox-win?rev=5a5937f3de3a20195db6c3daf1e381e9f12cb715#5a5937f3de3a20195db6c3daf1e381e9f12cb715"
+dependencies = [
+ "krun-init-blob",
+ "libkrun-via-libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5093,7 +5279,12 @@ dependencies = [
  "libc",
  "libkrun-sys",
  "log",
+ "nanosb-ext4",
+ "nanosb-platform",
  "nanosb-protocol",
+ "nanosb-win-net",
+ "nanosb-win-setup",
+ "nanosb-win-vmm",
  "oci-client",
  "oci-spec",
  "openssl",
@@ -5122,6 +5313,7 @@ version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -5251,6 +5443,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5274,6 +5475,7 @@ dependencies = [
  "dirs 7.0.0",
  "gateway",
  "git2",
+ "nanosb-platform",
  "runtime",
  "runtime-config",
  "serde",
@@ -6956,6 +7158,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7055,6 +7263,12 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "unty"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d49784317cd0d1ee7ec5c716dd598ec5b4483ea832a2dced265471cc0f690ae"
 
 [[package]]
 name = "ureq"
