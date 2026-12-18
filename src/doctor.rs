@@ -32,8 +32,9 @@ pub async fn cli_checks() -> Vec<Check> {
 }
 
 /// The runtime's per-check outcomes as doctor checks (Windows reports every
-/// check, passed ones included). Errors and warnings without a named check
-/// follow, so nothing the runtime found is lost.
+/// check, passed ones included), then each error that has no named check of
+/// its own, as a failed check. Warnings without a named check are not
+/// mapped (on Windows every warning comes from a named check).
 pub fn checks_from_validation(v: &sandbox::validation::ValidationResult) -> Vec<Check> {
     use sandbox::validation::CheckStatus;
     let mut out: Vec<Check> = v

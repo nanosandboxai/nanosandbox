@@ -300,7 +300,10 @@ desktop core tests and clippy on Windows (with `HOME`, `USERPROFILE` and
 `%USERPROFILE%\.nanosandbox` changes), the UI kit and frontend tests, the
 Playwright Chromium project, and an NSIS build with a stub runtime. The installers are attached by a separate
 `publish-desktop` job that runs only after `publish` succeeded, so a failing
-desktop build never blocks the CLI, SDK and runtime release. They are
+desktop build never blocks the CLI, SDK and runtime release. It needs the
+macOS and Linux builds; a failed Windows build only leaves the
+`-setup.exe` out (with a warning), so it never holds back the other
+installers or the update manifest. They are
 **best-effort until a release dry run has exercised these jobs**: a release
 without them is still complete for everything else. `publish-desktop` also
 attaches `install-desktop.sh`, `uninstall-desktop.sh` and
@@ -490,7 +493,9 @@ folder is refilled file by file instead: holding `desktop/helper.spawn.lock`
 (no helper starts meanwhile) and the folder's runtime swap lock
 (`<version>\bin\runtime.swap.lock`, which every supervisor holds shared from
 its start until its VM has read the support files, so a start waits for the
-refill and then reads one whole set), each file in place is renamed aside
+refill and then reads one whole set; each lock is waited for up to 30 s,
+then the install gives way and is tried again at the next check), each file
+in place is renamed aside
 (a running image or a loaded DLL can be renamed, never overwritten), the new
 one moves in by `nanosb_platform::fs::replace_file`, the helper last and the
 record after it; files set aside are removed once nothing holds them (at the
@@ -520,7 +525,8 @@ except the folders running sandboxes use. A sandbox's supervisor runs the
 helper's own program (`<version>/bin/nanosb-runtime`), so the app reads each
 running supervisor's program path (`proc_pidpath` on macOS,
 `/proc/<pid>/exe` on Linux, `QueryFullProcessImageNameW` on Windows;
-`runtime_mgr::versions_in_use`) and keeps those folders, removing them later once their sandboxes stop. When a running
+`runtime_mgr::versions_in_use`; both paths canonicalized, and on Windows
+compared without case and the `\\?\` prefix) and keeps those folders, removing them later once their sandboxes stop. When a running
 supervisor's program cannot be read, nothing is removed. The folder the
 answering helper runs from is never removed. On Windows a folder that still
 holds a file in use is left for the next prune.
@@ -980,7 +986,9 @@ with the Tauri updater plugin (`desktop/src-tauri/src/updater.rs`, glue in
   cannot replace) only learns that a version exists and gets the command
   that installs it (`install-desktop.sh`). A development build has updates
   off. Windows has no update bundle yet: there the updates are off
-  (`InstallKind::Unsupported`); install the new
+  (`InstallKind::Unsupported`) and About says "Updates for Windows aren't
+  available yet; install the new setup.exe over this one."
+  (`updater::WINDOWS_OFF`); install the new
   `nanosandbox-desktop-windows-amd64-setup.exe` over the old one.
 - **Sandboxes keep running.** Their supervisors are separate processes; the
   updated app installs its own runtime into a new version folder at its
