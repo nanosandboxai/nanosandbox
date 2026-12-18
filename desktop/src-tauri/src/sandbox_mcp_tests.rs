@@ -1,7 +1,19 @@
 use super::*;
 use crate::keys::MemoryStore;
 use crate::mcp_store::{McpItem, McpSource, McpTransportSetting};
-use std::os::unix::fs::PermissionsExt;
+
+/// The file is the owner's alone: mode 0600 on Unix; on Windows (no modes,
+/// the profile's ACL) it exists.
+fn assert_private(path: &std::path::Path, what: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{what}");
+    }
+    #[cfg(windows)]
+    assert!(path.is_file(), "{what}");
+}
 
 const ID_GH: &str = "0000000000000001";
 const ID_LIN: &str = "0000000000000002";
@@ -133,11 +145,7 @@ fn claude_apply_merges_only_mcp_servers_and_keeps_agent_state() {
         doc["mcpServers"]["linear"]["url"],
         "https://mcp.linear.app/mcp"
     );
-    let mode = std::fs::metadata(e.dir.join("state/.claude/.claude.json"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_private(&e.dir.join("state/.claude/.claude.json"), "0600");
     let rec = load(&e.home, "sb").unwrap().unwrap();
     assert_eq!(rec.written, vec!["gh", "linear"]);
     assert!(rec.restart_pending);
@@ -265,15 +273,47 @@ fn refuses_unreadable_file_link_and_unsupported_agent() {
         err.message
     );
 
-    let e = env();
-    std::fs::create_dir_all(e.dir.join("state/.claude")).unwrap();
-    std::os::unix::fs::symlink("/etc/hosts", e.dir.join("state/.claude/.claude.json")).unwrap();
-    let err = apply_as(&e, AgentType::Claude, &picks(&[]), false).unwrap_err();
-    assert!(
-        err.message.contains("not a regular file"),
-        "{}",
-        err.message
-    );
+    #[cfg(unix)]
+    {
+        let e = env();
+        std::fs::create_dir_all(e.dir.join("state/.claude")).unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", e.dir.join("state/.claude/.claude.json")).unwrap();
+        let err = apply_as(&e, AgentType::Claude, &picks(&[]), false).unwrap_err();
+        assert!(
+            err.message.contains("not a regular file"),
+            "{}",
+            err.message
+        );
+    }
+    // Windows: a junction (a folder link) or a file symlink there.
+    #[cfg(windows)]
+    {
+        let e = env();
+        let file = e.dir.join("state/.claude/.claude.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let outside = e.home.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        crate::test_links::junction(&outside, &file);
+        let err = apply_as(&e, AgentType::Claude, &picks(&[]), false).unwrap_err();
+        assert!(
+            err.message.contains("not a regular file"),
+            "{}",
+            err.message
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        std::fs::remove_dir(&file).unwrap();
+        let secret = e.home.join("secret.json");
+        std::fs::write(&secret, "{}").unwrap();
+        if crate::test_links::file_link(&secret, &file) {
+            let err = apply_as(&e, AgentType::Claude, &picks(&[]), false).unwrap_err();
+            assert!(
+                err.message.contains("not a regular file"),
+                "{}",
+                err.message
+            );
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "{}");
+        }
+    }
 
     let e = env();
     let err = apply_as(&e, AgentType::Aider, &picks(&[]), false).unwrap_err();
@@ -383,11 +423,15 @@ fn prepare_create_adds_store_servers_and_refuses_a_yml_name() {
 fn record_created_makes_the_file_private() {
     let e = env();
     put(&e, ".claude/.claude.json", "{}");
-    std::fs::set_permissions(
-        e.dir.join("state/.claude/.claude.json"),
-        std::fs::Permissions::from_mode(0o644),
-    )
-    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            e.dir.join("state/.claude/.claude.json"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
     let mut config = sandbox::AgentSandboxConfig::default();
     let rec = prepare_create(
         &entries(),
@@ -399,11 +443,7 @@ fn record_created_makes_the_file_private() {
     )
     .unwrap();
     record_created(&e.home, &e.dir, "sb", rec, 5).unwrap();
-    let mode = std::fs::metadata(e.dir.join("state/.claude/.claude.json"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_private(&e.dir.join("state/.claude/.claude.json"), "0600");
     let saved = load(&e.home, "sb").unwrap().unwrap();
     assert_eq!(saved.applied_ms, 5);
     assert_eq!(saved.picks, picks(&[ID_GH]));
@@ -675,11 +715,10 @@ fn every_agent_create_then_apply_round_trip() {
             text.contains("ghp_vault"),
             "{agent:?}: the vault value is written"
         );
-        let mode = std::fs::metadata(e.dir.join("state").join(rel))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "{agent:?}: owner-only");
+        assert_private(
+            &e.dir.join("state").join(rel),
+            &format!("{agent:?}: owner-only"),
+        );
 
         // The agent adds a server of its own (a JSON/TOML/YAML edit as it would).
         let path = e.dir.join("state").join(rel);

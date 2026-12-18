@@ -249,7 +249,7 @@ pub fn clones_of_sandbox(
             .collect();
         clones.sort();
         for clone in clones {
-            if text.contains(clone.to_string_lossy().as_ref()) {
+            if crate::reconcile::mentions(&text, &clone) {
                 out.push((source.clone(), clone));
             }
         }

@@ -307,7 +307,6 @@ impl RouteFile {
 
     /// Write `doc` (call with [`Self::writer`] held, `doc` unlocked).
     fn save(&self, doc: &RoutesDoc) -> Result<(), ApiError> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         if let Some(b) = &self.broken {
             return Err(conflict(b.clone()));
         }
@@ -315,12 +314,7 @@ impl RouteFile {
             ApiError::internal(format!("could not save {}: {e}", self.path.display()))
         };
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .map_err(fail)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(fail)?;
+        private_dir(dir).map_err(fail)?;
         let bytes = serde_json::to_vec_pretty(doc)
             .map_err(|e| ApiError::internal(format!("routes: {e}")))?;
         crate::sandbox_skills::write_atomic_mode(&self.path, &bytes, 0o600).map_err(fail)
@@ -696,6 +690,26 @@ pub fn auth_status(id: &str, state: &AuthState) -> McpAuthStatus {
         expires_ms,
         error,
     }
+}
+
+/// Create `dir` (and its parents) and make it the user's alone: mode 0700
+/// (Unix), `restrict_to_user` (Windows).
+#[cfg(unix)]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Create `dir` (and its parents) and make it the user's alone: mode 0700
+/// (Unix), `restrict_to_user` (Windows).
+#[cfg(windows)]
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    crate::fsio::restrict(dir, true)
 }
 
 #[cfg(test)]

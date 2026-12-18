@@ -2,22 +2,26 @@
 //!
 //! The process is found from the socket itself (the peer of a connection to
 //! `$NANOSB_HOME/helper.sock`: `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on
-//! Linux), so only the helper on this app's `$NANOSB_HOME` is ever signalled,
-//! never a process found by name. It gets `SIGTERM` (the helper has no
-//! handler: it exits at once) and, if it still serves after
-//! [`STOP_GRACE`], `SIGKILL`.
+//! Linux, `GetNamedPipeServerProcessId` on Windows), so only the helper on
+//! this app's `$NANOSB_HOME` is ever signalled, never a process found by
+//! name. It gets `SIGTERM` (the helper has no handler: it exits at once)
+//! and, if it still serves after [`STOP_GRACE`], `SIGKILL`. On Windows the
+//! helper has no stop event, so it is ended with `TerminateProcess` at once.
 //!
-//! Sandboxes survive: each sandbox's supervisor calls `setsid` at start and is
+//! Sandboxes survive: each sandbox's supervisor is detached at start (`setsid`;
+//! on Windows a detached process outside the helper's job) and is
 //! a separate process the helper only spawned (it keeps no handle, no state
 //! in memory — `list` reads `$NANOSB_HOME/sandboxes`), so stopping the helper
 //! signals only its own pid. The next helper sees the same sandboxes.
 //! Streams proxied through the old helper (terminals, log follows) end and
 //! are reopened.
 
+use nanosb_platform::local::LocalStream;
 use std::collections::HashSet;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use nanosb_platform::process::StopKind;
 
 use crate::error::ApiError;
 use crate::runtime_mgr;
@@ -45,64 +49,32 @@ pub trait Stopper: Sync {
     fn other_clients(&self, socket: &Path, helper_pid: i32) -> Option<usize>;
 }
 
-/// The pid of the process that accepted a connection on `socket`.
+/// The pid of the process that accepted a connection on `socket`
+/// (`nanosb_platform::local::server_pid`: `LOCAL_PEERPID` on macOS,
+/// `SO_PEERCRED` on Linux, `GetNamedPipeServerProcessId` on Windows, where
+/// the pipe server's user is checked first).
 pub fn peer_pid(socket: &Path) -> std::io::Result<i32> {
+    peer(socket).map(|(_, pid)| pid)
+}
+
+/// A connection to `socket` and the pid of the process serving it. Keep
+/// the stream while acting on the pid: once it is dropped the pid may name
+/// another process ([`nanosb_platform::local::server_pid`]).
+fn peer(socket: &Path) -> std::io::Result<(LocalStream, i32)> {
     // A server that closes at once can leave nothing to ask: try again.
     let mut last = None;
     for _ in 0..3 {
-        let stream = UnixStream::connect(socket)?;
-        match peer_pid_of(&stream) {
-            Ok(pid) => return Ok(pid),
+        let stream = LocalStream::connect(socket)?;
+        match nanosb_platform::local::server_pid(&stream) {
+            Ok(pid) => {
+                let pid = i32::try_from(pid)
+                    .map_err(|_| std::io::Error::other(format!("pid {pid} out of range")))?;
+                return Ok((stream, pid));
+            }
             Err(e) => last = Some(e),
         }
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no peer")))
-}
-
-#[cfg(target_os = "macos")]
-fn peer_pid_of(stream: &UnixStream) -> std::io::Result<i32> {
-    use std::os::fd::AsRawFd;
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: a valid fd, and `pid`/`len` describe a writable pid_t.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(pid)
-}
-
-#[cfg(target_os = "linux")]
-fn peer_pid_of(stream: &UnixStream) -> std::io::Result<i32> {
-    use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: a valid fd, and `cred`/`len` describe a writable ucred.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(cred.pid)
 }
 
 /// The real [`Stopper`]: `SIGTERM` to the socket's peer, then `SIGKILL`
@@ -152,7 +124,8 @@ fn signal_stop(socket: &Path, term_grace: Duration) -> Result<(), ApiError> {
     if !runtime_mgr::is_listening(socket, probe) {
         return Ok(());
     }
-    let pid = peer_pid(socket).map_err(|e| {
+    // Held until the stop is over, so the pid keeps naming the helper.
+    let (held, pid) = peer(socket).map_err(|e| {
         ApiError::runtime_unavailable(format!(
             "cannot tell which process serves {}: {e}",
             socket.display()
@@ -164,17 +137,24 @@ fn signal_stop(socket: &Path, term_grace: Duration) -> Result<(), ApiError> {
             socket.display()
         )));
     }
-    for (signal, grace) in [
-        (libc::SIGTERM, term_grace),
-        (libc::SIGKILL, Duration::from_secs(2)),
+    for (kind, grace) in [
+        (StopKind::Graceful, term_grace),
+        (StopKind::Force, Duration::from_secs(2)),
     ] {
-        // SAFETY: plain kill(2) on the pid that serves our socket.
-        if unsafe { libc::kill(pid, signal) } != 0 {
-            let e = std::io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::ESRCH) {
+        // Windows (where the force follows at once): the helper let go of the
+        // held connection, so it has exited and its pid may be another
+        // process's now. (Unix: `kill` as before.)
+        if cfg!(windows) && kind == StopKind::Force && !crate::force_stop::stream_open(&held) {
+            break;
+        }
+        match send_stop(pid, kind) {
+            Ok(()) => {}
+            // No stop handler (Windows; the helper installs none): force it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
                 return Err(ApiError::runtime_unavailable(format!(
                     "cannot stop the runtime helper (pid {pid}): {e}"
-                )));
+                )))
             }
         }
         let deadline = Instant::now() + grace;
@@ -185,9 +165,44 @@ fn signal_stop(socket: &Path, term_grace: Duration) -> Result<(), ApiError> {
             std::thread::sleep(POLL);
         }
     }
+    if !runtime_mgr::is_listening(socket, probe) {
+        return Ok(());
+    }
+    drop(held);
     Err(ApiError::runtime_unavailable(format!(
         "the runtime helper (pid {pid}) did not stop"
     )))
+}
+
+/// `SIGTERM` / `SIGKILL` to `pid`; a process already gone (`ESRCH`) is `Ok`.
+#[cfg(unix)]
+fn send_stop(pid: i32, kind: StopKind) -> std::io::Result<()> {
+    let signal = match kind {
+        StopKind::Graceful => libc::SIGTERM,
+        StopKind::Force => libc::SIGKILL,
+    };
+    // SAFETY: plain kill(2) on the pid that serves our socket.
+    if unsafe { libc::kill(pid, signal) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ESRCH) {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// The stop event (graceful; `NotFound` when the process installed no stop
+/// handler, as the helper) or `TerminateProcess` (force). A process already
+/// gone is `Ok`.
+#[cfg(windows)]
+fn send_stop(pid: i32, kind: StopKind) -> std::io::Result<()> {
+    match nanosb_platform::process::terminate(pid, kind) {
+        Err(e) if kind == StopKind::Force && !nanosb_platform::process::is_alive(pid) => {
+            eprintln!("nanosb-desktop: helper {pid} already gone: {e}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Connections to the helper from other processes than this one, read from
@@ -206,11 +221,23 @@ pub fn other_clients(socket: &Path, helper_pid: i32) -> Option<usize> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    other_clients_with(Path::new(LSOF), socket, helper_pid, CLIENTS_DEADLINE)
+    other_clients_with(
+        &run_until,
+        Path::new(LSOF),
+        socket,
+        helper_pid,
+        CLIENTS_DEADLINE,
+    )
 }
 
-/// [`other_clients`] with the `lsof` program and the time budget as seams.
+/// Runs an `lsof` command until a deadline: its stdout, or `None`
+/// ([`run_until`] outside the tests).
+type Run<'a> = &'a dyn Fn(std::process::Command, Instant) -> Option<String>;
+
+/// [`other_clients`] with the runner, the `lsof` program and the time
+/// budget as seams.
 fn other_clients_with(
+    run: Run<'_>,
     lsof: &Path,
     socket: &Path,
     helper_pid: i32,
@@ -223,10 +250,11 @@ fn other_clients_with(
         let mut cmd = std::process::Command::new(lsof);
         cmd.args(["-b", "-nP", "-w", "-a", "-U", "-F", "pfdn", "-p"])
             .arg(format!("{helper_pid},{me}"));
+        nanosb_platform::process::no_inherited_fds(&mut cmd);
         // lsof exits 1 when a listed pid has no matching file: read anyway.
         // A re-run cut off by the deadline keeps the count already seen
         // (still > 0: the helper is left running either way).
-        let Some(text) = run_until(cmd, deadline) else {
+        let Some(text) = run(cmd, deadline) else {
             return last;
         };
         let n = count_other_clients(&text, socket, helper_pid, me)?;
@@ -327,7 +355,7 @@ mod tests {
     fn peer_pid_is_the_listening_process() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("helper.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let listener = nanosb_platform::local::LocalListener::bind(&socket).unwrap();
         let accept = std::thread::spawn(move || listener.accept().map(|_| ()));
         assert_eq!(peer_pid(&socket).unwrap(), std::process::id() as i32);
         accept.join().unwrap().unwrap();
@@ -362,6 +390,7 @@ mod tests {
 
     /// Live on macOS: a listener in this process stands in for the helper;
     /// a `python3` child connected to it is another client.
+    #[cfg(unix)]
     #[test]
     fn other_clients_sees_another_process() {
         if !cfg!(target_os = "macos") {
@@ -403,6 +432,7 @@ mod tests {
     }
 
     /// A script standing in for `lsof`.
+    #[cfg(unix)]
     fn fake_lsof(dir: &Path, body: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("lsof");
@@ -411,12 +441,14 @@ mod tests {
         p
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_slow_lsof_is_killed_and_counts_as_unknown() {
         let dir = tempfile::tempdir().unwrap();
         let lsof = fake_lsof(dir.path(), "exec sleep 30");
         let t = Instant::now();
         let n = other_clients_with(
+            &run_until,
             &lsof,
             Path::new("/h/helper.sock"),
             10,
@@ -426,30 +458,99 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     }
 
+    /// The polling and parsing, with an in-process runner standing in for
+    /// `lsof` (no process start, so no load can push it past the deadline).
     #[test]
     fn lsof_output_is_read_through_the_seam() {
-        let dir = tempfile::tempdir().unwrap();
-        let lsof = fake_lsof(
-            dir.path(),
-            "printf 'p10\\nf3\\nd0xa\\nn/h/helper.sock\\nf4\\nd0xb\\nn/h/helper.sock\\n'",
-        );
-        let t = Instant::now();
-        // A generous budget: under a loaded test run, starting `sh` alone can
-        // take most of a second.
+        let calls = std::sync::Mutex::new(Vec::<(String, Vec<String>, Instant)>::new());
+        let run = |cmd: std::process::Command, deadline: Instant| {
+            calls.lock().unwrap().push((
+                cmd.get_program().to_string_lossy().into_owned(),
+                cmd.get_args()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect(),
+                deadline,
+            ));
+            Some("p10\nf3\nd0xa\nn/h/helper.sock\nf4\nd0xb\nn/h/helper.sock\n".to_string())
+        };
+        let budget = Duration::from_millis(300);
         let n = other_clients_with(
-            &lsof,
+            &run,
+            Path::new("/x/lsof"),
             Path::new("/h/helper.sock"),
             10,
-            Duration::from_millis(2000),
+            budget,
         );
         assert_eq!(n, Some(1), "one connection that is not ours");
-        assert!(
-            t.elapsed() < Duration::from_secs(4),
-            "bounded while it polls"
+        let calls = calls.into_inner().unwrap();
+        let me = std::process::id();
+        assert_eq!(calls[0].0, "/x/lsof");
+        assert_eq!(
+            calls[0].1,
+            [
+                "-b",
+                "-nP",
+                "-w",
+                "-a",
+                "-U",
+                "-F",
+                "pfdn",
+                "-p",
+                &format!("10,{me}")
+            ]
         );
-        // Missing program: unknown.
+        // One deadline for every re-run, and re-runs 100 ms apart until it
+        // is near: bounded by the budget.
+        assert!(calls.iter().all(|c| c.2 == calls[0].2));
+        assert!(
+            (1..=(budget.as_millis() / 100) as usize + 1).contains(&calls.len()),
+            "{} runs",
+            calls.len()
+        );
+    }
+
+    /// A count of 0 ends the polling at once; a runner that gives nothing
+    /// (cannot start, or cut off by the deadline) keeps the count already
+    /// seen, unknown when there is none.
+    #[test]
+    fn polling_stops_at_zero_and_keeps_the_last_count() {
+        let sock = Path::new("/h/helper.sock");
+        let listen_only = "p10\nf3\nd0xa\nn/h/helper.sock\n";
+        let other = "p10\nf3\nd0xa\nn/h/helper.sock\nf4\nd0xb\nn/h/helper.sock\n";
+        let script = |outs: Vec<Option<&'static str>>| {
+            let outs = std::sync::Mutex::new(outs.into_iter());
+            move |_: std::process::Command, _: Instant| {
+                outs.lock().unwrap().next().flatten().map(str::to_string)
+            }
+        };
+        let budget = Duration::from_secs(60);
+        let run = script(vec![Some(other), Some(listen_only), Some(other)]);
+        assert_eq!(
+            other_clients_with(&run, Path::new("lsof"), sock, 10, budget),
+            Some(0),
+            "the connection closed: stop at 0"
+        );
+        let run = script(vec![Some(other), None]);
+        assert_eq!(
+            other_clients_with(&run, Path::new("lsof"), sock, 10, budget),
+            Some(1),
+            "a cut-off re-run keeps the count seen"
+        );
+        let run = script(vec![None]);
+        assert_eq!(
+            other_clients_with(&run, Path::new("lsof"), sock, 10, budget),
+            None,
+            "unknown: the helper is left running"
+        );
+    }
+
+    /// A program that cannot start counts as unknown (the real runner).
+    #[test]
+    fn a_missing_lsof_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
         assert_eq!(
             other_clients_with(
+                &run_until,
                 &dir.path().join("none"),
                 Path::new("/h/helper.sock"),
                 10,
@@ -457,6 +558,14 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Windows: nobody else's connections can be counted, so the quit
+    /// policy leaves the helper running.
+    #[cfg(windows)]
+    #[test]
+    fn other_clients_is_unknown_on_windows() {
+        assert_eq!(other_clients(Path::new(r"C:\x\helper.sock"), 1), None);
     }
 
     #[test]
@@ -469,7 +578,7 @@ mod tests {
     fn never_signals_this_process() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("helper.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let listener = nanosb_platform::local::LocalListener::bind(&socket).unwrap();
         // Serves like a helper: keeps each connection open, never answers.
         let serve = std::thread::spawn(move || {
             let mut open = Vec::new();
@@ -486,7 +595,7 @@ mod tests {
             "{}",
             err.message
         );
-        drop(UnixStream::connect(&socket));
+        drop(LocalStream::connect(&socket));
         serve.join().unwrap();
     }
 }

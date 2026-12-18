@@ -261,6 +261,7 @@ fn read_cache(home: &Path) -> Option<CatalogCache> {
 fn write_cache(home: &Path, cache: &CatalogCache) {
     let file = catalog_file(home);
     let result = (|| {
+        crate::persist::refuse_linked_desktop(&file)?;
         let dir = file.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join(format!(".{CATALOG_FILE}.{}.tmp", std::process::id()));

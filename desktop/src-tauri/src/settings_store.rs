@@ -892,6 +892,14 @@ pub fn load(file: &Path) -> SettingsView {
         read_only: false,
         revision: 0,
     };
+    // A linked data folder is never read through: the defaults, said at
+    // launch, and nothing can be saved.
+    if let Err(e) = crate::persist::refuse_linked_desktop(file) {
+        return SettingsView {
+            read_only: true,
+            ..defaults(Some(e.to_string()))
+        };
+    }
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(None),
@@ -935,22 +943,17 @@ fn newer_message(version: u64) -> String {
 
 /// Write `settings` to `file` atomically (mode 0600).
 pub fn write_atomic(file: &Path, settings: &Settings) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    crate::persist::refuse_linked_desktop(file)?;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(settings)?;
     let tmp = dir.join(format!(".{SETTINGS_FILE}.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = crate::fsio::create_private(&tmp)?;
         f.write_all(&json)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, file)?;
-        std::fs::File::open(dir)?.sync_all()
+        crate::fsio::rename_into_place(&tmp, file)?;
+        crate::fsio::sync_dir(dir)
     })();
     if result.is_err() {
         // Best effort: the original error is what matters.

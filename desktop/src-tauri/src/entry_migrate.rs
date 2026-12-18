@@ -505,21 +505,16 @@ impl From<&JournalReport> for MigrateReport {
 /// Write `value` as `desktop/<name>` (atomic, mode 0600).
 fn write_json(desktop: &Path, name: &str, value: &Value) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let path = desktop.join(name);
     let tmp = desktop.join(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
+        crate::persist::check_desktop_dir(desktop)?;
         std::fs::create_dir_all(desktop)?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = crate::fsio::create_private(&tmp)?;
         f.write_all(value.to_string().as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &path)?;
-        std::fs::File::open(desktop)?.sync_all()
+        crate::fsio::rename_into_place(&tmp, &path)?;
+        crate::fsio::sync_dir(desktop)
     })();
     if result.is_err() {
         std::fs::remove_file(&tmp).ok();

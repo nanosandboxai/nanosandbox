@@ -178,8 +178,7 @@ pub fn vm_alive(state: Option<&SupervisorState>) -> bool {
     if pid <= 0 {
         return false;
     }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    pid_exists(pid)
 }
 
 /// Whether the supervisor of the sandbox in `dir` answers: its control
@@ -198,12 +197,25 @@ pub fn supervisor_answers(dir: &std::path::Path, state: Option<&SupervisorState>
     else {
         return false;
     };
+    pid_exists(pid)
+}
+
+/// `kill(pid, 0)` succeeds: the process exists and may be signalled.
+#[cfg(unix)]
+fn pid_exists(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// The process exists (`nanosb_platform::process::is_alive`).
+#[cfg(windows)]
+fn pid_exists(pid: i32) -> bool {
+    nanosb_platform::process::is_alive(pid)
+}
+
 /// A non-blocking connect to the Unix socket at `path`: accepted, or
 /// refused only for a full backlog (`EAGAIN`) or in progress, answers.
+#[cfg(unix)]
 fn socket_answers(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let bytes = path.as_os_str().as_bytes();
@@ -234,6 +246,67 @@ fn socket_answers(path: &std::path::Path) -> bool {
     }
 }
 
+/// A connect to the supervisor's pipe ([`probe_pipe`]): accepted, or every
+/// instance busy, answers. A pipe is not a file, so this is the existence
+/// check as well.
+#[cfg(windows)]
+fn socket_answers(path: &std::path::Path) -> bool {
+    probe_pipe(path).is_ok()
+}
+
+/// How long [`probe_pipe`] waits for its connect.
+#[cfg(windows)]
+pub const PIPE_PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Windows: whether something serves the pipe at `path`, without the
+/// platform connect's wait of up to 5 s for a free instance (exactly the
+/// case of a wedged supervisor). The connect runs on its own thread for at
+/// most [`PIPE_PROBE_WAIT`]: still waiting then means every instance is
+/// busy, which is served (`Ok`); so is a connect that gave up on a busy
+/// pipe (`TimedOut`). While an earlier probe of the same pipe still waits,
+/// the pipe is busy: `Ok` at once, with no second thread. Any other error
+/// (no marker, no pipe, another user's pipe) is returned.
+#[cfg(windows)]
+pub fn probe_pipe(path: &std::path::Path) -> std::io::Result<()> {
+    probe_pipe_within(path, PIPE_PROBE_WAIT)
+}
+
+#[cfg(windows)]
+fn probe_pipe_within(path: &std::path::Path, wait: std::time::Duration) -> std::io::Result<()> {
+    use std::sync::Mutex;
+    static IN_FLIGHT: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
+    let in_flight = || IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+    {
+        let mut busy = in_flight();
+        if busy.iter().any(|p| p == path) {
+            return Ok(());
+        }
+        busy.push(path.to_path_buf());
+    }
+    let owned = path.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("pipe-probe".into())
+        .spawn(move || {
+            let r = nanosb_platform::local::LocalStream::connect(&owned).map(drop);
+            IN_FLIGHT
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .retain(|p| p != &owned);
+            // The caller may have stopped waiting.
+            tx.send(r).ok();
+        });
+    if let Err(e) = spawned {
+        in_flight().retain(|p| p != path);
+        return Err(e);
+    }
+    match rx.recv_timeout(wait) {
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::TimedOut => Ok(()),
+        Ok(r) => r,
+        Err(_) => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +331,7 @@ mod tests {
             config_hash: String::new(),
             exited_at_ms: None,
             supervisor_pid: None,
+            supervisor_created: None,
             boot: boot.map(|phase| BootProgress {
                 phase: phase.into(),
                 detail: Some("cached".into()),
@@ -618,7 +692,50 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("control.sock");
         assert!(!socket_answers(&sock));
-        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let _listener = nanosb_platform::local::LocalListener::bind(&sock).unwrap();
         assert!(socket_answers(&sock));
+    }
+
+    /// A supervisor that accepts nothing more (a wedged accept loop): one
+    /// client holds the only free pipe instance (Windows) or a backlog slot
+    /// (Unix). Every probe still answers at once, never after the
+    /// platform's 5 s wait for a free instance.
+    #[test]
+    fn the_probe_of_a_busy_socket_answers_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("a b é").join("control.sock");
+        std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+        let _listener = nanosb_platform::local::LocalListener::bind(&sock).unwrap();
+        let _holder = nanosb_platform::local::LocalStream::connect(&sock).unwrap();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            assert!(socket_answers(&sock));
+            let took = started.elapsed();
+            assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+        }
+    }
+
+    /// The Windows probe: a busy pipe answers within its wait, a second
+    /// probe while the first still waits answers at once, and a missing
+    /// pipe is an error.
+    #[cfg(windows)]
+    #[test]
+    fn the_pipe_probe_stops_waiting_for_a_busy_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("control.sock");
+        assert!(probe_pipe(&sock).is_err());
+        let _listener = nanosb_platform::local::LocalListener::bind(&sock).unwrap();
+        let _holder = nanosb_platform::local::LocalStream::connect(&sock).unwrap();
+        let started = std::time::Instant::now();
+        probe_pipe_within(&sock, std::time::Duration::from_millis(200)).unwrap();
+        let first = started.elapsed();
+        assert!(first >= std::time::Duration::from_millis(150), "{first:?}");
+        assert!(first < std::time::Duration::from_secs(2), "{first:?}");
+        let started = std::time::Instant::now();
+        probe_pipe_within(&sock, std::time::Duration::from_secs(3)).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(100),
+            "the earlier probe still waits: busy"
+        );
     }
 }

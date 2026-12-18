@@ -9,7 +9,6 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -324,11 +323,20 @@ pub fn plan_upload(host_paths: &[PathBuf], dest: &str) -> Result<UploadPlan, Api
 }
 
 /// Open `path` for reading without following a symlink at its last component.
+#[cfg(unix)]
 fn open_nofollow(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+/// Open `path` for reading without following a link (symlink, junction) at
+/// its last component (`nanosb_platform::fs::open_nofollow`).
+#[cfg(windows)]
+fn open_nofollow(path: &Path) -> std::io::Result<File> {
+    nanosb_platform::fs::open_nofollow(path)
 }
 
 /// Write `plan` into `sb`, calling `on_progress(guest file, bytes so far)`
@@ -615,6 +623,7 @@ mod tests {
         assert_eq!(plan.total(), MAX_UPLOAD_SIZE);
     }
 
+    #[cfg(unix)]
     #[test]
     fn upload_never_follows_symlinks() {
         let outside = tempfile::tempdir().unwrap();
@@ -645,6 +654,7 @@ mod tests {
         assert!(plan.skipped.iter().all(|s| s.ends_with("(symlink)")));
     }
 
+    #[cfg(unix)]
     #[test]
     fn upload_opens_with_nofollow() {
         let dir = tempfile::tempdir().unwrap();
@@ -655,6 +665,64 @@ mod tests {
         // Swapped for a link after planning: the open fails instead of
         // reading the link's target.
         assert!(open_nofollow(&link).is_err());
+        assert!(open_nofollow(&target).is_ok());
+    }
+
+    /// Windows: a junction (folder link) or a file symlink is never
+    /// followed, whether chosen or found inside a dropped folder.
+    #[cfg(windows)]
+    #[test]
+    fn upload_never_follows_links_on_windows() {
+        use crate::test_links::{file_link, junction};
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "s3cret").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("proj é");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src").join("main.rs"), "fn main() {}").unwrap();
+        junction(outside.path(), &folder.join("escape"));
+        let file_links = file_link(
+            &outside.path().join("secret"),
+            &folder.join("src").join("key"),
+        );
+
+        // A chosen path that is a junction is refused outright.
+        let chosen = dir.path().join("chosen");
+        junction(outside.path(), &chosen);
+        let err = plan_upload(&[chosen], "/up").unwrap_err();
+        assert!(
+            err.message.contains("Symlink not allowed"),
+            "{}",
+            err.message
+        );
+
+        let plan = plan_upload(&[folder], "/up").unwrap();
+        assert_eq!(plan.dirs, vec!["/up/proj é", "/up/proj é/src"]);
+        let files: Vec<&str> = plan.files.iter().map(|f| f.guest.as_str()).collect();
+        assert_eq!(files, vec!["/up/proj é/src/main.rs"]);
+        let links = if file_links { 2 } else { 1 };
+        assert_eq!(plan.skipped.len(), links, "{:?}", plan.skipped);
+        assert!(plan.skipped.iter().all(|s| s.ends_with("(symlink)")));
+    }
+
+    /// Windows: swapped for a link after planning, the open fails instead
+    /// of reading the link's target (`nanosb_platform::fs::open_nofollow`).
+    #[cfg(windows)]
+    #[test]
+    fn upload_opens_without_following_links_on_windows() {
+        use crate::test_links::{file_link, junction};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("t");
+        std::fs::write(&target, "x").unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let j = dir.path().join("j");
+        junction(&folder, &j);
+        assert!(open_nofollow(&j).is_err());
+        let link = dir.path().join("l");
+        if file_link(&target, &link) {
+            assert!(open_nofollow(&link).is_err());
+        }
         assert!(open_nofollow(&target).is_ok());
     }
 

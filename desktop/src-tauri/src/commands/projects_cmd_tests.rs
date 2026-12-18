@@ -64,7 +64,12 @@ fn projects_list_both_stores_most_recent_first() {
     let paths: Vec<&str> = items.iter().map(|i| i.path.as_str()).collect();
     assert_eq!(
         paths,
-        vec![b_path.as_str(), a_key.as_str()],
+        vec![
+            b_path.as_str(),
+            nanosb_platform::path::simplify(std::path::Path::new(&a_key))
+                .to_str()
+                .unwrap()
+        ],
         "deduplicated, MRU first"
     );
     assert_eq!(items[1].name, "a");
@@ -116,7 +121,9 @@ fn project_switch_resolves_numbers_and_paths() {
 
     // An absolute directory: registered, recent, selected.
     let out = switch_project(&ws, &st, a.to_str().unwrap(), 42).unwrap();
-    let key = a.canonicalize().unwrap().display().to_string();
+    let key = nanosb_platform::path::simplify(&a.canonicalize().unwrap())
+        .display()
+        .to_string();
     assert_eq!(
         out,
         CommandOutcome::ProjectsChanged {

@@ -292,6 +292,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: None,
+            supervisor_created: None,
             boot: boot.map(|phase| BootProgress {
                 phase: phase.into(),
                 detail: None,

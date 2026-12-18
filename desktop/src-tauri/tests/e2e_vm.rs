@@ -1,7 +1,7 @@
 //! Opt-in VM end-to-end test for the desktop app's Rust core.
 //!
 //! Drives the same code the app's commands run, against a real runtime and a
-//! real microVM, through the desktop lifecycle:
+//! real microVM, through the desktop lifecycle (macOS, Linux and Windows):
 //!
 //! 1. start (or reuse) the `nanosb-runtime` helper (`runtime_mgr::ensure`);
 //! 2. New agent with a plain shell image (`new_agent::prepare` + `run_create`
@@ -15,7 +15,22 @@
 //!    sandbox keeps running;
 //! 5. "relaunch": load `workspace.json`, restore panes against the runtime
 //!    (the pane is reattached, not dropped), and type into it again;
-//! 6. `/kill` (`agents::kill_and_teardown`) and see the sandbox gone.
+//! 6. Apply skills and MCP servers to the running sandbox
+//!    (`sandbox_skills::apply`, `sandbox_mcp::apply`): the files land in its
+//!    `state/` and a restart is pending; the MCP server signs in through the
+//!    app, so its URL in the agent's file is a route through the app's
+//!    sign-in proxy (`mcp_broker::Broker`);
+//! 7. the MCP proxy reached from inside the guest: the pane's shell fetches
+//!    that URL (`http://192.168.127.254:<port>/r/<token>/mcp`) and a tiny
+//!    HTTP server on the host's loopback answers, with the bearer the
+//!    proxy added;
+//! 8. `/kill` (`agents::kill_and_teardown`) and see the sandbox gone;
+//! 9. a second sandbox: the safe remove (`remove::stop_and_remove` over
+//!    `ProtocolOps`: stop, wait, confirm, remove);
+//! 10. a third sandbox: `force_stop` (the fallback for a supervisor that
+//!     does not answer; it acts only on the processes `state.json` records
+//!     and proves are this sandbox's), then the safe remove of the stopped
+//!     sandbox.
 //!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
@@ -28,123 +43,79 @@
 //!   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture
 //! ```
 //!
+//! Windows: `NANOSB_BINARY_PATH` = the installed helper
+//! `%NANOSB_HOME%\bin\nanosb-runtime.exe`, with `krun.dll`, `libkrunfw.dll`,
+//! `krun-init`, `gvproxy.exe` and `exec-agent` beside it.
+//!
 //! ## Requirements (like `src/tui/vm_test.rs`)
 //!
-//! - `NANOSB_BINARY_PATH` pointing at a codesigned `nanosb-runtime` (macOS:
-//!   `com.apple.security.hypervisor` entitlement). It is used for the helper
-//!   when none is already listening, and to spawn the supervisor.
-//! - libkrunfw, gvproxy and `guest-bin/exec-agent` under `$NANOSB_HOME`
-//!   (`scripts/install.sh` or the SDK runtime bundle).
+//! - `NANOSB_BINARY_PATH` pointing at a `nanosb-runtime` (macOS: codesigned
+//!   with the `com.apple.security.hypervisor` entitlement). It is used for
+//!   the helper when none is already listening, and to spawn the supervisor.
+//! - The runtime files under `$NANOSB_HOME` (`scripts/install.sh`, the SDK
+//!   runtime bundle, or on Windows the files above).
 //! - Network access to pull `alpine:latest`.
 //!
-//! The test uses the real `$NANOSB_HOME` for sandboxes (the supervisor needs
-//! its runtime files), but keeps `workspace.json` and `recent.json` in a temp
-//! dir so the app's own state is never touched.
+//! The test uses `$NANOSB_HOME` for sandboxes (the supervisor needs its
+//! runtime files), but keeps `workspace.json`, `recent.json`, the settings,
+//! the secret store, the skills and the MCP records in a temp dir so the
+//! app's own state is never touched.
 
-use std::path::PathBuf;
-use std::sync::mpsc;
+mod vm_common;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nanosb_client::SandboxClient;
 use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
-use nanosb_desktop::commands::pty::{pane_command, pane_request};
 use nanosb_desktop::commands::workspace::Workspace;
-use nanosb_desktop::new_agent::{self, CreateEnv, NewAgentReq};
+use nanosb_desktop::entry_store::EntryPicks;
+use nanosb_desktop::force_stop::{self, Forced};
+use nanosb_desktop::mcp_broker::{Broker, EntryLookup};
+use nanosb_desktop::mcp_store::{McpAuth, McpEntry, McpTransportSetting};
 use nanosb_desktop::persist::{self, ProtocolProbe};
-use nanosb_desktop::runtime_mgr::{self, RuntimeCfg};
+use nanosb_desktop::remove::{self, ProtocolOps, Removed};
+use nanosb_desktop::sandbox_skills::Target;
+use nanosb_desktop::settings_store::{settings_file, SettingsStore};
+use nanosb_desktop::vault::VaultStore;
+use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
+use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
+use nanosb_protocol::SandboxState;
+use vm_common::{create_shell, helper, listed, type_and_expect, wait_for, KillOnDrop};
 
 const MARKER: &str = "nanosb-e2e-42";
+const MCP_ID: &str = "00000000000000e2";
+const UPSTREAM_BODY: &str = "nanosb-upstream-answered";
+const BEARER: &str = "at-nanosb-e2e";
 
 #[test]
-#[ignore = "needs a codesigned nanosb-runtime (NANOSB_BINARY_PATH), libkrun runtime files and network"]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
 fn desktop_vm_end_to_end() {
-    let exe = PathBuf::from(
-        std::env::var("NANOSB_BINARY_PATH")
-            .expect("set NANOSB_BINARY_PATH to a codesigned nanosb-runtime"),
-    );
-    assert!(
-        exe.is_file(),
-        "NANOSB_BINARY_PATH {} is not a file",
-        exe.display()
-    );
-
     // 1. Runtime.
-    let mut cfg = RuntimeCfg::from_env(None);
-    cfg.runtime_bin_env = Some(exe);
-    cfg.spawn_wait = Duration::from_secs(30);
-    let status = runtime_mgr::ensure(&cfg).expect("runtime helper");
-    assert!(
-        status.compatible,
-        "helper protocol {}",
-        status.protocol_version
-    );
+    let status = helper();
+    let socket = status.helper_socket.clone();
 
-    // 2. New agent (shell image).
-    let state = tempfile::tempdir().unwrap();
-    let req = NewAgentReq {
-        agent: "shell".into(),
-        image: Some("alpine:latest".into()),
-        cpus: Some(1),
-        memory_mb: Some(512),
-        timeout_secs: Some(600),
-        ..NewAgentReq::default()
-    };
-    let prepared = new_agent::prepare(
-        &req,
-        &|_| None,
-        &[],
-        false,
-        &new_agent::EnvLayers::default(),
-    )
-    .expect("prepare");
-    let name = prepared.name.clone();
-    let ws = Workspace::default();
-    let pane = ws.add_creating(prepared.pane.clone(), new_agent::first_step(&prepared));
-    let killer = ProtocolKiller::new(status.helper_socket.clone());
-    let sandbox_dir = nanosb_client::sandbox_dir(&name);
-    // Every active start-up step the pane shows, in the order seen.
-    let seen: std::sync::Mutex<Vec<String>> = std::sync::Mutex::default();
-    let record = || {
-        let snap = ws.snapshot();
-        let active = snap
-            .panes
+    // 2. New agent (shell image). Whether the image must be pulled: a
+    // stored image passes the Image phase faster than the supervisor's
+    // throttled `state.json` boot writer, so the pane may mark it done
+    // without ever showing it as the active step.
+    let pulled = {
+        let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+        let caps = status.capabilities.clone();
+        !nanosb_desktop::commands::images::list(&client, &caps)
+            .expect("images")
             .iter()
-            .find(|p| p.id == pane)
-            .and_then(|p| p.startup.as_ref())
-            .and_then(|sp| sp.active_label().map(str::to_string));
-        let mut seen = seen.lock().unwrap();
-        if let Some(label) = active.filter(|l| seen.last() != Some(l)) {
-            seen.push(label);
-        }
+            .any(|i| i.name == "alpine" && i.tag == "latest")
     };
-    let clock = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0)
-    };
-    let env = CreateEnv {
-        ws: &ws,
-        sandboxes_root: sandbox_dir.parent().unwrap().to_path_buf(),
-        recent_file: state.path().join("recent.json"),
-        killer: &killer,
-        notify: &record,
-        notice: &|text| eprintln!("notice: {text}"),
-        now_ms: 0,
-        clock: &clock,
-    };
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let seen = Mutex::default();
+    let (name, _pane) = create_shell(&status, &ws, state.path(), &seen);
     let guard = KillOnDrop {
         name: name.clone(),
-        socket: status.helper_socket.clone(),
+        socket: socket.clone(),
     };
-    new_agent::run_create(
-        &env,
-        pane,
-        prepared,
-        runtime_mgr::supervisor_exe(&status),
-        &nanosb_host::agent::create_agent,
-    )
-    .expect("create the sandbox");
     // The start-up steps advanced in order, through the boot phases.
     let order = [
         "Preparing sandbox",
@@ -158,17 +129,25 @@ fn desktop_vm_end_to_end() {
         "Attaching terminal",
     ];
     let seen = seen.into_inner().unwrap();
+    eprintln!("start-up steps: {seen:?}");
     let at: Vec<usize> = seen
         .iter()
         .map(|l| order.iter().position(|o| o == l).expect("a known step"))
         .collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "out of order: {seen:?}");
-    for must in ["Checking resources", "Image", "Attaching terminal"] {
+    for must in ["Checking resources", "Attaching terminal"] {
         assert!(seen.iter().any(|l| l == must), "{must} not seen: {seen:?}");
+    }
+    if pulled {
+        assert!(
+            seen.iter().any(|l| l == "Image"),
+            "Image not seen: {seen:?}"
+        );
     }
 
     // 3. Terminal round trip.
-    type_and_expect(&name, "first attach");
+    let echo = "echo nanosb-e2e-$((6*7))";
+    type_and_expect(&name, echo, MARKER, "first attach");
 
     // 4. Quit: persist and drop the in-memory state; the sandbox keeps running.
     let file = state.path().join("workspace.json");
@@ -179,94 +158,304 @@ fn desktop_vm_end_to_end() {
     let loaded = persist::load(&file);
     assert!(loaded.warning.is_none(), "{:?}", loaded.warning);
     let ws = Workspace::from_persisted(loaded.workspace);
-    let probe = ProtocolProbe::connect(&status.helper_socket).expect("probe");
+    let probe = ProtocolProbe::connect(&socket).expect("probe");
     let report = persist::restore_panes(&ws, &probe);
     assert_eq!(report.reattached.len(), 1, "pane reattached: {report:?}");
     assert!(report.dropped.is_empty(), "{report:?}");
-    type_and_expect(&name, "after relaunch");
+    type_and_expect(&name, echo, MARKER, "after relaunch");
 
-    // 6. Kill: the sandbox is gone.
+    // 6. + 7. Skills, MCP and the sign-in proxy reached from the guest.
+    apply_and_reach_the_proxy(&name, state.path());
+
+    // 8. Kill: the sandbox is gone.
     let project = ws.take_project(report.reattached[0]);
     assert!(
         project.is_none(),
         "a shell agent without a project has no clone"
     );
+    let killer = ProtocolKiller::new(socket.clone());
     let outcome = kill_and_teardown(&killer, &name, None).expect("kill");
     assert_eq!(outcome, Teardown::NoClone);
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let client = SandboxClient::connect(&status.helper_socket).expect("helper");
-        let running = client
-            .list(false)
-            .expect("list")
-            .iter()
-            .any(|s| s.name == name);
-        if !running {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "'{name}' still running after kill"
-        );
-        std::thread::sleep(Duration::from_millis(500));
-    }
+    wait_for(&socket, &name, Duration::from_secs(60), "killed", |s| {
+        !matches!(s, Some(SandboxState::Running | SandboxState::Starting))
+    });
+    drop(guard);
+
+    // 9. Safe remove of a running sandbox: stop, wait, confirm, remove.
+    let ws = Workspace::default();
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    type_and_expect(&name, echo, MARKER, "before the safe remove");
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    let mut saved = 0;
+    let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || {
+        saved += 1;
+        Ok(())
+    })
+    .expect("stop and remove");
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(
+        saved, 1,
+        "the project work is saved once, before the remove"
+    );
+    assert!(!ops.forced.get(), "the supervisor answered the stop");
+    assert_eq!(listed(&socket, &name), None, "{name} still listed");
+    drop(guard);
+
+    // 10. Force stop (the supervisor's processes, proven to be this
+    // sandbox's), then the safe remove of the stopped sandbox.
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    type_and_expect(&name, echo, MARKER, "before the force stop");
+    let dir = nanosb_client::sandbox_dir(&name);
+    let started = Instant::now();
+    let forced = force_stop::force_stop(
+        &dir,
+        &name,
+        &force_stop::SystemProcesses,
+        force_stop::TERM_GRACE,
+        force_stop::KILL_GRACE,
+    )
+    .expect("force stop");
+    eprintln!(
+        "force stop of {name}: {forced:?} in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(forced, Forced::Stopped);
+    wait_for(&socket, &name, Duration::from_secs(60), "stopped", |s| {
+        matches!(s, Some(SandboxState::Stopped | SandboxState::Error))
+    });
+    let removed = remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(()))
+        .expect("remove the stopped sandbox");
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(listed(&socket, &name), None, "{name} still listed");
     drop(guard);
 }
 
-/// Open the pane's terminal, type an `echo`, and wait for its output (the
-/// marker is computed by the shell, so the echoed keystrokes do not match).
-fn type_and_expect(name: &str, when: &str) {
-    let cmd = pane_command(&nanosb_client::sandbox_dir(name)).expect("pane command");
-    let client = SandboxClient::for_sandbox(name).expect("control.sock");
-    let session = client
-        .sandbox(name.to_string())
-        .exec_pty(pane_request(
-            cmd,
-            80,
-            24,
-            nanosb_desktop::resume::workdir(&nanosb_client::sandbox_dir(name)),
-        ))
-        .expect("exec_pty");
-    let (mut reader, mut writer) = session.split().expect("split");
+/// Steps 6 and 7 for the running sandbox `name`; the app's own state lives
+/// under `app_home` (a temp dir).
+fn apply_and_reach_the_proxy(name: &str, app_home: &std::path::Path) {
+    let sandbox_dir = nanosb_client::sandbox_dir(name);
+    let settings = SettingsStore::open(settings_file(app_home));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
 
-    let (tx, rx) = mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        while let Ok(Some(event)) = reader.next() {
-            if let nanosb_protocol::GuestEvent::Stdout { data } = event {
-                if tx.send(data).is_err() {
-                    break;
+    // Skills: one store skill applied for a Claude agent.
+    let skill = skill_store::save(
+        &settings,
+        app_home,
+        skill_store::SkillInput {
+            id: None,
+            name: "e2e-skill".into(),
+            description: "e2e skill".into(),
+            when_to_use: String::new(),
+            allowed_tools: Vec::new(),
+            paths: Vec::new(),
+            body: "# e2e\n\nSay nanosb-e2e-skill.\n".into(),
+            default: false,
+        },
+    )
+    .expect("save skill");
+    let picks = EntryPicks {
+        picked: vec![skill.id.clone()],
+        excluded: Vec::new(),
+    };
+    let target = Target {
+        agent_type: sandbox::AgentType::Claude,
+        prompt: String::new(),
+    };
+    let applied = sandbox_skills::apply(
+        app_home,
+        &sandbox_dir,
+        name,
+        std::slice::from_ref(&skill),
+        &picks,
+        Some(&target),
+        true,
+        now,
+    )
+    .expect("apply skills");
+    assert!(applied.written >= 1, "{applied:?}");
+    assert!(applied.running);
+    let record = sandbox_skills::load(app_home, name)
+        .expect("skills record")
+        .expect("saved");
+    assert!(record.restart_pending);
+    for rel in &record.written {
+        let file = sandbox_dir.join("state").join(rel);
+        let text =
+            std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        assert!(text.contains("nanosb-e2e-skill"), "{}", file.display());
+    }
+    eprintln!("skills applied: {:?}", record.written);
+
+    // The upstream MCP server: a tiny HTTP server on the host's loopback.
+    let upstream = TcpListener::bind("127.0.0.1:0").expect("upstream listener");
+    let up_port = upstream.local_addr().unwrap().port();
+    let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let requests = requests.clone();
+        std::thread::spawn(move || {
+            for conn in upstream.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                conn.set_read_timeout(Some(Duration::from_secs(10))).ok();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match conn.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
                 }
+                requests
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&head).into_owned());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{UPSTREAM_BODY}",
+                    UPSTREAM_BODY.len()
+                );
+                conn.write_all(reply.as_bytes()).ok();
             }
-        }
-    });
-    writer.input(b"echo nanosb-e2e-$((6*7))\n").expect("type");
-
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let mut seen = String::new();
-    while !seen.contains(MARKER) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
-            Ok(chunk) => seen.push_str(&chunk),
-            Err(_) => panic!("{when}: no '{MARKER}' in terminal output: {seen:?}"),
-        }
+        });
     }
-    // Hang up: the supervisor ends this terminal's process (not the sandbox),
-    // like the app closing a pane's session.
-    writer.shutdown().ok();
-}
+    let upstream_url = format!("http://127.0.0.1:{up_port}/mcp");
 
-/// Best-effort cleanup if an assertion fails before the kill step.
-struct KillOnDrop {
-    name: String,
-    socket: PathBuf,
-}
+    // MCP: a store server that signs in through the app, signed in.
+    let entry = McpEntry {
+        id: MCP_ID.into(),
+        name: "e2e".into(),
+        transport: McpTransportSetting::Http {
+            url: upstream_url.clone(),
+            headers: Vec::new(),
+        },
+        auth: McpAuth::OAuth {
+            client_id: None,
+            client_secret_id: None,
+            scopes: Vec::new(),
+        },
+        changed_ms: 1,
+        ..Default::default()
+    };
+    let entries = vec![entry.clone()];
+    let lookup: EntryLookup = {
+        let entries = entries.clone();
+        Arc::new(move |id: &str| entries.iter().find(|e| e.id == id).cloned())
+    };
+    let vault = Arc::new(VaultStore::for_home(app_home));
+    let (broker, _) =
+        tauri::async_runtime::block_on(Broker::start(app_home, vault.clone(), &settings, lookup))
+            .expect("start the sign-in proxy");
+    broker
+        .keeper
+        .signed_in(
+            MCP_ID,
+            Grant {
+                issuer: url::Url::parse("https://auth.example/").unwrap(),
+                token_endpoint: url::Url::parse("https://auth.example/token").unwrap(),
+                resource: url::Url::parse(&upstream_url).unwrap(),
+                client: ClientCreds {
+                    client_id: "e2e".into(),
+                    client_secret: None,
+                },
+                tokens: TokenSet {
+                    access_token: BEARER.into(),
+                    refresh_token: None,
+                    // Far from expiry: no refresh.
+                    expires_ms: u64::MAX / 2,
+                    scope: String::new(),
+                },
+            },
+        )
+        .expect("sign in");
+    let picks = EntryPicks {
+        picked: vec![MCP_ID.into()],
+        excluded: Vec::new(),
+    };
+    let applied = sandbox_mcp::apply(
+        app_home,
+        &sandbox_dir,
+        name,
+        &entries,
+        &picks,
+        vault.as_ref(),
+        Some(&broker),
+        Some(sandbox::AgentType::Claude),
+        true,
+        now,
+    )
+    .expect("apply MCP");
+    assert_eq!(applied.servers, 1, "{applied:?}");
+    let record = sandbox_mcp::load(app_home, name)
+        .expect("MCP record")
+        .expect("saved");
+    assert!(record.restart_pending);
+    let rel = record.file.clone().expect("the agent's MCP file");
+    let text = std::fs::read_to_string(sandbox_dir.join("state").join(&rel)).expect("MCP file");
+    let prefix = format!("http://192.168.127.254:{}/r/", broker.port);
+    let start = text
+        .find(&prefix)
+        .unwrap_or_else(|| panic!("no proxy route in {rel}: {text}"));
+    let url: String = text[start..]
+        .chars()
+        .take_while(|c| !matches!(c, '"' | '\'' | ' ' | '\n'))
+        .collect();
+    assert!(url.ends_with("/mcp"), "{url}");
+    assert_eq!(broker.routes.entries_of(name), vec![MCP_ID.to_string()]);
+    eprintln!("MCP applied: {rel} routes {url}");
 
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Ok(client) = SandboxClient::connect(&self.socket) {
-            let sb = client.sandbox(self.name.clone());
-            sb.kill().ok();
-            sb.remove(true).ok();
-        }
-    }
+    // 7. From inside the guest, through gvproxy's host alias.
+    let out = type_and_expect(
+        name,
+        &format!("wget -q -O - '{url}'; echo; echo proxy-done-$((40+3))"),
+        "proxy-done-43",
+        "MCP proxy from the guest",
+    );
+    assert!(
+        out.contains(UPSTREAM_BODY),
+        "the upstream's answer did not reach the guest: {out:?}"
+    );
+    let seen = requests.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("GET /mcp "), "{:?}", seen[0]);
+    assert!(
+        seen[0].to_ascii_lowercase().contains(&format!(
+            "authorization: bearer {}",
+            BEARER.to_ascii_lowercase()
+        )),
+        "the proxy did not add the bearer: {:?}",
+        seen[0]
+    );
+    eprintln!("MCP proxy reached from the guest: upstream answered");
+
+    // A token the proxy does not know gets nothing from the upstream.
+    let bad = format!("{prefix}{}/mcp", "0".repeat(64));
+    let out = type_and_expect(
+        name,
+        &format!("wget -q -S -O - '{bad}' 2>&1; echo; echo proxy-bad-$((40+4))"),
+        "proxy-bad-44",
+        "unknown route",
+    );
+    assert!(out.contains("404"), "{out:?}");
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "the upstream was reached"
+    );
+
+    sandbox_mcp::forget(app_home, name, Some(&broker)).expect("forget MCP");
+    assert!(broker.routes.entries_of(name).is_empty());
+    tauri::async_runtime::block_on(broker.shutdown());
 }

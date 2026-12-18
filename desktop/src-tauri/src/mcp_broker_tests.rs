@@ -3,6 +3,7 @@ use crate::mcp_store::{McpAuth, McpItem, McpTransportSetting};
 use crate::settings_store::{settings_file, SettingsStore};
 use nanosb_mcp_broker::{ClientCreds, Grant, GrantStore, RouteTable, TokenSet};
 use serde_json::json;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
@@ -139,6 +140,9 @@ fn broker_restarts_on_saved_port_with_saved_routes() {
         let port = b.port;
         let token = b.routes.route_for("web", &fx.entry(ID_LIN)).unwrap();
         b.shutdown().await;
+        // The port is free once every copy of the old listener is closed
+        // (see `closed`), as it is when the app starts again.
+        closed(port).await;
 
         let (b, note) = fx.start().await;
         assert_eq!(note, StartNote::Same);
@@ -209,9 +213,12 @@ fn routes_file_is_0600_in_0700_dir() {
     let routes = fx.routes();
     routes.route_for("web", &fx.entry(ID_LIN)).unwrap();
     let file = routes_path(&fx.home);
-    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&file), 0o600);
-    assert_eq!(mode(file.parent().unwrap()), 0o700);
+    #[cfg(unix)]
+    {
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+    }
     assert_eq!(
         file,
         fx.home
@@ -614,6 +621,7 @@ fn corrupt_routes_file_is_kept_aside_not_replaced() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn unreadable_routes_file_is_never_overwritten() {
     let fx = Fixture::new();
@@ -775,6 +783,23 @@ async fn listening(port: u16) -> bool {
         .is_ok()
 }
 
+/// Wait until nothing listens on `port` any more. Closing a listener in
+/// this process closes it at once, but on macOS a process spawned by
+/// another test at the moment the listener's socket was made (before it
+/// was marked close-on-exec: there is no `SOCK_CLOEXEC`) holds a copy of
+/// it until that process exits. A listener this process never closes
+/// keeps the port open, and the wait fails after a minute.
+async fn closed(port: u16) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while listening(port).await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "port {port} is still listening"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 #[test]
 fn cancel_stops_an_in_flight_sign_in_and_frees_its_listener() {
     let fx = Fixture::new();
@@ -797,7 +822,7 @@ fn cancel_stops_an_in_flight_sign_in_and_frees_its_listener() {
             .expect("the sign-in ends at once")
             .unwrap();
         assert!(out.is_none(), "the flow was cancelled, not finished");
-        assert!(!listening(port).await, "its listener is gone");
+        closed(port).await; // its listener is gone
 
         // A new sign-in can start; the old run's end leaves it alone.
         let (_, _, run2) = signins
@@ -825,7 +850,7 @@ fn callback_after_cancel_saves_nothing() {
         assert!(signins.cancel_sign_in(ID_LIN));
         let _ = task.await;
         // The browser comes back late: nobody listens any more.
-        assert!(!listening(port).await);
+        closed(port).await;
         // A flow already saving when the cancel came keeps nothing.
         assert!(!signins
             .save_sign_in(ID_LIN, ticket, grant_for("https://mcp.linear.app/mcp"))
@@ -899,7 +924,7 @@ fn cancel_of_a_reconnect_keeps_the_grant_and_its_state() {
                 .expect("the reconnect ends at once")
                 .unwrap();
             assert!(out.is_none(), "cancelled, not finished");
-            assert!(!listening(port).await, "its listener is gone");
+            closed(port).await; // its listener is gone
             assert!(grant_of(&fx, id).is_some(), "{id}: the grant is kept");
         }
         // The proxy still uses the kept sign-in.

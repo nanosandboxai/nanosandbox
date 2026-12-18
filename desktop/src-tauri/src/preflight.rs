@@ -25,6 +25,18 @@
 //! A missing or unusable one does not stop the helper (it serves without
 //! them); the app shows it as a banner and New sandbox refuses to create
 //! until it is fixed.
+//!
+//! **Windows**: no entitlement and no exec bits. The runtime files are the
+//! WHP support files beside the helper that runs (`NANOSB_DEPS_DIR` when
+//! set; the installed helper's folder `$NANOSB_HOME\bin` when no helper is
+//! known yet): `krun.dll`, `libkrunfw.dll`, `krun-init` and
+//! `gvproxy.exe` (every networked sandbox needs it, so a missing one
+//! blocks), plus the exec agent there or in the guest-bin folder. Before a
+//! The machine checks `nanosb doctor` runs (Windows 11, x64, firmware
+//! virtualization, Windows Hypervisor Platform, a WHP partition as this
+//! user) are run once per app run with the runtime files: a failed one is a
+//! problem that stops New sandbox, with its own fix
+//! ([`add_machine_problems`]).
 
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -82,6 +94,11 @@ pub trait Host {
     fn resign(&self, exe: &Path, entitlements: &Path) -> std::io::Result<()>;
     /// Free bytes on the filesystem holding `path` (`None`: unknown).
     fn free_bytes(&self, path: &Path) -> Option<u64>;
+    /// Machine prerequisites that fail (Windows: the `nanosb doctor`
+    /// machine checks); none elsewhere.
+    fn machine_problems(&self) -> Vec<Problem> {
+        Vec::new()
+    }
 }
 
 /// Where else (besides `$NANOSB_HOME`) the runtime finds its files.
@@ -103,6 +120,13 @@ pub struct Search {
     /// `NANOSB_GUEST_BIN_DIR`: the exec agent's folder instead of
     /// `$NANOSB_HOME/guest-bin` (`nanosb_host::deploy::guest_bin_dir`).
     pub guest_bin: Option<PathBuf>,
+    /// Windows: `NANOSB_DEPS_DIR`, the WHP support files' folder instead of
+    /// the helper's own.
+    pub deps_dir: Option<PathBuf>,
+    /// Windows: the folder of the helper that runs (or will run), where the
+    /// runtime loads its support files when `NANOSB_DEPS_DIR` is not set;
+    /// `$NANOSB_HOME\bin` when it is not known.
+    pub helper_dir: Option<PathBuf>,
 }
 
 /// The firmware library the runtime loads by this exact name (runtime
@@ -163,9 +187,113 @@ pub const FILES_FIX_REPAIR: &str = "Repair the installation (Settings → Runtim
 pub const FILES_FIX_COPY: &str =
     "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
 
+/// The fix line for this build.
+fn files_fix(can_repair: bool) -> String {
+    if can_repair {
+        FILES_FIX_REPAIR
+    } else {
+        FILES_FIX_COPY
+    }
+    .to_string()
+}
+
+/// The WHP support files the Windows runtime loads from its folder
+/// (`nanosb_win_vmm::spec`: `KRUN_DLL`, `KRUNFW_DLL`, `KRUN_INIT`).
+pub const WINDOWS_SUPPORT_FILES: [&str; 3] = ["krun.dll", "libkrunfw.dll", "krun-init"];
+
+/// Windows: check the WHP support files and `gvproxy.exe` in the support
+/// folder (`search.deps_dir`, else the helper's own folder
+/// `search.helper_dir`, else `$NANOSB_HOME\bin`) and the exec agent (the
+/// guest-bin folder, else beside the helper). Pure path logic: runs on every
+/// platform in the tests.
+pub fn runtime_files_windows(
+    nanosb_home: &Path,
+    search: &Search,
+    can_repair: bool,
+) -> RuntimeFiles {
+    let deps = search
+        .deps_dir
+        .clone()
+        .or_else(|| search.helper_dir.clone())
+        .unwrap_or_else(|| nanosb_home.join("bin"));
+    let mut problems = Vec::new();
+    let blocking = |file: &str, reason: String| RuntimeFileProblem {
+        file: file.into(),
+        reason,
+        interactive_only: false,
+        warning: false,
+    };
+    for name in WINDOWS_SUPPORT_FILES {
+        let path = deps.join(name);
+        if !path.is_file() {
+            problems.push(blocking(
+                name,
+                format!(
+                    "The runtime files are incomplete: {name} is missing from {}.",
+                    deps.display()
+                ),
+            ));
+        } else if name.ends_with(".dll") && !looks_loadable(&path) {
+            problems.push(blocking(
+                name,
+                format!(
+                    "The runtime files are damaged: {} is not a loadable library.",
+                    path.display()
+                ),
+            ));
+        }
+    }
+    let guest_bin = guest_bin_dir(nanosb_home, search);
+    let agent = [guest_bin.join("exec-agent"), deps.join("exec-agent")]
+        .into_iter()
+        .find(|p| p.is_file());
+    let agent_problem = match agent {
+        None => Some(format!(
+            "The runtime files are incomplete: exec-agent is missing from {}.",
+            deps.display()
+        )),
+        Some(a) if !is_elf(&a) => Some(format!(
+            "The runtime files are damaged: {} is not a Linux executable.",
+            a.display()
+        )),
+        Some(_) => None,
+    };
+    if let Some(reason) = agent_problem {
+        problems.push(RuntimeFileProblem {
+            file: "exec-agent".into(),
+            reason,
+            interactive_only: true,
+            warning: false,
+        });
+    }
+    if !deps.join("gvproxy.exe").is_file() {
+        problems.push(blocking(
+            "gvproxy",
+            format!(
+                "The runtime files are incomplete: gvproxy.exe is missing from {}, so networked sandboxes cannot start.",
+                deps.display()
+            ),
+        ));
+    }
+    RuntimeFiles {
+        problems,
+        fix: files_fix(can_repair),
+        can_repair,
+    }
+}
+
 /// Check the runtime files sandboxes need, for `nanosb_home` and the places
 /// the runtime also looks (`search`); `can_repair`: the app has a bundled
 /// runtime to restore them from.
+#[cfg(windows)]
+pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> RuntimeFiles {
+    runtime_files_windows(nanosb_home, search, can_repair)
+}
+
+/// Check the runtime files sandboxes need, for `nanosb_home` and the places
+/// the runtime also looks (`search`); `can_repair`: the app has a bundled
+/// runtime to restore them from.
+#[cfg(unix)]
 pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> RuntimeFiles {
     let mut problems = Vec::new();
     let incomplete = |file: &str, dir: &Path| {
@@ -224,12 +352,7 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
 
     RuntimeFiles {
         problems,
-        fix: if can_repair {
-            FILES_FIX_REPAIR
-        } else {
-            FILES_FIX_COPY
-        }
-        .to_string(),
+        fix: files_fix(can_repair),
         can_repair,
     }
 }
@@ -252,6 +375,7 @@ pub fn runtime_program_problem(exe: &Path) -> Option<RuntimeFileProblem> {
 /// `$NANOSB_HOME/bin`, then `search.bin_dirs`. Missing: a warning (the
 /// runtime starts sandboxes with simpler networking). Found but not
 /// executable: the runtime would use it and fail every start, so it blocks.
+#[cfg(unix)]
 fn gvproxy_problem(nanosb_home: &Path, search: &Search) -> Option<RuntimeFileProblem> {
     if search
         .path_dirs
@@ -341,12 +465,17 @@ fn guest_bin_dir(nanosb_home: &Path, search: &Search) -> PathBuf {
     match (install_root(Some(nanosb_home.as_os_str())), &search.home) {
         (Some(root), _) => root.join("guest-bin"),
         (None, Some(home)) => home.join(".nanosandbox/guest-bin"),
+        #[cfg(unix)]
         (None, None) => PathBuf::from("/tmp/.nanosandbox/guest-bin"),
+        // Windows has no `/tmp`: the folder under `$NANOSB_HOME` as given.
+        #[cfg(windows)]
+        (None, None) => nanosb_home.join("guest-bin"),
     }
 }
 
 /// The first [`LIBKRUNFW`] the runtime would load: the firmware folder
 /// `libs` ([`firmware_dir_for`]), then the system `search.lib_dirs`.
+#[cfg(unix)]
 fn find_libkrunfw(libs: &Path, search: &Search) -> Option<PathBuf> {
     std::iter::once(libs.to_path_buf())
         .chain(search.lib_dirs.iter().cloned())
@@ -365,9 +494,27 @@ fn is_elf(path: &Path) -> bool {
 }
 
 impl Search {
+    /// Windows: the user's profile as home, `NANOSB_DEPS_DIR` and
+    /// `NANOSB_GUEST_BIN_DIR`; no system folders (the runtime loads its
+    /// files from its own folder only).
+    #[cfg(windows)]
+    pub fn real(_path_env: Option<&OsStr>) -> Self {
+        Self {
+            home: Some(nanosb_platform::sys::user_home()),
+            guest_bin: std::env::var_os("NANOSB_GUEST_BIN_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            deps_dir: std::env::var_os("NANOSB_DEPS_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+            ..Self::default()
+        }
+    }
+
     /// The runtime's own search order: `~/.nanosandbox` (`HOME`), `PATH`, the
     /// well-known system locations (runtime `preload_libkrunfw`,
     /// `GvproxyManager::find_binary`).
+    #[cfg(unix)]
     pub fn real(path_env: Option<&OsStr>) -> Self {
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -407,7 +554,44 @@ impl Search {
             path_dirs,
             bin_dirs,
             guest_bin,
+            deps_dir: None,
+            helper_dir: None,
         }
+    }
+}
+
+/// [`RuntimeFiles::problems`]' `file` for a machine prerequisite that fails
+/// ([`Host::machine_problems`]: Windows Hypervisor Platform and the other
+/// `nanosb doctor` machine checks).
+pub const MACHINE_FILE: &str = "machine";
+
+/// Add the failed machine checks to `files` as problems that stop every
+/// create (a sandbox cannot start without them), first. Each has its own
+/// fix: when nothing else is missing it is the fix line; otherwise it ends
+/// its own reason and the fix line stays the runtime files' one.
+pub fn add_machine_problems(files: &mut RuntimeFiles, machine: &[Problem]) {
+    if machine.is_empty() {
+        return;
+    }
+    let alone = files.problems.is_empty();
+    let added = machine.iter().map(|m| RuntimeFileProblem {
+        file: MACHINE_FILE.into(),
+        reason: if alone {
+            m.problem.clone()
+        } else {
+            m.sentence()
+        },
+        interactive_only: false,
+        warning: false,
+    });
+    files.problems.splice(0..0, added);
+    if alone {
+        files.fix = machine
+            .iter()
+            .map(|m| m.fix.as_str())
+            .filter(|f| !f.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
     }
 }
 
@@ -480,7 +664,8 @@ fn check_entitlement(exe: &Path, nanosb_home: &Path, host: &dyn Host, report: &m
     ));
 }
 
-/// Whether `path` starts like a shared library (Mach-O, fat Mach-O or ELF).
+/// Whether `path` starts like a shared library (Mach-O, fat Mach-O, ELF or,
+/// for a `.dll`, a PE image: `MZ`).
 pub fn looks_loadable(path: &Path) -> bool {
     use std::io::Read;
     let mut magic = [0u8; 4];
@@ -494,10 +679,20 @@ pub fn looks_loadable(path: &Path) -> bool {
                 | [0xca, 0xfe, 0xba, 0xbe]
                 | [0x7f, b'E', b'L', b'F']
         )
+        || (ok.is_ok()
+            && magic[..2] == *b"MZ"
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dll")))
 }
+
+/// Windows has no exec bits.
+#[cfg(windows)]
+fn fix_gvproxy_bits(_nanosb_home: &Path, _report: &mut Report) {}
 
 /// `$NANOSB_HOME/bin/gvproxy` without its `x` bits gets them back (a
 /// missing or still unusable one is a [`runtime_files`] problem).
+#[cfg(unix)]
 fn fix_gvproxy_bits(nanosb_home: &Path, report: &mut Report) {
     let ours = nanosb_home.join("bin/gvproxy");
     if !ours.is_file() || is_executable(&ours) {
@@ -514,6 +709,13 @@ fn fix_gvproxy_bits(nanosb_home: &Path, report: &mut Report) {
     }
 }
 
+/// Windows: no exec bit; a regular file is one.
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
@@ -521,6 +723,7 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(unix)]
 fn make_executable(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path)?.permissions().mode();
@@ -536,12 +739,12 @@ impl Host for RealHost {
     }
 
     fn has_hypervisor_entitlement(&self, exe: &Path) -> Option<bool> {
-        let out = std::process::Command::new("/usr/bin/codesign")
-            .args(["-d", "--entitlements", "-", "--xml"])
+        let mut cmd = std::process::Command::new("/usr/bin/codesign");
+        cmd.args(["-d", "--entitlements", "-", "--xml"])
             .arg(exe)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
+            .stdin(std::process::Stdio::null());
+        nanosb_platform::process::no_inherited_fds(&mut cmd);
+        let out = cmd.output().ok()?;
         if !out.status.success() {
             // "code object is not signed at all": no entitlement.
             let err = String::from_utf8_lossy(&out.stderr);
@@ -552,14 +755,15 @@ impl Host for RealHost {
     }
 
     fn resign(&self, exe: &Path, entitlements: &Path) -> std::io::Result<()> {
-        let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-", "--entitlements"])
+        let mut cmd = std::process::Command::new("/usr/bin/codesign");
+        cmd.args(["--force", "--sign", "-", "--entitlements"])
             .arg(entitlements)
             .arg(exe)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()?;
+            .stderr(std::process::Stdio::null());
+        nanosb_platform::process::no_inherited_fds(&mut cmd);
+        let status = cmd.status()?;
         if status.success() {
             Ok(())
         } else {
@@ -570,10 +774,37 @@ impl Host for RealHost {
     fn free_bytes(&self, path: &Path) -> Option<u64> {
         free_bytes(path)
     }
+
+    /// Windows: the machine checks of `nanosb doctor` (`nanosb-win-setup`);
+    /// each failed one stops creates ([`add_machine_problems`]), with its fix.
+    #[cfg(windows)]
+    fn machine_problems(&self) -> Vec<Problem> {
+        let report = nanosb_win_setup::run(&nanosb_win_setup::Options::default());
+        report
+            .checks
+            .into_iter()
+            .filter(|c| c.status == nanosb_win_setup::Status::Fail)
+            .map(|c| {
+                Problem::new(
+                    format!("{}: {}.", c.title, c.detail),
+                    c.fix.unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// Free bytes (for this user) on the volume holding `path`, or its nearest
+/// existing ancestor (`nanosb_platform::sys::disk_free_bytes`).
+#[cfg(windows)]
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    let existing = path.ancestors().find(|p| p.exists())?;
+    nanosb_platform::sys::disk_free_bytes(existing)
 }
 
 /// Free bytes (for an unprivileged user) on the filesystem holding `path`,
 /// or its nearest existing ancestor.
+#[cfg(unix)]
 pub fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let existing = path.ancestors().find(|p| p.exists())?;

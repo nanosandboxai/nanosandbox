@@ -609,6 +609,7 @@ fn entry_input_never_shows_its_value() {
     assert!(!serde_json::to_string(&i).unwrap().contains("sk-SECRET-1"));
 }
 
+#[cfg(unix)]
 #[test]
 fn failed_settings_write_undoes_the_secret_value() {
     let dir = tempfile::tempdir().unwrap();
@@ -632,6 +633,32 @@ fn failed_settings_write_undoes_the_secret_value() {
     std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(err.code, ApiErrorCode::Internal, "{}", err.message);
     assert!(list(&settings, StoreKind::Secret).is_empty());
+    let written = store.written.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "the value goes in before settings.json");
+    assert_eq!(store.get(&written[0]).unwrap(), None);
+}
+
+/// Windows: no folder modes, so `settings.json` is a folder (the replace
+/// fails the same way): the save fails after the value went into the
+/// secret store, which then drops it again.
+#[cfg(windows)]
+#[test]
+fn failed_settings_write_undoes_the_secret_value_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = crate::settings_store::settings_file(dir.path());
+    let settings = settings_in(dir.path());
+    std::fs::create_dir_all(&file).unwrap();
+    let store = Recording::default();
+    let err = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap_err();
+    std::fs::remove_dir(&file).unwrap();
+    assert_eq!(err.code, ApiErrorCode::Internal, "{}", err.message);
     let written = store.written.lock().unwrap().clone();
     assert_eq!(written.len(), 1, "the value goes in before settings.json");
     assert_eq!(store.get(&written[0]).unwrap(), None);

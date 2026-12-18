@@ -889,9 +889,9 @@ pub fn generate_name(agent: &str) -> String {
     format!("{slug}-{:08x}", h.finish() as u32)
 }
 
-/// `~/x` → `$HOME/x`.
+/// `~/x` → `$HOME/x` (Windows: `~\x` too, under the profile folder).
 pub(crate) fn expand_home(path: &Path) -> PathBuf {
-    match (path.strip_prefix("~"), std::env::var_os("HOME")) {
+    match (path.strip_prefix("~"), crate::fsio::home_var()) {
         (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => path.to_path_buf(),
     }
@@ -1799,7 +1799,14 @@ mod tests {
                 project: Some("rel/app".into()),
                 ..ok.clone()
             }),
-            "Project: Use a full path (starting with / or ~)"
+            format!(
+                "Project: {}",
+                if cfg!(windows) {
+                    crate::validation::PROJECT_NOT_FULL_WINDOWS
+                } else {
+                    crate::validation::PROJECT_NOT_FULL
+                }
+            )
         );
         assert_eq!(
             msg(NewAgentReq {
@@ -1837,14 +1844,20 @@ mod tests {
 
     #[test]
     fn to_add_command_expands_tilde() {
-        let home = std::env::var("HOME").expect("HOME is set for tests");
+        // `HOME` on Unix, the profile folder on Windows.
+        let home = crate::fsio::home_var().expect("a home folder is set for tests");
         let r = NewAgentReq {
             project: Some("~/devdone-labs/nanosandbox".into()),
             ..req("claude")
         };
         assert_eq!(
             r.to_add_command().unwrap(),
-            format!("/add claude --project {home}/devdone-labs/nanosandbox")
+            format!(
+                "/add claude --project {}",
+                PathBuf::from(&home)
+                    .join("devdone-labs/nanosandbox")
+                    .display()
+            )
         );
         // An existing directory under ~ reads back (absolute) through the parser.
         let dir = tempfile::tempdir_in(&home).unwrap();
@@ -2954,6 +2967,7 @@ mod tests {
         // A program that is there: the host's text is kept as it is.
         let ok = h.root.path().join("nanosb-runtime");
         std::fs::write(&ok, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&ok, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         assert_eq!(
             spawn_failure("Failed to spawn supervisor: busy".into(), &ok),

@@ -24,16 +24,26 @@ impl TestStore {
     }
 }
 
+/// Decrement `n` unless it is 0; whether it was decremented (a
+/// compare-exchange loop: `fetch_update` is deprecated in newer toolchains,
+/// its replacement missing from the pinned one).
+fn take_one(n: &std::sync::atomic::AtomicUsize) -> bool {
+    let mut cur = n.load(Ordering::SeqCst);
+    while cur > 0 {
+        match n.compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => cur = now,
+        }
+    }
+    false
+}
+
 impl SecretStore for TestStore {
     fn get(&self, key: &str) -> Result<Option<String>, String> {
         Ok(self.map.lock().unwrap().get(key).cloned())
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        if self
-            .fail_sets
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
+        if take_one(&self.fail_sets) {
             return Err("the store is locked".into());
         }
         self.map

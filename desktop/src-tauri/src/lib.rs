@@ -16,6 +16,7 @@ pub mod error;
 pub mod files_watch;
 pub mod folder_changes;
 pub mod force_stop;
+pub mod fsio;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
@@ -38,6 +39,7 @@ pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod sandbox_mcp;
 pub mod sandbox_skills;
+pub mod self_check;
 pub mod sessions;
 pub mod settings_store;
 pub mod skill_store;
@@ -45,7 +47,10 @@ pub mod startup;
 pub mod stopped;
 pub mod stopping;
 pub mod store;
+#[cfg(all(test, windows))]
+mod test_links;
 pub mod timing;
+pub mod tools;
 pub mod validation;
 pub mod vault;
 pub mod watchers;
@@ -419,6 +424,7 @@ fn bundled_runtime(app: &tauri::AppHandle) -> Option<bundled::Bundle> {
         helper,
         sidecar_dir,
         resources,
+        layout: bundled::Layout::HOST,
     })
 }
 

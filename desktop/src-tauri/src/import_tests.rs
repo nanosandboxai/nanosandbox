@@ -1,4 +1,4 @@
-use std::os::unix::net::UnixListener;
+use crate::fsio::Served;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -75,6 +75,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         config_hash: hash.into(),
         exited_at_ms: None,
         supervisor_pid: None,
+        supervisor_created: None,
         boot: None,
         failure: None,
         exec_ready: false,
@@ -86,7 +87,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
 /// supervisor records an active state: a socket next to a terminal state
 /// with no owner reads as a supervisor that finished
 /// (`SupervisorClient::is_running`), so the recorded state is made `running`.
-fn listen(root: &Path, name: &str) -> UnixListener {
+fn listen(root: &Path, name: &str) -> Served {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("state.json");
@@ -96,7 +97,7 @@ fn listen(root: &Path, name: &str) -> UnixListener {
         s.exit_code = None;
         std::fs::write(&state, serde_json::to_string(&s).unwrap()).unwrap();
     }
-    UnixListener::bind(dir.join("control.sock")).unwrap()
+    Served::at(&dir.join("control.sock"))
 }
 
 fn entry<'a>(p: &'a ImportPreview, name: &str) -> &'a ImportEntry {
@@ -1141,6 +1142,7 @@ fn a_failed_read_only_import_drops_the_old_record() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_recreated_import_refuses_a_link_in_state() {
     use crate::commands::skills::tests::{client, dead_url, settings_in};
@@ -1156,6 +1158,33 @@ fn a_recreated_import_refuses_a_link_in_state() {
     let outside = tempfile::tempdir().unwrap();
     let skills = home.join("sandboxes/web/state/.claude/skills");
     std::os::unix::fs::symlink(outside.path(), skills.join("other")).unwrap();
+    let file = skills_manifest(home, &["known", "other"]);
+    let result = import_web(home, &file, &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");
+    assert!(result.detail.contains("is a link"), "{result:?}");
+    assert!(
+        !outside.path().join("SKILL.md").exists(),
+        "nothing written through the link"
+    );
+}
+
+/// Windows: a skill folder swapped for a junction out of `state\` is
+/// refused on a recreated import; nothing is written through it.
+#[cfg(windows)]
+#[test]
+fn a_recreated_import_refuses_a_link_in_state_on_windows() {
+    use crate::commands::skills::tests::{client, dead_url, settings_in};
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let settings = settings_in(home);
+    store_skill(&settings, home, "known", "my own");
+    store_skill(&settings, home, "other", "second");
+    let c = client(&dead_url());
+    let result = import_web(home, &skills_manifest(home, &["known"]), &c, &settings);
+    assert_eq!(result.outcome, ImportOutcome::Created, "{result:?}");
+    let outside = tempfile::tempdir().unwrap();
+    let skills = home.join("sandboxes/web/state/.claude/skills");
+    crate::test_links::junction(outside.path(), &skills.join("other"));
     let file = skills_manifest(home, &["known", "other"]);
     let result = import_web(home, &file, &c, &settings);
     assert_eq!(result.outcome, ImportOutcome::Failed, "{result:?}");

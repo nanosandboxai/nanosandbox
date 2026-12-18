@@ -327,7 +327,6 @@ fn settings_never_keep_a_secret_value_and_settings_set_cannot_change_vars() {
 
 #[test]
 fn sandbox_file_is_written_atomically_and_holds_ids_only() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
     let picks = EntryPicks {
@@ -336,8 +335,13 @@ fn sandbox_file_is_written_atomically_and_holds_ids_only() {
     };
     sb.set_picks("claude-1", picks.clone()).unwrap();
     let path = dir.path().join("sandbox-env/claude-1.json");
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert!(path.is_file());
     assert_eq!(walk(dir.path()).len(), 1, "no temp file left behind");
     let file = sb.load("claude-1").unwrap();
     assert!(file.pending);
@@ -654,13 +658,16 @@ fn creation_refuses_unreadable_env_file_lines_by_number() {
 #[test]
 fn a_sandbox_env_file_keeps_the_tui_guards() {
     let dir = tempfile::tempdir().unwrap();
-    let real = dir.path().join("real.env");
-    std::fs::write(&real, "A=1\n").unwrap();
-    let link = dir.path().join("link.env");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-    let err = read_env_file(&link).unwrap_err();
-    assert!(err.message.contains("is a symlink"), "{}", err.message);
-    assert!(read_dotenv(&link).is_ok(), "the import follows a symlink");
+    #[cfg(unix)]
+    {
+        let real = dir.path().join("real.env");
+        std::fs::write(&real, "A=1\n").unwrap();
+        let link = dir.path().join("link.env");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let err = read_env_file(&link).unwrap_err();
+        assert!(err.message.contains("is a symlink"), "{}", err.message);
+        assert!(read_dotenv(&link).is_ok(), "the import follows a symlink");
+    }
     // 300 KiB: fine for a sandbox's env file (1 MiB), too big for an import.
     let big = dir.path().join("big.env");
     std::fs::write(&big, "A=b\n".repeat(75_000)).unwrap();
@@ -673,7 +680,10 @@ fn a_sandbox_env_file_keeps_the_tui_guards() {
         .message
         .contains("1024 KiB"));
     let sb = SandboxEnvStore::new(dir.path().join("sb"));
-    assert!(sb.set_env_file("box", Some(link)).is_err());
+    #[cfg(unix)]
+    assert!(sb
+        .set_env_file("box", Some(dir.path().join("link.env")))
+        .is_err());
     let bad = dir.path().join("bad.env");
     std::fs::write(&bad, "oops\n").unwrap();
     assert!(sb
@@ -1010,7 +1020,15 @@ fn a_multi_repo_clone_records_each_sub_repos_branch() {
     for repo in ["api", "web"] {
         git_in(
             def_base.path(),
-            &["clone", "-q", &canon.join(repo).display().to_string(), repo],
+            // Plain path: git reads `\\?\C:\…` as a network host.
+            &[
+                "clone",
+                "-q",
+                &nanosb_platform::path::simplify(&canon.join(repo))
+                    .display()
+                    .to_string(),
+                repo,
+            ],
         );
         git_in(
             &def_base.path().join(repo),

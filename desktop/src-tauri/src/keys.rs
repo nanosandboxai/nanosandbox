@@ -688,12 +688,41 @@ impl LoginShell {
     }
 }
 
+#[cfg(unix)]
 impl ShellRunner for LoginShell {
     fn run(&self, timeout: Duration) -> Result<Vec<u8>, String> {
         let mut cmd = Command::new(&self.shell);
         cmd.args(["-l", "-c", LOGIN_SHELL_SCRIPT]);
+        nanosb_platform::process::no_inherited_fds(&mut cmd);
         run_with_timeout(cmd, timeout)
     }
+}
+
+/// Windows: a GUI app gets the user's full environment from Explorer (no
+/// login shell holds more), so the "login shell" output is this process's
+/// own environment, in the same `marker; env -0` form.
+#[cfg(windows)]
+impl ShellRunner for LoginShell {
+    fn run(&self, _timeout: Duration) -> Result<Vec<u8>, String> {
+        Ok(process_env0(std::env::vars_os()))
+    }
+}
+
+/// `vars` as the login shell prints them: [`ENV_MARKER`], then
+/// `NAME=value\0` for each (names or values that are not UTF-8 skipped).
+pub fn process_env0(
+    vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<u8> {
+    let mut out = ENV_MARKER.to_vec();
+    for (k, v) in vars {
+        if let (Some(k), Some(v)) = (k.to_str(), v.to_str()) {
+            out.extend_from_slice(k.as_bytes());
+            out.push(b'=');
+            out.extend_from_slice(v.as_bytes());
+            out.push(0);
+        }
+    }
+    out
 }
 
 /// Printed before `env -0` so whatever the profile prints first is ignored.
@@ -705,6 +734,7 @@ pub const MAX_SHELL_OUTPUT: u64 = 1 << 20;
 
 /// Kill every process in group `pgid` (the shell and anything its profile
 /// started); a group that is already gone is fine.
+#[cfg(unix)]
 fn kill_group(pgid: u32) {
     if let Ok(pgid) = libc::pid_t::try_from(pgid) {
         // SAFETY: plain syscall; a negative pid addresses the process group.
@@ -719,19 +749,43 @@ fn kill_group(pgid: u32) {
 /// and its output closing (a background child the profile started may keep
 /// stdout open after the shell exits). On timeout, an oversized output, or
 /// once the output is read, the whole group is killed.
+///
+/// Windows: no console window, and the command is put in a kill-on-close
+/// Job Object (`nanosb_platform::process::own_child`) in place of the
+/// process group: whatever it started dies with the job, on a timeout, an
+/// error or once the output is read.
 pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
-    use std::os::unix::process::CommandExt;
     let shown = cmd.get_program().to_string_lossy().into_owned();
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    nanosb_platform::process::command_no_window(&mut cmd);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start {shown}: {e}"))?;
+    #[cfg(unix)]
     let pgid = child.id();
+    // Dropped (every process in it killed) when this function returns.
+    #[cfg(windows)]
+    let job = match nanosb_platform::process::own_child(&child) {
+        Ok(job) => job,
+        Err(e) => {
+            child.kill().ok();
+            child.wait().ok();
+            return Err(format!("could not start {shown}: {e}"));
+        }
+    };
     let fail = |child: &mut std::process::Child, msg: String| {
+        #[cfg(unix)]
         kill_group(pgid);
+        #[cfg(windows)]
+        child.kill().ok();
         child.wait().ok();
         Err(msg)
     };
@@ -777,7 +831,10 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
         }
     };
     // Nothing the profile left running outlives the import.
+    #[cfg(unix)]
     kill_group(pgid);
+    #[cfg(windows)]
+    drop(job);
     if out.len() as u64 > MAX_SHELL_OUTPUT {
         return Err(format!(
             "{shown} printed more than {} KiB",

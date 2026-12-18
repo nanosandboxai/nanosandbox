@@ -29,7 +29,7 @@ pub struct ProjectPill {
 /// discovery stops at `project`, like the project clone's detection).
 pub fn current_branch_of_project(project: &Path) -> Option<String> {
     let ceiling = project.parent().unwrap_or(project);
-    let out = nanosb_host::gitcmd::host_git()
+    let out = crate::tools::git()
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(project)
         .env("GIT_CEILING_DIRECTORIES", ceiling)
@@ -42,10 +42,12 @@ pub fn current_branch_of_project(project: &Path) -> Option<String> {
     (!branch.is_empty()).then_some(branch)
 }
 
-/// The last path segment (`/code/app/` → `app`).
+/// The last path segment (`/code/app/` → `app`; on Windows `\` separates
+/// too: `C:\code\app` → `app`).
 pub fn project_name(path: &str) -> String {
-    path.trim_end_matches('/')
-        .rsplit('/')
+    let seps: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+    path.trim_end_matches(seps)
+        .rsplit(seps)
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(path)

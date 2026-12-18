@@ -439,13 +439,42 @@ pub fn permissions(v: &str) -> Result<(), String> {
         .map_err(|_| "Use default, accept-edits or allow-all".into())
 }
 
-/// A project path as typed: full (`/…`, `~` or `~/…`).
+/// A project path as typed, for this platform ([`project_path_for`]).
 pub fn project_path(v: &str) -> Result<(), String> {
-    if v.starts_with('/') || v == "~" || v.starts_with("~/") {
+    project_path_for(v, cfg!(windows))
+}
+
+/// The message for a path that is not a full one on macOS / Linux.
+pub const PROJECT_NOT_FULL: &str = "Use a full path (starting with / or ~)";
+/// The message for a path that is not a full one on Windows.
+pub const PROJECT_NOT_FULL_WINDOWS: &str =
+    "Use a full path (starting with a drive letter, \\\\ or ~)";
+
+/// A project path as typed: on macOS / Linux full (`/…`, `~` or `~/…`); on
+/// Windows (`windows`) a drive (`C:\…`, `C:/…`), a UNC share
+/// (`\\server\share…`) or the home folder (`~`, `~\…`, `~/…`).
+pub fn project_path_for(v: &str, windows: bool) -> Result<(), String> {
+    let home = v == "~" || v.starts_with("~/");
+    if windows {
+        if home || is_windows_full_path(v) {
+            Ok(())
+        } else {
+            Err(PROJECT_NOT_FULL_WINDOWS.into())
+        }
+    } else if home || v.starts_with('/') {
         Ok(())
     } else {
-        Err("Use a full path (starting with / or ~)".into())
+        Err(PROJECT_NOT_FULL.into())
     }
+}
+
+/// A full Windows path as typed: a drive (`C:\` or `C:/`), a UNC share
+/// (`\\server\share`) or the home folder (`~\…`), like the UI's rule.
+pub fn is_windows_full_path(v: &str) -> bool {
+    let b = v.as_bytes();
+    let drive =
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/');
+    drive || v.starts_with("\\\\") || v.starts_with("~\\")
 }
 
 /// A project path that is not a folder (missing, or a file).
@@ -500,7 +529,7 @@ pub fn project_folder(
 /// [`project_folder`] against this machine's home folder and clones
 /// folders (`sandbox::project::clones_roots`).
 pub fn project_dir(p: &Path) -> Result<(), String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::fsio::home_var().map(PathBuf::from);
     project_folder(p, home.as_deref(), &sandbox::project::clones_roots())
 }
 
@@ -574,7 +603,8 @@ mod tests {
             "prompt" => prompt(value),
             "secret_name" => secret_name(value),
             "secret_value" => secret_value(value),
-            "project" => project_path(value),
+            "project" => project_path_for(value, false),
+            "project_windows" => project_path_for(value, true),
             "entry_name" => entry_name(value),
             "entry_variable" => entry_variable(value),
             "skill_name" => skill_name(value),

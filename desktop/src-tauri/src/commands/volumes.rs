@@ -110,8 +110,12 @@ pub fn list(
 }
 
 /// Canonical form of `p` when it exists, else `p` as given.
+/// `p` canonicalised (without Windows' `\\?\` prefix, so it compares with
+/// and shows like the paths the user picks), or as given when that fails.
 fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    std::fs::canonicalize(p)
+        .map(|c| nanosb_platform::path::simplify(&c))
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// `p` (absolute, no `..`) with its nearest existing ancestor canonicalised
@@ -213,7 +217,7 @@ pub fn create(
         ));
     }
     crate::validation::field_error("Name", crate::validation::name(name))?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::fsio::home_var().map(PathBuf::from);
     let dir = dir
         .map(|d| check_external_dir(d, &nanosb_host::supervisor::nanosb_home(), home.as_deref()))
         .transpose()?;
@@ -482,14 +486,20 @@ mod tests {
     /// a managed volume sends none.
     #[test]
     fn create_sends_the_existing_folder_as_the_spec_dir() {
+        // An absolute path on this platform.
+        let data = if cfg!(windows) {
+            r"C:\Users\me\data"
+        } else {
+            "/Users/me/data"
+        };
         let h = FakeHelper::start();
-        h.push_response(&Response::Volume(vol("ext", Some("/Users/me/data"), None)));
+        h.push_response(&Response::Volume(vol("ext", Some(data), None)));
         let client = SandboxClient::connect(h.path()).unwrap();
-        let row = create(&client, &caps(), "ext", None, Some("/Users/me/data")).unwrap();
-        assert_eq!(row.host_path.as_deref(), Some("/Users/me/data"));
+        let row = create(&client, &caps(), "ext", None, Some(data)).unwrap();
+        assert_eq!(row.host_path.as_deref(), Some(data));
         let reqs = sent(&h);
         assert_eq!(reqs[0]["type"], "volume_create");
-        assert_eq!(reqs[0]["volume"]["dir"], "/Users/me/data", "{reqs:?}");
+        assert_eq!(reqs[0]["volume"]["dir"], data, "{reqs:?}");
     }
 
     /// The Name field's rule (validation.rs), before anything reaches the runtime.
@@ -515,12 +525,14 @@ mod tests {
     #[test]
     fn an_external_folder_must_be_absolute_and_outside_the_state() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
         let state = root.join("nsb");
         let home = root.join("home");
         std::fs::create_dir_all(state.join("volumes")).unwrap();
         std::fs::create_dir_all(home.join("data")).unwrap();
         std::fs::write(home.join("file.txt"), "x").unwrap();
+        // This platform's filesystem root.
+        let fs_root = if cfg!(windows) { r"C:\" } else { "/" };
         let check = |d: &str| check_external_dir(d, &state, Some(&home));
         let s = |p: &Path| p.to_string_lossy().into_owned();
 
@@ -539,7 +551,7 @@ mod tests {
             let err = check(&bad).unwrap_err();
             assert_eq!(err.code, ApiErrorCode::Conflict, "{bad}: {err:?}");
         }
-        assert!(check("/").unwrap_err().message.contains("root"));
+        assert!(check(fs_root).unwrap_err().message.contains("root"));
         assert!(check(&s(&home)).unwrap_err().message.contains("home"));
         assert!(check(&s(&state.join("x")))
             .unwrap_err()

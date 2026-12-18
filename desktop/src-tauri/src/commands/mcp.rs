@@ -625,11 +625,12 @@ pub async fn mcp_import_locations(
     project: Option<String>,
 ) -> Result<Vec<crate::mcp_catalog::McpImportLocation>, ApiError> {
     blocking(move || {
-        let home_dir = std::env::var_os("HOME")
+        let home_dir = crate::fsio::home_var()
             .map(PathBuf::from)
             .unwrap_or_default();
         Ok(crate::mcp_catalog::import_locations(
             &home_dir,
+            crate::fsio::app_data_dir().as_deref(),
             project.as_deref().map(Path::new),
         ))
     })

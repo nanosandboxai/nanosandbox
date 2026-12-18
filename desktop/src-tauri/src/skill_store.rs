@@ -251,6 +251,7 @@ fn q<T: Serialize + ?Sized>(v: &T) -> String {
 /// Write `bytes` to `file` through a temp file in its folder and a rename.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    crate::persist::refuse_linked_desktop(file)?;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{SKILL_FILE}.{}.tmp", std::process::id()));

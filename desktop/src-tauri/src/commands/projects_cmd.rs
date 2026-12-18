@@ -65,12 +65,12 @@ pub fn list_projects(stores: &ProjectStores) -> Vec<ProjectItem> {
     };
     for e in ProjectRegistry::load_at(stores.registry.clone()).list() {
         let ms = u64::try_from(e.last_used.timestamp_millis()).unwrap_or(0);
-        add(e.path, Some(e.display_name), ms);
+        add(plain(&e.path), Some(e.display_name), ms);
     }
     for r in crate::recent::read(&stores.recent) {
-        add(r.path, None, r.last_used_ms);
+        add(plain(&r.path), None, r.last_used_ms);
     }
-    items.sort_by(|a, b| b.last_used_ms.cmp(&a.last_used_ms));
+    items.sort_by_key(|i| std::cmp::Reverse(i.last_used_ms));
     items
 }
 
@@ -170,8 +170,13 @@ pub fn resolve_project(stores: &ProjectStores, t: &str) -> Result<PathBuf, ApiEr
                 ApiError::new(ApiErrorCode::NotFound, format!("No project number {n}."))
             });
     }
-    let expanded = match t.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
+    let home_rest = t.strip_prefix("~/").or_else(|| {
+        t.strip_prefix('~')
+            .filter(|r| cfg!(windows) && r.starts_with('\\'))
+            .map(|r| &r[1..])
+    });
+    let expanded = match home_rest {
+        Some(rest) => crate::fsio::home_var()
             .map(|h| PathBuf::from(h).join(rest))
             .unwrap_or_else(|| PathBuf::from(t)),
         None => PathBuf::from(t),
@@ -188,7 +193,18 @@ pub fn resolve_project(stores: &ProjectStores, t: &str) -> Result<PathBuf, ApiEr
             format!("Not a directory: {t}"),
         ));
     }
-    Ok(expanded.canonicalize().unwrap_or(expanded))
+    Ok(nanosb_platform::path::simplify(
+        &expanded.canonicalize().unwrap_or(expanded),
+    ))
+}
+
+/// `path` as shown and compared: without the `\\?\` prefix Windows'
+/// `canonicalize` adds (the registry stores canonical paths); unchanged on
+/// Unix.
+fn plain(path: &str) -> String {
+    nanosb_platform::path::simplify(Path::new(path))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// `/project <n|path>`: register the project (like the TUI), list it as
@@ -201,7 +217,7 @@ pub fn switch_project(
 ) -> Result<CommandOutcome, ApiError> {
     let path = resolve_project(stores, t)?;
     let mut registry = ProjectRegistry::load_at(stores.registry.clone());
-    let key = registry.register(&path);
+    let key = plain(&registry.register(&path));
     registry.save().map_err(|e| {
         ApiError::internal(format!("cannot save {}: {e}", stores.registry.display()))
     })?;

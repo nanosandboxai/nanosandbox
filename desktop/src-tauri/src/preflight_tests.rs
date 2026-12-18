@@ -2,6 +2,7 @@
 
 use super::*;
 use std::cell::{Cell, RefCell};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 struct FakeHost {
@@ -50,7 +51,10 @@ impl Host for FakeHost {
 fn write(path: &Path, bytes: &[u8], mode: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    #[cfg(windows)]
+    let _ = mode;
 }
 
 /// A complete, healthy `$NANOSB_HOME`; returns the helper path.
@@ -145,6 +149,7 @@ fn linux_skips_the_entitlement_check() {
     assert_eq!(run(&exe, tmp.path(), &host), Report::default());
 }
 
+#[cfg(unix)]
 #[test]
 fn gvproxy_gets_its_exec_bits_back() {
     let tmp = tempfile::tempdir().unwrap();
@@ -160,6 +165,7 @@ fn gvproxy_gets_its_exec_bits_back() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_complete_home_has_every_runtime_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -178,6 +184,7 @@ fn a_complete_home_has_every_runtime_file() {
 }
 
 /// Task 53: the dev app's `$NANOSB_HOME` held only `bin/nanosb-runtime`.
+#[cfg(unix)]
 #[test]
 fn a_home_with_only_the_helper_names_each_missing_file() {
     let tmp = tempfile::tempdir().unwrap();
@@ -233,6 +240,7 @@ fn a_home_with_only_the_helper_names_each_missing_file() {
     assert!(files.can_repair);
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_exec_agent_missing_blocks_interactive_creates_only() {
     let tmp = tempfile::tempdir().unwrap();
@@ -252,6 +260,7 @@ fn only_the_exec_agent_missing_blocks_interactive_creates_only() {
     assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
 }
 
+#[cfg(unix)]
 #[test]
 fn damaged_runtime_files_are_reported() {
     let tmp = tempfile::tempdir().unwrap();
@@ -292,6 +301,7 @@ fn damaged_runtime_files_are_reported() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn runtime_files_found_where_the_runtime_also_looks_count() {
     let tmp = tempfile::tempdir().unwrap();
@@ -372,6 +382,7 @@ fn loadable_magic() {
 
 /// The runtime's firmware-folder cases (`runtime_config::firmware_dir_for`),
 /// run against this mirror so the two can never drift.
+#[cfg(unix)]
 #[test]
 fn the_firmware_folder_matches_the_runtime() {
     let cases: serde_json::Value = serde_json::from_str(include_str!(
@@ -416,6 +427,7 @@ fn the_firmware_folder_matches_the_runtime() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_library_and_exec_agent_come_from_where_the_runtime_takes_them() {
     let tmp = tempfile::tempdir().unwrap();
@@ -462,6 +474,7 @@ fn the_library_and_exec_agent_come_from_where_the_runtime_takes_them() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_gvproxy_warns_but_never_blocks_a_create() {
     let tmp = tempfile::tempdir().unwrap();
@@ -476,6 +489,7 @@ fn a_missing_gvproxy_warns_but_never_blocks_a_create() {
 
 /// The runtime's order (`GvproxyManager::find_binary`): `PATH` first, then
 /// `$NANOSB_HOME/bin`, then the other folders (the first that exists).
+#[cfg(unix)]
 #[test]
 fn gvproxy_is_resolved_in_the_runtimes_order() {
     let tmp = tempfile::tempdir().unwrap();
@@ -506,6 +520,7 @@ fn gvproxy_is_resolved_in_the_runtimes_order() {
     assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_runtime_program_blocks_creates() {
     let tmp = tempfile::tempdir().unwrap();
@@ -522,4 +537,203 @@ fn a_missing_runtime_program_blocks_creates() {
     assert_eq!(runtime_program_problem(&exe), None);
     // A bare name is found on PATH by the OS: not checked.
     assert_eq!(runtime_program_problem(Path::new("nanosb-runtime")), None);
+}
+
+/// A complete Windows support folder (`$NANOSB_HOME\\bin`).
+fn healthy_windows(home: &Path) {
+    let bin = home.join("bin");
+    write(&bin.join("nanosb-runtime.exe"), b"MZ..", 0o755);
+    write(&bin.join("krun.dll"), b"MZ\x90\x00", 0o644);
+    write(&bin.join("libkrunfw.dll"), b"MZ\x90\x00", 0o644);
+    write(&bin.join("krun-init"), b"\x7fELF....", 0o755);
+    write(&bin.join("exec-agent"), b"\x7fELF....", 0o755);
+    write(&bin.join("gvproxy.exe"), b"MZ..", 0o755);
+}
+
+/// A home with spaces and non-ASCII characters.
+fn windows_home(tmp: &Path) -> PathBuf {
+    let home = tmp.join("Users").join("é x").join(".nanosandbox");
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+#[test]
+fn a_complete_windows_bin_has_every_runtime_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    healthy_windows(&home);
+    let search = Search {
+        home: Some(tmp.path().join("Users").join("é x")),
+        ..none()
+    };
+    let files = runtime_files_windows(&home, &search, true);
+    assert_eq!(files.problems, vec![]);
+    assert_eq!(files.blocks(true), None);
+}
+
+#[test]
+fn each_missing_windows_support_file_is_named_and_blocks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    healthy_windows(&home);
+    let bin = home.join("bin");
+    for f in ["krun.dll", "libkrunfw.dll", "krun-init", "gvproxy.exe"] {
+        std::fs::remove_file(bin.join(f)).unwrap();
+    }
+    let files = runtime_files_windows(&home, &none(), false);
+    let names: Vec<&str> = files.problems.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(names, ["krun.dll", "libkrunfw.dll", "krun-init", "gvproxy"]);
+    assert!(files
+        .problems
+        .iter()
+        .all(|p| !p.warning && !p.interactive_only));
+    assert_eq!(
+        files.problems[0].reason,
+        format!(
+            "The runtime files are incomplete: krun.dll is missing from {}.",
+            bin.display()
+        )
+    );
+    assert_eq!(files.fix, FILES_FIX_COPY);
+    assert!(files.blocks(false).is_some());
+}
+
+#[test]
+fn the_windows_exec_agent_and_damaged_dlls() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    healthy_windows(&home);
+    let bin = home.join("bin");
+    // The agent may sit in the guest-bin folder instead.
+    std::fs::remove_file(bin.join("exec-agent")).unwrap();
+    let files = runtime_files_windows(&home, &none(), true);
+    assert_eq!(files.problems.len(), 1);
+    assert!(files.problems[0].interactive_only);
+    assert_eq!(files.blocks(false), None, "a headless sandbox starts");
+    let other = tmp.path().join("agent dir");
+    write(&other.join("exec-agent"), b"\x7fELF....", 0o755);
+    let search = Search {
+        guest_bin: Some(other),
+        ..none()
+    };
+    assert_eq!(runtime_files_windows(&home, &search, true).problems, vec![]);
+    // A DLL that is not a PE image.
+    write(&bin.join("exec-agent"), b"\x7fELF....", 0o755);
+    write(&bin.join("krun.dll"), b"text", 0o644);
+    let files = runtime_files_windows(&home, &none(), true);
+    assert_eq!(files.problems.len(), 1);
+    assert!(files.problems[0].reason.contains("not a loadable library"));
+}
+
+#[test]
+fn nanosb_deps_dir_moves_the_windows_support_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    healthy_windows(&home);
+    let deps = tmp.path().join("deps");
+    std::fs::create_dir_all(&deps).unwrap();
+    let search = Search {
+        deps_dir: Some(deps.clone()),
+        ..none()
+    };
+    let files = runtime_files_windows(&home, &search, true);
+    assert_eq!(files.problems.len(), 5, "{files:?}");
+    assert!(files.problems[0]
+        .reason
+        .contains(&deps.display().to_string()));
+}
+
+/// The support files are checked beside the helper that runs: a helper
+/// outside `$NANOSB_HOME\bin` (`NANOSB_RUNTIME_BIN`, `PATH`) needs them in
+/// its own folder; `NANOSB_DEPS_DIR` still wins.
+#[test]
+fn the_windows_support_files_are_checked_beside_the_helper_that_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    healthy_windows(&home);
+    let helper_dir = tmp.path().join("Program Files").join("my runtime é");
+    std::fs::create_dir_all(&helper_dir).unwrap();
+    let search = Search {
+        helper_dir: Some(helper_dir.clone()),
+        ..none()
+    };
+    // Complete in $NANOSB_HOME\bin, but not where this helper loads them.
+    let files = runtime_files_windows(&home, &search, true);
+    let names: Vec<&str> = files.problems.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "krun.dll",
+            "libkrunfw.dll",
+            "krun-init",
+            "exec-agent",
+            "gvproxy"
+        ]
+    );
+    assert!(files.problems[0]
+        .reason
+        .contains(&helper_dir.display().to_string()));
+    // Beside the helper: complete.
+    for f in [
+        "krun.dll",
+        "libkrunfw.dll",
+        "krun-init",
+        "gvproxy.exe",
+        "exec-agent",
+    ] {
+        std::fs::copy(home.join("bin").join(f), helper_dir.join(f)).unwrap();
+    }
+    let files = runtime_files_windows(&home, &search, true);
+    assert_eq!(files.problems, vec![], "{files:?}");
+    // NANOSB_DEPS_DIR wins over the helper's folder.
+    let deps = tmp.path().join("deps");
+    std::fs::create_dir_all(&deps).unwrap();
+    let search = Search {
+        deps_dir: Some(deps.clone()),
+        helper_dir: Some(helper_dir),
+        ..none()
+    };
+    assert!(runtime_files_windows(&home, &search, true).problems[0]
+        .reason
+        .contains(&deps.display().to_string()));
+}
+
+/// A failed machine check (Windows Hypervisor Platform) stops every create,
+/// first, with its own fix; beside missing files it carries its fix in its
+/// reason and the fix line stays the files' one.
+#[test]
+fn a_failed_machine_check_stops_creates_with_its_own_fix() {
+    let whp = Problem::new(
+        "Windows Hypervisor Platform: not enabled.",
+        "Turn on Windows Hypervisor Platform, then restart Windows.",
+    );
+    let mut files = RuntimeFiles {
+        problems: Vec::new(),
+        fix: files_fix(true),
+        can_repair: true,
+    };
+    add_machine_problems(&mut files, std::slice::from_ref(&whp));
+    assert_eq!(files.problems.len(), 1);
+    assert_eq!(files.problems[0].file, MACHINE_FILE);
+    assert_eq!(
+        files.blocks(false).as_deref(),
+        Some(
+            "Windows Hypervisor Platform: not enabled. Turn on Windows Hypervisor Platform, then restart Windows."
+        )
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = windows_home(tmp.path());
+    let mut files = runtime_files_windows(&home, &none(), true);
+    let missing = files.problems.len();
+    add_machine_problems(&mut files, std::slice::from_ref(&whp));
+    assert_eq!(files.problems.len(), missing + 1);
+    assert_eq!(files.problems[0].reason, whp.sentence());
+    assert_eq!(files.fix, FILES_FIX_REPAIR);
+
+    // Nothing failed: nothing added.
+    let mut files = runtime_files_windows(&home, &none(), true);
+    let before = files.clone();
+    add_machine_problems(&mut files, &[]);
+    assert_eq!(files, before);
 }

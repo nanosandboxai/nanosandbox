@@ -138,7 +138,9 @@ pub async fn sandbox_last_run(name: String) -> Result<Option<LastRun>, ApiError>
 /// empty) when the file is missing or unreadable; `home` is set either way.
 pub fn details(sandboxes_root: &std::path::Path, name: &str) -> Result<SandboxDetails, ApiError> {
     crate::commands::logs::check_sandbox_name(name)?;
-    let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
+    let home = crate::fsio::home_var()
+        .and_then(|h| h.into_string().ok())
+        .filter(|h| !h.is_empty());
     let config = std::fs::read_to_string(sandboxes_root.join(name).join("config.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
@@ -832,7 +834,8 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let labels = project.map_or_else(
                 || "{}".to_string(),
-                |p| format!(r#"{{"nanosb.project":"{p}"}}"#),
+                // JSON-escaped: a Windows path holds backslashes.
+                |p| serde_json::json!({ "nanosb.project": p }).to_string(),
             );
             std::fs::write(
                 dir.join("config.json"),

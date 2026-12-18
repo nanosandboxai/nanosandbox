@@ -37,7 +37,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(test)]
-use nanosb_host::gitcmd::{has_real_git_dir, host_git};
+use crate::tools::git as host_git;
+#[cfg(test)]
+use nanosb_host::gitcmd::has_real_git_dir;
 #[cfg(test)]
 use sandbox::ProjectLayout;
 use sandbox::ProjectMount;
@@ -230,12 +232,31 @@ pub(crate) fn mount_for_clone(source: &Path, clone: &Path) -> Result<ProjectMoun
     Ok(mount)
 }
 
+/// `path` as it is written inside a JSON string: on Windows its `\`
+/// doubled (`C:\\x`), as in a saved `config.json`; elsewhere as is.
+pub(crate) fn json_form(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if !cfg!(windows) {
+        return s.into_owned();
+    }
+    serde_json::to_string(&s)
+        .ok()
+        .and_then(|q| q.get(1..q.len() - 1).map(str::to_string))
+        .unwrap_or_else(|| s.into_owned())
+}
+
+/// Whether the saved config `text` names `path` (as is, or on Windows in
+/// its JSON form).
+pub(crate) fn mentions(text: &str, path: &Path) -> bool {
+    text.contains(path.to_string_lossy().as_ref())
+        || (cfg!(windows) && text.contains(&json_form(path)))
+}
+
 /// Sandboxes (by directory name) whose saved config mentions `clone`.
 fn owners_of(clone: &Path, configs: &[(String, String)]) -> Vec<String> {
-    let needle = clone.to_string_lossy();
     configs
         .iter()
-        .filter(|(_, text)| text.contains(needle.as_ref()))
+        .filter(|(_, text)| mentions(text, clone))
         .map(|(name, _)| name.clone())
         .collect()
 }
@@ -308,7 +329,11 @@ pub fn teardown_dropped(
             continue;
         }
         let mut projects = vec![saved.source_path.clone()];
-        if let Ok(canonical) = saved.source_path.canonicalize() {
+        if let Ok(canonical) = saved
+            .source_path
+            .canonicalize()
+            .map(|c| nanosb_platform::path::simplify(&c))
+        {
             if canonical != saved.source_path {
                 projects.push(canonical);
             }
@@ -363,7 +388,11 @@ pub fn reconcile_orphans(
     };
     let mut seen_projects = HashSet::new();
     for project in ctx.projects {
-        let Ok(source) = project.canonicalize() else {
+        // Without Windows' `\\?\` prefix: git takes the path as an argument.
+        let Ok(source) = project
+            .canonicalize()
+            .map(|c| nanosb_platform::path::simplify(&c))
+        else {
             continue; // moved or deleted: nothing to fetch back into
         };
         if !seen_projects.insert(source.clone()) {
@@ -555,7 +584,7 @@ mod tests {
         fn new() -> Self {
             let tmp = tempfile::tempdir().unwrap();
             // Canonical: the reconcile canonicalizes the project path.
-            let base = tmp.path().canonicalize().unwrap();
+            let base = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
             let src = base.join("proj");
             init_repo(&src);
             let clones = base.join("clones");
@@ -608,7 +637,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(
                 dir.join("config.json"),
-                format!(r#"{{"mounts":[{{"host_path":"{}"}}]}}"#, clone.display()),
+                serde_json::json!({ "mounts": [{ "host_path": clone }] }).to_string(),
             )
             .unwrap();
         }
@@ -689,10 +718,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("config.json"),
-            format!(
-                r#"{{"labels":{{"nanosb.branch":"feature/q"}},"mounts":[{{"host_path":"{}"}}]}}"#,
-                clone.display()
-            ),
+            serde_json::json!({
+                "labels": { "nanosb.branch": "feature/q" },
+                "mounts": [{ "host_path": clone }],
+            })
+            .to_string(),
         )
         .unwrap();
         let report = w.run(
@@ -899,6 +929,7 @@ mod tests {
         assert!(clone.exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unreadable_sandbox_root_or_config_skips_teardown() {
         use std::os::unix::fs::PermissionsExt;
@@ -929,7 +960,7 @@ mod tests {
     #[test]
     fn multirepo_branch_error_skips_teardown() {
         let tmp = tempfile::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        let base = nanosb_platform::path::simplify(&tmp.path().canonicalize().unwrap());
         let proj = base.join("multi");
         init_repo(&proj.join("a"));
         init_repo(&proj.join("b"));

@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use nanosb_host::gitcmd::host_git;
+use crate::tools::git as host_git;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -120,18 +120,24 @@ pub fn github_slug(url: &str) -> Option<(String, String)> {
 }
 
 /// Where `gh` is: on `PATH`, else where Homebrew puts it (an app started
-/// from the Dock has a short `PATH`).
+/// from the Dock has a short `PATH`). Windows: `gh.exe` on `PATH` (the
+/// installer adds it there).
 pub fn find_gh() -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
-    dirs.into_iter().map(|d| d.join("gh")).find(|p| p.is_file())
+    if cfg!(unix) {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+    }
+    let name = format!("gh{}", std::env::consts::EXE_SUFFIX);
+    dirs.into_iter()
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
 }
 
 /// `gh` is signed in to github.com.
 fn gh_ready(gh: &Path) -> bool {
-    Command::new(gh)
+    crate::tools::command(gh)
         .args(["auth", "status", "--hostname", "github.com"])
         .env("GH_PROMPT_DISABLED", "1")
         .stdout(std::process::Stdio::null())
@@ -220,7 +226,7 @@ pub fn info(
 /// config), with a stand-in when unset.
 fn identity(source: &Path) -> (String, String) {
     let get = |key: &str| {
-        Command::new("git")
+        crate::tools::command("git")
             .args(["config", "--get", key])
             .current_dir(source)
             .output()
@@ -238,7 +244,7 @@ fn identity(source: &Path) -> (String, String) {
 fn valid_branch(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
-        && Command::new("git")
+        && crate::tools::command("git")
             .args(["check-ref-format", "--branch", name])
             .output()
             .map(|o| o.status.success())
@@ -300,7 +306,7 @@ pub fn create(
         .arg(&refspec)
         .current_dir(source);
     run(fetch, "Moving the branch into the project's repo")?;
-    let mut push = Command::new("git");
+    let mut push = crate::tools::command("git");
     push.args([
         "push",
         "-q",
@@ -312,7 +318,7 @@ pub fn create(
     .current_dir(source);
     run(push, "git push")?;
     if let Some(gh) = gh.filter(|g| gh_ready(g)) {
-        let mut cmd = Command::new(gh);
+        let mut cmd = crate::tools::command(gh);
         cmd.args([
             "pr", "create", "--base", &req.base, "--head", branch, "--title", title, "--body",
             &req.body,

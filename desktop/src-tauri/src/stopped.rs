@@ -442,6 +442,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: Some(1),
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure,
             exec_ready: false,

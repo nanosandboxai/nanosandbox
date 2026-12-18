@@ -12,6 +12,26 @@ use nanosb_protocol::PROTOCOL_VERSION;
 
 use crate::runtime_mgr::SpawnedHelper;
 
+/// The installed helper's file name (`nanosb-runtime.exe` on Windows).
+const HELPER: &str = crate::runtime_mgr::RUNTIME_EXE;
+/// libkrunfw's place in the host layout, under `$NANOSB_HOME` and under the
+/// bundle's resources alike.
+#[cfg(unix)]
+const FW: &str = "libs/libkrunfw.5.dylib";
+#[cfg(windows)]
+const FW: &str = "bin/libkrunfw.dll";
+
+/// Mode 0755 (Unix; Windows has no exec bit).
+fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    let _ = path;
+}
+
 /// What the next spawn does.
 #[derive(Clone)]
 enum Next {
@@ -143,10 +163,9 @@ fn version_file(exe: &Path) -> Option<String> {
 }
 
 fn executable(path: &Path, version: Option<&str>) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(path);
     if let Some(v) = version {
         std::fs::write(path.with_extension("version"), v).unwrap();
     }
@@ -168,10 +187,11 @@ fn cfg(dir: &Path) -> RuntimeCfg {
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
         free_bytes: |_| None,
+        machine_problems: Vec::new,
     }
 }
 
-fn deps<'a>(s: &'a FakeSpawner, st: &'a FakeStopper, h: &'a RecHooks) -> Deps<'a> {
+fn deps<'a>(s: &'a FakeSpawner, st: &'a dyn Stopper, h: &'a RecHooks) -> Deps<'a> {
     Deps {
         spawner: s,
         stopper: st,
@@ -466,15 +486,16 @@ impl Spawner for SlowSpawner {
 fn bundle_and_old_install(dir: &Path, home: &Path) -> Bundle {
     let sidecars = dir.join("bundle");
     let res = dir.join("res");
-    std::fs::create_dir_all(res.join("libs")).unwrap();
-    std::fs::write(res.join("libs/libkrunfw.5.dylib"), "fw-new").unwrap();
-    std::fs::create_dir_all(home.join("libs")).unwrap();
-    std::fs::write(home.join("libs/libkrunfw.5.dylib"), "fw-old").unwrap();
-    executable(&home.join("bin/nanosb-runtime"), Some("0.3.1"));
+    std::fs::create_dir_all(res.join(FW).parent().unwrap()).unwrap();
+    std::fs::write(res.join(FW), "fw-new").unwrap();
+    std::fs::create_dir_all(home.join(FW).parent().unwrap()).unwrap();
+    std::fs::write(home.join(FW), "fw-old").unwrap();
+    executable(&home.join("bin").join(HELPER), Some("0.3.1"));
     Bundle {
         helper: sidecars.join("nanosb-runtime"),
         sidecar_dir: sidecars,
         resources: res,
+        layout: crate::bundled::Layout::HOST,
     }
 }
 
@@ -482,7 +503,7 @@ fn bundle_and_old_install(dir: &Path, home: &Path) -> Bundle {
 fn an_update_is_committed_once_the_new_helper_answers() {
     let dir = tempfile::tempdir().unwrap();
     let c = cfg(dir.path());
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
+    let lib = c.nanosb_home.join(FW);
     let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
     let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
     let (sp, st, hooks) = (
@@ -503,7 +524,7 @@ fn an_update_is_committed_once_the_new_helper_answers() {
 fn an_update_that_does_not_start_is_rolled_back() {
     let dir = tempfile::tempdir().unwrap();
     let c = cfg(dir.path());
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
+    let lib = c.nanosb_home.join(FW);
     let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
     let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
     let (sp, st, hooks) = (
@@ -533,6 +554,7 @@ fn a_fresh_install_that_does_not_start_counts_as_a_failure() {
         helper: dir.path().join("bundle/nanosb-runtime"),
         sidecar_dir: dir.path().join("bundle"),
         resources: dir.path().join("res"),
+        layout: crate::bundled::Layout::HOST,
     };
     let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
     let (sp, st, hooks) = (
@@ -542,7 +564,7 @@ fn a_fresh_install_that_does_not_start_counts_as_a_failure() {
     );
     sp.then(Next::Fail("Error: bad build"));
     assert_eq!(mon.check(&deps(&sp, &st, &hooks)), backoff_delay(1));
-    assert!(home.join("bin/nanosb-runtime").is_file(), "installed");
+    assert!(home.join("bin").join(HELPER).is_file(), "installed");
     assert!(
         hooks
             .notices
@@ -560,7 +582,7 @@ fn an_update_waits_while_sandboxes_run_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg(dir.path());
     c.running_sandboxes = |_| 1;
-    let lib = c.nanosb_home.join("libs/libkrunfw.5.dylib");
+    let lib = c.nanosb_home.join(FW);
     let bundle = bundle_and_old_install(dir.path(), &c.nanosb_home);
     let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
     let (sp, st, hooks) = (
@@ -601,6 +623,7 @@ fn repair_without_a_bundle_says_so() {
 /// Python process serving the socket) starts a "supervisor" in its own
 /// session, as `run_supervisor` does with `setsid`; stopping the helper
 /// signals only the helper's pid.
+#[cfg(unix)]
 #[test]
 fn supervisors_survive_a_helper_restart() {
     use crate::helper_stop::SignalStopper;
@@ -619,20 +642,35 @@ fn supervisors_survive_a_helper_restart() {
 import os, socket, subprocess, sys
 sock, pidfile = sys.argv[1], sys.argv[2]
 sup = subprocess.Popen(["sleep", "30"], start_new_session=True)
+s = socket.socket(socket.AF_UNIX); s.bind(sock); s.listen(8)
+# Written once the socket listens: the test waits for this file.
 with open(pidfile + ".tmp", "w") as f: f.write(str(sup.pid))
 os.rename(pidfile + ".tmp", pidfile)
-s = socket.socket(socket.AF_UNIX); s.bind(sock); s.listen(8)
+# Keeps each connection open, like a real helper: one closed at once
+# leaves the caller no peer to ask for its pid (ENOTCONN).
+conns = []
 while True:
-    c, _ = s.accept(); c.close()
+    c, _ = s.accept(); conns.append(c)
 "#;
-    let mut helper = std::process::Command::new("python3")
-        .args(["-c", script])
-        .arg(&socket)
-        .arg(&pidfile)
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !(socket.exists() && pidfile.exists()) && Instant::now() < deadline {
+    // Everything this test starts is killed when it ends, passed or not.
+    let mut started = Started {
+        helper: Some(
+            std::process::Command::new("python3")
+                .args(["-c", script])
+                .arg(&socket)
+                .arg(&pidfile)
+                .spawn()
+                .unwrap(),
+        ),
+        sup: None,
+    };
+    // Up once the pidfile is there: written after the socket listens (a
+    // socket file alone may not listen yet).
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !pidfile.exists() {
+        let helper = started.helper.as_mut().unwrap();
+        assert!(helper.try_wait().unwrap().is_none(), "the fake helper died");
+        assert!(Instant::now() < deadline, "the fake helper never came up");
         std::thread::sleep(Duration::from_millis(20));
     }
     let sup: i32 = std::fs::read_to_string(&pidfile)
@@ -640,6 +678,8 @@ while True:
         .trim()
         .parse()
         .unwrap();
+    started.sup = Some(sup);
+    let helper = started.helper.as_mut().unwrap();
     assert_eq!(
         crate::helper_stop::peer_pid(&socket).unwrap(),
         helper.id() as i32
@@ -650,8 +690,28 @@ while True:
     assert!(!status.success(), "the helper was stopped: {status}");
     // SAFETY: kill(pid, 0) only checks the pid this test started.
     assert_eq!(unsafe { libc::kill(sup, 0) }, 0, "the supervisor survived");
-    // Clean up the process this test started.
-    unsafe { libc::kill(sup, libc::SIGKILL) };
+}
+
+/// The processes `supervisors_survive_a_helper_restart` started: the fake
+/// helper and its "supervisor", killed on drop (a failed assert included).
+#[cfg(unix)]
+struct Started {
+    helper: Option<std::process::Child>,
+    sup: Option<i32>,
+}
+
+#[cfg(unix)]
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(mut helper) = self.helper.take() {
+            let _ = helper.kill();
+            let _ = helper.wait();
+        }
+        if let Some(sup) = self.sup {
+            // SAFETY: kill(2) of the pid this test's helper started.
+            unsafe { libc::kill(sup, libc::SIGKILL) };
+        }
+    }
 }
 
 // ---- Quit policy (decision R1) ----
@@ -844,94 +904,106 @@ fn version_in_body(exe: &Path) -> Option<String> {
         .find_map(|l| l.strip_prefix("v=").map(str::to_string))
 }
 
+/// A Restart runtime while sandboxes run restarts the installed helper and
+/// leaves the update waiting; once none runs it installs and starts the
+/// new helper from `$NANOSB_HOME`.
 #[test]
-fn restart_during_a_deferred_update_installs_and_starts_from_nanosb_home() {
-    use std::os::unix::fs::PermissionsExt;
+fn restart_during_a_deferred_update_installs_once_no_sandbox_runs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(1);
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg(dir.path());
     c.version_of = version_in_body;
-    c.running_sandboxes = |_| 1;
+    c.running_sandboxes = |_| RUNNING.load(Ordering::SeqCst);
     let home = c.nanosb_home.clone();
     let helper_body = |v: &str| format!("#!/bin/sh\nv={v}\n");
     let put = |p: &Path, body: &str| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_executable(p);
     };
     let bundle = Bundle {
         helper: dir.path().join("app/nanosb-runtime"),
         sidecar_dir: dir.path().join("app"),
         resources: dir.path().join("res"),
+        layout: crate::bundled::Layout::HOST,
     };
     put(&bundle.helper, &helper_body("0.4.0"));
-    put(
-        &dir.path().join("res/libs/libkrunfw.5.dylib"),
-        "fw-new-bigger",
-    );
-    put(&home.join("bin/nanosb-runtime"), &helper_body("0.3.1"));
-    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
+    put(&dir.path().join("res").join(FW), "fw-new-bigger");
+    put(&home.join("bin").join(HELPER), &helper_body("0.3.1"));
+    put(&home.join(FW), "fw-old");
     let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
     let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
     let sp = FakeSpawner::default();
     let st = FakeStopper {
         outside: Mutex::new(Some(old)),
+        running: Some(Arc::clone(&sp.running)),
         ..FakeStopper::default()
     };
     let hooks = RecHooks::default();
     let d = deps(&sp, &st, &hooks);
     mon.check(&d);
     assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        std::fs::read_to_string(home.join(FW)).unwrap(),
         "fw-old",
         "deferred"
     );
     assert_eq!(sp.spawns(), 0);
 
+    // Sandboxes still run: the helper restarts, the update waits.
+    sp.then(Next::Start("0.3.1"));
+    let status = mon.restart(&d).unwrap();
+    assert_eq!(std::fs::read_to_string(home.join(FW)).unwrap(), "fw-old");
+    assert_eq!(status.runtime_version, "0.3.1");
+
+    RUNNING.store(0, Ordering::SeqCst);
     let status = mon.restart(&d).unwrap();
     assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        std::fs::read_to_string(home.join(FW)).unwrap(),
         "fw-new-bigger"
     );
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")],
+        &[home.join("bin").join(HELPER), home.join("bin").join(HELPER)],
         "started from NANOSB_HOME, not the app bundle"
     );
     assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
     // Committed once it answered: no `.prev`, no marker.
-    assert!(!bundled::prev_of(&home.join("libs/libkrunfw.5.dylib")).exists());
+    assert!(!bundled::prev_of(&home.join(FW)).exists());
     assert!(!home.join(bundled::INSTALL_MARKER).exists());
 }
 
 /// The deferred-update fixture: bundle 0.4.0 in `dir/app`, 0.3.1 installed
 /// in `home` with an older libkrunfw, versions read from the scripts.
 fn deferred_fixture(dir: &Path, c: &mut RuntimeCfg) -> Bundle {
-    use std::os::unix::fs::PermissionsExt;
     c.version_of = version_in_body;
     let home = c.nanosb_home.clone();
     let put = |p: &Path, body: &str| {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, body).unwrap();
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_executable(p);
     };
     let bundle = Bundle {
         helper: dir.join("app/nanosb-runtime"),
         sidecar_dir: dir.join("app"),
         resources: dir.join("res"),
+        layout: crate::bundled::Layout::HOST,
     };
     put(&bundle.helper, "#!/bin/sh\nv=0.4.0\n");
-    put(&dir.join("res/libs/libkrunfw.5.dylib"), "fw-new-bigger");
-    put(&home.join("bin/nanosb-runtime"), "#!/bin/sh\nv=0.3.1\n");
-    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
+    put(&dir.join("res").join(FW), "fw-new-bigger");
+    put(&home.join("bin").join(HELPER), "#!/bin/sh\nv=0.3.1\n");
+    put(&home.join(FW), "fw-old");
     bundle
 }
 
 #[test]
 fn a_restart_whose_install_fails_starts_the_installed_helper() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(1);
     let dir = tempfile::tempdir().unwrap();
     let mut c = cfg(dir.path());
     let bundle = deferred_fixture(dir.path(), &mut c);
-    c.running_sandboxes = |_| 1;
+    c.running_sandboxes = |_| RUNNING.load(Ordering::SeqCst);
     c.free_bytes = |_| Some(1024); // the disk is full
     let home = c.nanosb_home.clone();
     let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
@@ -945,15 +1017,16 @@ fn a_restart_whose_install_fails_starts_the_installed_helper() {
     let hooks = RecHooks::default();
     let d = deps(&sp, &st, &hooks);
     mon.check(&d); // deferred: sandboxes run
+    RUNNING.store(0, Ordering::SeqCst);
     let status = mon.restart(&d).unwrap();
     assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        std::fs::read_to_string(home.join(FW)).unwrap(),
         "fw-old",
         "nothing installed"
     );
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")],
+        &[home.join("bin").join(HELPER)],
         "the installed helper, beside the files it matches, not the bundled one"
     );
     assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
@@ -985,7 +1058,7 @@ fn a_launch_whose_install_fails_starts_the_installed_helper() {
     mon.check(&deps(&sp, &st, &hooks));
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
-        &[home.join("bin/nanosb-runtime")]
+        &[home.join("bin").join(HELPER)]
     );
     assert_eq!(mon.state(), RuntimeState::Running);
     // The bundled helper is newer, but an R2 replacement would start it
@@ -1014,7 +1087,7 @@ fn a_helper_that_dies_while_an_update_waits_restarts_from_nanosb_home() {
     // NANOSB_HOME, beside the files it matches.
     mon.check(&d);
     assert_eq!(
-        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        std::fs::read_to_string(home.join(FW)).unwrap(),
         "fw-old",
         "deferred"
     );
@@ -1023,10 +1096,7 @@ fn a_helper_that_dies_while_an_update_waits_restarts_from_nanosb_home() {
     mon.check(&d);
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
-        &[
-            home.join("bin/nanosb-runtime"),
-            home.join("bin/nanosb-runtime")
-        ],
+        &[home.join("bin").join(HELPER), home.join("bin").join(HELPER)],
         "never the bundled helper beside the older files"
     );
     assert_eq!(mon.state(), RuntimeState::Running);
@@ -1064,4 +1134,139 @@ fn info_counts_no_clients_when_nothing_serves_and_none_when_it_cannot_tell() {
     );
     sp.kill_all();
     assert_eq!(mon.info(&st, true).other_clients, Some(0), "nothing serves");
+}
+
+/// The machine checks are read once and their failures stop creates.
+#[test]
+fn failed_machine_checks_are_runtime_file_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    c.machine_problems = || {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        assert_eq!(
+            CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            0,
+            "read once"
+        );
+        vec![crate::preflight::Problem {
+            problem: "Windows Hypervisor Platform: not enabled.".into(),
+            fix: "Turn it on.".into(),
+        }]
+    };
+    let mon = RuntimeMonitor::new(c);
+    for _ in 0..2 {
+        let files = mon.files();
+        assert_eq!(files.problems[0].file, crate::preflight::MACHINE_FILE);
+        assert!(files.blocks(false).is_some());
+    }
+}
+
+/// A helper found running answers with the bundle's version, but it
+/// predates the install: its answer is not the new helper's. Another
+/// tool's helper is never stopped for it: the update is reported outdated,
+/// its `.prev` files stay, and it is committed only once a helper started
+/// after the install answers.
+#[test]
+fn a_helper_from_before_the_install_never_commits_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    let home = c.nanosb_home.clone();
+    // Another tool's helper, already reporting 0.4.0.
+    let other = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.4.0");
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let sp = FakeSpawner::default();
+    let st = FakeStopper {
+        running: Some(Arc::clone(&sp.running)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d);
+    assert_eq!(
+        std::fs::read_to_string(home.join(FW)).unwrap(),
+        "fw-new-bigger",
+        "installed under it"
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0, "never stopped");
+    assert_eq!(sp.spawns(), 0);
+    assert!(mon.update_pending());
+    assert!(mon.status().unwrap().outdated, "Restart runtime is offered");
+    assert!(bundled::prev_of(&home.join(FW)).exists(), ".prev kept");
+    assert!(hooks
+        .notices
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|n| n.starts_with("The runtime update is installed.")));
+    // Still pending at the next check.
+    mon.check(&d);
+    assert!(bundled::prev_of(&home.join(FW)).exists());
+    // The other tool's helper exits; the app starts the installed one.
+    drop(other);
+    mon.check(&d);
+    assert_eq!(sp.spawns(), 1);
+    assert!(!mon.update_pending());
+    assert!(!bundled::prev_of(&home.join(FW)).exists(), "committed");
+    assert!(!mon.status().unwrap().outdated);
+}
+
+/// The app's own idle helper that predates an install is restarted the R2
+/// way right after it (under the spawn lock, with no sandbox running), and
+/// the update is committed by the new helper's answer.
+#[test]
+fn the_apps_own_idle_helper_is_restarted_after_an_install() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(1);
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    c.running_sandboxes = |_| RUNNING.load(Ordering::SeqCst);
+    let home = c.nanosb_home.clone();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let sp = FakeSpawner::default();
+    // The app starts its own helper while the update waits; it reports
+    // the same version the update brings.
+    sp.then(Next::Start("0.4.0")).then(Next::Start("0.4.0"));
+    let st = FakeStopper {
+        running: Some(Arc::clone(&sp.running)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d);
+    assert_eq!(std::fs::read_to_string(home.join(FW)).unwrap(), "fw-old");
+    assert_eq!(sp.spawns(), 1);
+    RUNNING.store(0, Ordering::SeqCst);
+    mon.check(&d);
+    assert_eq!(
+        std::fs::read_to_string(home.join(FW)).unwrap(),
+        "fw-new-bigger"
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 1, "its own helper, once");
+    assert_eq!(sp.spawns(), 2, "the new one started at once");
+    assert!(!mon.update_pending());
+    assert!(!bundled::prev_of(&home.join(FW)).exists(), "committed");
+}
+
+/// `--self-check` mode: no running helper is ever replaced, not even an
+/// older one (R2 off).
+#[test]
+fn without_replace_running_an_older_helper_keeps_serving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
+    let mon = RuntimeMonitor::new(c)
+        .with_bundle(Some(bundle))
+        .with_replace_running(false);
+    let sp = FakeSpawner::default();
+    let st = FakeStopper::default();
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+    assert_eq!(sp.spawns(), 0);
+    assert_eq!(mon.status().unwrap().runtime_version, "0.3.1");
+    assert!(mon.update_pending());
+    drop(old);
 }

@@ -845,8 +845,14 @@ pub struct McpImportLocation {
 }
 
 /// The other tools' MCP configs found under `home_dir` (and `project`'s
-/// `.mcp.json`).
-pub fn import_locations(home_dir: &Path, project: Option<&Path>) -> Vec<McpImportLocation> {
+/// `.mcp.json`). `app_data` (Windows `%APPDATA%`) adds Claude Desktop's
+/// `Claude\claude_desktop_config.json` there; Cursor and Codex sit under
+/// the home folder (`%USERPROFILE%`) on Windows too.
+pub fn import_locations(
+    home_dir: &Path,
+    app_data: Option<&Path>,
+    project: Option<&Path>,
+) -> Vec<McpImportLocation> {
     let mut list: Vec<(&str, PathBuf)> = vec![
         (
             "Claude Desktop",
@@ -856,9 +862,19 @@ pub fn import_locations(home_dir: &Path, project: Option<&Path>) -> Vec<McpImpor
             "Claude Desktop",
             home_dir.join(".config/Claude/claude_desktop_config.json"),
         ),
-        ("Cursor", home_dir.join(".cursor/mcp.json")),
-        ("Codex", home_dir.join(".codex/config.toml")),
+        // Joined per component: one separator style in the path shown.
+        ("Cursor", home_dir.join(".cursor").join("mcp.json")),
+        ("Codex", home_dir.join(".codex").join("config.toml")),
     ];
+    if let Some(dir) = app_data {
+        list.insert(
+            0,
+            (
+                "Claude Desktop",
+                dir.join("Claude").join("claude_desktop_config.json"),
+            ),
+        );
+    }
     if let Some(p) = project {
         list.insert(0, ("Project .mcp.json", p.join(".mcp.json")));
     }

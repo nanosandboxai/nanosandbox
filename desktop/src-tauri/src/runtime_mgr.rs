@@ -80,6 +80,9 @@ pub struct RuntimeCfg {
     /// Free bytes on the filesystem holding a path ([`preflight::free_bytes`];
     /// `None`: unknown), checked before installing the bundled runtime; a seam for tests.
     pub free_bytes: fn(&Path) -> Option<u64>,
+    /// The machine prerequisites that fail (Windows: the `nanosb doctor`
+    /// machine checks; none elsewhere), checked once; a seam for tests.
+    pub machine_problems: fn() -> Vec<preflight::Problem>,
 }
 
 /// What [`ensure_progress`] reports while it works (the runtime state).
@@ -168,8 +171,17 @@ impl SpawnedHelper {
     }
 }
 
-/// The helper executable name (Tauri `externalBin` / installed name).
+/// The helper's name (Tauri `externalBin` / installed name, and the first
+/// word of its `--version` line).
 pub const RUNTIME_BIN_NAME: &str = "nanosb-runtime";
+/// The helper's file name: [`RUNTIME_BIN_NAME`] plus the platform's
+/// executable suffix (`nanosb-runtime.exe` on Windows).
+#[cfg(windows)]
+pub const RUNTIME_EXE: &str = "nanosb-runtime.exe";
+/// The helper's file name: [`RUNTIME_BIN_NAME`] plus the platform's
+/// executable suffix (`nanosb-runtime.exe` on Windows).
+#[cfg(not(windows))]
+pub const RUNTIME_EXE: &str = RUNTIME_BIN_NAME;
 
 /// Lowest protocol version this app speaks (inclusive).
 pub const PROTOCOL_MIN: &str = "1.0.0";
@@ -189,7 +201,14 @@ pub const SPAWN_LOCK_FILE: &str = "helper.spawn.lock";
 impl RuntimeCfg {
     /// The real configuration: `$NANOSB_HOME/helper.sock`, `NANOSB_RUNTIME_BIN`,
     /// `PATH`, and the app's bundled helper (`bundled`, if resolved).
+    ///
+    /// Windows: the bundled helper is never started from the app's folder.
+    /// The runtime loads `krun.dll`, `libkrunfw.dll` and `krun-init` from
+    /// its own folder (or `NANOSB_DEPS_DIR`) and `gvproxy.exe` beside them,
+    /// and the app's folder holds none of them (they are resources), so it
+    /// runs only once installed into `$NANOSB_HOME\bin` ([`crate::bundled`]).
     pub fn from_env(bundled: Option<PathBuf>) -> Self {
+        let bundled = if cfg!(windows) { None } else { bundled };
         let nanosb_home = nanosb_host::supervisor::nanosb_home();
         Self {
             helper_socket: nanosb_home.join(nanosb_protocol::HELPER_SOCKET_FILE),
@@ -205,8 +224,15 @@ impl RuntimeCfg {
             preflight: real_preflight,
             running_sandboxes,
             free_bytes: preflight::free_bytes,
+            machine_problems: real_machine_problems,
         }
     }
+}
+
+/// [`preflight::Host::machine_problems`] on the real host.
+fn real_machine_problems() -> Vec<preflight::Problem> {
+    use preflight::Host;
+    preflight::RealHost.machine_problems()
 }
 
 /// [`preflight::run`] on the real host.
@@ -233,7 +259,7 @@ pub fn running_sandboxes(nanosb_home: &Path) -> usize {
 /// bundling), so resolution falls through to `RuntimeUnavailable`.
 pub fn bundled_runtime_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let cand = exe.parent()?.join(RUNTIME_BIN_NAME);
+    let cand = exe.parent()?.join(RUNTIME_EXE);
     is_executable(&cand).then_some(cand)
 }
 
@@ -277,6 +303,7 @@ pub fn ensure_progress(
     spawner: &dyn Spawner,
     progress: &dyn Progress,
 ) -> Result<RuntimeStatus, StartFailure> {
+    #[cfg(unix)]
     if let Some(e) = helper_diag::socket_path_error(&cfg.helper_socket, helper_diag::SUN_PATH_LEN) {
         return Err(StartFailure::fixed(e));
     }
@@ -291,7 +318,7 @@ pub fn ensure_progress(
             "no helper is listening on {} and {RUNTIME_BIN_NAME} was not found \
              (checked NANOSB_RUNTIME_BIN, {}, PATH, and the app bundle)",
             cfg.helper_socket.display(),
-            cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME).display()
+            cfg.nanosb_home.join("bin").join(RUNTIME_EXE).display()
         ))));
     };
 
@@ -498,13 +525,13 @@ fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
         return Some((env, RuntimeSource::SpawnedInstalled));
     }
     let bundled = cfg.bundled.clone().filter(|p| is_executable(p));
-    let installed = std::iter::once(cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME))
+    let installed = std::iter::once(cfg.nanosb_home.join("bin").join(RUNTIME_EXE))
         .chain(
             cfg.path_env
                 .iter()
                 .flat_map(std::env::split_paths)
                 .filter(|d| !d.as_os_str().is_empty())
-                .map(|d| d.join(RUNTIME_BIN_NAME)),
+                .map(|d| d.join(RUNTIME_EXE)),
         )
         .find(|p| is_executable(p));
     match (installed, bundled) {
@@ -523,9 +550,20 @@ fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
     }
 }
 
+/// How long `<exe> --version` may take ([`helper_version_of`]). Windows
+/// gets longer: the first run of a freshly installed exe is often held up
+/// by an anti-malware scan.
+pub const VERSION_TIMEOUT: Duration = if cfg!(windows) {
+    Duration::from_secs(15)
+} else {
+    Duration::from_secs(2)
+};
+
 /// `<exe> --version` → the version it prints (`nanosb-runtime 0.3.1`), with
-/// a short timeout. `None` when it fails, prints nothing usable or hangs: a
-/// 0.3.0 helper exits 2 ("unknown command") without serving.
+/// a timeout ([`VERSION_TIMEOUT`]). `None` when it fails, prints nothing
+/// usable or hangs: a 0.3.0 helper exits 2 ("unknown command") without
+/// serving. Only a finished run is cached: a run cut off by the timeout is
+/// tried again next time.
 pub fn helper_version_of(exe: &Path) -> Option<String> {
     use std::collections::HashMap;
     use std::time::SystemTime;
@@ -542,7 +580,10 @@ pub fn helper_version_of(exe: &Path) -> Option<String> {
     {
         return hit.clone();
     }
-    let v = run_version(exe);
+    let v = match run_version(exe, VERSION_TIMEOUT) {
+        Ran::Finished(v) => v,
+        Ran::TimedOut => return None,
+    };
     CACHE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -551,16 +592,36 @@ pub fn helper_version_of(exe: &Path) -> Option<String> {
     v
 }
 
-fn run_version(exe: &Path) -> Option<String> {
+/// The outcome of [`run_version`].
+#[derive(Debug, PartialEq, Eq)]
+enum Ran {
+    /// It ran to the end (`None`: no version, failed or could not start).
+    Finished(Option<String>),
+    /// Killed at the timeout: unknown for now, not cached.
+    TimedOut,
+}
+
+fn run_version(exe: &Path, timeout: Duration) -> Ran {
+    Ran::Finished(match run_version_inner(exe, timeout) {
+        Err(()) => return Ran::TimedOut,
+        Ok(v) => v,
+    })
+}
+
+fn run_version_inner(exe: &Path, timeout: Duration) -> Result<Option<String>, ()> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(exe)
-        .arg("--version")
+    let mut cmd = Command::new(exe);
+    cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        .stderr(Stdio::null());
+    // Windows: no console window for the console program (a no-op elsewhere).
+    nanosb_platform::process::command_no_window(&mut cmd);
+    nanosb_platform::process::no_inherited_fds(&mut cmd);
+    let Ok(mut child) = cmd.spawn() else {
+        return Ok(None);
+    };
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -570,15 +631,17 @@ fn run_version(exe: &Path) -> Option<String> {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(());
             }
         }
     }
-    let out = child.wait_with_output().ok()?;
+    let Ok(out) = child.wait_with_output() else {
+        return Ok(None);
+    };
     if !out.status.success() {
-        return None;
+        return Ok(None);
     }
-    parse_version_line(&String::from_utf8_lossy(&out.stdout))
+    Ok(parse_version_line(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// `nanosb-runtime 0.3.1` → `0.3.1`.
@@ -587,6 +650,13 @@ fn parse_version_line(out: &str) -> Option<String> {
     (!v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit())).then(|| v.to_string())
 }
 
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    // No exec bit: a regular file under the executable's name is one.
+    std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
@@ -594,14 +664,15 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Spawns `exe serve --socket <socket>` in a new session (`setsid`) so the
-/// helper outlives the app and is not hit by the app's terminal signals. Its
-/// stderr is appended to `log` (a file, never a pipe: see [`helper_diag`]).
+/// Spawns `exe serve --socket <socket>` in a new session (`setsid`; on
+/// Windows `nanosb_platform::process::configure_detached`: no console, out of
+/// the app's job) so the helper outlives the app and is not hit by the app's
+/// terminal signals. Its stderr is appended to `log` (a file, never a pipe:
+/// see [`helper_diag`]).
 pub struct DetachedSpawner;
 
 impl Spawner for DetachedSpawner {
     fn spawn(&self, exe: &Path, socket: &Path, log: &Path) -> io::Result<SpawnedHelper> {
-        use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
         let mut cmd = Command::new(exe);
@@ -611,16 +682,11 @@ impl Spawner for DetachedSpawner {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(helper_diag::open_log(log)?);
-        // SAFETY: `setsid` is async-signal-safe and touches no Rust state, so
-        // it is sound to call between fork and exec.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        detach(&mut cmd);
+        // The helper outlives the app: it must hold none of the app's
+        // descriptors (e.g. the MCP sign-in proxy's listener, whose port
+        // would stay taken at the next launch).
+        nanosb_platform::process::no_inherited_fds(&mut cmd);
         let mut child = cmd.spawn()?;
         // `setsid` in the child, no fork after it: this pid is the helper's.
         let spawned = match i32::try_from(child.id()) {
@@ -640,6 +706,29 @@ impl Spawner for DetachedSpawner {
         });
         Ok(spawned)
     }
+}
+
+/// Start `cmd` in its own session (`setsid` between fork and exec).
+#[cfg(unix)]
+fn detach(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is async-signal-safe and touches no Rust state, so
+    // it is sound to call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Start `cmd` detached: no console window, its own process group, out of
+/// the app's job where the job allows it.
+#[cfg(windows)]
+fn detach(cmd: &mut std::process::Command) {
+    nanosb_platform::process::configure_detached(cmd);
 }
 
 #[cfg(test)]

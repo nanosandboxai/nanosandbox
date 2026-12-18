@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use crate::tools::git as host_git;
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::{has_real_git_dir, host_git};
+use nanosb_host::gitcmd::has_real_git_dir;
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -1630,14 +1631,20 @@ pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
             return None;
         }
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
+    // The guest can swap a component for a link after the check above: the
+    // open itself refuses a link (`O_NOFOLLOW`; on Windows any link,
+    // junction or other name surrogate, `open_nofollow`).
     #[cfg(unix)]
-    {
+    let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    let file = opts.open(&at).ok()?;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&at)
+            .ok()?
+    };
+    #[cfg(windows)]
+    let file = nanosb_platform::fs::open_nofollow(&at).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > UNTRACKED_MAX_BYTES {
         return None;
@@ -3000,6 +3007,28 @@ mod tests {
         }
     }
 
+    /// Windows: a junction (a folder link, no privilege needed) in the path
+    /// or a file symlink is never followed out of the clone.
+    #[cfg(windows)]
+    #[test]
+    fn untracked_preview_never_follows_links_on_windows() {
+        use crate::test_links::{file_link, junction};
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), "s3cret").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        junction(outside.path(), &dir.path().join("escape"));
+        assert_eq!(read_untracked(dir.path(), "escape/secret.txt"), None);
+        assert_eq!(read_untracked(dir.path(), "escape"), None);
+        if file_link(&outside.path().join("secret.txt"), &dir.path().join("link")) {
+            assert_eq!(read_untracked(dir.path(), "link"), None);
+        }
+        std::fs::write(dir.path().join("plain.txt"), "ok").unwrap();
+        assert_eq!(
+            read_untracked(dir.path(), "plain.txt").as_deref(),
+            Some("ok")
+        );
+    }
+
     #[test]
     fn porcelain_statuses_are_normalized() {
         let out = [
@@ -3112,16 +3141,19 @@ mod tests {
         std::fs::write(clone.join("newdir/a"), "a").unwrap();
         let d = file_diff(&ws, id, "newdir/").unwrap();
         assert!(d.folder && !d.binary && d.lines.is_empty(), "{d:?}");
-        std::fs::write(clone.join("é \"q\".txt"), "one\ntwo\n").unwrap();
+        // (`"` can't be in a Windows file name; `é` alone is quoted too.)
+        let quoted = if cfg!(windows) {
+            "é q.txt"
+        } else {
+            "é \"q\".txt"
+        };
+        std::fs::write(clone.join(quoted), "one\ntwo\n").unwrap();
         let files = changed_files(&ws, id).unwrap();
-        let f = files.iter().find(|f| f.path == "é \"q\".txt").unwrap();
+        let f = files.iter().find(|f| f.path == quoted).unwrap();
         assert_eq!((f.added, f.removed), (Some(2), Some(0)));
-        assert_eq!(
-            file_diff(&ws, id, "é \"q\".txt").unwrap().lines,
-            ["+one", "+two"]
-        );
+        assert_eq!(file_diff(&ws, id, quoted).unwrap().lines, ["+one", "+two"]);
         std::fs::remove_dir_all(clone.join("newdir")).unwrap();
-        std::fs::remove_file(clone.join("é \"q\".txt")).unwrap();
+        std::fs::remove_file(clone.join(quoted)).unwrap();
         // Only a listed path is read: nothing outside the clone, nothing unchanged.
         assert_eq!(
             file_diff(&ws, id, "../../etc/passwd").unwrap_err().code,

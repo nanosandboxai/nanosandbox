@@ -525,6 +525,7 @@ mod tests {
             preflight: |_, _| crate::preflight::Report::default(),
             running_sandboxes: |_| 0,
             free_bytes: |_| None,
+            machine_problems: Vec::new,
         });
         assert!(monitor.status().is_none(), "never refreshed");
         assert!(monitor.refresh(|_| {}).is_err());

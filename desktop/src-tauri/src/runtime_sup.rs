@@ -186,6 +186,8 @@ struct Sup {
     /// or keeps the installed one (kept). Start the helper installed there,
     /// which matches the files beside it, not the bundled one.
     bundle_not_installed: bool,
+    /// The failed machine checks ([`RuntimeCfg::machine_problems`]), once read.
+    machine: Option<Vec<preflight::Problem>>,
     /// Notices already shown (each once per launch).
     shown: HashSet<String>,
     /// The helper this app started, if it still serves (pid checked on use).
@@ -211,6 +213,10 @@ pub struct RuntimeMonitor {
     ops: Mutex<()>,
     /// The other-clients count, reused for [`CLIENTS_CACHE`].
     clients: Mutex<Option<ClientsSeen>>,
+    /// Replace a running helper after an install or when it is older
+    /// (decision R2; off for `--self-check`, which never stops a helper it
+    /// did not start).
+    replace_running: bool,
 }
 
 impl RuntimeMonitor {
@@ -228,6 +234,7 @@ impl RuntimeMonitor {
                 install_due: true,
                 pending: None,
                 bundle_not_installed: false,
+                machine: None,
                 shown: HashSet::new(),
                 owned: None,
                 spawned_pid: None,
@@ -237,7 +244,28 @@ impl RuntimeMonitor {
             changed: Condvar::new(),
             ops: Mutex::new(()),
             clients: Mutex::new(None),
+            replace_running: true,
         }
+    }
+
+    /// Whether a check may stop a running helper to start the installed one
+    /// (R2: an older helper, or the app's own idle helper after an install).
+    /// `false` leaves every running helper alone (`--self-check`).
+    pub fn with_replace_running(mut self, on: bool) -> Self {
+        self.replace_running = on;
+        self
+    }
+
+    /// An installed update waits for its first start (the helper serving
+    /// now predates it; its `.prev` files are kept).
+    pub fn update_pending(&self) -> bool {
+        self.sup().pending.is_some()
+    }
+
+    /// The pid of the helper this app started, if it still serves.
+    pub fn owned_pid(&self, stopper: &dyn Stopper) -> Option<i32> {
+        let owned = self.sup().owned?;
+        (stopper.serving_pid(&self.cfg.helper_socket) == Some(owned.pid)).then_some(owned.pid)
     }
 
     /// The runtime bundled with the app (installed / updated at launch).
@@ -248,6 +276,11 @@ impl RuntimeMonitor {
 
     pub fn cfg(&self) -> &RuntimeCfg {
         &self.cfg
+    }
+
+    /// The runtime bundled with the app, if this build has one.
+    pub fn bundle(&self) -> Option<&Bundle> {
+        self.bundle.as_ref()
     }
 
     fn sup(&self) -> MutexGuard<'_, Sup> {
@@ -428,7 +461,7 @@ impl RuntimeMonitor {
             return HEALTH_INTERVAL;
         }
         if self.sup().install_due {
-            self.install(Mode::Update, deps.hooks);
+            self.install(Mode::Update, deps);
         }
         let result = self.start(deps);
         let next = self.settle(result, deps);
@@ -461,7 +494,7 @@ impl RuntimeMonitor {
         // ahead, from the helper installed beside the files it left
         // ([`RuntimeMonitor::start_cfg`]); the update stays pending.
         if self.bundle.is_some() {
-            self.install(Mode::Restart, deps.hooks);
+            self.install(Mode::Restart, deps);
         }
         let result = match deps.stopper.stop(&self.cfg.helper_socket) {
             Ok(()) => self.start(deps),
@@ -487,7 +520,7 @@ impl RuntimeMonitor {
                 "this build has no bundled runtime to repair from; reinstall Nanosandbox",
             ));
         }
-        if let Some(e) = self.install(Mode::Repair, deps.hooks) {
+        if let Some(e) = self.install(Mode::Repair, deps) {
             return Err(e);
         }
         self.restart_locked(deps)
@@ -545,7 +578,7 @@ impl RuntimeMonitor {
                     .cfg
                     .nanosb_home
                     .join("bin")
-                    .join(runtime_mgr::RUNTIME_BIN_NAME);
+                    .join(runtime_mgr::RUNTIME_EXE);
                 exe.is_file().then(|| (self.cfg.version_of)(&exe)).flatten()
             },
             bundled_version: self
@@ -559,7 +592,13 @@ impl RuntimeMonitor {
     /// them ([`preflight::runtime_files`]): checked at any time, whether the
     /// app started the helper or reuses one. Never stops the helper.
     pub fn files(&self) -> preflight::RuntimeFiles {
-        let search = preflight::Search::real(self.cfg.path_env.as_deref());
+        let mut search = preflight::Search::real(self.cfg.path_env.as_deref());
+        // Windows: the runtime loads its files from its own folder.
+        search.helper_dir = self
+            .status()
+            .and_then(|s| s.runtime_exe)
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+            .filter(|d| !d.as_os_str().is_empty());
         let mut files =
             preflight::runtime_files(&self.cfg.nanosb_home, &search, self.bundle.is_some());
         // The program the host runs as each sandbox's supervisor.
@@ -569,6 +608,32 @@ impl RuntimeMonitor {
             .and_then(|exe| preflight::runtime_program_problem(&exe))
         {
             files.problems.insert(0, p);
+        }
+        // The machine checks (Windows), run once per app run.
+        let cached = self.sup().machine.clone();
+        let machine = match cached {
+            Some(m) => m,
+            None => {
+                let m = (self.cfg.machine_problems)();
+                self.sup().machine = Some(m.clone());
+                m
+            }
+        };
+        preflight::add_machine_problems(&mut files, &machine);
+        // A mix of two installed sets on disk (an install cut short by a
+        // runtime from before the swap lock, a partial manual copy).
+        if self.bundle.is_some() {
+            if let Some(reason) = bundled::set_problem(&self.cfg.nanosb_home) {
+                files.problems.insert(
+                    0,
+                    preflight::RuntimeFileProblem {
+                        file: "runtime set".into(),
+                        reason,
+                        interactive_only: false,
+                        warning: false,
+                    },
+                );
+            }
         }
         files
     }
@@ -632,7 +697,8 @@ impl RuntimeMonitor {
 
     /// Install / update / repair from the bundle. Returns the error of a
     /// failed copy (also shown as a notice).
-    fn install(&self, mode: Mode, hooks: &dyn Hooks) -> Option<ApiError> {
+    fn install(&self, mode: Mode, deps: &Deps<'_>) -> Option<ApiError> {
+        let hooks = deps.hooks;
         let Some(bundle) = self.bundle.as_ref() else {
             // No bundle to finish an interrupted install with: undo it.
             self.sup().install_due = false;
@@ -704,6 +770,14 @@ impl RuntimeMonitor {
                 self.notice_once(reason, hooks);
                 None
             }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                // Another process installs right now: try again at the
+                // next check, meanwhile start the helper installed there.
+                sup.install_due = true;
+                drop(sup);
+                eprintln!("nanosb-desktop: {e}; trying again at the next check");
+                None
+            }
             Err(e) => {
                 drop(sup);
                 let v = (self.cfg.version_of)(&bundle.helper)
@@ -733,7 +807,7 @@ impl RuntimeMonitor {
             .cfg
             .nanosb_home
             .join("bin")
-            .join(runtime_mgr::RUNTIME_BIN_NAME);
+            .join(runtime_mgr::RUNTIME_EXE);
         if self.cfg.bundled.is_some() && self.sup().bundle_not_installed && installed.is_file() {
             let mut cfg = self.cfg.clone();
             cfg.bundled = None;
@@ -743,32 +817,63 @@ impl RuntimeMonitor {
         }
     }
 
-    /// Ensure a helper answers; replace an older one while nothing runs.
+    /// Ensure a helper answers; replace an older one, or the app's own
+    /// helper that predates an install, while nothing runs (R2).
+    ///
+    /// A helper found running while an install waits for its first start
+    /// (`pending`) predates the new files. Only this app's own helper is
+    /// restarted for it (the socket's pid is the one the app spawned, no
+    /// sandbox runs, counted again under the spawn lock); a helper another
+    /// client started keeps serving, reported as outdated (Restart runtime
+    /// asks first), and the `.prev` files are kept until a new helper
+    /// answers.
     fn start(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, runtime_mgr::StartFailure> {
         let progress = StartProgress {
             mon: self,
             hooks: deps.hooks,
         };
         let cfg = self.start_cfg();
-        let status = runtime_mgr::ensure_progress(&cfg, deps.spawner, &progress)?;
+        let mut status = runtime_mgr::ensure_progress(&cfg, deps.spawner, &progress)?;
         if status.source != RuntimeSource::Running || !status.compatible {
             return Ok(status);
         }
-        let Some((_, newer)) = runtime_mgr::newer_runtime(&cfg, &status.runtime_version) else {
+        let pending = self.sup().pending.is_some();
+        let newer = runtime_mgr::newer_runtime(&cfg, &status.runtime_version).map(|(_, v)| v);
+        let own = || {
+            self.sup()
+                .owned
+                .is_some_and(|o| deps.stopper.serving_pid(&self.cfg.helper_socket) == Some(o.pid))
+        };
+        let why = match (&newer, pending) {
+            _ if !self.replace_running => None,
+            (Some(v), _) => Some(format!("with {v}")),
+            (None, true) if own() => Some("with the update just installed".to_string()),
+            _ => None,
+        };
+        let Some(why) = why else {
+            if pending {
+                // The update waits for this helper to restart.
+                status.outdated = true;
+                self.notice_once(
+                    "The runtime update is installed. It takes effect when the runtime restarts (Restart runtime); the runtime in use was started by another tool or is busy.".into(),
+                    deps.hooks,
+                );
+            }
             return Ok(status);
         };
         let home = &self.cfg.nanosb_home;
         if (self.cfg.running_sandboxes)(home) > 0 {
             // R2: keep it; the UI offers Restart runtime (status.outdated).
+            status.outdated |= pending;
             return Ok(status);
         }
         // Narrow the race with another front end: hold the spawn lock (no
-        // other app instance, TUI or SDK spawns a helper meanwhile) and count
-        // again right before signalling. What remains: a create already
-        // in flight through the old helper between that count and the
-        // signal; its supervisor still starts (it runs in its own session),
-        // only the create's reply is lost. The lock is released before the
-        // start, which takes it again (flock is per open file).
+        // other app instance spawns a helper meanwhile) and count again
+        // right before signalling. What remains: a create already in flight
+        // through the old helper between that count and the signal; its
+        // supervisor still starts (it runs in its own session), only the
+        // create's reply is lost. The lock is released before the start,
+        // which takes it again (flock is per open file).
         {
             let lock_path = home.join(runtime_mgr::SPAWN_LOCK_FILE);
             let _lock = match nanosb_host::lock::lock_exclusive(&lock_path) {
@@ -779,10 +884,11 @@ impl RuntimeMonitor {
                 }
             };
             if (self.cfg.running_sandboxes)(home) > 0 {
+                status.outdated |= pending;
                 return Ok(status);
             }
             eprintln!(
-                "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
+                "nanosb-desktop: replacing runtime helper {} {why} (no sandbox running)",
                 status.runtime_version
             );
             if let Err(e) = deps.stopper.stop(&self.cfg.helper_socket) {
@@ -821,13 +927,17 @@ impl RuntimeMonitor {
                     let theirs = done.version.as_deref();
                     let same = theirs
                         .is_none_or(|v| !runtime_mgr::is_outdated(&status.runtime_version, v));
-                    if same {
+                    // Only a helper this check started (after the install,
+                    // from the new files) proves the update: one found
+                    // running predates it, whatever its version says.
+                    let fresh = status.source != RuntimeSource::Running;
+                    if same && fresh {
                         if let Err(e) = done.commit() {
                             eprintln!("nanosb-desktop: cannot remove the previous runtime: {e}");
                         }
                     } else {
-                        // The older helper still serves (sandboxes started
-                        // meanwhile): keep `.prev` until the new one answers.
+                        // A helper from before the install still serves:
+                        // keep `.prev` until a new one answers.
                         self.sup().pending = Some(done);
                     }
                 }

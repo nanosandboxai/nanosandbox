@@ -80,6 +80,73 @@ pub fn desktop_dir(home: &Path) -> PathBuf {
     home.join("desktop")
 }
 
+/// What to say when the app's data folder `dir` is a link.
+pub fn linked_desktop_message(dir: &Path) -> String {
+    format!(
+        "{} is a link. The app keeps its data only in a real folder: replace the link with the folder it points to (move that folder to {}), or point NANOSB_HOME at a folder whose `desktop` folder is a real folder.",
+        dir.display(),
+        dir.display()
+    )
+}
+
+/// Refuse the app's data folder `dir` (`$NANOSB_HOME/desktop`) when it is a
+/// link (a symlink, or a junction on Windows): nothing is read, written,
+/// restricted or created through it. A `$NANOSB_HOME` that is a link is
+/// fine; only `desktop` itself must be a real folder (or not exist yet).
+pub fn check_desktop_dir(dir: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            linked_desktop_message(dir),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `$NANOSB_HOME` as the stores see it (a test on this thread may set its
+/// own, [`with_data_home`]).
+fn data_home() -> PathBuf {
+    #[cfg(test)]
+    if let Some(home) = TEST_DATA_HOME.with(|h| h.borrow().clone()) {
+        return home;
+    }
+    nanosb_host::supervisor::nanosb_home()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: run `f` with `home` as `$NANOSB_HOME` for [`refuse_linked_desktop`]
+/// on this thread only.
+#[cfg(test)]
+pub(crate) fn with_data_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+    TEST_DATA_HOME.with(|h| *h.borrow_mut() = Some(home.to_path_buf()));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_DATA_HOME.with(|h| *h.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    f()
+}
+
+/// [`check_desktop_dir`] for a store file: when `file` is inside this app's
+/// data folder (`$NANOSB_HOME/desktop`, by its path), that folder must not
+/// be a link. Every store that reads or writes a file under it calls this
+/// first; a file anywhere else is not checked.
+pub fn refuse_linked_desktop(file: &Path) -> std::io::Result<()> {
+    let desktop = desktop_dir(&data_home());
+    if file.starts_with(&desktop) {
+        check_desktop_dir(&desktop)
+    } else {
+        Ok(())
+    }
+}
+
 // ── The file ──────────────────────────────────────────────────────────────
 
 /// `workspace.json`: panes in creation order and the layout state.
@@ -148,7 +215,6 @@ impl CreationFingerprint {
     /// cannot be read (not a real directory, no birth/change time, no
     /// readable `state.json`).
     pub fn of(dir: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
         let meta = std::fs::symlink_metadata(dir).ok()?;
         if !meta.is_dir() {
             return None;
@@ -161,17 +227,49 @@ impl CreationFingerprint {
                     i64::from(d.subsec_nanos()),
                 )
             }
-            Err(_) => (meta.ctime(), meta.ctime_nsec()),
+            Err(_) => change_time(&meta)?,
         };
         let state = nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf())
             .read_state()?;
         Some(Self {
-            ino: meta.ino(),
+            ino: inode(dir, &meta)?,
             born_secs,
             born_nanos,
             started_at: state.started_at,
         })
     }
+}
+
+/// The inode change time (Unix).
+#[cfg(unix)]
+fn change_time(meta: &std::fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.ctime(), meta.ctime_nsec()))
+}
+
+/// Windows: NTFS always has a birth time, so this is never reached; no
+/// change time stands in for it.
+#[cfg(windows)]
+fn change_time(_meta: &std::fs::Metadata) -> Option<(i64, i64)> {
+    None
+}
+
+/// The directory's inode (Unix).
+#[cfg(unix)]
+fn inode(_dir: &Path, meta: &std::fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.ino())
+}
+
+/// Windows: the folder's file id (`nanosb_platform::fs::path_file_id`,
+/// `FileIdInfo`), its 128 bits folded into 64 (NTFS ids fit in the low 64;
+/// ReFS ids use all 128). `None` when it cannot be read.
+#[cfg(windows)]
+fn inode(dir: &Path, _meta: &std::fs::Metadata) -> Option<u64> {
+    let (_volume, id) = nanosb_platform::fs::path_file_id(dir).ok()?;
+    let lo = u64::from_le_bytes(id[..8].try_into().ok()?);
+    let hi = u64::from_le_bytes(id[8..].try_into().ok()?);
+    Some(lo ^ hi)
 }
 
 impl Default for PersistedWorkspace {
@@ -383,11 +481,15 @@ fn set_aside(file: &Path, why: &str) -> String {
 /// Read `workspace.json`. Missing → empty. Corrupt, or a `version` other than
 /// [`SCHEMA_VERSION`] (a newer app wrote it) → moved to `.bak`, start empty.
 pub fn load(file: &Path) -> Loaded {
-    let _lock = lock_file(file);
     let empty = |warning| Loaded {
         workspace: PersistedWorkspace::default(),
         warning,
     };
+    // A linked data folder is never read through (nor locked).
+    if let Err(e) = refuse_linked_desktop(file) {
+        return empty(Some(e.to_string()));
+    }
+    let _lock = lock_file(file);
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(None),
@@ -431,24 +533,19 @@ fn dedupe(mut ws: PersistedWorkspace) -> PersistedWorkspace {
 /// Write `ws` to `file` atomically: a tmp file in the same directory, fsync,
 /// rename, then fsync the directory.
 pub fn write_atomic(file: &Path, ws: &PersistedWorkspace) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    crate::persist::refuse_linked_desktop(file)?;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let _lock = lock_file(file);
     let json = serde_json::to_vec_pretty(ws)?;
     let tmp = dir.join(format!(".{WORKSPACE_FILE}.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = crate::fsio::create_private(&tmp)?;
         f.write_all(&json)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, file)?;
+        crate::fsio::rename_into_place(&tmp, file)?;
         // Make the rename itself durable.
-        std::fs::File::open(dir)?.sync_all()
+        crate::fsio::sync_dir(dir)
     })();
     if result.is_err() {
         // Best effort: the original error is what matters.
@@ -1438,5 +1535,118 @@ mod tests {
         assert_eq!(read_recent_projects(&file), vec![PathBuf::from("/c")]);
         std::fs::write(&file, "garbage").unwrap();
         assert!(read_recent_projects(&file).is_empty());
+    }
+
+    /// The fingerprint's file identity is real on every platform (Windows:
+    /// the folder's file id, not 0): stable for one folder, different for
+    /// another with the same birth second and `started_at`, also in a path
+    /// with spaces, non-ASCII and over 260 characters.
+    #[test]
+    fn a_fingerprint_names_its_folder_by_file_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let mut base = root.path().join("a b é");
+        while base.as_os_str().len() < 270 {
+            base.push("long folder name");
+        }
+        let make = |name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("state.json"),
+                r#"{"sandbox_name":"x","state":"stopped","pid":null,"exit_code":0,"started_at":"t0","config_hash":"h"}"#,
+            )
+            .unwrap();
+            dir
+        };
+        let (a, b) = (make("a"), make("b"));
+        let fa = CreationFingerprint::of(&a).unwrap();
+        let fb = CreationFingerprint::of(&b).unwrap();
+        assert_ne!(fa.ino, 0);
+        assert_ne!(fa.ino, fb.ino);
+        assert_eq!(CreationFingerprint::of(&a).unwrap(), fa);
+    }
+
+    /// P4: every store writer refuses a `desktop` folder that is a link
+    /// (Unix symlink, Windows junction), naming the fix, and writes nothing
+    /// through it; a real folder, a missing one and a sandbox's own files
+    /// are fine.
+    #[test]
+    fn every_store_refuses_a_linked_desktop_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home é");
+        std::fs::create_dir_all(&home).unwrap();
+        let target = root.path().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(WORKSPACE_FILE), "{}").unwrap();
+        let desktop = desktop_dir(&home);
+        with_data_home(&home, || {
+            assert!(refuse_linked_desktop(&desktop.join("settings.json")).is_ok());
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &desktop).unwrap();
+            #[cfg(windows)]
+            crate::test_links::junction(&target, &desktop);
+
+            let check = |r: std::io::Result<()>| {
+                let e = r.expect_err("refused");
+                assert!(e.to_string().contains("is a link"), "{e}");
+                assert!(e.to_string().contains("move that folder to"), "{e}");
+                assert!(e.to_string().contains("NANOSB_HOME"), "{e}");
+            };
+            check(write_atomic(
+                &desktop.join(WORKSPACE_FILE),
+                &PersistedWorkspace::default(),
+            ));
+            check(crate::settings_store::write_atomic(
+                &crate::settings_store::settings_file(&home),
+                &crate::settings_store::Settings::default(),
+            ));
+            check(crate::recent::record(&desktop.join(RECENT_FILE), "/p", 1).map(|_| ()));
+            check(crate::sandbox_skills::write_atomic(
+                &desktop.join("project-setup.json"),
+                b"{}",
+            ));
+            // Loads refuse too: nothing is read through the link, and the
+            // reason is said at launch.
+            let loaded = load(&desktop.join(WORKSPACE_FILE));
+            assert!(loaded
+                .warning
+                .as_deref()
+                .unwrap_or("")
+                .contains("is a link"));
+            let view = crate::settings_store::load(&crate::settings_store::settings_file(&home));
+            assert!(view.read_only, "settings can't be saved through the link");
+            assert!(
+                view.notices.iter().any(|n| n.contains("is a link")),
+                "{:?}",
+                view.notices
+            );
+            // Only the target's own file is there: nothing was written.
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+            // A sandbox's own files are not the app's data folder.
+            let state = home.join("sandboxes").join("sb").join("state").join("f");
+            assert!(refuse_linked_desktop(&state).is_ok());
+        });
+    }
+
+    /// Q2: the folder is found by its path (`$NANOSB_HOME/desktop`), not
+    /// its name: a linked folder named `desktop` anywhere else is not
+    /// checked.
+    #[test]
+    fn only_the_data_homes_desktop_folder_is_checked() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let target = root.path().join("t");
+        std::fs::create_dir_all(&target).unwrap();
+        let other = root.path().join("projects").join("desktop");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &other).unwrap();
+        #[cfg(windows)]
+        crate::test_links::junction(&target, &other);
+        with_data_home(&home, || {
+            assert!(refuse_linked_desktop(&other.join("f.json")).is_ok());
+            assert!(refuse_linked_desktop(&desktop_dir(&home).join("f.json")).is_ok());
+        });
     }
 }

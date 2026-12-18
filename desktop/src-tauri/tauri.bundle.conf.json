@@ -17,13 +17,19 @@
     ],
     "externalBin": ["binaries/nanosb-runtime", "binaries/gvproxy"],
     "resources": {
-      "runtime/libs/*": "runtime/libs/",
-      "runtime/guest-bin/exec-agent": "runtime/guest-bin/exec-agent",
-      "runtime/entitlements.plist": "runtime/entitlements.plist"
+      "runtime": "runtime/"
     },
     "macOS": {
       "entitlements": "entitlements.plist",
       "minimumSystemVersion": "13.0"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "displayLanguageSelector": false
+      }
     }
   }
 }

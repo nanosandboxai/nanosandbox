@@ -315,7 +315,7 @@ fn import_scan_folder_lists_each_skill() {
                 c.path
                     .strip_prefix(&root.display().to_string())
                     .unwrap()
-                    .to_string(),
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
                 c.name.clone(),
                 c.error.is_none(),
             )

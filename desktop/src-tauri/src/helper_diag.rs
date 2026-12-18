@@ -1,5 +1,6 @@
 //! Start-up diagnostics for the `nanosb-runtime` helper: the Unix-socket path
-//! limit (checked before any spawn) and the helper's log, whose last line
+//! limit (checked before any spawn; Unix only — a Windows named pipe's name
+//! is a hash of the path and has no such limit) and the helper's log, whose last line
 //! explains a helper that exited or never answered.
 //!
 //! The spawned helper's stderr goes to `$NANOSB_HOME/logs/helper.log`
@@ -15,10 +16,12 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use crate::error::ApiError;
 
 /// `sizeof(sockaddr_un.sun_path)`, including the terminating NUL: 104 on
 /// macOS, 108 on Linux.
+#[cfg(unix)]
 pub const SUN_PATH_LEN: usize =
     std::mem::size_of::<libc::sockaddr_un>() - std::mem::offset_of!(libc::sockaddr_un, sun_path);
 
@@ -38,6 +41,7 @@ pub fn helper_log_path(nanosb_home: &Path) -> PathBuf {
 
 /// `RuntimeUnavailable` when `socket` cannot be bound: its bytes plus the
 /// terminating NUL do not fit `sun_path` (`limit`, see [`SUN_PATH_LEN`]).
+#[cfg(unix)]
 pub fn socket_path_error(socket: &Path, limit: usize) -> Option<ApiError> {
     use std::os::unix::ffi::OsStrExt;
     let n = socket.as_os_str().as_bytes().len();
@@ -52,6 +56,7 @@ pub fn socket_path_error(socket: &Path, limit: usize) -> Option<ApiError> {
 
 /// Open `log` for appending, creating it private (0600). An existing file
 /// keeps its mode, so a stricter one is never loosened.
+#[cfg(unix)]
 pub fn open_log(log: &Path) -> io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
@@ -61,24 +66,78 @@ pub fn open_log(log: &Path) -> io::Result<std::fs::File> {
         .open(log)
 }
 
+/// Open `log` for appending; a file it creates is restricted to the user
+/// (`nanosb_platform::sys::restrict_to_user`: a no-op inside the profile,
+/// whose ACL already does that). An existing file keeps its ACL.
+#[cfg(windows)]
+pub fn open_log(log: &Path) -> io::Result<std::fs::File> {
+    let existed = log.exists();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)?;
+    if !existed {
+        crate::fsio::restrict(log, false)?;
+    }
+    Ok(file)
+}
+
 /// Make the log ready for a spawn: create its directory (0700, only the
 /// directories it creates), truncate it when it has grown past 1 MiB, and
 /// return its length — where this spawn's output starts.
 pub fn prepare_log(log: &Path) -> io::Result<u64> {
-    use std::os::unix::fs::DirBuilderExt;
     if let Some(dir) = log.parent() {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
+        create_private_dir(dir)?;
     }
     let file = open_log(log)?;
     let len = file.metadata()?.len();
     if len > LOG_ROTATE_BYTES {
-        file.set_len(0)?;
+        truncate_log(&file, log)?;
         return Ok(0);
     }
     Ok(len)
+}
+
+/// `dir` and its missing parents, the ones it creates 0700 (Unix) / restricted
+/// to the user (Windows, see `restrict_to_user`).
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(windows)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    // The missing folders, outermost first: each one this call creates is
+    // restricted, as `DirBuilder::mode(0o700)` does on Unix.
+    let missing: Vec<&Path> = dir.ancestors().take_while(|d| !d.is_dir()).collect();
+    for d in missing.into_iter().rev() {
+        match std::fs::create_dir(d) {
+            Ok(()) => crate::fsio::restrict(d, true)?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && d.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Empty the log through its append handle (Unix, as before).
+#[cfg(unix)]
+fn truncate_log(file: &std::fs::File, _log: &Path) -> io::Result<()> {
+    file.set_len(0)
+}
+
+/// An append-only handle may not truncate on Windows (`SetEndOfFile` needs
+/// write access): a plain write handle does.
+#[cfg(windows)]
+fn truncate_log(_file: &std::fs::File, log: &Path) -> io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(log)?
+        .set_len(0)
 }
 
 /// The last non-empty line written to `log` after `from`, reading at most
@@ -106,6 +165,7 @@ pub fn log_tail(log: &Path, from: u64) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn sun_path_len_is_the_platform_limit() {
         #[cfg(target_os = "macos")]
@@ -134,11 +194,13 @@ mod tests {
         assert_eq!(tail.chars().count(), LINE_MAX_CHARS + 1);
     }
 
+    #[cfg(unix)]
     fn mode(p: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(p).unwrap().permissions().mode() & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn helper_log_is_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -156,6 +218,21 @@ mod tests {
         std::fs::set_permissions(dir_path, std::fs::Permissions::from_mode(0o700)).unwrap();
         again.unwrap();
         assert_eq!((dir_mode, log_mode), (0o300, 0o200));
+    }
+
+    /// Windows: the log and its folder are created and usable (the ACL
+    /// `restrict_to_user` sets is not observable inside the profile).
+    #[cfg(windows)]
+    #[test]
+    fn helper_log_is_created_and_appended() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = helper_log_path(&dir.path().join("a b").join("é"));
+        assert_eq!(prepare_log(&log).unwrap(), 0);
+        use std::io::Write;
+        open_log(&log).unwrap().write_all(b"one\n").unwrap();
+        open_log(&log).unwrap().write_all(b"two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "one\ntwo\n");
+        assert_eq!(prepare_log(&log).unwrap(), 8);
     }
 
     #[test]

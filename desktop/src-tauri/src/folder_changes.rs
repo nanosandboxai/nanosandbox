@@ -168,6 +168,7 @@ pub fn baseline(desktop_dir: &Path, sandbox: &str, folder: &Path, run: &str) -> 
 
 fn save(path: &Path, b: &Baseline) -> std::io::Result<()> {
     use std::io::Write;
+    crate::persist::refuse_linked_desktop(path)?;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(

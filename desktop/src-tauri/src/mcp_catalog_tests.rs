@@ -398,9 +398,35 @@ fn import_locations_lists_files_that_exist() {
     std::fs::write(home.path().join(".cursor/mcp.json"), "{}").unwrap();
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join(".mcp.json"), "{}").unwrap();
-    let got = import_locations(home.path(), Some(project.path()));
+    let got = import_locations(home.path(), None, Some(project.path()));
     let labels: Vec<&str> = got.iter().map(|l| l.label.as_str()).collect();
     assert_eq!(labels, vec!["Project .mcp.json", "Cursor"]);
+    // The path is shown with one separator style (`\` only on Windows).
+    let cursor = home.path().join(".cursor").join("mcp.json");
+    assert_eq!(got[1].path, cursor.display().to_string());
+    std::fs::create_dir_all(home.path().join(".codex")).unwrap();
+    let codex = home.path().join(".codex").join("config.toml");
+    std::fs::write(&codex, "").unwrap();
+    let got = import_locations(home.path(), None, None);
+    assert_eq!(got[1].path, codex.display().to_string());
+    if cfg!(windows) {
+        assert!(got.iter().all(|l| !l.path.contains('/')), "{got:?}");
+    }
+}
+
+/// Windows: Claude Desktop's config under `%APPDATA%\Claude` (a folder with
+/// spaces and non-ASCII characters here).
+#[test]
+fn import_locations_find_claude_desktop_under_app_data() {
+    let home = tempfile::tempdir().unwrap();
+    let app_data = home.path().join("AppData").join("Roaming é");
+    std::fs::create_dir_all(app_data.join("Claude")).unwrap();
+    let config = app_data.join("Claude").join("claude_desktop_config.json");
+    std::fs::write(&config, "{}").unwrap();
+    let got = import_locations(home.path(), Some(&app_data), None);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].label, "Claude Desktop");
+    assert_eq!(got[0].path, config.display().to_string());
 }
 
 /// A Streamable HTTP MCP server: initialize (as an event stream), then

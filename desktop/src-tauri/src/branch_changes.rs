@@ -15,7 +15,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use nanosb_host::gitcmd::{has_real_git_dir, host_git};
+use crate::tools::git as host_git;
+use nanosb_host::gitcmd::has_real_git_dir;
 use serde::Serialize;
 use ts_rs::TS;
 

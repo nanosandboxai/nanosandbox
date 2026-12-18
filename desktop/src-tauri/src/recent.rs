@@ -124,22 +124,17 @@ pub fn forget(file: &Path, path: &str) -> std::io::Result<bool> {
 }
 
 fn write_atomic(file: &Path, list: &[RecentProject]) -> std::io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    crate::persist::refuse_linked_desktop(file)?;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(list)?;
     let tmp = dir.join(format!(".recent.json.{}.tmp", std::process::id()));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut f = crate::fsio::create_private(&tmp)?;
         f.write_all(&json)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, file)?;
-        std::fs::File::open(dir)?.sync_all()
+        crate::fsio::rename_into_place(&tmp, file)?;
+        crate::fsio::sync_dir(dir)
     })();
     if result.is_err() {
         // Best effort: the write's own error is what matters.

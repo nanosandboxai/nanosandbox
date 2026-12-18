@@ -215,15 +215,26 @@ mod tests {
         assert_eq!(s.app_version, version.trim(), "the app version is VERSION");
         assert_eq!(s.runtime, Some(status()));
         assert_eq!(s.runtime_error, None);
+        // Joined with the platform's separator (`/` on Unix).
+        let show = |p: std::path::PathBuf| p.display().to_string();
         assert_eq!(s.nanosb_home, "/h/.nanosandbox");
-        assert_eq!(s.desktop_dir, "/h/.nanosandbox/desktop");
-        assert_eq!(s.workspace_file, "/h/.nanosandbox/desktop/workspace.json");
-        assert_eq!(s.recent_file, "/h/.nanosandbox/desktop/recent.json");
-        assert_eq!(s.settings_file, "/h/.nanosandbox/desktop/settings.json");
-        assert_eq!(s.logs_dir, "/h/.nanosandbox/sandboxes");
+        assert_eq!(s.desktop_dir, show(home.join("desktop")));
+        assert_eq!(
+            s.workspace_file,
+            show(home.join("desktop").join("workspace.json"))
+        );
+        assert_eq!(
+            s.recent_file,
+            show(home.join("desktop").join("recent.json"))
+        );
+        assert_eq!(
+            s.settings_file,
+            show(home.join("desktop").join("settings.json"))
+        );
+        assert_eq!(s.logs_dir, show(home.join("sandboxes")));
         assert_eq!(s.license, "Apache-2.0");
         assert!(
-            ["macos", "linux"].contains(&s.platform.as_str()),
+            ["macos", "linux", "windows"].contains(&s.platform.as_str()),
             "{}",
             s.platform
         );

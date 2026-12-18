@@ -192,7 +192,7 @@ pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// secret values).
 pub(crate) fn write_atomic_mode(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    crate::persist::refuse_linked_desktop(file)?;
     let parent = file.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     refuse_link(file)?;
@@ -202,13 +202,7 @@ pub(crate) fn write_atomic_mode(file: &Path, bytes: &[u8], mode: u32) -> std::io
         let suffix = crate::entry_store::random_id(&|_| false)
             .map_err(|e| std::io::Error::other(e.message))?;
         let tmp = parent.join(format!(".{name}.{suffix}.tmp"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&tmp)
-        {
+        match crate::fsio::create_new(&tmp, mode) {
             Ok(f) => break (tmp, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 8 => tries += 1,
             Err(e) => return Err(e),
@@ -218,7 +212,7 @@ pub(crate) fn write_atomic_mode(file: &Path, bytes: &[u8], mode: u32) -> std::io
         f.write_all(bytes)?;
         f.sync_all()?;
         refuse_link(file)?;
-        std::fs::rename(&tmp, file)
+        crate::fsio::rename_into_place(&tmp, file)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);

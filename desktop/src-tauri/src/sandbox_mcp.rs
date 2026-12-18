@@ -707,14 +707,11 @@ pub fn prepare_import(entries: &[McpEntry], config: &sandbox::AgentSandboxConfig
 
 /// Owner-only (0600) for `state/<rel>` when it is a plain file.
 fn private(state: &Path, rel: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     let Ok(file) = crate::sandbox_skills::inside(state, rel) else {
         return Ok(());
     };
     match std::fs::symlink_metadata(&file) {
-        Ok(m) if m.is_file() => {
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
-        }
+        Ok(m) if m.is_file() => crate::fsio::make_private(&file),
         _ => Ok(()),
     }
 }

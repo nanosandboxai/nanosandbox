@@ -29,6 +29,9 @@ nanosb-commands = { path = "../../crates/commands" }
 # OAuth sign-in for MCP servers and the proxy sandboxes reach them through
 # (`mcp_broker.rs`); no Tauri, no FFI. Its async parts run on Tauri's tokio.
 nanosb-mcp-broker = { path = "../../crates/mcp-broker" }
+# Every OS call on Windows (named pipes, process control, file locks and
+# replacement, the home folder) goes through the platform crate.
+nanosb-platform = { path = "../../crates/platform" }
 tokio = { version = "1", features = ["sync", "net", "time", "macros"] }
 # FFI-free (`vm` feature off): project clones (`ProjectMount`) and
 # `sandbox.yml` parsing.
@@ -70,6 +73,13 @@ notify = "9.0.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The machine checks `nanosb doctor` runs on Windows (Windows 11, x64,
+# firmware virtualization, Windows Hypervisor Platform, a WHP partition),
+# run before the app starts a helper (`preflight.rs`). Same pin as the
+# runtime's; it loads WinHvPlatform.dll at run time and links no libkrun.
+nanosb-win-setup = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "5a5937f3de3a20195db6c3daf1e381e9f12cb715" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hide AppKit's standard window buttons (our own controls replace them while

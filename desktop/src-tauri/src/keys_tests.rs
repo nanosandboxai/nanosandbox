@@ -211,17 +211,100 @@ fn profile_noise_before_marker_is_ignored() {
         HashMap::from([("OPENAI_API_KEY".to_string(), "o".to_string())])
     );
     // The real script prints exactly the marker the parser looks for.
-    let home = tempfile::tempdir().unwrap();
-    let mut sh = Command::new("/bin/sh");
-    sh.args(["-c", LOGIN_SHELL_SCRIPT])
-        .env_clear()
-        .env("HOME", home.path())
-        .env("OPENAI_API_KEY", "o");
-    let out = run_with_timeout(sh, Duration::from_secs(5)).unwrap();
-    assert!(out.windows(ENV_MARKER.len()).any(|w| w == ENV_MARKER));
+    #[cfg(unix)]
+    {
+        let home = tempfile::tempdir().unwrap();
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", LOGIN_SHELL_SCRIPT])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("OPENAI_API_KEY", "o");
+        let out = run_with_timeout(sh, Duration::from_secs(5)).unwrap();
+        assert!(out.windows(ENV_MARKER.len()).any(|w| w == ENV_MARKER));
+    }
+}
+
+/// Windows: the import reads this process's environment, in the login
+/// shell's `marker; env -0` form.
+#[test]
+fn the_process_environment_reads_like_a_login_shell() {
+    let vars = vec![
+        ("OPENAI_API_KEY".into(), "o".into()),
+        ("PATH".into(), r"C:\Windows;C:\Program Files\x".into()),
+        ("ANTHROPIC_API_KEY".into(), "é-key".into()),
+    ];
+    let out = process_env0(vars.into_iter());
+    assert!(out.starts_with(ENV_MARKER));
+    let shell = FakeShell(Ok(out));
+    let got = import_login_shell(&shell, LOGIN_SHELL_TIMEOUT, &catalog_names()).unwrap();
+    assert_eq!(got.get("OPENAI_API_KEY").map(String::as_str), Some("o"));
+    assert_eq!(
+        got.get("ANTHROPIC_API_KEY").map(String::as_str),
+        Some("é-key")
+    );
+    assert!(!got.contains_key("PATH"));
+    #[cfg(windows)]
+    {
+        let real = LoginShell::from_env().run(LOGIN_SHELL_TIMEOUT).unwrap();
+        assert!(real.starts_with(ENV_MARKER));
+    }
+}
+
+/// Windows: a command that does not finish is killed at the timeout; a
+/// failing one is reported.
+#[cfg(windows)]
+#[test]
+fn run_with_timeout_kills_a_slow_command_on_windows() {
+    let mut slow = Command::new("cmd");
+    slow.args(["/c", "ping -n 30 127.0.0.1 >nul"]);
+    let started = Instant::now();
+    let err = run_with_timeout(slow, Duration::from_millis(300)).unwrap_err();
+    assert!(err.contains("did not finish"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let mut failing = Command::new("cmd");
+    failing.args(["/c", "exit 3"]);
+    assert!(run_with_timeout(failing, Duration::from_secs(5))
+        .unwrap_err()
+        .contains("exited"));
+}
+
+/// Windows: an output over the cap is refused without reading it all.
+#[cfg(windows)]
+#[test]
+fn login_shell_output_is_capped_on_windows() {
+    let mut big = Command::new("powershell");
+    big.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::Out.Write('0' * 3000000)",
+    ]);
+    let started = Instant::now();
+    let err = run_with_timeout(big, Duration::from_secs(20)).unwrap_err();
+    assert!(err.contains("more than 1024 KiB"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+/// Windows: a process the command started that keeps its output open is
+/// not waited for, and dies with the command's job.
+#[cfg(windows)]
+#[test]
+fn a_held_output_does_not_hang_the_import_on_windows() {
+    let mut cmd = Command::new("cmd");
+    // `start /b` leaves ping running with cmd's stdout after cmd exits.
+    cmd.args(["/c", "start /b ping -n 60 127.0.0.1"]);
+    let started = Instant::now();
+    let err = run_with_timeout(cmd, Duration::from_millis(1500)).unwrap_err();
+    assert!(err.contains("did not finish"), "{err}");
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "returned after {:?}, not the 60 s hold",
+        started.elapsed()
+    );
 }
 
 /// Whether `pid` is still alive (a zombie counts as gone once reaped).
+#[cfg(unix)]
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks for existence.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -229,8 +312,10 @@ fn alive(pid: i32) -> bool {
 
 /// Kills the pid in `pidfile` (if written) on drop, so a failed assertion
 /// never leaves the background child behind.
+#[cfg(unix)]
 struct KillOnDrop<'a>(&'a std::path::Path);
 
+#[cfg(unix)]
 impl Drop for KillOnDrop<'_> {
     fn drop(&mut self) {
         let pid = std::fs::read_to_string(self.0)
@@ -248,6 +333,7 @@ impl Drop for KillOnDrop<'_> {
 /// time (plain timeout) or exits and the child keeps the pipe open ("kept its
 /// output open") — either way the call must fail with the timeout, import
 /// nothing, return far sooner than the hold time and kill the whole group.
+#[cfg(unix)]
 #[test]
 fn login_shell_import_times_out_when_background_child_holds_stdout() {
     let home = tempfile::tempdir().unwrap();
@@ -286,6 +372,7 @@ fn login_shell_import_times_out_when_background_child_holds_stdout() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn login_shell_output_is_capped() {
     let mut big = Command::new("/bin/sh");
@@ -296,6 +383,7 @@ fn login_shell_output_is_capped() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
+#[cfg(unix)]
 #[test]
 fn run_with_timeout_kills_a_slow_command() {
     let mut slow = Command::new("/bin/sh");

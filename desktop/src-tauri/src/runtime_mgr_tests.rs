@@ -39,6 +39,7 @@ fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
         free_bytes: |_| None,
+        machine_problems: Vec::new,
     }
 }
 
@@ -54,14 +55,20 @@ fn with_version(exe: PathBuf, version: &str) -> PathBuf {
     exe
 }
 
+#[cfg(unix)]
 fn executable_mode(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A stand-in helper at `path` (`.exe` appended on Windows, where the helper
+/// is looked up as `nanosb-runtime.exe`).
 fn executable(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    let path = &path.with_extension("exe");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
     executable_mode(path);
     path.to_path_buf()
 }
@@ -100,9 +107,9 @@ fn helper_refusing_hello_is_incompatible_not_replaced() {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let listener = nanosb_platform::local::LocalListener::bind(&socket).unwrap();
     let server = std::thread::spawn(move || {
-        let (mut conn, _) = listener.accept().unwrap();
+        let mut conn = listener.accept().unwrap();
         let mut line = String::new();
         std::io::BufReader::new(conn.try_clone().unwrap())
             .read_line(&mut line)
@@ -236,17 +243,52 @@ fn version_line_is_parsed() {
     );
     assert_eq!(parse_version_line("nanosb-runtime: unknown command"), None);
     assert_eq!(parse_version_line(""), None);
+}
+
+/// `helper_version_of` runs `<exe> --version` (shell scripts stand in).
+/// The runs here are given a deadline they never reach, so what is read
+/// does not hang on how fast `sh` starts; the cut-off itself is
+/// `a_version_run_that_times_out_is_not_a_result`.
+#[cfg(unix)]
+#[test]
+fn version_is_read_from_the_helper() {
+    let unreached = Duration::from_secs(3600);
     // A script that is not a helper prints nothing usable.
     let dir = tempfile::tempdir().unwrap();
     let fake = dir.path().join("nanosb-runtime");
     std::fs::write(&fake, "#!/bin/sh\nexit 2\n").unwrap();
     executable_mode(&fake);
-    assert_eq!(helper_version_of(&fake), None);
+    assert_eq!(run_version(&fake, unreached), Ran::Finished(None));
     let good = dir.path().join("good/nanosb-runtime");
     std::fs::create_dir_all(good.parent().unwrap()).unwrap();
     std::fs::write(&good, "#!/bin/sh\necho nanosb-runtime 7.8.9\n").unwrap();
     executable_mode(&good);
-    assert_eq!(helper_version_of(&good).as_deref(), Some("7.8.9"));
+    assert_eq!(
+        run_version(&good, unreached),
+        Ran::Finished(Some("7.8.9".into()))
+    );
+}
+
+/// A `--version` run cut off by the timeout is "timed out", not "no
+/// version", so `helper_version_of` does not cache it (a slow first run,
+/// e.g. an anti-malware scan, is asked again at the next check).
+#[cfg(unix)]
+#[test]
+fn a_version_run_that_times_out_is_not_a_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir.path().join("nanosb-runtime");
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    executable_mode(&slow);
+    assert_eq!(
+        run_version(&slow, Duration::from_millis(200)),
+        Ran::TimedOut
+    );
+    assert_eq!(
+        run_version(&dir.path().join("none"), VERSION_TIMEOUT),
+        Ran::Finished(None),
+        "cannot start: no version (not retried)"
+    );
+    assert!(VERSION_TIMEOUT >= Duration::from_secs(2));
 }
 
 #[test]
@@ -335,6 +377,7 @@ fn monitor_emits_only_on_status_change() {
     assert!(emitted[1].status.is_none() && emitted[1].error.is_some());
 }
 
+#[cfg(unix)]
 #[test]
 fn detached_spawner_runs_serve_with_the_socket() {
     let dir = tempfile::tempdir().unwrap();
@@ -421,6 +464,7 @@ fn compatible_range_is_protocol_1x() {
 }
 
 /// A socket path of exactly `len` bytes under `dir`.
+#[cfg(unix)]
 fn socket_of_len(dir: &Path, len: usize) -> PathBuf {
     let base = dir.join("h");
     let pad = len - base.as_os_str().len() - "/helper.sock".len();
@@ -428,6 +472,7 @@ fn socket_of_len(dir: &Path, len: usize) -> PathBuf {
         .join("helper.sock")
 }
 
+#[cfg(unix)]
 #[test]
 fn socket_path_too_long_is_reported_before_spawn() {
     let dir = tempfile::tempdir().unwrap();
@@ -464,6 +509,7 @@ fn socket_path_too_long_is_reported_before_spawn() {
 }
 
 /// A fake `nanosb-runtime` that prints `line` to stderr, then runs `then`.
+#[cfg(unix)]
 fn failing_helper(dir: &Path, line: &str, then: &str) -> PathBuf {
     let exe = dir.join("bundle/nanosb-runtime");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
@@ -476,6 +522,7 @@ fn failing_helper(dir: &Path, line: &str, then: &str) -> PathBuf {
     exe
 }
 
+#[cfg(unix)]
 #[test]
 fn helper_stderr_tail_is_in_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -514,13 +561,245 @@ fn helper_stderr_tail_is_in_error() {
     assert!(!err.message.contains("older failure"));
 
     // Keeps running without answering: the timeout quotes its last line.
-    let exe = failing_helper(dir.path(), "waiting for the hypervisor", "sleep 2");
+    // The spawner returns once the helper has written it, so the wait
+    // starts after the line is there however slow `sh` is to start.
+    let exe = failing_helper(dir.path(), "waiting for the hypervisor", "sleep 30");
     let mut c = cfg(dir.path(), &socket, Some(exe));
     c.spawn_wait = Duration::from_millis(500);
-    let err = ensure_with(&c, &DetachedSpawner).unwrap_err();
+    let spawner = SpokenSpawner::new("waiting for the hypervisor");
+    let err = ensure_with(&c, &spawner).unwrap_err();
+    spawner.kill();
     assert!(
         err.message.starts_with(
             "Runtime helper did not answer within 500 ms: waiting for the hypervisor."
+        ),
+        "{}",
+        err.message
+    );
+}
+
+/// [`DetachedSpawner`], returning only once the helper wrote `line` to its
+/// log; [`Self::kill`] stops the helper.
+#[cfg(unix)]
+struct SpokenSpawner {
+    line: &'static str,
+    pid: Mutex<Option<i32>>,
+}
+
+#[cfg(unix)]
+impl SpokenSpawner {
+    fn new(line: &'static str) -> Self {
+        Self {
+            line,
+            pid: Mutex::new(None),
+        }
+    }
+
+    fn kill(&self) {
+        if let Some(pid) = *self.pid.lock().unwrap() {
+            // SAFETY: plain `kill(2)` of the helper this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Spawner for SpokenSpawner {
+    fn spawn(&self, exe: &Path, socket: &Path, log: &Path) -> io::Result<SpawnedHelper> {
+        let child = DetachedSpawner.spawn(exe, socket, log)?;
+        *self.pid.lock().unwrap() = child.pid();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !std::fs::read_to_string(log).is_ok_and(|l| l.contains(self.line)) {
+            assert!(child.exited().is_none(), "the helper exited early");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the helper never wrote {:?}",
+                self.line
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(child)
+    }
+}
+
+/// The detached helper gets none of the app's other descriptors: a
+/// listening socket that is not close-on-exec (a macOS socket between
+/// `socket` and `fcntl`, while another thread spawns) is not handed to it.
+#[cfg(target_os = "macos")]
+#[test]
+fn detached_helper_inherits_no_descriptors() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let fd = held.as_raw_fd();
+    // SAFETY: flags of a descriptor this test owns.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        assert_ne!(flags, -1);
+        assert_eq!(libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC), 0);
+    }
+    let exe = failing_helper(
+        dir.path(),
+        "checking",
+        &format!(
+            "if [ -e /dev/fd/{fd} ]; then echo 'inherited fd {fd}' >&2; \
+             else echo 'no app descriptors' >&2; fi\nexit 0"
+        ),
+    );
+    let log = dir.path().join("helper.log");
+    let child = DetachedSpawner
+        .spawn(&exe, &dir.path().join("helper.sock"), &log)
+        .unwrap();
+    // Wait for the helper's exit (reaped by the spawner's thread).
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while child.exited().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the helper never exited"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = std::fs::read_to_string(&log).unwrap();
+    assert!(out.contains("no app descriptors"), "{out}");
+    drop(held);
+}
+
+/// Windows: the bundled helper is never started from the app's folder,
+/// which holds none of the files the runtime loads beside itself.
+#[cfg(windows)]
+#[test]
+fn the_bundled_sidecar_is_not_a_spawn_candidate_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidecar = executable(&dir.path().join("app/nanosb-runtime"));
+    assert_eq!(RuntimeCfg::from_env(Some(sidecar)).bundled, None);
+}
+
+/// Windows stand-in helper: a `.cmd` script (std runs it through `cmd.exe`)
+/// with `body` as its lines, in an ASCII folder.
+#[cfg(windows)]
+fn cmd_helper(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let exe = dir.join(format!("{name}.cmd"));
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(
+        &exe,
+        format!("@echo off\r\n{}\r\n", body.replace('\n', "\r\n")),
+    )
+    .unwrap();
+    exe
+}
+
+/// Windows: `helper_version_of` runs `<exe> --version` (console-less) and
+/// reads its line; a program that fails gives none.
+#[cfg(windows)]
+#[test]
+fn version_is_read_from_the_helper_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = cmd_helper(&dir.path().join("bad"), "nanosb-runtime", "exit /b 2");
+    assert_eq!(helper_version_of(&bad), None);
+    let good = cmd_helper(
+        &dir.path().join("good"),
+        "nanosb-runtime",
+        "echo nanosb-runtime 7.8.9",
+    );
+    assert_eq!(helper_version_of(&good).as_deref(), Some("7.8.9"));
+}
+
+/// Windows: the detached spawn reaches `serve --socket <path>` for a path
+/// with spaces and non-ASCII characters, and the helper's stderr lands in
+/// the log.
+#[cfg(windows)]
+#[test]
+fn detached_spawner_runs_serve_with_the_socket_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("args.txt");
+    let ps1 = dir.path().join("args.ps1");
+    std::fs::write(
+        &ps1,
+        "[IO.File]::WriteAllText($env:NANOSB_TEST_ARGS_OUT + '.tmp', ($args -join '|'), \
+         (New-Object Text.UTF8Encoding $false)); \
+         Move-Item -Force ($env:NANOSB_TEST_ARGS_OUT + '.tmp') $env:NANOSB_TEST_ARGS_OUT\r\n",
+    )
+    .unwrap();
+    let script = cmd_helper(
+        &dir.path().join("bin"),
+        "fake-runtime",
+        &format!(
+            "echo helper says hello 1>&2\npowershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" %*",
+            ps1.display()
+        ),
+    );
+    let socket = dir.path().join("Jan Vaća home").join("helper.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let log = dir.path().join("logs").join("helper.log");
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::env::set_var("NANOSB_TEST_ARGS_OUT", &out);
+    DetachedSpawner.spawn(&script, &socket, &log).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !out.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let args = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(
+        args.trim(),
+        format!("serve|--socket|{}", socket.display()),
+        "the helper's arguments"
+    );
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("helper says hello"), "{logged}");
+}
+
+/// Windows: a helper that exits at once is reported with its last stderr
+/// line and the log's path; one that keeps running without answering is
+/// reported at the timeout with its last line.
+#[cfg(windows)]
+#[test]
+fn helper_stderr_tail_is_in_error_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helper.sock");
+    let log = helper_diag::helper_log_path(&dir.path().join("home"));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "an older failure\n").unwrap();
+
+    let exe = cmd_helper(
+        &dir.path().join("exits"),
+        "nanosb-runtime",
+        "echo starting 1>&2\necho Error: WHP is not enabled 1>&2\nexit /b 1",
+    );
+    let mut c = cfg(dir.path(), &socket, None);
+    c.runtime_bin_env = Some(exe);
+    c.spawn_wait = Duration::from_secs(20);
+    let started = std::time::Instant::now();
+    let err = ensure_with(&c, &DetachedSpawner).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "an exit is reported without waiting out spawn_wait"
+    );
+    assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
+    assert!(
+        err.message
+            .starts_with("Runtime helper exited: Error: WHP is not enabled."),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains(&log.display().to_string()),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("older failure"));
+
+    let exe = cmd_helper(
+        &dir.path().join("hangs"),
+        "nanosb-runtime",
+        "echo waiting for the hypervisor 1>&2\nping -n 4 127.0.0.1 >nul",
+    );
+    let mut c = cfg(dir.path(), &socket, None);
+    c.runtime_bin_env = Some(exe);
+    c.spawn_wait = Duration::from_millis(1500);
+    let err = ensure_with(&c, &DetachedSpawner).unwrap_err();
+    assert!(
+        err.message.starts_with(
+            "Runtime helper did not answer within 1500 ms: waiting for the hypervisor."
         ),
         "{}",
         err.message

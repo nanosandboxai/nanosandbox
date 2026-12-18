@@ -15,8 +15,20 @@
 //!
 //! `NANOSB_BENCH_RUNS` sets the number of 200 MiB throughput runs (default 3).
 //!
+//! Without `NANOSB_LIVE_SANDBOX`, each test starts the helper and creates its
+//! own shell sandbox through the desktop core (as `e2e_vm` does; needs
+//! `NANOSB_BINARY_PATH`) and removes it at the end. This is how the tests run
+//! on Windows, where there is no `nanosb run`:
+//!
+//! ```text
+//! set NANOSB_BINARY_PATH=%NANOSB_HOME%\bin\nanosb-runtime.exe
+//! cargo test -p nanosb-desktop --release --test live_vm -- --ignored --nocapture --test-threads=1
+//! ```
+//!
 //! Nothing here deletes: the upload goes to a fresh `/tmp/nanosb-live-*`
 //! guest directory, and the image pull is `alpine:latest`.
+
+mod vm_common;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -26,11 +38,28 @@ use nanosb_desktop::commands::pty::{pane_command, pane_request, pty_item};
 use nanosb_desktop::commands::{fs, images, inspect, logs, snapshots, volumes};
 use nanosb_desktop::pty_bridge::{Bridge, PtyItem, PtySink};
 
-fn sandbox() -> String {
-    std::env::var("NANOSB_LIVE_SANDBOX").expect("set NANOSB_LIVE_SANDBOX to a running sandbox")
+/// `NANOSB_LIVE_SANDBOX`, else a shell sandbox created for this test (removed
+/// when the returned guard drops).
+fn sandbox() -> (String, Option<vm_common::KillOnDrop>) {
+    if let Some(name) = std::env::var("NANOSB_LIVE_SANDBOX")
+        .ok()
+        .filter(|n| !n.is_empty())
+    {
+        return (name, None);
+    }
+    let status = vm_common::helper();
+    let state = tempfile::tempdir().unwrap();
+    let ws = nanosb_desktop::commands::workspace::Workspace::default();
+    let (name, _) =
+        vm_common::create_shell(&status, &ws, state.path(), &std::sync::Mutex::default());
+    let guard = vm_common::KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket,
+    };
+    (name, Some(guard))
 }
 
-fn helper() -> (SandboxClient, Vec<String>) {
+fn live_helper() -> (SandboxClient, Vec<String>) {
     let socket = nanosb_client::default_helper_socket();
     let client = SandboxClient::connect(&socket).expect("helper");
     let caps = client
@@ -42,10 +71,10 @@ fn helper() -> (SandboxClient, Vec<String>) {
 }
 
 #[test]
-#[ignore = "needs NANOSB_LIVE_SANDBOX (a running sandbox) and its helper"]
+#[ignore = "needs NANOSB_LIVE_SANDBOX (a running sandbox) and its helper, or NANOSB_BINARY_PATH"]
 fn live_views() {
-    let name = sandbox();
-    let (client, caps) = helper();
+    let (name, _guard) = sandbox();
+    let (client, caps) = live_helper();
     let home = nanosb_host::supervisor::nanosb_home();
 
     let rows = client.list(true).expect("list");
@@ -67,7 +96,11 @@ fn live_views() {
     let sent = fs::run_upload(&sb, &plan, &mut |_, _| {}).expect("upload");
     let preview =
         fs::read(&client, &caps, &name, &format!("{dest}/hello.txt"), 1024).expect("read");
-    assert_eq!(preview.text, "hello from dsk16\n");
+    assert_eq!(
+        preview.text, "hello from dsk16\n",
+        "uploaded {sent} B; the guest file has {} B",
+        preview.size
+    );
     println!("files: uploaded {sent} B to {dest}, read back");
 
     let snaps = snapshots::list(&client, &caps, &name).expect("snapshots");
@@ -201,9 +234,9 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "needs NANOSB_LIVE_SANDBOX (a running sandbox started with --exec)"]
+#[ignore = "needs NANOSB_LIVE_SANDBOX (a running sandbox started with --exec), or NANOSB_BINARY_PATH"]
 fn live_pty_bench() {
-    let name = sandbox();
+    let (name, _guard) = sandbox();
     let mut term = Term::open(&name);
     let mut seen = Vec::new();
     term.writer.input(b"echo READY-$((40+2))\n").unwrap();

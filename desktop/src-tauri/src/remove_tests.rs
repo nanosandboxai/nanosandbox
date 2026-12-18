@@ -204,7 +204,11 @@ fn project_with_work(tmp: &Path, id: &str) -> (PathBuf, sandbox::ProjectMount, P
         .setup_in(&tmp.join("clones"), id, &sandbox::BranchStrategy::Auto)
         .unwrap();
     std::fs::write(clone.join("agent-work.txt"), "done").unwrap();
-    (src.canonicalize().unwrap(), pm, clone)
+    (
+        nanosb_platform::path::simplify(&src.canonicalize().unwrap()),
+        pm,
+        clone,
+    )
 }
 
 fn work_fetched_back(src: &Path, id: &str) -> bool {
@@ -269,7 +273,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     std::fs::create_dir_all(root.join("web")).unwrap();
     std::fs::write(
         root.join("web/config.json"),
-        format!("{{\"mounts\":[\"{}:/workspace\"]}}", clone.display()),
+        serde_json::json!({ "mounts": [format!("{}:/workspace", clone.display())] }).to_string(),
     )
     .unwrap();
     std::fs::create_dir_all(root.join("other")).unwrap();
@@ -383,7 +387,7 @@ fn removing_saves_moved_work_under_new_refs_and_says_so() {
     std::fs::create_dir_all(root.join("web")).unwrap();
     std::fs::write(
         root.join("web/config.json"),
-        format!("{{\"mounts\":[\"{}:/workspace\"]}}", left.display()),
+        serde_json::json!({ "mounts": [format!("{}:/workspace", left.display())] }).to_string(),
     )
     .unwrap();
     let clones_root = tmp.path().join("clones");
@@ -476,7 +480,7 @@ fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
     std::fs::write(src.join("README"), "hi").unwrap();
     git(&src, &["add", "README"]);
     git(&src, &["commit", "-q", "-m", "init"]);
-    let src = src.canonicalize().unwrap();
+    let src = nanosb_platform::path::simplify(&src.canonicalize().unwrap());
     let clones_root = tmp.path().join("clones");
     let clone_for = |id: &str, branch: &str| {
         let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
@@ -497,10 +501,11 @@ fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
         std::fs::create_dir_all(root.join(name)).unwrap();
         std::fs::write(
             root.join(name).join("config.json"),
-            format!(
-                "{{\"mounts\":[\"{}:/workspace\"],\"labels\":{{\"nanosb.branch\":\"{branch}\"}}}}",
-                clone.display()
-            ),
+            serde_json::json!({
+                "mounts": [format!("{}:/workspace", clone.display())],
+                "labels": { "nanosb.branch": branch },
+            })
+            .to_string(),
         )
         .unwrap();
     }

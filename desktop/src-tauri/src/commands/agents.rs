@@ -765,7 +765,7 @@ pub fn describe_project(path: &Path) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new(ApiErrorCode::NotFound, e))?;
     Ok(match &pm.layout {
         sandbox::ProjectLayout::SingleRepo { repo_path, .. } => {
-            let out = nanosb_host::gitcmd::host_git()
+            let out = crate::tools::git()
                 .args(["status", "--porcelain"])
                 .current_dir(repo_path)
                 .output()

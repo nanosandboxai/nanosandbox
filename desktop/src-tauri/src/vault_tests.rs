@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::Ordering;
 
@@ -11,6 +12,7 @@ fn store() -> (tempfile::TempDir, VaultStore) {
     (tmp, VaultStore::new(dir))
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
@@ -82,6 +84,21 @@ fn the_vault_holds_no_plaintext_and_uses_a_fresh_nonce_per_write() {
     assert_eq!(std::fs::read(s.key_path()).unwrap().len(), 32);
 }
 
+/// Windows: no modes; the store's files are created (restricted to the
+/// user, which is not observable inside the profile) and work.
+#[cfg(windows)]
+#[test]
+fn files_are_created_and_usable_on_windows() {
+    let (_t, s) = store();
+    s.set("ANTHROPIC_API_KEY", SECRET).unwrap();
+    assert!(s.dir.is_dir());
+    assert!(s.vault_path().is_file());
+    assert_eq!(std::fs::read(s.key_path()).unwrap().len(), 32);
+    assert!(s.dir.join(LOCK_FILE).is_file());
+    assert_eq!(s.get("ANTHROPIC_API_KEY").unwrap().as_deref(), Some(SECRET));
+}
+
+#[cfg(unix)]
 #[test]
 fn files_are_0600_and_the_directory_0700() {
     let (_t, s) = store();
@@ -219,6 +236,7 @@ fn a_crash_before_the_rename_leaves_the_old_vault_readable() {
         s.get("ANTHROPIC_API_KEY").unwrap().as_deref(),
         Some("after")
     );
+    #[cfg(unix)]
     assert_eq!(mode(&s.vault_path()), 0o600);
 }
 
@@ -304,6 +322,7 @@ fn a_damaged_key_file_without_a_vault_is_reported_before_any_write() {
     assert_eq!(s.get("A").unwrap().as_deref(), Some("1"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_tmp_path_is_replaced_not_followed() {
     let (_t, s) = store();
@@ -317,6 +336,51 @@ fn a_symlinked_tmp_path_is_replaced_not_followed() {
     s.set("A", "1").unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
     assert_eq!(s.get("A").unwrap().as_deref(), Some("1"));
+}
+
+/// Windows: a link planted at the old temp name (a junction; a file
+/// symlink too where this user may create one) is never written through.
+#[cfg(windows)]
+#[test]
+fn a_linked_tmp_path_is_not_followed_on_windows() {
+    let (_t, s) = store();
+    std::fs::create_dir_all(&s.dir).unwrap();
+    let tmp = s
+        .dir
+        .join(format!(".{VAULT_FILE}.{}.tmp", std::process::id()));
+    let folder = s.dir.parent().unwrap().join("elsewhere dir");
+    std::fs::create_dir_all(&folder).unwrap();
+    crate::test_links::junction(&folder, &tmp);
+    s.set("A", "1").unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    assert_eq!(s.get("A").unwrap().as_deref(), Some("1"));
+    let _ = std::fs::remove_dir(&tmp);
+    let target = s.dir.parent().unwrap().join("elsewhere");
+    std::fs::write(&target, b"untouched").unwrap();
+    if crate::test_links::file_link(&target, &tmp) {
+        s.set("B", "2").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+        assert_eq!(s.get("B").unwrap().as_deref(), Some("2"));
+    }
+}
+
+/// N4: a store folder that is a link (Unix: a symlink; Windows: a
+/// junction) is refused before anything is restricted or written through
+/// it; its target is untouched.
+#[test]
+fn a_store_folder_that_is_a_link_is_refused() {
+    let (_t, s) = store();
+    let target = s.dir.parent().unwrap().join("elsewhere store");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::create_dir_all(s.dir.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &s.dir).unwrap();
+    #[cfg(windows)]
+    crate::test_links::junction(&target, &s.dir);
+    let err = s.set("A", "1").unwrap_err();
+    assert!(err.contains("is a link"), "{err}");
+    assert!(err.contains("NANOSB_HOME"), "the fix is named: {err}");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
 }
 
 #[test]

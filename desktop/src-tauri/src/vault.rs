@@ -39,10 +39,8 @@
 //! are dropped; values are never logged and no error message contains one.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -180,15 +178,53 @@ pub struct VaultStore {
 }
 
 /// The `flock` held for one operation (released when dropped).
+#[cfg(unix)]
 struct FileLock(File);
 
+#[cfg(unix)]
 impl Drop for FileLock {
     fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
         // SAFETY: plain syscall on an fd this guard owns.
         unsafe {
             libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
         }
     }
+}
+
+/// The lock file, held for one operation (`nanosb_platform::sys::
+/// lock_exclusive`: `LockFileEx`, released when the handle closes).
+#[cfg(windows)]
+struct FileLock(#[allow(dead_code)] File);
+
+/// Open `path` (0600 when created) and take its exclusive lock, blocking
+/// until another process's operation ends.
+#[cfg(unix)]
+fn lock_file(path: &Path) -> Result<FileLock, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| io_err("open", path, e))?;
+    // SAFETY: plain syscall on an fd we own; blocks until the other
+    // process's operation ends.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(io_err("lock", path, std::io::Error::last_os_error()));
+    }
+    Ok(FileLock(file))
+}
+
+/// Open `path` and take its exclusive lock, blocking until another
+/// process's operation ends.
+#[cfg(windows)]
+fn lock_file(path: &Path) -> Result<FileLock, String> {
+    nanosb_platform::sys::lock_exclusive(path)
+        .map(FileLock)
+        .map_err(|e| io_err("lock", path, e))
 }
 
 fn io_err(what: &str, path: &Path, e: std::io::Error) -> String {
@@ -197,12 +233,22 @@ fn io_err(what: &str, path: &Path, e: std::io::Error) -> String {
 
 /// Narrow `path`'s mode to `mode` when it allows more (a file copied in or
 /// restored from a backup with looser permissions).
+#[cfg(unix)]
 fn tighten(path: &Path, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).map_err(|e| io_err("read", path, e))?;
     if meta.permissions().mode() & 0o777 & !mode != 0 {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
             .map_err(|e| io_err("set the permissions of", path, e))?;
     }
+    Ok(())
+}
+
+/// Windows: no modes. The folder and the files the store creates are
+/// restricted to the user when created (`restrict_to_user`); a file copied in
+/// keeps the ACL it inherits (inside the profile: the user's own).
+#[cfg(windows)]
+fn tighten(_path: &Path, _mode: u32) -> Result<(), String> {
     Ok(())
 }
 
@@ -234,22 +280,22 @@ impl VaultStore {
     /// The directory (0700) and both locks: this process's and the file's.
     fn locked(&self) -> Result<(MutexGuard<'_, ()>, FileLock), String> {
         let guard = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        // A folder replaced by a link (a junction) is refused before
+        // anything is created in it or restricted through it.
+        crate::persist::check_desktop_dir(&self.dir).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.dir).map_err(|e| io_err("create", &self.dir, e))?;
-        tighten(&self.dir, 0o700)?;
-        let path = self.dir.join(LOCK_FILE);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| io_err("open", &path, e))?;
-        // SAFETY: plain syscall on an fd we own; blocks until the other
-        // process's operation ends.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(io_err("lock", &path, std::io::Error::last_os_error()));
+        // Windows: every time, like `tighten` on Unix (a folder settings or
+        // the workspace created first keeps its inherited ACL otherwise).
+        if cfg!(windows) {
+            crate::fsio::make_private_dir(&self.dir)
+                .map_err(|e| io_err("restrict", &self.dir, e))?;
+            // A junction planted between the check and the restriction:
+            // refused now, before anything is kept through it.
+            crate::persist::check_desktop_dir(&self.dir).map_err(|e| e.to_string())?;
         }
-        Ok((guard, FileLock(file)))
+        tighten(&self.dir, 0o700)?;
+        let file = lock_file(&self.dir.join(LOCK_FILE))?;
+        Ok((guard, file))
     }
 
     /// The key file's 32 bytes; `None` when there is none.
@@ -400,15 +446,18 @@ impl VaultStore {
             match std::fs::remove_file(&tmp) {
                 Ok(()) => {}
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
+                // A link to a folder (a Windows junction) is not a file:
+                // removed as a folder, which takes the link only.
+                Err(e)
+                    if std::fs::symlink_metadata(&tmp)
+                        .is_ok_and(|m| m.file_type().is_symlink()) =>
+                {
+                    std::fs::remove_dir(&tmp).map_err(|_| io_err("remove the stale", &tmp, e))?
+                }
                 Err(e) => return Err(io_err("remove the stale", &tmp, e)),
             }
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&tmp)
-                .map_err(|e| io_err("create", &tmp, e))?;
+            let mut f =
+                crate::fsio::create_new(&tmp, 0o600).map_err(|e| io_err("create", &tmp, e))?;
             f.write_all(bytes).map_err(|e| io_err("write", &tmp, e))?;
             f.sync_all().map_err(|e| io_err("sync", &tmp, e))?;
             #[cfg(test)]
@@ -418,10 +467,8 @@ impl VaultStore {
             {
                 return Err("simulated crash before rename".into());
             }
-            std::fs::rename(&tmp, file).map_err(|e| io_err("replace", file, e))?;
-            File::open(&self.dir)
-                .and_then(|d| d.sync_all())
-                .map_err(|e| io_err("sync", &self.dir, e))
+            crate::fsio::rename_into_place(&tmp, file).map_err(|e| io_err("replace", file, e))?;
+            crate::fsio::sync_dir(&self.dir).map_err(|e| io_err("sync", &self.dir, e))
         })();
         #[cfg(test)]
         if self
@@ -479,9 +526,7 @@ impl VaultStore {
                 Err(e) => return Err(io_err("delete", &path, e)),
             }
         }
-        File::open(&self.dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| io_err("sync", &self.dir, e))
+        crate::fsio::sync_dir(&self.dir).map_err(|e| io_err("sync", &self.dir, e))
     }
 }
 

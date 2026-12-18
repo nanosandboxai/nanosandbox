@@ -2,6 +2,7 @@ use super::*;
 use crate::new_agent::{prepare, EnvLayers, NewAgentReq};
 use crate::settings_store::SettingsStore;
 use crate::skill_store::{self, SkillInput};
+#[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 
 fn settings_in(home: &Path) -> SettingsStore {
@@ -670,6 +671,7 @@ fn apply_recreate_removes_unpicked() {
     assert!(!saved.restart_pending);
 }
 
+#[cfg(unix)]
 #[test]
 fn apply_error_keeps_manifest_complete() {
     let home = tempfile::tempdir().unwrap();
@@ -748,15 +750,31 @@ fn apply_rejects_path_escape() {
 
     // A folder replaced by a link (the guest can write state/) is not
     // followed out of it.
-    save(home, "sb", &SandboxSkills::default()).unwrap();
-    let elsewhere = home.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    let skills = dir.join("state/.claude/skills");
-    let _ = std::fs::remove_dir_all(&skills);
-    std::os::unix::fs::symlink(&elsewhere, &skills).unwrap();
-    let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
-    assert!(err.message.contains(".claude/skills"), "{}", err.message);
-    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        save(home, "sb", &SandboxSkills::default()).unwrap();
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let skills = dir.join("state/.claude/skills");
+        let _ = std::fs::remove_dir_all(&skills);
+        std::os::unix::fs::symlink(&elsewhere, &skills).unwrap();
+        let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
+        assert!(err.message.contains(".claude/skills"), "{}", err.message);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+    // Windows: the same with a junction (no privilege needed).
+    #[cfg(windows)]
+    {
+        save(home, "sb", &SandboxSkills::default()).unwrap();
+        let elsewhere = home.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let skills = dir.join("state/.claude/skills");
+        let _ = std::fs::remove_dir_all(&skills);
+        crate::test_links::junction(&elsewhere, &skills);
+        let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap_err();
+        assert!(err.message.contains(".claude/skills"), "{}", err.message);
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
 }
 
 #[test]
@@ -1004,6 +1022,7 @@ fn a_damaged_file_on_recreate_says_what_to_do() {
 
 // ── Fix round: links, foreign files, starts outside the app ─────────────
 
+#[cfg(unix)]
 #[test]
 fn a_planted_link_at_the_temp_or_target_path_is_never_followed() {
     let home = tempfile::tempdir().unwrap();
@@ -1041,6 +1060,7 @@ fn a_planted_link_at_the_temp_or_target_path_is_never_followed() {
     assert_eq!(load(home, "sb").unwrap().unwrap().applied_ms, 1);
 }
 
+#[cfg(unix)]
 #[test]
 fn write_atomic_refuses_a_link_at_the_target() {
     let root = tempfile::tempdir().unwrap();
@@ -1052,6 +1072,79 @@ fn write_atomic_refuses_a_link_at_the_target() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
     // No temp file is left behind.
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+}
+
+/// Windows: a link planted at the old temp name is left alone, and a
+/// link at the target is refused, naming it (junctions; a file symlink too
+/// when this user may create one).
+#[cfg(windows)]
+#[test]
+fn a_planted_link_at_the_temp_or_target_path_is_never_followed_on_windows() {
+    use crate::test_links::{file_link, junction};
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let settings = settings_in(home);
+    let tdd = add(&settings, home, "tdd", false);
+    let dir = created(home, &settings, "claude", "sb", &EntryPicks::default());
+    let outside = home.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let folder = dir.join("state/.claude/skills/tdd");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old_tmp = folder.join(format!(".SKILL.md.{}.tmp", std::process::id()));
+    junction(&outside, &old_tmp);
+    let entries = skill_store::list(&settings);
+    let p = picks(&[&tdd.id], &[]);
+    apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 1).unwrap();
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    let written = folder.join("SKILL.md");
+    assert!(!std::fs::symlink_metadata(&written)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    // The target itself replaced by a junction: refused, naming it.
+    std::fs::remove_file(&written).unwrap();
+    junction(&outside, &written);
+    let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 2).unwrap_err();
+    assert!(
+        err.message.contains(".claude/skills/tdd/SKILL.md"),
+        "{}",
+        err.message
+    );
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    assert_eq!(load(home, "sb").unwrap().unwrap().applied_ms, 1);
+
+    // A file symlink at the target, where this user may create one.
+    std::fs::remove_dir(&written).unwrap();
+    let secret = home.join("outside.txt");
+    std::fs::write(&secret, "keep").unwrap();
+    if file_link(&secret, &written) {
+        let err = apply(home, &dir, "sb", &entries, &p, Some(&claude()), false, 3).unwrap_err();
+        assert!(err.message.contains("SKILL.md"), "{}", err.message);
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+    }
+}
+
+/// Windows: `write_atomic` never writes through a link at the target.
+#[cfg(windows)]
+#[test]
+fn write_atomic_refuses_a_link_at_the_target_on_windows() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let target = root.path().join("t");
+    crate::test_links::junction(&outside, &target);
+    assert!(write_atomic(&target, b"new").is_err());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    // No temp file is left behind.
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+    let secret = root.path().join("secret.txt");
+    std::fs::write(&secret, "keep").unwrap();
+    let link = root.path().join("l");
+    if crate::test_links::file_link(&secret, &link) {
+        assert!(write_atomic(&link, b"new").is_err());
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep");
+    }
 }
 
 #[test]
@@ -1151,13 +1244,27 @@ fn recreate_refuses_a_foreign_skill_or_a_link() {
     std::fs::remove_file(&mine).unwrap();
     // A listed file replaced by a link: refused (the create writes through
     // links).
-    let outside = home.join("outside.txt");
-    std::fs::write(&outside, "keep").unwrap();
-    let tdd_file = dir.join("state/.claude/skills/tdd/SKILL.md");
-    std::fs::remove_file(&tdd_file).unwrap();
-    std::os::unix::fs::symlink(&outside, &tdd_file).unwrap();
-    let err = check_recreate(&dir, &previous, &config(&p)).unwrap_err();
-    assert!(err.message.contains("is a link"), "{}", err.message);
+    #[cfg(unix)]
+    {
+        let outside = home.join("outside.txt");
+        std::fs::write(&outside, "keep").unwrap();
+        let tdd_file = dir.join("state/.claude/skills/tdd/SKILL.md");
+        std::fs::remove_file(&tdd_file).unwrap();
+        std::os::unix::fs::symlink(&outside, &tdd_file).unwrap();
+        let err = check_recreate(&dir, &previous, &config(&p)).unwrap_err();
+        assert!(err.message.contains("is a link"), "{}", err.message);
+    }
+    // Windows: a junction where the file was.
+    #[cfg(windows)]
+    {
+        let outside = home.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let tdd_file = dir.join("state/.claude/skills/tdd/SKILL.md");
+        std::fs::remove_file(&tdd_file).unwrap();
+        crate::test_links::junction(&outside, &tdd_file);
+        let err = check_recreate(&dir, &previous, &config(&p)).unwrap_err();
+        assert!(err.message.contains("is a link"), "{}", err.message);
+    }
 }
 
 #[test]
@@ -1206,6 +1313,7 @@ fn view_clears_restart_pending_after_a_start_outside_the_app() {
     assert!(!load(home, "sb").unwrap().unwrap().restart_pending);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fifo_at_a_skill_path_is_refused_without_reading_it() {
     let home = tempfile::tempdir().unwrap();

@@ -868,7 +868,9 @@ mod tests {
     }
 
     /// Run the goose check's script with `goose session list` replaced by
-    /// `json`: the arguments goose would get.
+    /// `json`: the arguments goose would get. The script runs in the Linux
+    /// guest; the host's `/bin/sh` stands in (Unix hosts only).
+    #[cfg(unix)]
     fn goose_args_with(json: &str) -> String {
         let check = GOOSE_RESUME_CHECK.replace(
             "goose session list --format json 2>/dev/null",
@@ -890,6 +892,7 @@ mod tests {
 
     /// goose 1.57 prints `session list --format json` compact
     /// (`serde_json::to_string`); a pretty form matches too.
+    #[cfg(unix)]
     #[test]
     fn goose_check_reads_compact_and_pretty_json() {
         let compact =
