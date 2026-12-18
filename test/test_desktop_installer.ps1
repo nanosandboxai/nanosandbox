@@ -59,9 +59,18 @@ function Invoke-Ps51Iex([string]$script) {
     'try { $null = $nanosbNoSuchVariable } catch { $fail += ''strict mode'' }; ' +
     'if ($fail) { Write-Host (''SESSION_LEAK: '' + ($fail -join '', '')); exit 3 }; ' +
     'Write-Host SESSION_CLEAN'
-  $cmd = "Get-Content -Raw -LiteralPath '$script' | iex; $check"
-  $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String
-  $code = $LASTEXITCODE
+  $quoted = $script.Replace("'", "''")
+  $cmd = "Get-Content -Raw -LiteralPath '$quoted' | iex; $check"
+  # Without PSModulePath, Windows PowerShell 5.1 builds its own default
+  # instead of inheriting pwsh 7's (whose modules it can't load).
+  $modulePath = $env:PSModulePath
+  Remove-Item Env:\PSModulePath -ErrorAction SilentlyContinue
+  try {
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String
+    $code = $LASTEXITCODE
+  } finally {
+    $env:PSModulePath = $modulePath
+  }
   Write-Host $out
   return [pscustomobject]@{ Code = $code; Out = $out }
 }

@@ -43,8 +43,10 @@
                                            instead of downloading
     NANOSB_DESKTOP_SKIP_VERIFY=1 -SkipVerify  skip the SHA-256 check; only with
                                            NANOSB_DESKTOP_ASSET (a local build)
-    NANOSB_DESKTOP_ENABLE_WHP -EnableHypervisorPlatform  Ask (default), Yes or No:
+    NANOSB_DESKTOP_ENABLE_WHP -EnableHypervisorPlatform  Ask (default) or No:
                                            the Windows Hypervisor Platform prompt
+                                           (No never asks; there is no Yes, so
+                                           nothing elevates without a person)
     NANOSB_DESKTOP_ARCH / NANOSB_DESKTOP_WINBUILD  TEST-ONLY overrides of the
                                            processor architecture (AMD64, ARM64)
                                            and the Windows build number
@@ -60,7 +62,7 @@ param(
   [string]$Asset = $env:NANOSB_DESKTOP_ASSET,
   [string]$Checksums = $env:NANOSB_DESKTOP_CHECKSUMS,
   [switch]$SkipVerify,
-  # Ask (default), Yes or No; NANOSB_DESKTOP_ENABLE_WHP sets it under `irm | iex`.
+  # Ask (default) or No; NANOSB_DESKTOP_ENABLE_WHP sets it under `irm | iex`.
   [string]$EnableHypervisorPlatform = $env:NANOSB_DESKTOP_ENABLE_WHP
 )
 # Nothing else runs at the top level: under `irm | iex` this script runs in
@@ -266,8 +268,10 @@ function Install-NanosandboxDesktop {
   $ProgressPreference = 'SilentlyContinue'
 
   $whp = if ($EnableHypervisorPlatform) { $EnableHypervisorPlatform } else { 'Ask' }
-  if (@('Ask', 'Yes', 'No') -notcontains $whp) {
-    throw "-EnableHypervisorPlatform / NANOSB_DESKTOP_ENABLE_WHP must be Ask, Yes or No (got: $whp)."
+  # No 'Yes': elevating needs a person at the console to answer the prompt
+  # (unattended it would elevate silently or wait on an unseen UAC prompt).
+  if (@('Ask', 'No') -notcontains $whp) {
+    throw "-EnableHypervisorPlatform / NANOSB_DESKTOP_ENABLE_WHP must be Ask or No (got: $whp)."
   }
   $setupAsset = 'nanosandbox-desktop-windows-amd64-setup.exe'
   $checksumsAsset = 'checksums-desktop.sha256'
@@ -300,12 +304,12 @@ function Install-NanosandboxDesktop {
     }
   }
 
+  $tag = ''
   $work = Join-Path ([IO.Path]::GetTempPath()) "nanosb-desktop-$([guid]::NewGuid().ToString('N'))"
   New-Item -ItemType Directory -Force -Path $work | Out-Null
   try {
     Write-Header "Downloading $setupAsset"
     $setup = Join-Path $work $setupAsset
-    $tag = ''
     if ($Asset) {
       if (-not (Test-Path -LiteralPath $Asset -PathType Leaf)) { throw "NANOSB_DESKTOP_ASSET not found: $Asset" }
       Write-Info "Using local file: $Asset"
@@ -381,9 +385,7 @@ function Install-NanosandboxDesktop {
     Write-Info 'Turn it on in PowerShell as administrator, then restart Windows:'
     Write-Info "  $enableCmd"
     $go = $false
-    if ($whp -eq 'Yes') {
-      $go = $true
-    } elseif ($whp -eq 'Ask' -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+    if ($whp -eq 'Ask' -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
       $go = (Read-Host '  Enable it now? An administrator prompt opens, then Windows must restart. [y/N]') -match '^(y|yes)$'
     }
     if ($go) {
@@ -418,7 +420,14 @@ function Install-NanosandboxDesktop {
   Write-Host ''
   Write-Host '  On first launch the app checks this computer and installs its runtime'
   Write-Host '  (into $NANOSB_HOME\desktop, default %USERPROFILE%\.nanosandbox\desktop).'
-  Write-Host "  Uninstall: powershell -ExecutionPolicy Bypass -c `"irm https://github.com/$repoName/releases/latest/download/uninstall-desktop.ps1 | iex`""
+  # The installed version's own release: releases/latest can be an sdk-v* one.
+  $uninstallTag = $tag
+  if (-not $uninstallTag -and $entry.PSObject.Properties['DisplayVersion'] -and $entry.DisplayVersion) {
+    $uninstallTag = ConvertTo-ReleaseTag $entry.DisplayVersion
+  }
+  $uninstallUrl = "https://github.com/$repoName/releases/latest/download/uninstall-desktop.ps1"
+  if ($uninstallTag) { $uninstallUrl = Get-ReleaseAssetUrl $repoName $uninstallTag 'uninstall-desktop.ps1' }
+  Write-Host "  Uninstall: powershell -ExecutionPolicy Bypass -c `"irm $uninstallUrl | iex`""
   Write-Host ''
 }
 
