@@ -293,7 +293,6 @@ fn a_bundle_without_a_helper_installs_nothing() {
     assert!(!dir.exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn prune_keeps_the_given_versions_and_live_copies() {
     let tmp = tempfile::tempdir().unwrap();
@@ -302,8 +301,20 @@ fn prune_keeps_the_given_versions_and_live_copies() {
         std::fs::create_dir_all(root.join(d).join("bin")).unwrap();
     }
     // A copy by a process that is gone, one by a live process (another app
-    // instance: this test's parent), one of this process.
-    let parent = std::os::unix::process::parent_id();
+    // instance: a child this test keeps running), one of this process.
+    let mut live = if cfg!(windows) {
+        std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    } else {
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap()
+    };
+    let parent = live.id();
     let me = std::process::id();
     std::fs::create_dir_all(root.join(".staging-0.4.0-999999999")).unwrap();
     std::fs::create_dir_all(root.join(format!(".staging-0.4.0-{parent}"))).unwrap();
@@ -329,6 +340,8 @@ fn prune_keeps_the_given_versions_and_live_copies() {
     );
     // No runtime folder yet: nothing to do.
     assert!(prune(&tmp.path().join("none"), &[]).unwrap().is_empty());
+    let _ = live.kill();
+    let _ = live.wait();
 }
 
 #[cfg(target_os = "macos")]
@@ -677,4 +690,25 @@ fn a_running_helper_image_is_renamed_aside_and_removed_later_on_windows() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
+}
+
+/// A refill waits for the swap lock only so long: a start that holds it
+/// past the deadline makes the wait give way (`WouldBlock`, the install is
+/// tried again at the next check) instead of blocking the monitor.
+#[test]
+fn a_swap_lock_held_too_long_gives_way() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lock = tmp
+        .path()
+        .join("bin")
+        .join(nanosb_protocol::RUNTIME_SWAP_LOCK_FILE);
+    std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = nanosb_platform::sys::lock_shared(&lock).unwrap();
+    let t = std::time::Instant::now();
+    let err = lock_within(&lock, std::time::Duration::from_millis(300)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
+    assert!(t.elapsed() >= std::time::Duration::from_millis(300));
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    drop(held);
+    assert!(lock_within(&lock, std::time::Duration::from_millis(300)).is_ok());
 }

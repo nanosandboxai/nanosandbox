@@ -456,13 +456,13 @@ fn refill(
     record: &Record,
 ) -> io::Result<()> {
     let desktop = root.parent().unwrap_or(root);
-    let _spawn = nanosb_host::lock::lock_exclusive(&desktop.join("helper.spawn.lock"))?;
+    let _spawn = lock_within(&desktop.join("helper.spawn.lock"), REFILL_LOCK_WAIT)?;
     let _swap = match swap_lock_path(dir, bundle.layout) {
         Some(p) => {
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d)?;
             }
-            Some(nanosb_host::lock::lock_exclusive(&p)?)
+            Some(lock_within(&p, REFILL_LOCK_WAIT)?)
         }
         None => None,
     };
@@ -558,6 +558,31 @@ fn clean_aside(dir: &Path) {
                 f.display()
             );
         }
+    }
+}
+
+/// How long a refill waits for the spawn lock and the swap lock: a helper
+/// start holds the first up to its 20 s answer wait, a sandbox start holds
+/// the second shared until its VM has read the support files. Past it the
+/// install gives way (`WouldBlock`) and the next check tries again, so a
+/// start that hangs never blocks the runtime monitor.
+pub const REFILL_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Take `path` exclusive, trying until `wait` has passed; then
+/// `ErrorKind::WouldBlock`.
+pub fn lock_within(path: &Path, wait: std::time::Duration) -> io::Result<std::fs::File> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(f) = nanosb_platform::sys::try_lock_exclusive(path)? {
+            return Ok(f);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("{} is held by another process", path.display()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
