@@ -174,9 +174,19 @@ tab):
   branch; CPU and RAM meters (when the runtime reports metrics).
   **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
   first), *Snapshots*, *Open in Sandboxes* and *Copy name*.
-- Three sections, top to bottom. Click a section's title to fold it or open
+- Four sections, top to bottom. Click a section's title to fold it or open
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
+- **Sessions** — the agent's saved conversations in this sandbox, newest
+  first, with *Current* on the one the pane runs (the newest 10, then
+  *Show all*). The arrow icon at a row's end switches the pane to that
+  conversation: the agent restarts on it, and the conversation you leave
+  stays saved. The trash icon deletes a conversation after you confirm; it
+  can't be restored. You can't delete the conversation the running pane
+  has open: switch to another one first. Deleting works for Claude Code,
+  Codex and Gemini, which keep one file per conversation; OpenCode, Crush
+  and Cursor keep theirs in a database, so their rows have no trash icon.
+  A shell or headless pane has no Sessions section.
 - **Skills** — the skills of the Skills page this sandbox uses (see
   *Skills in a sandbox* under Skills).
 - **MCP servers** — the MCP servers this sandbox uses (see *MCP servers in

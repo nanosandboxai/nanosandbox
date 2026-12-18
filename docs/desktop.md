@@ -2863,12 +2863,14 @@ splitter's 260–560 px:
   capability; they show the metrics as they arrive even before the sandbox's
   Sandboxes row is loaded. There are no count chips: Env is in the actions
   bar, MCP servers is its own section, Snapshots is in More.
-- Three sections, each folding (the kit's `nsb-disclosure`: a header button
+- Four sections, each folding (the kit's `nsb-disclosure`: a header button
   with a chevron, the title, the count and a dot while it holds changes not
-  applied; its list button — *Add skills*, *Add servers*, Refresh — stays
-  on the header line; the open state is remembered per section in
-  `localStorage`, `nsb-disclosure:panel.skills` / `panel.mcp` /
-  `panel.files`), sketch 3f–3h, top to bottom:
+  applied; its list button — Refresh, *Add skills*, *Add servers*, Refresh —
+  stays on the header line; the open state is remembered per section in
+  `localStorage`, `nsb-disclosure:panel.sessions` / `panel.skills` /
+  `panel.mcp` / `panel.files`), sketch 3f–3h and 3k, top to bottom:
+- **Sessions** — the pane's [saved conversations](#sessions-in-the-sandbox-panel)
+  (not for a shell, a headless pane or a create that failed).
 - **Skills** — the [Skills section](#skills-in-the-sandbox-panel) (not for a
   create that failed).
 - **MCP servers** — the sandbox's [MCP servers](#mcp-servers-per-sandbox)
@@ -3457,6 +3459,57 @@ conversations. Try again." when its store could not be read (`SessionList.readab
 false). Resume closes the sheet and reopens the
 terminal on that conversation (a stopped pane: starts its sandbox on it).
 Titles are your own text: the app shows them and never logs them.
+
+#### Sessions in the sandbox panel
+
+The sandbox panel's first section, **Sessions** (`nsb-sandbox-sessions.ts`,
+sketch 3f, 3h, 3k), lists the same conversations as the sheet
+(`pane_sessions`), newest first, with **Refresh** on its header line: each
+row's title (one line, the full title as its tooltip), a *Current* chip on
+the one the pane runs (none for a stopped pane), the time and message count,
+and two icon buttons at the row's right end:
+
+- **Attach** ("Switch <pane> to <title>") switches this pane to that
+  conversation, the same path as the sheet's Resume
+  (`pane_resume_session`, then the terminal reopens and the agent restarts
+  on it; a stopped pane starts its sandbox on it). The current
+  conversation stays saved. Off on the *Current* row.
+- **Delete** ("Delete <title>") asks first (the kit danger dialog *Delete
+  this conversation?*: "“<title>”. It is removed from <agent>'s saved
+  conversations and can't be restored.", Cancel / Delete), then
+  `pane_session_delete` removes it from the agent's own store and a
+  notification says *Conversation deleted*. Off on the *Current* row of a
+  running pane (the tooltip says to switch first); hidden when
+  `SessionList.can_delete` is false.
+
+`pane_session_delete` (`sessions::delete_session`) deletes only from a store
+that keeps one file per conversation, and only the file(s) the readers'
+own full listing returns for that id:
+
+| agent | file deleted |
+|---|---|
+| claude, oh-my-claude | `state/.claude/projects/<cwd key>/<id>.jsonl` |
+| codex, oh-my-codex | the rollout `state/.codex/sessions/**/rollout-*.jsonl` whose meta `payload.id` is the id (its `session_index.jsonl` name line stays) |
+| gemini | the chat file(s) `state/.gemini/tmp/<slug>/chats/session-*.jsonl` (`.json`) whose `sessionId` is the id |
+
+Every file must be a regular file whose canonical path is the same path
+under the sandbox's canonical `state/` folder (inside it, no link on the
+way); every file is checked before any is removed. The conversation a
+running pane has open (`Connected` or loading) is refused (`Conflict`).
+OpenCode, Crush and Goose (SQLite stores), Cursor (a database per chat) and
+Oh My OpenAgent are never written: `can_delete` is false and the button is
+hidden. Claude Code's other per-conversation data (a `<id>/` folder of
+sub-agent transcripts beside the file, `todos/`) is left as it is. The answer
+is the pane's list again.
+
+The newest 10 show, then **Show all** / **Show fewer**. Empty: "No saved
+conversations yet."; an agent pane that can't open a saved conversation:
+"This agent can't open a saved conversation."; a store or read that failed:
+"Couldn't read the conversations." with **Try again**. The list is read
+again on Refresh, when the pane switches conversation (the window event
+`nsb-pane-conversation-changed`, from the sheet, the panel or New
+conversation), when the pane starts or stops, and when the Workspace shows
+again.
 
 The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to
