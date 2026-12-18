@@ -1290,7 +1290,12 @@ fn a_helper_that_will_not_start_fails_the_start_step() {
 fn the_data_step_warns_about_an_older_cli_installation() {
     let dir = tempfile::tempdir().unwrap();
     let c = launch_cfg(dir.path());
-    let cli = executable(&c.nanosb_home.join("bin/nanosb"), None);
+    let cli_name = if cfg!(windows) {
+        "nanosb.exe"
+    } else {
+        "nanosb"
+    };
+    let cli = executable(&c.nanosb_home.join("bin").join(cli_name), None);
     std::fs::write(&cli, "#!/bin/sh\nv=0.3.0\n").unwrap();
     std::fs::create_dir_all(c.nanosb_home.join("sandboxes/a")).unwrap();
     let mon = RuntimeMonitor::new(c).with_bundle(Some(app_bundle(dir.path())));

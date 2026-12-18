@@ -4,7 +4,7 @@
 //! The WebView cannot be driven on macOS (no WKWebView WebDriver), so these
 //! run the Rust functions behind the app's views, and the pane terminal path
 //! up to the WebView (`exec_pty` → `PtyReader` → `Bridge`), against a real
-//! sandbox through the helper at `$NANOSB_HOME/helper.sock`.
+//! sandbox through the app's helper at `$NANOSB_HOME/desktop/helper.sock`.
 //!
 //! ```text
 //! # any running sandbox started with the exec channel, e.g.
@@ -21,7 +21,7 @@
 //! on Windows, where there is no `nanosb run`:
 //!
 //! ```text
-//! set NANOSB_BINARY_PATH=%NANOSB_HOME%\bin\nanosb-runtime.exe
+//! set NANOSB_BINARY_PATH=%NANOSB_HOME%\desktop\runtime\<version>\bin\nanosb-runtime.exe
 //! cargo test -p nanosb-desktop --release --test live_vm -- --ignored --nocapture --test-threads=1
 //! ```
 //!
@@ -60,7 +60,8 @@ fn sandbox() -> (String, Option<vm_common::KillOnDrop>) {
 }
 
 fn live_helper() -> (SandboxClient, Vec<String>) {
-    let socket = nanosb_client::default_helper_socket();
+    // The app's helper (`$NANOSB_HOME/desktop/helper.sock`), not the CLI's.
+    let socket = nanosb_desktop::runtime_mgr::RuntimeCfg::from_env(None).helper_socket;
     let client = SandboxClient::connect(&socket).expect("helper");
     let caps = client
         .capabilities()

@@ -1,7 +1,7 @@
 //! Shared steps of the opt-in VM tests (`e2e_vm`, `live_vm`): start the
 //! helper the app's way, create a shell sandbox through the desktop core,
 //! and type into its pane terminal. macOS, Linux and Windows alike: the
-//! helper is reached through `$NANOSB_HOME/helper.sock` (a named pipe on
+//! helper is reached through `$NANOSB_HOME/desktop/helper.sock` (a named pipe on
 //! Windows) and the sandbox through its own `control.sock`.
 
 #![allow(dead_code)]

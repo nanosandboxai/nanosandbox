@@ -79,7 +79,7 @@ fn executable(path: &Path) -> PathBuf {
 /// The app's runtime folder `<dir>/rt` with its helper; returns the folder.
 fn own_runtime(dir: &Path) -> PathBuf {
     let rt = dir.join("rt");
-    executable(&rt.join("bin/nanosb-runtime"));
+    executable(&rt.join("bin").join(RUNTIME_EXE));
     rt
 }
 
@@ -140,7 +140,7 @@ fn spawns_the_apps_own_runtime_when_none_listening() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
     let rt = own_runtime(dir.path());
-    let bundled = rt.join("bin/nanosb-runtime");
+    let bundled = rt.join("bin").join(RUNTIME_EXE);
     let spawner = RecordingSpawner {
         start_fake: true,
         ..Default::default()

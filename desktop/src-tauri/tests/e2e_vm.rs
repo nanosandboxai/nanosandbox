@@ -44,7 +44,7 @@
 //! ```
 //!
 //! Windows: `NANOSB_BINARY_PATH` = the installed helper
-//! `%NANOSB_HOME%\bin\nanosb-runtime.exe`, with `krun.dll`, `libkrunfw.dll`,
+//! `%NANOSB_HOME%\desktop\runtime\<version>\bin\nanosb-runtime.exe`, with `krun.dll`, `libkrunfw.dll`,
 //! `krun-init`, `gvproxy.exe` and `exec-agent` beside it.
 //!
 //! ## Requirements (like `src/tui/vm_test.rs`)
