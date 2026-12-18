@@ -43,11 +43,13 @@
                                            instead of downloading
     NANOSB_DESKTOP_SKIP_VERIFY=1 -SkipVerify  skip the SHA-256 check; only with
                                            NANOSB_DESKTOP_ASSET (a local build)
+    NANOSB_DESKTOP_ENABLE_WHP -EnableHypervisorPlatform  Ask (default), Yes or No:
+                                           the Windows Hypervisor Platform prompt
     NANOSB_DESKTOP_ARCH / NANOSB_DESKTOP_WINBUILD  TEST-ONLY overrides of the
                                            processor architecture (AMD64, ARM64)
                                            and the Windows build number
-  -EnableHypervisorPlatform Ask|Yes|No answers the Windows Hypervisor Platform
-  prompt (Ask asks only in an interactive console).
+  Ask asks only in an interactive console; declining the administrator
+  prompt leaves the install in place and prints the command.
 
   Failures throw: `powershell -File` / `-c` then exits with code 1.
 #>
@@ -58,11 +60,12 @@ param(
   [string]$Asset = $env:NANOSB_DESKTOP_ASSET,
   [string]$Checksums = $env:NANOSB_DESKTOP_CHECKSUMS,
   [switch]$SkipVerify,
-  [ValidateSet('Ask', 'Yes', 'No')] [string]$EnableHypervisorPlatform = 'Ask'
+  # Ask (default), Yes or No; NANOSB_DESKTOP_ENABLE_WHP sets it under `irm | iex`.
+  [string]$EnableHypervisorPlatform = $env:NANOSB_DESKTOP_ENABLE_WHP
 )
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
-$ProgressPreference = 'SilentlyContinue'
+# Nothing else runs at the top level: under `irm | iex` this script runs in
+# the caller's own scope, so the preferences and strict mode are set inside
+# Install-NanosandboxDesktop, where they end with it.
 
 # ---- Helpers (the pure ones are unit-tested: test/desktop-installer.Tests.ps1) --
 
@@ -215,6 +218,16 @@ function Enable-Tls12 {
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 }
 
+# The HTTP status of a failed Invoke-WebRequest (Windows PowerShell 5.1:
+# WebException; PowerShell 7: HttpResponseException), else 0.
+function Get-HttpStatus($err) {
+  try {
+    $r = $err.Exception.Response
+    if ($r) { return [int]$r.StatusCode }
+  } catch { }
+  return 0
+}
+
 function Save-Url([string]$url, [string]$out) {
   Enable-Tls12
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
@@ -247,9 +260,18 @@ function Get-HypervisorPlatformState {
 # ---- Main --------------------------------------------------------------------
 
 function Install-NanosandboxDesktop {
+  # Scoped to this function (and what it calls), never the caller's session.
+  $ErrorActionPreference = 'Stop'
+  Set-StrictMode -Version Latest
+  $ProgressPreference = 'SilentlyContinue'
+
+  $whp = if ($EnableHypervisorPlatform) { $EnableHypervisorPlatform } else { 'Ask' }
+  if (@('Ask', 'Yes', 'No') -notcontains $whp) {
+    throw "-EnableHypervisorPlatform / NANOSB_DESKTOP_ENABLE_WHP must be Ask, Yes or No (got: $whp)."
+  }
   $setupAsset = 'nanosandbox-desktop-windows-amd64-setup.exe'
   $checksumsAsset = 'checksums-desktop.sha256'
-  $repo = if ($Repo) { $Repo } else { 'nanosandboxai/nanosandbox' }
+  $repoName = if ($Repo) { $Repo } else { 'nanosandboxai/nanosandbox' }
   $skip = $SkipVerify -or ($env:NANOSB_DESKTOP_SKIP_VERIFY -eq '1')
 
   Write-Host 'Nanosandbox Desktop Installer'
@@ -291,14 +313,19 @@ function Install-NanosandboxDesktop {
     } else {
       $tag = ConvertTo-ReleaseTag $Version
       if ($tag -eq 'latest') {
-        $tag = Resolve-LatestTag $repo
-        if (-not $tag) { throw "Could not resolve the latest release of $repo; set NANOSB_VERSION." }
+        $tag = Resolve-LatestTag $repoName
+        if (-not $tag) { throw "Could not resolve the latest release of $repoName; set NANOSB_VERSION." }
         Write-Info "Resolved latest -> $tag"
       } else {
         Write-Info "Version: $tag"
       }
-      try { Save-Url (Get-ReleaseAssetUrl $repo $tag $setupAsset) $setup }
-      catch { throw "Could not download $setupAsset from release ${tag}: $($_.Exception.Message)" }
+      try { Save-Url (Get-ReleaseAssetUrl $repoName $tag $setupAsset) $setup }
+      catch {
+        if ((Get-HttpStatus $_) -eq 404) {
+          throw "Release $tag has no $setupAsset; this release may have no Windows installer. Try an older version: `$env:NANOSB_VERSION = '<older version>'."
+        }
+        throw "Could not download $setupAsset from release ${tag}: $($_.Exception.Message)"
+      }
     }
 
     if ($skip) {
@@ -311,7 +338,7 @@ function Install-NanosandboxDesktop {
       } elseif ($Asset) {
         throw 'NANOSB_DESKTOP_ASSET needs NANOSB_DESKTOP_CHECKSUMS (or NANOSB_DESKTOP_SKIP_VERIFY=1 for a local build).'
       } else {
-        try { Save-Url (Get-ReleaseAssetUrl $repo $tag $checksumsAsset) $sums }
+        try { Save-Url (Get-ReleaseAssetUrl $repoName $tag $checksumsAsset) $sums }
         catch { throw "Could not download $checksumsAsset from release ${tag}; refusing to install unverified files." }
       }
       $want = Get-ExpectedSha256 @(Get-Content -LiteralPath $sums) $setupAsset
@@ -321,7 +348,8 @@ function Install-NanosandboxDesktop {
       Write-Ok "Checksum verified: $setupAsset"
     }
     # A local file downloaded in a browser carries the Mark-of-the-Web, and
-    # SmartScreen would stop the unsigned installer; it was just verified.
+    # SmartScreen would stop the unsigned installer. It was just verified, or,
+    # with -SkipVerify, it is the local build the caller named.
     Unblock-File -LiteralPath $setup
 
     Write-Header 'Installing Nanosandbox (per user, no admin)'
@@ -353,18 +381,29 @@ function Install-NanosandboxDesktop {
     Write-Info 'Turn it on in PowerShell as administrator, then restart Windows:'
     Write-Info "  $enableCmd"
     $go = $false
-    if ($EnableHypervisorPlatform -eq 'Yes') {
+    if ($whp -eq 'Yes') {
       $go = $true
-    } elseif ($EnableHypervisorPlatform -eq 'Ask' -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+    } elseif ($whp -eq 'Ask' -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
       $go = (Read-Host '  Enable it now? An administrator prompt opens, then Windows must restart. [y/N]') -match '^(y|yes)$'
     }
     if ($go) {
-      $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru `
-        -ArgumentList @('-NoProfile', '-Command', "$enableCmd -NoRestart")
-      if ($p.ExitCode -eq 0) {
-        Write-Ok 'Windows Hypervisor Platform enabled. Restart Windows before you start sandboxes.'
-      } else {
-        Write-Warn "Enabling it failed (exit $($p.ExitCode)); run as administrator: $enableCmd"
+      # The app is installed either way: a declined or failed administrator
+      # prompt is a warning, never a failed install.
+      try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'powershell.exe'
+        $psi.Arguments = "-NoProfile -Command $enableCmd -NoRestart"
+        $psi.Verb = 'RunAs'
+        $psi.UseShellExecute = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $proc.WaitForExit()
+        if ($proc.ExitCode -eq 0) {
+          Write-Ok 'Windows Hypervisor Platform enabled. Restart Windows before you start sandboxes.'
+        } else {
+          Write-Warn "Enabling it failed (exit $($proc.ExitCode)); run as administrator: $enableCmd"
+        }
+      } catch {
+        Write-Warn "The administrator prompt was declined or failed ($($_.Exception.Message)); run as administrator: $enableCmd"
       }
     }
   }
@@ -379,7 +418,7 @@ function Install-NanosandboxDesktop {
   Write-Host ''
   Write-Host '  On first launch the app checks this computer and installs its runtime'
   Write-Host '  (into $NANOSB_HOME\desktop, default %USERPROFILE%\.nanosandbox\desktop).'
-  Write-Host "  Uninstall: powershell -ExecutionPolicy Bypass -c `"irm https://github.com/$repo/releases/latest/download/uninstall-desktop.ps1 | iex`""
+  Write-Host "  Uninstall: powershell -ExecutionPolicy Bypass -c `"irm https://github.com/$repoName/releases/latest/download/uninstall-desktop.ps1 | iex`""
   Write-Host ''
 }
 

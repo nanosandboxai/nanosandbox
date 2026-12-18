@@ -454,14 +454,18 @@ jobs:
       # install-desktop.ps1 / uninstall-desktop.ps1: Pester unit tests of
       # their pure parts, then a real per-user install of the setup.exe just
       # built (NANOSB_DESKTOP_ASSET + its checksum), the HKCU entry and the
-      # installed exe checked, and the uninstall (test/test_desktop_installer.ps1).
+      # installed exe checked, and the uninstall, with pwsh and once more the
+      # documented way, Windows PowerShell 5.1 under `iex` (test/test_desktop_installer.ps1).
       - name: Desktop installer scripts (Pester + install / uninstall of the built setup.exe)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           Import-Module Pester -MinimumVersion 5.0
           Invoke-Pester -Path test/desktop-installer.Tests.ps1 -Output Detailed -CI
-          $setup = @(Get-ChildItem target/desktop-release/bundle/nsis/*-setup.exe)[0].FullName
+          # The newest: the cached target/ may hold an older version's setup.exe.
+          $setup = (Get-ChildItem target/desktop-release/bundle/nsis/*-setup.exe |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+          Write-Host "setup.exe under test: $setup"
           pwsh -NoProfile -File test/test_desktop_installer.ps1 -Setup $setup
           if ($LASTEXITCODE -ne 0) { throw "test_desktop_installer.ps1 failed (exit $LASTEXITCODE)" }
 

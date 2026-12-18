@@ -11,7 +11,11 @@
   mismatch and Arm64 are refused before anything is installed, the app data
   ($NANOSB_HOME\desktop) is kept by default and removed with -RemoveData,
   the CLI's files ($NANOSB_HOME\bin) are never touched, and the installer
-  writes nothing into $NANOSB_HOME. Prints DESKTOP_INSTALLER_TEST_OK.
+  writes nothing into $NANOSB_HOME. One more install / uninstall cycle runs
+  the documented way: Windows PowerShell 5.1 (powershell.exe) with the script
+  piped into `iex`, and checks that the caller's session keeps
+  $ErrorActionPreference, $ProgressPreference and strict mode as they were.
+  Prints DESKTOP_INSTALLER_TEST_OK.
 
   Needs a machine without the desktop app installed for this user (CI).
   Run by ci.yml `desktop-windows` and release.yml `build-desktop-windows`.
@@ -42,10 +46,30 @@ function Invoke-Script([string]$script, [string[]]$arguments) {
   return [pscustomobject]@{ Code = $code; Out = $out }
 }
 
+# Runs a script the documented way: Windows PowerShell 5.1, `Get-Content -Raw
+# <script> | iex` (what `irm <url> | iex` runs), then checks in the same
+# session that the script left the caller's preferences and strict mode alone.
+# Takes its settings from the environment only, as `irm | iex` does.
+function Invoke-Ps51Iex([string]$script) {
+  $ErrorActionPreference = 'Continue'
+  $check = '$fail = @(); ' +
+    'if ($PSVersionTable.PSVersion.Major -ne 5) { $fail += ''not Windows PowerShell 5.1'' }; ' +
+    'if ($ErrorActionPreference -ne ''Continue'') { $fail += (''ErrorActionPreference='' + $ErrorActionPreference) }; ' +
+    'if ($ProgressPreference -ne ''Continue'') { $fail += (''ProgressPreference='' + $ProgressPreference) }; ' +
+    'try { $null = $nanosbNoSuchVariable } catch { $fail += ''strict mode'' }; ' +
+    'if ($fail) { Write-Host (''SESSION_LEAK: '' + ($fail -join '', '')); exit 3 }; ' +
+    'Write-Host SESSION_CLEAN'
+  $cmd = "Get-Content -Raw -LiteralPath '$script' | iex; $check"
+  $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>&1 | Out-String
+  $code = $LASTEXITCODE
+  Write-Host $out
+  return [pscustomobject]@{ Code = $code; Out = $out }
+}
+
 $work = Join-Path ([IO.Path]::GetTempPath()) "nanosb-desktop-installer-test-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $saved = @{}
-foreach ($n in 'NANOSB_HOME', 'NANOSB_DESKTOP_ASSET', 'NANOSB_DESKTOP_CHECKSUMS', 'NANOSB_DESKTOP_ARCH', 'NANOSB_DESKTOP_WINBUILD', 'PURGE_DESKTOP_DATA') {
+foreach ($n in 'NANOSB_HOME', 'NANOSB_DESKTOP_ASSET', 'NANOSB_DESKTOP_CHECKSUMS', 'NANOSB_DESKTOP_ARCH', 'NANOSB_DESKTOP_WINBUILD', 'NANOSB_DESKTOP_ENABLE_WHP', 'PURGE_DESKTOP_DATA') {
   $saved[$n] = [Environment]::GetEnvironmentVariable($n, 'Process')
 }
 try {
@@ -116,7 +140,35 @@ try {
   Assert (-not (Test-Path -LiteralPath $data)) 'the app data is still there after -RemoveData'
   Assert (Test-Path (Join-Path $nanosbHome 'bin\nanosb.exe')) "-RemoveData touched the CLI's files"
 
-  # 6. Nothing installed: says so and succeeds.
+  # 6. The documented path: Windows PowerShell 5.1 under `iex`, settings from
+  #    the environment only (TLS 1.2, -UseBasicParsing, the param defaults and
+  #    the exit codes as 5.1 has them); the caller's session stays clean.
+  $env:NANOSB_DESKTOP_ENABLE_WHP = 'No'
+  $r = Invoke-Ps51Iex $install
+  Assert ($r.Code -eq 0) "install-desktop.ps1 under powershell.exe | iex failed (exit $($r.Code))"
+  Assert ($r.Out -like '*SESSION_CLEAN*') 'install-desktop.ps1 under iex changed the caller''s session'
+  Assert (Test-Path $key) 'no HKCU uninstall entry after the 5.1 iex install'
+  $entry = Get-ItemProperty -LiteralPath $key
+  $icon = ($entry.DisplayIcon -replace ',\s*-?\d+$', '').Trim().Trim('"')
+  Assert (Test-Path -LiteralPath $icon -PathType Leaf) "the installed exe is missing after the 5.1 iex install: $icon"
+  New-Item -ItemType Directory -Force -Path $data | Out-Null
+  Set-Content -LiteralPath (Join-Path $data 'settings.json') -Value '{}'
+  $env:PURGE_DESKTOP_DATA = '0'
+  $r = Invoke-Ps51Iex $uninstall
+  Assert ($r.Code -eq 0) "uninstall-desktop.ps1 under powershell.exe | iex failed (exit $($r.Code))"
+  Assert ($r.Out -like '*SESSION_CLEAN*') 'uninstall-desktop.ps1 under iex changed the caller''s session'
+  Assert (-not (Test-Path $key)) 'the HKCU uninstall entry is still there (5.1 iex)'
+  Assert (-not (Test-Path -LiteralPath $icon)) "the exe is still there (5.1 iex): $icon"
+  Assert (Test-Path (Join-Path $data 'settings.json')) 'the 5.1 iex uninstall removed the app data'
+  # A failure under iex still exits non-zero (Arm64 refused).
+  $env:NANOSB_DESKTOP_ARCH = 'ARM64'
+  $r = Invoke-Ps51Iex $install
+  Assert ($r.Code -ne 0) 'a refused install under powershell.exe | iex exited 0'
+  Assert (-not (Test-Path $key)) 'a refused 5.1 iex install registered the app'
+  Remove-Item Env:\NANOSB_DESKTOP_ARCH
+  Remove-Item Env:\PURGE_DESKTOP_DATA
+
+  # 7. Nothing installed: says so and succeeds.
   $r = Invoke-Script $uninstall @()
   Assert ($r.Code -eq 0) "uninstall-desktop.ps1 without an install failed (exit $($r.Code))"
   Assert ($r.Out -like '*No desktop app install found*') 'the nothing-installed message is missing'

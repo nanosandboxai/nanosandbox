@@ -127,6 +127,16 @@ Describe 'shared helpers (uninstall entry)' {
   It 'is empty for an empty entry' { Get-AppExeFromEntry ([pscustomobject]@{}) | Should -Be '' }
 }
 
+Describe 'Get-HttpStatus' {
+  It 'reads the status of a failed request' {
+    $e = [pscustomobject]@{ Exception = [pscustomobject]@{ Response = [pscustomobject]@{ StatusCode = 404 } } }
+    Get-HttpStatus $e | Should -Be 404
+  }
+  It 'is 0 without a response' {
+    Get-HttpStatus ([pscustomobject]@{ Exception = [pscustomobject]@{ Response = $null } }) | Should -Be 0
+  }
+}
+
 Describe 'Get-PurgeChoice' {
   It '-RemoveData wins' { Get-PurgeChoice $true '0' | Should -Be 'yes' }
   It 'asks when unset' { Get-PurgeChoice $false '' | Should -Be 'ask' }

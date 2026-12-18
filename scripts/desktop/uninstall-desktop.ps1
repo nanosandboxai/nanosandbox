@@ -37,9 +37,9 @@ param(
   # Also remove $NANOSB_HOME\desktop (the app's runtime copy, settings and secret store).
   [switch]$RemoveData
 )
-$ErrorActionPreference = 'Stop'
-Set-StrictMode -Version Latest
-$ProgressPreference = 'SilentlyContinue'
+# Nothing else runs at the top level: under `irm | iex` this script runs in
+# the caller's own scope, so the preferences and strict mode are set inside
+# Uninstall-NanosandboxDesktop, where they end with it.
 
 function Write-Info([string]$m) { Write-Host "  $m" }
 function Write-Ok([string]$m) { Write-Host "  [OK] $m" -ForegroundColor Green }
@@ -120,6 +120,11 @@ function Get-ProcessByPath([string]$exe, [string]$under) {
 }
 
 function Uninstall-NanosandboxDesktop {
+  # Scoped to this function (and what it calls), never the caller's session.
+  $ErrorActionPreference = 'Stop'
+  Set-StrictMode -Version Latest
+  $ProgressPreference = 'SilentlyContinue'
+
   $nanosbHome = Join-Path $env:USERPROFILE '.nanosandbox'
   if ($env:NANOSANDBOX_HOME) { $nanosbHome = $env:NANOSANDBOX_HOME }
   if ($env:NANOSB_HOME) { $nanosbHome = $env:NANOSB_HOME }
@@ -153,7 +158,11 @@ function Uninstall-NanosandboxDesktop {
       Remove-Item -Force -LiteralPath $dir
     }
     if ($exe -and (Test-Path -LiteralPath $exe)) { throw "The uninstaller finished, but $exe is still there." }
-    Write-Ok "Removed $dir"
+    if (Test-Path -LiteralPath $dir) {
+      Write-Warn "Removed the app, but $dir is not empty; left it in place (delete it by hand if nothing in it is yours)."
+    } else {
+      Write-Ok "Removed $dir"
+    }
   } else {
     Write-Info 'No desktop app install found.'
   }
