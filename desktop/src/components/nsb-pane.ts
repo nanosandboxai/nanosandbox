@@ -43,6 +43,7 @@ import "./nsb-terminal";
 import "./nsb-log-view";
 import "./nsb-conversations";
 import type { ConversationChoice } from "./nsb-conversations";
+import { conversationChanged } from "../conversations";
 import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
@@ -786,6 +787,7 @@ export class NsbPane extends LitElement {
       return;
     }
     await this.reconnect({ fresh: true });
+    conversationChanged(pane.id);
   }
 
   /** *Conversations*: open the pane's saved conversations. */
@@ -799,25 +801,39 @@ export class NsbPane extends LitElement {
    * pane reopens its terminal on it; a stopped one starts its sandbox on it.
    */
   private async onConversation(choice: ConversationChoice): Promise<void> {
-    const pane = this.pane;
     this.conversationsOpen = false;
+    await this.switchConversation(choice.sessionId);
+  }
+
+  /**
+   * Switch this pane to the saved conversation `id` (`null`: a new one): a
+   * running pane reopens its terminal on it (its agent restarts), a
+   * stopped one starts its sandbox on it. Used by the Conversations sheet
+   * and the sandbox panel's Sessions; says so through
+   * `CONVERSATION_CHANGED_EVENT` when done.
+   */
+  async switchConversation(id: string | null): Promise<void> {
+    const pane = this.pane;
     if (!pane) return;
-    const id = choice.sessionId;
-    if (isStopped(pane)) {
-      await (id === null ? this.start(true) : this.start(false, id));
-      return;
-    }
-    if (id === null) {
-      await this.newConversation();
-      return;
-    }
     try {
-      await paneResumeSession(pane.id, id);
-    } catch (err) {
-      notifyError("Could not open the conversation", err, { source: "pane" });
-      return;
+      if (isStopped(pane)) {
+        await (id === null ? this.start(true) : this.start(false, id));
+        return;
+      }
+      if (id === null) {
+        await this.newConversation();
+        return;
+      }
+      try {
+        await paneResumeSession(pane.id, id);
+      } catch (err) {
+        notifyError("Could not open the conversation", err, { source: "pane" });
+        return;
+      }
+      await this.reconnect({ fresh: true });
+    } finally {
+      conversationChanged(pane.id);
     }
-    await this.reconnect({ fresh: true });
   }
 
   /** The stopped pane's Start menu: what Start does, a new conversation, or one to choose. */

@@ -1,4 +1,4 @@
-// The sandbox panel's sections (sketch 3f–3h): Skills, MCP servers, then
+// The sandbox panel's sections (sketch 3f–3h): Sessions, Skills, MCP servers, then
 // Changed files, each folding (kit nsb-disclosure, remembered), and the one
 // changes bar above the actions for what Skills and MCP servers hold, on the
 // test-only IPC stub (stub-skills.ts, stub-mcp.ts).
@@ -21,7 +21,7 @@ async function openPanel(page: Page) {
 test("sections_come_in_order_fold_and_stay_folded", async ({ page }) => {
   const drawer = await openPanel(page);
   const tops = await Promise.all(
-    ["nsb-sandbox-skills", "nsb-sandbox-mcp", "section.files"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
+    ["nsb-sandbox-sessions", "nsb-sandbox-skills", "nsb-sandbox-mcp", "section.files"].map(async (sel) => (await drawer.locator(`.body > ${sel}`).boundingBox())!.y)
   );
   expect([...tops].sort((a, b) => a - b)).toEqual(tops);
   // No count chips, no Shell.

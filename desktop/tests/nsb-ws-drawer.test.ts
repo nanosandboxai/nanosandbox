@@ -143,10 +143,21 @@ describe("nsb-ws-drawer", () => {
     expect(section().shadowRoot!.querySelector(".unapplied")).toBeNull();
   });
 
-  it("orders_the_sections_skills_mcp_servers_then_changed_files", async () => {
+  it("has no Sessions section for a shell or a headless pane", async () => {
+    for (const pane of [{ ...PANE, agent: null }, { ...PANE, mode: "Headless" as const }]) {
+      const el = await mount({ pane });
+      expect(root(el).querySelector("nsb-sandbox-sessions")).toBeNull();
+      expect(root(el).querySelector("nsb-sandbox-skills")).not.toBeNull();
+      el.remove();
+    }
+  });
+
+  it("orders_the_sections_sessions_skills_mcp_servers_then_changed_files", async () => {
     const el = await mount();
     const body = root(el).querySelector(".body")!;
-    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files"]);
+    expect([...body.children].map((c) => `${c.localName}.${c.className}`)).toEqual(["nsb-sandbox-sessions.sessions", "nsb-sandbox-skills.skills", "nsb-sandbox-mcp.mcp", "section.files"]);
+    const sessions = body.querySelector<HTMLElement & { paneId: number; paneName: string; agent: string }>("nsb-sandbox-sessions")!;
+    expect([sessions.paneId, sessions.agent]).toEqual([PANE.id, PANE.agent]);
     const mcp = body.querySelector<HTMLElement & { sandbox: string; variant: string; sharedBar: boolean }>("nsb-sandbox-mcp")!;
     expect([mcp.sandbox, mcp.variant, mcp.sharedBar]).toEqual([PANE.sandbox, "panel", true]);
     // Changed files folds (remembered as panel.files); its Refresh stays on the header line.

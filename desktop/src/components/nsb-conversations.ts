@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import type { SessionList } from "../ipc/bindings/SessionList";
 import { paneSessions } from "../ipc/client";
-import { SWITCH_NOTE, START_NOTE, sessionMeta } from "../conversations";
+import { CANT_OPEN, SWITCH_NOTE, START_NOTE, sessionMeta } from "../conversations";
 import { errorText } from "../errors";
 import { barIcon, barIconStyles } from "./icons";
 import "@nanosandbox/ui/sheet";
@@ -126,7 +126,7 @@ export class NsbConversations extends LitElement {
       return html`<div aria-busy="true" aria-label="Loading conversations">
         ${[60, 45, 52].map((w) => html`<div class="sk"><nsb-skeleton style="width:${w}%"></nsb-skeleton><nsb-skeleton style="width:25%"></nsb-skeleton></div>`)}
       </div>`;
-    if (!list.supported) return html`<p class="note">This agent can't open a saved conversation.</p>`;
+    if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
     if (!list.readable) return html`<p class="note" role="alert">Couldn't read the agent's saved conversations. Try again.</p>`;
     if (list.sessions.length === 0) return html`<p class="note">No saved conversations in this sandbox yet.</p>`;
     const now = Date.now();

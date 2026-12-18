@@ -27,7 +27,7 @@ export default defineConfig({
     {
       name: "webkit",
       use: { browserName: "webkit" },
-      testMatch: ["kit-undo.spec.ts", "kit-form.spec.ts", "overlay-focus.spec.ts", "confirms.spec.ts", "notify.spec.ts", "new-agent.spec.ts", "secrets.spec.ts", "env.spec.ts", "skills.spec.ts", "sandbox-skills.spec.ts", "mcp.spec.ts", "sandbox-mcp.spec.ts", "pane-centre.spec.ts", "sheet-align.spec.ts", "conversations.spec.ts", "sandbox-drawer.spec.ts"]
+      testMatch: ["kit-undo.spec.ts", "kit-form.spec.ts", "overlay-focus.spec.ts", "confirms.spec.ts", "notify.spec.ts", "new-agent.spec.ts", "secrets.spec.ts", "env.spec.ts", "skills.spec.ts", "sandbox-skills.spec.ts", "mcp.spec.ts", "sandbox-mcp.spec.ts", "pane-centre.spec.ts", "sheet-align.spec.ts", "conversations.spec.ts", "sandbox-drawer.spec.ts", "sandbox-sessions.spec.ts", "panel-sections.spec.ts"]
     }
   ],
   webServer: {

@@ -125,6 +125,7 @@ export const wsDrawerStyles = css`
     gap: 8px;
     min-width: 0;
   }
+  .sessions,
   .skills,
   .mcp {
     flex: none;

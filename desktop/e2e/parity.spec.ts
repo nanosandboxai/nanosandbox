@@ -206,6 +206,27 @@ test.describe("parity", () => {
     await panelSkillsApp(page, "panel-skills-app.png", false);
   });
 
+  // Sketch 3k: twelve conversations (the newest ten, Show all), the other
+  // sections folded, Delete on "Fix the flaky upload test" asking first.
+  test("parity_panel_sessions_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => (window.__NSB_MANY_SESSIONS__ = 12));
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    const sessions = drawer.locator("nsb-sandbox-sessions");
+    await expect(sessions.locator(".it")).toHaveCount(10);
+    for (const [sel, name] of [
+      ["nsb-sandbox-skills", /^Skills/],
+      ["nsb-sandbox-mcp", /^MCP servers/],
+      ["section.files", /^Changed files/]
+    ] as const)
+      await drawer.locator(`${sel} nsb-disclosure`).getByRole("button", { name }).first().click();
+    await sessions.getByRole("button", { name: "Delete Fix the flaky upload test" }).click();
+    await page.getByRole("alertdialog", { name: "Delete this conversation?" }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/panel-sessions-app.png" });
+  });
+
   test("parity_panel_skills_restart_app", async ({ page }) => {
     await panelSkillsApp(page, "panel-skills-restart-app.png", true);
   });
@@ -414,6 +435,7 @@ test.describe("parity", () => {
     ["panel-env", "panel-env-sketch.png"],
     ["panel-skills", "panel-skills-sketch.png"],
     ["panel-skills-restart", "panel-skills-restart-sketch.png"],
+    ["panel-sessions", "panel-sessions-sketch.png"],
     ["pal", "pal-sketch.png"],
     ["first", "first-sketch.png"]
   ];
@@ -626,6 +648,8 @@ test.describe("parity", () => {
       window.__NSB_MCP_AGENT__ = "codex";
       window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02", "0000000000000d04"], excluded: [] };
       window.__NSB_SKILL_SANDBOX_PICKS__ = { picked: [], excluded: ["0000000000000c01", "0000000000000c02"] };
+      // As the sketch: a sandbox with no saved conversation yet (Sessions empty).
+      window.__NSB_NO_SESSIONS__ = true;
     });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
@@ -650,6 +674,8 @@ test.describe("parity", () => {
       window.__NSB_MCP_AGENT__ = "codex";
       window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02", "0000000000000d04"], excluded: [] };
       window.__NSB_SKILL_SANDBOX_PICKS__ = { picked: [], excluded: ["0000000000000c01", "0000000000000c02"] };
+      // As the sketch: a sandbox with no saved conversation yet (Sessions empty).
+      window.__NSB_NO_SESSIONS__ = true;
       window.__NSB_MCP_SIGN_IN_WAITS__ = true;
     });
     await openScreen(page, "ws");
@@ -672,6 +698,8 @@ test.describe("parity", () => {
       window.__NSB_MCP_AGENT__ = "codex";
       window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02", "0000000000000d04"], excluded: [] };
       window.__NSB_SKILL_SANDBOX_PICKS__ = { picked: [], excluded: ["0000000000000c01", "0000000000000c02"] };
+      // As the sketch: a sandbox with no saved conversation yet (Sessions empty).
+      window.__NSB_NO_SESSIONS__ = true;
       window.__NSB_MCP_AUTH__ = { sentry: "refresh_failed" };
     });
     await openScreen(page, "ws");

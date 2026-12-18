@@ -43,6 +43,7 @@ import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
 import "./nsb-panel-env";
 import type { EnvChangedDetail } from "./nsb-panel-env";
+import "./nsb-sandbox-sessions";
 import "./nsb-sandbox-skills";
 import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
 import "./nsb-branch-changes";
@@ -125,8 +126,12 @@ export { deltaParts };
  *   `snapshots` capability), Open in Sandboxes, Copy name); project and
  *   branch; CPU and RAM meters from the `metrics` feed (only with the
  *   runtime's `metrics` capability).
- * - Three sections that fold (the kit `nsb-disclosure`, each remembered:
- *   `panel.skills`, `panel.mcp`, `panel.files`), sketch 3f–3h:
+ * - Four sections that fold (the kit `nsb-disclosure`, each remembered:
+ *   `panel.sessions`, `panel.skills`, `panel.mcp`, `panel.files`), sketch
+ *   3f–3h, 3k:
+ *   - **Sessions:** `nsb-sandbox-sessions`, the pane's saved conversations
+ *     (Attach switches the pane to one, Delete removes one after a
+ *     confirm); not for a shell, a headless pane or a create that failed.
  *   - **Skills:** `nsb-sandbox-skills`, the skill picker on the sandbox's
  *     picks (not for a create that failed).
  *   - **MCP servers:** `nsb-sandbox-mcp`, the MCP picker on the sandbox's
@@ -152,6 +157,7 @@ export { deltaParts };
  *   [`NARROW_PANEL`] px: icons only, with tooltips.
  *
  * Fires `nsb-show` (ShowDetail), `nsb-panel-action` (PanelActionDetail),
+ * `nsb-panel-conversation` (from Sessions: PanelConversationDetail),
  * `nsb-open-sandbox` (detail: the sandbox name) and, from the Env sheet,
  * `nsb-recreated`; every outcome is a notification (`notify`).
  */
@@ -890,6 +896,17 @@ export class NsbWsDrawer extends LitElement {
         : nothing}
       <!-- Hidden, not removed, on the Changes screen: staged ticks in Skills and MCP servers stay. -->
       <div class="body" ?hidden=${this.screen === "changes" && this.branch !== null} @nsb-pending=${(e: CustomEvent<SectionPending>) => this.onPending(e)}>
+        ${createFailed(pane) || pane.agent === null || pane.mode === "Headless"
+          ? nothing
+          : html`<nsb-sandbox-sessions
+              class="sessions"
+              .paneId=${pane.id}
+              .paneName=${pane.display_name ?? pane.agent ?? pane.sandbox}
+              .agent=${pane.agent}
+              .status=${pane.status.kind}
+              .stopped=${pane.status.kind === "Stopped"}
+              .active=${this.active}
+            ></nsb-sandbox-sessions>`}
         ${createFailed(pane)
           ? nothing
           : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>

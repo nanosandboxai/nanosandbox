@@ -38,3 +38,58 @@ export function sessionMeta(s: Pick<AgentSession, "updated_ms" | "messages">, no
 export const SWITCH_NOTE = "Switching restarts the agent in this pane. Your current conversation stays saved.";
 /** What a stopped pane's sheet says instead: Resume starts the sandbox. */
 export const START_NOTE = "Resume starts the sandbox on that conversation.";
+
+// ---- the sandbox panel's Sessions section (sketch 3f, 3k) ----------------
+
+/** How many conversations the panel lists before *Show all*. */
+export const PANEL_SESSIONS = 10;
+
+/** Fired on `window` (detail: {@link ConversationChangedDetail}) when a pane switched, started or reopened its conversation. */
+export const CONVERSATION_CHANGED_EVENT = "nsb-pane-conversation-changed";
+
+export interface ConversationChangedDetail {
+  paneId: number;
+}
+
+/** Say that pane `paneId`'s conversation changed (the panel's Sessions reads its list again). */
+export function conversationChanged(paneId: number): void {
+  window.dispatchEvent(new CustomEvent<ConversationChangedDetail>(CONVERSATION_CHANGED_EVENT, { detail: { paneId } }));
+}
+
+/** The empty and problem lines of the list (the sheet and the panel). */
+export const NO_SESSIONS = "No saved conversations yet.";
+export const CANT_OPEN = "This agent can't open a saved conversation.";
+export const CANT_READ = "Couldn't read the conversations.";
+
+/** Attach's accessible name and tooltip: "Switch claude to Parser refactor". */
+export function switchLabel(pane: string, title: string): string {
+  return `Switch ${pane} to ${title}`;
+}
+
+/** Delete's accessible name and tooltip. */
+export function deleteLabel(title: string): string {
+  return `Delete ${title}`;
+}
+
+/** Attach's tooltip on the conversation the pane runs. */
+export function openInTip(pane: string): string {
+  return `This conversation is open in ${pane}`;
+}
+
+/** Delete's tooltip on the conversation the running pane has open (it can't go). */
+export function cantDeleteOpenTip(pane: string): string {
+  return `Open in ${pane}: switch to another conversation to delete it`;
+}
+
+/** The delete confirm's body (sketch 3k): the title, then what happens. */
+export function deleteBody(title: string, agentName: string): string {
+  return `“${title}”. It is removed from ${agentName}'s saved conversations and can't be restored.`;
+}
+
+/** The delete confirm's title. */
+export const DELETE_TITLE = "Delete this conversation?";
+
+/** The newest `limit` of `sessions` (newest first already), or all of them. */
+export function shownSessions<T>(sessions: T[], all: boolean, limit = PANEL_SESSIONS): T[] {
+  return all ? sessions : sessions.slice(0, limit);
+}
