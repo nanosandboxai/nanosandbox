@@ -130,22 +130,24 @@ pub fn read_env_salt(sandbox_dir: &Path) -> Option<[u8; 32]> {
 
 /// Create [`ENV_SALT_FILE`] (32 random bytes, 0600) unless it exists.
 pub fn ensure_env_salt(sandbox_dir: &Path) -> std::io::Result<()> {
-    use std::io::{Read, Write};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::io::Write;
     let path = sandbox_dir.join(ENV_SALT_FILE);
     if read_env_salt(sandbox_dir).is_some() {
         return Ok(());
     }
     let mut salt = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+    getrandom::fill(&mut salt).map_err(|e| std::io::Error::other(e.to_string()))?;
     std::fs::create_dir_all(sandbox_dir)?;
     let tmp = sandbox_dir.join(format!("{ENV_SALT_FILE}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp); // left by a crashed earlier attempt
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
+    // Windows has no mode bits: owner-only access comes from the DACL.
+    #[cfg(windows)]
+    nanosb_platform::sys::restrict_to_user(&tmp, false)?;
     f.write_all(&salt)?;
     f.sync_all()?;
     drop(f);

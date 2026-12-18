@@ -15,8 +15,8 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 /// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`
 /// when `NANOSB_HOME` is an install root (absolute, existing:
 /// `runtime_config::install_root`, the rule `libkrunfw` follows too), then
-/// `~/.nanosandbox/guest-bin` (on Windows `<nanosb home>/guest-bin`, see
-/// [`nanosb_platform::sys::nanosb_home`]).
+/// `~/.nanosandbox/guest-bin` (on Windows `%USERPROFILE%\.nanosandbox\guest-bin`).
+/// A `NANOSB_HOME` that is not an install root is ignored on every OS.
 #[cfg(unix)]
 pub fn guest_bin_dir() -> PathBuf {
     guest_bin_dir_for(
@@ -26,17 +26,16 @@ pub fn guest_bin_dir() -> PathBuf {
     )
 }
 
-/// [`guest_bin_dir`] on Windows: the same order, with the platform state
-/// home (`%USERPROFILE%\.nanosandbox`) as the last step instead of `$HOME`.
+/// [`guest_bin_dir`] on Windows: the same order and the same `NANOSB_HOME`
+/// rule, with the user's profile directory
+/// ([`nanosb_platform::sys::user_home`]) in place of `$HOME`.
 #[cfg(windows)]
 pub fn guest_bin_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("NANOSB_GUEST_BIN_DIR") {
-        return PathBuf::from(dir);
-    }
-    if let Some(root) = runtime_config::install_root(std::env::var_os("NANOSB_HOME").as_deref()) {
-        return root.join("guest-bin");
-    }
-    nanosb_platform::sys::nanosb_home().join("guest-bin")
+    guest_bin_dir_for(
+        std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        std::env::var_os("NANOSB_HOME").as_deref(),
+        Some(nanosb_platform::sys::user_home().as_os_str()),
+    )
 }
 
 /// [`guest_bin_dir`] for explicit `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` and
@@ -65,20 +64,29 @@ pub fn guest_bin_dir_for(
 /// alias): the Windows release zip ships the x86_64 musl agent as
 /// `bin\exec-agent` next to `nanosb.exe`, `krun.dll` and `krun-init`, and the
 /// installer copies `bin\` as is, so a normal install needs no `guest-bin`.
+/// Then `%NANOSB_HOME%\bin\exec-agent`: the runtime the desktop app installs
+/// there, whose executable (`nanosb-desktop.exe`) lives in another folder.
 pub fn exec_agent_candidates() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut c = vec![guest_bin_dir().join("exec-agent")];
     #[cfg(windows)]
-    if let Ok(exe) = std::env::current_exe() {
-        let resolved = std::fs::canonicalize(&exe).ok();
-        for e in std::iter::once(exe).chain(resolved) {
-            if let Some(dir) = e.parent() {
-                let p = dir.join("exec-agent");
-                if !c.contains(&p) {
-                    c.push(p);
+    {
+        let mut add = |p: PathBuf| {
+            if !c.contains(&p) {
+                c.push(p);
+            }
+        };
+        if let Ok(exe) = std::env::current_exe() {
+            let resolved = std::fs::canonicalize(&exe).ok();
+            for e in std::iter::once(exe).chain(resolved) {
+                if let Some(dir) = e.parent() {
+                    add(dir.join("exec-agent"));
                 }
             }
         }
+        add(nanosb_platform::sys::nanosb_home()
+            .join("bin")
+            .join("exec-agent"));
     }
     c
 }
@@ -726,6 +734,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid,
+            supervisor_created: None,
             boot: None,
             failure,
             exec_ready: false,
@@ -733,7 +742,15 @@ mod tests {
     }
 
     fn dead_pid() -> i32 {
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("true");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c
+        };
+        let mut child = cmd.spawn().unwrap();
         let pid = child.id() as i32;
         child.wait().unwrap();
         pid
@@ -880,6 +897,22 @@ mod tests {
     /// Shared with the other test modules that set `NANOSB_GUEST_BIN_DIR`.
     use crate::GUEST_BIN_ENV_LOCK as ENV_LOCK;
 
+    /// A `NANOSB_HOME` that is not an install root (here: relative) is
+    /// ignored on every OS; the user's home decides.
+    #[test]
+    fn guest_bin_dir_ignores_a_non_install_root_nanosb_home() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        std::env::set_var("NANOSB_HOME", "relative-home");
+        let got = guest_bin_dir();
+        std::env::remove_var("NANOSB_HOME");
+        #[cfg(unix)]
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()));
+        #[cfg(windows)]
+        let home = nanosb_platform::sys::user_home();
+        assert_eq!(got, home.join(".nanosandbox").join("guest-bin"));
+    }
+
     #[test]
     fn exec_agent_is_looked_for_in_guest_bin_first() {
         let _guard = ENV_LOCK.lock().unwrap();
@@ -889,11 +922,18 @@ mod tests {
         assert_eq!(c[0], Path::new("gb").join("exec-agent"));
         #[cfg(unix)]
         assert_eq!(c.len(), 1);
-        // Windows: then next to the executable (the release zip's bin\).
+        // Windows: then next to the executable (the release zip's bin\),
+        // then the runtime the desktop app installs into %NANOSB_HOME%\bin.
         #[cfg(windows)]
         {
             let exe = std::env::current_exe().unwrap();
-            assert!(c.contains(&exe.parent().unwrap().join("exec-agent")));
+            let next_to_exe = exe.parent().unwrap().join("exec-agent");
+            let installed = nanosb_platform::sys::nanosb_home()
+                .join("bin")
+                .join("exec-agent");
+            let at = |p: &Path| c.iter().position(|x| x == p);
+            assert!(at(&next_to_exe).is_some(), "{c:?}");
+            assert!(at(&installed) > at(&next_to_exe), "{c:?}");
         }
     }
 

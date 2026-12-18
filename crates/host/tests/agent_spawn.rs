@@ -1,5 +1,9 @@
 //! Supervisor spawning through an explicit executable, and the `create_agent`
 //! orchestration, driven by a stub "supervisor" shell script (no VM).
+//!
+//! Unix only: the stub supervisor is a `#!/bin/sh` script. On Windows the
+//! create path is covered by the desktop's live tests against a real helper.
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

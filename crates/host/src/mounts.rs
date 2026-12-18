@@ -120,13 +120,13 @@ mod tests {
         let cfg = r#"{"mounts":[{"host_path":"/v/data/sub","container_path":"/d"}]}"#;
         sandbox(root.path(), "live", cfg);
         sandbox(root.path(), "idle", cfg);
-        let _live = nanosb_platform::local::LocalListener::bind(
+        // Each check below connects again, as to a live supervisor.
+        let _live = crate::test_endpoint::serve(
             &root
                 .path()
                 .join("live")
                 .join(nanosb_protocol::CONTROL_SOCKET_FILE),
-        )
-        .unwrap();
+        );
         assert_eq!(running_sandboxes(root.path()), vec!["live".to_string()]);
         let hits = running_mounts_of(root.path(), Path::new("/v/data"));
         assert_eq!(hits.len(), 1);

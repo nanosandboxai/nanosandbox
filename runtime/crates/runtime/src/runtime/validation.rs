@@ -516,9 +516,17 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[tokio::test]
-    async fn windows_doctor_runs_every_machine_check() {
-        let r = validate_runtime_prerequisites_detailed().await;
+    #[test]
+    fn windows_doctor_runs_every_machine_check() {
+        // The checks read NANOSB_DEPS_DIR, which the driver tests change.
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let r = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(validate_runtime_prerequisites_detailed());
         let ids: Vec<&str> = r.checks.iter().map(|c| c.id.as_str()).collect();
         for id in [
             "windows_build",

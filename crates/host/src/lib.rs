@@ -17,8 +17,13 @@ pub mod lock;
 pub mod mounts;
 pub mod spec;
 pub mod supervisor;
+#[cfg(test)]
+mod test_endpoint;
 
-/// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`
-/// (`deploy` and `apply` tests).
+/// Serializes the tests that set or read process-global env:
+/// `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` (anything that resolves
+/// `nanosb_home()` / `sandboxes_root()`) and the admission knobs (`deploy`,
+/// `apply`, `capacity` and `supervisor` tests). A test that reads
+/// `NANOSB_HOME` without it can see another test's temporary value.
 #[cfg(test)]
 pub(crate) static GUEST_BIN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

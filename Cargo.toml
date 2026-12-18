@@ -123,6 +123,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 libc = "0.2"
 
 [dev-dependencies]
+filetime = "0.2"
 tempfile = "3"
 # Paused-clock tests (`#[tokio::test(start_paused = true)]`) for TUI frame pacing.
 tokio = { version = "1", features = ["full", "test-util"] }
@@ -136,3 +137,14 @@ lto = false
 codegen-units = 1
 opt-level = "s"
 strip = true
+
+# The desktop app's release builds (`tauri build ... -- --profile
+# desktop-release`, CI and release.yml). nanosb-desktop links no libkrun, so it
+# can take fat LTO; with opt-level "z" this keeps nanosb-desktop under its
+# budget (docs/desktop.md: macOS arm64 22.6 -> 13.2 MiB, 15 MB budget;
+# Windows x64 24.5 -> 19.5 MiB, 22 MB budget for its MSVC unwind code). The
+# CLI and the helper keep `release`.
+[profile.desktop-release]
+inherits = "release"
+lto = "fat"
+opt-level = "z"

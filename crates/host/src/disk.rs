@@ -115,6 +115,15 @@ pub trait HostFacts {
 pub struct SystemFacts;
 
 impl HostFacts for SystemFacts {
+    #[cfg(windows)]
+    fn pid_alive(&self, pid: i32) -> Option<bool> {
+        if pid <= 0 {
+            return None;
+        }
+        Some(nanosb_platform::process::is_alive(pid))
+    }
+
+    #[cfg(unix)]
     fn pid_alive(&self, pid: i32) -> Option<bool> {
         if pid <= 0 {
             return None;
@@ -171,8 +180,15 @@ pub fn host_boot_time() -> Option<SystemTime> {
     parse_proc_stat_btime(&std::fs::read_to_string("/proc/stat").ok()?)
 }
 
+/// The host's boot time: now minus `GetTickCount64` on Windows.
+#[cfg(windows)]
+pub fn host_boot_time() -> Option<SystemTime> {
+    let ms = nanosb_platform::process::boot_time_ms().ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_millis(ms))
+}
+
 /// The host's boot time (unknown on this platform).
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn host_boot_time() -> Option<SystemTime> {
     None
 }
@@ -525,9 +541,14 @@ mod tests {
                 &elsewhere.display().to_string(),
             ],
         );
+        // Saved as JSON, as a supervisor writes it (a Windows path's
+        // backslashes are escaped).
         let configs = vec![format!(
-            r#"{{"labels":{{"nanosb.branch":"feature/q"}},"mounts":["{}:/w"]}}{{"deploy":1}}"#,
-            left.display()
+            r#"{}{{"deploy":1}}"#,
+            serde_json::json!({
+                "labels": {"nanosb.branch": "feature/q"},
+                "mounts": [format!("{}:/w", left.display())],
+            })
         )];
 
         let referenced = [held.clone()].into();
@@ -616,7 +637,8 @@ mod tests {
         let stopped = root.path().join("sandboxes/stopped");
         std::fs::create_dir_all(&live).unwrap();
         std::fs::create_dir_all(&stopped).unwrap();
-        let _listener = std::os::unix::net::UnixListener::bind(live.join("control.sock")).unwrap();
+        let _listener =
+            nanosb_platform::local::LocalListener::bind(&live.join("control.sock")).unwrap();
         std::fs::write(
             stopped.join("state.json"),
             r#"{"sandbox_name":"stopped","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
@@ -727,6 +749,8 @@ mod tests {
     }
 
     /// A dir that cannot be removed is reported, not counted as removed.
+    /// (Unix permissions make a dir unremovable; Windows has no mode bits.)
+    #[cfg(unix)]
     #[test]
     fn gc_remove_reports_each_failure() {
         let root = tempfile::tempdir().unwrap();
@@ -903,7 +927,7 @@ mod tests {
     fn gc_skips_stopped_state_with_a_listening_socket() {
         let root = tempfile::tempdir().unwrap();
         let dir = sandbox_dir(root.path(), "s", Some(STOPPED));
-        let _l = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+        let _l = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
         let later = SystemTime::now() + SOCKET_GRACE * 2;
         assert!(gc_may_be_live(&dir, later));
     }

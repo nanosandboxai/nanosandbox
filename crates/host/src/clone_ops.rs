@@ -174,11 +174,15 @@ pub fn branch_label(config_text: &str) -> Option<String> {
 /// `nanosb.branch` label, when exactly one branch is given. `None` when no
 /// config names it or they disagree (the clone is then saved without one:
 /// see [`sandbox::project::save_leftover_clone`]).
+///
+/// A config names the clone when one of its JSON string values is the
+/// clone's path, a path inside it, or a `<host>:<guest>` mount of either
+/// ([`names_path`]): `…/a1` never matches `…/a10`.
 pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
-    let needle = clone.to_string_lossy();
+    let needle = path_key(&clone.to_string_lossy());
     let mut found: Vec<String> = configs
         .iter()
-        .filter(|text| text.contains(needle.as_ref()))
+        .filter(|text| config_names_path(text, &needle))
         .filter_map(|text| branch_label(text))
         .collect();
     found.sort();
@@ -186,6 +190,64 @@ pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
     match found.as_slice() {
         [one] => Some(one.clone()),
         _ => None,
+    }
+}
+
+/// Whether a JSON string value of the config `text` (a stream: `config.json`
+/// then `deploy.json`) names the path whose [`path_key`] is `needle`.
+fn config_names_path(text: &str, needle: &str) -> bool {
+    fn walk(v: &serde_json::Value, needle: &str) -> bool {
+        match v {
+            serde_json::Value::String(s) => names_path(s, needle),
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, needle)),
+            serde_json::Value::Object(o) => o.values().any(|x| walk(x, needle)),
+            _ => false,
+        }
+    }
+    serde_json::Deserializer::from_str(text)
+        .into_iter::<serde_json::Value>()
+        .map_while(Result::ok)
+        .any(|v| walk(&v, needle))
+}
+
+/// Whether the string `value` names the path keyed `needle`: the path
+/// itself, a path inside it, a `<host>:<guest>` mount of either, or any of
+/// these embedded in a longer value (`src=<path>,dst=…`, `--dir=<path>`).
+///
+/// Only at a path boundary: the character before the match must not
+/// continue a path (`/`, `\`, a name character), and the one after must end
+/// the name (`/` into the path, or a character that is not part of a
+/// name), so `…/a1` never matches `…/a10`, `…/a1.bak` or `/x/…/a1`.
+fn names_path(value: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let name_char = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '~');
+    let key = path_key(value);
+    key.match_indices(needle).any(|(at, _)| {
+        let before = key[..at].chars().next_back();
+        let after = key[at + needle.len()..].chars().next();
+        let starts = before.is_none_or(|c| !(name_char(c) || matches!(c, '/' | '\\')));
+        let ends = after.is_none_or(|c| c == '/' || !name_char(c));
+        starts && ends
+    })
+}
+
+/// `path` as a comparison key: on Windows without a `\\?\` (or `\\?\UNC\`)
+/// prefix, `\` as `/`, lowercase (NTFS names are case-insensitive); on
+/// Unix as given. A trailing separator is dropped (never the root's).
+fn path_key(path: &str) -> String {
+    #[cfg(windows)]
+    let key = {
+        // Anywhere in the value: a path can be embedded after a prefix.
+        let plain = path.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", "");
+        plain.replace('\\', "/").to_lowercase()
+    };
+    #[cfg(not(windows))]
+    let key = path.to_string();
+    match key.strip_suffix('/') {
+        Some(k) if !k.is_empty() && !k.ends_with(':') => k.to_string(),
+        _ => key,
     }
 }
 
@@ -486,6 +548,111 @@ mod tests {
         assert_eq!(leftover_branch(&configs, Path::new("/c/h/none")), None);
         // Two sandboxes disagree: no hint.
         assert_eq!(leftover_branch(&[b, b2], Path::new("/c/h/b1")), None);
+    }
+
+    /// A clone is named by its exact path, a path inside it or a mount of
+    /// either, in any JSON value; never by a longer sibling (`a1` vs `a10`).
+    #[test]
+    fn a_leftover_clone_is_named_only_at_a_path_boundary() {
+        let cfg = |m: serde_json::Value, b: &str| {
+            format!(
+                "{}{}",
+                serde_json::json!({"labels": {"nanosb.branch": b}, "mounts": m}),
+                r#"{"deploy":1}"#
+            )
+        };
+        let a10 = cfg(serde_json::json!(["/c/h/a10:/w"]), "feature/ten");
+        assert_eq!(
+            leftover_branch(std::slice::from_ref(&a10), Path::new("/c/h/a1")),
+            None
+        );
+        assert_eq!(
+            leftover_branch(&[a10], Path::new("/c/h/a10")).as_deref(),
+            Some("feature/ten")
+        );
+        let object = cfg(serde_json::json!([{"host_path": "/c/h/a1/"}]), "feature/o");
+        assert_eq!(
+            leftover_branch(&[object], Path::new("/c/h/a1")).as_deref(),
+            Some("feature/o")
+        );
+        let inside = cfg(serde_json::json!(["/c/h/a1/sub:/w/sub"]), "feature/i");
+        assert_eq!(
+            leftover_branch(&[inside], Path::new("/c/h/a1")).as_deref(),
+            Some("feature/i")
+        );
+        // Embedded in a longer value, still only at a path boundary.
+        for (value, named) in [
+            ("src=/c/h/a1,dst=/w", true),
+            ("--dir=/c/h/a1", true),
+            ("--dir=/c/h/a1/sub --ro", true),
+            ("x=/c/h/a10", false),
+            ("x=/c/h/a1.bak", false),
+            ("/x/c/h/a1", false),
+            ("x/c/h/a1", false),
+        ] {
+            let text = cfg(serde_json::json!([value]), "feature/e");
+            assert_eq!(
+                leftover_branch(&[text], Path::new("/c/h/a1")).is_some(),
+                named,
+                "{value}"
+            );
+        }
+        // Not a JSON value (a key, or the raw text outside a string): no.
+        let key_only = r#"{"labels":{"nanosb.branch":"x"},"/c/h/a1":1}"#.to_string();
+        assert_eq!(leftover_branch(&[key_only], Path::new("/c/h/a1")), None);
+    }
+
+    /// Windows: a saved config is JSON (backslashes doubled), and the same
+    /// clone may be spelled with `/`, `\\?\` or another case.
+    #[cfg(windows)]
+    #[test]
+    fn a_leftover_clone_is_found_by_any_windows_spelling() {
+        let clone = Path::new(r"C:\Users\me\.nanosandbox\clones\h\a1");
+        let cfg = |m: &str| {
+            serde_json::json!({
+                "labels": {"nanosb.branch": "feature/w"},
+                "mounts": [format!("{m}:/w")],
+            })
+            .to_string()
+        };
+        let plain = cfg(r"C:\Users\me\.nanosandbox\clones\h\a1");
+        assert!(plain.contains(r"C:\\Users"), "{plain}");
+        for text in [
+            plain,
+            cfg("C:/Users/me/.nanosandbox/clones/h/a1"),
+            cfg(r"\\?\C:\Users\me\.nanosandbox\clones\h\a1"),
+            cfg(r"c:\users\ME\.nanosandbox\clones\h\a1"),
+        ] {
+            assert_eq!(
+                leftover_branch(std::slice::from_ref(&text), clone).as_deref(),
+                Some("feature/w"),
+                "{text}"
+            );
+        }
+        // The clone asked for in its `\\?\` form matches a plain config.
+        let verbatim = Path::new(r"\\?\C:\Users\me\.nanosandbox\clones\h\a1");
+        assert_eq!(
+            leftover_branch(&[cfg(r"C:\Users\me\.nanosandbox\clones\h\a1")], verbatim).as_deref(),
+            Some("feature/w")
+        );
+        // Embedded after a prefix, in any spelling.
+        assert_eq!(
+            leftover_branch(
+                &[cfg(r"--dir=\\?\C:\Users\me\.nanosandbox\clones\h\a1 --ro")],
+                clone
+            )
+            .as_deref(),
+            Some("feature/w")
+        );
+        let unc = Path::new(r"\\?\UNC\srv\share\clones\a1");
+        assert_eq!(
+            leftover_branch(&[cfg(r"\\srv\share\clones\a1")], unc).as_deref(),
+            Some("feature/w")
+        );
+        assert_eq!(
+            leftover_branch(&[cfg(r"C:\Users\me\.nanosandbox\clones\h\a10")], clone),
+            None
+        );
     }
     use std::process::Command;
 

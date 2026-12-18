@@ -14,10 +14,10 @@
 //!   starting sandbox from one that is not running.
 //!
 //! Both framings are served: a connection that opens with `hello` speaks the
-//! versioned protocol, any other the legacy `ControlRequest` framing. When the
-//! start is over the full server ([`super::accept_connections`]) takes the
-//! same listener over, together with the connection this server accepted
-//! last (see [`spawn`]).
+//! versioned protocol, any other the legacy `ControlRequest` framing. This
+//! server's accept loop is the endpoint's only one: when the start is over it
+//! passes every connection on to the full server
+//! ([`super::accept_connections`]; see [`BootServer::finish`]).
 //!
 //! The endpoint is a [`LocalListener`]: a Unix socket, or a named pipe on
 //! Windows.
@@ -25,7 +25,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 #[cfg(windows)]
 use std::time::Instant;
 
@@ -75,6 +75,10 @@ impl BootControl {
 pub enum BindError {
     /// A live supervisor already serves this sandbox's `control.sock`.
     AlreadySupervised,
+    /// The endpoint belongs to another user (Unix: a socket file this user
+    /// may not open, e.g. one a `sudo` run left; Windows: a pipe whose server
+    /// is not this user). It is never taken over.
+    OwnedByAnotherUser,
     /// The socket could not be probed, removed or bound.
     Io(std::io::Error),
 }
@@ -88,6 +92,10 @@ impl std::fmt::Display for BindError {
                     "the sandbox is already supervised (its control socket answers)"
                 )
             }
+            BindError::OwnedByAnotherUser => write!(
+                f,
+                "the control socket is owned by another user; remove it as that user"
+            ),
             BindError::Io(e) => write!(f, "{e}"),
         }
     }
@@ -133,14 +141,8 @@ fn remove_if_same(path: &std::path::Path, dev: u64, ino: u64) {
 /// accepting) is replaced. Any other probe error is returned as is.
 pub fn bind(sandbox_dir: &std::path::Path) -> Result<Bound, BindError> {
     let path = sandbox_dir.join("control.sock");
-    match LocalStream::connect(&path) {
-        Ok(_) => return Err(BindError::AlreadySupervised),
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) => {}
-        Err(e) => return Err(BindError::Io(e)),
+    if let Some(e) = probe_outcome(LocalStream::connect(&path).map(drop)) {
+        return Err(e);
     }
     let listener = bind_endpoint(&path).map_err(BindError::Io)?;
     #[cfg(unix)]
@@ -157,6 +159,29 @@ pub fn bind(sandbox_dir: &std::path::Path) -> Result<Bound, BindError> {
     Ok(Bound {
         listener: Arc::new(listener),
     })
+}
+
+/// What a probe connect to an existing endpoint means for [`bind`]: `None`
+/// when nothing serves it (bind may go ahead).
+///
+/// - It answers: [`BindError::AlreadySupervised`].
+/// - `NotFound` / `ConnectionRefused`: stale or absent, so `None`.
+/// - `TimedOut` (Windows: every pipe instance stayed busy, so a live server
+///   is serving others): [`BindError::AlreadySupervised`], never a second
+///   supervisor without a control endpoint.
+/// - `PermissionDenied`: [`BindError::OwnedByAnotherUser`] (never taken over).
+/// - Anything else: [`BindError::Io`].
+fn probe_outcome(probe: std::io::Result<()>) -> Option<BindError> {
+    use std::io::ErrorKind;
+    match probe {
+        Ok(()) => Some(BindError::AlreadySupervised),
+        Err(e) => match e.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => None,
+            ErrorKind::TimedOut => Some(BindError::AlreadySupervised),
+            ErrorKind::PermissionDenied => Some(BindError::OwnedByAnotherUser),
+            _ => Some(BindError::Io(e)),
+        },
+    }
 }
 
 /// [`LocalListener::bind`] (it replaces a stale endpoint and restricts it to
@@ -183,32 +208,48 @@ fn bind_endpoint(path: &std::path::Path) -> std::io::Result<LocalListener> {
     }
 }
 
-/// Serve `listener` on a thread until `ctl.booting` is cleared. Each
-/// connection is served on its own thread.
-///
-/// `accept` blocks, so whoever clears `ctl.booting` must then connect once
-/// to wake the thread. The connection accepted after `booting` was cleared
-/// (that wake-up, or a client that came first) is not served here: the
-/// thread returns it for the full server.
-pub fn spawn(
-    listener: Arc<LocalListener>,
-    ctl: Arc<BootControl>,
-) -> std::thread::JoinHandle<Option<LocalStream>> {
-    std::thread::spawn(move || {
-        while ctl.booting.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok(stream) => {
-                    if !ctl.booting.load(Ordering::SeqCst) {
-                        return Some(stream);
-                    }
+/// The endpoint's only accept loop (see [`spawn`]).
+pub struct BootServer {
+    conns: mpsc::Receiver<LocalStream>,
+}
+
+impl BootServer {
+    /// End boot mode. Clears `ctl.booting`; from then on every connection the
+    /// endpoint accepts goes, in order, to the returned receiver, which the
+    /// full server drains ([`super::accept_connections`]). Never blocks.
+    ///
+    /// There is a single accept loop for the life of the process, so no
+    /// connection is taken by a stale thread and dropped, and on Windows no
+    /// second `accept` queues behind the first. A connection that arrives
+    /// once the receiver is dropped is closed unanswered (the client reads
+    /// EOF).
+    pub fn finish(self, ctl: &BootControl) -> mpsc::Receiver<LocalStream> {
+        ctl.booting.store(false, Ordering::SeqCst);
+        self.conns
+    }
+}
+
+/// Accept on `listener` for the life of the process. While `ctl.booting` is
+/// set each connection is served here, on its own thread; once
+/// [`BootServer::finish`] cleared it, each is passed to the full server.
+pub fn spawn(listener: Arc<LocalListener>, ctl: Arc<BootControl>) -> BootServer {
+    let (tx, conns) = mpsc::channel();
+    std::thread::spawn(move || loop {
+        match listener.accept() {
+            Ok(stream) => {
+                if ctl.booting.load(Ordering::SeqCst) {
                     let ctl = ctl.clone();
                     std::thread::spawn(move || serve(stream, &ctl));
+                } else {
+                    // With no full server (the start ended) the send fails
+                    // and the stream is dropped: EOF for the client.
+                    let _ = tx.send(stream);
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
             }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
-        None
-    })
+    });
+    BootServer { conns }
 }
 
 fn write_line<T: serde::Serialize>(stream: &mut LocalStream, msg: &T) -> std::io::Result<()> {
@@ -433,14 +474,46 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_or_foreign_endpoint_counts_as_supervised() {
+        use std::io::{Error, ErrorKind};
+        let probe = |k: ErrorKind| probe_outcome(Err(Error::from(k)));
+        assert!(matches!(
+            probe_outcome(Ok(())),
+            Some(BindError::AlreadySupervised)
+        ));
+        assert!(probe(ErrorKind::NotFound).is_none());
+        assert!(probe(ErrorKind::ConnectionRefused).is_none());
+        assert!(matches!(
+            probe(ErrorKind::TimedOut),
+            Some(BindError::AlreadySupervised)
+        ));
+        let foreign = probe(ErrorKind::PermissionDenied);
+        assert!(matches!(foreign, Some(BindError::OwnedByAnotherUser)));
+        assert!(foreign
+            .unwrap()
+            .to_string()
+            .contains("owned by another user"));
+        assert!(matches!(probe(ErrorKind::Other), Some(BindError::Io(_))));
+    }
+
+    #[test]
     fn a_live_endpoint_is_never_taken() {
         let dir = tempfile::tempdir().unwrap();
         let b = bind(dir.path()).unwrap();
+        // Accept like the supervisor's loop: a Windows pipe instance serves
+        // one client (the probe below), a Unix socket queues without accept.
+        let listener = b.listener.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                listener.accept().unwrap();
+            }
+        });
         assert!(matches!(
             bind(dir.path()),
             Err(BindError::AlreadySupervised)
         ));
         assert!(LocalStream::connect(&dir.path().join("control.sock")).is_ok());
+        server.join().unwrap();
         drop(b);
     }
 
@@ -509,12 +582,79 @@ mod tests {
         assert!(r[1].contains("is starting"), "{}", r[1]);
         assert!(r[2].contains("\"ok\""), "{}", r[2]);
 
-        // Clearing `booting` and connecting once ends the server; the
-        // connection it accepted then is handed back for the full server.
-        c.booting.store(false, Ordering::SeqCst);
-        let wake = LocalStream::connect(&sock).unwrap();
-        let handed = t.join().unwrap();
-        assert!(handed.is_some(), "the last connection is handed over");
-        drop(wake);
+        // Finishing ends boot mode: later connections go to the full
+        // server's receiver, in order.
+        let conns = t.finish(&c);
+        let _late = LocalStream::connect(&sock).unwrap();
+        assert!(
+            conns
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "a connection after the start goes to the full server"
+        );
+    }
+
+    /// `remove --force` of a starting sandbox deletes its dir, `control.sock`
+    /// included: the hand-off must still return at once (it used to join the
+    /// blocked accept thread forever).
+    #[test]
+    fn the_hand_off_returns_when_the_control_socket_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctl(dir.path());
+        let bound = bind(dir.path()).unwrap();
+        let server = spawn(Arc::clone(&bound.listener), c.clone());
+        let _ = std::fs::remove_file(dir.path().join("control.sock"));
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(server.finish(&c));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the boot-control hand-off hung");
+        drop(bound);
+    }
+
+    /// After the start, no connection is lost to the boot thread: every one
+    /// reaches the full server, and none waits behind a second acceptor.
+    #[test]
+    fn every_connection_after_the_start_reaches_the_full_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctl(dir.path());
+        let bound = bind(dir.path()).unwrap();
+        let conns = spawn(Arc::clone(&bound.listener), c.clone()).finish(&c);
+        let sock = dir.path().join("control.sock");
+        let clients: Vec<_> = (0..3)
+            .map(|_| LocalStream::connect(&sock).unwrap())
+            .collect();
+        for i in 0..clients.len() {
+            conns
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap_or_else(|e| panic!("connection {i} was not handed over: {e}"));
+        }
+        drop(bound);
+    }
+
+    /// Once nobody takes connections (the start ended without a full
+    /// server), a client reads EOF instead of hanging.
+    #[test]
+    fn a_connection_with_no_full_server_reads_eof() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctl(dir.path());
+        let bound = bind(dir.path()).unwrap();
+        drop(spawn(Arc::clone(&bound.listener), c.clone()).finish(&c));
+        let mut s = LocalStream::connect(&dir.path().join("control.sock")).unwrap();
+        // The endpoint may close it before the timeout is set (macOS: EINVAL).
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        match s.read(&mut [0u8; 1]) {
+            Ok(n) => assert_eq!(n, 0, "expected EOF"),
+            Err(e) => assert!(
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                ),
+                "expected EOF, got {e}"
+            ),
+        }
+        drop(bound);
     }
 }

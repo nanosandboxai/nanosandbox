@@ -51,7 +51,7 @@ pub use nanosb_host::supervisor::{
     ControlResponse, SandboxState, StartFailure, SupervisorState, SANDBOXES_DIR,
 };
 
-use nanosb_platform::local::{LocalListener, LocalStream};
+use nanosb_platform::local::LocalStream;
 use nanosb_platform::process::{self, StopKind};
 use nanosb_platform::sys;
 use runtime::config::{ConsoleSpec, ExtraMount};
@@ -315,6 +315,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // exits before it writes anything.
     let stop_requested = Arc::new(AtomicBool::new(false));
     let force_stop = Arc::new(AtomicBool::new(false));
+    // Windows: hold the runtime swap lock shared from here until the first VM
+    // start has read the support files, so a desktop install's swap burst
+    // waits for this supervisor even before it shows up as running and an old
+    // supervisor never drives a boot process from a new set.
+    #[cfg(windows)]
+    let support_files = runtime::runtime::hold_support_files();
     let bound = match boot_control::bind(&sandbox_dir) {
         Ok(b) => Some(b),
         Err(boot_control::BindError::AlreadySupervised) => {
@@ -326,6 +332,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 "Error: sandbox '{}' is already supervised (its control socket answers)",
                 args.sandbox_name
             );
+            std::process::exit(1);
+        }
+        Err(e @ boot_control::BindError::OwnedByAnotherUser) => {
+            error!("sandbox '{}': {e}", args.sandbox_name);
+            eprintln!("Error: sandbox '{}': {e}", args.sandbox_name);
             std::process::exit(1);
         }
         Err(e) => {
@@ -369,6 +380,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
         exec_ready: false,
@@ -431,6 +443,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             end_start(1);
         }
     };
+    #[cfg(windows)]
+    drop(support_files);
     let vm_pid = booted.vm_pid;
     let guest_cap = guest_wait();
     let guest = if stop_asked() {
@@ -446,19 +460,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         )
     };
     lock_recorder(&recorder).finish();
-    // The full server takes the listener over from here; a stop that arrived
-    // meanwhile is still in the shared flags.
+    // The full server takes the connections over from here (the boot
+    // server's accept loop passes them on; see `BootServer::finish`); a stop
+    // that arrived meanwhile is still in the shared flags.
     boot_ctl.booting.store(false, Ordering::SeqCst);
-    // The boot server blocks in `accept`: wake it with a connection of our
-    // own. The connection it accepted last (ours, or a client that came
-    // first) is handed to the full server.
-    let first_connection = match boot_server {
-        Some(t) => {
-            drop(LocalStream::connect(&sandbox_dir.join("control.sock")));
-            t.join().ok().flatten()
-        }
-        None => None,
-    };
+    let control_conns = boot_server.map(|t| t.finish(&boot_ctl));
     if guest == GuestWait::Stopped || stop_asked() {
         info!(
             "Sandbox '{}' was stopped while it started",
@@ -545,6 +551,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
         exec_ready,
@@ -609,54 +616,50 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         ),
     ];
 
-    let _accept_thread = bound
-        .as_ref()
-        .map(|b| Arc::clone(&b.listener))
-        .map(|listener| {
-            let running = running.clone();
-            let stop_requested = stop_requested.clone();
-            let force_stop = force_stop.clone();
-            let scrollback = scrollback.clone();
-            let sandbox_dir = sandbox_dir.clone();
-            let sandbox_name = args.sandbox_name.clone();
-            let started_at = started_at.clone();
-            let config_hash = config_hash.clone();
-            let stdin_writer = stdin_writer.clone();
-            let subscribers = subscribers.clone();
-            let next_subscriber_id = next_subscriber_id.clone();
-            let secrets = secrets.clone();
-            let volumes = volumes.clone();
-            let exec_session = exec_session.clone();
-            let active_waiters = active_waiters.clone();
-            let restart_requested = restart_requested.clone();
-            let restart_reply = restart_reply.clone();
-            let sandbox = sandbox.clone();
-            // Not joined: it blocks in `accept` until the process exits.
-            std::thread::spawn(move || {
-                accept_connections(
-                    &listener,
-                    first_connection,
-                    running,
-                    stop_requested,
-                    force_stop,
-                    &scrollback,
-                    &sandbox_dir,
-                    &sandbox_name,
-                    &started_at,
-                    &config_hash,
-                    stdin_writer,
-                    subscribers,
-                    next_subscriber_id,
-                    secrets,
-                    volumes,
-                    exec_session,
-                    active_waiters,
-                    restart_requested,
-                    restart_reply,
-                    sandbox,
-                );
-            })
-        });
+    let _accept_thread = control_conns.map(|conns| {
+        let running = running.clone();
+        let stop_requested = stop_requested.clone();
+        let force_stop = force_stop.clone();
+        let scrollback = scrollback.clone();
+        let sandbox_dir = sandbox_dir.clone();
+        let sandbox_name = args.sandbox_name.clone();
+        let started_at = started_at.clone();
+        let config_hash = config_hash.clone();
+        let stdin_writer = stdin_writer.clone();
+        let subscribers = subscribers.clone();
+        let next_subscriber_id = next_subscriber_id.clone();
+        let secrets = secrets.clone();
+        let volumes = volumes.clone();
+        let exec_session = exec_session.clone();
+        let active_waiters = active_waiters.clone();
+        let restart_requested = restart_requested.clone();
+        let restart_reply = restart_reply.clone();
+        let sandbox = sandbox.clone();
+        // Not joined: it waits for connections until the process exits.
+        std::thread::spawn(move || {
+            accept_connections(
+                conns,
+                running,
+                stop_requested,
+                force_stop,
+                &scrollback,
+                &sandbox_dir,
+                &sandbox_name,
+                &started_at,
+                &config_hash,
+                stdin_writer,
+                subscribers,
+                next_subscriber_id,
+                secrets,
+                volumes,
+                exec_session,
+                active_waiters,
+                restart_requested,
+                restart_reply,
+                sandbox,
+            );
+        })
+    });
 
     let disk_quota_mb = config_disk_quota_mb.or_else(nanosb_host::capacity::sandbox_disk_quota_mb);
     let mut last_disk_check = Instant::now();
@@ -744,6 +747,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             config_hash: config_hash.clone(),
                             exited_at_ms: None,
                             supervisor_pid,
+                            supervisor_created: supervisor_pid
+                                .and(crate::supervisor::own_creation_stamp()),
                             boot: None,
                             failure: None,
                             exec_ready,
@@ -808,9 +813,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     // Cleanup
-    // The accept thread keeps running (blocked in `accept`) so late clients
-    // get EOF and the endpoint lives until teardown ends; see
-    // `serve_control_endpoint`.
+    // The accept loop keeps running so late clients get EOF and the
+    // endpoint lives until teardown ends; see `serve_control_endpoint`.
     running.store(false, Ordering::SeqCst);
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
@@ -899,6 +903,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -1391,6 +1396,7 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         config_hash: config_hash.to_string(),
         exited_at_ms: Some(now_ms()),
         supervisor_pid: Some(std::process::id() as i32),
+        supervisor_created: crate::supervisor::own_creation_stamp(),
         boot: None,
         failure: None,
         exec_ready: false,
@@ -1733,8 +1739,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn accept_connections(
-    listener: &LocalListener,
-    first: Option<LocalStream>,
+    conns: std::sync::mpsc::Receiver<LocalStream>,
     running: Arc<AtomicBool>,
     stop_requested: Arc<AtomicBool>,
     force_stop: Arc<AtomicBool>,
@@ -1804,38 +1809,24 @@ fn accept_connections(
             );
         });
     };
-    // The connection the boot-time server accepted last (see `boot_control`).
-    if let Some(stream) = first {
-        if running.load(Ordering::SeqCst) {
-            on_connection(stream);
-        }
-    }
-    serve_control_endpoint(listener, &running, &mut on_connection);
+    serve_control_endpoint(&conns, &running, &mut on_connection);
 }
 
-/// Accept control connections for the life of the process. `accept` blocks;
-/// a connection accepted once `running` is false (shutdown in progress) is
-/// closed unanswered, so a late client gets EOF instead of hanging. The
-/// listener itself stays open, and the endpoint stays on disk, until the
-/// supervisor removes it after teardown.
+/// Serve control connections for the life of the process. They come from
+/// the endpoint's only accept loop (`boot_control::spawn`, after
+/// `BootServer::finish`); a connection that arrives once `running` is false
+/// (shutdown in progress) is closed unanswered, so a late client gets EOF
+/// instead of hanging. The listener stays open (the accept loop holds it),
+/// and the endpoint stays on disk, until the supervisor removes it after
+/// teardown.
 fn serve_control_endpoint(
-    listener: &LocalListener,
+    conns: &std::sync::mpsc::Receiver<LocalStream>,
     running: &AtomicBool,
     mut on_connection: impl FnMut(LocalStream),
 ) {
-    loop {
-        match listener.accept() {
-            Ok(stream) => {
-                if running.load(Ordering::SeqCst) {
-                    on_connection(stream);
-                }
-            }
-            Err(e) => {
-                if running.load(Ordering::SeqCst) {
-                    debug!("Accept error: {}", e);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
+    for stream in conns.iter() {
+        if running.load(Ordering::SeqCst) {
+            on_connection(stream);
         }
     }
 }
@@ -2109,6 +2100,21 @@ fn handle_connection(
     }
 }
 
+/// This process's own creation stamp
+/// (`nanosb_platform::process::ProcessHandle::creation_stamp`), read once
+/// and written with `supervisor_pid` as `state.json` `supervisor_created`,
+/// so a client can tell this supervisor from a later process given the same
+/// pid. `None` when it cannot be read (the field is then omitted).
+pub(crate) fn own_creation_stamp() -> Option<u64> {
+    static STAMP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *STAMP.get_or_init(|| {
+        process::ProcessHandle::open(std::process::id() as i32)
+            .and_then(|h| h.creation_stamp())
+            .map_err(|e| warn!("cannot read this process's creation stamp: {e}"))
+            .ok()
+    })
+}
+
 /// The `started_at` of an in-place restart's run: the one its `Starting`
 /// state (written by the restart handler) names, else `now()`.
 fn restart_run_started_at(written: &SupervisorState, now: impl FnOnce() -> String) -> String {
@@ -2133,6 +2139,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             config_hash: String::new(),
             exited_at_ms: None,
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -2146,6 +2153,19 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    /// The stamp written as `supervisor_created` is this process's own,
+    /// read the same way a client reads a live process's
+    /// (`ProcessHandle::creation_stamp`).
+    #[test]
+    fn the_recorded_creation_stamp_is_this_process() {
+        let me = nanosb_platform::process::ProcessHandle::open(std::process::id() as i32)
+            .unwrap()
+            .creation_stamp()
+            .unwrap();
+        assert_eq!(super::own_creation_stamp(), Some(me));
+        assert_eq!(super::own_creation_stamp(), Some(me), "read once, stable");
+    }
+
     /// An in-place restart is a new run: its `Starting` state (written by
     /// the restart handler) names it, and the `Running`, `error` and final
     /// `stopped` states the loop writes for it keep that `started_at`, so a
@@ -2202,6 +2222,7 @@ mod tests {
     }
 
     use super::*;
+    use nanosb_platform::local::LocalListener;
 
     #[cfg(unix)]
     #[test]
@@ -2428,6 +2449,7 @@ exit 0
             config_hash: String::new(),
             exited_at_ms: None,
             supervisor_pid: Some(std::process::id() as i32),
+            supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
             exec_ready: false,
@@ -2628,6 +2650,7 @@ exit 0
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -2668,6 +2691,7 @@ exit 0
             config_hash: "h".into(),
             exited_at_ms: Some(42),
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -2684,8 +2708,10 @@ exit 0
         assert_eq!(reconciled, state);
     }
 
-    /// Spawn `serve_control_endpoint` on a fresh endpoint; returns the main
-    /// thread's listener handle, the endpoint path and a served-connection count.
+    /// Spawn `serve_control_endpoint` on a fresh endpoint, fed by the boot
+    /// server's accept loop after the start, as in production; returns the
+    /// main thread's listener handle, the endpoint path and a
+    /// served-connection count.
     fn spawn_control_endpoint(
         running: bool,
     ) -> (
@@ -2699,10 +2725,18 @@ exit 0
         let listener = Arc::new(LocalListener::bind(&path).unwrap());
         let served = Arc::new(AtomicUsize::new(0));
         let running = Arc::new(AtomicBool::new(running));
-        let (l, s) = (listener.clone(), served.clone());
-        // Never returns; the thread stays blocked in `accept`, as in production.
+        let ctl = Arc::new(boot_control::BootControl {
+            sandbox_dir: dir.path().to_path_buf(),
+            sandbox_name: "box".into(),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            force_stop: Arc::new(AtomicBool::new(false)),
+            booting: AtomicBool::new(true),
+        });
+        let conns = boot_control::spawn(listener.clone(), ctl.clone()).finish(&ctl);
+        let s = served.clone();
+        // Never returns, as in production.
         std::thread::spawn(move || {
-            serve_control_endpoint(&l, &running, |_stream| {
+            serve_control_endpoint(&conns, &running, |_stream| {
                 s.fetch_add(1, Ordering::SeqCst);
             })
         });
@@ -2839,12 +2873,16 @@ exit 0
     #[test]
     fn a_vm_that_exits_during_boot_ends_the_guest_wait_at_once() {
         let dir = guest_dir("exit");
-        let vm = Mutex::new(
-            std::process::Command::new("sh")
-                .args(["-c", "sleep 0.2; exit 3"])
-                .spawn()
-                .unwrap(),
-        );
+        #[cfg(unix)]
+        let mut vm = std::process::Command::new("sh");
+        #[cfg(unix)]
+        vm.args(["-c", "sleep 0.2; exit 3"]);
+        // `cmd` has no sub-second sleep: this child exits as soon as it starts.
+        #[cfg(windows)]
+        let mut vm = std::process::Command::new("cmd");
+        #[cfg(windows)]
+        vm.args(["/C", "exit", "3"]);
+        let vm = Mutex::new(vm.spawn().unwrap());
         let t0 = Instant::now();
         let r = wait_for_guest_exec(
             &guest_config(),
@@ -2936,6 +2974,7 @@ exit 0
                 config_hash: "h".into(),
                 exited_at_ms: None,
                 supervisor_pid: Some(std::process::id() as i32),
+                supervisor_created: crate::supervisor::own_creation_stamp(),
                 boot: None,
                 failure: None,
                 exec_ready: false,
@@ -2992,9 +3031,7 @@ exit 0
         assert!(stop.contains("\"ok\""), "{stop}");
         assert!(ctl.force_stop.load(Ordering::SeqCst));
 
-        ctl.booting.store(false, Ordering::SeqCst);
-        drop(LocalStream::connect(&dir.join("control.sock")));
-        server.join().unwrap();
+        drop(server.finish(&ctl));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3022,6 +3059,7 @@ exit 0
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: Some(42),
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -3065,6 +3103,7 @@ exit 0
             config_hash: "h".into(),
             exited_at_ms: Some(99),
             supervisor_pid: None,
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,
@@ -3095,6 +3134,7 @@ exit 0
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: Some(42),
+            supervisor_created: None,
             boot: None,
             failure: None,
             exec_ready: false,

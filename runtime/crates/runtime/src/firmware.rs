@@ -239,7 +239,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_searches_the_whp_support_dir() {
+        // Both read NANOSB_DEPS_DIR, which the driver tests change.
+        let env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert_eq!(search_dirs(), vec![crate::runtime::support_dir()]);
+        drop(env);
         let dir = tempfile::tempdir().unwrap();
         touch(dir.path(), "libkrunfw.dll");
         let dirs = vec![dir.path().to_path_buf()];

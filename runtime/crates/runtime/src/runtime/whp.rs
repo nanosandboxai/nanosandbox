@@ -86,6 +86,37 @@ pub fn support_dir() -> PathBuf {
     deps_dir(&std::env::current_exe().unwrap_or_default())
 }
 
+/// Held shared while a start reads the support files of `deps_dir`
+/// (krun.dll, libkrunfw.dll and krun-init in the boot process, exec-agent
+/// for the boot disk, gvproxy.exe), so an install of a new set, which holds
+/// the same lock exclusive while it renames the files into place, never
+/// hands a start half of each set: the start waits for the swap and then
+/// reads the new set. A folder where the lock file cannot be created
+/// (read-only) cannot be swapped either: the start goes on without it.
+fn support_files_guard(deps_dir: &Path) -> Option<std::fs::File> {
+    let path = deps_dir.join(nanosb_protocol::RUNTIME_SWAP_LOCK_FILE);
+    match nanosb_platform::sys::lock_shared(&path) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            debug!("no support files lock {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// Hold the support files lock of this process's [`support_dir`] shared for
+/// as long as the returned guard lives. A supervisor takes it when it starts,
+/// before anything else, and keeps it until its first VM start has read every
+/// support file: an install's swap burst, which holds the lock exclusive,
+/// then waits for a supervisor that already exists even before that
+/// supervisor shows up as running (control socket or `state.json`), so an
+/// old supervisor never drives a new boot process. A second, shared,
+/// acquisition by [`WhpRuntime`]'s own start in the same process is
+/// compatible with this one. `None` when the folder can't hold the lock.
+pub fn hold_support_files() -> Option<std::fs::File> {
+    support_files_guard(&support_dir())
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -691,6 +722,8 @@ impl WhpRuntime {
             )));
         }
         let config = sb.config.clone();
+        // Until the boot process is ready and gvproxy runs (end of scope).
+        let _support_files = support_files_guard(&self.deps_dir);
         let agent_mount = extra_mounts.iter().find(|m| m.tag == "agent");
         let agent_guest = agent_mount.map(|m| format!("{}/{AGENT_FILE}", m.target));
 
@@ -1100,6 +1133,64 @@ impl super::VmDriver for WhpRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A start during a swap waits for it and then reads the new set.
+    #[test]
+    fn a_start_during_a_swap_waits_and_reads_the_new_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = dir.path().join("bin é");
+        std::fs::create_dir_all(&deps).unwrap();
+        std::fs::write(deps.join("krun.dll"), "old").unwrap();
+        let lock = deps.join(nanosb_protocol::RUNTIME_SWAP_LOCK_FILE);
+        let swap = nanosb_platform::sys::lock_exclusive(&lock).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d2 = deps.clone();
+        let start = std::thread::spawn(move || {
+            let _g = support_files_guard(&d2).expect("lock");
+            tx.send(std::fs::read_to_string(d2.join("krun.dll")).unwrap())
+                .unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "waits while the swap holds the lock"
+        );
+        std::fs::rename(deps.join("krun.dll"), deps.join("krun.dll.prev")).unwrap();
+        std::fs::write(deps.join("krun.dll"), "new").unwrap();
+        drop(swap);
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
+            "new"
+        );
+        start.join().unwrap();
+    }
+
+    /// The supervisor-wide hold and the start's own guard are both shared:
+    /// a start inside a held supervisor never waits on itself, and a swap
+    /// waits while either is held.
+    #[test]
+    fn a_held_supervisor_lock_blocks_a_swap_but_not_its_own_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let deps = dir.path().join("bin");
+        std::fs::create_dir_all(&deps).unwrap();
+        let held = support_files_guard(&deps).expect("supervisor hold");
+        let own_start = support_files_guard(&deps).expect("start inside the hold");
+        drop(own_start);
+        let lock = deps.join(nanosb_protocol::RUNTIME_SWAP_LOCK_FILE);
+        assert!(
+            nanosb_platform::sys::try_lock_exclusive(&lock)
+                .unwrap()
+                .is_none(),
+            "a swap can't start while the supervisor holds the lock"
+        );
+        drop(held);
+        assert!(
+            nanosb_platform::sys::try_lock_exclusive(&lock)
+                .unwrap()
+                .is_some(),
+            "the swap proceeds once the supervisor's start is done"
+        );
+    }
 
     fn cfg() -> SandboxConfig {
         SandboxConfig::builder().name("t").image("alpine").build()

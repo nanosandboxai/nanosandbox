@@ -38,7 +38,7 @@ pub use self::driver::{detect_driver, VmDriver};
 #[cfg(windows)]
 mod whp;
 #[cfg(windows)]
-pub use self::whp::{missing_support_files, support_dir, WhpRuntime};
+pub use self::whp::{hold_support_files, missing_support_files, support_dir, WhpRuntime};
 
 /// Windows: whether this process was started as a VM boot subprocess
 /// (`<exe> --spec <vm-spec.json>`, see [`WhpRuntime`]).

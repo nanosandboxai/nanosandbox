@@ -42,6 +42,7 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         config_hash: hash.into(),
         exited_at_ms: None,
         supervisor_pid: None,
+        supervisor_created: None,
         boot: None,
         failure: None,
         exec_ready: false,
@@ -107,7 +108,7 @@ fn unchanged_running_entry_with_env_plans_unchanged() {
     // What the supervisor records for the config_json and env apply hands it
     // (no salt yet: the config hash alone).
     write_state(&dir, &config_hash(&p.config_json), SandboxState::Running);
-    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
     let again = plan_apply(&c, &dir, false).unwrap();
     assert!(again.running);
     assert_eq!(again.action, ApplyAction::Unchanged);
@@ -136,7 +137,7 @@ fn env_change_recreates() {
     c.sandbox.env.insert("API_KEY".into(), "sekret".into());
     ensure_env_salt(&dir).unwrap();
     record(&c, &dir, SandboxState::Running);
-    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
     c.sandbox.env.insert("API_KEY".into(), "rotated".into());
     assert_eq!(
         plan_apply(&c, &dir, false).unwrap().action,
@@ -161,7 +162,7 @@ fn same_env_is_unchanged() {
     c.sandbox.env.insert("A".into(), "1".into());
     ensure_env_salt(&dir).unwrap();
     record(&c, &dir, SandboxState::Running);
-    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
     assert_eq!(
         plan_apply(&c, &dir, false).unwrap().action,
         ApplyAction::Unchanged
@@ -187,7 +188,8 @@ fn missing_salt_is_unchanged() {
     ensure_env_salt(&dir).unwrap();
     record(&c, &dir, SandboxState::Running);
     std::fs::remove_file(dir.join(ENV_SALT_FILE)).unwrap();
-    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    // Planned three times: each plan connects, as to a live supervisor.
+    let _sock = crate::test_endpoint::serve(&dir.join("control.sock"));
     c.sandbox.env.insert("API_KEY".into(), "rotated".into());
     assert_eq!(
         plan_apply(&c, &dir, false).unwrap().action,
@@ -225,17 +227,20 @@ fn state_json_contains_no_env_values() {
 
 #[test]
 fn env_salt_is_private_and_stable() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("web");
     assert_eq!(read_env_salt(&dir), None);
     ensure_env_salt(&dir).unwrap();
     let salt = read_env_salt(&dir).unwrap();
-    let mode = std::fs::metadata(dir.join(ENV_SALT_FILE))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.join(ENV_SALT_FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     ensure_env_salt(&dir).unwrap();
     assert_eq!(read_env_salt(&dir), Some(salt), "never replaced");
     // A damaged salt is replaced.
@@ -280,7 +285,7 @@ fn legacy_hash_of_running_sandbox_plans_unchanged() {
     );
     assert_ne!(legacy_config_hash(&p.config_json), p.desired_hash);
     write_state(&dir, &sha256_hex(&p.config_json), SandboxState::Running);
-    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let _sock = nanosb_platform::local::LocalListener::bind(&dir.join("control.sock")).unwrap();
     let again = plan_apply(&c, &dir, false).unwrap();
     assert!(again.running);
     assert_eq!(

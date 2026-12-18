@@ -83,6 +83,7 @@ xattr = "1"
 openssl = { version = "0.10", features = ["vendored"] }
 
 [dev-dependencies]
+filetime = "0.2"
 tempfile = "3"
 tokio-test = "0.4"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

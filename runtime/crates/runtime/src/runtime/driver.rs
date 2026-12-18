@@ -119,10 +119,102 @@ mod tests {
         }
     }
 
+    /// `NANOSB_DEPS_DIR` set to `dir` while the guard lives (the crate's
+    /// env lock held, the previous value restored on drop).
     #[cfg(windows)]
-    #[tokio::test]
-    async fn windows_driver_is_whp() {
-        let d = detect_driver().await.expect("WHP driver");
+    struct DepsDir {
+        prev: Option<std::ffi::OsString>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(windows)]
+    impl DepsDir {
+        fn set(dir: &std::path::Path) -> Self {
+            let lock = crate::TEST_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = std::env::var_os("NANOSB_DEPS_DIR");
+            std::env::set_var("NANOSB_DEPS_DIR", dir);
+            Self { prev, _lock: lock }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for DepsDir {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var("NANOSB_DEPS_DIR", v),
+                None => std::env::remove_var("NANOSB_DEPS_DIR"),
+            }
+        }
+    }
+
+    /// `detect_driver()` run to completion (no lock held across an await).
+    #[cfg(windows)]
+    fn detect() -> Result<Box<dyn VmDriver>> {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(detect_driver())
+    }
+
+    /// The support files the WHP driver needs in its deps dir.
+    #[cfg(windows)]
+    const SUPPORT_FILES: [&str; 3] = [
+        nanosb_win_vmm::spec::KRUN_DLL,
+        nanosb_win_vmm::spec::KRUNFW_DLL,
+        nanosb_win_vmm::spec::KRUN_INIT,
+    ];
+
+    /// Every support file in the deps dir: `detect_driver` is the WHP
+    /// driver (WHP itself is first used when a VM boots).
+    #[cfg(windows)]
+    #[test]
+    fn windows_driver_is_whp() {
+        let deps = tempfile::tempdir().unwrap();
+        for f in SUPPORT_FILES {
+            std::fs::write(deps.path().join(f), b"").unwrap();
+        }
+        let _env = DepsDir::set(deps.path());
+        let d = detect().expect("the WHP driver");
         assert_eq!(d.name(), "whp");
+    }
+
+    /// No support files (GitHub's hosted runner, a fresh machine): exactly
+    /// the typed error naming the folder and every missing file, never
+    /// another driver.
+    #[cfg(windows)]
+    #[test]
+    fn windows_driver_without_support_files_is_unsupported() {
+        let deps = tempfile::tempdir().unwrap();
+        let _env = DepsDir::set(deps.path());
+        let err = detect().err().expect("no support files: an error");
+        let want = format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            deps.path().display(),
+            SUPPORT_FILES.join(", ")
+        );
+        assert!(
+            matches!(&err, crate::error::Error::UnsupportedPlatform { platform } if *platform == want),
+            "{err:?}"
+        );
+
+        // One file missing: named alone.
+        for f in [
+            nanosb_win_vmm::spec::KRUN_DLL,
+            nanosb_win_vmm::spec::KRUN_INIT,
+        ] {
+            std::fs::write(deps.path().join(f), b"").unwrap();
+        }
+        let err = detect().err().expect("libkrunfw.dll missing: an error");
+        let want = format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            deps.path().display(),
+            nanosb_win_vmm::spec::KRUNFW_DLL
+        );
+        assert!(
+            matches!(&err, crate::error::Error::UnsupportedPlatform { platform } if *platform == want),
+            "{err:?}"
+        );
     }
 }

@@ -2,7 +2,6 @@
 //! env values (boot env) and front-end labels are not part of the hash, so a
 //! running sandbox with the same config is `unchanged`, not recreated.
 
-use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
 
@@ -15,11 +14,26 @@ fn write_state(dir: &Path, hash: &str) {
     std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
 }
 
+/// A live supervisor's control endpoint: every connect is accepted, as its
+/// loop does (a Windows pipe instance takes one client per accept; a Unix
+/// socket would queue them). Served until the test process exits.
+fn serve(path: &Path) {
+    let listener = nanosb_platform::local::LocalListener::bind(path).unwrap();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            if conn.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 fn dry_run(home: &Path, file: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_nanosb"))
         .args(["apply", "--dry-run", "-f"])
         .arg(file)
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("NANOSB_HOME", home.join(".nanosandbox"))
         .env("NANOSB_REGISTRY_PATH", home.join("no-registry"))
         .output()
@@ -44,7 +58,7 @@ fn apply_keeps_a_running_sandbox_with_env_unchanged() {
 
     // The hash the supervisor records for the config_json apply hands it.
     write_state(&dir, &nanosb_host::apply::config_hash(&plan.config_json));
-    let _sock = UnixListener::bind(dir.join("control.sock")).unwrap();
+    serve(&dir.join("control.sock"));
     let out = dry_run(home.path(), &file);
     assert!(out.contains("unchanged") && out.contains("web"), "{out}");
 
@@ -68,7 +82,7 @@ fn apply_after_upgrade_keeps_a_running_sandbox_with_a_legacy_hash() {
     let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
     // A supervisor from before the upgrade hashed the raw config_json.
     write_state(&dir, &nanosb_host::apply::sha256_hex(&plan.config_json));
-    let _sock = UnixListener::bind(dir.join("control.sock")).unwrap();
+    serve(&dir.join("control.sock"));
     let out = dry_run(home.path(), &file);
     assert!(out.contains("unchanged"), "{out}");
 }

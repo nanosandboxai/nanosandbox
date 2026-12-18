@@ -54,6 +54,12 @@ pub mod runtime;
 pub mod sandbox;
 mod tls_roots;
 
+/// Tests that change or depend on process environment variables (the
+/// Windows `NANOSB_DEPS_DIR` ones) hold this lock so they never see each
+/// other's values.
+#[cfg(all(test, windows))]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 // Re-exports
 pub use auth::CredentialStore;
 pub use boot_progress::{BootEvent, BootPhase, BootProgressFn};

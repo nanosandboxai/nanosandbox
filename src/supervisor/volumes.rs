@@ -426,7 +426,8 @@ mod tests {
     /// Backdate `dir`'s mtime past [`INCOMPLETE_AFTER`].
     fn age(dir: &Path) {
         let old = std::time::SystemTime::now() - INCOMPLETE_AFTER * 2;
-        std::fs::File::open(dir).unwrap().set_modified(old).unwrap();
+        // `filetime` opens a directory on Windows too (`File::open` cannot).
+        filetime::set_file_mtime(dir, filetime::FileTime::from_system_time(old)).unwrap();
     }
 
     fn temp_registry() -> (tempfile::TempDir, VolumeRegistry) {

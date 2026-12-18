@@ -160,6 +160,7 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
         config_hash: "h".into(),
         exited_at_ms: Some(1),
         supervisor_pid: None,
+        supervisor_created: None,
         boot: None,
         failure: Some(StartFailure {
             phase: "guest".into(),

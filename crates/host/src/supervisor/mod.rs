@@ -16,16 +16,6 @@ pub fn nanosb_home() -> PathBuf {
     nanosb_platform::sys::nanosb_home()
 }
 
-/// [`nanosb_home`]'s Unix rule from explicit values of `NANOSB_HOME` and
-/// `HOME` (Windows uses `%USERPROFILE%` instead of `HOME`; see
-/// [`nanosb_platform::sys::nanosb_home`]).
-pub fn nanosb_home_from(nanosb_home: Option<String>, home: Option<String>) -> PathBuf {
-    if let Some(dir) = nanosb_home.filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    PathBuf::from(home.unwrap_or_else(|| "/tmp".to_string())).join(".nanosandbox")
-}
-
 /// Base directory for sandbox state: `<NANOSB_HOME>/sandboxes`.
 pub fn sandboxes_root() -> PathBuf {
     nanosb_home().join("sandboxes")
@@ -64,6 +54,26 @@ pub struct SupervisorState {
     /// avoid finalizing a sandbox whose owner is still shutting it down.
     #[serde(default)]
     pub supervisor_pid: Option<i32>,
+    /// The supervisor process's own creation stamp
+    /// (`nanosb_platform::process::ProcessHandle::creation_stamp`), read by
+    /// the supervisor at start and written with `supervisor_pid`. With the
+    /// pid it names that one process exactly: a later process given the same
+    /// pid has another stamp, whatever the clock did. Additive: omitted from
+    /// the file when `None`, and older files read as `None`.
+    ///
+    /// The encoding is pinned (a contract between runtime versions; a change
+    /// needs a new field name), `docs/protocol/protocol.md`:
+    /// - Windows: the `GetProcessTimes` creation FILETIME as
+    ///   `(dwHighDateTime << 32) | dwLowDateTime`;
+    /// - macOS: `pbi_start_tvsec * 1_000_000 + pbi_start_tvusec`
+    ///   (`proc_pidinfo` `PROC_PIDTBSDINFO`);
+    /// - Linux: FNV-1a 64 (offset `0xcbf29ce484222325`, prime
+    ///   `0x100000001b3`) over the trimmed text of
+    ///   `/proc/sys/kernel/random/boot_id`, then the `starttime` ticks
+    ///   (`/proc/<pid>/stat` field 22) as 8 little-endian bytes; no field
+    ///   when the boot id cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supervisor_created: Option<u64>,
     /// The boot phase while `Starting` ([`boot`] lists the ids); `None` once
     /// `Running` or terminal, and in a `state.json` from before boot phases.
     /// Omitted from the file when `None`, so older readers see no change.
@@ -185,25 +195,33 @@ pub enum AttachInput {
 mod tests {
     use super::*;
 
+    /// The function production code calls, with `NANOSB_HOME` set, empty
+    /// and unset (the user home comes from the platform on every OS).
     #[test]
     fn empty_nanosb_home_counts_as_unset() {
-        let home = Some("/home/u".to_string());
-        assert_eq!(
-            nanosb_home_from(Some(String::new()), home.clone()),
-            PathBuf::from("/home/u/.nanosandbox")
-        );
-        assert_eq!(
-            nanosb_home_from(None, home.clone()),
-            PathBuf::from("/home/u/.nanosandbox")
-        );
-        assert_eq!(
-            nanosb_home_from(Some("/state".into()), home),
-            PathBuf::from("/state")
-        );
-        assert_eq!(
-            nanosb_home_from(None, None),
-            PathBuf::from("/tmp/.nanosandbox")
-        );
+        let _guard = crate::GUEST_BIN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("NANOSB_HOME");
+        let default = nanosb_platform::sys::user_home().join(".nanosandbox");
+
+        std::env::set_var("NANOSB_HOME", "");
+        let empty = nanosb_home();
+        std::env::remove_var("NANOSB_HOME");
+        let unset = nanosb_home();
+        let state = std::env::temp_dir().join("nanosb-state-root");
+        std::env::set_var("NANOSB_HOME", &state);
+        let set = nanosb_home();
+        let roots = sandboxes_root();
+        match saved {
+            Some(v) => std::env::set_var("NANOSB_HOME", v),
+            None => std::env::remove_var("NANOSB_HOME"),
+        }
+
+        assert_eq!(empty, default);
+        assert_eq!(unset, default);
+        assert_eq!(set, state);
+        assert_eq!(roots, state.join("sandboxes"));
     }
 
     fn state(boot: Option<BootProgress>) -> SupervisorState {
@@ -216,10 +234,36 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: Some(7),
+            supervisor_created: None,
             boot,
             failure: None,
             exec_ready: false,
         }
+    }
+
+    /// `supervisor_created` is additive: omitted when `None`, an older file
+    /// without it reads as `None`, and a value round-trips exactly.
+    #[test]
+    fn the_supervisor_creation_stamp_is_optional_and_exact() {
+        let plain = state(None);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("supervisor_created"), "{json}");
+        let old = r#"{"sandbox_name":"a","state":"running","pid":null,"exit_code":null,"started_at":"t0","config_hash":"h","supervisor_pid":7}"#;
+        let read: SupervisorState = serde_json::from_str(old).unwrap();
+        assert_eq!(read.supervisor_created, None);
+        let stamped = SupervisorState {
+            supervisor_created: Some(u64::MAX - 3),
+            ..plain
+        };
+        let json = serde_json::to_string(&stamped).unwrap();
+        assert!(
+            json.contains("\"supervisor_created\":18446744073709551612"),
+            "{json}"
+        );
+        assert_eq!(
+            serde_json::from_str::<SupervisorState>(&json).unwrap(),
+            stamped
+        );
     }
 
     #[test]

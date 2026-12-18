@@ -79,6 +79,12 @@ pub fn host_git() -> Command {
     c.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0");
+    // Windows: no console window flashes up when a GUI front end (the
+    // desktop) runs git; nothing on Unix.
+    nanosb_platform::process::command_no_window(&mut c);
+    // macOS: none of the caller's descriptors (a socket being made on
+    // another thread) are handed to git.
+    nanosb_platform::process::no_inherited_fds(&mut c);
     c
 }
 
@@ -174,6 +180,18 @@ mod tests {
     }
 
     // ── host_git() ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn host_git_runs_git_console_less() {
+        // `command_no_window` (CREATE_NO_WINDOW on Windows) keeps git usable:
+        // it runs and its output is read as before.
+        let out = host_git().arg("--version").output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stdout).starts_with("git version"),
+            "{out:?}"
+        );
+    }
 
     #[test]
     fn host_git_contains_fsmonitor_false() {

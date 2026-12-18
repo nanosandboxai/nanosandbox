@@ -100,6 +100,11 @@ fn sandboxes_dir() -> PathBuf {
 }
 
 fn capabilities() -> Vec<Capability> {
+    capabilities_with_driver(cfg!(unix) || driver_unavailable().is_none())
+}
+
+/// The capabilities of a helper that has (`driver`) or lacks a VM driver.
+fn capabilities_with_driver(driver: bool) -> Vec<Capability> {
     let mut all = vec![
         Capability::Lifecycle,
         Capability::Exec,
@@ -128,7 +133,7 @@ fn capabilities() -> Vec<Capability> {
     // create/start answer `unsupported`), handles (labelled, paginated
     // list/get) and wait (answered from the on-disk state). Volume verbs are
     // served by a sandbox's supervisor, as on Unix, so they need a driver.
-    if cfg!(unix) || driver_unavailable().is_none() {
+    if driver {
         all
     } else {
         all.into_iter()
@@ -166,6 +171,11 @@ fn driver_unavailable() -> Option<ProtocolError> {
 /// allows (no `docker`/`docker_bridge` for a 1.0.0-only peer, none added
 /// after 0.3.0 for a client that did not opt in to unknown capabilities).
 fn hello_response(hello: &nanosb_protocol::HelloRequest) -> Response {
+    hello_response_with(hello, capabilities())
+}
+
+/// [`hello_response`] for a helper serving `served`.
+fn hello_response_with(hello: &nanosb_protocol::HelloRequest, served: Vec<Capability>) -> Response {
     match hello.negotiate() {
         Some(protocol) => Response::HelloOk(HelloResponse {
             protocol: protocol.to_string(),
@@ -175,7 +185,7 @@ fn hello_response(hello: &nanosb_protocol::HelloRequest) -> Response {
             // from protocol 1.1.0.
             capabilities: nanosb_protocol::capabilities_for(
                 protocol,
-                hello.offered_capabilities(&capabilities()),
+                hello.offered_capabilities(&served),
             ),
         }),
         None => Response::Error(ProtocolError::new(
@@ -1367,7 +1377,7 @@ mod tests {
             "type": "hello", "client": "nanosb-client", "sdk_version": "0.3.0",
             "protocol_min": v, "protocol_max": v,
         });
-        let caps = hello_caps(old);
+        let caps = hello_caps(old.clone());
         assert!(caps.contains(&"lifecycle".to_string()), "{caps:?}");
         assert!(!caps.contains(&"images".to_string()), "{caps:?}");
         assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
@@ -1377,10 +1387,45 @@ mod tests {
             nanosb_protocol::HelloRequest::new("nanosb-client", v),
         ))
         .unwrap();
-        let caps = hello_caps(new);
-        assert!(caps.contains(&"images".to_string()), "{caps:?}");
-        assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
-        assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
+        let caps = hello_caps(new.clone());
+        if cfg!(unix) || driver_unavailable().is_none() {
+            assert!(caps.contains(&"images".to_string()), "{caps:?}");
+            assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
+            assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
+        } else {
+            // A Windows host without WHP support files: only the verbs the
+            // helper serves itself, to every client.
+            assert_eq!(caps, ["lifecycle", "handles", "wait"], "{caps:?}");
+        }
+
+        // The opt-in itself, on a helper with a driver (every host).
+        let offered = |hello: serde_json::Value| -> Vec<Capability> {
+            let req: nanosb_protocol::Request = serde_json::from_value(hello).unwrap();
+            let nanosb_protocol::Request::Hello(h) = req else {
+                panic!("not a hello");
+            };
+            match super::hello_response_with(&h, super::capabilities_with_driver(true)) {
+                Response::HelloOk(ok) => ok.capabilities,
+                other => panic!("{other:?}"),
+            }
+        };
+        let opted_in = offered(new);
+        for c in [
+            Capability::Images,
+            Capability::FsWriteRelay,
+            Capability::HostVolumes,
+        ] {
+            assert!(opted_in.contains(&c), "{opted_in:?}");
+        }
+        let legacy = offered(old);
+        assert!(legacy.contains(&Capability::Lifecycle), "{legacy:?}");
+        for c in [
+            Capability::Images,
+            Capability::FsWriteRelay,
+            Capability::HostVolumes,
+        ] {
+            assert!(!legacy.contains(&c), "{legacy:?}");
+        }
     }
 
     /// Regression: the helper relayed only the sandbox's side of
@@ -1464,12 +1509,22 @@ mod tests {
     fn serve_leaves_a_live_helper_socket_alone() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("helper.sock");
-        let live = nanosb_platform::local::LocalListener::bind(&socket).unwrap();
+        let live =
+            std::sync::Arc::new(nanosb_platform::local::LocalListener::bind(&socket).unwrap());
+        // Accept like a live helper: a Windows pipe instance serves one
+        // client (the probe), a Unix socket queues connects without accept.
+        let accepting = live.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                accepting.accept().unwrap();
+            }
+        });
         assert!(bind_unless_served(&socket).unwrap().is_none());
         assert!(
             nanosb_platform::local::LocalStream::connect(&socket).is_ok(),
             "the live helper's endpoint must not be replaced"
         );
+        server.join().unwrap();
         drop(live);
     }
 
@@ -1684,10 +1739,8 @@ mod tests {
             std::fs::create_dir_all(&marker).unwrap();
             // Backdate it: a fresh marker is a create still in progress.
             let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-            std::fs::File::open(&marker)
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
+            // `filetime` opens a directory on Windows too (`File::open` cannot).
+            filetime::set_file_mtime(&marker, filetime::FileTime::from_system_time(old)).unwrap();
             match host_volume(&reg, &sandboxes, &create("half")) {
                 Response::Error(e) => {
                     assert_eq!(e.code, ErrorCode::InvalidState);

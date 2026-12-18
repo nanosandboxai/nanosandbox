@@ -70,12 +70,13 @@ in `crates/runtime/src/lib.rs`.
 |----------|---------|------------|--------|
 | **macOS** | libkrun FFI | HVF (Hypervisor.framework) | **Stable** |
 | **Linux** | libkrun FFI | KVM | **Live-verified (x86_64)** |
+| **Windows 11 x64** | libkrun (`krun.dll`) | WHP (Windows Hypervisor Platform) | **Live-verified (test VM)** |
 
 ### Platform Notes
 
 - **macOS Apple Silicon (M1/M2/M3/M4)**: Stable. Use the install script for setup.
 - **Linux x86_64**: Live-verified on KVM. Requires `/dev/kvm` accessible to the user.
-- **Windows 11 x64**: Host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
+- **Windows 11 x64**: Windows Hypervisor Platform (WHP) driver (`crates/runtime/src/runtime/whp.rs`), run as the normal user; needs firmware virtualization and the Windows Hypervisor Platform feature (see [`docs/windows.md`](../docs/windows.md)).
 
 ### Registry TLS trust
 

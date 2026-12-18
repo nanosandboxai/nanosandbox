@@ -3438,20 +3438,35 @@ mod tests {
         std::env::set_var("NANOSB_HOME", &custom);
         assert_eq!(clones_root(), custom.join("clones"));
         assert!(clones_dir(&src).starts_with(custom.join("clones")));
-        assert_eq!(
-            clones_roots(),
-            vec![
-                custom.join("clones"),
-                home.dir.path().join(".nanosandbox/clones")
-            ]
-        );
         let dirs = clones_dirs(&src);
         assert_eq!(dirs[0], clones_dir(&src));
-        assert_eq!(dirs[1].file_name(), clones_dir(&src).file_name());
-        assert!(dirs[1].starts_with(home.dir.path().join(".nanosandbox/clones")));
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                clones_roots(),
+                vec![
+                    custom.join("clones"),
+                    home.dir.path().join(".nanosandbox/clones")
+                ]
+            );
+            assert_eq!(dirs[1].file_name(), clones_dir(&src).file_name());
+            assert!(dirs[1].starts_with(home.dir.path().join(".nanosandbox/clones")));
+        }
+        // Windows never had clones under the user's home: one place.
+        #[cfg(not(unix))]
+        {
+            assert_eq!(clones_roots(), vec![custom.join("clones")]);
+            assert_eq!(dirs.len(), 1);
+        }
         // An empty NANOSB_HOME counts as unset.
         std::env::set_var("NANOSB_HOME", "");
+        #[cfg(unix)]
         assert_eq!(clones_root(), home.dir.path().join(".nanosandbox/clones"));
+        #[cfg(not(unix))]
+        assert_eq!(
+            clones_root(),
+            nanosb_platform::sys::user_home().join(".nanosandbox/clones")
+        );
     }
 
     #[test]
@@ -4299,11 +4314,12 @@ mod tests {
             .setup_in(clones.path(), "lft00003", &BranchStrategy::Auto)
             .unwrap();
         std::fs::write(base.join("repo-a/a.txt"), "a").unwrap();
-        // repo-b's clone: `.git` redirected by a symlink (never run git on it).
+        // repo-b's clone: `.git` redirected by a link (a symlink; on Windows
+        // a junction), so git is never run on it.
         let web = base.join("repo-b");
         let elsewhere = TempDir::new().unwrap();
         std::fs::rename(web.join(".git"), elsewhere.path().join("git")).unwrap();
-        std::os::unix::fs::symlink(elsewhere.path().join("git"), web.join(".git")).unwrap();
+        link_dir(&elsewhere.path().join("git"), &web.join(".git"));
 
         let layout = ProjectMount::detect(multi.path()).unwrap();
         let err = save_leftover_clone(&layout, &base, None).unwrap_err();

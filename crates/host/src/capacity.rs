@@ -158,7 +158,13 @@ fn fresh_reservation(dir: &std::path::Path) -> Option<(u64, u32)> {
 }
 
 fn lock_admission() -> Option<std::fs::File> {
-    nanosb_platform::sys::lock_exclusive(&nanosb_home().join("admission.lock")).ok()
+    lock_admission_in(&nanosb_home())
+}
+
+/// Take `<home>/admission.lock`, creating `home` if it is missing (a fresh
+/// `$NANOSB_HOME`), so admission never runs unlocked for want of the dir.
+fn lock_admission_in(home: &std::path::Path) -> Option<std::fs::File> {
+    crate::lock::lock_exclusive(&home.join("admission.lock")).ok()
 }
 
 /// Admit `name` and atomically record a short-lived reservation so concurrent
@@ -438,11 +444,16 @@ mod tests {
 
     #[test]
     fn detect_does_not_panic() {
+        // `detect` reads `NANOSB_HOME` (disk headroom).
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cap = HostCapacity::detect();
         assert!(cap.cpu_count >= 1 || cfg!(not(any(target_os = "macos", target_os = "linux"))));
     }
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// The crate-wide lock for tests that set or read process-global env
+    /// (`NANOSB_HOME`, the admission knobs): `resolve` and `detect` read
+    /// `NANOSB_HOME`, which other modules' tests set.
+    use crate::GUEST_BIN_ENV_LOCK as ENV_LOCK;
 
     #[test]
     fn resolve_reads_env_overrides() {
@@ -463,6 +474,16 @@ mod tests {
         assert_eq!(b.memory_mb, Some(4096));
         assert_eq!(b.cpus, Some(5));
         assert_eq!(b.sandbox_disk_mb, Some(512));
+    }
+
+    #[test]
+    fn admission_lock_creates_a_fresh_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("fresh").join(".nanosandbox");
+        assert!(!home.exists());
+        let held = lock_admission_in(&home);
+        assert!(held.is_some(), "admission must be locked on a fresh home");
+        assert!(home.join("admission.lock").exists());
     }
 
     #[test]

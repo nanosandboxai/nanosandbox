@@ -4,6 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use nanosb_platform::process::StopKind;
+
 use crate::supervisor::client::SupervisorClient;
 
 /// Stops a spawned supervisor (a seam so the cleanup is testable).
@@ -13,7 +15,8 @@ pub(crate) trait SupervisorStopper {
 }
 
 /// The real stopper: a forced `stop` over the control socket, then waiting
-/// for the process to exit, escalating to `SIGTERM` / `SIGKILL`.
+/// for the process to exit, escalating to a graceful and then a forced
+/// stop (`SIGTERM` / `SIGKILL` on Unix).
 pub(crate) struct ControlStopper {
     /// How long a stopped supervisor gets to exit before it is signalled.
     pub exit_grace: Duration,
@@ -33,16 +36,16 @@ impl Default for ControlStopper {
 impl SupervisorStopper for ControlStopper {
     fn stop(&self, name: &str, pid: u32) -> anyhow::Result<()> {
         let requested = SupervisorClient::new(name).stop(true);
-        let pid = libc::pid_t::try_from(pid)
+        let pid = i32::try_from(pid)
             .map_err(|_| anyhow::anyhow!("supervisor pid {pid} is out of range"))?;
         let result = if wait_exit(pid, self.exit_grace) {
             Ok(())
         } else {
-            signal(pid, libc::SIGTERM);
+            signal(pid, StopKind::Graceful);
             if wait_exit(pid, self.term_grace) {
                 Ok(())
             } else {
-                signal(pid, libc::SIGKILL);
+                signal(pid, StopKind::Force);
                 if wait_exit(pid, self.term_grace) {
                     Ok(())
                 } else {
@@ -60,16 +63,17 @@ impl SupervisorStopper for ControlStopper {
     }
 }
 
-fn signal(pid: libc::pid_t, sig: libc::c_int) {
-    // SAFETY: plain kill(2) on a pid this process spawned.
-    unsafe {
-        libc::kill(pid, sig);
-    }
+/// `SIGTERM` / `SIGKILL` on Unix; the stop event / `TerminateProcess` on
+/// Windows. A failure (the process is already gone, or has no stop handler)
+/// is ignored: [`wait_exit`] decides whether the process is gone.
+fn signal(pid: i32, kind: StopKind) {
+    let _ = nanosb_platform::process::terminate(pid, kind);
 }
 
 /// Wait until `pid` has exited. It is reaped when it is our child (the
 /// supervisor is spawned by this process and never waited on otherwise).
-fn wait_exit(pid: libc::pid_t, timeout: Duration) -> bool {
+#[cfg(unix)]
+fn wait_exit(pid: i32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
         let mut status = 0;
@@ -78,14 +82,25 @@ fn wait_exit(pid: libc::pid_t, timeout: Duration) -> bool {
         if rc == pid {
             return true;
         }
-        if rc < 0 {
-            // ECHILD: not our child (or already reaped) — probe instead.
-            // SAFETY: signal 0 only checks that the pid exists.
-            let alive = unsafe { libc::kill(pid, 0) } == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-            if !alive {
-                return true;
-            }
+        if rc < 0 && !nanosb_platform::process::is_alive(pid) {
+            // ECHILD: not our child (or already reaped), and gone.
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Wait until `pid` has exited. Windows has no zombies to reap: a process
+/// that exited is no longer alive.
+#[cfg(windows)]
+fn wait_exit(pid: i32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !nanosb_platform::process::is_alive(pid) {
+            return true;
         }
         if Instant::now() >= deadline {
             return false;
@@ -225,13 +240,35 @@ mod tests {
         );
     }
 
+    /// A child that exits at once (`exit 0`) or keeps running (`sleep 30`),
+    /// ignoring any graceful stop on Windows (no stop handler).
+    fn spawn_child(long: bool) -> std::process::Child {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", if long { "sleep 30" } else { "exit 0" }]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args([
+                "/C",
+                if long {
+                    "ping -n 30 127.0.0.1 >NUL"
+                } else {
+                    "exit 0"
+                },
+            ]);
+            c
+        };
+        cmd.spawn().unwrap()
+    }
+
     #[test]
     fn wait_exit_reaps_an_exited_child() {
-        let child = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .unwrap();
-        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        let child = spawn_child(false);
+        let pid = i32::try_from(child.id()).unwrap();
         drop(child);
         assert!(wait_exit(pid, Duration::from_secs(5)));
     }
@@ -240,10 +277,7 @@ mod tests {
     fn control_stopper_signals_a_supervisor_that_ignores_stop() {
         // No control socket: the stop request is a no-op, so the stopper must
         // signal the process itself.
-        let child = Command::new("/bin/sh")
-            .args(["-c", "sleep 30"])
-            .spawn()
-            .unwrap();
+        let child = spawn_child(true);
         let pid = child.id();
         drop(child);
         let stopper = ControlStopper {
@@ -252,12 +286,12 @@ mod tests {
         };
         let started = Instant::now();
         // A never-started sandbox has no state, so `stop` returns at once and
-        // the exit grace runs out before SIGTERM.
+        // the exit grace runs out before the process is signalled.
         stopper
             .stop("nanosb-abort-test-no-such-sandbox", pid)
             .unwrap();
         assert!(started.elapsed() >= stopper.exit_grace);
-        let alive = unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), 0) } == 0;
+        let alive = nanosb_platform::process::is_alive(i32::try_from(pid).unwrap());
         assert!(!alive, "the supervisor was signalled and reaped");
     }
 }

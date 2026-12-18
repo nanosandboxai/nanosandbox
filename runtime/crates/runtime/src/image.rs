@@ -182,6 +182,11 @@ fn finish_entry(path: &Path, header: &tar::Header) {
             tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
         }
     }
+
+    // Windows keeps the rootfs in an ext4 image, never as host files with
+    // Unix modes, so there is nothing to adjust here.
+    #[cfg(not(unix))]
+    let _ = (path, kind, mode);
 }
 
 /// Upper bound on symlinks followed while resolving one entry's parents, as
@@ -697,11 +702,12 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// `flock` `path` (created if missing): exclusive or shared, optionally
+/// Advisory-lock `path` (created if missing): exclusive or shared, optionally
 /// non-blocking (`WouldBlock` when held). Released when the `File` drops.
-#[cfg(unix)]
+///
+/// Uses std's cross-platform file locks (`flock` on Unix, `LockFileEx` on
+/// Windows), so the image cache is locked the same way on every host.
 fn lock_cache(path: &Path, exclusive: bool, nonblocking: bool) -> std::io::Result<File> {
-    use std::os::unix::io::AsRawFd;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -710,27 +716,21 @@ fn lock_cache(path: &Path, exclusive: bool, nonblocking: bool) -> std::io::Resul
         .truncate(false)
         .write(true)
         .open(path)?;
-    let mut op = if exclusive {
-        libc::LOCK_EX
-    } else {
-        libc::LOCK_SH
-    };
-    if nonblocking {
-        op |= libc::LOCK_NB;
-    }
-    // SAFETY: `f` owns a valid open descriptor for the duration of the call.
-    if unsafe { libc::flock(f.as_raw_fd(), op) } != 0 {
-        return Err(std::io::Error::last_os_error());
+    match (exclusive, nonblocking) {
+        (true, false) => f.lock()?,
+        (false, false) => f.lock_shared()?,
+        (true, true) => f.try_lock().map_err(try_lock_err)?,
+        (false, true) => f.try_lock_shared().map_err(try_lock_err)?,
     }
     Ok(f)
 }
 
-#[cfg(not(unix))]
-fn lock_cache(_path: &Path, _exclusive: bool, _nonblocking: bool) -> std::io::Result<File> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "file locks require a unix host",
-    ))
+/// Map a non-blocking lock failure to `io::Error`: a held lock is `WouldBlock`.
+fn try_lock_err(e: fs::TryLockError) -> std::io::Error {
+    match e {
+        fs::TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock.into(),
+        fs::TryLockError::Error(e) => e,
+    }
 }
 
 fn report(
@@ -1976,6 +1976,9 @@ fn copy_override_stat(src: &Path, dest: &Path) {
     let _ = (src, dest);
 }
 
+// `links` (hard links already copied) is only filled on Unix: std has no
+// stable file index on Windows, so there each link is copied as its own file.
+#[cfg_attr(not(unix), allow(clippy::only_used_in_recursion))]
 fn copy_tree(src: &Path, dest: &Path, links: &mut HashMap<(u64, u64), PathBuf>) -> Result<()> {
     fs::create_dir_all(dest).map_err(|e| copy_err("Create dir", dest, e))?;
 
@@ -2321,7 +2324,6 @@ pub fn cached_tag_max_age() -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     #[tokio::test]
     async fn a_crashed_pull_task_is_a_plain_error() {
@@ -3338,9 +3340,12 @@ mod tests {
         }
     }
 
+    // Fifos, Unix modes and symlinks without privileges exist only on Unix;
+    // the Windows variant is below.
+    #[cfg(unix)]
     #[test]
     fn the_copy_fallback_keeps_fifos_hard_links_and_ownership() {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
         let tmp = tempfile::TempDir::new().unwrap();
         let src = tmp.path().join("src");
         fs::create_dir_all(src.join("ro")).unwrap();
@@ -3387,6 +3392,42 @@ mod tests {
         }
         fs::set_permissions(dest.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(src.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_copy_fallback_copies_files_dirs_links_and_read_only_on_windows() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("sub/deeper")).unwrap();
+        fs::write(src.join("a"), "x").unwrap();
+        fs::write(src.join("sub/deeper/c"), "c").unwrap();
+        // A hard link is copied as its own file with the same content.
+        fs::hard_link(src.join("a"), src.join("sub/b")).unwrap();
+        fs::write(src.join("ro"), "r").unwrap();
+        let mut ro = fs::metadata(src.join("ro")).unwrap().permissions();
+        ro.set_readonly(true);
+        fs::set_permissions(src.join("ro"), ro).unwrap();
+
+        let dest = tmp.path().join("dest");
+        copy_dir_recursive(&src, &dest).unwrap();
+
+        assert_eq!(fs::read_to_string(dest.join("a")).unwrap(), "x");
+        assert_eq!(fs::read_to_string(dest.join("sub/b")).unwrap(), "x");
+        assert_eq!(fs::read_to_string(dest.join("sub/deeper/c")).unwrap(), "c");
+        assert!(fs::metadata(dest.join("ro"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        fs::write(dest.join("sub/b"), "changed").unwrap();
+        assert_eq!(fs::read_to_string(dest.join("a")).unwrap(), "x");
+
+        for root in [&src, &dest] {
+            let mut rw = fs::metadata(root.join("ro")).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            rw.set_readonly(false);
+            fs::set_permissions(root.join("ro"), rw).unwrap();
+        }
     }
 
     /// What `extracted/` holds, without the publishers' lock file.
@@ -3451,6 +3492,30 @@ mod tests {
     }
 
     #[test]
+    fn lock_cache_works_on_every_host_with_shared_exclusive_and_try_modes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // The parent directory is created when missing.
+        let path = dir.path().join("nested").join("cache.lock");
+        let would_block = |r: std::io::Result<File>| {
+            r.err().map(|e| e.kind()) == Some(std::io::ErrorKind::WouldBlock)
+        };
+
+        let shared = lock_cache(&path, false, false).unwrap();
+        // Shared locks coexist (blocking and non-blocking)...
+        drop(lock_cache(&path, false, true).unwrap());
+        // ...but an exclusive try fails with WouldBlock while one is held.
+        assert!(would_block(lock_cache(&path, true, true)));
+        drop(shared);
+
+        let exclusive = lock_cache(&path, true, false).unwrap();
+        assert!(would_block(lock_cache(&path, false, true)));
+        assert!(would_block(lock_cache(&path, true, true)));
+        drop(exclusive);
+        // Released on drop.
+        drop(lock_cache(&path, true, true).unwrap());
+    }
+
+    #[test]
     fn prune_keeps_a_rootfs_build_in_progress() {
         let tmp = tempfile::TempDir::new().unwrap();
         let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
@@ -3463,19 +3528,15 @@ mod tests {
         manager.prune(false).unwrap();
         assert!(build.join("rootfs/who").exists(), "young build kept");
         // Old and unlocked: abandoned.
-        let c_path = std::ffi::CString::new(build.to_str().unwrap()).unwrap();
-        let old = libc::timeval {
-            tv_sec: 1_000_000_000,
-            tv_usec: 0,
-        };
-        assert_eq!(
-            unsafe { libc::utimes(c_path.as_ptr(), [old, old].as_ptr()) },
-            0
-        );
+        let old = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+        filetime::set_file_times(&build, old, old).unwrap();
         manager.prune(false).unwrap();
         assert!(!build.exists(), "abandoned build removed");
     }
 
+    /// Unix: the symlink is unpacked and the whiteouts skip it. Windows
+    /// (no symlinks without privileges; a rootfs there is an ext4 image):
+    /// the layer is refused. Either way the outside file is untouched.
     #[test]
     fn whiteouts_never_reach_through_a_symlink() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -3499,10 +3560,21 @@ mod tests {
             ),
         ];
         let dest = tmp.path().join("rootfs");
-        manager.create_rootfs(&layers, &dest, None).unwrap();
+        let made = manager.create_rootfs(&layers, &dest, None);
+        #[cfg(unix)]
+        made.unwrap();
+        #[cfg(windows)]
+        assert!(
+            matches!(made, Err(Error::LayerExtractionFailed(_))),
+            "{made:?}"
+        );
         assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "v");
     }
 
+    // The golden-rootfs cache serves directory rootfs boots, which Windows
+    // never makes (it always boots an ext4 disk image: `sandbox.rs`); the
+    // build lock held inside the build dir also blocks its rename there.
+    #[cfg(unix)]
     #[test]
     fn rootfs_cache_is_built_once_then_cloned() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -3552,6 +3624,8 @@ mod tests {
         }
     }
 
+    // Unix only, as `rootfs_cache_is_built_once_then_cloned`.
+    #[cfg(unix)]
     #[test]
     fn a_stale_rootfs_cache_entry_is_rebuilt() {
         let tmp = tempfile::TempDir::new().unwrap();

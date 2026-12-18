@@ -75,6 +75,9 @@ fn spawn_supervisor_child(
     } else {
         nanosb_platform::process::configure_detached(&mut cmd);
     }
+    // The supervisor outlives its caller: it must hold none of the
+    // caller's descriptors (macOS: a socket being made on another thread).
+    nanosb_platform::process::no_inherited_fds(&mut cmd);
     match cmd.spawn() {
         Ok(child) => Ok(child),
         Err(e) => {
