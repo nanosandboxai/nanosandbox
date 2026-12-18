@@ -1344,7 +1344,15 @@ jobs:
       - build-desktop-windows
     runs-on: ubuntu-latest
     # Tag runs only; a dispatch with dry_run builds everything and stops here.
-    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
+    # The macOS and Linux installers (and with them the update manifest) do
+    # not wait on Windows: a failed Windows build only leaves its installer
+    # out (best-effort, with a warning below).
+    if: >-
+      always()
+      && startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
+      && needs.publish.result == 'success'
+      && needs.build-desktop-macos.result == 'success'
+      && needs.build-desktop-linux.result == 'success'
     permissions:
       contents: write
     steps:
@@ -1366,7 +1374,12 @@ jobs:
           cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
-          cp artifacts/desktop-windows-amd64/nanosandbox-desktop-windows-amd64-setup.exe release/
+          win=artifacts/desktop-windows-amd64/nanosandbox-desktop-windows-amd64-setup.exe
+          if [ -f "$win" ]; then
+            cp "$win" release/
+          else
+            echo "::warning::No Windows desktop installer (build-desktop-windows did not succeed); the release has the macOS and Linux installers only"
+          fi
           # Updater bundles (.app.tar.gz; the AppImage above is its own) and
           # their signatures, when the release was built with the updater key.
           for f in artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.app.tar.gz \
@@ -1378,7 +1391,7 @@ jobs:
           cp scripts/desktop/uninstall-desktop.sh release/uninstall-desktop.sh
           cp desktop/src-tauri/icons/128x128@2x.png release/nanosandbox-desktop-icon.png
           chmod +x release/nanosandbox-desktop-linux-amd64.AppImage release/install-desktop.sh release/uninstall-desktop.sh
-          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.exe ./*.sh ./*.png > checksums-desktop.sha256)
+          (cd release && shopt -s nullglob && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.exe ./*.sh ./*.png > checksums-desktop.sha256)
           ls -la release/
 
       - name: Upload to the release
