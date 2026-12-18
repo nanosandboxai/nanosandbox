@@ -704,3 +704,202 @@ fn an_oversize_gemini_json_chat_is_skipped() {
     write(&proj.join("chats/session-big.json"), &big);
     assert!(list_sessions("gemini", d, None).is_empty());
 }
+
+// ---- delete ---------------------------------------------------------------
+
+/// A Claude Code conversation file under the sandbox's projects folder.
+fn claude_chat(d: &Path, id: &str) -> PathBuf {
+    let path = d.join(CLAUDE_DIR).join(format!("{id}.jsonl"));
+    write(
+        &path,
+        &claude_line("user", r#""message":{"role":"user","content":"Hello"}"#),
+    );
+    path
+}
+
+/// Only the agents that keep one file per conversation can delete one.
+#[test]
+fn can_delete_only_file_per_conversation_stores() {
+    for agent in ["claude", "oh-my-claude", "codex", "oh-my-codex", "gemini"] {
+        assert!(can_delete(agent), "{agent}");
+    }
+    for agent in [
+        "opencode",
+        "crush",
+        "goose",
+        "cursor",
+        "oh-my-openagent",
+        "aider",
+        "",
+    ] {
+        assert!(!can_delete(agent), "{agent}");
+    }
+}
+
+/// Claude Code, Codex and Gemini: the delete removes the file the reader
+/// listed for the id, and nothing else.
+#[test]
+fn delete_removes_the_conversation_file_per_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // Claude Code: `<id>.jsonl`.
+    let a = claude_chat(d, "aaaa-1");
+    let b = claude_chat(d, "bbbb-2");
+    assert_eq!(delete_session("claude", d, None, "aaaa-1"), Ok(()));
+    assert!(!a.exists());
+    assert!(b.exists());
+    assert_eq!(ids(&list_sessions("claude", d, None)), ["bbbb-2"]);
+    // Codex: its rollout file, found by the meta's id.
+    let s = d.join("state/.codex/sessions/2026/12/13");
+    let rollout = |file: &str, id: &str| {
+        let p = s.join(file);
+        write(
+            &p,
+            &[
+                format!(
+                    r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":"/home/developer"}}}}"#
+                ),
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Go"}}"#.into(),
+            ]
+            .join("\n"),
+        );
+        p
+    };
+    let r1 = rollout("rollout-2026-12-13T10-00-00-0199-aaaa.jsonl", "0199-aaaa");
+    let r2 = rollout("rollout-2026-12-13T11-00-00-0199-bbbb.jsonl", "0199-bbbb");
+    assert_eq!(delete_session("codex", d, None, "0199-aaaa"), Ok(()));
+    assert!(!r1.exists());
+    assert!(r2.exists());
+    assert_eq!(delete_session("oh-my-codex", d, None, "0199-bbbb"), Ok(()));
+    assert!(!r2.exists());
+    // Gemini: its chat file, found by `sessionId`.
+    let proj = d.join("state/.gemini/tmp/developer");
+    write(&proj.join(".project_root"), "/home/developer");
+    let chat = proj.join("chats/session-2026-12-13T09-00-cccc.jsonl");
+    write(
+        &chat,
+        &[
+            r#"{"sessionId":"cccc-3333"}"#,
+            r#"{"type":"user","content":"Rename it"}"#,
+        ]
+        .join("\n"),
+    );
+    let other = proj.join("chats/session-2026-12-13T10-00-dddd.jsonl");
+    write(
+        &other,
+        &[
+            r#"{"sessionId":"dddd-4444"}"#,
+            r#"{"type":"user","content":"Keep me"}"#,
+        ]
+        .join("\n"),
+    );
+    assert_eq!(delete_session("gemini", d, None, "cccc-3333"), Ok(()));
+    assert!(!chat.exists());
+    assert!(other.exists());
+    assert!(proj.join(".project_root").exists());
+}
+
+/// An id the readers' own listing does not return is never deleted: an
+/// invalid one, one of another folder, one not saved, and a database
+/// store's.
+#[test]
+fn delete_refuses_an_id_the_list_does_not_return() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let a = claude_chat(d, "aaaa-1");
+    for id in ["", "../aaaa-1", "-rf", "aaaa-1/../../x", "zzzz"] {
+        assert_eq!(
+            delete_session("claude", d, None, id),
+            Err(DeleteRefused::NotListed),
+            "{id:?}"
+        );
+    }
+    // A conversation of another folder.
+    let other = d.join("state/.claude/projects/-work-other/eeee-5.jsonl");
+    write(
+        &other,
+        &claude_line("user", r#""message":{"role":"user","content":"x"}"#),
+    );
+    assert_eq!(
+        delete_session("claude", d, None, "eeee-5"),
+        Err(DeleteRefused::NotListed)
+    );
+    assert!(other.exists());
+    // A conversation file with no prompt is not listed either.
+    let empty = d.join(CLAUDE_DIR).join("ffff-6.jsonl");
+    write(&empty, r#"{"type":"summary","summary":"s"}"#);
+    assert_eq!(
+        delete_session("claude", d, None, "ffff-6"),
+        Err(DeleteRefused::NotListed)
+    );
+    assert!(empty.exists());
+    // A database store is never written.
+    assert_eq!(
+        delete_session("goose", d, None, "g1"),
+        Err(DeleteRefused::Unsupported)
+    );
+    assert!(a.exists());
+}
+
+/// A conversation folder that leads out of the sandbox's state folder
+/// (a symlinked projects folder) is refused; the file stays.
+#[cfg(unix)]
+#[test]
+fn delete_refuses_a_path_outside_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("aaaa-1.jsonl");
+    write(
+        &target,
+        &claude_line("user", r#""message":{"role":"user","content":"Hello"}"#),
+    );
+    std::fs::create_dir_all(d.join("state/.claude/projects")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), d.join(CLAUDE_DIR)).unwrap();
+    // The reader follows the folder: it lists the conversation.
+    assert_eq!(ids(&list_sessions("claude", d, None)), ["aaaa-1"]);
+    assert_eq!(
+        delete_session("claude", d, None, "aaaa-1"),
+        Err(DeleteRefused::Outside)
+    );
+    assert!(target.exists());
+}
+
+/// Links are never deleted through: a symlinked conversation file is not
+/// listed (so not deleted), and a folder link that stays inside the state
+/// folder is refused as a link.
+#[cfg(unix)]
+#[test]
+fn delete_refuses_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    // The file itself a link.
+    let real = d.join("state/elsewhere/aaaa-1.jsonl");
+    write(
+        &real,
+        &claude_line("user", r#""message":{"role":"user","content":"Hello"}"#),
+    );
+    std::fs::create_dir_all(d.join(CLAUDE_DIR)).unwrap();
+    std::os::unix::fs::symlink(&real, d.join(CLAUDE_DIR).join("aaaa-1.jsonl")).unwrap();
+    assert_eq!(
+        delete_session("claude", d, None, "aaaa-1"),
+        Err(DeleteRefused::NotListed)
+    );
+    assert!(real.exists());
+    // The projects folder a link to another folder inside state/.
+    let dir2 = tempfile::tempdir().unwrap();
+    let d2 = dir2.path();
+    let inner = d2.join("state/moved/bbbb-2.jsonl");
+    write(
+        &inner,
+        &claude_line("user", r#""message":{"role":"user","content":"Hi"}"#),
+    );
+    std::fs::create_dir_all(d2.join("state/.claude/projects")).unwrap();
+    std::os::unix::fs::symlink(d2.join("state/moved"), d2.join(CLAUDE_DIR)).unwrap();
+    assert_eq!(ids(&list_sessions("claude", d2, None)), ["bbbb-2"]);
+    assert_eq!(
+        delete_session("claude", d2, None, "bbbb-2"),
+        Err(DeleteRefused::Link)
+    );
+    assert!(inner.exists());
+}

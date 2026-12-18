@@ -114,6 +114,10 @@ declare global {
     __NSB_SLOW_SESSIONS__?: number;
     /** `pane_sessions` lists no conversation. */
     __NSB_NO_SESSIONS__?: boolean;
+    /** `pane_sessions` lists this many conversations (more than the stub's four; the panel's Show all). */
+    __NSB_MANY_SESSIONS__?: number;
+    /** `pane_session_delete` calls in order: the pane and the conversation. */
+    __NSB_SESSION_DELETES__?: { paneId: number; sessionId: string }[];
     /** How many `logs_recent` reads fail as an unreadable log file. */
     __NSB_LOG_READ_FAILS__?: number;
     /** `sandboxes_drawer_width_set` widths, in order (e2e/sandbox-drawer.spec.ts). */
@@ -272,12 +276,21 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
 
 /** The stub's saved conversations of an agent pane (synthetic), newest first. */
 function stubSessions(now: number): AgentSession[] {
-  return [
+  const base: AgentSession[] = [
     { id: "s-parser", title: "Parser refactor and tests", updated_ms: now - 3 * 60_000, messages: 24 },
     { id: "s-upload", title: "Fix the flaky upload test", updated_ms: now - 2 * 3_600_000, messages: 9 },
     { id: "s-theme", title: "Add a dark theme toggle", updated_ms: now - 26 * 3_600_000, messages: 31 },
     { id: "s-untitled", title: "Untitled", updated_ms: now - 5 * 86_400_000, messages: null }
   ];
+  const many = window.__NSB_MANY_SESSIONS__ ?? 0;
+  for (let i = base.length; i < many; i++)
+    base.push({ id: `s-old-${i}`, title: `Earlier work ${i}`, updated_ms: now - (6 + i) * 86_400_000, messages: i });
+  return base;
+}
+
+/** Agents whose store keeps one file per conversation (sessions.rs `can_delete`). */
+function canDeleteSessions(agent: string | null): boolean {
+  return agent === "claude" || agent === "oh-my-claude" || agent === "codex" || agent === "oh-my-codex" || agent === "gemini";
 }
 
 function canContinue(p: Pane): boolean {
@@ -748,15 +761,38 @@ class StubBackend {
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true };
-    const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now());
-    return { sessions, current: sessions.length > 0 ? (this.current.get(id) ?? sessions[0].id) : null, supported: true, readable: true };
+    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true, can_delete: false };
+    const gone = this.deleted.get(id) ?? new Set<string>();
+    const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()).filter((s) => !gone.has(s.id));
+    const current = this.current.get(id) ?? sessions[0]?.id ?? null;
+    return { sessions, current: sessions.some((s) => s.id === current) ? current : null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent) };
+  }
+
+  /** Conversations `pane_session_delete` removed, by pane. */
+  private readonly deleted = new Map<number, Set<string>>();
+
+  /** `pane_session_delete`: refuses the running pane's current conversation and an id not listed; answers the list again. */
+  private async deleteSession(id: number, sessionId: unknown): Promise<SessionList> {
+    const sid = String(sessionId);
+    const p = this.snap.panes.find((x) => x.id === id);
+    if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
+    if (!canContinue(p) || !canDeleteSessions(p.agent))
+      throw { code: "Unsupported", message: "This agent's saved conversations can't be deleted from the app." } satisfies ApiError;
+    const before = await this.sessions(id);
+    if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved." } satisfies ApiError;
+    if (p.status.kind === "Connected" && before.current === sid)
+      throw { code: "Conflict", message: "That conversation is open in this pane. Switch to another one first." } satisfies ApiError;
+    (window.__NSB_SESSION_DELETES__ ??= []).push({ paneId: id, sessionId: sid });
+    const gone = this.deleted.get(id) ?? new Set<string>();
+    gone.add(sid);
+    this.deleted.set(id, gone);
+    return this.sessions(id);
   }
 
   /** `pane_resume_session` (and `pane_start` `sessionId`): the id must be one the stub lists. */
   private chooseSession(id: number, sessionId: unknown): void {
     const sid = String(sessionId);
-    if (!stubSessions(0).some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved in this sandbox." } satisfies ApiError;
+    if (!stubSessions(0).some((s) => s.id === sid) || this.deleted.get(id)?.has(sid)) throw { code: "NotFound", message: "That conversation is no longer saved in this sandbox." } satisfies ApiError;
     this.fresh.delete(id);
     this.chosen.set(id, sid);
   }
@@ -1093,6 +1129,8 @@ class StubBackend {
       case "pane_resume_session":
         this.chooseSession(id, args.sessionId);
         return null;
+      case "pane_session_delete":
+        return this.deleteSession(id, args.sessionId);
       case "pane_retry":
         return this.retry(id);
       case "pane_changed_files":

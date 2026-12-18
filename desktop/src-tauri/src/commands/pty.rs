@@ -1051,7 +1051,89 @@ pub fn session_list(
         current,
         supported: true,
         readable: true,
+        can_delete: crate::sessions::can_delete(agent),
     }
+}
+
+/// Delete the saved conversation `session_id` of pane `id`'s agent from
+/// its own store ([`crate::sessions::delete_session`]: only a file the
+/// readers list, inside the sandbox's state folder, no link) and answer
+/// the pane's list again. Refused for the conversation the pane's running
+/// agent has open, and for an agent whose store is a database.
+#[tauri::command]
+pub async fn pane_session_delete(
+    app: AppHandle,
+    id: u32,
+    session_id: String,
+) -> Result<SessionList, ApiError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pane = app
+            .state::<workspace::Workspace>()
+            .snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, format!("pane {id} not found")))?;
+        let dir = nanosb_client::sandbox_dir(&pane.sandbox);
+        let interactive = pane.mode == crate::store::PaneMode::Interactive;
+        let running = matches!(
+            pane.status,
+            crate::store::PaneStatus::Connected | crate::store::PaneStatus::Loading { .. }
+        );
+        let current = app.state::<PtyPanes>().current_session(id);
+        session_delete(
+            pane.agent.as_deref().filter(|_| interactive),
+            pane.folder,
+            &dir,
+            current.as_ref(),
+            running,
+            &session_id,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
+}
+
+/// [`pane_session_delete`] for a pane of `agent` in the sandbox at
+/// `sandbox_dir`; `running`: its agent runs (its open conversation is
+/// kept).
+pub fn session_delete(
+    agent: Option<&str>,
+    folder: bool,
+    sandbox_dir: &Path,
+    current: Option<&CurrentSession>,
+    running: bool,
+    session_id: &str,
+) -> Result<SessionList, ApiError> {
+    use crate::sessions::DeleteRefused;
+    let list = session_list(agent, folder, sandbox_dir, current);
+    let agent = agent
+        .filter(|_| list.supported && list.can_delete)
+        .ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::Unsupported,
+                DeleteRefused::Unsupported.message(),
+            )
+        })?;
+    if running && list.current.as_deref() == Some(session_id) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "That conversation is open in this pane. Switch to another one first.",
+        ));
+    }
+    let clone = crate::resume::clone_dir(sandbox_dir);
+    crate::sessions::delete_session(agent, sandbox_dir, clone.as_deref(), session_id).map_err(
+        |r| {
+            let code = match r {
+                DeleteRefused::NotListed => ApiErrorCode::NotFound,
+                DeleteRefused::Unsupported => ApiErrorCode::Unsupported,
+                DeleteRefused::Failed(_) => ApiErrorCode::Internal,
+                _ => ApiErrorCode::Conflict,
+            };
+            ApiError::new(code, r.message())
+        },
+    )?;
+    Ok(session_list(Some(agent), folder, sandbox_dir, current))
 }
 
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
@@ -1268,6 +1350,85 @@ mod tests {
         )
         .unwrap();
         assert!(!session_list(Some("aider"), false, d, None).supported);
+    }
+
+    /// `can_delete`: only for an agent whose store keeps one file per
+    /// conversation (Claude Code, Codex, Gemini), never a database store.
+    #[test]
+    fn session_lists_say_whether_a_conversation_can_be_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        for (agent, program, can) in [
+            ("claude", "claude", true),
+            ("codex", "codex", true),
+            ("gemini", "gemini", true),
+            ("opencode", "opencode", false),
+            ("cursor", "cursor-agent", false),
+        ] {
+            std::fs::write(
+                d.join(PANE_COMMAND_FILE),
+                format!(r#"{{"program":"{program}","args":[]}}"#),
+            )
+            .unwrap();
+            let list = session_list(Some(agent), false, d, None);
+            assert!(list.supported, "{agent}");
+            assert_eq!(list.can_delete, can, "{agent}");
+        }
+        assert!(!SessionList::default().can_delete);
+    }
+
+    /// `pane_session_delete`: deletes a listed conversation and answers the
+    /// fresh list; refuses the conversation a running agent has open (a
+    /// stopped pane's may go), an unknown id, and a pane that can't list.
+    #[test]
+    fn session_delete_refuses_the_open_conversation_of_a_running_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        std::fs::write(
+            d.join(PANE_COMMAND_FILE),
+            r#"{"program":"claude","args":[]}"#,
+        )
+        .unwrap();
+        let projects = d.join("state/.claude/projects/-home-developer");
+        std::fs::create_dir_all(&projects).unwrap();
+        for id in ["aaa", "bbb", "ccc"] {
+            std::fs::write(
+                projects.join(format!("{id}.jsonl")),
+                r#"{"type":"user","message":{"content":"hi"}}"#,
+            )
+            .unwrap();
+        }
+        let open = CurrentSession::Id("aaa".into());
+        let err = session_delete(Some("claude"), false, d, Some(&open), true, "aaa").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(projects.join("aaa.jsonl").exists());
+        // Another one goes; the answer is the list without it.
+        let list = session_delete(Some("claude"), false, d, Some(&open), true, "bbb").unwrap();
+        assert!(!projects.join("bbb.jsonl").exists());
+        let mut ids: Vec<_> = list.sessions.iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        assert_eq!(ids, ["aaa", "ccc"]);
+        assert_eq!(list.current.as_deref(), Some("aaa"));
+        assert!(list.can_delete);
+        // A stopped pane runs no conversation: its last one may go.
+        session_delete(Some("claude"), false, d, Some(&open), false, "aaa").unwrap();
+        assert!(!projects.join("aaa.jsonl").exists());
+        // Unknown id.
+        let err = session_delete(Some("claude"), false, d, None, true, "zzz").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::NotFound);
+        // A database store, a shell.
+        std::fs::write(
+            d.join(PANE_COMMAND_FILE),
+            r#"{"program":"opencode","args":[]}"#,
+        )
+        .unwrap();
+        let err = session_delete(Some("opencode"), false, d, None, true, "g1").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Unsupported);
+        let err = session_delete(None, false, d, None, true, "ccc").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Unsupported);
+        assert!(projects.join("ccc.jsonl").exists());
     }
 
     /// The open path: continue the agent's last conversation by default,

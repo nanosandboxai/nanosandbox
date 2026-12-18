@@ -31,6 +31,14 @@
 //! | crush | `<project clone>/.crush/crush.db` `sessions` | `id` | `title` | no (best effort) |
 //! | aider | none | | | |
 //!
+//! [`delete_session`] (`pane_session_delete`) removes one conversation
+//! from a store that keeps one file per conversation ([`can_delete`]:
+//! Claude Code and Oh My Claude, Codex and Oh My Codex, Gemini): the
+//! file(s) the readers' own listing returns for the id, each a regular file
+//! whose canonical path is the same path under the canonical `state/`
+//! folder (inside it, no link on the way). Database stores (OpenCode,
+//! Crush, Goose, Cursor) and Oh My OpenAgent are never written.
+//!
 //! The guest's database files are never opened: a store and its `-wal`
 //! (never its `-shm`, which a reader would write) are copied into a private
 //! temporary folder ([`MAX_DB_BYTES`] at most) and the copy is read, with
@@ -97,6 +105,9 @@ pub struct SessionList {
     pub supported: bool,
     /// The store could be read (`false`: [`Unreadable`]; nothing listed).
     pub readable: bool,
+    /// A conversation can be deleted (`pane_session_delete`): the agent's
+    /// store keeps one file per conversation ([`can_delete`]).
+    pub can_delete: bool,
 }
 
 impl Default for SessionList {
@@ -106,6 +117,7 @@ impl Default for SessionList {
             current: None,
             supported: false,
             readable: true,
+            can_delete: false,
         }
     }
 }
@@ -117,6 +129,10 @@ pub struct Unreadable;
 
 /// What a reader answers.
 pub type Read = Result<Vec<AgentSession>, Unreadable>;
+
+/// What a reader of a store with one file (or folder) per conversation
+/// answers: each conversation with the path it was read from.
+type Located = Result<Vec<(AgentSession, PathBuf)>, Unreadable>;
 
 /// Whether `id` is a session id resume by id accepts: 1–128 of
 /// `A-Z a-z 0-9 _ . -`, not starting with `-` (never read as a flag).
@@ -213,43 +229,169 @@ pub fn any_session(
 }
 
 fn read(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>, q: Query<'_>) -> Read {
+    Ok(read_located(agent, sandbox_dir, clone_dir, q)?
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect())
+}
+
+/// [`read`], each conversation with the file it was read from (`None`: a
+/// database store's row).
+fn read_located(
+    agent: &str,
+    sandbox_dir: &Path,
+    clone_dir: Option<&Path>,
+    q: Query<'_>,
+) -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
     let state = sandbox_dir.join("state");
     let cwd = workdir(sandbox_dir);
+    let file = |r: Located| -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
+        Ok(r?.into_iter().map(|(s, p)| (s, Some(p))).collect())
+    };
+    let row = |r: Read| -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
+        Ok(r?.into_iter().map(|s| (s, None)).collect())
+    };
     let mut out = match agent {
-        "claude" | "oh-my-claude" => claude(
+        "claude" | "oh-my-claude" => file(claude(
             &state
                 .join(".claude/projects")
                 .join(claude_project_key(&cwd)),
             q,
-        ),
-        "codex" | "oh-my-codex" => codex(&state.join(".codex"), &cwd, q),
-        "gemini" => gemini(&state.join(".gemini/tmp"), &cwd, q),
-        "oh-my-openagent" => omo(
+        )),
+        "codex" | "oh-my-codex" => file(codex(&state.join(".codex"), &cwd, q)),
+        "gemini" => file(gemini(&state.join(".gemini/tmp"), &cwd, q)),
+        "oh-my-openagent" => file(omo(
             &state
                 .join(".omo/agent/sessions")
                 .join(omo_session_key(&cwd)),
             &cwd,
             q,
-        ),
-        "opencode" => opencode(&state.join(".local_share_opencode/opencode.db"), &cwd, q),
-        "goose" => goose(
+        )),
+        "opencode" => row(opencode(
+            &state.join(".local_share_opencode/opencode.db"),
+            &cwd,
+            q,
+        )),
+        "goose" => row(goose(
             &state.join(".local_share_goose/sessions/sessions.db"),
             &cwd,
             q,
-        ),
-        "cursor" => cursor(
+        )),
+        // A chat folder holding a database: never deleted (see `can_delete`).
+        "cursor" => file(cursor(
             &state.join(".cursor/chats").join(md5_hex(cwd.as_bytes())),
             q,
-        ),
+        )),
         "crush" => match clone_dir {
-            Some(c) => crush(&c.join(".crush/crush.db"), q),
+            Some(c) => row(crush(&c.join(".crush/crush.db"), q)),
             None => Ok(Vec::new()),
         },
         _ => Ok(Vec::new()),
     }?;
     // Only ids resume by id accepts, and only the one looked for.
-    out.retain(|s| valid_session_id(&s.id) && q.wants(s));
+    out.retain(|(s, _)| valid_session_id(&s.id) && q.wants(s));
     Ok(out)
+}
+
+// ---- delete ---------------------------------------------------------------
+
+/// Whether a conversation of `agent` can be deleted: its store keeps one
+/// file per conversation (Claude Code, Codex, Gemini, and Oh My Claude /
+/// Oh My Codex on the same stores). Database stores (OpenCode, Crush,
+/// Goose, Cursor's chat databases) and Oh My OpenAgent are never written.
+pub fn can_delete(agent: &str) -> bool {
+    matches!(
+        agent,
+        "claude" | "oh-my-claude" | "codex" | "oh-my-codex" | "gemini"
+    )
+}
+
+/// Why [`delete_session`] deleted nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteRefused {
+    /// The agent's store is not one file per conversation ([`can_delete`]).
+    Unsupported,
+    /// The readers do not list this id for the sandbox's working folder.
+    NotListed,
+    /// The store could not be read.
+    Unreadable,
+    /// The file is not inside the sandbox's state folder.
+    Outside,
+    /// The path goes through a link (or is not a regular file).
+    Link,
+    /// Removing the file failed.
+    Failed(String),
+}
+
+impl DeleteRefused {
+    /// In plain words, for the WebView.
+    pub fn message(&self) -> String {
+        match self {
+            DeleteRefused::Unsupported => {
+                "This agent's saved conversations can't be deleted from the app.".into()
+            }
+            DeleteRefused::NotListed => "That conversation is no longer saved.".into(),
+            DeleteRefused::Unreadable => "Couldn't read the agent's saved conversations.".into(),
+            DeleteRefused::Outside => {
+                "That conversation's file is outside the sandbox: not deleted.".into()
+            }
+            DeleteRefused::Link => "That conversation's file is behind a link: not deleted.".into(),
+            DeleteRefused::Failed(e) => format!("Couldn't delete the conversation: {e}"),
+        }
+    }
+}
+
+/// Delete the saved conversation `id` of `agent` in the sandbox at
+/// `sandbox_dir`: the file(s) the readers list for it, only when
+///
+/// - the agent's store keeps one file per conversation ([`can_delete`]);
+/// - the readers' own full listing returns `id` (never a path made up
+///   from it);
+/// - each file is a regular file whose canonical path is the same path
+///   under the canonical `state/` folder: inside it, with no link on the
+///   way.
+///
+/// Every file is checked before any is removed.
+pub fn delete_session(
+    agent: &str,
+    sandbox_dir: &Path,
+    clone_dir: Option<&Path>,
+    id: &str,
+) -> Result<(), DeleteRefused> {
+    if !can_delete(agent) {
+        return Err(DeleteRefused::Unsupported);
+    }
+    if !valid_session_id(id) {
+        return Err(DeleteRefused::NotListed);
+    }
+    let listed = read_located(agent, sandbox_dir, clone_dir, FULL)
+        .map_err(|Unreadable| DeleteRefused::Unreadable)?;
+    let paths: Vec<PathBuf> = listed
+        .into_iter()
+        .filter(|(s, _)| s.id == id)
+        .filter_map(|(_, p)| p)
+        .collect();
+    if paths.is_empty() {
+        return Err(DeleteRefused::NotListed);
+    }
+    let state = sandbox_dir.join("state");
+    let state_real = state.canonicalize().map_err(|_| DeleteRefused::Outside)?;
+    for path in &paths {
+        let rel = path
+            .strip_prefix(&state)
+            .map_err(|_| DeleteRefused::Outside)?;
+        let real = path.canonicalize().map_err(|_| DeleteRefused::NotListed)?;
+        if !real.starts_with(&state_real) {
+            return Err(DeleteRefused::Outside);
+        }
+        if real != state_real.join(rel) || !regular(path) {
+            return Err(DeleteRefused::Link);
+        }
+    }
+    for path in &paths {
+        std::fs::remove_file(path).map_err(|e| DeleteRefused::Failed(e.to_string()))?;
+    }
+    Ok(())
 }
 
 // ---- shared helpers -------------------------------------------------------
@@ -430,13 +572,13 @@ fn id_first(
 
 /// The conversations of `candidates`, stopping once `q` has enough;
 /// [`Unreadable`] when none was found and some file was not recognised.
-fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Parsed) -> Read {
+fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Parsed) -> Located {
     let mut out = Vec::new();
     let mut unknown = 0usize;
     for path in candidates.into_iter().take(MAX_FILES) {
         match parse(&path) {
             Parsed::Session(s) if q.wants(&s) => {
-                out.push(s);
+                out.push((s, path));
                 if out.len() >= q.want() {
                     break;
                 }
@@ -461,7 +603,7 @@ fn count(n: usize) -> Option<u32> {
 /// Claude Code (and Oh My Claude): one transcript per conversation; a
 /// sub-agent's sidechain (`agent-*.jsonl`, `isSidechain` lines) and a
 /// compaction summary are not conversations to resume.
-fn claude(dir: &Path, q: Query<'_>) -> Read {
+fn claude(dir: &Path, q: Query<'_>) -> Located {
     let mut found = Vec::new();
     match q.id {
         Some(id) => {
@@ -553,7 +695,7 @@ fn claude(dir: &Path, q: Query<'_>) -> Read {
 /// Codex (and Oh My Codex): one rollout per conversation, its first line the
 /// session meta (`{"type":"session_meta","payload":{"id","cwd",…}}`). Not
 /// verified against a live store: read defensively.
-fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Read {
+fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
     let mut found = Vec::new();
     let pick = |n: &str| n.starts_with("rollout-") && n.ends_with(".jsonl");
     files(&root.join("sessions"), 4, &pick, &mut found);
@@ -652,7 +794,7 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Read {
 /// file per conversation: JSONL (first line the metadata, `$set` updates),
 /// or one JSON object (older versions, best effort; skipped above
 /// [`MAX_FILE_BYTES`]).
-fn gemini(tmp: &Path, cwd: &str, q: Query<'_>) -> Read {
+fn gemini(tmp: &Path, cwd: &str, q: Query<'_>) -> Located {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -751,7 +893,7 @@ fn gemini(tmp: &Path, cwd: &str, q: Query<'_>) -> Read {
 /// `{"type":"session","id",…,"cwd"}`; messages are `{"type":"message",
 /// "message":{"role",…}}` (best effort: not seen with a user message live,
 /// so a session without one is [`Parsed::Unknown`]).
-fn omo(dir: &Path, cwd: &str, q: Query<'_>) -> Read {
+fn omo(dir: &Path, cwd: &str, q: Query<'_>) -> Located {
     let mut found = Vec::new();
     files(dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
     let found = id_first(newest_first(found), q, |n, id| {
@@ -1123,7 +1265,7 @@ fn cursor_meta(value: &str) -> Option<Value> {
 /// Cursor: one folder per chat (its id) with a `store.db` (`meta`, `blobs`):
 /// a chat without a blob is empty; the title from `meta` (best effort; not
 /// verified against a live store).
-fn cursor(dir: &Path, q: Query<'_>) -> Read {
+fn cursor(dir: &Path, q: Query<'_>) -> Located {
     let chats: Vec<PathBuf> = match q.id {
         Some(id) => vec![dir.join(id)],
         None => std::fs::read_dir(dir)

@@ -199,6 +199,7 @@ pub fn run() {
             commands::pty::pane_new_conversation,
             commands::pty::pane_resume_session,
             commands::pty::pane_sessions,
+            commands::pty::pane_session_delete,
             commands::workspace::workspace_snapshot,
             commands::workspace::pane_attach,
             commands::workspace::pane_focus,

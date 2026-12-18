@@ -22,4 +22,9 @@ supported: boolean,
 /**
  * The store could be read (`false`: [`Unreadable`]; nothing listed).
  */
-readable: boolean, };
+readable: boolean, 
+/**
+ * A conversation can be deleted (`pane_session_delete`): the agent's
+ * store keeps one file per conversation ([`can_delete`]).
+ */
+can_delete: boolean, };

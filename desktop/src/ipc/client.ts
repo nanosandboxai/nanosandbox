@@ -406,6 +406,11 @@ export function paneSessions(id: number): Promise<SessionList> {
   return call<SessionList>("pane_sessions", { id });
 }
 
+/** Delete the saved conversation `sessionId` of pane `id`'s agent from its own store; answers the list again. */
+export function paneSessionDelete(id: number, sessionId: string): Promise<SessionList> {
+  return call<SessionList>("pane_session_delete", { id, sessionId });
+}
+
 /** Pane `id`'s next terminal open resumes the saved conversation `sessionId` (once); reopen the terminal after it. */
 export function paneResumeSession(id: number, sessionId: string): Promise<void> {
   return call<void>("pane_resume_session", { id, sessionId });
