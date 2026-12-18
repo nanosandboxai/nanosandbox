@@ -37,6 +37,25 @@ cp "$REPO_ROOT/ui/package-lock.json"               "$TMP/ui/package-lock.json"
 "$TMP/scripts/set-version.sh" 9.9.9
 
 # --- assert every file reads 9.9.9 ------------------------------------------
+# Every workspace member that carries the workspace version (the root
+# package plus each `members` manifest with `version.workspace = true`), read
+# from the real tree so a new crate missing from the bump list fails here.
+workspace_version_crates() {
+  echo nanosb-cli
+  local m
+  for m in $(awk '/^members = \[/{f=1; next} f && /^\]/{exit} f' "$1/Cargo.toml" \
+             | grep -o '"[^"]*"' | tr -d '"'); do
+    if grep -q '^version\.workspace = true' "$1/$m/Cargo.toml"; then
+      awk -F'"' '/^name = /{print $2; exit}' "$1/$m/Cargo.toml"
+    fi
+  done
+}
+
+# The version of `[[package]] name = "$2"` in the lockfile $1.
+lock_version() {
+  awk -v n="$2" '$0 == "name = \"" n "\"" {f=1; next} f && /^version = /{split($0, a, "\""); print a[2]; exit}' "$1"
+}
+
 fail=0
 check() {
   local desc="$1"; shift
@@ -54,18 +73,10 @@ check "VERSION is 9.9.9" \
 check "Cargo.toml [workspace.package] version is 9.9.9" \
   awk '/^\[workspace\.package\]/{inws=1} inws && /^version = /{found=1; exit !($0 ~ /"9.9.9"/)} END{exit !found}' "$TMP/Cargo.toml"
 
-check "Cargo.lock workspace members are 9.9.9" \
-  awk '
-    /^name = "nanosb-cli"/ || /^name = "nanosandbox"/ || /^name = "nanosb-protocol"/ || \
-    /^name = "nanosb-client"/ || /^name = "nanosb-host"/ || /^name = "nanosb-commands"/ || /^name = "nanosb-conformance"/ || \
-    /^name = "nanosb-desktop"/ || /^name = "nanosb-platform"/ || \
-    /^name = "sandbox"/ || /^name = "gateway"/ || /^name = "runtime"/ || \
-    /^name = "runtime-config"/ || /^name = "libkrun-sys"/ {
-      want=1; next
-    }
-    want && /^version = / { if ($0 !~ /"9.9.9"/) bad=1; want=0 }
-    END { exit bad }
-  ' "$TMP/Cargo.lock"
+for crate in $(workspace_version_crates "$REPO_ROOT"); do
+  check "Cargo.lock $crate is 9.9.9" \
+    test "$(lock_version "$TMP/Cargo.lock" "$crate")" = "9.9.9"
+done
 
 check "sdk/python/pyproject.toml version is 9.9.9" \
   awk '/^\[project\]/{inp=1} inp && /^version = /{found=1; exit !($0 ~ /"9.9.9"/)} END{exit !found}' "$TMP/sdk/python/pyproject.toml"

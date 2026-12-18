@@ -14,8 +14,9 @@ name: Release
 #   - the SDK runtime bundle `nanosandbox-runtime-<os>-<arch>.tar.gz` (+ .sha256),
 #     auto-provisioned by the language SDKs via scripts/sdk/ensure-runtime.sh
 #   - dependency installer scripts (install-deps.sh)
-#   - the desktop app: macOS arm64 .dmg, Linux x86_64 .deb + .AppImage
-#     (runtime bundled as sidecars; see docs/desktop.md)
+#   - the desktop app: macOS arm64 .dmg, Linux x86_64 .deb + .AppImage,
+#     Windows x86_64 nanosandbox-desktop-windows-amd64-setup.exe (NSIS,
+#     per-user, unsigned) (runtime bundled as sidecars; see docs/desktop.md)
 #   - checksums
 #
 # Architecture: build kernel bundles ONCE, share with all downstream jobs.
@@ -864,11 +865,12 @@ jobs:
         run: |
           npm --prefix desktop run tauri -- build \
             --config src-tauri/tauri.bundle.conf.json \
-            --target aarch64-apple-darwin --bundles app,dmg
+            --target aarch64-apple-darwin --bundles app,dmg \
+            -- --profile desktop-release
 
       - name: Check app binary size (<= 15 MB)
         run: |
-          bin=target/aarch64-apple-darwin/release/nanosb-desktop
+          bin=target/aarch64-apple-darwin/desktop-release/nanosb-desktop
           size=$(stat -f %z "$bin")
           echo "nanosb-desktop: $size bytes"
           if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
@@ -878,7 +880,7 @@ jobs:
 
       - name: Verify signatures and entitlements
         run: |
-          app="target/aarch64-apple-darwin/release/bundle/macos/Nanosandbox.app"
+          app="target/aarch64-apple-darwin/desktop-release/bundle/macos/Nanosandbox.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           for exe in nanosb-runtime gvproxy; do
             codesign -d --entitlements - --xml "$app/Contents/MacOS/$exe" | grep -q com.apple.security.hypervisor \
@@ -894,7 +896,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          dmg="$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)"
+          dmg="$(ls target/aarch64-apple-darwin/desktop-release/bundle/dmg/*.dmg)"
           xcrun notarytool submit "$dmg" \
             --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
           xcrun stapler staple "$dmg"
@@ -907,7 +909,7 @@ jobs:
       - name: Stage installer
         run: |
           mkdir -p dist
-          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg dist/nanosandbox-desktop-darwin-arm64.dmg
+          cp target/aarch64-apple-darwin/desktop-release/bundle/dmg/*.dmg dist/nanosandbox-desktop-darwin-arm64.dmg
           size=$(stat -f %z dist/nanosandbox-desktop-darwin-arm64.dmg)
           echo "installer: $size bytes"
           if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
@@ -983,11 +985,12 @@ jobs:
         run: |
           npm --prefix desktop run tauri -- build \
             --config src-tauri/tauri.bundle.conf.json \
-            --target x86_64-unknown-linux-gnu --bundles deb,appimage
+            --target x86_64-unknown-linux-gnu --bundles deb,appimage \
+            -- --profile desktop-release
 
       - name: Check app binary size (<= 15 MB)
         run: |
-          bin=target/x86_64-unknown-linux-gnu/release/nanosb-desktop
+          bin=target/x86_64-unknown-linux-gnu/desktop-release/nanosb-desktop
           size=$(stat -c %s "$bin")
           echo "nanosb-desktop: $size bytes"
           if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
@@ -998,8 +1001,8 @@ jobs:
       - name: Stage installers
         run: |
           mkdir -p dist
-          cp target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb dist/nanosandbox-desktop-linux-amd64.deb
-          cp target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage dist/nanosandbox-desktop-linux-amd64.AppImage
+          cp target/x86_64-unknown-linux-gnu/desktop-release/bundle/deb/*.deb dist/nanosandbox-desktop-linux-amd64.deb
+          cp target/x86_64-unknown-linux-gnu/desktop-release/bundle/appimage/*.AppImage dist/nanosandbox-desktop-linux-amd64.AppImage
           dpkg-deb -c dist/nanosandbox-desktop-linux-amd64.deb | grep -E 'nanosb-runtime|gvproxy|libkrunfw|exec-agent'
           ls -la dist
 
@@ -1007,6 +1010,104 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: desktop-linux-amd64
+          path: dist/
+          retention-days: 7
+
+  # ─── Job 7c: Desktop app — Windows x86_64 (NSIS per-user setup .exe) ───
+  # Unsigned for now (no Authenticode identity): SmartScreen warns on the
+  # first run (docs/desktop.md). The runtime comes from build-windows'
+  # `release-windows-amd64` artifact (nanosandbox-runtime-windows-amd64.zip).
+  build-desktop-windows:
+    name: Build desktop app (Windows x86_64)
+    runs-on: windows-latest
+    needs:
+      - build-windows
+    env:
+      # As ci.yml's windows-host / desktop-windows (the Windows backend crates
+      # need 1.100); overrides the workflow-level 1.94.0.
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          bash scripts/set-version.sh "${TAG_VERSION}"
+          grep '"version"' desktop/src-tauri/tauri.conf.json
+
+      # The UI kit first: desktop links it (`file:../ui`) and type-checks its
+      # sources, which resolve Lit from ui/node_modules.
+      - name: Install frontend dependencies
+        run: |
+          npm --prefix ui ci
+          npm --prefix desktop ci
+
+      - name: Download runtime artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: artifacts/runtime
+
+      - name: Stage runtime sidecars
+        run: |
+          scripts/desktop/bundle-sidecars.sh \
+            artifacts/runtime/nanosandbox-runtime-windows-amd64.zip \
+            --target x86_64-pc-windows-msvc
+
+      - name: Build NSIS installer
+        run: |
+          npm --prefix desktop run tauri -- build \
+            --config src-tauri/tauri.bundle.conf.json \
+            --target x86_64-pc-windows-msvc --bundles nsis \
+            -- --profile desktop-release
+
+      # Windows has its own 22 MB budget (user decision 2026-12-17): the app
+      # keeps panic unwinding, and on x86_64 MSVC the unwind cleanup code and
+      # tables cost ~7.8 MB more than on macOS / Linux (15 MB there).
+      - name: Check app binary size (<= 22 MB)
+        run: |
+          bin=target/x86_64-pc-windows-msvc/desktop-release/nanosb-desktop.exe
+          size=$(stat -c %s "$bin")
+          echo "nanosb-desktop.exe: $size bytes"
+          if [ "$size" -gt $((22 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop.exe is $size bytes, over the 22 MB Windows budget"
+            exit 1
+          fi
+
+      - name: Stage installer
+        run: |
+          mkdir -p dist
+          cp target/x86_64-pc-windows-msvc/desktop-release/bundle/nsis/*-setup.exe dist/nanosandbox-desktop-windows-amd64-setup.exe
+          size=$(stat -c %s dist/nanosandbox-desktop-windows-amd64-setup.exe)
+          echo "installer: $size bytes"
+          if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
+            echo "::warning::desktop installer is $size bytes, over the 40 MB budget (docs/desktop.md)"
+          fi
+          ls -la dist
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows-amd64
           path: dist/
           retention-days: 7
 
@@ -1127,6 +1228,7 @@ jobs:
       - publish
       - build-desktop-macos
       - build-desktop-linux
+      - build-desktop-windows
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -1144,8 +1246,9 @@ jobs:
           cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
+          cp artifacts/desktop-windows-amd64/nanosandbox-desktop-windows-amd64-setup.exe release/
           chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
-          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage > checksums-desktop.sha256)
+          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.exe > checksums-desktop.sha256)
           ls -la release/
 
       - name: Upload to the release

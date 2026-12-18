@@ -91,7 +91,8 @@ jobs:
                    -print 2>/dev/null | sort -V | tail -1)"
           if [ -z "$lib" ]; then
             echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
-            dpkg -L $(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}') 2>/dev/null | grep -i 'libclang' || true
+            mapfile -t pkgs < <(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}')
+            [ "${#pkgs[@]}" -eq 0 ] || dpkg -L "${pkgs[@]}" 2>/dev/null | grep -i 'libclang' || true
             exit 1
           fi
           echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
@@ -241,30 +242,13 @@ jobs:
       - name: Desktop release binary size (<= 15 MB, Linux x86_64)
         run: |
           set -euo pipefail
-          cargo build --release -p nanosb-desktop --features tauri/custom-protocol
-          size=$(stat -c %s target/release/nanosb-desktop)
+          cargo build --profile desktop-release -p nanosb-desktop --features tauri/custom-protocol
+          size=$(stat -c %s target/desktop-release/nanosb-desktop)
           echo "nanosb-desktop (release, Linux x86_64): $size bytes"
           if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
             echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
             exit 1
           fi
-
-  exec-agent:
-    name: Guest exec agent (unit tests)
-    # The in-guest agent is linux-only and outside the workspace, so the
-    # workspace jobs never build it; ubuntu-latest runs its tests natively.
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
-
-      # Not `--locked`: the crate's own Cargo.lock still records the
-      # pre-0.3.0 package versions (release builds regenerate it too).
-      - name: Test exec-agent
-        run: cargo test --manifest-path guest/crates/exec-agent/Cargo.toml
 
   host-layer:
     name: Host layer (FFI/TUI-free)
@@ -304,6 +288,11 @@ jobs:
       # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
       # 1.100; this overrides rust-toolchain.toml for this job only.
       RUSTUP_TOOLCHAIN: "1.100.1"
+    defaults:
+      run:
+        # Git Bash (`bash -eo pipefail`): every command of a multi-line step
+        # counts. The default pwsh only reports the last one's exit code.
+        shell: bash
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -343,6 +332,124 @@ jobs:
           cargo clippy -p runtime --lib --tests -- -D warnings
           cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform -p nanosb-ext4 --all-targets -- -D warnings
           cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
+
+  desktop-windows:
+    name: Desktop app on Windows (core tests, frontend, NSIS installer)
+    runs-on: windows-latest
+    env:
+      # Same toolchain as windows-host (the Windows backend crates need 1.100).
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    defaults:
+      run:
+        # Git Bash (`bash -eo pipefail`): the same scripts as the Linux and
+        # macOS jobs, and every command of a multi-line step counts.
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-desktop-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-desktop-cargo-
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
+
+      # HOME, USERPROFILE and NANOSB_HOME point at a fresh temp dir so no
+      # desktop test can write into the real %USERPROFILE%\.nanosandbox
+      # (code that asks Windows for the profile folder, e.g. the `dirs` crate,
+      # ignores the environment, so the real one is checked too: its listing
+      # must not change).
+      - name: Unit tests + clippy (desktop core, isolated HOME / USERPROFILE / NANOSB_HOME)
+        run: |
+          set -euo pipefail
+          real_home="$(cygpath -u "$USERPROFILE")"
+          before="$(find "$real_home/.nanosandbox" 2>/dev/null | sort || true)"
+          test_home="$(mktemp -d)"
+          # cargo/rustup live under the real profile; keep finding them there.
+          export CARGO_HOME="${CARGO_HOME:-$real_home/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$real_home/.rustup}"
+          USERPROFILE="$(cygpath -w "$test_home")"
+          NANOSB_HOME="$(cygpath -w "$test_home/nanosb-home")"
+          export HOME="$test_home" USERPROFILE NANOSB_HOME
+          cargo test -p nanosb-desktop
+          cargo clippy -p nanosb-desktop --all-targets --no-deps -- -D warnings
+          if [ -e "$test_home/.nanosandbox" ]; then
+            echo "::error::desktop tests wrote into %USERPROFILE%\\.nanosandbox (the test profile)"
+            find "$test_home/.nanosandbox" | head -20
+            exit 1
+          fi
+          after="$(find "$real_home/.nanosandbox" 2>/dev/null | sort || true)"
+          if [ "$before" != "$after" ]; then
+            echo "::error::desktop tests wrote into the real %USERPROFILE%\\.nanosandbox"
+            diff <(echo "$before") <(echo "$after") | head -20 || true
+            exit 1
+          fi
+
+      # @nanosandbox/ui (ui/) first: the desktop app links it (`file:../ui`).
+      - name: UI kit
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui test
+
+      - name: Desktop frontend (Vitest, type-check, build)
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop test
+          npm --prefix desktop run build
+
+      # Chromium only: WebKit runs on Linux (desktop-frontend), and the
+      # Windows app uses WebView2, which is Chromium.
+      - name: Browser tests (Playwright, chromium)
+        run: |
+          npx --prefix desktop playwright install chromium
+          npm --prefix desktop run test:e2e -- --project=chromium
+
+      # The installer build with a stub runtime (placeholder files in the
+      # Windows bundle layout): it proves the bundle config, the Windows
+      # branch of bundle-sidecars.sh and the NSIS step; release.yml
+      # (build-desktop-windows) builds it with the real runtime. Unsigned.
+      - name: NSIS installer (stub runtime, unsigned)
+        run: |
+          set -euo pipefail
+          stub="$(mktemp -d)"
+          mkdir -p "$stub/bin"
+          for f in nanosb-runtime.exe gvproxy.exe krun.dll libkrunfw.dll krun-init exec-agent; do
+            printf 'stub\n' > "$stub/bin/$f"
+          done
+          scripts/desktop/bundle-sidecars.sh "$stub" --target x86_64-pc-windows-msvc
+          npm --prefix desktop run tauri -- build \
+            --config src-tauri/tauri.bundle.conf.json --bundles nsis \
+            -- --profile desktop-release
+          # Windows budget 22 MB, not 15 (user decision 2026-12-17): panic
+          # unwinding stays on, and x86_64 MSVC unwind cleanup code and tables
+          # add ~7.8 MB over macOS / Linux.
+          size=$(stat -c %s target/desktop-release/nanosb-desktop.exe)
+          echo "nanosb-desktop.exe (desktop-release): $size bytes"
+          if [ "$size" -gt $((22 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop.exe is $size bytes, over the 22 MB Windows budget"
+            exit 1
+          fi
+          ls -la target/desktop-release/bundle/nsis/
+          ls target/desktop-release/bundle/nsis/*-setup.exe
+          scripts/desktop/bundle-sidecars.sh --clean
 
   docker-coverage:
     name: Docker-only modules at 100% line coverage
@@ -414,6 +521,9 @@ jobs:
 
   # The exec-agent is excluded from the workspace (linux-only, own version), so
   # nothing else exercises its bin target or the guest release builds.
+  # One job for the in-guest agent (main's musl cross-builds + the desktop
+  # branch's full test run): linux-only and outside the workspace, so the
+  # workspace jobs never build it; ubuntu-latest runs its tests natively.
   exec-agent:
     name: Guest exec-agent (tests + musl cross-builds)
     runs-on: ubuntu-latest
@@ -436,9 +546,12 @@ jobs:
           key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-exec-agent-
 
-      - name: Unit tests (lib + bin)
+      # Every target: lib, bin and the lib's doc tests. Not `--locked`: the
+      # crate's own Cargo.lock still records the pre-0.3.0 package versions
+      # (release builds regenerate it too).
+      - name: Tests (lib, bin, doc tests)
         working-directory: guest/crates/exec-agent
-        run: cargo test --lib --bins
+        run: cargo test
 
       - name: Build release (aarch64-unknown-linux-musl)
         working-directory: guest/crates/exec-agent

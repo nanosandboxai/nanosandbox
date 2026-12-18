@@ -30,8 +30,26 @@
 # Resources, which Tauri does not sign, so it must be signed here for
 # notarization.
 #
+# Windows (target *-pc-windows-msvc; run from Git Bash) takes the Windows
+# runtime bundle instead (scripts/sdk/build-runtime-bundle.ps1 output
+# nanosandbox-runtime-windows-amd64.zip, or a $NANOSB_HOME-like dir such as an
+# installed %USERPROFILE%\.nanosandbox), whose files all sit in bin\ because
+# the helper loads krun.dll / libkrunfw.dll from its own directory:
+#
+#   bin/nanosb-runtime.exe -> desktop/src-tauri/binaries/nanosb-runtime-<triple>.exe (Tauri externalBin)
+#   bin/gvproxy.exe        -> desktop/src-tauri/binaries/gvproxy-<triple>.exe        (Tauri externalBin)
+#   bin/krun.dll, bin/libkrunfw.dll, bin/krun-init, bin/exec-agent,
+#   bin/libkrunfw.docker-netfilter (when present)
+#                          -> desktop/src-tauri/runtime/bin/                          (resource)
+#
+# The installer puts the sidecars next to nanosb-desktop.exe and the rest under
+# <install dir>\runtime\bin\; the app installs all of them together into
+# $NANOSB_HOME\bin and runs the helper from there, never the sidecar copy
+# (it has no DLLs beside it). No signing on Windows (the installer is
+# unsigned for now).
+#
 # Usage:
-#   scripts/desktop/bundle-sidecars.sh <runtime-bundle.tar.gz | dir> [--target TRIPLE] [--sign IDENTITY]
+#   scripts/desktop/bundle-sidecars.sh <runtime-bundle.tar.gz | runtime-bundle.zip | dir> [--target TRIPLE] [--sign IDENTITY]
 #   scripts/desktop/bundle-sidecars.sh --clean
 set -euo pipefail
 
@@ -61,24 +79,63 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -z "$target" ]; then
-  target="$(rustc -vV | sed -n 's/^host: //p')"
+  target="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
 fi
 [ -n "$target" ] || { echo "bundle-sidecars: cannot determine the target triple (pass --target)" >&2; exit 1; }
 
-# ─── Source: tarball or directory ────────────────────────────────────────────
+# ─── Source: tarball, zip or directory ───────────────────────────────────────
 staging=""
-cleanup() { [ -n "$staging" ] && rm -rf "$staging"; }
+cleanup() { if [ -n "$staging" ]; then rm -rf "$staging"; fi; }
 trap cleanup EXIT
 if [ -f "$src" ]; then
   staging="$(mktemp -d)"
-  tar xzf "$src" -C "$staging"
+  case "$src" in
+    *.zip)
+      # Windows first: Windows PowerShell's Compress-Archive (build-runtime-bundle.ps1)
+      # writes backslash separators, on which unzip exits 1.
+      if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
+        powershell.exe -NoProfile -NonInteractive -Command \
+          "\$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '$(cygpath -w "$src")' -DestinationPath '$(cygpath -w "$staging")'"
+      elif command -v unzip >/dev/null 2>&1; then
+        unzip -q "$src" -d "$staging"
+      else
+        python3 -m zipfile -e "$src" "$staging"
+      fi
+      ;;
+    *) tar xzf "$src" -C "$staging" ;;
+  esac
   root="$staging"
 elif [ -d "$src" ]; then
   root="$(cd "$src" && pwd)"
 else
-  echo "bundle-sidecars: $src is neither a runtime bundle tarball nor a directory" >&2
+  echo "bundle-sidecars: $src is neither a runtime bundle (.tar.gz / .zip) nor a directory" >&2
   exit 1
 fi
+
+# ─── Windows: everything from bin\ (no signing) ──────────────────────────────
+case "$target" in
+  *-pc-windows-msvc)
+    win_bin="$root/bin"
+    missing=0
+    # Plain -f, not -x: Git Bash does not mark the ELF exec-agent or krun-init executable.
+    for f in nanosb-runtime.exe gvproxy.exe krun.dll libkrunfw.dll krun-init exec-agent; do
+      [ -f "$win_bin/$f" ] || { echo "bundle-sidecars: missing $win_bin/$f" >&2; missing=1; }
+    done
+    [ "$missing" -eq 0 ] || exit 1
+
+    rm -rf "$bin_out" "$res_out"
+    mkdir -p "$bin_out" "$res_out/bin"
+    cp "$win_bin/nanosb-runtime.exe" "$bin_out/nanosb-runtime-$target.exe"
+    cp "$win_bin/gvproxy.exe" "$bin_out/gvproxy-$target.exe"
+    for f in krun.dll libkrunfw.dll krun-init exec-agent libkrunfw.docker-netfilter; do
+      if [ -f "$win_bin/$f" ]; then cp "$win_bin/$f" "$res_out/bin/$f"; fi
+    done
+
+    echo "==> staged runtime for $target from $src"
+    ls -l "$bin_out" "$res_out/bin"
+    exit 0
+    ;;
+esac
 
 helper="$root/bin/nanosb-runtime"
 gvproxy="$root/bin/gvproxy"
