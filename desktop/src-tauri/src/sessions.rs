@@ -108,6 +108,10 @@ pub struct SessionList {
     /// A conversation can be deleted (`pane_session_delete`): the agent's
     /// store keeps one file per conversation ([`can_delete`]).
     pub can_delete: bool,
+    /// Conversations the pane's running agent may be writing to: their
+    /// files changed since its session opened (the newest when that time is
+    /// not known). Never deleted while it runs.
+    pub in_use: Vec<String>,
 }
 
 impl Default for SessionList {
@@ -118,6 +122,7 @@ impl Default for SessionList {
             supported: false,
             readable: true,
             can_delete: false,
+            in_use: Vec::new(),
         }
     }
 }
@@ -152,11 +157,15 @@ struct Query<'a> {
     any: bool,
     /// Only this conversation.
     id: Option<&'a str>,
+    /// No cap: every file and every match (a delete looks for every copy).
+    every: bool,
 }
 
 impl Query<'_> {
     fn want(&self) -> usize {
-        if self.any || self.id.is_some() {
+        if self.every {
+            usize::MAX
+        } else if self.any || self.id.is_some() {
             1
         } else {
             MAX_SESSIONS
@@ -171,6 +180,7 @@ impl Query<'_> {
 const FULL: Query<'static> = Query {
     any: false,
     id: None,
+    every: false,
 };
 
 /// The saved conversations of `agent` (its `/add` name) in the working
@@ -185,6 +195,35 @@ pub fn read_sessions(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) 
     });
     out.truncate(MAX_SESSIONS);
     Ok(out)
+}
+
+/// [`read_sessions`], and for each listed conversation kept in files the
+/// newest modification time of its files (epoch ms, the host's clock):
+/// what tells whether the pane's agent wrote to it since its session
+/// opened. Database stores have none.
+pub fn read_sessions_touched(
+    agent: &str,
+    sandbox_dir: &Path,
+    clone_dir: Option<&Path>,
+) -> Result<(Vec<AgentSession>, std::collections::HashMap<String, i64>), Unreadable> {
+    let located = read_located(agent, sandbox_dir, clone_dir, FULL)?;
+    let mut touched = std::collections::HashMap::new();
+    for (s, path) in &located {
+        if let Some(p) = path {
+            let t = mtime_ms(p);
+            let e = touched.entry(s.id.clone()).or_insert(t);
+            *e = (*e).max(t);
+        }
+    }
+    let mut out: Vec<AgentSession> = located.into_iter().map(|(s, _)| s).collect();
+    out.sort_by(|a, b| {
+        b.updated_ms
+            .cmp(&a.updated_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out.truncate(MAX_SESSIONS);
+    touched.retain(|id, _| out.iter().any(|s| &s.id == id));
+    Ok((out, touched))
 }
 
 /// [`read_sessions`], an unreadable store as none.
@@ -209,6 +248,7 @@ pub fn find_session(
     let q = Query {
         any: false,
         id: Some(id),
+        every: false,
     };
     Ok(read(agent, sandbox_dir, clone_dir, q)?
         .into_iter()
@@ -224,6 +264,7 @@ pub fn any_session(
     let q = Query {
         any: true,
         id: None,
+        every: false,
     };
     Ok(!read(agent, sandbox_dir, clone_dir, q)?.is_empty())
 }
@@ -364,7 +405,14 @@ pub fn delete_session(
     if !valid_session_id(id) {
         return Err(DeleteRefused::NotListed);
     }
-    let listed = read_located(agent, sandbox_dir, clone_dir, FULL)
+    // Every copy of the id, past the listing's caps (a Codex id can have
+    // more than one rollout); the readers still decide what is listed.
+    let q = Query {
+        any: false,
+        id: Some(id),
+        every: true,
+    };
+    let listed = read_located(agent, sandbox_dir, clone_dir, q)
         .map_err(|Unreadable| DeleteRefused::Unreadable)?;
     let paths: Vec<PathBuf> = listed
         .into_iter()
@@ -388,8 +436,20 @@ pub fn delete_session(
             return Err(DeleteRefused::Link);
         }
     }
+    // The checks above can go stale (the guest shares `state/`): each
+    // remove walks from `state/` again without following a link
+    // ([`crate::fsio::remove_beneath`]).
     for path in &paths {
-        std::fs::remove_file(path).map_err(|e| DeleteRefused::Failed(e.to_string()))?;
+        let rel = path
+            .strip_prefix(&state)
+            .map_err(|_| DeleteRefused::Outside)?;
+        crate::fsio::remove_beneath(&state, rel).map_err(|e| match e {
+            crate::fsio::RemoveError::Link | crate::fsio::RemoveError::NotRegular => {
+                DeleteRefused::Link
+            }
+            crate::fsio::RemoveError::NotBeneath => DeleteRefused::Outside,
+            crate::fsio::RemoveError::Io(e) => DeleteRefused::Failed(e.to_string()),
+        })?;
     }
     Ok(())
 }
@@ -575,7 +635,8 @@ fn id_first(
 fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Parsed) -> Located {
     let mut out = Vec::new();
     let mut unknown = 0usize;
-    for path in candidates.into_iter().take(MAX_FILES) {
+    let cap = if q.every { usize::MAX } else { MAX_FILES };
+    for path in candidates.into_iter().take(cap) {
         match parse(&path) {
             Parsed::Session(s) if q.wants(&s) => {
                 out.push((s, path));

@@ -201,6 +201,152 @@ impl Drop for Served {
     }
 }
 
+/// Why [`remove_beneath`] removed nothing.
+#[derive(Debug)]
+pub enum RemoveError {
+    /// `rel` is not a plain relative path (empty, absolute, `..`, `.`).
+    NotBeneath,
+    /// A folder on the way, or the entry itself, is a link.
+    Link,
+    /// The entry is not a regular file.
+    NotRegular,
+    /// The file system said no.
+    Io(io::Error),
+}
+
+/// The plain names of `rel`, the last one the entry's.
+fn beneath_parts(rel: &Path) -> Result<Vec<&std::ffi::OsStr>, RemoveError> {
+    let parts = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(n) => Ok(n),
+            _ => Err(RemoveError::NotBeneath),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if parts.is_empty() {
+        return Err(RemoveError::NotBeneath);
+    }
+    Ok(parts)
+}
+
+/// Remove the regular file `root/rel` without following a link on the way:
+/// for a folder another party can change meanwhile (a sandbox's `state/`,
+/// shared with its guest).
+///
+/// Unix: `root` is opened, then each folder of `rel` with
+/// `openat(O_DIRECTORY | O_NOFOLLOW)` from the one before, the entry is
+/// checked with `fstatat(AT_SYMLINK_NOFOLLOW)` and removed with `unlinkat`
+/// on the last folder's descriptor: a folder swapped for a link between a
+/// check and the remove is refused, never followed.
+///
+/// Windows: each folder and the entry are checked with `symlink_metadata`
+/// (no link, the entry a regular file), then the file is removed by path.
+/// Residual risk: a folder swapped for a link (a junction) between the
+/// check and the remove is followed; the guest cannot create Windows links
+/// in a host folder through the file share, which bounds it.
+#[cfg(unix)]
+pub fn remove_beneath(root: &Path, rel: &Path) -> Result<(), RemoveError> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let parts = beneath_parts(rel)?;
+    let cstr = |b: &[u8]| CString::new(b).map_err(|_| RemoveError::NotBeneath);
+    let link_or_io = || {
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) => RemoveError::Link,
+            _ => RemoveError::Io(e),
+        }
+    };
+    let root_c = cstr(root.as_os_str().as_bytes())?;
+    // SAFETY: a valid NUL-terminated path; the result is checked.
+    let fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(link_or_io());
+    }
+    // SAFETY: `fd` was just opened and is owned here.
+    let mut dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    let (name, folders) = parts.split_last().ok_or(RemoveError::NotBeneath)?;
+    for folder in folders {
+        let c = cstr(folder.as_bytes())?;
+        // SAFETY: `dir` is an open folder, `c` a NUL-terminated name.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(link_or_io());
+        }
+        // SAFETY: as above.
+        dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    }
+    let c = cstr(name.as_bytes())?;
+    // SAFETY: a zeroed `stat` is a valid out-buffer for `fstatat`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `dir` is open, `c` NUL-terminated, `st` writable.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            c.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(RemoveError::Io(io::Error::last_os_error()));
+    }
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFREG => {}
+        libc::S_IFLNK => return Err(RemoveError::Link),
+        _ => return Err(RemoveError::NotRegular),
+    }
+    // SAFETY: as above; `unlinkat` never follows the last name.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) } != 0 {
+        return Err(RemoveError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// [`remove_beneath`] on Windows (see its residual risk).
+#[cfg(windows)]
+pub fn remove_beneath(root: &Path, rel: &Path) -> Result<(), RemoveError> {
+    let parts = beneath_parts(rel)?;
+    let mut path = root.to_path_buf();
+    let is_link = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_symlink())
+            .map_err(RemoveError::Io)
+    };
+    if is_link(&path)? {
+        return Err(RemoveError::Link);
+    }
+    let (name, folders) = parts.split_last().ok_or(RemoveError::NotBeneath)?;
+    for folder in folders {
+        path.push(folder);
+        if is_link(&path)? {
+            return Err(RemoveError::Link);
+        }
+    }
+    path.push(name);
+    let m = std::fs::symlink_metadata(&path).map_err(RemoveError::Io)?;
+    if m.file_type().is_symlink() {
+        return Err(RemoveError::Link);
+    }
+    if !m.file_type().is_file() {
+        return Err(RemoveError::NotRegular);
+    }
+    std::fs::remove_file(&path).map_err(RemoveError::Io)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +432,52 @@ mod tests {
         create_private(&p).unwrap();
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    /// `remove_beneath`: a plain file goes; a final link, a folder on the
+    /// way that is a link (as a guest could swap one in) and a path that
+    /// leaves the root are refused, and nothing is removed.
+    #[cfg(unix)]
+    #[test]
+    fn remove_beneath_never_follows_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        std::fs::create_dir_all(r.join("a/b")).unwrap();
+        std::fs::write(r.join("a/b/f.jsonl"), "x").unwrap();
+        remove_beneath(r, Path::new("a/b/f.jsonl")).unwrap();
+        assert!(!r.join("a/b/f.jsonl").exists());
+        // A final link: refused, its target kept.
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("t.jsonl");
+        std::fs::write(&target, "keep").unwrap();
+        std::os::unix::fs::symlink(&target, r.join("a/b/l.jsonl")).unwrap();
+        assert!(matches!(
+            remove_beneath(r, Path::new("a/b/l.jsonl")),
+            Err(RemoveError::Link)
+        ));
+        assert!(target.exists() && r.join("a/b/l.jsonl").exists());
+        // A parent swapped for a link to another folder: refused.
+        std::fs::write(outside.path().join("f.jsonl"), "keep").unwrap();
+        std::fs::remove_dir_all(r.join("a/b")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), r.join("a/b")).unwrap();
+        assert!(matches!(
+            remove_beneath(r, Path::new("a/b/f.jsonl")),
+            Err(RemoveError::Link)
+        ));
+        assert!(outside.path().join("f.jsonl").exists());
+        // Not a plain relative path; not a regular file.
+        for rel in ["../x", "/etc/hosts", "", "a/../x"] {
+            assert!(
+                matches!(
+                    remove_beneath(r, Path::new(rel)),
+                    Err(RemoveError::NotBeneath)
+                ),
+                "{rel}"
+            );
+        }
+        assert!(matches!(
+            remove_beneath(r, Path::new("a")),
+            Err(RemoveError::NotRegular)
+        ));
     }
 }

@@ -903,3 +903,25 @@ fn delete_refuses_links() {
     );
     assert!(inner.exists());
 }
+
+/// A delete looks for the id past the listing's caps: every Codex rollout
+/// of that id goes, even beyond [`MAX_SESSIONS`] / [`MAX_FILES`].
+#[test]
+fn delete_removes_every_copy_past_the_listing_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let s = d.join("state/.codex/sessions/2026/12/13");
+    let n = MAX_FILES + 10;
+    for i in 0..n {
+        write(
+            &s.join(format!("rollout-2026-12-13T10-00-{i:04}-0199-dup.jsonl")),
+            &[
+                r#"{"type":"session_meta","payload":{"id":"0199-dup","cwd":"/home/developer"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"user_message","message":"Go"}}"#,
+            ]
+            .join("\n"),
+        );
+    }
+    assert_eq!(delete_session("codex", d, None, "0199-dup"), Ok(()));
+    assert_eq!(std::fs::read_dir(&s).unwrap().count(), 0);
+}

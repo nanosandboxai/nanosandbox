@@ -27,4 +27,10 @@ readable: boolean,
  * A conversation can be deleted (`pane_session_delete`): the agent's
  * store keeps one file per conversation ([`can_delete`]).
  */
-can_delete: boolean, };
+can_delete: boolean, 
+/**
+ * Conversations the pane's running agent may be writing to: their
+ * files changed since its session opened (the newest when that time is
+ * not known). Never deleted while it runs.
+ */
+in_use: Array<string>, };
