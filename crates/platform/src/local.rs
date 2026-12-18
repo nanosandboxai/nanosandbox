@@ -12,6 +12,25 @@ pub use crate::local_unix::{Incoming, LocalListener, LocalStream};
 #[cfg(windows)]
 pub use crate::local_windows::{endpoint_name, Incoming, LocalListener, LocalStream};
 
+/// Process id of the server end of `stream`: the process that bound the
+/// [`LocalListener`] the stream is connected to.
+///
+/// On an accepted stream this is the current process. On a connected
+/// stream it is the peer: `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux,
+/// `GetNamedPipeServerProcessId` on Windows. On Windows the server's user is
+/// checked again first (as in [`LocalStream::connect`]), so the pid of an
+/// impostor pipe server is never returned (`PermissionDenied`).
+///
+/// The pid is only meaningful while the connection is live: once the
+/// stream is dropped (or the server exits) the pid may be reused by an
+/// unrelated process. Read it, and act on it, before dropping the stream.
+pub fn server_pid(stream: &LocalStream) -> std::io::Result<u32> {
+    #[cfg(unix)]
+    return crate::local_unix::server_pid(stream);
+    #[cfg(windows)]
+    return crate::local_windows::server_pid(stream);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +523,65 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         done_tx.send(()).unwrap();
         t.join().unwrap();
+    }
+
+    #[test]
+    fn server_pid_is_the_listener_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let l = LocalListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || l.accept().unwrap());
+        let client = LocalStream::connect(&path).unwrap();
+        let server = t.join().unwrap();
+        let me = std::process::id();
+        assert_eq!(server_pid(&client).unwrap(), me, "client side");
+        assert_eq!(server_pid(&server).unwrap(), me, "server side");
+    }
+
+    const LISTEN_ENV: &str = "NANOSB_PLATFORM_TEST_LISTEN";
+
+    /// Re-entry point for [`server_pid_names_another_process`]: binds the
+    /// endpoint named by `LISTEN_ENV`, prints "ready", serves one client.
+    #[test]
+    fn listen_child() {
+        let Some(path) = std::env::var_os(LISTEN_ENV) else {
+            return;
+        };
+        let l = LocalListener::bind(std::path::Path::new(&path)).unwrap();
+        println!("ready");
+        let mut s = l.accept().unwrap();
+        let mut buf = [0u8; 1];
+        let _ = s.read(&mut buf); // until the parent hangs up
+    }
+
+    #[test]
+    fn server_pid_names_another_process() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("child.sock");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local::tests::listen_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LISTEN_ENV, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let ready = BufReader::new(out)
+            .lines()
+            .any(|l| l.unwrap().trim().ends_with("ready"));
+        assert!(ready, "child exited before ready");
+        let c = LocalStream::connect(&path).unwrap();
+        let pid = server_pid(&c);
+        drop(c);
+        let _ = child.wait();
+        assert_eq!(pid.unwrap(), child.id());
+        assert_ne!(child.id(), std::process::id());
     }
 }

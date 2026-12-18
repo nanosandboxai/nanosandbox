@@ -1,12 +1,18 @@
 //! Platform seam for nanosandbox: OS-specific code behind a neutral API.
 
+pub mod fs;
 pub mod local;
+pub mod path;
 pub mod pipe;
 pub mod process;
 pub mod sparse;
 pub mod stdio;
 pub mod sys;
 
+#[cfg(unix)]
+mod fs_unix;
+#[cfg(windows)]
+mod fs_windows;
 #[cfg(unix)]
 mod local_unix;
 #[cfg(windows)]

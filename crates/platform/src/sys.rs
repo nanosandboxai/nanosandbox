@@ -16,17 +16,112 @@ pub fn nanosb_home() -> PathBuf {
     user_home().join(".nanosandbox")
 }
 
+/// The user's home directory: `HOME` on Unix (`/tmp` when unset),
+/// `USERPROFILE` on Windows (the temp directory when unset or empty).
 #[cfg(unix)]
-fn user_home() -> PathBuf {
+pub fn user_home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()))
 }
 
+/// The user's home directory: `HOME` on Unix (`/tmp` when unset),
+/// `USERPROFILE` on Windows (the temp directory when unset or empty).
 #[cfg(windows)]
-fn user_home() -> PathBuf {
+pub fn user_home() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
+}
+
+/// The user's roaming application data folder, where desktop apps such as
+/// Claude Desktop keep their config.
+///
+/// - Windows: the `FOLDERID_RoamingAppData` known folder
+///   (`SHGetKnownFolderPath`, which follows folder redirection), else the
+///   `APPDATA` variable when that lookup fails, else `None`.
+/// - Unix: `None` (there is no such folder; callers look under the home).
+#[cfg(unix)]
+pub fn app_data_dir() -> Option<PathBuf> {
+    None
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn app_data_dir() -> Option<PathBuf> {
+    known_roaming_app_data().or_else(|| {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    })
+}
+
+/// `SHGetKnownFolderPath(FOLDERID_RoamingAppData)` for the current user.
+///
+/// shell32 (and `CoTaskMemFree` in ole32) are loaded from System32 only for
+/// this call, never imported: a static shell32 import pulls user32 into
+/// every binary of this crate, whose start then fails with
+/// `STATUS_DLL_INIT_FAILED` where no desktop can be opened (a Low-integrity
+/// child on a private window station, a service).
+#[cfg(windows)]
+fn known_roaming_app_data() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::core::{GUID, HRESULT, PWSTR};
+    use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    /// `FOLDERID_RoamingAppData` (KnownFolders.h).
+    const ROAMING_APP_DATA: GUID = GUID::from_u128(0x3eb685db_65f9_4cf6_a03a_e3ef65729f3d);
+    type GetKnownFolderPath =
+        unsafe extern "system" fn(*const GUID, u32, HANDLE, *mut PWSTR) -> HRESULT;
+    type TaskMemFree = unsafe extern "system" fn(*const core::ffi::c_void);
+
+    struct Lib(windows_sys::Win32::Foundation::HMODULE);
+    impl Drop for Lib {
+        fn drop(&mut self) {
+            // SAFETY: a module this function loaded.
+            unsafe { FreeLibrary(self.0) };
+        }
+    }
+    let load = |name: &str| -> Option<Lib> {
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: NUL-terminated name; System32 only.
+        let m = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        (!m.is_null()).then_some(Lib(m))
+    };
+    let shell32 = load("shell32.dll")?;
+    let ole32 = load("ole32.dll")?;
+    // SAFETY: NUL-terminated names; the signatures are the documented ones.
+    let (get, free) = unsafe {
+        let get = GetProcAddress(shell32.0, c"SHGetKnownFolderPath".as_ptr().cast())?;
+        let free = GetProcAddress(ole32.0, c"CoTaskMemFree".as_ptr().cast())?;
+        (
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, GetKnownFolderPath>(get),
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, TaskMemFree>(free),
+        )
+    };
+    let mut raw: PWSTR = std::ptr::null_mut();
+    // SAFETY: valid GUID and out pointer; a null token means the current
+    // user; flags 0 = KF_FLAG_DEFAULT.
+    let hr = unsafe { get(&ROAMING_APP_DATA, 0, std::ptr::null_mut(), &mut raw) };
+    let path = if hr >= 0 && !raw.is_null() {
+        // SAFETY: a NUL-terminated wide string owned until freed below.
+        let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
+        let wide = unsafe { std::slice::from_raw_parts(raw, len) };
+        Some(PathBuf::from(std::ffi::OsString::from_wide(wide)))
+    } else {
+        None
+    };
+    // SAFETY: `raw` came from SHGetKnownFolderPath (freed also on failure;
+    // null is allowed).
+    unsafe { free(raw as *const core::ffi::c_void) };
+    path.filter(|p| !p.as_os_str().is_empty())
 }
 
 /// Exclusive advisory lock, released on drop. Creates the file if missing.
@@ -38,6 +133,36 @@ pub fn lock_exclusive(path: &Path) -> io::Result<std::fs::File> {
         .open(path)?;
     f.lock()?;
     Ok(f)
+}
+
+/// Shared advisory lock, released on drop: any number of holders at once,
+/// none while an exclusive one ([`lock_exclusive`], [`try_lock_exclusive`])
+/// is held. Blocks until it is granted. Creates the file if missing.
+/// (`flock(LOCK_SH)` on Unix, `LockFileEx` without
+/// `LOCKFILE_EXCLUSIVE_LOCK` on Windows.)
+pub fn lock_shared(path: &Path) -> io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    f.lock_shared()?;
+    Ok(f)
+}
+
+/// [`lock_exclusive`] without waiting: `Ok(None)` when another holder
+/// (shared or exclusive, in this or another process) has it now.
+pub fn try_lock_exclusive(path: &Path) -> io::Result<Option<std::fs::File>> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    match f.try_lock() {
+        Ok(()) => Ok(Some(f)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// Restrict a file or directory to the current user (0600 / 0700 on Unix;
@@ -129,7 +254,6 @@ fn is_inside_profile(path: &Path) -> bool {
 #[cfg(windows)]
 pub(crate) mod win_acl {
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -150,7 +274,8 @@ pub(crate) mod win_acl {
     /// ACE, for the current token user, granting full control.
     pub(super) fn verify_user_only_dacl(path: &Path) -> io::Result<()> {
         let user = crate::local_windows::TokenUser::current()?;
-        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // `\\?\` form: paths over MAX_PATH work too.
+        let wide_path = crate::fs_windows::verbatim(path)?;
         let bad = |why: &str| {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -232,7 +357,9 @@ pub(crate) mod win_acl {
         let flags = if is_dir { "OICI" } else { "" };
         let sddl = format!("D:P(A;{flags};FA;;;{})", user_sid_string()?);
         let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
-        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        // `\\?\` form: without it the call fails with ERROR_INVALID_NAME (123)
+        // on paths over MAX_PATH.
+        let wide_path = crate::fs_windows::verbatim(path)?;
         unsafe {
             let mut sd: PSECURITY_DESCRIPTOR = null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -506,6 +633,7 @@ pub(crate) mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("NANOSB_HOME");
         assert_eq!(nanosb_home().file_name().unwrap(), ".nanosandbox");
+        assert_eq!(nanosb_home(), user_home().join(".nanosandbox"));
     }
 
     #[cfg(windows)]
@@ -547,6 +675,33 @@ pub(crate) mod tests {
             .recv_timeout(std::time::Duration::from_millis(200))
             .is_err());
         drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn shared_locks_coexist_and_keep_an_exclusive_one_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swap é.lock");
+        let a = lock_shared(&path).unwrap();
+        let b = lock_shared(&path).unwrap();
+        assert!(try_lock_exclusive(&path).unwrap().is_none(), "two readers");
+        drop(a);
+        assert!(try_lock_exclusive(&path).unwrap().is_none(), "one reader");
+        drop(b);
+        let x = try_lock_exclusive(&path).unwrap().expect("free");
+        assert!(try_lock_exclusive(&path).unwrap().is_none(), "held");
+        // A shared lock waits for the exclusive holder.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p2 = path.clone();
+        let t = std::thread::spawn(move || {
+            let _r = lock_shared(&p2).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err());
+        drop(x);
         rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         t.join().unwrap();
     }
@@ -600,9 +755,33 @@ pub(crate) mod tests {
         std::fs::write(&path, b"x").unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn app_data_dir_is_none_on_unix() {
+        assert_eq!(app_data_dir(), None);
+    }
+
+    /// The known folder itself (not the `APPDATA` variable): an existing,
+    /// absolute folder, and what `app_data_dir` returns.
+    #[cfg(windows)]
+    #[test]
+    fn app_data_dir_is_the_roaming_known_folder() {
+        let known = known_roaming_app_data().expect("FOLDERID_RoamingAppData");
+        assert!(known.is_absolute(), "{}", known.display());
+        assert!(known.is_dir(), "{}", known.display());
+        assert_eq!(app_data_dir(), Some(known.clone()));
+        // The default layout: <profile>\AppData\Roaming.
+        let parts: Vec<String> = known
+            .components()
+            .rev()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        assert_eq!(parts, ["roaming", "appdata"], "{}", known.display());
+    }
+
     #[cfg(windows)]
     fn sddl_of(path: &Path) -> String {
-        use std::os::windows::ffi::OsStrExt;
         use std::ptr::null_mut;
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{
@@ -610,7 +789,7 @@ pub(crate) mod tests {
             SDDL_REVISION_1, SE_FILE_OBJECT,
         };
         use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let wide = crate::fs_windows::verbatim(path).unwrap();
         unsafe {
             let mut sd: PSECURITY_DESCRIPTOR = null_mut();
             let rc = GetNamedSecurityInfoW(
@@ -746,6 +925,53 @@ pub(crate) mod tests {
 
         // Still fully usable by the owner.
         std::fs::write(&file, b"{\"ok\":true}").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A path over MAX_PATH (260), with a space and non-ASCII, outside the
+    /// profile: restricted like a short one (no ERROR_INVALID_NAME), and
+    /// `secure_socket_file` verifies it.
+    #[cfg(windows)]
+    #[test]
+    fn restrict_to_user_handles_paths_over_max_path() {
+        let base = std::env::var_os("NANOSB_TEST_OUTSIDE_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+        let root = base.join(format!("nanosb-acl-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut dir = root.join("a b é");
+        while dir.as_os_str().len() < 280 {
+            dir = dir.join("segment-of-a-long-path");
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_inside_profile(&dir), "{}", dir.display());
+        let file = dir.join("state.json");
+        std::fs::write(&file, b"{}").unwrap();
+        assert!(file.as_os_str().len() > 260);
+
+        restrict_to_user(&dir, true).unwrap();
+        restrict_to_user(&file, false).unwrap();
+        let sid = win_acl::user_sid_string().unwrap();
+        let dir_sddl = sddl_of(&dir);
+        assert!(dir_sddl.starts_with("D:P"), "{dir_sddl}");
+        assert_eq!(
+            aces(&dir_sddl),
+            canonical_aces(&format!("D:P(A;OICI;FA;;;{sid})")),
+            "{dir_sddl}"
+        );
+        let file_sddl = sddl_of(&file);
+        assert_eq!(
+            aces(&file_sddl),
+            canonical_aces(&format!("D:P(A;;FA;;;{sid})")),
+            "{file_sddl}"
+        );
+        // The forward-slash spelling names the same file.
+        let slashed = std::path::PathBuf::from(file.to_string_lossy().replace('\\', "/"));
+        secure_socket_file(&slashed).unwrap();
+        // Still usable by the owner.
+        std::fs::write(&file, b"{\"ok\":true}").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"{\"ok\":true}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

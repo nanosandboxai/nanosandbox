@@ -1,18 +1,50 @@
-//! Process control: liveness, signals, suspend/resume, stop handlers.
+//! Process control: liveness, signals, suspend/resume, stop handlers, the
+//! process table, the host boot time and console-less tool spawning.
 //!
-//! The implementation is selected per OS: signals on Unix; named events,
-//! `TerminateProcess` and Job Objects on Windows.
+//! The implementation is selected per OS: signals, `ps` and `sysctl`/`/proc`
+//! on Unix; named events, `TerminateProcess`, Job Objects, Toolhelp32 and
+//! `GetTickCount64` on Windows.
+
+use std::path::PathBuf;
 
 #[cfg(unix)]
 pub use crate::process_unix::{
-    configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
-    is_suspended, own_child, resume, suspend, terminate, OwnedChildGuard,
+    boot_time_ms, command_no_window, configure_detached, contract_exit_code,
+    detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
+    no_inherited_fds, own_child, resume, suspend, terminate, OwnedChildGuard, ProcessHandle,
 };
 #[cfg(windows)]
 pub use crate::process_windows::{
-    configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
-    is_suspended, own_child, resume, suspend, terminate, OwnedChildGuard,
+    boot_time_ms, command_no_window, configure_detached, contract_exit_code,
+    detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
+    no_inherited_fds, own_child, resume, suspend, terminate, OwnedChildGuard, ProcessHandle,
 };
+
+// `ProcessHandle` (both OSes): one process, held so that acting on it never
+// reaches another process that later gets the same pid.
+//
+// - `ProcessHandle::open(pid)`: `NotFound` when no such process.
+// - `pid()`.
+// - `creation_stamp()`: the kernel's own record of the process's start as
+//   an opaque `u64` (Windows: the raw `GetProcessTimes` creation FILETIME;
+//   macOS: the `proc_pidinfo` start time in µs; Linux: the raw
+//   `/proc/<pid>/stat` `starttime` ticks mixed with the boot id). Stamped
+//   once, so clock changes never alter it. Compare stamps for **equality**
+//   only, to tell "the same process" from "a later one with this pid";
+//   never order them against wall-clock times.
+// - `creation_time()`: the same moment as wall-clock time, for display and
+//   for ruling a process *out* only (Linux derives it from the boot time,
+//   which moves when the clock is stepped).
+// - `wait_exit(timeout)`: `true` once the process has exited.
+// - `terminate(kind)`: like [`terminate`], but on the held process only.
+//
+// Windows holds a process handle (`OpenProcess`): while it is open the
+// process object, and so its pid, cannot be reused, and `TerminateProcess` /
+// the wait act on the handle, so there is no window between check and act.
+// Unix has no such handle: the pid and its creation stamp are kept, and
+// every act first checks that the pid still has that stamp; a process that
+// has exited, a zombie included, counts as exited. That narrows the window
+// between check and `kill` to two system calls; it does not close it.
 
 /// Contract exit code for a process that stopped gracefully (SIGTERM).
 pub const EXIT_TERMINATED: i32 = 143;
@@ -26,6 +58,22 @@ pub enum StopKind {
     Graceful,
     /// SIGKILL on Unix; `TerminateProcess(pid, 137)` on Windows.
     Force,
+}
+
+/// One entry of the host process table, from [`list_processes`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcInfo {
+    pub pid: u32,
+    /// Parent pid as recorded at creation. On Windows the parent may have
+    /// exited and its pid been reused; check creation order if it matters.
+    pub ppid: u32,
+    /// Full path of the executable when it can be read (the caller's own
+    /// processes always): `proc_pidpath` on macOS, `/proc/<pid>/exe` on
+    /// Linux, `QueryFullProcessImageNameW` on Windows. Otherwise empty on
+    /// Unix and the bare image name (`svchost.exe`) on Windows.
+    pub exe: PathBuf,
+    /// The command line (`ps` `command`) on Unix; `None` on Windows.
+    pub cmdline: Option<String>,
 }
 
 #[cfg(test)]
@@ -218,5 +266,255 @@ mod tests {
         let r = Reaper(cmd.spawn().unwrap());
         let _guard = own_child(&r.0).unwrap();
         assert!(is_alive(r.0.id() as i32));
+    }
+
+    #[test]
+    fn a_held_process_has_a_stable_recent_creation_time() {
+        let before = std::time::SystemTime::now() - Duration::from_secs(2);
+        let a = spawn_helper("sleep");
+        std::thread::sleep(Duration::from_millis(50));
+        let b = spawn_helper("sleep");
+        let ha = ProcessHandle::open(a.0.id() as i32).unwrap();
+        let hb = ProcessHandle::open(b.0.id() as i32).unwrap();
+        assert_eq!(ha.pid(), a.0.id() as i32);
+        let (ca, cb) = (ha.creation_time().unwrap(), hb.creation_time().unwrap());
+        let after = std::time::SystemTime::now() + Duration::from_secs(2);
+        assert!(ca > before && ca < after, "{ca:?}");
+        assert!(cb >= ca, "a later process was created later: {ca:?} {cb:?}");
+        // Opened again: the same creation time.
+        let again = ProcessHandle::open(a.0.id() as i32).unwrap();
+        assert_eq!(again.creation_time().unwrap(), ca);
+        // This process was created before both.
+        let me = ProcessHandle::open(std::process::id() as i32).unwrap();
+        assert!(me.creation_time().unwrap() <= ca);
+        assert!(!ha.wait_exit(Duration::from_millis(50)).unwrap());
+    }
+
+    #[test]
+    fn a_held_process_is_force_stopped_and_its_exit_seen_on_the_handle() {
+        let mut c = spawn_helper("sleep");
+        let h = ProcessHandle::open(c.0.id() as i32).unwrap();
+        h.terminate(StopKind::Force).unwrap();
+        // Unix: the child is a zombie until reaped; a zombie counts as exited.
+        assert!(h.wait_exit(Duration::from_secs(5)).unwrap());
+        let st = wait_exit(&mut c, 5);
+        assert_eq!(contract_exit_code(st), EXIT_KILLED);
+        // Exited: terminating again acts on nothing and is Ok.
+        h.terminate(StopKind::Force).unwrap();
+        assert!(h.wait_exit(Duration::ZERO).unwrap());
+    }
+
+    #[test]
+    fn a_held_process_gets_its_graceful_stop() {
+        let mut c = spawn_helper("wait_stop");
+        wait_ready(&mut c);
+        let h = ProcessHandle::open(c.0.id() as i32).unwrap();
+        h.terminate(StopKind::Graceful).unwrap();
+        assert!(h.wait_exit(Duration::from_secs(5)).unwrap());
+        assert_eq!(wait_exit(&mut c, 5).code(), Some(0));
+    }
+
+    /// The stamp is the same on every read of one process and differs for
+    /// another process; this process's own stamp reads like any other's.
+    #[test]
+    fn a_creation_stamp_names_one_process() {
+        let a = spawn_helper("sleep");
+        // Windows stamps creation at the system clock's tick (up to ~16 ms).
+        std::thread::sleep(Duration::from_millis(50));
+        let b = spawn_helper("sleep");
+        let ha = ProcessHandle::open(a.0.id() as i32).unwrap();
+        let again = ProcessHandle::open(a.0.id() as i32).unwrap();
+        let hb = ProcessHandle::open(b.0.id() as i32).unwrap();
+        assert_eq!(
+            ha.creation_stamp().unwrap(),
+            again.creation_stamp().unwrap()
+        );
+        assert_ne!(ha.creation_stamp().unwrap(), hb.creation_stamp().unwrap());
+        let me = ProcessHandle::open(std::process::id() as i32).unwrap();
+        assert_eq!(
+            me.creation_stamp().unwrap(),
+            ProcessHandle::open(std::process::id() as i32)
+                .unwrap()
+                .creation_stamp()
+                .unwrap()
+        );
+    }
+
+    /// Q1: the stamp's pinned encoding round-trips to the creation time
+    /// (macOS: µs since the epoch; Windows: FILETIME 100 ns ticks since
+    /// 1601). Linux mixes in the boot id; its encoding is pinned by
+    /// `process_unix::tests::the_linux_stamp_encoding_is_pinned`.
+    #[test]
+    fn the_creation_stamp_encodes_the_creation_time() {
+        let c = spawn_helper("sleep");
+        let h = ProcessHandle::open(c.0.id() as i32).unwrap();
+        let stamp = h.creation_stamp().unwrap();
+        let since_epoch = h
+            .creation_time()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(stamp, since_epoch.as_micros() as u64);
+        #[cfg(windows)]
+        assert_eq!(
+            stamp,
+            (since_epoch.as_nanos() / 100) as u64 + 11_644_473_600 * 10_000_000
+        );
+        #[cfg(target_os = "linux")]
+        let _ = (stamp, since_epoch);
+    }
+
+    /// Manual check (ignored): print the creation stamp of the process
+    /// `NANOSB_STAMP_PID` names, as `stamp=<n> created=<time>`. Used to
+    /// confirm on Windows that a clock step leaves the stamp unchanged.
+    #[test]
+    #[ignore]
+    fn print_creation_stamp() {
+        let pid: i32 = std::env::var("NANOSB_STAMP_PID").unwrap().parse().unwrap();
+        let h = ProcessHandle::open(pid).unwrap();
+        println!(
+            "stamp={} created={:?}",
+            h.creation_stamp().unwrap(),
+            h.creation_time().unwrap()
+        );
+    }
+
+    #[test]
+    fn opening_a_missing_process_is_not_found() {
+        let err = ProcessHandle::open(i32::MAX - 7).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(ProcessHandle::open(0).is_err());
+        assert!(ProcessHandle::open(-1).is_err());
+    }
+
+    #[test]
+    fn list_contains_self() {
+        let me = std::process::id();
+        let procs = list_processes().unwrap();
+        let mine = procs
+            .iter()
+            .find(|p| p.pid == me)
+            .unwrap_or_else(|| panic!("pid {me} missing from {} processes", procs.len()));
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            mine.exe.file_name(),
+            exe.file_name(),
+            "exe {}",
+            mine.exe.display()
+        );
+        assert!(mine.ppid != 0 && mine.ppid != me, "ppid {}", mine.ppid);
+        assert!(
+            procs.iter().any(|p| p.pid == mine.ppid),
+            "parent {} listed",
+            mine.ppid
+        );
+        #[cfg(unix)]
+        {
+            let cmd = mine.cmdline.as_deref().expect("cmdline on Unix");
+            let name = exe.file_name().unwrap().to_string_lossy();
+            assert!(cmd.contains(name.as_ref()), "cmdline {cmd}");
+        }
+        #[cfg(windows)]
+        assert!(mine.exe.is_absolute(), "exe {}", mine.exe.display());
+    }
+
+    #[test]
+    fn list_includes_a_running_child_with_its_parent() {
+        let c = spawn_helper("sleep");
+        let pid = c.0.id();
+        let procs = list_processes().unwrap();
+        let child = procs.iter().find(|p| p.pid == pid).expect("child listed");
+        assert_eq!(child.ppid, std::process::id());
+    }
+
+    #[test]
+    fn list_survives_exiting_children() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let spawner = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    let mut cmd = short_lived();
+                    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+                    cmd.spawn().unwrap().wait().unwrap();
+                }
+                stop.store(true, Ordering::SeqCst);
+            })
+        };
+        let mut scans = 0;
+        while !stop.load(Ordering::SeqCst) {
+            let procs = list_processes().expect("listing while children exit");
+            assert!(procs.iter().any(|p| p.pid == std::process::id()));
+            scans += 1;
+        }
+        spawner.join().unwrap();
+        assert!(scans > 0);
+    }
+
+    #[cfg(unix)]
+    fn short_lived() -> Command {
+        let mut c = Command::new("sh");
+        c.args(["-c", "exit 0"]);
+        c
+    }
+
+    #[cfg(windows)]
+    fn short_lived() -> Command {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "exit 0"]);
+        c
+    }
+
+    #[test]
+    fn boot_time_is_in_the_past_and_stable() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let a = boot_time_ms().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let b = boot_time_ms().unwrap();
+        assert!(a < now_ms, "boot {a} not before now {now_ms}");
+        // 2020-01-01: a real clock, not a near-zero uptime-based value.
+        assert!(a > 1_577_836_800_000, "boot {a}");
+        assert!(a.abs_diff(b) < 1_000, "boot time moved: {a} vs {b}");
+    }
+
+    #[test]
+    fn command_no_window_keeps_the_exit_code() {
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 3"]);
+            c
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit 3"]);
+            c
+        };
+        command_no_window(&mut cmd);
+        let st = cmd.status().unwrap();
+        assert_eq!(st.code(), Some(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_no_window_child_has_no_console() {
+        // A CREATE_NO_WINDOW child runs without a console: `GetConsoleWindow`
+        // is null. Checked from inside the child through PowerShell.
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -Name W -Namespace N -MemberDefinition \
+             '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'; \
+             if ([N.W]::GetConsoleWindow() -eq [System.IntPtr]::Zero) { exit 0 } else { exit 9 }",
+        ]);
+        command_no_window(&mut cmd);
+        assert_eq!(cmd.status().unwrap().code(), Some(0));
     }
 }

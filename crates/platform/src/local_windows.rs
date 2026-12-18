@@ -828,6 +828,21 @@ impl LocalStream {
     }
 }
 
+/// See [`crate::local::server_pid`]. Only meaningful while the connection
+/// is live; use it before dropping the stream.
+pub fn server_pid(stream: &LocalStream) -> io::Result<u32> {
+    let h = handle_of(&stream.handle);
+    if !stream.server {
+        // Same check as `connect`: never name an impostor server.
+        verify_server_user(h, "server")?;
+    }
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
 fn timeout_ms(t: Option<Duration>) -> io::Result<u32> {
     match t {
         None => Ok(INFINITE),
