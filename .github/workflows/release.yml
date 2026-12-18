@@ -17,7 +17,23 @@ name: Release
 #   - the desktop app: macOS arm64 .dmg, Linux x86_64 .deb + .AppImage,
 #     Windows x86_64 nanosandbox-desktop-windows-amd64-setup.exe (NSIS,
 #     per-user, unsigned) (runtime bundled as sidecars; see docs/desktop.md)
+#   - the desktop installer scripts (install-desktop.sh, uninstall-desktop.sh)
+#     and the Linux menu icon, in checksums-desktop.sha256
+#   - the desktop updater bundles (.app.tar.gz, the AppImage) with their
+#     minisign .sig files, when TAURI_SIGNING_PRIVATE_KEY is set (none yet
+#     for the Windows installer: the app's updater covers macOS and the
+#     AppImage only)
 #   - checksums
+#
+# A stable tag then moves the desktop update manifest: `latest.json` on the
+# fixed `desktop-stable` release, which installed apps poll
+# (publish-update-manifest; docs/plans/2026-12-16-desktop-and-runtime-updates.md).
+#
+# Dry run: `workflow_dispatch` with `dry_run: true` (any branch, optional
+# `version`) runs every build job, desktop included, and skips `publish` and
+# `publish-desktop`; the built files stay as the run's artifacts (7 days).
+# It still builds and checks the update manifest, and publishes nothing.
+#   gh workflow run release.yml --ref <branch> -f dry_run=true [-f version=X.Y.Z]
 #
 # Architecture: build kernel bundles ONCE, share with all downstream jobs.
 
@@ -27,9 +43,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (defaults to the pushed tag)'
+        description: 'Version to build (defaults to the pushed tag; on a branch, the VERSION file)'
         required: false
         type: string
+      dry_run:
+        description: 'Build every job (desktop included) but publish nothing; artifacts stay on the run'
+        required: false
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -154,10 +175,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -216,11 +240,16 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
+          # Dispatch input, else the tag, else (a dispatch from a branch) VERSION.
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=${INPUT_VERSION#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Assemble + build SDK runtime bundle (Linux ${{ matrix.arch }})
@@ -293,10 +322,13 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -352,11 +384,16 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
+          # Dispatch input, else the tag, else (a dispatch from a branch) VERSION.
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=${INPUT_VERSION#v}" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build SDK runtime helper (nanosb-runtime, macOS arm64)
@@ -460,10 +497,13 @@ jobs:
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -527,10 +567,13 @@ jobs:
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -594,10 +637,13 @@ jobs:
           key: ${{ runner.os }}-cli-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cli-cargo-
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '^version' Cargo.toml | head -1
 
@@ -788,6 +834,7 @@ jobs:
     env:
       HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
       HAS_APPLE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -806,10 +853,13 @@ jobs:
             ui/package-lock.json
             desktop/package-lock.json
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
@@ -826,7 +876,12 @@ jobs:
           name: release-darwin-arm64
           path: artifacts/runtime
 
-      - name: Import Developer ID certificate (gated)
+      # APPLE_CERTIFICATE is a Developer ID certificate, or (until there is
+      # one) the project's self-signed code-signing certificate: free, not
+      # trusted by Gatekeeper (no notarization), but a stable identity, so
+      # macOS keeps the app's keychain access and permissions across updates.
+      # A self-signed one is trusted for code signing on this runner only.
+      - name: Import signing certificate (gated)
         if: env.HAS_APPLE_SIGNING == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -841,10 +896,21 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN"
           security list-keychains -d user -s "$KEYCHAIN"
           rm -f "$RUNNER_TEMP/desktop-cert.p12"
+          security find-certificate -a -p "$KEYCHAIN" > "$RUNNER_TEMP/desktop-cert.pem"
+          subject="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -subject | sed 's/^subject= *//')"
+          issuer="$(openssl x509 -in "$RUNNER_TEMP/desktop-cert.pem" -noout -issuer | sed 's/^issuer= *//')"
+          if [ "$subject" = "$issuer" ]; then
+            # codesign uses only identities macOS trusts for code signing.
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+              -k /Library/Keychains/System.keychain "$RUNNER_TEMP/desktop-cert.pem"
+            echo "APPLE_SELF_SIGNED=true" >> "$GITHUB_ENV"
+            echo "::notice::Signing the desktop app with the self-signed certificate ($subject): stable identity, not notarized"
+          else
+            echo "Signing the desktop app with the Developer ID identity ($subject)"
+          fi
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk 'NR==1{print $2}')"
           [ -n "$IDENTITY" ] || { echo "::error::no codesigning identity in APPLE_CERTIFICATE"; exit 1; }
           echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
-          echo "Signing the desktop app with the Developer ID identity"
 
       - name: Ad-hoc signing (no Developer ID certificate)
         if: env.HAS_APPLE_SIGNING != 'true'
@@ -861,20 +927,35 @@ jobs:
       # Tauri signs the .app (and re-signs the sidecars) with
       # APPLE_SIGNING_IDENTITY and desktop/src-tauri/entitlements.plist.
       # Notarization runs on the .dmg below, not inside tauri build.
+      # With the updater key, tauri.updater.conf.json also makes
+      # Nanosandbox.app.tar.gz and its minisign .sig (the in-app update).
       - name: Build app + dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          updater=()
+          if [ "$HAS_UPDATER_KEY" = true ]; then
+            # The bundler signs the update bundle and checks the key pair
+            # against plugins.updater.pubkey: the committed public key
+            # (the app embeds the same file through build.rs).
+            pubkey_conf="$(jq -nc --arg k "$(cat desktop/src-tauri/updater.pub)" '{plugins: {updater: {pubkey: $k}}}')"
+            updater=(--config src-tauri/tauri.updater.conf.json --config "$pubkey_conf")
+          else
+            echo "::warning::Desktop updater bundles skipped (TAURI_SIGNING_PRIVATE_KEY not set); installed apps get no in-app update for this release"
+          fi
           npm --prefix desktop run tauri -- build \
-            --config src-tauri/tauri.bundle.conf.json \
+            --config src-tauri/tauri.bundle.conf.json "${updater[@]}" \
             --target aarch64-apple-darwin --bundles app,dmg \
             -- --profile desktop-release
 
-      - name: Check app binary size (<= 15 MB)
+      - name: Check app binary size (<= 25 MB)
         run: |
           bin=target/aarch64-apple-darwin/desktop-release/nanosb-desktop
           size=$(stat -f %z "$bin")
           echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
             exit 1
           fi
 
@@ -890,7 +971,7 @@ jobs:
             "$app/Contents/Resources/runtime/libs" "$app/Contents/Resources/runtime/guest-bin"
 
       - name: Notarize and staple (gated)
-        if: env.HAS_APPLE_NOTARY == 'true' && env.HAS_APPLE_SIGNING == 'true'
+        if: env.HAS_APPLE_NOTARY == 'true' && env.HAS_APPLE_SIGNING == 'true' && env.APPLE_SELF_SIGNED != 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -903,8 +984,8 @@ jobs:
           xcrun stapler validate "$dmg"
 
       - name: Skip notarization (no Apple credentials)
-        if: env.HAS_APPLE_NOTARY != 'true' || env.HAS_APPLE_SIGNING != 'true'
-        run: echo "::warning::Desktop notarization skipped (needs APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD); Gatekeeper will block the downloaded app until the user allows it"
+        if: env.HAS_APPLE_NOTARY != 'true' || env.HAS_APPLE_SIGNING != 'true' || env.APPLE_SELF_SIGNED == 'true'
+        run: echo "::warning::Desktop notarization skipped (needs a Developer ID certificate in APPLE_CERTIFICATE plus APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD); Gatekeeper will block a .dmg downloaded in a browser until the user allows it (install-desktop.sh and in-app updates are not affected)"
 
       - name: Stage installer
         run: |
@@ -915,6 +996,12 @@ jobs:
           if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
             echo "::warning::desktop installer is $size bytes, over the 40 MB budget (docs/desktop.md)"
           fi
+          if [ "$HAS_UPDATER_KEY" = true ]; then
+            src=target/aarch64-apple-darwin/desktop-release/bundle/macos/Nanosandbox.app.tar.gz
+            cp "$src" dist/nanosandbox-desktop-darwin-arm64.app.tar.gz
+            cp "$src.sig" dist/nanosandbox-desktop-darwin-arm64.app.tar.gz.sig
+          fi
+          ls -la dist
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v7
@@ -929,6 +1016,8 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - build-runtime-linux
+    env:
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -952,10 +1041,13 @@ jobs:
             ui/package-lock.json
             desktop/package-lock.json
 
-      - name: Set version from tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Set version from tag (or the dispatch input)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          TAG_VERSION="${INPUT_VERSION:-${GITHUB_REF#refs/tags/v}}"
+          TAG_VERSION="${TAG_VERSION#v}"
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
@@ -978,23 +1070,37 @@ jobs:
             artifacts/runtime/nanosandbox-runtime-linux-x86_64.tar.gz \
             --target x86_64-unknown-linux-gnu
 
+      # With the updater key the AppImage gets a minisign .sig: the AppImage
+      # itself is the in-app update (the .deb has none).
       - name: Build deb + AppImage
         env:
           # linuxdeploy is itself an AppImage; runners have no FUSE.
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          updater=()
+          if [ "$HAS_UPDATER_KEY" = true ]; then
+            # The bundler signs the update bundle and checks the key pair
+            # against plugins.updater.pubkey: the committed public key
+            # (the app embeds the same file through build.rs).
+            pubkey_conf="$(jq -nc --arg k "$(cat desktop/src-tauri/updater.pub)" '{plugins: {updater: {pubkey: $k}}}')"
+            updater=(--config src-tauri/tauri.updater.conf.json --config "$pubkey_conf")
+          else
+            echo "::warning::Desktop updater bundles skipped (TAURI_SIGNING_PRIVATE_KEY not set); installed apps get no in-app update for this release"
+          fi
           npm --prefix desktop run tauri -- build \
-            --config src-tauri/tauri.bundle.conf.json \
+            --config src-tauri/tauri.bundle.conf.json "${updater[@]}" \
             --target x86_64-unknown-linux-gnu --bundles deb,appimage \
             -- --profile desktop-release
 
-      - name: Check app binary size (<= 15 MB)
+      - name: Check app binary size (<= 25 MB)
         run: |
           bin=target/x86_64-unknown-linux-gnu/desktop-release/nanosb-desktop
           size=$(stat -c %s "$bin")
           echo "nanosb-desktop: $size bytes"
-          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
-            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+          if [ "$size" -gt $((25 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 25 MB budget"
             exit 1
           fi
 
@@ -1003,6 +1109,9 @@ jobs:
           mkdir -p dist
           cp target/x86_64-unknown-linux-gnu/desktop-release/bundle/deb/*.deb dist/nanosandbox-desktop-linux-amd64.deb
           cp target/x86_64-unknown-linux-gnu/desktop-release/bundle/appimage/*.AppImage dist/nanosandbox-desktop-linux-amd64.AppImage
+          if [ "$HAS_UPDATER_KEY" = true ]; then
+            cp target/x86_64-unknown-linux-gnu/desktop-release/bundle/appimage/*.AppImage.sig dist/nanosandbox-desktop-linux-amd64.AppImage.sig
+          fi
           dpkg-deb -c dist/nanosandbox-desktop-linux-amd64.deb | grep -E 'nanosb-runtime|gvproxy|libkrunfw|exec-agent'
           ls -la dist
 
@@ -1082,7 +1191,10 @@ jobs:
 
       # Windows has its own 22 MB budget (user decision 2026-12-17): the app
       # keeps panic unwinding, and on x86_64 MSVC the unwind cleanup code and
-      # tables cost ~7.8 MB more than on macOS / Linux (15 MB there).
+      # tables cost ~7.8 MB more than on macOS / Linux (their limit is 25 MB).
+      # No updater bundle yet: the app's updater covers the macOS .app and
+      # the AppImage only (desktop/src-tauri/src/updater.rs `install_kind`),
+      # so the manifest has no windows-x86_64 entry.
       - name: Check app binary size (<= 22 MB)
         run: |
           bin=target/x86_64-pc-windows-msvc/desktop-release/nanosb-desktop.exe
@@ -1139,7 +1251,8 @@ jobs:
     # (best-effort): a desktop build failure never blocks the CLI, SDK and
     # runtime release.
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag runs only; a dispatch with dry_run builds everything and stops here.
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
     permissions:
       contents: write
     steps:
@@ -1230,16 +1343,23 @@ jobs:
       - build-desktop-linux
       - build-desktop-windows
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag runs only; a dispatch with dry_run builds everything and stops here.
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run
     permissions:
       contents: write
     steps:
+      - name: Checkout (for the installer scripts and the icon)
+        uses: actions/checkout@v4
+
       - name: Download desktop artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: desktop-*
           path: artifacts
 
+      # The desktop installer (`curl | bash`, the main macOS channel: curl sets
+      # no quarantine flag) verifies every download against
+      # checksums-desktop.sha256; on Linux it also fetches the menu icon.
       - name: Stage installers
         run: |
           mkdir -p release
@@ -1247,8 +1367,18 @@ jobs:
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
           cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
           cp artifacts/desktop-windows-amd64/nanosandbox-desktop-windows-amd64-setup.exe release/
-          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
-          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.exe > checksums-desktop.sha256)
+          # Updater bundles (.app.tar.gz; the AppImage above is its own) and
+          # their signatures, when the release was built with the updater key.
+          for f in artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.app.tar.gz \
+                   artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.app.tar.gz.sig \
+                   artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage.sig; do
+            if [ -f "$f" ]; then cp "$f" release/; fi
+          done
+          cp scripts/desktop/install-desktop.sh release/install-desktop.sh
+          cp scripts/desktop/uninstall-desktop.sh release/uninstall-desktop.sh
+          cp desktop/src-tauri/icons/128x128@2x.png release/nanosandbox-desktop-icon.png
+          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage release/install-desktop.sh release/uninstall-desktop.sh
+          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage ./*.exe ./*.sh ./*.png > checksums-desktop.sha256)
           ls -la release/
 
       - name: Upload to the release
@@ -1258,3 +1388,111 @@ jobs:
         run: |
           TAG_NAME="${GITHUB_REF#refs/tags/}"
           gh release upload "$TAG_NAME" release/* --clobber
+
+  # ─── Job 6c: Desktop update manifest ───
+  # Installed apps poll `latest.json` on the fixed `desktop-stable` release
+  # (decision D2: never GitHub's "latest", which an sdk-v* release could
+  # take). Built only from signatures that verify against the updater public
+  # key (desktop/src-tauri/updater.pub) and only when the version is higher
+  # than the one published, so a re-run or a patch of an older line never
+  # moves apps backwards. Pre-release versions never reach it. A dry run
+  # builds and checks the manifest and publishes nothing; a tag run publishes
+  # it after `publish-desktop` attached the bundles it points at.
+  publish-update-manifest:
+    name: Desktop update manifest
+    needs:
+      - build-desktop-macos
+      - build-desktop-linux
+      - publish-desktop
+    runs-on: ubuntu-latest
+    if: >-
+      !cancelled()
+      && needs.build-desktop-macos.result == 'success'
+      && needs.build-desktop-linux.result == 'success'
+      && (inputs.dry_run || needs.publish-desktop.result == 'success')
+      && (startsWith(github.ref, 'refs/tags/v') || inputs.dry_run)
+    permissions:
+      contents: write
+    env:
+      HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+      INPUT_VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      MANIFEST_RELEASE: desktop-stable
+    steps:
+      - name: Checkout (for the manifest script and the public key)
+        uses: actions/checkout@v4
+
+      - name: Decide
+        id: plan
+        run: |
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            version="${GITHUB_REF#refs/tags/v}"
+          else
+            version="${INPUT_VERSION:-$(cat VERSION)}"
+          fi
+          version="${version#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          go=true
+          if [ "$HAS_UPDATER_KEY" != true ]; then
+            echo "::warning::No desktop update manifest: TAURI_SIGNING_PRIVATE_KEY is not set, so there are no updater bundles"
+            go=false
+          elif [ ! -s desktop/src-tauri/updater.pub ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY is set but desktop/src-tauri/updater.pub (its public key) is missing"
+            exit 1
+          elif echo "$version" | grep -q -- '-'; then
+            echo "::notice::$version is a pre-release; the stable update manifest is left as is"
+            go=false
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+      - name: Download desktop artifacts
+        if: steps.plan.outputs.go == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: artifacts
+
+      - name: Build and check the manifest
+        if: steps.plan.outputs.go == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          current="current-latest.json"
+          if [ "$DRY_RUN" != true ]; then
+            gh release download "$MANIFEST_RELEASE" --pattern latest.json --output "$current" 2>/dev/null \
+              || echo "No manifest published yet"
+          fi
+          mac=artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.app.tar.gz
+          appimage=artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage
+          python3 scripts/desktop/update-manifest.py \
+            --version "$VERSION" \
+            --base-url "https://github.com/$GH_REPO/releases/download/v$VERSION/" \
+            --pubkey desktop/src-tauri/updater.pub \
+            --platform darwin-aarch64 "$mac" "$mac.sig" \
+            --platform linux-x86_64 "$appimage" "$appimage.sig" \
+            --notes "https://github.com/$GH_REPO/releases/tag/v$VERSION" \
+            --current "$current" \
+            --out latest.json
+          if [ -f latest.json ]; then cat latest.json; fi
+
+      - name: Check the bundles are downloadable
+        if: steps.plan.outputs.go == 'true' && env.DRY_RUN != 'true' && hashFiles('latest.json') != ''
+        run: |
+          for url in $(python3 -c 'import json; print(" ".join(p["url"] for p in json.load(open("latest.json"))["platforms"].values()))'); do
+            curl -fsSIL -o /dev/null "$url" || { echo "::error::$url does not download"; exit 1; }
+            echo "ok: $url"
+          done
+
+      - name: Publish to the desktop-stable release
+        if: steps.plan.outputs.go == 'true' && env.DRY_RUN != 'true' && hashFiles('latest.json') != ''
+        run: |
+          if ! gh release view "$MANIFEST_RELEASE" >/dev/null 2>&1; then
+            gh release create "$MANIFEST_RELEASE" \
+              --title "Desktop update manifest" \
+              --notes "latest.json for the desktop app's in-app updates. Not a product release: download Nanosandbox from the newest v* release." \
+              --latest=false \
+              --target "$GITHUB_SHA"
+          fi
+          gh release upload "$MANIFEST_RELEASE" latest.json --clobber

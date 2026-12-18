@@ -1582,9 +1582,13 @@ mod tests {
 
     #[test]
     fn helper_hello_from_v1_peer_parses_with_the_v1_capability_enum() {
-        // A 1.0.0 peer sends no `accept_unknown_capabilities` (false).
-        let mut hello = HelloRequest::new("old-node-agent", "1.0.0");
-        hello.accept_unknown_capabilities = false;
+        // The hello a 1.0.0 consumer sends: no `accept_unknown_capabilities`
+        // (`HelloRequest::new` opts in, as this crate's client does).
+        let hello: HelloRequest = serde_json::from_str(
+            r#"{"client":"old-node-agent","sdk_version":"0.2.0","protocol_min":"1.0.0","protocol_max":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(!hello.accept_unknown_capabilities);
         let resp = hello_response(&hello);
         let line = serde_json::to_string(&resp).unwrap();
         let ok: V1HelloOk = serde_json::from_str(&line)

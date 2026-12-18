@@ -26,6 +26,7 @@ export { NsbTooltip, TOOLTIP_DELAY_MS } from "./tooltip";
 export { NsbToast, NsbToaster, toast, TOAST_MS, type ToastTone, type ToastOptions, type ToastAction } from "./toast";
 export { NsbBanner, type BannerTone } from "./banner";
 export { NsbProgress } from "./progress";
+export { NsbStep, type StepStatus } from "./step";
 export { NsbSkeleton } from "./skeleton";
 export { NsbSparkline } from "./sparkline";
 export { NsbDialog } from "./dialog";
@@ -62,6 +63,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-toaster",
   "nsb-banner",
   "nsb-progress",
+  "nsb-step",
   "nsb-skeleton",
   "nsb-sparkline",
   "nsb-dialog",

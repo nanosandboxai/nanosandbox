@@ -50,7 +50,7 @@ export class PagesStub {
     return {
       app_version: this.bootstrap.version,
       platform: "macos",
-      runtime: { ...this.bootstrap.runtime, helper_socket: `${HOME}/helper.sock`, runtime_exe: `${HOME}/bin/nanosb-runtime` },
+      runtime: { ...this.bootstrap.runtime, helper_socket: `${HOME}/desktop/helper.sock`, runtime_exe: `${HOME}/desktop/runtime/0.3.0/bin/nanosb-runtime` },
       runtime_error: null,
       nanosb_home: HOME,
       desktop_dir: `${HOME}/desktop`,

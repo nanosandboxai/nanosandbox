@@ -24,6 +24,7 @@ export function defaultSettings(): Settings {
     mcp: { entries: [], catalogs: [], broker: { port: null } },
     terminal: { font_size: 12, scrollback: 5000, cursor_style: "block", cursor_blink: true },
     appearance: { theme: "dark", default_layout: "tabs", theme_migrated: false },
+    updates: { auto_check: true, install_on_quit: false },
     shortcuts: {}
   };
 }

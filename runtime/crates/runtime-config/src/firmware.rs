@@ -16,13 +16,49 @@ pub const LIBKRUNFW: &str = "libkrunfw.5.dylib";
 #[cfg(not(target_os = "macos"))]
 pub const LIBKRUNFW: &str = "libkrunfw.so.5";
 
-/// The directory the runtime loads `libkrunfw` from, from this process's
-/// `NANOSB_HOME` and `HOME`. See [`firmware_dir_for`].
+/// The env var naming the folder of this runtime's own files: `bin/`
+/// (`gvproxy`), `libs/` (`libkrunfw`, the netfilter marker) and
+/// `guest-bin/` (`exec-agent`). Set, it is the only place those are looked
+/// up, so two installations on one machine (the CLI's in `NANOSB_HOME`, the
+/// desktop app's in a version folder of its own) never use each other's
+/// files. Unset (the CLI, the cloud node agent, the shim), the lookups are
+/// unchanged. Data (`sandboxes/`, `images/`, …) stays in `NANOSB_HOME`.
+pub const RUNTIME_DIR_ENV: &str = "NANOSB_RUNTIME_DIR";
+
+/// The runtime files' folder from [`RUNTIME_DIR_ENV`], when it names an
+/// absolute, existing folder (else `None`: the usual lookups apply).
+pub fn runtime_dir() -> Option<PathBuf> {
+    runtime_dir_from(std::env::var_os(RUNTIME_DIR_ENV).as_deref())
+}
+
+/// [`runtime_dir`] for an explicit value (the [`install_root`] rule).
+pub fn runtime_dir_from(value: Option<&OsStr>) -> Option<PathBuf> {
+    install_root(value)
+}
+
+/// The directory the runtime loads `libkrunfw` from: `<runtime dir>/libs`
+/// when [`RUNTIME_DIR_ENV`] is set, else from this process's `NANOSB_HOME`
+/// and `HOME` ([`firmware_dir_for`]).
 pub fn firmware_dir() -> Option<PathBuf> {
-    firmware_dir_for(
+    firmware_dir_in(
+        runtime_dir().as_deref(),
         std::env::var_os("NANOSB_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
+}
+
+/// [`firmware_dir`] for explicit values: `<runtime_dir>/libs` (canonical when
+/// it exists) when given, else [`firmware_dir_for`].
+pub fn firmware_dir_in(
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = runtime_dir {
+        let libs = dir.join("libs");
+        return Some(libs.canonicalize().unwrap_or(libs));
+    }
+    firmware_dir_for(nanosb_home, home)
 }
 
 /// `NANOSB_HOME` as the install root: a non-empty absolute path to an
@@ -71,6 +107,29 @@ pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installation_with_its_own_files_loads_only_its_firmware() {
+        let dir = scratch();
+        // Only an absolute, existing folder counts.
+        assert_eq!(runtime_dir_from(Some(dir.as_os_str())), Some(dir.clone()));
+        assert_eq!(runtime_dir_from(Some(OsStr::new("relative/dir"))), None);
+        assert_eq!(runtime_dir_from(Some(OsStr::new(""))), None);
+        assert_eq!(runtime_dir_from(None), None);
+        // Its libs/, even when NANOSB_HOME holds the library.
+        let home = scratch();
+        std::fs::create_dir_all(home.join("libs")).unwrap();
+        std::fs::write(home.join("libs").join(LIBKRUNFW), b"x").unwrap();
+        assert_eq!(
+            firmware_dir_in(Some(&dir), Some(home.as_os_str()), Some(OsStr::new("/h"))),
+            Some(dir.join("libs"))
+        );
+        // Without it, the usual rule.
+        assert_eq!(
+            firmware_dir_in(None, Some(home.as_os_str()), Some(OsStr::new("/h"))),
+            firmware_dir_for(Some(home.as_os_str()), Some(OsStr::new("/h")))
+        );
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A fresh, canonical scratch dir under the system temp dir.

@@ -85,8 +85,7 @@ fn host_bundle(root: &Path) -> Bundle {
     let app = root.join("App é");
     let res = app.join(bundled::RESOURCE_SUBDIR);
     let helper = app.join(runtime_mgr::RUNTIME_EXE);
-    put(&helper, b"helper");
-    std::fs::write(helper.with_extension("version"), "0.4.0").unwrap();
+    put(&helper, b"helper\nv=0.4.0\n");
     if cfg!(windows) {
         put(&app.join("gvproxy.exe"), b"MZ-gvproxy");
         put(&res.join("bin/krun.dll"), b"MZ-krun");
@@ -107,27 +106,41 @@ fn host_bundle(root: &Path) -> Bundle {
     }
 }
 
-fn version_file(exe: &Path) -> Option<String> {
-    std::fs::read_to_string(exe.with_extension("version"))
-        .ok()
-        .map(|v| v.trim().to_string())
+/// `version_of` reading `v=<version>` from the file itself, so a copy
+/// reports the version it was copied with.
+fn version_in_body(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(exe)
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("v=").map(str::to_string))
 }
 
-/// As `RuntimeCfg::from_env` on Windows: no bundled sidecar to spawn.
+/// The app's version folder in [`cfg`].
+fn own_dir(root: &Path) -> PathBuf {
+    root.join("home")
+        .join("desktop")
+        .join("runtime")
+        .join("0.4.0")
+}
+
+/// As `RuntimeCfg::from_env` with the app's own version folder.
 fn cfg(root: &Path) -> runtime_mgr::RuntimeCfg {
     runtime_mgr::RuntimeCfg {
-        helper_socket: root.join("helper.sock"),
+        helper_socket: root.join("home/desktop/helper.sock"),
         nanosb_home: root.join("home"),
         runtime_bin_env: None,
         path_env: Some(OsString::new()),
-        bundled: None,
+        runtime_dir: Some(own_dir(root)),
         probe_timeout: Duration::from_millis(300),
         spawn_wait: Duration::from_millis(500),
-        version_of: version_file,
+        version_of: version_in_body,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
+        versions_in_use: |_| Some(Vec::new()),
         free_bytes: |_| None,
         machine_problems: Vec::new,
+        host_checks: || ("macOS 15.2 · arm64".into(), Vec::new()),
+        file_checks: |_| Vec::new(),
     }
 }
 
@@ -168,7 +181,7 @@ impl Stopper for Stop {
 }
 
 #[test]
-fn a_bundled_runtime_is_installed_started_from_nanosb_home_and_stopped_again() {
+fn a_bundled_runtime_is_installed_started_from_its_version_folder_and_stopped_again() {
     let tmp = tempfile::tempdir().unwrap();
     let bundle = host_bundle(tmp.path());
     let c = cfg(tmp.path());
@@ -179,7 +192,14 @@ fn a_bundled_runtime_is_installed_started_from_nanosb_home_and_stopped_again() {
     let st = Stop(Arc::clone(&sp.running), Some(0));
     let report = check(&mon, &sp, &st);
     assert!(report.ok, "{report:#?}");
-    let installed = home.join("bin").join(runtime_mgr::RUNTIME_EXE);
+    let installed = own_dir(tmp.path())
+        .join("bin")
+        .join(runtime_mgr::RUNTIME_EXE);
+    assert_eq!(report.runtime_dir.as_ref(), Some(&own_dir(tmp.path())));
+    assert!(
+        !home.join("bin").exists(),
+        "nothing in the CLI's $NANOSB_HOME/bin"
+    );
     assert_eq!(
         sp.spawned.lock().unwrap().as_slice(),
         std::slice::from_ref(&installed)
@@ -269,6 +289,7 @@ fn a_helper_found_running_is_left_alone() {
     let tmp = tempfile::tempdir().unwrap();
     let bundle = host_bundle(tmp.path());
     let c = cfg(tmp.path());
+    std::fs::create_dir_all(c.helper_socket.parent().unwrap()).unwrap();
     let other = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.4.0");
     let socket = c.helper_socket.clone();
     let mon = monitor_for(c, Some(bundle));
@@ -334,7 +355,7 @@ fn a_build_without_a_bundle_fails_the_check() {
     );
 }
 
-/// A bundle missing a required file fails even when `$NANOSB_HOME`
+/// A bundle missing a required file fails even when the version folder
 /// already holds an older copy of it.
 #[test]
 fn an_incomplete_bundle_fails_the_check() {
@@ -370,19 +391,21 @@ fn an_incomplete_bundle_fails_the_check() {
     );
 }
 
-/// An update installed under a helper another tool started: that helper
-/// keeps serving (never stopped, even though it predates the update), the
-/// `.prev` files stay, and the check exits 4.
+/// The app's runtime installed beside an older version whose helper (an
+/// earlier app's, still serving) runs: that helper keeps serving (never
+/// stopped), its version folder stays, and the check exits 4.
 #[test]
 fn an_update_under_a_running_helper_waits_for_its_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let bundle = host_bundle(tmp.path());
     let c = cfg(tmp.path());
     let home = c.nanosb_home.clone();
-    // An older install (the helper reports 0.3.0) whose helper runs.
-    let installed = home.join("bin").join(runtime_mgr::RUNTIME_EXE);
-    put(&installed, b"helper-old");
-    std::fs::write(installed.with_extension("version"), "0.3.0").unwrap();
+    // The previous version's folder, whose helper (0.3.0) runs.
+    let previous = home.join("desktop").join("runtime").join("0.3.0");
+    put(
+        &previous.join("bin").join(runtime_mgr::RUNTIME_EXE),
+        b"helper-old\nv=0.3.0\n",
+    );
     let other = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.0");
     let mon = monitor_for(c, Some(bundle));
     let sp = Spawn::default();
@@ -391,11 +414,8 @@ fn an_update_under_a_running_helper_waits_for_its_restart() {
     assert!(report.update_pending, "{report:#?}");
     assert!(report.answered);
     assert_eq!(sp.spawned.lock().unwrap().len(), 0, "nothing started");
-    assert!(report.status.as_ref().unwrap().outdated);
-    assert!(
-        bundled::prev_of(&installed).exists(),
-        "kept until a restart"
-    );
+    assert!(report.differing.is_empty(), "installed beside it");
+    assert!(previous.is_dir(), "kept until a restart");
     assert_eq!(exit_status(&report), 4);
     drop(other);
 }

@@ -58,6 +58,7 @@ and defining a tag twice throws.
 | `nsb-toast` | Something finished or failed, out of the way. In the app only through `notify()` (see Notifications). |
 | `nsb-banner` | A problem with the app itself, under the title bar. |
 | `nsb-progress` | Work under way; determinate when known. |
+| `nsb-step` | One row of a step list (the startup screen): status icon, label, one line of detail, a bar while it copies; the fix slotted under it. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
 | `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`; a view's confirm goes through `renderConfirmDialog` in `desktop/src/components/confirm-dialog.ts`, never a hand-rolled scrim). |
 | `nsb-menu` | Row actions and overflow lists anchored to a button. |

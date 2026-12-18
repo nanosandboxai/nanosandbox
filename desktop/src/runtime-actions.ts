@@ -48,27 +48,12 @@ export function restartConfirm(running: number, otherClients: number | null = 0)
   return { action: "restart", heading: "Restart the runtime?", body: parts.join(" "), confirm: "Restart runtime" };
 }
 
-/** `a` < `b` by their numeric `x.y.z` cores (`0.3.0-test` ≡ `0.3.0`). */
-export function olderVersion(a: string, b: string): boolean {
-  const core = (v: string) => v.split(/[-+]/, 1)[0].split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const [x, y] = [core(a), core(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d < 0;
-  }
-  return false;
-}
-
-/**
- * What Repair installation asks first; it says so when it replaces a newer
- * installed runtime (`installed`) with the app's (`bundled`).
- */
-export function repairConfirm(installed: string | null = null, bundled: string | null = null): RuntimeConfirm {
-  const downgrade = installed !== null && bundled !== null && olderVersion(bundled, installed);
+/** What Repair installation asks first. */
+export function repairConfirm(): RuntimeConfirm {
   return {
     action: "repair",
     heading: "Repair the installation?",
-    body: `${downgrade ? `This replaces runtime v${installed} with the app's v${bundled}. ` : ""}Puts back the runtime files bundled with this app in NANOSB_HOME, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.`,
+    body: "Copies the runtime bundled with this app into its own runtime folder again, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.",
     confirm: "Repair installation"
   };
 }
@@ -78,8 +63,8 @@ export function repairConfirm(installed: string | null = null, bundled: string |
  * it did not answer: then the sandboxes are `fallbackRunning` and the other
  * clients unknown, so Restart asks).
  */
-export function confirmFor(what: RuntimeAction, info: { running_sandboxes: number; other_clients: number | null; installed_version: string | null; bundled_version: string | null } | null, fallbackRunning: number): RuntimeConfirm | null {
-  if (what === "repair") return repairConfirm(info?.installed_version ?? null, info?.bundled_version ?? null);
+export function confirmFor(what: RuntimeAction, info: { running_sandboxes: number; other_clients: number | null } | null, fallbackRunning: number): RuntimeConfirm | null {
+  if (what === "repair") return repairConfirm();
   if (!info) return restartConfirm(fallbackRunning, null);
   return restartConfirm(info.running_sandboxes, info.other_clients);
 }

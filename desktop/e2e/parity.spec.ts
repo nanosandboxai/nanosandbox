@@ -59,6 +59,89 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
 test.describe("parity", () => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
 
+  test("parity_startup_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1240, height: 900 });
+    await sketch(page, "start-first", "startup-first-sketch.png");
+    await sketch(page, "start-update", "startup-update-sketch.png");
+    await sketch(page, "start-fail", "startup-fail-sketch.png");
+  });
+
+  test("parity_update_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1240, height: 900 });
+    await sketch(page, "upd", "update-ready-sketch.png");
+    await sketch(page, "upd-deb", "update-deb-sketch.png");
+  });
+
+  test("parity_update_app", async ({ page }) => {
+    // As sketch 7d: About → Updates with 0.4.1 ready and its notification.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_UPDATE__ = "ready";
+      window.localStorage.setItem("nsb.settings.section", "about");
+    });
+    await openScreen(page, "settings");
+    await expect(page.locator("nsb-app-toaster")).toContainText("Nanosandbox 0.4.1 is ready");
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/update-ready-app.png" });
+  });
+
+  test("parity_update_deb_app", async ({ page }) => {
+    // As sketch 7e (light): a .deb install learns 0.4.1 is available.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_UPDATE__ = "available";
+      window.localStorage.setItem("nsb.settings.section", "about");
+    });
+    await openScreen(page, "settings");
+    const card = page.locator("nsb-settings-about").getByRole("region", { name: "Updates" });
+    await expect(card.locator(".cmd")).toBeVisible();
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    // The sketch draws no toast here: dismiss it.
+    await page.locator("nsb-app-toaster nsb-toast").first().evaluate((t) => t.remove());
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/update-deb-app.png" });
+  });
+
+  test("parity_startup_first_app", async ({ page }) => {
+    // As sketch 6b: the stub holds the install at 40 MB of 92 MB.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "first";
+    });
+    await openScreen(page, "first");
+    const install = page.locator('nsb-shell nsb-startup nsb-step[data-step="install"]');
+    await expect(install).toContainText("Copying files · 40 MB of 92 MB");
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-first-app.png" });
+  });
+
+  test("parity_startup_update_app", async ({ page }) => {
+    // As sketch 6c (light): installed and checked, the runtime starting.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "update";
+    });
+    await openScreen(page, "first");
+    const start = page.locator('nsb-shell nsb-startup nsb-step[data-step="start"]');
+    await expect(start).toHaveAttribute("status", "running");
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-update-app.png" });
+  });
+
+  test("parity_startup_fail_app", async ({ page }) => {
+    // As sketch 6d: step 1 failed (no access to /dev/kvm), Show details open.
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => {
+      window.__NSB_STARTUP__ = "fail";
+    });
+    await openScreen(page, "first");
+    const screen = page.locator("nsb-shell nsb-startup");
+    await screen.getByRole("button", { name: "Show details" }).click();
+    await page.waitForTimeout(600);
+    await page.locator("nsb-shell").screenshot({ path: "design/parity/startup-fail-app.png" });
+  });
+
   test("parity_panel_sketch", async ({ page }) => {
     await panelSketch(page, "panel-sketch.png");
   });
@@ -811,7 +894,6 @@ test.describe("parity", () => {
 
   test("parity_runtime_attention_app", async ({ page }) => {
     await openScreen(page, "sb");
-    await page.evaluate(() => window.__NSB_RUNTIME__?.setInstalled("0.5.0"));
     await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
     const banner = page.locator("nsb-shell .banner");
     await banner.getByText("Details").click();

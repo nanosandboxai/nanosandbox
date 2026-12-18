@@ -345,6 +345,16 @@ button{font:inherit;color:inherit}
 .banner details[open]{order:1;flex-basis:100%}
 .banner pre{margin:6px 0 0;padding:8px 10px;border-radius:var(--radius-sm);background:var(--bg-input);border:1px solid var(--border-subtle);font:11.5px/1.5 var(--mono);color:var(--text-subtle);white-space:pre-wrap;overflow-wrap:anywhere}
 
+/* ── nsb-step (a row of a step list: the startup screen) ── */
+.steplist{display:flex;flex-direction:column;gap:12px}
+.step{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;font:13px/18px var(--sans);color:var(--text)}
+.step .ic{width:16px;height:18px;display:flex;align-items:center;color:var(--text-muted)}
+.step .ic svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.step .lb{font-weight:500}.step .dt{grid-column:2;color:var(--text-muted);font:12px/17px var(--mono);overflow-wrap:anywhere}
+.step .progress{grid-column:2;margin:5px 0 2px}
+.step.done .ic{color:var(--ok)}.step.run .ic{color:var(--accent)}.step.warn .ic,.step.warn .dt{color:var(--warn)}.step.fail .ic,.step.fail .dt{color:var(--err)}
+.step.warn .dt,.step.fail .dt{font-family:var(--sans)}.step.wait .lb,.step.todo .lb{color:var(--text-muted)}
+
 /* ── nsb-progress (linear) / nsb-skeleton ── */
 .progress{position:relative;height:4px;border-radius:2px;background:var(--border);overflow:hidden;width:100%}
 .progress > i{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--accent);transition:width var(--motion-base) var(--ease-standard)}
@@ -1097,7 +1107,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="feedback">
   <header class="g-sec-head">
     <div><span class="num">05</span><h2>Feedback</h2><p>Telling you what happened, what is happening, and what is wrong.</p></div>
-    <div class="g-tags"><code>nsb-chip</code><code>nsb-badge</code><code>nsb-tooltip</code><code>nsb-toast</code><code>nsb-banner</code><code>nsb-progress</code><code>nsb-skeleton</code><code>nsb-sparkline</code></div>
+    <div class="g-tags"><code>nsb-chip</code><code>nsb-badge</code><code>nsb-tooltip</code><code>nsb-toast</code><code>nsb-banner</code><code>nsb-progress</code><code>nsb-step</code><code>nsb-skeleton</code><code>nsb-sparkline</code></div>
   </header>
 
   <div class="g-cols c2">
@@ -1174,6 +1184,17 @@ Use a shorter NANOSB_HOME.</pre></details>
           <svg class="spinner" viewBox="0 0 24 24" style="color:var(--text-muted)"><circle cx="12" cy="12" r="9"/></svg>
           <span class="g-cap">ring 28 · spinner 28 / 18 / 14</span>
         </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Step list <code>nsb-step</code></h3><p>Work in steps (the startup screen): a status icon, the label, one line of detail; the running step has a spinner and, when the amount is known, a bar. A failed step says why in red, a warning in amber; the steps after a failure wait (dash, muted). Put the rows in a <code>role="list"</code>.</p></header>
+      <div class="g-body steplist" role="list">
+        <div class="step done" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="lb">Check this computer</span><span class="dt">macOS 15.2 · arm64 · Hypervisor.framework available</span></div>
+        <div class="step run" role="listitem"><span class="ic"><svg class="spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg></span><span class="lb">Install the runtime</span><span class="dt">Copying files · 40 MB of 92 MB</span><div class="progress" role="progressbar" aria-valuenow="43"><i style="width:43%"></i></div></div>
+        <div class="step warn" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M8 2.5l6 11H2z"/><path d="M8 7v3M8 12h.01"/></svg></span><span class="lb">Check runtime files</span><span class="dt">gvproxy is missing: sandboxes use simpler networking.</span></div>
+        <div class="step fail" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></span><span class="lb">Start the runtime</span><span class="dt">You cannot read and write /dev/kvm, so sandboxes cannot start.</span></div>
+        <div class="step wait" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 8h7"/></svg></span><span class="lb">Check your data</span><span class="dt">Waiting for the step above</span></div>
+        <div class="step todo" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></span><span class="lb">Pending step</span></div>
       </div>
     </div>
     <div class="g-spec">

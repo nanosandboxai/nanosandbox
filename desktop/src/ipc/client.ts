@@ -12,6 +12,8 @@ import type { RuntimeFiles } from "./bindings/RuntimeFiles";
 import type { RuntimeInfo } from "./bindings/RuntimeInfo";
 import type { RuntimeState } from "./bindings/RuntimeState";
 import type { RuntimeStatus } from "./bindings/RuntimeStatus";
+import type { LaunchChecks } from "./bindings/LaunchChecks";
+import type { UpdateInfo } from "./bindings/UpdateInfo";
 import type { MetricsEvent } from "./bindings/MetricsEvent";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { SandboxAction } from "./bindings/SandboxAction";
@@ -118,6 +120,47 @@ export async function onRuntimeState(cb: (state: RuntimeState) => void): Promise
 /** The runtime's current lifecycle state. */
 export function runtimeState(): Promise<RuntimeState> {
   return call<RuntimeState>("runtime_state");
+}
+
+/** Event carrying the startup screen's steps (`desktop/src-tauri/src/launch.rs`). */
+export const STARTUP_EVENT = "app://startup";
+
+export async function onStartup(cb: (checks: LaunchChecks) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<LaunchChecks>(STARTUP_EVENT, (event) => cb(event.payload));
+}
+
+/** The startup screen's steps now. */
+export function startupGet(): Promise<LaunchChecks> {
+  return call<LaunchChecks>("startup_get");
+}
+
+/** Check again: re-run the startup steps (the result arrives as `app://startup`). */
+export function startupRetry(): Promise<void> {
+  return call<void>("startup_retry");
+}
+
+/** Event carrying the in-app update state (`desktop/src-tauri/src/updater.rs`). */
+export const UPDATE_EVENT = "app://update";
+
+export async function onUpdate(cb: (info: UpdateInfo) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<UpdateInfo>(UPDATE_EVENT, (event) => cb(event.payload));
+}
+
+/** The update state now. */
+export function updateGet(): Promise<UpdateInfo> {
+  return call<UpdateInfo>("update_get");
+}
+
+/** Check for a new version now (the result arrives as `app://update`). */
+export function updateCheck(): Promise<void> {
+  return call<void>("update_check");
+}
+
+/** Restart to update: install the downloaded version and start it (sandboxes keep running). */
+export function updateRestart(): Promise<void> {
+  return call<void>("update_restart");
 }
 
 /** Stop the helper on this app's socket and start it again (sandboxes keep running). */

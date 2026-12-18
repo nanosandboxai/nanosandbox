@@ -629,3 +629,23 @@ fn settings_set_refuses_broker_port() {
     let again = SettingsStore::open(dir.path().join("settings.json"));
     assert_eq!(again.get().mcp.broker.port, Some(41002));
 }
+
+#[test]
+fn updates_default_to_automatic_checks_and_no_install_on_quit() {
+    let s = Settings::default();
+    assert!(s.updates.auto_check);
+    assert!(!s.updates.install_on_quit);
+    let (s, notices) = from_value(&json!({
+        "updates": { "auto_check": false, "install_on_quit": true, "channel": "beta" }
+    }));
+    assert!(notices.is_empty(), "{notices:?}");
+    assert!(!s.updates.auto_check);
+    assert!(s.updates.install_on_quit);
+    // A field a newer app wrote is kept.
+    assert_eq!(s.updates.extra.get("channel"), Some(&json!("beta")));
+    // A wrong type keeps the default, with a notice.
+    let (s, notices) = from_value(&json!({ "updates": { "auto_check": "yes" } }));
+    assert!(s.updates.auto_check);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].starts_with("updates.auto_check"));
+}

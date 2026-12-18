@@ -35,12 +35,24 @@ Expect:
 - Windows: `nanosb-windows-amd64.zip`, `nanosandbox-runtime-windows-amd64.zip` (each with a
   `.sha256`), `install.ps1`, `uninstall.ps1` (see [`windows.md`](windows.md); the
   `release-windows.yml` install test runs before publish)
+- desktop (attached by `publish-desktop`, best-effort):
+  `nanosandbox-desktop-darwin-arm64.dmg`, `nanosandbox-desktop-linux-amd64.deb`,
+  `nanosandbox-desktop-linux-amd64.AppImage`,
+  `nanosandbox-desktop-windows-amd64-setup.exe`, `install-desktop.sh`,
+  `uninstall-desktop.sh`, `nanosandbox-desktop-icon.png` and
+  `checksums-desktop.sha256` listing all seven (see §7)
+- desktop update bundles (only when `TAURI_SIGNING_PRIVATE_KEY` is set):
+  `nanosandbox-desktop-darwin-arm64.app.tar.gz` + `.sig` and
+  `nanosandbox-desktop-linux-amd64.AppImage.sig` (none for Windows: the
+  app's updater does not cover it yet); and on the separate
+  `desktop-stable` release, `latest.json` naming this version (stable tags
+  only, see §8)
 
 ## 2. Fresh install on a clean macOS arm64 machine
 
 ```bash
 # Use a throwaway HOME to prove there are no manual steps.
-export NANOSANDBOX_HOME="$HOME/.nanosandbox"
+export NANOSB_HOME="$HOME/.nanosandbox"
 curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/download/vX.Y.Z/install.sh | bash
 ```
 
@@ -99,8 +111,116 @@ secrets were configured.
 
 ## 6. Record evidence
 
-Attach the full transcript of steps 1–5 to the release verification issue, and
-mark this runbook's status as executed with the tag and date.
+Attach the full transcript of steps 1–5 (and 7–8 for the desktop app) to the
+release verification issue, and mark this runbook's status as executed with
+the tag and date.
+
+## 7. Dry-run the release first (desktop jobs included)
+
+Before tagging, run the whole pipeline from the release branch without
+publishing. `dry_run` skips `publish` and `publish-desktop`; every build job
+runs, and its files stay as the run's artifacts for 7 days:
+
+```bash
+gh workflow run release.yml --ref <branch> -f dry_run=true -f version=X.Y.Z
+gh run list --workflow release.yml --limit 1          # note the run id
+gh run watch <run-id>
+gh run download <run-id> -n desktop-darwin-arm64 -D dry/mac
+gh run download <run-id> -n desktop-linux-amd64 -D dry/linux
+```
+
+Expect every job green, including `build-desktop-macos` and
+`build-desktop-linux` (the desktop installers are best-effort until such a run
+has passed), and `Publish release` / `Attach desktop installers` **skipped**.
+`Desktop update manifest` runs: with the updater key it prints the
+`latest.json` it would publish (every signature verified against
+`desktop/src-tauri/updater.pub`); without the key it warns and builds none.
+Without `version`, a branch run builds the version in the `VERSION` file.
+
+Install the dry-run artifacts with the real installer script on the clean
+machines of §8 (no release exists yet, so skip the checksum on purpose; the
+script warns):
+
+```bash
+NANOSB_DESKTOP_ASSET=dry/mac/nanosandbox-desktop-darwin-arm64.dmg \
+  NANOSB_DESKTOP_SKIP_VERIFY=1 bash scripts/desktop/install-desktop.sh
+NANOSB_DESKTOP_ASSET=dry/linux/nanosandbox-desktop-linux-amd64.AppImage \
+  NANOSB_DESKTOP_SKIP_VERIFY=1 bash scripts/desktop/install-desktop.sh
+```
+
+## 8. Desktop app on a clean Mac and a clean Linux VM
+
+After the tag's release has its desktop assets, check the checksums file:
+
+```bash
+mkdir rel && cd rel
+gh release download vX.Y.Z -p 'nanosandbox-desktop-*' -p '*-desktop.sh' -p checksums-desktop.sha256
+sha256sum -c checksums-desktop.sha256      # macOS: shasum -a 256 -c checksums-desktop.sha256
+```
+
+With the updater key set, check the update manifest moved to this version and
+points at this release's bundles (a pre-release tag leaves it as is):
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/download/desktop-stable/latest.json \
+  | python3 -c 'import json,sys; m=json.load(sys.stdin); print(m["version"]); [print(k, v["url"]) for k, v in m["platforms"].items()]'
+gh release view --json tagName -q .tagName   # GitHub's "latest" is still vX.Y.Z, never desktop-stable or sdk-v*
+```
+
+**macOS arm64** (a user account that never had Nanosandbox installed):
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/download/vX.Y.Z/install-desktop.sh \
+  | NANOSB_VERSION=X.Y.Z bash
+xattr -lr /Applications/Nanosandbox.app | grep quarantine   # expect nothing
+codesign --verify --deep --strict /Applications/Nanosandbox.app
+codesign -d --entitlements - --xml /Applications/Nanosandbox.app | grep -c hypervisor
+open -a Nanosandbox
+```
+
+Expect the app to open with no Gatekeeper prompt, the startup screen to pass
+every step, and a new sandbox to start. Also download the `.dmg` in Safari,
+drag the app to Applications and confirm the *Open Anyway* path in System
+Settings → Privacy & Security works. Re-run the installer while the app runs
+(expect a refusal asking to quit it), then after quitting (expect a swap).
+Finally `curl -fsSL …/uninstall-desktop.sh | bash` removes the app and keeps
+`~/.nanosandbox` (sandboxes, images).
+
+**Linux x86_64** (a VM with nested KVM, user in the `kvm` group):
+
+```bash
+curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/download/vX.Y.Z/install-desktop.sh \
+  | NANOSB_VERSION=X.Y.Z bash
+ls -l ~/.local/share/nanosandbox-desktop/Nanosandbox.AppImage ~/.local/bin/nanosandbox-desktop
+cat ~/.local/share/applications/ai.nanosandbox.desktop.desktop
+nanosandbox-desktop
+```
+
+Expect the menu entry with its icon, the startup screen to pass, and a
+sandbox to start. Then remove it with `uninstall-desktop.sh` and repeat with
+`NANOSB_DESKTOP_FORMAT=deb` (it prints the `sudo apt-get install` it runs;
+`dpkg -s nanosandbox` afterwards). On a VM without `libfuse2` the installer
+warns with the `apt` command; without `/dev/kvm` access it prints the
+`usermod` fix.
+
+**Windows 11 x64** (a user account without Nanosandbox, Windows Hypervisor
+Platform on): check `nanosandbox-desktop-windows-amd64-setup.exe` against
+`checksums-desktop.sha256`, then install it silently as that user and run the
+headless self-check with a scratch home (see [`desktop.md`](desktop.md),
+Self-check without a window):
+
+```powershell
+Start-Process -Wait .\nanosandbox-desktop-windows-amd64-setup.exe -ArgumentList /S
+$env:NANOSB_HOME = "$env:TEMP\nsb-check"
+Start-Process -Wait "$env:LOCALAPPDATA\Nanosandbox\nanosb-desktop.exe" -ArgumentList '--self-check', "$env:TEMP\self-check.json"
+Get-Content "$env:TEMP\self-check.json"   # "ok": true; runtime_dir = ...\desktop\runtime\X.Y.Z
+```
+
+Expect `ok: true`, every runtime file under
+`%NANOSB_HOME%\desktop\runtime\X.Y.Z\bin`, and the app's GUI to open with
+the startup screen passing. There is no in-app update on Windows yet;
+installing the next version's `-setup.exe` over this one keeps the
+sandboxes and adds the new version folder.
 
 ## Failure handling
 

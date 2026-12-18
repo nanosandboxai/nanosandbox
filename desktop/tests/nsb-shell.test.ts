@@ -141,7 +141,7 @@ describe("nsb-shell", () => {
     // Forget an earlier test's manual Restart / Repair (its toast window).
     takeManualRestart(Number.NEGATIVE_INFINITY);
     // A runtime that answers: no sandbox, no other client.
-    boot.info = { running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null };
+    boot.info = { running_sandboxes: 0, other_clients: 0, runtime_dir: null, runtime_dir_version: null };
   });
 
   it("shows_incompatible_banner", async () => {
@@ -365,7 +365,7 @@ describe("nsb-shell", () => {
     boot.runtimeCalls = [];
     boot.infoFresh = [];
     boot.sandboxes = [];
-    boot.info = { running_sandboxes: 1, other_clients: 0, installed_version: null, bundled_version: null };
+    boot.info = { running_sandboxes: 1, other_clients: 0, runtime_dir: null, runtime_dir_version: null };
     const el = await mount();
     el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
     await el.updateComplete;
@@ -385,11 +385,11 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("restart_asks_when_another_client_is_connected_and_repair_says_when_it_downgrades", async () => {
+  it("restart_asks_when_another_client_is_connected_and_repair_always_asks", async () => {
     boot.next = bootstrapFixture();
     boot.runtimeCalls = [];
     boot.sandboxes = [];
-    boot.info = { running_sandboxes: 0, other_clients: 1, installed_version: "0.5.0", bundled_version: "0.3.1" };
+    boot.info = { running_sandboxes: 0, other_clients: 1, runtime_dir: null, runtime_dir_version: null };
     const el = await mount();
     el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
     await el.updateComplete;
@@ -402,7 +402,7 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(dialog()?.open).toBe(false));
     repair.click();
     await vi.waitFor(() => expect(dialog()?.open).toBe(true));
-    expect(dialog()?.textContent).toContain("This replaces runtime v0.5.0 with the app's v0.3.1.");
+    expect(dialog()?.textContent).toContain("Copies the runtime bundled with this app into its own runtime folder again");
     dialog()?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
     expect(boot.runtimeCalls).toEqual([]);
     boot.info = null;

@@ -1,17 +1,18 @@
 //! `nanosb-desktop --self-check [<report file>]`: the runtime steps of a
 //! launch, without a window, for installers and test machines.
 //!
-//! It runs what the app does at launch ([`RuntimeMonitor::check`]): install
-//! or update the bundled runtime into `$NANOSB_HOME` ([`crate::bundled`]),
-//! the pre-flight checks, then start the installed helper and wait for its
-//! `hello`. Then it checks that the app carries a complete bundle, that
-//! every bundled file is installed and identical, that a helper answers a
-//! new `hello`, that a helper it started runs from `$NANOSB_HOME/bin`, and
+//! It runs what the app does at launch ([`RuntimeMonitor::check`]): the
+//! startup steps, which install the bundled runtime into the app's version
+//! folder `$NANOSB_HOME/desktop/runtime/<version>` ([`crate::bundled`]),
+//! then start the helper there and wait for its `hello`. Then it checks
+//! that the app carries a complete bundle, that every bundled file is in
+//! the version folder and identical, that a helper answers a new `hello`,
+//! that a helper it started runs from the version folder's `bin/`, and
 //! that no runtime file, mixed set or machine check blocks a sandbox.
 //!
-//! It never stops a helper it did not start: a helper already serving this
-//! `$NANOSB_HOME` keeps serving (even an older one), and an update installed
-//! under it waits for that helper's restart (exit status 4). At the end the
+//! It never stops a helper it did not start: a helper already serving the
+//! app's socket keeps serving (even an older one), and the app's runtime,
+//! installed beside it, waits for that helper's restart (exit status 4). At the end the
 //! helper it started is stopped only by the quit rule (R1: no sandbox runs
 //! and no other client is known to be connected; Windows and Linux cannot
 //! tell, so it is left running and its pid is in the report).
@@ -55,9 +56,11 @@ pub struct Report {
     pub status: Option<RuntimeStatus>,
     /// A new `hello` on the socket answered after the start.
     pub answered: bool,
-    /// The files in `$NANOSB_HOME/bin` after the install.
+    /// The app's version folder (`$NANOSB_HOME/desktop/runtime/<version>`).
+    pub runtime_dir: Option<PathBuf>,
+    /// The files in the version folder's `bin/` after the install.
     pub bin: Vec<String>,
-    /// Bundled files missing from `$NANOSB_HOME` or differing.
+    /// Bundled files missing from the version folder or differing.
     pub differing: Vec<PathBuf>,
     /// Runtime file and machine problems (`warning:` ones never block).
     pub problems: Vec<String>,
@@ -69,7 +72,7 @@ pub struct Report {
     pub helper_left: Option<String>,
     /// The pid of the helper this check started, if it still serves.
     pub helper_pid: Option<i32>,
-    /// The update is installed but a helper from before it still serves.
+    /// The app's runtime is installed but an older helper still serves.
     pub update_pending: bool,
     /// Why `ok` is false.
     pub failures: Vec<String>,
@@ -92,9 +95,17 @@ pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Option<i32> {
             return Some(2);
         }
     };
+    // As the app at launch: its own version folder (sets NANOSB_RUNTIME_DIR
+    // for this process), or an explicit NANOSB_RUNTIME_DIR used as is.
+    let home = nanosb_host::supervisor::nanosb_home();
+    let runtime_dir = runtime_mgr::select_runtime_dir(&home);
+    let bundle = match &runtime_dir {
+        Some(runtime_mgr::RuntimeDir::Own(_)) => packaged_bundle(),
+        _ => None,
+    };
     let monitor = monitor_for(
-        runtime_mgr::RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()),
-        packaged_bundle(),
+        runtime_mgr::RuntimeCfg::from_env(runtime_dir.map(|d| d.path().to_path_buf())),
+        bundle,
     );
     let report = check(
         &monitor,
@@ -125,7 +136,7 @@ pub fn monitor_for(cfg: runtime_mgr::RuntimeCfg, bundle: Option<Bundle>) -> Runt
 }
 
 /// 0 when every check passes, 4 when the only thing left is the restart of
-/// a helper from before the update, else 1.
+/// an older helper still serving, else 1.
 pub fn exit_status(report: &Report) -> i32 {
     match (report.ok, report.update_pending) {
         (true, false) => 0,
@@ -277,7 +288,12 @@ pub fn check(monitor: &RuntimeMonitor, spawner: &dyn Spawner, stopper: &dyn Stop
         }
     }
     let update_pending = monitor.update_pending();
-    let installed_helper = home.join("bin").join(runtime_mgr::RUNTIME_EXE);
+    let runtime_dir = cfg.runtime_dir.clone();
+    let bin_dir = runtime_dir
+        .clone()
+        .unwrap_or_else(|| home.clone())
+        .join("bin");
+    let installed_helper = bin_dir.join(runtime_mgr::RUNTIME_EXE);
     if let (Some(_), Some(s)) = (bundle, status.as_ref()) {
         if s.source != RuntimeSource::Running && s.runtime_exe.as_ref() != Some(&installed_helper) {
             failures.push(format!(
@@ -290,9 +306,10 @@ pub fn check(monitor: &RuntimeMonitor, spawner: &dyn Spawner, stopper: &dyn Stop
             ));
         }
     }
-    let differing = bundle
-        .map(|b| bundled::differing(b, &home))
-        .unwrap_or_default();
+    let differing = match (bundle, &runtime_dir) {
+        (Some(b), Some(dir)) => bundled::differing(b, dir),
+        _ => Vec::new(),
+    };
     if !differing.is_empty() {
         failures.push(format!(
             "{} bundled file(s) are not installed: {}",
@@ -319,7 +336,7 @@ pub fn check(monitor: &RuntimeMonitor, spawner: &dyn Spawner, stopper: &dyn Stop
     if let Some(block) = files.blocks(true) {
         failures.push(block);
     }
-    let mut bin: Vec<String> = std::fs::read_dir(home.join("bin"))
+    let mut bin: Vec<String> = std::fs::read_dir(&bin_dir)
         .map(|d| {
             d.flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -346,6 +363,7 @@ pub fn check(monitor: &RuntimeMonitor, spawner: &dyn Spawner, stopper: &dyn Stop
         state,
         status,
         answered,
+        runtime_dir,
         bin,
         differing,
         problems,

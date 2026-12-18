@@ -21,6 +21,7 @@ pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
 pub mod keys;
+pub mod launch;
 pub mod mcp_broker;
 pub mod mcp_catalog;
 pub mod mcp_store;
@@ -51,6 +52,7 @@ pub mod store;
 mod test_links;
 pub mod timing;
 pub mod tools;
+pub mod updater;
 pub mod validation;
 pub mod vault;
 pub mod watchers;
@@ -67,6 +69,10 @@ pub fn run() {
     // Closing the app never kills sandboxes: rebuild the grid from the last
     // run's workspace.json (panes wait for the runtime, then reattach).
     let home = nanosb_host::supervisor::nanosb_home();
+    // The app's own runtime folder, before anything spawns: sets
+    // NANOSB_RUNTIME_DIR for this process, so the helper, every supervisor
+    // and the in-process lookups use the app's files, never the CLI's.
+    let runtime_dir = runtime_mgr::select_runtime_dir(&home);
     let settings = settings_store::SettingsStore::open(settings_store::settings_file(&home));
     let mut loaded = persist::load_workspace(&home);
     settings_store::apply_default_layout(
@@ -112,16 +118,28 @@ pub fn run() {
         .manage(commands::images::ImagePulls::default())
         .manage(commands::mcp_auth::McpBroker::default())
         .manage(commands::mcp::McpChecks::default())
+        .manage(commands::update::monitor())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            // The desktop owns the runtime's lifecycle: install / update the
-            // bundled runtime, start the helper, supervise it (runtime_sup).
-            let monitor =
-                RuntimeMonitor::new(RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()))
-                    .with_bundle(bundled_runtime(app.handle()));
+        // In-app updates (updater.rs): the key comes from `updater::PUBKEY`,
+        // the manifest URL from `commands::update`; the config's empty
+        // `plugins.updater.pubkey` is only there because the plugin needs one.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
+            // The desktop owns the runtime's lifecycle: install the bundled
+            // runtime into its version folder, start the helper, supervise
+            // it (runtime_sup). An explicit NANOSB_RUNTIME_DIR is used as is.
+            let bundle = match &runtime_dir {
+                Some(runtime_mgr::RuntimeDir::Own(_)) => bundled_runtime(app.handle()),
+                _ => None,
+            };
+            let monitor = RuntimeMonitor::new(RuntimeCfg::from_env(
+                runtime_dir.as_ref().map(|d| d.path().to_path_buf()),
+            ))
+            .with_bundle(bundle);
             tauri::Manager::manage(app, monitor);
             commands::runtime::spawn_supervisor(app.handle())?;
+            commands::update::spawn_checker(app.handle())?;
             // settings.json values that fell back to built-ins.
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()
@@ -156,6 +174,11 @@ pub fn run() {
             commands::app::app_bootstrap,
             commands::app::startup_notices,
             commands::runtime::runtime_state,
+            commands::runtime::startup_get,
+            commands::runtime::startup_retry,
+            commands::update::update_get,
+            commands::update::update_check,
+            commands::update::update_restart,
             commands::runtime::runtime_restart,
             commands::runtime::runtime_repair,
             commands::runtime::runtime_info,
@@ -335,9 +358,12 @@ pub fn run() {
             }
             // Decision R1: stop the helper only if this app started it and
             // nothing else uses it (runtime_sup::RuntimeMonitor::quit).
-            // Any future updater restart (`AppHandle::restart`) exits without
-            // this event: it must call `commands::runtime::on_exit` first.
+            // The updater's restart (`AppHandle::restart`) exits without
+            // this event: `update_restart` calls `commands::runtime::on_exit`
+            // itself. A downloaded update is installed here when
+            // `updates.install_on_quit` is on.
             if matches!(event, tauri::RunEvent::Exit) {
+                commands::update::on_exit(app);
                 commands::runtime::on_exit(app);
             }
         });

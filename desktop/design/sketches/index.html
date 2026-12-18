@@ -422,6 +422,25 @@ td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display
 /* 16-grid stroke icons (desktop/src/components/icons.ts BAR_ICONS): 16 px; .s 12 px.
    .ib = icon-only action, 16 px glyph in a 28 px hit target (24 px in a 28 px header). */
 svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}svg.b.s{width:12px;height:12px;vertical-align:-1px}.ib{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--text-muted)}
+
+/* Startup screen (6b-6d): centred column over the body and status bar, kit nsb-step rows */
+.win.light{--bg-app:#faf9f7;--bg-surface:#ffffff;--bg-elevated:#f3f0ed;--bg-header:#ebe4dd;--bg-input:#ffffff;--bg-term:#ffffff;--accent:#e85555;--accent-rgb:232,85,85;--text:#1c1917;--text-subtle:#44403c;--text-muted:#78716c;--ok:#059669;--warn:#d97706;--err:#dc2626;--idle:#a8a29e;--border:rgba(28,25,23,.1);--border-subtle:rgba(28,25,23,.06);--border-focus:rgba(232,85,85,.55);color:var(--text)}
+.win.light .titlebar,.win.light .search,.win.light .proj{color:var(--text)}
+.startup-scr{grid-row:2/4;display:flex;justify-content:center;align-items:center;overflow:auto;padding:32px 24px;background:var(--bg-app)}
+.su{width:min(520px,100%);display:flex;flex-direction:column;gap:20px}
+.su-head{display:flex;gap:14px;align-items:center}.su-head h2{margin:0;font-size:17px;font-weight:600;color:var(--text)}.su-head .sub{color:var(--text-muted);font:12px/18px var(--mono);margin-top:2px}
+.su-steps{display:flex;flex-direction:column;gap:14px;padding:16px 18px;border:1px solid var(--border);border-radius:10px;background:var(--bg-surface)}
+.step{display:grid;grid-template-columns:16px minmax(0,1fr);column-gap:10px;font:13px/18px var(--sans);color:var(--text)}
+.step .ic{width:16px;height:18px;display:flex;align-items:center;color:var(--text-muted)}
+.step .ic svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.step .lb{font-weight:500}.step .dt{grid-column:2;color:var(--text-muted);font:12px/17px var(--mono);overflow-wrap:anywhere}
+.step .pbar{grid-column:2;height:4px;border-radius:2px;background:var(--border);overflow:hidden;margin:5px 0 2px}.step .pbar i{display:block;height:100%;background:var(--accent)}
+.step.done .ic{color:var(--ok)}.step.run .ic{color:var(--accent)}.step.warn .ic,.step.warn .dt{color:var(--warn)}.step.fail .ic,.step.fail .dt{color:var(--err)}
+.step.warn .dt,.step.fail .dt{font-family:var(--sans)}.step.wait .lb,.step.todo .lb{color:var(--text-muted)}
+.step .fix{grid-column:2;margin-top:6px;color:var(--text-subtle);font-size:12.5px}
+.su-cmd{grid-column:2;margin-top:6px;display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);padding:4px 4px 4px 10px;font:12px/20px var(--mono);color:var(--text)}.su-cmd code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap}.su-cmd .btn{padding:2px 8px;font-size:11.5px}
+.su-foot{display:flex;gap:8px;align-items:center}.su-foot .sp{flex:1}
+.su-log{margin:0;max-height:150px;overflow:auto;border:1px solid var(--border-subtle);border-radius:8px;background:var(--bg-term);padding:10px 12px;color:var(--text-muted);font:11.5px/17px var(--mono);white-space:pre-wrap}
 </style>
 </head>
 <body>
@@ -474,9 +493,14 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="mcp-edit">5o · Edit server</button>
   <button data-s="mcp-cat">5p · MCP catalogs</button>
   <button data-s="first">6 · First run</button>
+  <button data-s="start-first">6b · Startup: first launch</button>
+  <button data-s="start-update">6c · Startup: update (light)</button>
+  <button data-s="start-fail">6d · Startup: can't start</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
   <button data-s="rt-old">7c · Older runtime</button>
+  <button data-s="upd">7d · Update ready</button>
+  <button data-s="upd-deb">7e · Update notice (.deb, light)</button>
   <button data-s="arch">8 · Architecture</button>
 </nav>
 <p class="sk-note" id="note"></p>
@@ -2226,6 +2250,62 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
+<!-- 6b STARTUP · FIRST LAUNCH -->
+<section class="screen" id="start-first" data-note="The startup screen runs the runtime's install and checks in the open (docs/desktop.md, Runtime → Startup screen). It shows in place of the window's body and status bar (the toolbar stays) when this version's runtime folder is not installed yet (first launch, or an app update), when the runtime is not ready about 1 s after launch, or when a step failed; a normal launch that is ready within 1 s never shows it. Header: the app mark, the title (Setting up Nanosandbox / Updating Nanosandbox / Nanosandbox can't start yet) and a mono subtitle (Runtime 0.4.0 · first launch; Runtime 0.3.2 → 0.4.0 · 2 sandboxes keep running; Runtime 0.4.0 · macOS 15.2 · arm64). Five steps, kit nsb-step rows in one card: Check this computer, Install the runtime (bar + “Copying files · X MB of Y MB”; done: “Copied Y MB to ~/.nanosandbox/desktop/runtime/0.4.0”, or “Already installed”), Check runtime files, Start the runtime (“Answering on desktop/helper.sock”), Check your data (sandboxes, images, the nanosb command it shares data with; a CLI too old to share is an amber warning, never a failure). Icons: ring (to do), spinner (running), check (done), triangle (warning), x (failed), dash (waiting: a step above failed). A failed step says why in plain words, what to do under it, and the exact command in a mono box with Copy; the steps after it say “Waiting for the step above”. Actions while running: Show details only. On failure: Check again (filled), Repair installation when the runtime files are broken (asks first, as in 7b), Quit, Show details. Show details opens a read-only log of what was done. When every step passes the title becomes Ready for a moment, then the screen fades (120 ms opacity under reduced motion) to the workspace. Dark and light: 6c is drawn in the light theme.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="startup-scr" role="status"><div class="su">
+    <header class="su-head"><img src="../logo.svg" alt="" width="40" height="40"><div><h2>Setting up Nanosandbox</h2><div class="sub">Runtime 0.4.0 · first launch</div></div></header>
+    <div class="su-steps" role="list">
+      <div class="step done" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="lb">Check this computer</span><span class="dt">macOS 15.2 · arm64 · Hypervisor.framework available</span></div>
+      <div class="step run" role="listitem"><span class="ic"><svg class="b"><use href="#b-spin"/></svg></span><span class="lb">Install the runtime</span><span class="dt">Copying files · 40 MB of 92 MB</span><span class="pbar"><i style="width:43%"></i></span></div>
+      <div class="step todo" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></span><span class="lb">Check runtime files</span></div>
+      <div class="step todo" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></span><span class="lb">Start the runtime</span></div>
+      <div class="step todo" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></span><span class="lb">Check your data</span></div>
+    </div>
+    <div class="su-foot"><span class="sp"></span><span class="btn text">Show details</span></div>
+  </div></div>
+</div>
+</section>
+
+<!-- 6c STARTUP · UPDATE (light) -->
+<section class="screen" id="start-update" data-note="The startup screen runs the runtime's install and checks in the open (docs/desktop.md, Runtime → Startup screen). It shows in place of the window's body and status bar (the toolbar stays) when this version's runtime folder is not installed yet (first launch, or an app update), when the runtime is not ready about 1 s after launch, or when a step failed; a normal launch that is ready within 1 s never shows it. Header: the app mark, the title (Setting up Nanosandbox / Updating Nanosandbox / Nanosandbox can't start yet) and a mono subtitle (Runtime 0.4.0 · first launch; Runtime 0.3.2 → 0.4.0 · 2 sandboxes keep running; Runtime 0.4.0 · macOS 15.2 · arm64). Five steps, kit nsb-step rows in one card: Check this computer, Install the runtime (bar + “Copying files · X MB of Y MB”; done: “Copied Y MB to ~/.nanosandbox/desktop/runtime/0.4.0”, or “Already installed”), Check runtime files, Start the runtime (“Answering on desktop/helper.sock”), Check your data (sandboxes, images, the nanosb command it shares data with; a CLI too old to share is an amber warning, never a failure). Icons: ring (to do), spinner (running), check (done), triangle (warning), x (failed), dash (waiting: a step above failed). A failed step says why in plain words, what to do under it, and the exact command in a mono box with Copy; the steps after it say “Waiting for the step above”. Actions while running: Show details only. On failure: Check again (filled), Repair installation when the runtime files are broken (asks first, as in 7b), Quit, Show details. Show details opens a read-only log of what was done. When every step passes the title becomes Ready for a moment, then the screen fades (120 ms opacity under reduced motion) to the workspace. Dark and light: 6c is drawn in the light theme.">
+<div class="win light" data-rail="ws">
+  <div slot="title"></div>
+  <div class="startup-scr" role="status"><div class="su">
+    <header class="su-head"><img src="../logo.svg" alt="" width="40" height="40"><div><h2>Updating Nanosandbox</h2><div class="sub">Runtime 0.3.2 → 0.4.0 · 2 sandboxes keep running</div></div></header>
+    <div class="su-steps" role="list">
+      <div class="step done" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="lb">Check this computer</span><span class="dt">macOS 15.2 · arm64 · Hypervisor.framework available</span></div>
+      <div class="step done" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="lb">Install the runtime</span><span class="dt">Copied 92 MB to ~/.nanosandbox/desktop/runtime/0.4.0</span></div>
+      <div class="step done" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7"/></svg></span><span class="lb">Check runtime files</span><span class="dt">Firmware, network helper, guest agent and signature are in place</span></div>
+      <div class="step run" role="listitem"><span class="ic"><svg class="b"><use href="#b-spin"/></svg></span><span class="lb">Start the runtime</span><span class="dt">Starting the runtime…</span></div>
+      <div class="step todo" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg></span><span class="lb">Check your data</span></div>
+    </div>
+    <div class="su-foot"><span class="sp"></span><span class="btn text">Show details</span></div>
+  </div></div>
+</div>
+</section>
+
+<!-- 6d STARTUP · CAN'T START (details open) -->
+<section class="screen" id="start-fail" data-note="The startup screen runs the runtime's install and checks in the open (docs/desktop.md, Runtime → Startup screen). It shows in place of the window's body and status bar (the toolbar stays) when this version's runtime folder is not installed yet (first launch, or an app update), when the runtime is not ready about 1 s after launch, or when a step failed; a normal launch that is ready within 1 s never shows it. Header: the app mark, the title (Setting up Nanosandbox / Updating Nanosandbox / Nanosandbox can't start yet) and a mono subtitle (Runtime 0.4.0 · first launch; Runtime 0.3.2 → 0.4.0 · 2 sandboxes keep running; Runtime 0.4.0 · macOS 15.2 · arm64). Five steps, kit nsb-step rows in one card: Check this computer, Install the runtime (bar + “Copying files · X MB of Y MB”; done: “Copied Y MB to ~/.nanosandbox/desktop/runtime/0.4.0”, or “Already installed”), Check runtime files, Start the runtime (“Answering on desktop/helper.sock”), Check your data (sandboxes, images, the nanosb command it shares data with; a CLI too old to share is an amber warning, never a failure). Icons: ring (to do), spinner (running), check (done), triangle (warning), x (failed), dash (waiting: a step above failed). A failed step says why in plain words, what to do under it, and the exact command in a mono box with Copy; the steps after it say “Waiting for the step above”. Actions while running: Show details only. On failure: Check again (filled), Repair installation when the runtime files are broken (asks first, as in 7b), Quit, Show details. Show details opens a read-only log of what was done. When every step passes the title becomes Ready for a moment, then the screen fades (120 ms opacity under reduced motion) to the workspace. Dark and light: 6c is drawn in the light theme.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="startup-scr" role="status"><div class="su">
+    <header class="su-head"><img src="../logo.svg" alt="" width="40" height="40"><div><h2>Nanosandbox can't start yet</h2><div class="sub">Runtime 0.4.0 · Linux 6.8.0 · x86_64</div></div></header>
+    <div class="su-steps" role="list">
+      <div class="step fail" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg></span><span class="lb">Check this computer</span><span class="dt">You cannot read and write /dev/kvm, so sandboxes cannot start.</span><span class="fix">Add yourself to the kvm group with this command, then log out and back in.</span><span class="su-cmd"><code>sudo usermod -aG kvm $USER</code><span class="btn"><svg class="b"><use href="#b-copy"/></svg>Copy</span></span></div>
+      <div class="step wait" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 8h7"/></svg></span><span class="lb">Install the runtime</span><span class="dt">Waiting for the step above</span></div>
+      <div class="step wait" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 8h7"/></svg></span><span class="lb">Check runtime files</span><span class="dt">Waiting for the step above</span></div>
+      <div class="step wait" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 8h7"/></svg></span><span class="lb">Start the runtime</span><span class="dt">Waiting for the step above</span></div>
+      <div class="step wait" role="listitem"><span class="ic"><svg viewBox="0 0 16 16"><path d="M4.5 8h7"/></svg></span><span class="lb">Check your data</span><span class="dt">Waiting for the step above</span></div>
+    </div>
+    <div class="su-foot"><span class="btn primary">Check again</span><span class="btn">Quit</span><span class="sp"></span><span class="btn text">Hide details</span></div>
+    <pre class="su-log">  0.0 s  Checking this computer
+  0.1 s  Check this computer failed: You cannot read and write /dev/kvm, so sandboxes cannot start.</pre>
+  </div></div>
+</div>
+</section>
+
 <!-- 6 FIRST RUN -->
 <section class="screen" id="first" data-note="Cold start: the app finds or launches nanosb-runtime (bundled as a sidecar), shakes hands over helper.sock and checks capabilities. Empty workspace offers recent projects (from the old branch's launcher idea) and the two entry points; runtime details (version, socket, capabilities) live in Settings → Runtime &amp; storage, not here.">
 <div class="win" data-rail="ws">
@@ -2318,14 +2398,15 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       </div>
 
       <div class="content" data-sec="storage">
-        <div><h2 class="h2">Runtime &amp; storage</h2><div class="sub">The shared runtime helper and what Nanosandbox keeps on disk.</div></div>
+        <div><h2 class="h2">Runtime &amp; storage</h2><div class="sub">The app’s runtime helper and what Nanosandbox keeps on disk.</div></div>
         <div class="card">
-          <h4>Runtime</h4><p class="hint">One helper serves every front end on this NANOSB_HOME (CLI, TUI, SDKs, this app). On quit the app stops it only if it started it, no sandbox runs and nothing else is connected.</p>
+          <h4>Runtime</h4><p class="hint">The app runs its own helper from its own runtime folder; sandboxes and images on this NANOSB_HOME are shared with the CLI and TUI. On quit the app stops it only if it started it, no sandbox runs and nothing else is connected.</p>
           <div class="row"><label>State</label><span><span class="dot"></span> Running</span></div>
           <div class="row"><label>Version</label><span>0.3.0 · protocol 1.0.0</span></div>
-          <div class="row"><label>Source</label><span>Started by the app (bundled)</span></div>
+          <div class="row"><label>Source</label><span>Started by the app (its own runtime)</span></div>
+          <div class="row"><label>Runtime folder</label><span class="mono">~/.nanosandbox/desktop/runtime/0.3.0 · v0.3.0</span></div>
           <div class="row"><label>Last restart</label><span>14:02 · 2h ago</span></div>
-          <div class="row"><label>Helper socket</label><span class="mono">~/.nanosandbox/helper.sock</span></div>
+          <div class="row"><label>Helper socket</label><span class="mono">~/.nanosandbox/desktop/helper.sock</span></div>
           <div class="row"><div class="lab"><label>Controls</label><span class="help">Sandboxes keep running; their terminals reconnect.</span></div><span><span class="btn sm">Restart runtime</span><span class="btn sm">Repair installation</span><span class="btn sm">Open helper log</span></span></div>
           <div class="row"><label>NANOSB_HOME</label><span><span class="mono">~/.nanosandbox</span> <span class="btn sm ghost">Reveal</span></span></div>
         </div>
@@ -2384,6 +2465,12 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.3.0</div></div>
         </div>
         <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox is up to date</label><span class="help">Checked 2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Install when I quit</label><span class="help">A downloaded update is installed when the app quits, so the next start runs it</span></div><span><span class="tog"></span></span></div>
+        </div>
+        <div class="card">
           <div class="row"><label>App version</label><span>0.3.0</span></div>
           <div class="row"><label>Runtime</label><span>0.3.0 · protocol 1.0.0</span></div>
           <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
@@ -2397,8 +2484,97 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
+<!-- 7d UPDATE READY -->
+<section class="screen" id="upd" data-note="In-app updates (docs/desktop.md, Runtime → Updates; plan docs/plans/2026-12-16-desktop-and-runtime-updates.md). The app checks the update manifest at launch, once the startup screen is through, and every 12 hours while Check for updates automatically is on (default on); Check now checks at once. On the macOS app and the Linux AppImage a new version downloads in the background (the Updates row shows “Downloading 0.4.1 · 38 MB of 96 MB” with a bar) and its signature is checked; then the app tells you once with a notification (info, stays until dismissed: “Nanosandbox 0.4.1 is ready”, “Running sandboxes keep running.”, Restart to update) and Settings → About → Updates shows the version with Restart to update (filled) and What’s new (opens the release notes in the browser). Nothing restarts on its own; with Install when I quit on, a downloaded update is installed when the app quits. Restart to update keeps sandboxes running (their terminals reconnect) and the new version’s startup screen shows “Updating Nanosandbox” (6c). Other rows of the Updates card: Checking… (spinner), Nanosandbox is up to date · Checked 2 minutes ago, Could not check for updates · the reason (warning text, Check now again), and Updates are off · why (a build without the update key or a development build; the switches are hidden). The status bar shows nothing for updates.">
+<div class="win" data-rail="set">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="setA">
+      <nav>
+        <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
+        <div class="sgrp">Sandboxes</div>
+        <a><svg><use href="#i-box"/></svg>Sandboxes</a>
+        <a><svg><use href="#i-key"/></svg>Provider keys</a>
+        <div class="sgrp">System</div>
+        <a><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
+        <a><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
+        <a><svg><use href="#i-keyboard"/></svg>Keyboard shortcuts</a>
+        <div class="sgrp">App</div>
+        <a class="on"><svg><use href="#i-info"/></svg>About</a>
+      </nav>
+      <div class="content" style="display:flex">
+        <div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
+        <div class="card" style="display:flex;gap:14px;align-items:center">
+          <img src="../logo.svg" alt="Nanosandbox" width="48" height="48">
+          <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.4.0</div></div>
+        </div>
+        <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox 0.4.1 is ready</label><span class="help">Downloaded and checked. Running sandboxes keep running. <a class="link">What’s new</a></span></div><span><span class="btn primary">Restart to update</span></span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Install when I quit</label><span class="help">A downloaded update is installed when the app quits, so the next start runs it</span></div><span><span class="tog"></span></span></div>
+          <div class="row"><div class="lab"><label>Last checked</label><span class="help">2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+        </div>
+        <div class="card">
+          <div class="row"><label>App version</label><span>0.4.0</span></div>
+          <div class="row"><label>Runtime</label><span>0.4.0 · protocol 1.1.0</span></div>
+          <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+  <div slot="status"></div>
+  <div class="toaster">
+    <div class="tst"><svg class="b"><use href="#b-info"/></svg><div><b>Nanosandbox 0.4.1 is ready</b><div class="m">Running sandboxes keep running.</div><div class="a"><span class="btn sm primary">Restart to update</span></div></div><svg class="b x"><use href="#b-x"/></svg></div>
+  </div>
+</div>
+</section>
+
+<!-- 7e UPDATE NOTICE (.deb, light) -->
+<section class="screen" id="upd-deb" data-note="An install the app cannot replace itself — the Linux .deb, or an app in a folder you cannot write — only learns that a new version exists: the notification and the Updates row say “Nanosandbox 0.4.1 is available” with the command that installs it in a mono box with Copy (install-desktop.sh, which verifies the download). No download and no Install when I quit row. Drawn in the light theme.">
+<div class="win light" data-rail="set">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="setA">
+      <nav>
+        <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
+        <div class="sgrp">Sandboxes</div>
+        <a><svg><use href="#i-box"/></svg>Sandboxes</a>
+        <a><svg><use href="#i-key"/></svg>Provider keys</a>
+        <div class="sgrp">System</div>
+        <a><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
+        <a><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
+        <a><svg><use href="#i-keyboard"/></svg>Keyboard shortcuts</a>
+        <div class="sgrp">App</div>
+        <a class="on"><svg><use href="#i-info"/></svg>About</a>
+      </nav>
+      <div class="content" style="display:flex">
+        <div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
+        <div class="card" style="display:flex;gap:14px;align-items:center">
+          <img src="../logo.svg" alt="Nanosandbox" width="48" height="48">
+          <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.4.0</div></div>
+        </div>
+        <div class="card">
+          <h4>Updates</h4>
+          <div class="row"><div class="lab"><label>Nanosandbox 0.4.1 is available</label><span class="help">This install can’t update itself. Run this command to install it: <a class="link">What’s new</a></span></div><span></span></div>
+          <div class="su-cmd" style="margin:0 0 8px"><code>curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.sh | NANOSB_DESKTOP_FORMAT=deb bash</code><span class="btn"><svg class="b"><use href="#b-copy"/></svg>Copy</span></div>
+          <div class="row"><div class="lab"><label>Check for updates automatically</label><span class="help">At launch and every 12 hours</span></div><span><span class="tog on"></span></span></div>
+          <div class="row"><div class="lab"><label>Last checked</label><span class="help">2 minutes ago</span></div><span><span class="btn">Check now</span></span></div>
+        </div>
+        <div class="card">
+          <div class="row"><label>App version</label><span>0.4.0</span></div>
+          <div class="row"><label>Runtime</label><span>0.4.0 · protocol 1.1.0</span></div>
+          <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <!-- 7b RUNTIME NEEDS ATTENTION -->
-<section class="screen" id="rt-attn" data-note="The desktop owns the runtime (docs/desktop.md, Runtime). When the helper stops, the app restarts it by itself (status chip “Restarting”, then a “Runtime restarted” toast). After 3 failed attempts — or at once for what only you can fix — a red banner under the title bar: “Runtime needs attention:” and the reason in one line, Details with the helper’s own last log line and paths, and Restart runtime, Repair installation, Open helper log (kit nsb-button ghost sm). Never “restart the app”. Repair always asks first (the kit nsb-dialog): it puts back the bundled runtime files, then restarts; when it replaces a newer installed runtime it says so (“This replaces runtime v0.5.0 with the app’s v0.3.1.”). Sandboxes keep running; their terminals and log views reconnect.">
+<section class="screen" id="rt-attn" data-note="The desktop owns the runtime (docs/desktop.md, Runtime). When the helper stops, the app restarts it by itself (status chip “Restarting”, then a “Runtime restarted” toast). After 3 failed attempts — or at once for what only you can fix — a red banner under the title bar: “Runtime needs attention:” and the reason in one line, Details with the helper’s own last log line and paths, and Restart runtime, Repair installation, Open helper log (kit nsb-button ghost sm). Never “restart the app”. Repair always asks first (the kit nsb-dialog): it copies the bundled runtime into the app’s own runtime folder again, then restarts. Sandboxes keep running; their terminals and log views reconnect.">
 <div class="win has-banner" data-rail="sb" data-rt="attn">
   <div slot="title"></div>
   <div class="rtbanner err" role="alert"><span class="msg">Runtime needs attention: Runtime helper exited: the hypervisor is busy.</span><span class="det">▾ Details</span>
@@ -2417,7 +2593,7 @@ Helper log: Error: hv_vm_create failed (Hypervisor.framework busy)</pre></div>
   </div>
   <div class="scrim dlg-scrim"><div class="dlg confirm">
     <header><h3>Repair the installation?</h3></header>
-    <div class="bd">This replaces runtime v0.5.0 with the app’s v0.3.1. Puts back the runtime files bundled with this app in NANOSB_HOME, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.</div>
+    <div class="bd">Copies the runtime bundled with this app into its own runtime folder again, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.</div>
     <footer><span class="btn">Cancel</span><span class="btn primary">Repair installation</span></footer>
   </div></div>
   <div slot="status"></div>
@@ -2521,8 +2697,9 @@ document.querySelectorAll('.win').forEach(w=>{
   w.querySelector('[slot=title]').replaceWith(tpl('tpl-title'));
   if(w.dataset.os==='windows'){ const t=w.querySelector('.titlebar'); t.querySelector('.lights').remove(); const c=document.createElement('div'); c.className='caps'; c.innerHTML='<span title="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span title="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9"/></svg></span><span class="x" title="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span>'; t.appendChild(c); }
   const r = tpl('tpl-rail'); r.querySelectorAll('a').forEach(a=>{ if(a.dataset.k===w.dataset.rail) a.classList.add('on'); });
-  w.querySelector('[slot=rail]').replaceWith(r);
-  w.querySelector('[slot=status]').replaceWith(tpl('tpl-status'));
+  // The startup screen (6b-6d) covers the rail, body and status bar.
+  w.querySelector('[slot=rail]')?.replaceWith(r);
+  w.querySelector('[slot=status]')?.replaceWith(tpl('tpl-status'));
   if(w.dataset.rt==='attn'){ const c=w.querySelector('.status .rt'); c.classList.add('attn'); c.innerHTML='<span class="dot e"></span>Needs attention'; }
 });
 // Settings sub-navigation (screen 7)

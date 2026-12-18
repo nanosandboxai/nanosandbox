@@ -1,5 +1,6 @@
 pub mod agent_env;
 pub mod deploy;
+pub mod doctor;
 pub mod gitcmd;
 pub mod helper;
 pub mod images;

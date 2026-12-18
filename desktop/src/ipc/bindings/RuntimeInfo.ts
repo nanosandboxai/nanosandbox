@@ -29,6 +29,15 @@ helper_log: string,
  */
 can_repair: boolean, 
 /**
+ * The app's runtime folder (`$NANOSB_HOME/desktop/runtime/<version>`,
+ * or `NANOSB_RUNTIME_DIR`); `None` in a dev build without a bundle.
+ */
+runtime_dir: string | null, 
+/**
+ * `<runtime_dir>/bin/nanosb-runtime --version`, if it reports one.
+ */
+runtime_dir_version: string | null, 
+/**
  * Sandboxes running on this `$NANOSB_HOME` (a restart keeps them; their
  * terminals and log views reconnect).
  */
@@ -39,12 +48,4 @@ running_sandboxes: number,
  * `lsof` gave no answer). Up to [`CLIENTS_CACHE`] old unless asked
  * for fresh.
  */
-other_clients: number | null, 
-/**
- * `$NANOSB_HOME/bin/nanosb-runtime --version`, if it reports one.
- */
-installed_version: string | null, 
-/**
- * The runtime bundled with the app, if this build has one and it reports a version.
- */
-bundled_version: string | null, };
+other_clients: number | null, };

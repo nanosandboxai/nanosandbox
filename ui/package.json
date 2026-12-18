@@ -35,6 +35,7 @@
     "./toast": "./src/toast.ts",
     "./banner": "./src/banner.ts",
     "./progress": "./src/progress.ts",
+    "./step": "./src/step.ts",
     "./skeleton": "./src/skeleton.ts",
     "./sparkline": "./src/sparkline.ts",
     "./dialog": "./src/dialog.ts",

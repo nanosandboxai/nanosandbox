@@ -12,15 +12,18 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`
-/// when `NANOSB_HOME` is an install root (absolute, existing:
-/// `runtime_config::install_root`, the rule `libkrunfw` follows too), then
-/// `~/.nanosandbox/guest-bin` (on Windows `%USERPROFILE%\.nanosandbox\guest-bin`).
-/// A `NANOSB_HOME` that is not an install root is ignored on every OS.
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<NANOSB_RUNTIME_DIR>/guest-bin`
+/// (an installation with its own files, `runtime_config::RUNTIME_DIR_ENV`),
+/// then `$NANOSB_HOME/guest-bin` when `NANOSB_HOME` is an install root
+/// (absolute, existing: `runtime_config::install_root`, the rule `libkrunfw`
+/// follows too), then `~/.nanosandbox/guest-bin` (on Windows
+/// `%USERPROFILE%\.nanosandbox\guest-bin`). A `NANOSB_HOME` that is not an
+/// install root is ignored on every OS.
 #[cfg(unix)]
 pub fn guest_bin_dir() -> PathBuf {
-    guest_bin_dir_for(
+    guest_bin_dir_in(
         std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        runtime_config::runtime_dir().as_deref(),
         std::env::var_os("NANOSB_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )
@@ -31,13 +34,27 @@ pub fn guest_bin_dir() -> PathBuf {
 /// ([`nanosb_platform::sys::user_home`]) in place of `$HOME`.
 #[cfg(windows)]
 pub fn guest_bin_dir() -> PathBuf {
-    guest_bin_dir_for(
+    guest_bin_dir_in(
         std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        runtime_config::runtime_dir().as_deref(),
         std::env::var_os("NANOSB_HOME").as_deref(),
         Some(nanosb_platform::sys::user_home().as_os_str()),
     )
 }
 
+/// [`guest_bin_dir`] for explicit values: `NANOSB_GUEST_BIN_DIR`, then
+/// `<runtime_dir>/guest-bin`, then [`guest_bin_dir_for`]'s rules.
+pub fn guest_bin_dir_in(
+    guest_bin: Option<&std::ffi::OsStr>,
+    runtime_dir: Option<&Path>,
+    nanosb_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    match (guest_bin, runtime_dir) {
+        (None, Some(dir)) => dir.join("guest-bin"),
+        _ => guest_bin_dir_for(guest_bin, nanosb_home, home),
+    }
+}
 /// [`guest_bin_dir`] for explicit `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` and
 /// `HOME` values.
 pub fn guest_bin_dir_for(
@@ -64,8 +81,10 @@ pub fn guest_bin_dir_for(
 /// alias): the Windows release zip ships the x86_64 musl agent as
 /// `bin\exec-agent` next to `nanosb.exe`, `krun.dll` and `krun-init`, and the
 /// installer copies `bin\` as is, so a normal install needs no `guest-bin`.
-/// Then `%NANOSB_HOME%\bin\exec-agent`: the runtime the desktop app installs
-/// there, whose executable (`nanosb-desktop.exe`) lives in another folder.
+/// Then `<NANOSB_RUNTIME_DIR>\bin\exec-agent`: the desktop app's runtime
+/// folder (`desktop\runtime\<version>`, every file in `bin\`), for the
+/// app's own process (`nanosb-desktop.exe` lives in another folder). Then
+/// `%NANOSB_HOME%\bin\exec-agent` (the CLI installation's `bin\`).
 pub fn exec_agent_candidates() -> Vec<PathBuf> {
     #[allow(unused_mut)]
     let mut c = vec![guest_bin_dir().join("exec-agent")];
@@ -83,6 +102,9 @@ pub fn exec_agent_candidates() -> Vec<PathBuf> {
                     add(dir.join("exec-agent"));
                 }
             }
+        }
+        if let Some(dir) = runtime_config::runtime_dir() {
+            add(dir.join("bin").join("exec-agent"));
         }
         add(nanosb_platform::sys::nanosb_home()
             .join("bin")
@@ -704,6 +726,31 @@ pub fn wait_for_exec_channel_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_bin_follows_the_runtime_dir_unless_set_explicitly() {
+        use std::ffi::OsStr;
+        let rt = Path::new("/app/runtime/0.4.0");
+        assert_eq!(
+            guest_bin_dir_in(
+                None,
+                Some(rt),
+                Some(OsStr::new("/n")),
+                Some(OsStr::new("/h"))
+            ),
+            rt.join("guest-bin")
+        );
+        // NANOSB_GUEST_BIN_DIR still wins.
+        assert_eq!(
+            guest_bin_dir_in(Some(OsStr::new("/g")), Some(rt), None, None),
+            PathBuf::from("/g")
+        );
+        // Without a runtime dir: unchanged.
+        assert_eq!(
+            guest_bin_dir_in(None, None, None, Some(OsStr::new("/h"))),
+            guest_bin_dir_for(None, None, Some(OsStr::new("/h")))
+        );
+    }
 
     use crate::supervisor::client::SupervisorClient;
     use crate::supervisor::{SandboxState, StartFailure, SupervisorState};

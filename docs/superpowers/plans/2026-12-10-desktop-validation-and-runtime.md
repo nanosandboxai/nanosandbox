@@ -55,6 +55,7 @@ or cannot be reached. Retry, or restart the app.' does not happen."
 ## Part B — The desktop owns the runtime's lifecycle
 
 **B.1 Install and update (first launch and every launch)**
+> **Superseded (2026-12-15):** the desktop no longer installs into `$NANOSB_HOME/{bin,libs,guest-bin}` with `.prev` copies; it installs into its own `$NANOSB_HOME/desktop/runtime/<version>/` (see `docs/desktop.md`, Runtime, and `docs/plans/2026-12-15-install-and-runtime-management.md`, Phase 0).
 - The app bundle is the source of truth for the desktop: on launch, `bundled.rs` compares versions and **installs or updates** the runtime files in `$NANOSB_HOME` when the bundled runtime is newer (atomic replace, old files kept as `.prev` until the new helper answers; never while a sandbox is using them — then it waits and says so). An installed runtime that is **newer** than the bundle still wins.
 - Pre-flight checks before starting anything, each with a plain fix: helper codesigned with the hypervisor entitlement (re-sign ad hoc, like the SDK provisioner), `libkrunfw` present and loadable, `gvproxy` executable, socket path length (existing), free disk.
 

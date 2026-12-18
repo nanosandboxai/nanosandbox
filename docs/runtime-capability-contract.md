@@ -99,7 +99,24 @@ a sandbox to be created or run. See §3 for how the verbs behave then.
   socket. It removes the socket file and rebinds only when the file is stale,
   meaning nothing is accepting on it. Front ends that start the helper on demand,
   such as the desktop app, also serialize their start-up through an exclusive
-  `flock` on `$NANOSB_HOME/helper.spawn.lock`.
+  `flock` on a spawn lock beside their socket (the desktop app's own socket
+  and lock are `$NANOSB_HOME/desktop/helper.sock` and
+  `$NANOSB_HOME/desktop/helper.spawn.lock`).
+- **`NANOSB_RUNTIME_DIR`** (optional, additive): a folder holding a complete
+  runtime (`bin/gvproxy`, `libs/libkrunfw*` and the
+  `libkrunfw.docker-netfilter` marker, `guest-bin/exec-agent`). When it names
+  an existing absolute folder, the helper and every supervisor use only those
+  files: gvproxy is not looked up on `PATH`, the firmware folder (also the
+  macOS Seatbelt allow-list and the Linux `LD_LIBRARY_PATH`) is `<dir>/libs`,
+  and the exec agent comes from `<dir>/guest-bin` unless
+  `NANOSB_GUEST_BIN_DIR` is set. On Windows the runtime keeps every support
+  file (`krun.dll`, `libkrunfw.dll`, `krun-init`, `gvproxy.exe`, the marker,
+  `exec-agent`) in `<dir>\bin`, its WHP support folder unless
+  `NANOSB_DEPS_DIR` is set. Supervisors inherit it from the process that
+  starts them. The desktop app sets it to its own runtime folder so it never
+  uses another installation's files. Unset (the CLI, the cloud node agent and
+  the containerd shim), every lookup is unchanged: no impact on those front
+  doors.
 - The **supervisor** for a sandbox is a separate process; control flows over
   `$NANOSB_HOME/<sandbox>/control.sock` (see `supervisor::client`).
 

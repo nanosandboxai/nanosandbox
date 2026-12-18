@@ -79,10 +79,19 @@ repository secrets:
 Without them the release is ad-hoc signed and not notarized, and the workflow
 says so.
 
+The release also carries the desktop installer scripts `install-desktop.sh`
+and `uninstall-desktop.sh` and the Linux menu icon
+`nanosandbox-desktop-icon.png`, all listed in `checksums-desktop.sha256`.
+
+A maintainer can exercise every build job, the desktop ones included, without
+publishing: run the Release workflow by hand with `dry_run` set
+(`gh workflow run release.yml --ref <branch> -f dry_run=true`, optionally
+`-f version=X.Y.Z`); the installers stay as the run's artifacts.
+
 ## Size budgets
 
 | Artifact | Budget | Measured (0.3.0) |
 |---|---|---|
-| App binary | ≤ 15 MB (Windows ≤ 22 MB) | 13.2 MiB macOS arm64, 19.5 MiB Windows x64 |
+| App binary | ≤ 25 MB (Windows ≤ 22 MB) | 13.2 MiB macOS arm64 (`desktop-release`; 19.5 MiB with `release`), Linux 21.8 MiB (`release`), 19.5 MiB Windows x64 |
 | `.dmg` incl. runtime | ≤ 40 MB | 26.1 MiB |
 | Windows `-setup.exe` incl. runtime | ≤ 40 MB | 21.7 MiB |

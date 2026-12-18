@@ -61,6 +61,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-toast` / `toast()` | Telling the user something finished or failed, out of the way (bottom right); tones success / info / warning (amber bar, triangle) / error. |
 | `nsb-banner` | A problem with the app itself (runtime down, old runtime), under the title bar. |
 | `nsb-progress` | Work under way: linear or circular, determinate when we know. |
+| `nsb-step` | One row of a step list (the startup screen): status icon (pending, running spinner, done, warning, failed, skipped), label, one line of detail, a bar with `value`; slotted fix under it. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
 | `nsb-sparkline` | The last minutes of a metric inside a stat cell: 18 px line + soft fill, no axes, scaled to `max` (default the largest value), never animated; `label` names it, the number stays as text beside it. |
 | `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`). |

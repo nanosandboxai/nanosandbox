@@ -7,6 +7,7 @@ import type { SandboxDefaults } from "./SandboxDefaults";
 import type { SecretSettings } from "./SecretSettings";
 import type { SkillSettings } from "./SkillSettings";
 import type { TerminalSettings } from "./TerminalSettings";
+import type { UpdateSettings } from "./UpdateSettings";
 
 /**
  * `settings.json`. Never holds a secret.
@@ -31,6 +32,10 @@ skills: SkillSettings,
  * values are in the secret store).
  */
 mcp: McpSettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
+/**
+ * In-app updates: automatic checks, install on quit.
+ */
+updates: UpdateSettings, 
 /**
  * Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
  * binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`

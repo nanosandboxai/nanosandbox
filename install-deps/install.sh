@@ -14,14 +14,18 @@
 #
 # Environment variables:
 #   DEPS_VERSION  - Version to install (default: latest)
-#   NANOSANDBOX_HOME - Base directory (default: ~/.nanosandbox)
+#   NANOSB_HOME      - Base directory (default: ~/.nanosandbox; NANOSANDBOX_HOME
+#                      is still accepted)
 
 set -euo pipefail
 
 # ─── Configuration ───────────────────────────────────────────────────────────
 
 GITHUB_REPO="nanosandboxai/nanosandbox"
-NANOSANDBOX_HOME="${NANOSANDBOX_HOME:-$HOME/.nanosandbox}"
+# NANOSB_HOME is the name every nanosb component reads; NANOSANDBOX_HOME is
+# still accepted (older docs and scripts).
+NANOSANDBOX_HOME="${NANOSB_HOME:-${NANOSANDBOX_HOME:-$HOME/.nanosandbox}}"
+export NANOSB_HOME="$NANOSANDBOX_HOME"
 LIB_DIR="${NANOSANDBOX_HOME}/libs"
 BIN_DIR="${NANOSANDBOX_HOME}/bin"
 
@@ -120,11 +124,14 @@ resolve_version() {
     # Try /releases/latest (stable + flagged-as-latest)
     resp="$(curl -fsSL -H "$hdr" "${api}/releases/latest" 2>&1)" || resp=""
     tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n1)"
+    # An SDK release marked as latest is not a product release.
+    case "$tag" in sdk-*) tag="" ;; esac
 
-    # Fall back to first entry in /releases (prerelease-only repos)
+    # Fall back to the newest product release in /releases (prerelease-only
+    # repos). SDK releases (`sdk-v*`) have no runtime assets: skip them.
     if [ -z "$tag" ]; then
-        resp="$(curl -fsSL -H "$hdr" "${api}/releases?per_page=1" 2>&1)" || resp=""
-        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n1)"
+        resp="$(curl -fsSL -H "$hdr" "${api}/releases?per_page=30" 2>&1)" || resp=""
+        tag="$(printf '%s\n' "$resp" | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | grep -v '^sdk-' | head -n1)"
     fi
 
     if [ -z "$tag" ]; then

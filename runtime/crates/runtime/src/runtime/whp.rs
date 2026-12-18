@@ -70,13 +70,28 @@ pub struct WhpRuntime {
 }
 
 /// Directory of krun.dll, libkrunfw.dll, krun-init and gvproxy.exe:
-/// `NANOSB_DEPS_DIR`, else the directory of this executable (the installed
-/// layout keeps everything in `<NANOSB_HOME>\bin`).
+/// `NANOSB_DEPS_DIR`, else `<NANOSB_RUNTIME_DIR>\bin` (an installation with
+/// its own files, `runtime_config::RUNTIME_DIR_ENV`: the desktop app's
+/// version folder keeps every file in `bin\`), else the directory of this
+/// executable (the CLI's installed layout keeps everything in
+/// `<NANOSB_HOME>\bin`).
 fn deps_dir(exe: &Path) -> PathBuf {
-    std::env::var_os("NANOSB_DEPS_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default())
+    deps_dir_in(
+        std::env::var_os("NANOSB_DEPS_DIR").as_deref(),
+        crate::config::runtime_dir().as_deref(),
+        exe,
+    )
+}
+
+/// [`deps_dir`] for explicit values.
+fn deps_dir_in(deps: Option<&std::ffi::OsStr>, runtime_dir: Option<&Path>, exe: &Path) -> PathBuf {
+    if let Some(d) = deps.filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    if let Some(dir) = runtime_dir {
+        return dir.join("bin");
+    }
+    exe.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 /// The support files directory of this process: [`deps_dir`] of the running
@@ -1133,6 +1148,27 @@ impl super::VmDriver for WhpRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `NANOSB_DEPS_DIR` wins, then the runtime folder's `bin\` (the
+    /// desktop app's version folder), then the executable's own folder.
+    #[test]
+    fn the_support_folder_follows_the_runtime_folder() {
+        let exe = Path::new(r"C:\Program Files\nanosb\bin\nanosb.exe");
+        let rt = Path::new(r"C:\h\desktop\runtime\0.4.0");
+        assert_eq!(
+            deps_dir_in(None, None, exe),
+            PathBuf::from(r"C:\Program Files\nanosb\bin")
+        );
+        assert_eq!(deps_dir_in(None, Some(rt), exe), rt.join("bin"));
+        assert_eq!(
+            deps_dir_in(Some(std::ffi::OsStr::new(r"C:\deps")), Some(rt), exe),
+            PathBuf::from(r"C:\deps")
+        );
+        assert_eq!(
+            deps_dir_in(Some(std::ffi::OsStr::new("")), Some(rt), exe),
+            rt.join("bin")
+        );
+    }
 
     /// A start during a swap waits for it and then reads the new set.
     #[test]

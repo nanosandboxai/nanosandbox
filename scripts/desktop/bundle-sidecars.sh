@@ -8,23 +8,28 @@
 #   bin/nanosb-runtime     -> desktop/src-tauri/binaries/nanosb-runtime-<triple>  (Tauri externalBin)
 #   bin/gvproxy            -> desktop/src-tauri/binaries/gvproxy-<triple>         (Tauri externalBin)
 #   libs/libkrunfw.<N>.*   -> desktop/src-tauri/runtime/libs/                     (resource)
+#   libs/libkrunfw.docker-netfilter -> desktop/src-tauri/runtime/libs/            (resource, when present)
 #   guest-bin/exec-agent   -> desktop/src-tauri/runtime/guest-bin/exec-agent      (resource)
 #   entitlements.plist     -> desktop/src-tauri/runtime/entitlements.plist        (resource)
 #
 # `tauri build --config src-tauri/tauri.bundle.conf.json` then places the
 # sidecars next to the app executable (where runtime_mgr::bundled_runtime_path
-# looks) and the resources under <resource dir>/runtime/ (where
-# bundled::install installs or updates them, with the helper, in $NANOSB_HOME
-# at launch).
+# looks) and the resources under <resource dir>/runtime/. At launch
+# bundled::install copies them, with the sidecars, into the app's own
+# version folder $NANOSB_HOME/desktop/runtime/<version>/ (never into the
+# CLI's $NANOSB_HOME/bin, libs or guest-bin).
 #
 # Only the versioned firmware (libkrunfw.5.dylib / libkrunfw.so.5) is copied,
-# never an unversioned alias, so the installer does not carry it twice. The
+# never an unversioned alias, so the installer does not carry it twice, plus
+# the libkrunfw.docker-netfilter marker when the source has it (the runtime
+# offers Docker bridge networking only with it next to the firmware). The
 # source is only read, never modified.
 #
 # macOS signing (the copies, never the source), with the app's entitlements
 # (desktop/src-tauri/entitlements.plist: hypervisor + disable-library-validation):
 #   identity "-" (default)  ad-hoc
-#   a Developer ID identity hardened runtime + secure timestamp
+#   any other identity     hardened runtime + secure timestamp (the project's
+#                          self-signed certificate, or a Developer ID)
 # Set it with --sign or APPLE_SIGNING_IDENTITY. Tauri re-signs the sidecars
 # with the same entitlements when it signs the .app; libkrunfw sits in
 # Resources, which Tauri does not sign, so it must be signed here for
@@ -44,8 +49,9 @@
 #
 # The installer puts the sidecars next to nanosb-desktop.exe and the rest under
 # <install dir>\runtime\bin\; the app installs all of them together into
-# $NANOSB_HOME\bin and runs the helper from there, never the sidecar copy
-# (it has no DLLs beside it). No signing on Windows (the installer is
+# its version folder's bin\ ($NANOSB_HOME\desktop\runtime\<version>\bin) and
+# runs the helper from there, never the sidecar copy (it has no DLLs beside
+# it). No signing on Windows (the installer is
 # unsigned for now).
 #
 # Usage:
@@ -153,6 +159,10 @@ for f in "$root"/libs/libkrunfw.[0-9]*.dylib "$root"/libs/libkrunfw.so.[0-9]*; d
   libs+=("$f")
 done
 
+# The Docker netfilter marker (runtime::firmware NETFILTER_MARKER), if any.
+marker="$root/libs/libkrunfw.docker-netfilter"
+[ -f "$marker" ] || marker=""
+
 missing=0
 for f in "$helper" "$gvproxy" "$exec_agent"; do
   [ -x "$f" ] || { echo "bundle-sidecars: missing executable $f" >&2; missing=1; }
@@ -167,6 +177,7 @@ mkdir -p "$bin_out" "$res_out/libs" "$res_out/guest-bin"
 cp "$helper" "$bin_out/nanosb-runtime-$target"
 cp "$gvproxy" "$bin_out/gvproxy-$target"
 cp "${libs[@]}" "$res_out/libs/"
+[ -z "$marker" ] || cp "$marker" "$res_out/libs/"
 cp "$exec_agent" "$res_out/guest-bin/exec-agent"
 cp "$entitlements" "$res_out/entitlements.plist"
 chmod +x "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target" "$res_out/guest-bin/exec-agent"
@@ -182,14 +193,15 @@ case "$target" in
     if [ "$identity" = "-" ]; then
       echo "==> ad-hoc signing sidecars with the hypervisor entitlement (no Developer ID identity)"
     else
-      echo "==> signing sidecars with Developer ID identity (hardened runtime)"
+      echo "==> signing sidecars with identity $identity (hardened runtime)"
       opts+=(--options runtime --timestamp)
     fi
     for exe in "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target"; do
       codesign "${opts[@]}" --entitlements "$tauri_dir/entitlements.plist" "$exe"
       codesign --verify --strict "$exe"
     done
-    for lib in "$res_out"/libs/*; do
+    for lib in "${libs[@]}"; do
+      lib="$res_out/libs/$(basename "$lib")"
       codesign "${opts[@]}" "$lib"
       codesign --verify --strict "$lib"
     done

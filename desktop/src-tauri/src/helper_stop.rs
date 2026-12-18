@@ -1,9 +1,9 @@
 //! Stop the `nanosb-runtime` helper that serves this app's socket.
 //!
 //! The process is found from the socket itself (the peer of a connection to
-//! `$NANOSB_HOME/helper.sock`: `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on
-//! Linux, `GetNamedPipeServerProcessId` on Windows), so only the helper on
-//! this app's `$NANOSB_HOME` is ever signalled, never a process found by
+//! the app's `$NANOSB_HOME/desktop/helper.sock`: `LOCAL_PEERPID` on macOS,
+//! `SO_PEERCRED` on Linux, `GetNamedPipeServerProcessId` on Windows), so
+//! only the app's own helper is ever signalled, never a process found by
 //! name. It gets `SIGTERM` (the helper has no handler: it exits at once)
 //! and, if it still serves after [`STOP_GRACE`], `SIGKILL`. On Windows the
 //! helper has no stop event, so it is ended with `TerminateProcess` at once.

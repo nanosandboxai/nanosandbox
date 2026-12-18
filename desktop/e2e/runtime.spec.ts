@@ -51,7 +51,7 @@ test("repair_installation_restores_and_restarts", async ({ page }) => {
   // Repair asks first.
   const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
   await expect(dialog.getByRole("dialog")).toBeVisible();
-  await expect(dialog).toContainText("Puts back the runtime files bundled with this app");
+  await expect(dialog).toContainText("Copies the runtime bundled with this app into its own runtime folder again");
   await dialog.getByRole("button", { name: "Repair installation" }).click();
   await expect(page.locator("nsb-shell .banner")).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_repair"]);
@@ -64,7 +64,7 @@ test("the_status_chip_opens_runtime_and_storage_with_the_controls", async ({ pag
   const storage = page.locator("nsb-settings-storage");
   const runtime = storage.getByRole("region", { name: "Runtime" });
   await expect(runtime.locator('nsb-row[data-setting="State"]')).toContainText("Running");
-  await expect(runtime.locator('nsb-row[data-setting="Source"]')).toContainText("Started by the app (bundled)");
+  await expect(runtime.locator('nsb-row[data-setting="Source"]')).toContainText("Started by the app (its own runtime)");
   await expect(runtime.locator('nsb-row[data-setting="Last restart"]')).toContainText("Not since the app started");
   // With sandboxes running, Restart runtime asks first; then the toast.
   await page.evaluate(() => window.__NSB_RUNTIME__?.setRunning(2));
@@ -95,13 +95,12 @@ test("an_older_helper_offers_restart_runtime_r2", async ({ page }) => {
   expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart"]);
 });
 
-test("repair_says_when_it_replaces_a_newer_installed_runtime", async ({ page }) => {
+test("repair_copies_the_apps_runtime_into_its_own_folder", async ({ page }) => {
   await openScreen(page, "sb");
-  await page.evaluate(() => window.__NSB_RUNTIME__?.setInstalled("0.5.0"));
   await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
   await page.locator("nsb-shell .banner").getByRole("button", { name: "Repair installation" }).click();
   const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
-  await expect(dialog).toContainText("This replaces runtime v0.5.0 with the app's v0.3.0.");
+  await expect(dialog).toContainText("Copies the runtime bundled with this app into its own runtime folder again");
 });
 
 test("restart_with_an_unknown_client_count_asks_first_and_a_double_click_restarts_once", async ({ page }) => {
