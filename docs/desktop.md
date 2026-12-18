@@ -104,9 +104,9 @@ files.
   off (`Win32_OptionalFeature`, no admin needed) it prints
   `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All`
   and, as `install.ps1` does, asks whether to run it in a separate elevated
-  window (`-EnableHypervisorPlatform Yes|No`, or `NANOSB_DESKTOP_ENABLE_WHP`
-  under `iex`, answers without asking; outside an interactive console it never
-  asks); it never elevates on its own, and a declined or failed administrator
+  window, only when a person is at an interactive console
+  (`-EnableHypervisorPlatform No`, or `NANOSB_DESKTOP_ENABLE_WHP=No` under
+  `iex`, skips the question; there is no `Yes`); it never elevates on its own, and a declined or failed administrator
   prompt only warns (the app stays installed). Failures throw, so
   `powershell -File` / `-c` exit with 1. Under `iex` the script runs in your
   session's scope, so it sets `$ErrorActionPreference`, `$ProgressPreference`

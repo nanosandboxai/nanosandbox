@@ -162,9 +162,9 @@ silently. The app goes to `%LOCALAPPDATA%\Nanosandbox` and registers under
 unsigned installer starts without the SmartScreen prompt. If the Windows
 Hypervisor Platform is off it prints the `Enable-WindowsOptionalFeature`
 command above and, like `install.ps1`, asks whether to run it in an
-elevated window (`-EnableHypervisorPlatform Yes|No`, or
-`$env:NANOSB_DESKTOP_ENABLE_WHP` under `iex`); declining that prompt leaves
-the app installed. A local build installs
+elevated window, only in an interactive console (`-EnableHypervisorPlatform
+No`, or `$env:NANOSB_DESKTOP_ENABLE_WHP = 'No'` under `iex`, skips it; it
+never elevates on its own); declining that prompt leaves the app installed. A local build installs
 with `-Asset <setup.exe> -Checksums <file>` (or `-SkipVerify`).
 
 ```powershell
