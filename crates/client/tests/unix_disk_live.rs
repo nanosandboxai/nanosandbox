@@ -497,16 +497,180 @@ fn single_files_are_mounted_alone() {
         std::fs::write(dir.join("new"), "rw\n").unwrap();
         std::fs::rename(dir.join("new"), dir.join("rw.conf")).unwrap();
         sb.start().unwrap();
-        assert_eq!(
-            notices(&nanosb_client::sandbox_dir(sb.name())),
-            Vec::<String>::new()
-        );
+        // At most that another user's file is a copy.
+        for n in notices(&nanosb_client::sandbox_dir(sb.name())) {
+            assert!(n.starts_with("/opt/hosts is a copy of /etc/hosts"), "{n}");
+        }
     }
     sb.remove(true).unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
         "rw\n"
     );
+}
+
+/// A folder on a file system of its own: `/dev/shm`, or on macOS a small disk
+/// image (detached on drop).
+struct OtherDisk(PathBuf);
+
+impl OtherDisk {
+    fn new(dir: &std::path::Path) -> OtherDisk {
+        if cfg!(target_os = "linux") {
+            let d = PathBuf::from(format!("/dev/shm/nsbt-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            return OtherDisk(d);
+        }
+        let at = dir.join("other");
+        let image = dir.join("other.dmg");
+        std::fs::create_dir_all(&at).unwrap();
+        let run = |args: &[&str]| {
+            let o = Command::new("hdiutil").args(args).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        let image = image.to_str().unwrap();
+        run(&[
+            "create", "-size", "8m", "-fs", "HFS+", "-volname", "nsbt", image,
+        ]);
+        run(&[
+            "attach",
+            "-nobrowse",
+            "-mountpoint",
+            at.to_str().unwrap(),
+            image,
+        ]);
+        OtherDisk(at)
+    }
+}
+
+impl Drop for OtherDisk {
+    fn drop(&mut self) {
+        if cfg!(target_os = "linux") {
+            let _ = std::fs::remove_dir_all(&self.0);
+        } else {
+            let _ = Command::new("hdiutil").arg("detach").arg(&self.0).output();
+        }
+    }
+}
+
+/// Files that cannot be hard-linked, as a Pod's `/etc/hosts` and termination
+/// log on a kubelet's disk: a plain mount never fails the start.
+#[test]
+#[ignore = "boots microVMs"]
+fn files_on_another_disk_do_not_fail_a_pod() {
+    let d = start_daemon("o");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let other = OtherDisk::new(&d.dir);
+    for f in ["hosts", "log", "asked"] {
+        std::fs::write(other.0.join(f), format!("{f}\n")).unwrap();
+    }
+    let builder = |tag: &str| {
+        SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-{tag}-{}", std::process::id()))
+    };
+    let at = |f: &str| other.0.join(f).to_string_lossy().into_owned();
+    let sb = client
+        .create_with(
+            builder("pod")
+                .mount_readonly(at("hosts"), "/etc/hosts")
+                .mount(at("log"), "/dev/termination-log"),
+        )
+        .expect("a Pod's mounts");
+    let (_, out, _) = sh(&sb, "cat /etc/hosts");
+    assert_eq!(out, "hosts\n");
+    let said = notices(&nanosb_client::sandbox_dir(sb.name()));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].starts_with("/etc/hosts is a copy of"), "{said:?}");
+    assert!(
+        said[1].starts_with("/dev/termination-log is not mounted"),
+        "{said:?}"
+    );
+    sb.remove(true).unwrap();
+    let e = client
+        .create_with(builder("asked").mount_file(at("asked"), "/etc/asked"))
+        .expect_err("asked for as a file, and writable");
+    assert!(e.to_string().contains("cannot be mounted writable"), "{e}");
+}
+
+/// Root in the guest cannot write to a read-only share, however it mounts it.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_read_only_share_is_read_only_on_the_host() {
+    let d = start_daemon("e");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let dir = d.dir.join("ro");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f"), "host\n").unwrap();
+    let file = d.dir.join("conf");
+    std::fs::write(&file, "host\n").unwrap();
+    let mut spec = SandboxBuilder::new(image())
+        .memory_mb(512)
+        .name(format!("udisk-ro-{}", std::process::id()))
+        .mount_readonly(dir.to_string_lossy(), "/data")
+        .mount_file(file.to_string_lossy(), "/etc/app.conf")
+        .build();
+    spec.mounts[1].readonly = true;
+    let sb = client.create(spec).expect("create");
+    let (_, out, err) = sh(
+        &sb,
+        "id -u; cat /data/f /etc/app.conf; \
+         mount -o remount,rw /data; mount -o remount,rw /.nanosb/mnt/mount1; \
+         mount -o remount,rw,bind /etc/app.conf; mkdir -p /m0 /m1; \
+         mount -t virtiofs mount0 /m0; mount -t virtiofs mount1 /m1; \
+         for d in /data /m0 /m1 /.nanosb/mnt/mount1; do \
+           echo guest > $d/new; echo guest > $d/f; echo guest > $d/app.conf; \
+           echo guest > $d/conf; rm -f $d/f $d/conf; chmod 777 $d/f; done; \
+         echo guest > /etc/app.conf; true",
+    );
+    assert!(out.starts_with("0\nhost\nhost\n"), "{out}{err}");
+    let want: Vec<_> = vec![(
+        "f".to_string(),
+        "100644 file [104, 111, 115, 116, 10]".to_string(),
+    )];
+    assert_eq!(tree_of(&dir).into_iter().collect::<Vec<_>>(), want, "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "host\n", "{err}");
+    sb.remove(true).unwrap();
+}
+
+/// What the user mounts over a file that root writes at boot is the user's.
+#[test]
+#[ignore = "boots microVMs"]
+fn files_mounted_over_etc_are_not_overwritten() {
+    use nanosb_client::protocol::DockerConfig;
+    let d = start_daemon("c");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let mut b = SandboxBuilder::new(image())
+        .memory_mb(1024)
+        .name(format!("udisk-etc-{}", std::process::id()))
+        .user("developer")
+        .home("/home/developer")
+        .hostname("from-the-spec");
+    let files = [
+        "hostname",
+        "hosts",
+        "resolv.conf",
+        "passwd",
+        "group",
+        "docker/daemon.json",
+    ];
+    std::fs::create_dir_all(d.dir.join("docker")).unwrap();
+    for f in files {
+        std::fs::write(d.dir.join(f), format!("my {f}\n")).unwrap();
+        b = b.mount_file(d.dir.join(f).to_string_lossy(), format!("/etc/{f}"));
+    }
+    let mut spec = b.build();
+    spec.docker = Some(DockerConfig {
+        enabled: true,
+        ..DockerConfig::default()
+    });
+    let sb = client.create(spec).expect("create");
+    for f in files {
+        let (_, out, err) = sh(&sb, &format!("cat /etc/{f}"));
+        assert_eq!(out, format!("my {f}\n"), "{err}");
+        let host = std::fs::read_to_string(d.dir.join(f)).unwrap();
+        assert_eq!(host, format!("my {f}\n"));
+    }
+    sb.remove(true).unwrap();
 }
 
 /// A workload that ends at once has run: the create succeeds and the sandbox is
@@ -796,6 +960,18 @@ fn a_project_at_the_home_is_never_changed() {
     ] {
         std::os::unix::fs::symlink(to, project.join(link)).unwrap();
     }
+    // Root's file in the project, where a state folder will be refused.
+    let rooted = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(format!("udisk-projroot-{}", std::process::id()))
+                .mount(project.to_string_lossy(), "/p"),
+        )
+        .expect("create");
+    let (c, _, err) = sh(&rooted, "rm /p/.codex && echo 'my file' > /p/.codex");
+    assert_eq!(c, 0, "{err}");
+    rooted.remove(true).unwrap();
     let before = tree_of(&project);
 
     let name = format!("udisk-proj-{}", std::process::id());
@@ -826,9 +1002,9 @@ fn a_project_at_the_home_is_never_changed() {
         let (c, out, err) = sh(
             &sb,
             "cd ~ && cat src/main.rs .codex shared/cache/mounted; readlink .claude; \
-             ls /etc/mounted .claude/mounted 2>/dev/null; id -un",
+             ls /etc/mounted .claude/mounted 2>/dev/null; id -un; stat -c %u .codex",
         );
-        let want = "fn main() {}\nmy file\nyes\n/etc\ndeveloper\n";
+        let want = "fn main() {}\nmy file\nyes\n/etc\ndeveloper\n0\n";
         assert_eq!((c, out.as_str()), (0, want), "boot {boot}: {err}");
         assert_eq!(
             tree_of(&project),
