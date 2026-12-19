@@ -65,7 +65,8 @@ fn push(line: &str) {
     if tail.len() == KEEP {
         tail.pop_front();
     }
-    tail.push_back(line.to_string());
+    // Quoted in `state.json` and shown in terminals.
+    tail.push_back(super::guest_text::clean(line));
 }
 
 /// The VM's last log lines, oldest first.

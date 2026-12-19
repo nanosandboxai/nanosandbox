@@ -37,6 +37,7 @@
 //! See the plan §5 for verb definitions.
 
 mod boot_control;
+pub mod guest_text;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -554,7 +555,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     // Every start that did not reach a ready agent ended above.
     let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-    let mut notices = boot_notices(&sandbox_dir, exec_ready);
+    let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
 
     // Update state with PID
     let state = SupervisorState {
@@ -574,6 +575,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         exec_ready,
     };
     write_state(&sandbox_dir, &state);
+
+    let running_since = Instant::now();
 
     // Start the timeout clock only now that the VM is running, so image pull,
     // rootfs extraction, and boot time are not charged against the budget.
@@ -754,7 +757,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             },
                         );
                         let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-                        notices = boot_notices(&sandbox_dir, exec_ready);
+                        notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
                         write_state(
                             &sandbox_dir,
                             &SupervisorState {
@@ -953,6 +956,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     if owned {
+        // One who still waits for this start reads the state a few times a
+        // second: a workload that was over at once must have been seen.
+        if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         cleanup_after_stop(&sandbox_dir, ephemeral);
     }
 
@@ -1258,20 +1266,30 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
-/// What the guest's boot wants the user to know ([`SupervisorState::notices`]),
-/// logged as well. Asked for once the agent answers.
-fn boot_notices(sandbox_dir: &Path, agent_answers: bool) -> Vec<String> {
-    if !agent_answers {
-        return Vec::new();
-    }
-    let client =
-        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
-    // Most boots have none, and no file.
-    let notices: Vec<String> = client
-        .fs_read_to_string(runtime::config::BOOT_NOTICES_PATH)
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
+/// What this boot wants the user to know ([`SupervisorState::notices`]), from
+/// the host's side and, once the agent answers, the guest's. Cleaned, as guest
+/// text is (the host's names paths the spec chose), and logged.
+fn boot_notices(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    agent_answers: bool,
+) -> Vec<String> {
+    let mut notices = sandbox
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|sb| sb.boot_notices())
         .unwrap_or_default();
+    if agent_answers {
+        let client =
+            ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
+        // Most boots have none, and no file. One byte more tells a longer one.
+        let limit = guest_text::MAX_BYTES as u64 + 1;
+        if let Ok(json) = client.fs_read(runtime::config::BOOT_NOTICES_PATH, Some(0), Some(limit)) {
+            notices.extend(guest_text::notices(&json));
+        }
+    }
+    let notices = guest_text::clean_all(notices);
     for n in &notices {
         warn!("{n}");
     }

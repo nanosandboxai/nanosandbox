@@ -251,12 +251,16 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     let client =
         ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
     match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
-        Ok(raw) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
-            state: nanosb_protocol::DockerState::Failed,
-            error: Some("unreadable docker status".into()),
-            restarts: 0,
-            updated_ms: now_ms(),
-        })),
+        Ok(raw) => {
+            let mut status = serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
+                state: nanosb_protocol::DockerState::Failed,
+                error: Some("unreadable docker status".into()),
+                restarts: 0,
+                updated_ms: now_ms(),
+            });
+            status.error = status.error.map(|e| super::guest_text::clean(&e));
+            Some(status)
+        }
         _ => Some(DockerStatus {
             state: nanosb_protocol::DockerState::Starting,
             error: None,

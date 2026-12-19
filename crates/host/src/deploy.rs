@@ -762,9 +762,8 @@ pub fn wait_for_running_at(
     let mut seen = false;
     loop {
         let state = client.read_state();
-        // An ephemeral sandbox goes with its state when it ends.
         if state.is_none() && seen && !client.sandbox_dir().exists() {
-            return Ok(());
+            anyhow::bail!("the sandbox was removed while it started");
         }
         if let Some(state) = state {
             seen = true;
@@ -823,11 +822,12 @@ pub fn wait_for_exec_channel_at(
         // The state is read every 200 ms (the socket every 50 ms).
         if polls.is_multiple_of(4) {
             let state = client.read_state();
-            if state.as_ref().is_some_and(|s| s.workload_ended)
-                || (state.is_none() && !client.sandbox_dir().exists())
-            {
+            if state.as_ref().is_some_and(|s| s.workload_ended) {
                 // Nothing left to talk to, and nothing wrong.
                 return Ok(());
+            }
+            if state.is_none() && !client.sandbox_dir().exists() {
+                anyhow::bail!("the sandbox was removed while it started");
             }
             if let Some(why) = state.as_ref().and_then(start_ended) {
                 anyhow::bail!("{why}");
@@ -950,9 +950,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A workload that is over before anyone looked has started; so has an
-    /// ephemeral one, whose folder went with it. A folder that was never
-    /// there has not.
+    /// A workload that is over before anyone looked has started. A sandbox that
+    /// is removed while it starts has not.
     #[test]
     fn a_workload_that_ran_to_its_end_is_not_a_failed_start() {
         let mut ended = st(SandboxState::Stopped, None, None);
@@ -978,10 +977,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(300));
             std::fs::remove_dir_all(gone).unwrap();
         });
-        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        let t0 = std::time::Instant::now();
+        let e = wait_for_running_at(&client, wait, &mut |_| {}).unwrap_err();
+        assert!(e.to_string().contains("was removed"), "{e}");
+        assert!(t0.elapsed() < wait);
         t.join().unwrap();
-        let short = std::time::Duration::from_millis(200);
-        assert!(wait_for_running_at(&client, short, &mut |_| {}).is_err());
+        assert!(wait_for_exec_channel_at(&client, wait).is_err());
     }
 
     #[test]
