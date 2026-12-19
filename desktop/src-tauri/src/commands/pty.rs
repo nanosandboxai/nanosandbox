@@ -668,8 +668,10 @@ impl PtyPanes {
     }
 
     pub(crate) fn close(&self, pane_id: u32) -> bool {
+        // Both under the panes' lock, as `adopt_session` puts them there.
+        let mut panes = self.lock();
         self.open_sessions().remove(&pane_id);
-        match self.lock().remove(&pane_id) {
+        match panes.remove(&pane_id) {
             Some(pane) => {
                 pane.bridge.stop();
                 true
@@ -1206,6 +1208,16 @@ pub struct Running {
     pub opening: Option<String>,
 }
 
+impl Running {
+    /// The saved conversation its agent was started on.
+    fn started_on(&self) -> Option<&str> {
+        match &self.open.as_ref()?.started {
+            CurrentSession::Id(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 /// Read the store again this long after a read of a database store failed:
 /// the copy may have caught the agent's SQLite mid-write.
 const DB_RETRY: std::time::Duration = std::time::Duration::from_millis(150);
@@ -1216,8 +1228,8 @@ const DB_RETRY: std::time::Duration = std::time::Duration::from_millis(150);
 /// ([`open_conversation`]), or `unsaved` says it is not saved yet; `in_use`
 /// names the conversations whose files changed since its session opened (the
 /// newest one when no session is open): the agent may be writing to them (a
-/// `/clear` or `/resume` inside it moves it to another file), and the one the
-/// pane is about to open. `cache`: what the pane's last listing parsed
+/// `/clear` or `/resume` inside it moves it to another file), the one it was
+/// started on, and the one the pane is about to open. `cache`: what the pane's last listing parsed
 /// (`None`: everything is read from disk).
 pub fn session_list(
     agent: Option<&str>,
@@ -1250,10 +1262,12 @@ pub fn session_list(
         std::thread::sleep(DB_RETRY);
         read()
     });
+    let partial = cache.is_some_and(|c| c.more());
     let Ok((sessions, written)) = read else {
         return SessionList {
             supported: true,
             readable: false,
+            partial,
             ..SessionList::default()
         };
     };
@@ -1277,14 +1291,22 @@ pub fn session_list(
             .map(|(id, _)| vec![id.clone()])
             .unwrap_or_default(),
     };
-    if let Some(id) = running.and_then(|r| r.opening.clone()) {
+    let started = running.and_then(Running::started_on);
+    for id in running
+        .and_then(|r| r.opening.as_deref())
+        .into_iter()
+        .chain(started)
+        .map(str::to_string)
+    {
         if !in_use.contains(&id) && sessions.iter().any(|s| s.id == id) {
             in_use.push(id);
         }
     }
     SessionList {
         sessions,
-        unsaved: open.is_some() && current.is_none(),
+        // One it resumed may only be left out of a partial list.
+        unsaved: open.is_some() && current.is_none() && !(partial && started.is_some()),
+        partial,
         current,
         supported: true,
         readable: true,
@@ -1362,7 +1384,9 @@ pub fn session_delete(
                 DeleteRefused::Unsupported.message(),
             )
         })?;
-    if list.current.as_deref() == Some(session_id) {
+    // Whatever the list says: it may leave out the one the agent resumed.
+    let started = running.and_then(Running::started_on);
+    if [list.current.as_deref(), started].contains(&Some(session_id)) {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "That conversation is open in this pane. Switch to another one first.",
@@ -1954,6 +1978,21 @@ mod tests {
         assert_eq!(panes.about_to_open(1), None);
     }
 
+    /// The conversation a pane was started on is refused even when the list
+    /// does not have it (left out for its budget; here: no message in it).
+    #[test]
+    fn delete_refuses_the_conversation_the_pane_was_started_on_unlisted() {
+        let c = Claude::new(&[("a", 60)]);
+        let p = c.projects().join("b.jsonl");
+        std::fs::write(&p, r#"{"type":"assistant","message":{}}"#).unwrap();
+        let run = running(id("b"), i64::MAX);
+        let list = listed(Some("claude"), false, c.path(), Some(&run));
+        assert!(list.sessions.iter().all(|s| s.id != "b"));
+        let err = deleted(Some("claude"), false, c.path(), Some(&run), "b").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(p.exists());
+    }
+
     /// A delete decides on the disk, not on what the last listing parsed;
     /// its answer lacks the conversation.
     #[test]
@@ -2136,7 +2175,7 @@ mod tests {
         chat("y", 0);
         let x = running(id("x"), opened);
         let list = listed(Some("claude"), false, d, Some(&x));
-        assert_eq!(list.in_use, ["y"]);
+        assert_eq!(list.in_use, ["y", "x"]);
         assert_eq!(list.current.as_deref(), Some("y"));
         let err = deleted(Some("claude"), false, d, Some(&x), "y").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
@@ -2144,11 +2183,13 @@ mod tests {
         // Not written since: it may go.
         let list = deleted(Some("claude"), false, d, Some(&x), "old").unwrap();
         assert!(!projects.join("old.jsonl").exists());
-        assert_eq!(list.in_use, ["y"]);
+        assert_eq!(list.in_use, ["y", "x"]);
+        // Nor the one the pane was opened on, though the agent left it.
+        assert!(deleted(Some("claude"), false, d, Some(&x), "x").is_err());
         // Written since, then left for another one: still in use.
         chat("z", 0);
         let list = listed(Some("claude"), false, d, Some(&x));
-        assert_eq!(list.in_use.len(), 2);
+        assert_eq!(list.in_use.len(), 3);
         assert!(deleted(Some("claude"), false, d, Some(&x), "y").is_err());
         std::fs::remove_file(projects.join("z.jsonl")).unwrap();
         // No session open yet: the newest file is in use.

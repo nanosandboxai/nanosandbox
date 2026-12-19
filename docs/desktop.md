@@ -3599,7 +3599,8 @@ with more than one rollout). The conversation a running pane has open
 so is any conversation whose file changed since that pane's session opened
 (`PtyPanes::open_session`, its `opened_ms`; the newest file while no session
 is open, e.g. the sandbox starts), and the one the pane is about to open (a
-conversation chosen for a stopped pane, while its sandbox boots).
+conversation chosen for a stopped pane, while its sandbox boots) or was
+opened on, also after a `/clear` inside the agent.
 "Running" means the app's own pane: a TUI or CLI attached to the same
 sandbox is not seen by this check.
 OpenCode, Crush and Goose (SQLite stores), Cursor (a database per chat) and
@@ -3679,13 +3680,13 @@ read on **Refresh**, when the pane starts or stops, and when the pane
 switches conversation (the window event `nsb-pane-conversation-changed`).
 
 **What a read costs** (`sessions::ListCache`, one per pane, shared by the
-panel and the sheet, dropped with the pane): only files whose inode, size or
-modification time changed are read again (at most 8 MiB of each); a database
+panel and the sheet, dropped with the pane): only files whose inode, size,
+modification or (macOS, Linux) change time differs are read again (at most 8 MiB of each); a database
 is copied again only when it or its `-wal` changed (Cursor: only the chat
 that changed). One listing looks at the newest 400 files, lists at most 200
 conversations and reads at most 512 MiB (`LIST_BUDGET`), newest first: a
-larger store shows its newest conversations and adds older ones with the
-next reads; when nothing can be told within the budget it says "Couldn't
+larger store shows its newest conversations first (`SessionList.partial`)
+and the app reads on every 250 ms until none is left out; when nothing can be told within the budget it says "Couldn't
 read the conversations.", never that there are none. A delete never uses the
 cache to decide: it lists from disk.
 

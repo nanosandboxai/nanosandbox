@@ -42,7 +42,7 @@ const LIST: SessionList = {
     { id: "s-old", title: "Untitled", updated_ms: Date.now() - 2 * DAY, messages: null }
   ],
   current: "s-new",
-  unsaved: false,
+  unsaved: false, partial: false,
   supported: true,
   readable: true,
   can_delete: true,
@@ -122,17 +122,17 @@ describe("nsb-conversations", () => {
   });
 
   it("says_when_there_are_none_or_the_agent_cannot_resume_or_the_read_failed", async () => {
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: true, readable: true, can_delete: true, in_use: [] }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: true, can_delete: true, in_use: [] }) });
     let el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet."));
     el.remove();
     clearIpc();
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: false, readable: true, can_delete: false, in_use: [] }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: false, readable: true, can_delete: false, in_use: [] }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("This agent can't open a saved conversation."));
     el.remove();
     clearIpc();
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: true, readable: false }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, partial: false, supported: true, readable: false }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved conversations. Try again."));
     el.remove();
@@ -144,6 +144,18 @@ describe("nsb-conversations", () => {
     });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.note[role="alert"]')).not.toBeNull());
+  });
+
+  it("a_loading_pane_with_nothing_saved_keeps_the_skeleton", async () => {
+    stubIpc({ pane_sessions: () => ({ ...LIST, sessions: [], current: null }) });
+    const el = await mount({ loading: true });
+    await vi.waitFor(() => expect(el.list).not.toBeNull());
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-skeleton")).not.toBeNull();
+    expect(el.shadowRoot?.querySelector(".note")).toBeNull();
+    el.loading = false;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet.");
   });
 
   it("shows_the_unsaved_conversation_and_follows_the_agent_while_open", async () => {

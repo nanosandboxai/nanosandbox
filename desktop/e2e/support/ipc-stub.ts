@@ -764,6 +764,8 @@ class StubBackend {
   /** Conversations the agents saved since ({@link saveConversation}), newest first, by pane. */
   private readonly savedNow = new Map<number, AgentSession[]>();
 
+  /** The saved conversation each pane's agent was started on, by id. */
+  private readonly startedOn = new Map<number, string>();
   /** Conversations written since each pane's terminal opened (`in_use` while it runs, as the core). */
   private readonly written = new Map<number, Set<string>>();
 
@@ -785,19 +787,19 @@ class StubBackend {
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, unsaved: false, supported: false, readable: true, can_delete: false, in_use: [] };
+    if (!canContinue(p)) return { sessions: [], current: null, unsaved: false, partial: false, supported: false, readable: true, can_delete: false, in_use: [] };
     const gone = this.deleted.get(id) ?? new Set<string>();
     const sessions = [...(this.savedNow.get(id) ?? []), ...(window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()))].filter((s) => !gone.has(s.id));
     const running = p.status.kind === "Connected" || p.status.kind === "Loading";
     const open = this.opensNew.has(id) ? undefined : (this.current.get(id) ?? sessions[0]?.id);
     const current = running && sessions.some((s) => s.id === open) ? (open ?? null) : null;
-    return { sessions, current, unsaved: running && current === null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: running ? this.inUse(id, sessions) : [] };
+    return { sessions, current, unsaved: running && current === null, partial: false, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: running ? this.inUse(id, sessions) : [] };
   }
 
   /** What a running pane's agent wrote since it opened, and the conversation the pane is about to open. */
   private inUse(id: number, sessions: AgentSession[]): string[] {
     const written = this.written.get(id);
-    return sessions.filter((s) => written?.has(s.id) || this.chosen.get(id) === s.id).map((s) => s.id);
+    return sessions.filter((s) => written?.has(s.id) || this.startedOn.get(id) === s.id || this.chosen.get(id) === s.id).map((s) => s.id);
   }
 
   /** Conversations `pane_session_delete` removed, by pane. */
@@ -848,6 +850,8 @@ class StubBackend {
     if (sessionId !== undefined) this.current.set(paneId, sessionId);
     else this.current.delete(paneId);
     this.written.delete(paneId);
+    if (sessionId !== undefined) this.startedOn.set(paneId, sessionId);
+    else this.startedOn.delete(paneId);
     if (resumed) this.opensNew.delete(paneId);
     else this.opensNew.add(paneId);
     (window.__NSB_PTY_OPENS__ ??= []).push(sessionId !== undefined ? { paneId, resumed, sessionId } : { paneId, resumed });

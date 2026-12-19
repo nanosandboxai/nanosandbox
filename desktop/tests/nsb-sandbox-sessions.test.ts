@@ -23,7 +23,7 @@ function session(id: string, title: string, agoMin: number, messages: number | n
 const SESSIONS = [session("s-new", "Parser refactor", 3, 24), session("s-mid", "Fix the flaky upload test", 120, 9), session("s-old", "Untitled", 3000, null)];
 
 function list(p: Partial<SessionList> = {}): SessionList {
-  return { sessions: SESSIONS, current: "s-new", unsaved: false, supported: true, readable: true, can_delete: true, in_use: [], ...p };
+  return { sessions: SESSIONS, current: "s-new", unsaved: false, partial: false, supported: true, readable: true, can_delete: true, in_use: [], ...p };
 }
 
 type Calls = [string, Record<string, unknown>][];
@@ -381,6 +381,28 @@ describe("nsb-sandbox-sessions", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a_partial_list_is_read_again_until_it_is_whole", async () => {
+    const parts = [
+      list({ sessions: [], current: null, readable: false, partial: true }),
+      list({ sessions: SESSIONS.slice(0, 1), partial: true }),
+      list()
+    ];
+    let reads = 0;
+    stubIpc({ pane_sessions: () => parts[Math.min(reads++, parts.length - 1)] });
+    const el = document.createElement("nsb-sandbox-sessions");
+    // A stopped pane: no event will come.
+    Object.assign(el, { paneId: 7, agent: "claude", status: "Stopped", stopped: true });
+    document.body.append(el);
+    await vi.waitFor(() => expect(reads).toBe(1));
+    await settle(el);
+    expect(q(el, "nsb-skeleton")).not.toBeNull();
+    expect(q(el, ".problem")).toBeNull();
+    await vi.waitFor(() => expect(titles(el)).toHaveLength(1));
+    await vi.waitFor(() => expect(titles(el)).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 600));
+    expect(reads).toBe(3);
   });
 
   it("a_pane_that_loads_with_nothing_saved_shows_the_skeleton", async () => {

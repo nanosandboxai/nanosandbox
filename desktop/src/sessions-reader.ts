@@ -24,6 +24,8 @@ export interface SessionsView {
 export const SHOWN_AFTER = 3;
 /** After a failure kept back the list is read again, this much later. */
 export const RETRY_MS = 1000;
+/** A list that left older conversations out (`partial`) is read again this soon, until it is whole. */
+export const MORE_MS = 250;
 
 export class SessionsReader {
   /** A read is in flight. */
@@ -87,6 +89,9 @@ export class SessionsReader {
 
   /** An answer for pane `id`: shown, unless it is a failure that can wait. */
   private answer(id: number, list: SessionList | null, err: unknown): void {
+    if (list?.partial) this.retry = setTimeout(() => void this.changed(), MORE_MS);
+    // Nothing found yet in what one read may take: the next reads tell.
+    if (list?.partial && list.supported && !list.readable) return;
     const ok = list !== null && (!list.supported || list.readable);
     if (ok) {
       this.good = id;
