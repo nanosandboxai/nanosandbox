@@ -15,15 +15,16 @@ guessing.
 |---|---|---|---|---|
 | 0 | Spikes (below) | §12 phase 0 | — | to run |
 | 1 | [Core crate + redaction + config surface](2026-12-13-activity-monitoring-plan-1-core-redaction.md) | §6.1, §7, §8, §10 (config) | — | **written, ready** |
-| 2 | Host capture I: exec proxy with off-path tee, terminal/console tap, network flows, sensor health with pause awareness, **host policy floor** + `monitor.config` event, capabilities `activity_host`, secret seeding (exec env, staged config files, agent login state, re-seed after supervisor restart), redaction of **all** supervisor raw logs, display sanitising, `nanosb activity show/verify/scan`, `--no-monitor`, parser fuzz targets | §6.2–6.4, §6.8, §7, §8.3, §8.9, §10 | plan 1; spike A; latency gate | to write |
+| 2 | Host capture I: exec proxy with off-path tee, terminal/console tap, network flows, sensor health with pause awareness, **host policy floor** + `monitor.config` event, capabilities `activity_host`, secret seeding (exec env, staged config files, agent login state, re-seed after supervisor restart), redaction of **all** supervisor raw logs, display sanitising, `nanosb activity show/verify/scan`, `--no-monitor`, parser fuzz targets | §6.2–6.4, §6.8, §7, §8.3, §8.9, §10 | plan 1; spike A; latency gate | [written](2026-12-19-activity-monitoring-plan-2-host-capture.md) |
 | 3 | Host capture II: virtiofs audit in the libkrun fork + collector (and the virtio-net frame tap, if spike A sends network capture there) | §6.5 | plan 2; spike C; fork check per `AGENTS.md` | to write |
 | 4 | Guest hardening: resident root exec-agent in all modes, read-only binaries, user-file integrity, init sysctls and overlay trims (§6.6.6), TSI off when networking is disabled, stale-doc fixes | §6.4, §6.6 | spikes A, B, D | to write |
 | 5 | Kernel sensor: audit overlay + marker + firmware gate, `KRUN_MONITOR` hook with nonce on an inherited fd, one-shot relay (no respawn), `integrity: degraded` marking, proc collector | §5, §6.7 | plans 2, 4; spike B | to write |
 | 6 | Detection: rule engine, default rules, consistency rules, host-level baseline, **evasion suite as acceptance** (§9.5) | §9 | plan 2 (grows with 3, 5) | to write |
 | 7 | Surfaces: `Activity`/`ActivityStream` verbs, TUI view, web docs | §7 (protocol), §10 (TUI) | plans 2, 6 | to write |
-| 8 | Portable export: OCSF mapping, `nanosb monitor serve/status`, Prometheus, OTLP, OCSF file, object store | §10A | plan 2 (mapping grows with 3–6) | to write |
+| 8a | Cloud storage archive (S3, Google, Azure), OCSF mapping, run attribution + `nanosb monitor features` (per-run ML rows, §10B), `nanosb monitor serve/upload/status/verify-archive/features` | §10A.7–8 | plan 1 | [written](2026-12-19-activity-monitoring-plan-8a-cloud-archive.md) |
+| 8b | Rest of portable export: Prometheus, OTLP, OCSF file sink | §10A.4–6 | plan 2 (mapping grows with 3–6) | to write |
 
-Plans 3, 4, 6 and 8 are independent of each other once plan 2 is in.
+Plans 3, 4, 6 and 8b are independent of each other once plan 2 is in.
 Plan 5 is the only one that needs both the fork and the kernel build.
 
 ## Plan 0 — spikes
@@ -33,6 +34,8 @@ Throwaway. Nothing is merged. Each spike ends with a short report under
 answers below. These answers are inputs to the later plans.
 
 ### Spike A — gvproxy pcap as a live flow source (gates plan 2)
+
+**Done 2026-12-19: failed, the libkrun tap is used instead.** See the [report](../reports/2026-12-activity-monitoring-spike-a.md). Questions 6 and 7 are still open.
 
 Run gvproxy as the runtime does
 (`runtime/crates/runtime/src/runtime/gvproxy.rs`) plus `-pcap <fifo>` where

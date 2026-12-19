@@ -583,6 +583,34 @@ fn resolve_guest_user(
     Ok((uid, gid, home))
 }
 
+#[cfg(feature = "net-audit")]
+static NET_AUDIT: std::sync::Mutex<Option<std::os::fd::OwnedFd>> = std::sync::Mutex::new(None);
+
+/// Opens the supervisor's network activity socket, when there is one. Failing to
+/// record must not stop the VM.
+#[cfg(feature = "net-audit")]
+fn connect_net_audit() {
+    let Some(path) = std::env::var_os(crate::NET_AUDIT_SOCKET_ENV) else {
+        return;
+    };
+    let socket = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.connect(&path).map(|()| s.into()));
+    match socket {
+        Ok(fd) => *NET_AUDIT.lock().unwrap() = Some(fd),
+        Err(e) => eprintln!("internal-boot-vm: network activity is not recorded: {e}"),
+    }
+}
+
+/// Hands the socket to libkrun, after the network device was added.
+#[cfg(feature = "net-audit")]
+fn attach_net_audit(ctx: u32) {
+    if let Some(fd) = NET_AUDIT.lock().unwrap().take() {
+        if let Err(e) = libkrun_sys::safe_set_net_audit_fd(ctx, fd) {
+            eprintln!("internal-boot-vm: network activity is not recorded: {e}");
+        }
+    }
+}
+
 /// Entry point for the `internal-boot-vm` subprocess.
 ///
 /// Called by the nanosb binary when invoked with the hidden `internal-boot-vm`
@@ -608,6 +636,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
             std::process::exit(1);
         }
     };
+
+    // Connected before confinement, which would deny it.
+    #[cfg(feature = "net-audit")]
+    connect_net_audit();
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
     // untrusted and libkrun's virtiofs has no path confinement of its own.
@@ -1170,6 +1202,8 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
+            #[cfg(feature = "net-audit")]
+            attach_net_audit(ctx);
         }
         // When no net device is added, libkrun uses TSI networking (fallback).
 
@@ -1312,6 +1346,8 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
+            #[cfg(feature = "net-audit")]
+            attach_net_audit(ctx);
         }
         if gvproxy_socket.is_none() && !port_mappings.is_empty() {
             let mapping_strings: Vec<String> = port_mappings
@@ -1459,7 +1495,7 @@ impl LibkrunRuntime {
         let dns_list: Vec<&str> = if !dns.is_empty() {
             dns.iter().map(|s| s.as_str()).collect()
         } else {
-            vec!["8.8.8.8", "1.1.1.1"]
+            crate::DEFAULT_DNS.to_vec()
         };
         let net_config = serde_json::json!({
             "ip": "192.168.127.2/24",
@@ -1726,7 +1762,7 @@ impl LibkrunRuntime {
         let dns = if !config.network.dns.is_empty() {
             config.network.dns.clone()
         } else if config.network.enabled {
-            vec!["8.8.8.8".to_string(), "1.1.1.1".to_string()]
+            crate::DEFAULT_DNS.map(String::from).to_vec()
         } else {
             vec![]
         };

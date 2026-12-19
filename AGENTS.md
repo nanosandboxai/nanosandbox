@@ -17,6 +17,7 @@ tooling.
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
 | `crates/monitor` | Activity monitoring core: event schema, secret redaction, tamper-evident log (`nanosb-monitor`; no TUI, no FFI) |
+| `crates/monitor-export` | Export of the activity log: OCSF mapping, archive to S3 / Google Cloud Storage / Azure Blob (`nanosb-monitor-export`; feature `monitor-export` of the CLI, not in the slim helper) |
 | `crates/host` | Thin host layer: supervisor client + state (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
@@ -44,11 +45,11 @@ cargo build --release -p nanosb-cli
 # TUI + CLI tests (no TTY, no VM) — runs in CI
 #   nanosb-cli includes the headless TUI suite (src/tui/tests.rs, ratatui TestBackend)
 cargo test -p nanosb-cli
-cargo test -p sandbox -p gateway -p nanosb-monitor
+cargo test -p sandbox -p gateway -p nanosb-monitor -p nanosb-monitor-export
 cargo test -p runtime --lib
 
 # Workspace checks (what CI runs)
-cargo check -p nanosb-cli -p sandbox -p gateway -p runtime -p nanosb-monitor
+cargo check -p nanosb-cli -p sandbox -p gateway -p runtime -p nanosb-monitor -p nanosb-monitor-export
 
 # Format and lint
 cargo fmt --all
@@ -79,6 +80,10 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
 (cd guest/crates/exec-agent && cargo test --lib --bins)
 (cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
   cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
+
+# Cloud archive against a real or emulated bucket (credentials from the environment)
+NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
+  cargo test -p nanosb-monitor-export --test live -- --ignored
 
 # Protocol conformance harness
 cargo build -p nanosb-conformance
@@ -365,6 +370,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
 | Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
+| Activity export (`export.yml`, OCSF mapping, archive layout) | `crates/monitor-export/src/{config,ocsf,segment}.rs` + design §10A |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |

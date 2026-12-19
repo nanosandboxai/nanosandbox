@@ -16,6 +16,8 @@ members = [
     "crates/host",
     # Activity monitoring: event schema, redaction, log, detection (no TUI, no FFI).
     "crates/monitor",
+    # Export of the activity log: OCSF mapping, cloud storage archive.
+    "crates/monitor-export",
     # Language SDKs.
     "sdk/rust",
 ]
@@ -57,7 +59,13 @@ name = "nanosb-runtime"
 path = "src/bin/nanosb_runtime.rs"
 
 [features]
-default = ["tui"]
+default = ["tui", "monitor-export"]
+# `nanosb monitor`: archive activity logs to S3, Google Cloud Storage or Azure.
+# Off in the slim helper, so cloud clients are not linked into it.
+monitor-export = ["dep:nanosb-monitor-export"]
+# Record network activity. Needs a libkrun with `krun_set_net_audit_fd`, which the
+# pinned revision does not have yet; on by default once it does.
+net-audit = ["runtime/net-audit"]
 # Full CLI + interactive TUI (ratatui/tui-term/arboard/png).
 tui = ["dep:ratatui", "dep:vt100", "dep:tui-term", "dep:arboard", "dep:png"]
 # The slim helper profile (WS1): supervisor + protocol substrate, no TUI deps.
@@ -69,6 +77,8 @@ runtime = { path = "runtime/crates/runtime" }
 nanosb-protocol = { path = "crates/protocol" }
 nanosb-client = { path = "crates/client" }
 nanosb-host = { path = "crates/host" }
+nanosb-monitor = { path = "crates/monitor" }
+nanosb-monitor-export = { path = "crates/monitor-export", optional = true }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

@@ -39,6 +39,13 @@
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 
+/// DNS servers a sandbox gets when `network.dns` is empty.
+pub const DEFAULT_DNS: [&str; 2] = ["8.8.8.8", "1.1.1.1"];
+
+/// Path of the supervisor's datagram socket for network activity, passed to the
+/// VM process.
+pub const NET_AUDIT_SOCKET_ENV: &str = "NANOSB_NET_AUDIT_SOCKET";
+
 pub mod auth;
 pub use runtime_config as config;
 pub mod error;

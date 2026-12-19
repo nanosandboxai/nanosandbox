@@ -1,0 +1,513 @@
+//! Records what a sandbox does, as seen from the host.
+//!
+//! Sources: the workload's command and exit, its console output, and its network
+//! traffic (from libkrun's frame tap). Nothing here may slow or stop a sandbox:
+//! queues are bounded, full queues drop and count, and a failure to record is
+//! logged and reported as missing coverage.
+//!
+//! Not visible from here: processes the workload starts inside the VM, and its
+//! file access. Both are reported as `coverage.missing`.
+
+use nanosb_monitor::{
+    kind, net::FlowTracker, ActivityWriter, PatternScope, PtyLogWriter, RawEvent, Recorder,
+    RecorderHandle, RecorderOptions, Redactor, Source, WriterOptions, DEFAULT_PTY_SESSION_BYTES,
+};
+use runtime::config::{FrontDoor, MonitorSource, SandboxConfig};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use tracing::warn;
+
+/// Set by `nanosb supervise`: the spec came from the node agent or the shim.
+pub const FRONT_DOOR_ENV: &str = "NANOSB_FRONT_DOOR";
+const CONSOLE_QUEUE: usize = 256;
+const TICK: Duration = Duration::from_secs(1);
+
+pub struct Capture {
+    recorder: Recorder,
+    handle: RecorderHandle,
+    console: Option<(ConsoleTap, JoinHandle<()>)>,
+    net: Option<NetCollector>,
+}
+
+/// Feeds console bytes to the recorder without ever waiting for it.
+#[derive(Clone)]
+pub struct ConsoleTap {
+    tx: SyncSender<(usize, Vec<u8>)>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl ConsoleTap {
+    /// `stream`: 0 = stdout, 1 = stderr.
+    pub fn push(&self, stream: usize, data: &[u8]) {
+        if self.tx.try_send((stream, data.to_vec())).is_err() {
+            self.dropped.fetch_add(data.len() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+fn front_door() -> FrontDoor {
+    match std::env::var(FRONT_DOOR_ENV).as_deref() {
+        Ok("supervised") => FrontDoor::Supervised,
+        _ => FrontDoor::Local,
+    }
+}
+
+fn front_door_name() -> &'static str {
+    match front_door() {
+        FrontDoor::Local => "local",
+        FrontDoor::Supervised => "supervised",
+    }
+}
+
+/// Agent kind from the OCI image: the repository's last path segment, minus any
+/// tag or digest. `ghcr.io/nanosandboxai/nanosandbox/opencode:latest` -> `opencode`.
+pub fn agent_type(image: &str) -> &str {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let repo = no_digest.rsplit('/').next().unwrap_or(no_digest);
+    let name = repo.split(':').next().unwrap_or(repo);
+    if name.is_empty() {
+        "unknown"
+    } else {
+        name
+    }
+}
+
+impl Capture {
+    /// Call before the VM boots. `Ok(None)` when monitoring is turned off.
+    pub fn start(sandbox_dir: &Path, config: &SandboxConfig) -> anyhow::Result<Option<Self>> {
+        let monitor = config.monitor_effective(front_door());
+        if !monitor.enabled {
+            return Ok(None);
+        }
+        let redactor = Arc::new(Redactor::with_random_key());
+        for (name, value) in &config.env {
+            redactor.add_env(name, value);
+        }
+        redactor
+            .set_extra_patterns(PatternScope::SpecPty, &monitor.redact_extra_patterns)
+            .map_err(|e| anyhow::anyhow!("monitor.redact.extra_patterns: {e:?}"))?;
+
+        let dir = sandbox_dir.join("activity");
+        let writer = ActivityWriter::open(
+            &dir,
+            WriterOptions {
+                max_total_bytes: monitor.max_size_bytes,
+                ..WriterOptions::default()
+            },
+        )?;
+        let epoch = writer.epoch().to_owned();
+        let (recorder, handle) =
+            Recorder::start(writer, redactor.clone(), RecorderOptions::default());
+
+        let run_id = format!("{}:{}", config.name, epoch);
+        let mut cfg = RawEvent::new(Source::Host, kind::MONITOR_CONFIG)
+            .field("run_id", run_id.as_str())
+            .field("agent", agent_type(&config.image))
+            .field("image", config.image.as_str())
+            .field("front_door", front_door_name())
+            .field("pty", monitor.pty)
+            .field("max_size_bytes", monitor.max_size_bytes);
+        if let Some(u) = &config.user {
+            cfg = cfg.field("user", u.as_str());
+        }
+        if !config.labels.is_empty() {
+            let labels: std::collections::BTreeMap<&str, &str> = config
+                .labels
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            cfg = cfg.field("labels", serde_json::to_value(labels).unwrap_or_default());
+        }
+        handle.record(cfg);
+
+        let console = if monitor.pty {
+            Some(start_console(&dir, handle.clone())?)
+        } else {
+            None
+        };
+        let net = if !config.network.enabled {
+            // Not "not applicable": libkrun may still offer the guest sockets.
+            missing(
+                &handle,
+                "net",
+                "networking is disabled; egress is not proven off",
+            );
+            None
+        } else if cfg!(feature = "net-audit") {
+            match NetCollector::start(sandbox_dir, resolvers(config), handle.clone()) {
+                Ok(n) => Some(n),
+                Err(e) => {
+                    warn!("network activity is not recorded: {e}");
+                    missing(&handle, "net", "collector failed to start");
+                    None
+                }
+            }
+        } else {
+            missing(&handle, "net", "this build has no network tap");
+            None
+        };
+        missing(&handle, "proc", "no kernel sensor");
+        missing(&handle, "fs", "no file sensor");
+
+        let capture = Self {
+            recorder,
+            handle,
+            console,
+            net,
+        };
+        for source in &monitor.require {
+            let available = match source {
+                MonitorSource::Net => capture.net.is_some(),
+                MonitorSource::Fs | MonitorSource::Proc => false,
+            };
+            if !available {
+                anyhow::bail!("monitor.require: source {source:?} is not available");
+            }
+        }
+        Ok(Some(capture))
+    }
+
+    pub fn console(&self) -> Option<ConsoleTap> {
+        self.console.as_ref().map(|(tap, _)| tap.clone())
+    }
+
+    pub fn workload_started(&self, config: &SandboxConfig, pid: Option<i32>) {
+        let mut argv: Vec<&str> = config.command.iter().map(String::as_str).collect();
+        argv.extend(config.command_args.iter().map(String::as_str));
+        let mut names: Vec<&str> = config.env.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        let mut e = RawEvent::new(Source::Exec, kind::EXEC_REQUEST)
+            .field("channel", "workload")
+            .field("argv", argv)
+            .field("env_names", names);
+        if let Some(u) = &config.user {
+            e = e.field("user", u.as_str());
+        }
+        if let Some(pid) = pid {
+            e = e.field("vm_pid", pid);
+        }
+        self.handle.record(e);
+    }
+
+    /// Call after the console readers ended.
+    pub fn finish(self, exit_code: i32) {
+        let Self {
+            recorder,
+            handle,
+            console,
+            net,
+        } = self;
+        if let Some((tap, thread)) = console {
+            drop(tap);
+            let _ = thread.join();
+        }
+        if let Some(n) = net {
+            n.stop();
+        }
+        handle.record(
+            RawEvent::new(Source::Exec, kind::EXEC_EXIT)
+                .field("channel", "workload")
+                .field("code", exit_code),
+        );
+        handle.record(RawEvent::new(Source::Sensor, kind::SENSOR_STOP).field("source", "host"));
+        if let Err(e) = recorder.shutdown() {
+            warn!("activity log was not closed cleanly: {e}");
+        }
+    }
+}
+
+/// The DNS servers the runtime gives this sandbox.
+fn resolvers(config: &SandboxConfig) -> Vec<Ipv4Addr> {
+    if config.network.dns.is_empty() {
+        return runtime::DEFAULT_DNS
+            .iter()
+            .filter_map(|d| d.parse().ok())
+            .collect();
+    }
+    let dns = config.network.dns.iter();
+    dns.filter_map(|d| d.to_string().parse().ok()).collect()
+}
+
+fn started(handle: &RecorderHandle, source: &str) {
+    handle.record(RawEvent::new(Source::Sensor, kind::SENSOR_START).field("source", source));
+}
+
+fn missing(handle: &RecorderHandle, source: &str, reason: &str) {
+    handle.record(
+        RawEvent::new(Source::Sensor, kind::COVERAGE_MISSING)
+            .field("source", source)
+            .field("reason", reason),
+    );
+}
+
+fn start_console(
+    dir: &Path,
+    handle: RecorderHandle,
+) -> anyhow::Result<(ConsoleTap, JoinHandle<()>)> {
+    const SESSIONS: [&str; 2] = ["console", "console-stderr"];
+    let mut streams = Vec::new();
+    for session in SESSIONS {
+        let log = PtyLogWriter::open(dir, session, DEFAULT_PTY_SESSION_BYTES)?;
+        streams.push((session, log, handle.redactor().stream(), 0u64, false));
+    }
+    let (tx, rx) = sync_channel::<(usize, Vec<u8>)>(CONSOLE_QUEUE);
+    let dropped = Arc::new(AtomicU64::new(0));
+    let tap = ConsoleTap {
+        tx,
+        dropped: dropped.clone(),
+    };
+    started(&handle, "pty");
+    let thread = std::thread::Builder::new()
+        .name("activity-console".into())
+        .spawn(move || {
+            let mut last_index = Instant::now();
+            let mut failed = false;
+            loop {
+                let msg = rx.recv_timeout(TICK);
+                if let Ok((i, data)) = &msg {
+                    if let Some((_, log, redactor, bytes, truncated)) = streams.get_mut(*i) {
+                        *bytes += data.len() as u64;
+                        match log.append(redactor.push(data)) {
+                            Ok(kept) => *truncated |= !kept,
+                            Err(e) if !failed => {
+                                failed = true;
+                                warn!("terminal recording failed: {e}");
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                let ended = matches!(msg, Err(RecvTimeoutError::Disconnected));
+                // One index event per second at most, not one per chunk.
+                if ended || last_index.elapsed() >= TICK {
+                    last_index = Instant::now();
+                    for (session, _, _, bytes, truncated) in &mut streams {
+                        if *bytes > 0 {
+                            handle.record(
+                                RawEvent::new(Source::Pty, kind::PTY_CHUNK)
+                                    .field("session", *session)
+                                    .field("bytes", std::mem::take(bytes))
+                                    .field("truncated", *truncated),
+                            );
+                        }
+                    }
+                    let lost = dropped.swap(0, Ordering::Relaxed);
+                    if lost > 0 {
+                        handle.record(
+                            RawEvent::new(Source::Sensor, kind::SENSOR_LOST)
+                                .field("source", "pty")
+                                .field("bytes", lost),
+                        );
+                    }
+                }
+                if ended {
+                    break;
+                }
+            }
+            for (_, mut log, redactor, ..) in streams {
+                let _ = log.append(redactor.finish());
+            }
+        })?;
+    Ok((tap, thread))
+}
+
+struct NetCollector {
+    socket: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl NetCollector {
+    fn start(
+        sandbox_dir: &Path,
+        resolvers: Vec<Ipv4Addr>,
+        handle: RecorderHandle,
+    ) -> anyhow::Result<Self> {
+        use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
+        let socket = sandbox_dir.join("net-audit.sock");
+        let _ = std::fs::remove_file(&socket);
+        let rx = UnixDatagram::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        // macOS defaults to 4 KiB, less than one datagram of the tap.
+        set_receive_buffer(&rx, 4 * 1024 * 1024)?;
+        rx.set_read_timeout(Some(TICK))?;
+        // Inherited by the VM process, which hands the socket to libkrun.
+        std::env::set_var(runtime::NET_AUDIT_SOCKET_ENV, &socket);
+        started(&handle, "net");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("activity-net".into())
+            .spawn(move || {
+                let mut tracker = FlowTracker::new(resolvers);
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut out = Vec::new();
+                let mut last_tick = Instant::now();
+                loop {
+                    match rx.recv(&mut buf) {
+                        Ok(n) => tracker.datagram(&buf[..n], Instant::now(), &mut out),
+                        // Nothing waiting: only now is it safe to stop.
+                        Err(_) if stopped.load(Ordering::SeqCst) => break,
+                        Err(_) => {}
+                    }
+                    if last_tick.elapsed() >= TICK {
+                        last_tick = Instant::now();
+                        tracker.tick(last_tick, &mut out);
+                    }
+                    for e in out.drain(..) {
+                        handle.record(e);
+                    }
+                }
+                tracker.finish(Instant::now(), &mut out);
+                for e in out {
+                    handle.record(e);
+                }
+            })?;
+        Ok(Self {
+            socket,
+            stop,
+            thread,
+        })
+    }
+
+    fn stop(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.thread.join();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Asks for `size` and accepts less: the system limit may be lower.
+fn set_receive_buffer(s: &std::os::unix::net::UnixDatagram, size: i32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let mut size = size;
+    loop {
+        // SAFETY: valid fd, option pointer and length.
+        let r = unsafe {
+            libc::setsockopt(
+                s.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUF,
+                (&size as *const i32).cast(),
+                std::mem::size_of::<i32>() as libc::socklen_t,
+            )
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        if size <= 32 * 1024 {
+            return Err(std::io::Error::last_os_error());
+        }
+        size /= 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanosb_monitor::{verify, ActivityReader};
+
+    #[test]
+    fn console_is_recorded_redacted_and_the_log_verifies() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config
+            .env
+            .insert("API_TOKEN".into(), "canary-0123456789".into());
+        config.command = Some("agent".into());
+        config.command_args = vec!["--key".into(), "canary-0123456789".into()];
+        config.network.enabled = false;
+        let c = Capture::start(d.path(), &config).unwrap().unwrap();
+        c.workload_started(&config, Some(1));
+        let tap = c.console().unwrap();
+        tap.push(0, b"token is canary-0123");
+        tap.push(0, b"456789 done\n");
+        tap.push(1, b"oops\n");
+        drop(tap);
+        c.finish(3);
+
+        let dir = d.path().join("activity");
+        let mut all = Vec::new();
+        for e in std::fs::read_dir(&dir).unwrap() {
+            all.extend(std::fs::read(e.unwrap().path()).unwrap());
+        }
+        let text = String::from_utf8(all).unwrap();
+        assert!(!text.contains("canary-0123"), "{text}");
+        assert!(text.contains(" done\n") && text.contains("oops"));
+        let kinds: Vec<String> = ActivityReader::open(&dir)
+            .unwrap()
+            .iter_from(0)
+            .map(|e| e.unwrap().kind)
+            .collect();
+        assert_eq!(kinds.first().unwrap(), "monitor.config");
+        assert_eq!(kinds.last().unwrap(), "sensor.stop");
+        for k in ["exec.request", "pty.chunk", "coverage.missing", "exec.exit"] {
+            assert!(kinds.iter().any(|x| x == k), "{k}");
+        }
+        assert!(verify(&dir).unwrap().breaks.is_empty());
+    }
+
+    #[test]
+    fn agent_type_from_image() {
+        assert_eq!(
+            agent_type("ghcr.io/nanosandboxai/nanosandbox/opencode:latest"),
+            "opencode"
+        );
+        assert_eq!(agent_type("claude@sha256:abc"), "claude");
+        assert_eq!(agent_type("codex"), "codex");
+        assert_eq!(agent_type(""), "unknown");
+    }
+
+    #[test]
+    fn run_header_carries_agent_and_run_id() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder()
+            .name("box")
+            .image("ghcr.io/x/opencode:latest")
+            .build();
+        config.network.enabled = false;
+        config.labels.insert("model".into(), "deepseek".into());
+        let c = Capture::start(d.path(), &config).unwrap().unwrap();
+        c.finish(0);
+        let dir = d.path().join("activity");
+        let first = ActivityReader::open(&dir)
+            .unwrap()
+            .iter_from(0)
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.kind, "monitor.config");
+        assert_eq!(first.fields["agent"], "opencode");
+        assert_eq!(first.fields["front_door"], "local");
+        assert!(first.fields["run_id"].as_str().unwrap().starts_with("box:"));
+        assert_eq!(first.fields["labels"]["model"], "deepseek");
+    }
+
+    #[test]
+    fn disabled_monitoring_writes_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.monitor = Some(runtime::config::MonitorConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        assert!(Capture::start(d.path(), &config).unwrap().is_none());
+        assert!(!d.path().join("activity").exists());
+    }
+
+    #[test]
+    fn a_required_source_that_is_missing_fails_the_start() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.monitor = Some(runtime::config::MonitorConfig {
+            require: vec![MonitorSource::Proc],
+            ..Default::default()
+        });
+        assert!(Capture::start(d.path(), &config).is_err());
+    }
+}

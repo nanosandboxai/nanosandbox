@@ -21,6 +21,7 @@
 
 pub mod event;
 mod hmac;
+pub mod net;
 pub mod pty;
 pub mod reader;
 pub mod recorder;

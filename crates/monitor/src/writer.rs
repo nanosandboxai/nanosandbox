@@ -432,6 +432,11 @@ impl ActivityWriter {
         self.write_event(ev.inner(), true)
     }
 
+    /// The per-open epoch id stamped on every event of this run (`ep`).
+    pub fn epoch(&self) -> &str {
+        &self.ep
+    }
+
     pub fn next_seq(&self) -> u64 {
         self.seq
     }

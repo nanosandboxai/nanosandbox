@@ -186,6 +186,8 @@ extern "C" {
         features: c_uint,
         flags: c_uint,
     ) -> c_int;
+    #[cfg(feature = "net-audit")]
+    pub fn krun_set_net_audit_fd(ctx_id: c_uint, fd: c_int) -> c_int;
     pub fn krun_add_net_tap(
         ctx_id: c_uint,
         c_tap_name: *mut c_char,
@@ -604,6 +606,18 @@ pub fn safe_add_net_unixgram(
             "krun_add_net_unixgram failed with code {} (socket: {})",
             ret, socket_path
         ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Copy network metadata to a datagram socket. libkrun owns `fd` afterwards.
+#[cfg(feature = "net-audit")]
+pub fn safe_set_net_audit_fd(ctx_id: u32, fd: std::os::fd::OwnedFd) -> Result<(), String> {
+    use std::os::fd::IntoRawFd;
+    let ret = unsafe { krun_set_net_audit_fd(ctx_id as c_uint, fd.into_raw_fd()) };
+    if ret < 0 {
+        Err(format!("krun_set_net_audit_fd failed with code {ret}"))
     } else {
         Ok(())
     }

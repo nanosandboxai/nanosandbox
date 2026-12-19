@@ -36,6 +36,7 @@
 //! Newline-delimited JSON over Unix stream socket.
 //! See the plan §5 for verb definitions.
 
+pub mod activity;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -333,6 +334,17 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
 
+    // Before the boot, so the first packet is recorded.
+    let capture = match activity::Capture::start(&sandbox_dir, &config) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("Failed to start activity monitoring: {e:#}");
+            write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+            std::process::exit(1);
+        }
+    };
+    let console_tap = capture.as_ref().and_then(|c| c.console());
+
     let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);
 
     // The sandbox handle is shared with the control-socket handler thread so it
@@ -353,6 +365,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
+    if let Some(c) = &capture {
+        c.workload_started(&config, vm_pid);
+    }
     let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
 
     // Update state with PID
@@ -438,6 +453,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stdout,
+            console_tap.clone(),
         ),
         spawn_output_reader(
             booted.stderr_read,
@@ -448,6 +464,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             logs_dir.clone(),
             subscribers.clone(),
             nanosb_protocol::LogSource::Stderr,
+            console_tap.clone(),
         ),
     ];
 
@@ -540,6 +557,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stdout,
+                            console_tap.clone(),
                         ),
                         spawn_output_reader(
                             booted.stderr_read,
@@ -550,6 +568,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             logs_dir.clone(),
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stderr,
+                            console_tap.clone(),
                         ),
                     ];
                     let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
@@ -672,6 +691,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             args.sandbox_name,
             exit_code - 128
         );
+    }
+
+    drop(console_tap);
+    if let Some(c) = capture {
+        c.finish(exit_code);
     }
 
     broadcast_exit(&subscribers, exit_code);
@@ -1178,6 +1202,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     logs_dir: PathBuf,
     subscribers: Subscribers,
     source: nanosb_protocol::LogSource,
+    activity: Option<activity::ConsoleTap>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let source_name = log_source_str(source);
@@ -1206,6 +1231,11 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                 Ok(0) => break,
                 Ok(n) => {
                     let data = &buf[..n];
+
+                    if let Some(tap) = &activity {
+                        let stream = matches!(source, nanosb_protocol::LogSource::Stderr);
+                        tap.push(usize::from(stream), data);
+                    }
 
                     if let Ok(mut sb) = scrollback.lock() {
                         sb.push(data);

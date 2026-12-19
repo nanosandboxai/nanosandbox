@@ -9,6 +9,8 @@ license = "Apache-2.0"
 default = ["net"]
 net = []
 blk = []
+# The linked libkrun provides `krun_set_net_audit_fd`.
+net-audit = []
 
 [dependencies]
 libc = "0.2"

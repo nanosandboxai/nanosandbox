@@ -1,0 +1,37 @@
+[package]
+name = "nanosb-monitor-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Exports the nanosandbox activity log: OCSF mapping and cloud storage archive"
+keywords = ["sandbox", "microvm", "monitoring", "ocsf"]
+categories = ["development-tools"]
+
+[lib]
+name = "nanosb_monitor_export"
+
+[dependencies]
+nanosb-monitor = { path = "../monitor" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = { package = "yaml_serde", version = "0.10" }
+chrono = { version = "0.4", features = ["serde"] }
+sha2 = "0.11"
+hex = "0.4"
+zstd = "0.14"
+url = "2"
+futures = "0.3"
+thiserror = "2"
+tracing = "0.1"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+# 0.14.3 needs Rust 1.95; CI builds with 1.94.
+object_store = { version = ">=0.14.2, <0.14.3", features = ["aws", "gcp", "azure"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+async-trait = "0.1"

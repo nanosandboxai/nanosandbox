@@ -4,6 +4,9 @@
 
 pub use nanosb_cli::supervisor;
 
+#[cfg(feature = "monitor-export")]
+mod monitor_cmd;
+
 mod cli {
     use clap::{Parser, Subcommand, ValueEnum};
     use colored::Colorize;
@@ -355,6 +358,13 @@ mod cli {
         Cache {
             #[command(subcommand)]
             action: CacheAction,
+        },
+
+        /// Archive recorded sandbox activity to cloud storage
+        #[cfg(feature = "monitor-export")]
+        Monitor {
+            #[command(subcommand)]
+            action: crate::monitor_cmd::MonitorAction,
         },
 
         /// List registered projects
@@ -792,6 +802,9 @@ mod cli {
             Some(Commands::Sessions { project }) => {
                 cmd_sessions(project.as_deref(), cli.format).await
             }
+            #[cfg(feature = "monitor-export")]
+            Some(Commands::Monitor { action }) => crate::monitor_cmd::run(action).await,
+
             Some(Commands::Cache { action }) => match action {
                 CacheAction::Prune { all } => cmd_cache_prune(all, cli.format).await,
             },
@@ -2131,6 +2144,11 @@ mod cli {
         let mut spec: nanosb_protocol::SandboxSpec = serde_json::from_str(&raw)?;
         // The CLI `--name` is authoritative for the sandbox identity.
         spec.name = Some(name.to_string());
+        // Inherited by the supervisor: terminal recording is opt-in here.
+        std::env::set_var(
+            nanosb_cli::supervisor::activity::FRONT_DOOR_ENV,
+            "supervised",
+        );
         let sp = nanosb_cli::deploy::prepare_supervisor_spawn(&spec)?;
 
         // Default: detached supervisor; report the pid immediately.

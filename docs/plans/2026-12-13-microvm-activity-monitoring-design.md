@@ -193,6 +193,12 @@ wire protocol that TUI, CLI, SDK, node agent and shim use do not change.
 
 ### 6.4 S3 — network flows (host)
 
+> **Amended 2026-12-19:** gvproxy's `-pcap` failed its gates
+> ([spike A](../reports/2026-12-activity-monitoring-spike-a.md)). The source is
+> the frame tap in our libkrun fork described at the end of this section, with
+> batched records. Events, coverage states and name attribution are unchanged;
+> the FIFO paragraphs below are superseded.
+
 Start gvproxy with `-pcap <fifo>`; the supervisor reads the FIFO, parses
 packets in memory and keeps only metadata. Raw packets are never written to
 disk.
@@ -796,9 +802,12 @@ otlp:
 ocsf_file:
   dir: /var/log/nanosandbox/ocsf     # JSON lines, rotated
 object_store:
-  url: s3://my-bucket/nanosandbox/   # any S3-compatible endpoint
-  endpoint: null                     # set for GCS/R2/MinIO S3 APIs
-  format: ocsf-jsonl-zst
+  url: s3://my-bucket/nanosandbox    # or gs://bucket/prefix, az://container/prefix
+  region: eu-central-1               # s3 only
+  account: mystorageaccount          # az only
+  endpoint: null                     # S3-compatible stores (R2, MinIO) and emulators
+  insecure: false                    # plaintext http to a non-loopback endpoint
+  poll_secs: 30
 include_pty: false
 ```
 
@@ -870,22 +879,53 @@ visible to any guest. All sinks are off until configured.
 
 ### 10A.7 Sink 4 — cloud object storage (archive)
 
-- Uploads **closed (rotated) log segments** as OCSF JSON lines, zstd
-  compressed, to any S3-compatible store.
-- Key layout (Hive-style, queryable by lake tools):
-  `…/class=<ocsf class>/date=YYYY-MM-DD/sandbox=<id>/<first-seq>-<last-seq>.jsonl.zst`
-- Each upload carries a manifest object with segment SHA-256 and the
-  hash-chain head (`prev` of the first record, hash of the last), so the
-  archive can be verified end to end with `nanosb activity verify`.
-- On sandbox removal the final partial segment is flushed and uploaded before
-  the local log is deleted.
+Amended 2026-12-19 (owner approved): native Azure and Google backends, and the
+original log segments are archived next to the OCSF copy.
+
+- **Backends:** AWS S3 and S3-compatible stores (`s3://`), Google Cloud
+  Storage (`gs://`) and Azure Blob Storage (`az://`), each with its native
+  API and its own credentials. Credentials come from the exporter's
+  environment or the cloud's workload identity, never from `export.yml`; a URL
+  carrying user info or a query string (SAS token) is rejected.
+- **Unit of upload:** one **closed (rotated) log segment**. Its objects share
+  the stem `<first-seq>-<last-seq>-<id>`: zero-padded seqs, and the first 16
+  hex digits of the segment's SHA-256. The content id makes retries idempotent
+  and keeps a re-created sandbox of the same name from overwriting older
+  objects.
+
+  | Object | Content |
+  |---|---|
+  | `native/sandbox=<name>/<stem>.jsonl.zst` | the redacted segment, byte for byte |
+  | `ocsf/class=<uid>/date=YYYY-MM-DD/sandbox=<name>/<stem>.jsonl.zst` | OCSF JSON lines, split by class and day for lake tools |
+  | `manifest/sandbox=<name>/<stem>.json` | hashes, seq range, chain ends, object list |
+
+- **Order:** native, OCSF, manifest last. A manifest therefore means the
+  segment is complete; objects without one are an interrupted upload.
+- **Verification runs on the native copy.** The hash chain covers the original
+  lines, so the OCSF copy cannot be checked against it. `nanosb monitor
+  verify-archive <sandbox>` downloads the manifests and native segments, and
+  checks every SHA-256, the chain inside each segment and the chain between
+  segments. The OCSF objects are checked against their SHA-256 in the manifest.
+- **What verification does not prove:** someone who can overwrite the bucket
+  can rewrite segments and manifests together. Use write-only credentials and
+  the store's versioning or object lock to cover that.
+- **A damaged segment is still archived**, marked `chain_ok: false`: evidence
+  of tampering must not be the thing that stops the archive. A segment in
+  which no line is readable is skipped, counted in `monitor status`, and shows
+  up as a gap before the next segment.
+- **Sandbox removal:** the active file is uploaded with `--include-active`
+  once the sandbox has stopped. Calling it automatically before the directory
+  is deleted belongs to the plan that wires capture into the supervisor. The
+  active file may later grow and be uploaded again under a new stem;
+  verification accepts such overlaps and receivers de-duplicate by
+  `metadata.uid`.
 - Parquet output is a later option, not v1.
 
 ### 10A.8 OCSF mapping (v1)
 
-The OCSF version is pinned in `crates/monitor` (latest stable 1.x at
-implementation time); class ids below must be verified against the schema
-browser for the pinned version.
+The OCSF version is pinned to **1.10.0** in `crates/monitor-export`. The class
+ids and required attributes were checked against the published schema on
+2026-12-19, and tests check every mapped event against a copy of them.
 
 | Internal kind | OCSF class |
 |---|---|
@@ -897,7 +937,8 @@ browser for the pinned version.
 | `net.dns` | DNS Activity (4003) |
 | `exec.request`, `exec.session.*` | API Activity (6003) |
 | `detect.finding` | Detection Finding (2004), with evidence event references |
-| `sensor.*`, `coverage.*`, `redaction.error` | Base Event / application lifecycle class, as available in the pinned version |
+| `sensor.start`, `sensor.stop`, `sensor.restart` | Application Lifecycle (6002): Start / Stop / Restart |
+| everything else (`sensor.gap`, `coverage.*`, `redaction.error`, `pty.*`, …) | Base Event (0) |
 
 Fields with no OCSF home go into `unmapped`. `metadata.product` identifies
 nanosandbox and its version; `metadata.uid` = `<sandbox id>:<epoch>:<seq>`.
@@ -925,6 +966,98 @@ Importing Sigma rules is out of v1 scope: mapping Linux audit fields onto
 Sigma's generic log sources needs its own translation layer. The rule engine's
 field names follow the OCSF mapping so that a Sigma pipeline can be added
 without changing stored data.
+
+## 10B. Layering, tracing and the ML feature model
+
+Added 2026-12-19. The record is meant to be read per layer, followed as a
+timeline, and turned into training data. This section fixes the shape of all
+three so the capture work is built toward them.
+
+### 10B.1 The categorization axes (already on every event)
+
+Each event is tagged on dimensions you group and filter by. They exist in the
+schema today; no event carries fewer.
+
+| Axis | Field | Values | Purpose |
+|---|---|---|---|
+| Layer / sensor | `src` | `exec, pty, net, fs, proc, sensor, detect, host` | "what happened at each layer" |
+| Trust | `origin` | `host` \| `guest` | host-observed vs guest-asserted; guest is `integrity: degraded` under root |
+| Event type | `kind` | the 47 kinds | fine-grained class |
+| Standard class | OCSF `class_uid` / `category_uid` | Process / File / Network / DNS / HTTP / Finding / Lifecycle / Base | cross-tool, column-friendly |
+| Timeline | `seq`, `ts`, `gts`, `ep` | monotonic seq, host + guest clock, per-boot epoch | strict, tamper-evident order |
+| Identity | `metadata.uid` = `sandbox:ep:seq` | unique | joins and dedup |
+
+A *run* is one boot of one sandbox, identified by `ep`. Its first event is
+`monitor.config`, the run header.
+
+### 10B.2 Agent and run attribution
+
+`monitor.config` carries the run header so every run (and every event through
+its `ep`) is attributable to an agent and a configuration:
+
+- `run_id` = `<sandbox>:<ep>`, `agent` (derived from the image repo name, e.g.
+  `opencode`), `image`, `front_door` (`local` / `supervised`), `user`, and the
+  sandbox `labels` (operators put `model`, `env`, team, etc. there). Model and
+  agent version are recorded when the spec supplies them as labels; threading a
+  first-class `model` field from `sandbox.yml` into the runtime spec is a
+  follow-up (it must stay compatible across the three front doors, §"Runtime
+  compatibility").
+
+### 10B.3 Tracing: timeline now, causal graph later
+
+Today the log is a strict **timeline** per run: ordered `seq`, host and guest
+clocks, hash-chained. That already answers "what happened, in what order, at
+which layer".
+
+It is not yet a **causal graph**. Linking "agent turn -> command -> child
+process -> file write -> outbound flow" into one unit needs the process sensor
+(plan 5) for pid/ppid lineage, plus a correlation step that:
+
+- assigns a process-subtree id from `proc.exec` lineage;
+- links `net.*` and `fs.*` events to the owning process by pid + time window;
+- surfaces this through OCSF's existing `actor.process` / `process.parent_process`
+  fields, so downstream tools get the graph for free.
+
+Network flows already have 5-tuple identity and gateway/SNI name attribution;
+an explicit `flow_id` is added with the collector when the process link lands.
+
+### 10B.4 ML feature model
+
+The OCSF archive (§10A.7) is the training substrate: stable schema, one object
+per class per day, globally unique ids, JSON lines now and Parquet later.
+`nanosb monitor features` compiles it into **one flat row per run**
+(`crates/monitor-export/src/features.rs`):
+
+- **Attribution:** run_id, agent, image, front_door, labels, duration,
+  `clean_exit`, workload exit code.
+- **Volume:** total events and counts per `src` and per `kind`.
+- **Network:** flow and listen counts, distinct destination ips / ports / DNS
+  names, DNS queries, foreign-resolver and NXDOMAIN counts, HTTP requests,
+  refused / reset / unanswered flows, bytes tx/rx and their ratio, flow counts
+  per destination **scope**, and booleans for reaching cloud-metadata,
+  link-local and private-network addresses.
+- **Process / terminal:** exec, priv and tamper counts; pty bytes and
+  truncation (these stay near zero until plans 3 and 5 land).
+- **Capture health:** which sources are `coverage.missing`, lost-event and
+  redaction-error counts, and a `degraded` flag — a row from a blind or
+  degraded run must never be trained as "clean".
+- **Existing signal:** findings count, max severity, baseline-first-seen count.
+
+Labels and forecasting:
+
+- **Weak label.** `features.rs` emits a transparent, additive `suspect_score`
+  with a `reasons` list and a `weak_label` of `normal` / `uncertain` /
+  `suspicious`. It is a labelling aid, not a verdict, and a run missing proc/fs
+  coverage is `uncertain`, never `normal`. Strong labels come from tagging whole
+  runs.
+- **Classification** trains on the per-run vectors above.
+- **Forecasting / anomaly** uses the per-run event sequence directly: `seq`
+  gives order, `ts` deltas give timing, so next-event prediction and sequence
+  anomaly both apply without extra plumbing.
+
+The feature set and the weak-label weights are deliberately simple; they are
+tuned against real labelled runs before being trusted, and the rule engine
+(§9), not this scorer, remains the thing that raises findings.
 
 ## 11. Performance and failure behaviour
 
@@ -996,8 +1129,9 @@ Each phase is shippable and ends with tests and docs.
     serve`), configured only on the host; sandboxes cannot set destinations.
 15. **OCSF** is the export schema; OTLP log body carries the OCSF object; no
     per-vendor SIEM sinks in v1; delivery is at-least-once.
-16. Object storage speaks the **S3 API** only (covers S3, GCS, R2, MinIO);
-    JSON lines + zstd, Parquet later.
+16. Object storage has **native S3, Google Cloud Storage and Azure Blob**
+    backends (amended 2026-12-19; was S3 API only); JSON lines + zstd, Parquet
+    later. The original segment is archived too, so the archive is verifiable.
 17. Prometheus endpoint binds to **loopback** by default; metric labels never
     include pid, path, command, domain or IP.
 18. Terminal recordings are **not exported** unless enabled, and then only to

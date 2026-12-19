@@ -249,6 +249,11 @@ nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
 nanosb gc [--dry-run]          # Reclaim dead supervisor state
+nanosb monitor upload [sandbox] [--include-active]  # Archive activity logs to cloud storage once
+nanosb monitor serve           # Keep archiving finished log segments
+nanosb monitor status [--json] # What is archived and what is waiting
+nanosb monitor verify-archive <sandbox>  # Check an archive for changes or missing parts
+nanosb monitor features [sandbox]         # One feature row per run (analysis / ML training)
 nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
@@ -278,6 +283,7 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | Variable | Description |
 |---|---|
 | `NANOSANDBOX_HOME` | Base install directory (default: `~/.nanosandbox`) |
+| `NANOSB_MONITOR_EXPORT` | Path of the activity export configuration (default `~/.nanosandbox/monitor/export.yml`) |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSANDBOX_HOME/bin`) |
 | `NANOSB_VERSION` | Version to install (default: latest) |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
@@ -296,6 +302,47 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
 | `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
 | `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
+
+### Archiving activity to cloud storage
+
+> **Status:** the archive works, but sandboxes do not record activity yet;
+> capture arrives with the host-capture release. To try a destination, write a
+> sample log with
+> `cargo run -p nanosb-monitor-export --example sample_log -- <dir>`.
+
+`nanosb monitor` uploads the redacted activity log to AWS S3 (and S3-compatible
+stores), Google Cloud Storage or Azure Blob Storage. The destination is set on
+the host in `~/.nanosandbox/monitor/export.yml` (`chmod 600`); a `sandbox.yml`
+cannot set it, because the agent may be able to edit that file.
+
+```yaml
+labels: { env: dev }                 # added to every record
+object_store:
+  url: az://container/prefix         # or s3://bucket/prefix, gs://bucket/prefix
+  account: mystorageaccount          # az only
+  # region: eu-central-1             # s3 only
+  # endpoint: https://minio.example  # S3-compatible stores
+  # insecure: false                  # allow plain http to a non-loopback endpoint
+  poll_secs: 30                      # how often `serve` looks for new segments
+include_pty: false                   # also archive terminal recordings
+```
+
+Credentials come from the environment or the cloud's workload identity, never
+from this file:
+
+| Store | Credentials |
+|---|---|
+| S3 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, or an instance/web identity role. `~/.aws` profiles are not read; use `eval "$(aws configure export-credentials --format env)"` |
+| Google | `GOOGLE_SERVICE_ACCOUNT` (path to a key file) or application default credentials |
+| Azure | `AZURE_STORAGE_ACCESS_KEY`, `AZURE_STORAGE_SAS_TOKEN`, a managed identity, or `AZURE_USE_AZURE_CLI=true` |
+
+Every log segment is stored as the original redacted lines (`native/`), as
+[OCSF](https://schema.ocsf.io) 1.10.0 JSON lines split by class and day
+(`ocsf/`), and with a manifest. `verify-archive` detects changed or missing
+parts; someone who can overwrite the bucket could still replace everything
+consistently, so use versioning or object lock. Run
+`nanosb monitor upload <sandbox> --include-active` before removing a sandbox,
+otherwise its last, unfinished segment is not archived.
 
 ## Resource management & admission control
 
