@@ -166,6 +166,8 @@ async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
             phase: "guest".into(),
             reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
         }),
+        workload_ended: false,
+        notices: Vec::new(),
         exec_ready: false,
     };
     std::fs::write(

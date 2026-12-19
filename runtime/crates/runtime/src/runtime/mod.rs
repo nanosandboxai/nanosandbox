@@ -149,6 +149,11 @@ impl Runtime {
         self.backend.vm_pid(id)
     }
 
+    /// Whether the workload of a VM that has ended ran at all.
+    pub fn workload_ran(&self, id: &str) -> bool {
+        self.backend.workload_ran(id)
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         self.backend.vm_exit_code(id)

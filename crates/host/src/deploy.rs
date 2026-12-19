@@ -735,7 +735,8 @@ pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
 /// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
 /// the supervisor records in `state.json` while `Starting` (polled every
 /// 100 ms; an unchanged phase is not reported again). Fails at once when the
-/// start ends ([`start_ended`]), with the recorded reason.
+/// start ends ([`start_ended`]), with the recorded reason. A sandbox whose
+/// workload has already run to its end has started.
 pub fn wait_for_running_progress(
     name: &str,
     timeout_secs: u64,
@@ -758,13 +759,20 @@ pub fn wait_for_running_at(
     use crate::supervisor::SandboxState;
     let deadline = std::time::Instant::now() + timeout;
     let mut last: Option<crate::supervisor::BootProgress> = None;
+    let mut seen = false;
     loop {
-        if let Some(state) = client.read_state() {
+        let state = client.read_state();
+        // An ephemeral sandbox goes with its state when it ends.
+        if state.is_none() && seen && !client.sandbox_dir().exists() {
+            return Ok(());
+        }
+        if let Some(state) = state {
+            seen = true;
             if let Some(boot) = state.boot.clone().filter(|b| last.as_ref() != Some(b)) {
                 on_boot(&boot);
                 last = Some(boot);
             }
-            if state.state == SandboxState::Running {
+            if state.state == SandboxState::Running || state.workload_ended {
                 return Ok(());
             }
             if let Some(why) = start_ended(&state) {
@@ -814,7 +822,14 @@ pub fn wait_for_exec_channel_at(
     while !exec_sock.exists() {
         // The state is read every 200 ms (the socket every 50 ms).
         if polls.is_multiple_of(4) {
-            if let Some(why) = client.read_state().as_ref().and_then(start_ended) {
+            let state = client.read_state();
+            if state.as_ref().is_some_and(|s| s.workload_ended)
+                || (state.is_none() && !client.sandbox_dir().exists())
+            {
+                // Nothing left to talk to, and nothing wrong.
+                return Ok(());
+            }
+            if let Some(why) = state.as_ref().and_then(start_ended) {
                 anyhow::bail!("{why}");
             }
         }
@@ -888,6 +903,8 @@ mod tests {
             supervisor_created: None,
             boot: None,
             failure,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }
@@ -931,6 +948,40 @@ mod tests {
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         assert!(err.contains("libkrunfw.5.dylib"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A workload that is over before anyone looked has started; so has an
+    /// ephemeral one, whose folder went with it. A folder that was never
+    /// there has not.
+    #[test]
+    fn a_workload_that_ran_to_its_end_is_not_a_failed_start() {
+        let mut ended = st(SandboxState::Stopped, None, None);
+        ended.workload_ended = true;
+        let dir = state_dir("ended", &ended);
+        let client = SupervisorClient::at(dir.clone());
+        let wait = std::time::Duration::from_secs(5);
+        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        wait_for_exec_channel_at(&client, wait).unwrap();
+
+        let starting = st(
+            SandboxState::Starting,
+            Some(std::process::id() as i32),
+            None,
+        );
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&starting).unwrap(),
+        )
+        .unwrap();
+        let gone = dir.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_dir_all(gone).unwrap();
+        });
+        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        t.join().unwrap();
+        let short = std::time::Duration::from_millis(200);
+        assert!(wait_for_running_at(&client, short, &mut |_| {}).is_err());
     }
 
     #[test]

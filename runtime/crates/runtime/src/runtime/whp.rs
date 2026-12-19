@@ -1129,6 +1129,14 @@ impl super::VmDriver for WhpRuntime {
         lock(&self.sandboxes).get(id).and_then(|sb| sb.pid)
     }
 
+    /// The boot process reports 125 when the guest never ran, and so does the
+    /// guest agent when it cannot set the root up; any other code is the
+    /// workload's.
+    fn workload_ran(&self, id: &str) -> bool {
+        self.vm_exit_code(id)
+            .is_some_and(|c| (0..256).contains(&c) && c != nanosb_win_vmm::EXIT_BOOT_FAILED)
+    }
+
     fn vm_exit_code(&self, id: &str) -> Option<i32> {
         let mut map = lock(&self.sandboxes);
         map.get_mut(id).and_then(Self::refresh)

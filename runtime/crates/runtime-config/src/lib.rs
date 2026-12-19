@@ -73,6 +73,15 @@ impl Default for ConsoleSpec {
     }
 }
 
+/// What a disk root's boot wants the user to know (a JSON array of strings:
+/// mounts that failed, entries that were moved), written in the guest before
+/// the exec agent answers. Missing when there is nothing.
+pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
+
+/// In the boot root of a disk root (shared with a macOS or Linux host): not
+/// empty once the workload's program runs.
+pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
+
 /// An extra virtiofs mount to be set up at the microVM layer (next mode only).
 ///
 /// The host registers the tag via `krun_add_virtiofs`; the guest-side mount

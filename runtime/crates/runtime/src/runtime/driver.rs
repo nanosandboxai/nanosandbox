@@ -33,6 +33,9 @@ pub trait VmDriver: Send + Sync {
     fn is_vm_running(&self, id: &str) -> bool;
     fn vm_pid(&self, id: &str) -> Option<i32>;
     fn vm_exit_code(&self, id: &str) -> Option<i32>;
+    /// Whether the workload of a VM that has ended ran at all: if not, the
+    /// sandbox failed to start.
+    fn workload_ran(&self, id: &str) -> bool;
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }
@@ -81,6 +84,10 @@ impl VmDriver for super::LibkrunRuntime {
     }
     fn vm_exit_code(&self, id: &str) -> Option<i32> {
         super::LibkrunRuntime::vm_exit_code(self, id)
+    }
+
+    fn workload_ran(&self, id: &str) -> bool {
+        super::LibkrunRuntime::workload_ran(self, id)
     }
     async fn stop(&self, id: &str) -> Result<()> {
         super::LibkrunRuntime::stop(self, id).await

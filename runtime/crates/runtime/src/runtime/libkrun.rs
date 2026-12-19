@@ -392,72 +392,121 @@ fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
 /// uid?, gid?, readonly}`. `kind` is one of `virtiofs`, `tmpfs`, `file`, or
 /// `disk`. Tags mirror the host-side registration in `create()`: virtiofs
 /// mounts get `mountN`, disk-image mounts get `diskN`.
+/// Guest dir where the shares behind single-file mounts are mounted before the
+/// file is bind-mounted to its target.
+const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+
+/// The name of the file a mount shares; `None` for a folder, a disk image or a
+/// tmpfs.
+fn file_mount_name(m: &Mount) -> Option<std::ffi::OsString> {
+    let shared = m.disk_image.is_none() && m.mount_type != MountType::Tmpfs;
+    if !shared || !(m.file || m.host_path.is_file()) {
+        return None;
+    }
+    m.host_path.file_name().map(|n| n.to_os_string())
+}
+
+/// Put the file into its stage, anew on every boot: the host may have replaced
+/// it since, and the guest can write to the stage. A hard link, so both sides
+/// see each other's changes, as with a file bind mount. Where that is not
+/// possible (another disk, a file of another user's), a read-only mount gets a
+/// copy as of this boot; a writable one is an error.
+fn stage_file_mount(m: &FileMount) -> std::result::Result<(), String> {
+    let err = |what: &str, e: std::io::Error| format!("{what} {}: {e}", m.stage.display());
+    match std::fs::remove_dir_all(&m.stage) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err("clear", e)),
+        _ => {}
+    }
+    std::fs::create_dir_all(&m.stage).map_err(|e| err("create", e))?;
+    let staged = m.stage.join(&m.name);
+    let Err(e) = std::fs::hard_link(&m.file, &staged) else {
+        return Ok(());
+    };
+    if !m.readonly {
+        return Err(format!(
+            "{} cannot be mounted writable: {e}. It must be your own file, on the same disk as {}; \
+             mount it read-only, or mount its folder",
+            m.file.display(),
+            m.stage.display()
+        ));
+    }
+    std::fs::copy(&m.file, &staged)
+        .map(drop)
+        .map_err(|e| format!("mount {}: {e}", m.file.display()))
+}
+
 fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
-    let mut virtiofs_idx = 0usize;
-    let mut disk_idx = 0usize;
-    let arr: Vec<serde_json::Value> = mounts
-        .iter()
-        .map(|m| {
-            let (kind, tag) = match m.mount_type {
-                MountType::Tmpfs => ("tmpfs", None),
-                MountType::VirtioFs => {
-                    let t = format!("mount{}", virtiofs_idx);
-                    virtiofs_idx += 1;
-                    ("virtiofs", Some(t))
-                }
-                MountType::Bind => {
-                    if m.disk_image.is_some() {
-                        let t = format!("disk{}", disk_idx);
-                        disk_idx += 1;
-                        ("disk", Some(t))
-                    } else if m.file {
-                        let t = format!("mount{}", virtiofs_idx);
-                        virtiofs_idx += 1;
-                        ("file", Some(t))
-                    } else {
-                        let t = format!("mount{}", virtiofs_idx);
-                        virtiofs_idx += 1;
-                        ("virtiofs", Some(t))
-                    }
-                }
-            };
-            let mut obj = serde_json::Map::new();
+    let mut shares = 0usize;
+    let mut disks = 0usize;
+    let next = |n: &mut usize, kind: &str| {
+        *n += 1;
+        format!("{kind}{}", *n - 1)
+    };
+    let mut arr: Vec<serde_json::Value> = Vec::new();
+    for m in mounts {
+        let file = file_mount_name(m);
+        let (kind, tag) = if m.mount_type == MountType::Tmpfs {
+            ("tmpfs", None)
+        } else if m.disk_image.is_some() && m.mount_type == MountType::Bind {
+            ("disk", Some(next(&mut disks, "disk")))
+        } else if file.is_some() {
+            // The folder the file is shared from, then the file itself.
+            let t = next(&mut shares, "mount");
+            arr.push(serde_json::json!({
+                "target": format!("{FILE_SHARE_DIR}/{t}"),
+                "kind": "virtiofs",
+                "tag": t,
+                "options": [],
+                "readonly": m.readonly,
+            }));
+            ("file", Some(t))
+        } else {
+            ("virtiofs", Some(next(&mut shares, "mount")))
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "target".into(),
+            serde_json::Value::String(m.container_path.clone()),
+        );
+        obj.insert("kind".into(), serde_json::Value::String(kind.to_string()));
+        let staged = match (&file, &tag) {
+            (Some(name), Some(t)) => {
+                Some(format!("{FILE_SHARE_DIR}/{t}/{}", name.to_string_lossy()))
+            }
+            _ => None,
+        };
+        if let Some(t) = tag {
+            obj.insert("tag".into(), serde_json::Value::String(t));
+        }
+        if m.mount_type != MountType::Tmpfs {
             obj.insert(
-                "target".into(),
-                serde_json::Value::String(m.container_path.clone()),
-            );
-            obj.insert("kind".into(), serde_json::Value::String(kind.to_string()));
-            if let Some(t) = tag {
-                obj.insert("tag".into(), serde_json::Value::String(t));
-            }
-            if m.mount_type != MountType::Tmpfs {
-                obj.insert(
-                    "source".into(),
-                    serde_json::Value::String(m.host_path.to_string_lossy().to_string()),
-                );
-            }
-            if let Some(fs) = &m.fstype {
-                obj.insert("fstype".into(), serde_json::Value::String(fs.clone()));
-            }
-            obj.insert(
-                "options".into(),
-                serde_json::Value::Array(
-                    m.options
-                        .iter()
-                        .map(|o| serde_json::Value::String(o.clone()))
-                        .collect(),
+                "source".into(),
+                serde_json::Value::String(
+                    staged.unwrap_or_else(|| m.host_path.to_string_lossy().to_string()),
                 ),
             );
-            if let Some(uid) = m.uid {
-                obj.insert("uid".into(), serde_json::Value::Number(uid.into()));
-            }
-            if let Some(gid) = m.gid {
-                obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
-            }
-            obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
-            serde_json::Value::Object(obj)
-        })
-        .collect();
+        }
+        if let Some(fs) = &m.fstype {
+            obj.insert("fstype".into(), serde_json::Value::String(fs.clone()));
+        }
+        obj.insert(
+            "options".into(),
+            serde_json::Value::Array(
+                m.options
+                    .iter()
+                    .map(|o| serde_json::Value::String(o.clone()))
+                    .collect(),
+            ),
+        );
+        if let Some(uid) = m.uid {
+            obj.insert("uid".into(), serde_json::Value::Number(uid.into()));
+        }
+        if let Some(gid) = m.gid {
+            obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
+        }
+        obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
+        arr.push(serde_json::Value::Object(obj));
+    }
     serde_json::Value::Array(arr)
 }
 
@@ -1163,6 +1212,18 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
+    /// Single files to share, staged on every boot ([`stage_file_mount`]).
+    file_mounts: Vec<FileMount>,
+}
+
+/// A single-file mount: the host file, and the folder of its own it is shared
+/// from.
+#[derive(Clone)]
+struct FileMount {
+    file: PathBuf,
+    name: std::ffi::OsString,
+    stage: PathBuf,
+    readonly: bool,
 }
 
 struct SandboxState {
@@ -1788,6 +1849,22 @@ impl LibkrunRuntime {
         self.lock_sandboxes().get(id).and_then(|s| s.vm_pid)
     }
 
+    /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
+    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root has only
+    /// the exit code, and 1 is also the boot process's own failure.
+    pub fn workload_ran(&self, id: &str) -> bool {
+        let sandboxes = self.lock_sandboxes();
+        let Some(s) = sandboxes.get(id) else {
+            return false;
+        };
+        if s.boot.disk.is_some() {
+            let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+            return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
+        }
+        let code = s.exit_code.lock().ok().and_then(|c| *c);
+        code.is_some_and(|c| (0..125).contains(&c) && c != 1)
+    }
+
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         let slot = self.lock_sandboxes().get(id).map(|s| s.exit_code.clone())?;
         slot.lock().ok().and_then(|v| *v)
@@ -1907,6 +1984,7 @@ impl LibkrunRuntime {
         // Disk-image mounts are registered as block devices; everything else is virtiofs.
         let mut mounts: Vec<(String, String)> = Vec::new();
         let mut disk_mounts: Vec<(String, String, String, bool)> = Vec::new();
+        let mut file_mounts: Vec<FileMount> = Vec::new();
         for m in &config.mounts {
             if let Some(format) = m.disk_image.as_deref() {
                 let canonical = m.host_path.canonicalize().map_err(|e| {
@@ -1931,7 +2009,29 @@ impl LibkrunRuntime {
                         e
                     ))
                 })?;
-                mounts.push((tag, canonical.to_string_lossy().to_string()));
+                let shared = match file_mount_name(m) {
+                    Some(name) => {
+                        // virtio-fs shares folders: the file gets one of its
+                        // own, so nothing beside it reaches the guest.
+                        let stage = bundle_path
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| {
+                                nanosb_platform::sys::nanosb_home().join("bundles").join(id)
+                            })
+                            .join("files")
+                            .join(&tag);
+                        std::fs::create_dir_all(&stage)?;
+                        file_mounts.push(FileMount {
+                            file: canonical,
+                            name,
+                            stage: stage.clone(),
+                            readonly: m.readonly,
+                        });
+                        stage
+                    }
+                    None => canonical,
+                };
+                mounts.push((tag, shared.to_string_lossy().to_string()));
             }
         }
 
@@ -2098,6 +2198,7 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
+                file_mounts,
             },
             exit_code: Arc::new(Mutex::new(None)),
             boot_env_file: None,
@@ -2318,6 +2419,9 @@ impl LibkrunRuntime {
         boot: BootConfig,
         exit_code_slot: Arc<Mutex<Option<i32>>>,
     ) -> std::result::Result<i32, String> {
+        for m in &boot.file_mounts {
+            stage_file_mount(m)?;
+        }
         // Disk mode: rebuild the boot dir, make sure the writable disk is
         // there, and stage the patch sources the guest copies in.
         let mut spare: Option<(PathBuf, u64)> = None;
@@ -3492,7 +3596,7 @@ mod tests {
         let json = serde_json::to_string(&value).unwrap();
         let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed.len(), 5);
         let first = parsed[0].as_object().unwrap();
         assert_eq!(first.get("target").unwrap().as_str().unwrap(), "/workspace");
         assert_eq!(first.get("kind").unwrap().as_str().unwrap(), "virtiofs");
@@ -3503,7 +3607,13 @@ mod tests {
         assert_eq!(tmpfs.get("kind").unwrap().as_str().unwrap(), "tmpfs");
         assert!(tmpfs.get("source").is_none());
 
-        let file = parsed[2].as_object().unwrap();
+        // The file's own share, then the file out of it.
+        assert_eq!(parsed[2]["target"], "/.nanosb/mnt/mount1");
+        assert_eq!(parsed[2]["kind"], "virtiofs");
+        assert_eq!(parsed[2]["tag"], "mount1");
+        assert_eq!(parsed[2]["readonly"], true);
+        assert_eq!(parsed[3]["source"], "/.nanosb/mnt/mount1/secret");
+        let file = parsed[3].as_object().unwrap();
         assert_eq!(file.get("kind").unwrap().as_str().unwrap(), "file");
         assert_eq!(file.get("tag").unwrap().as_str().unwrap(), "mount1");
         assert!(file.get("readonly").unwrap().as_bool().unwrap());
@@ -3515,10 +3625,57 @@ mod tests {
             "noexec"
         );
 
-        let disk = parsed[3].as_object().unwrap();
+        let disk = parsed[4].as_object().unwrap();
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
+    }
+
+    /// A file is staged alone, as the same file; again on every boot, whatever
+    /// the guest left there.
+    #[test]
+    fn a_file_mount_is_staged_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("conf");
+        std::fs::write(&file, "one").unwrap();
+        std::fs::write(d.path().join("secret"), "").unwrap();
+        let mut m = FileMount {
+            file: file.clone(),
+            name: "conf".into(),
+            stage: d.path().join("files").join("mount0"),
+            readonly: false,
+        };
+        let names = |m: &FileMount| -> Vec<_> {
+            std::fs::read_dir(&m.stage)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        stage_file_mount(&m).unwrap();
+        assert_eq!(names(&m), ["conf"]);
+        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+        assert_eq!(ino(&m.stage.join("conf")), ino(&file));
+        // Replaced on the host, and a link and a folder left by the guest.
+        std::fs::write(d.path().join("new"), "two").unwrap();
+        std::fs::rename(d.path().join("new"), &file).unwrap();
+        std::fs::remove_file(m.stage.join("conf")).unwrap();
+        std::os::unix::fs::symlink(d.path().join("secret"), m.stage.join("conf")).unwrap();
+        std::fs::create_dir(m.stage.join("dir")).unwrap();
+        stage_file_mount(&m).unwrap();
+        assert_eq!(names(&m), ["conf"]);
+        assert_eq!(
+            std::fs::read_to_string(m.stage.join("conf")).unwrap(),
+            "two"
+        );
+        assert!(d.path().join("secret").exists());
+        // Gone on the host.
+        m.file = d.path().join("gone");
+        assert!(stage_file_mount(&m)
+            .unwrap_err()
+            .contains("cannot be mounted writable"));
+        m.readonly = true;
+        assert!(stage_file_mount(&m).is_err());
     }
 
     #[test]

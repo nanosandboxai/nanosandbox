@@ -86,6 +86,15 @@ pub struct SupervisorState {
     /// readers see no change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<StartFailure>,
+    /// The workload ended by itself (no stop was asked for), so a start that is
+    /// still waited for has not failed: the sandbox ran and finished with
+    /// `exit_code`. Omitted from the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_ended: bool,
+    /// What this boot wants the user to know, in plain words: a mount that
+    /// failed, an entry in the sandbox that was moved. Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
     /// True once the in-guest exec agent answered a handshake on the exec
     /// socket (not merely once the socket exists). Additive: older state
     /// files read as `false` (epic #288, TTY-4 #292).
@@ -237,6 +246,8 @@ mod tests {
             supervisor_created: None,
             boot,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }

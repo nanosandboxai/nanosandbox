@@ -66,10 +66,30 @@ fn main() {
     }
 }
 
-/// What the walk to a path replaced (`exec_agent::tree`), for the console log.
+/// What the user should know about this boot: a mount that failed, an entry
+/// that was moved. On the console at once; the host reads them all from
+/// [`runtime_config::BOOT_NOTICES_PATH`] once the agent answers.
 #[cfg(target_os = "linux")]
-fn log_replaced(what: &str) {
+fn notice(what: &str) {
     diag(&format!("exec-agent: {what}"));
+    let mut all = NOTICES.lock().unwrap_or_else(|p| p.into_inner());
+    all.push(what.to_string());
+}
+
+#[cfg(target_os = "linux")]
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Write what [`notice`] collected, for the host.
+#[cfg(target_os = "linux")]
+fn write_notices() {
+    let all = NOTICES.lock().unwrap_or_else(|p| p.into_inner());
+    if all.is_empty() {
+        return;
+    }
+    let json = serde_json::to_string(&*all).unwrap_or_default();
+    if let Err(e) = std::fs::write(runtime_config::BOOT_NOTICES_PATH, json) {
+        diag(&format!("exec-agent: {}: {e}", runtime_config::BOOT_NOTICES_PATH));
+    }
 }
 
 /// Write a diagnostic line straight to fd 2 (unbuffered, bypasses stdio).
@@ -180,11 +200,11 @@ fn disk_source(plan: &MountPlan) -> Result<String, String> {
     }
 }
 
-/// Mount one entry of the plan. Its target is walked as `home::Prep` does, so
+/// Mount one entry of the plan. Its target is walked as `home::make` does, so
 /// no link the workload user left there moves the mount somewhere else, and
 /// the mount itself goes onto the entry that walk found.
 #[cfg(target_os = "linux")]
-fn apply_one_mount(plan: &MountPlan, prep: &home::Prep) -> Result<(), String> {
+fn apply_one_mount(plan: &MountPlan, tree: &exec_agent::tree::Tree) -> Result<(), String> {
     use exec_agent::tree::{open_at, proc_path, InTheWay, Want};
     use std::os::unix::ffi::OsStrExt;
     let path_c = |p: std::path::PathBuf| {
@@ -196,13 +216,21 @@ fn apply_one_mount(plan: &MountPlan, prep: &home::Prep) -> Result<(), String> {
     } else {
         Want::Dir
     };
-    let found = prep
-        .make(
-            std::path::Path::new(&plan.target),
-            want,
-            InTheWay::Replace,
-        )
-        .map_err(|e| format!("prepare the target: {e}"))?;
+    // The file itself, wherever its name leads by now; held until the mount,
+    // and opened first: without it nothing is prepared.
+    let source_file = match &plan.source {
+        Some(p) if plan.kind == "file" => {
+            Some(open_bind_source(std::path::Path::new(p)).map_err(|e| format!("{p}: {e}"))?)
+        }
+        _ => None,
+    };
+    let found = home::make(
+        tree,
+        std::path::Path::new(&plan.target),
+        want,
+        InTheWay::MoveAside,
+    )
+    .map_err(|e| e.to_string())?;
     let (dir, name) = found.at.as_ref().ok_or("the target is the root")?;
     let target = path_c(found.proc_path())?;
     let mut flags: libc::c_ulong = 0;
@@ -243,16 +271,9 @@ fn apply_one_mount(plan: &MountPlan, prep: &home::Prep) -> Result<(), String> {
         "tmpfs" => plan.options.join(","),
         _ => String::new(),
     };
-    // Held until the mount: the file itself, wherever its name leads by now.
-    let mut _source_fd = None;
-    let source = if plan.kind == "file" {
-        let fd = open_bind_source(std::path::Path::new(&source))
-            .map_err(|e| format!("{source}: {e}"))?;
-        let p = proc_path(&fd).to_string_lossy().into_owned();
-        _source_fd = Some(fd);
-        p
-    } else {
-        source
+    let source = match &source_file {
+        Some(fd) => proc_path(fd).to_string_lossy().into_owned(),
+        None => source,
     };
     let c_source = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
     let c_fstype = std::ffi::CString::new(fstype).map_err(|e| e.to_string())?;
@@ -322,10 +343,10 @@ fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::Owne
 /// Docker config to bootstrap, if Docker is enabled. The caller starts the
 /// bootstrap ([`start_docker`]) in the process that keeps serving the exec
 /// channel: `exec-agent boot` forks before it, so a thread spawned here
-/// would not survive in the serving child. `prep` makes the directories the
-/// mounts need.
+/// would not survive in the serving child. `tree` is the root, see
+/// `home::make`.
 #[cfg(target_os = "linux")]
-fn apply_startup_config(prep: &home::Prep) -> Option<runtime_config::DockerConfig> {
+fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Option<runtime_config::DockerConfig> {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -361,8 +382,8 @@ fn apply_startup_config(prep: &home::Prep) -> Option<runtime_config::DockerConfi
                     if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
                         continue;
                     }
-                    if let Err(e) = apply_one_mount(plan, prep) {
-                        diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
+                    if let Err(e) = apply_one_mount(plan, tree) {
+                        notice(&format!("{} is not mounted: {}", plan.target, e));
                     }
                 }
             }
@@ -415,9 +436,10 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, log_replaced)
+    // A directory root: the host prepared it, and nothing is moved in it.
+    let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;
-    start_docker(apply_startup_config(&home::Prep { tree, owner: None }));
+    start_docker(apply_startup_config(&tree));
     serve_forever(port)
 }
 

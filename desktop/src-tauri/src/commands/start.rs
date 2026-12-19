@@ -310,6 +310,10 @@ fn spawn_run(
                 // A failed start drops the conversation asked for with it.
                 app.state::<super::pty::PtyPanes>().clear_request(id);
                 eprintln!("nanosb-desktop: could not start {sandbox}: {}", e.message);
+            } else {
+                for note in crate::new_agent::boot_notices(&sandbox) {
+                    super::app::notify(&app, note);
+                }
             }
         })
         .map_err(|e| ApiError::internal(format!("spawn start: {e}")))?;
@@ -351,6 +355,8 @@ mod tests {
                 phase: "guest".into(),
                 reason: r.into(),
             }),
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }

@@ -1297,6 +1297,13 @@ mod cli {
         Ok(())
     }
 
+    /// What the sandbox's boot wants the user to know, on stderr.
+    fn print_boot_notices(client: &crate::supervisor::client::SupervisorClient) {
+        for n in client.boot_notices() {
+            eprintln!("{} {n}", "notice:".yellow());
+        }
+    }
+
     async fn cmd_restart(
         sandbox_id: &str,
         allow_no_env: bool,
@@ -1329,6 +1336,9 @@ mod cli {
             )?;
         }
         println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
+        print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
+            sandbox_id,
+        ));
         Ok(())
     }
 
@@ -1348,6 +1358,9 @@ mod cli {
             println!("Exit code: {:?}", state.exit_code);
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
+            for n in &state.notices {
+                println!("Notice:    {n}");
+            }
             if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_for(&dir, &state) {
                 println!(
                     "docker: {}",
@@ -1512,6 +1525,7 @@ mod cli {
         )?;
         let client = SupervisorClient::new(sandbox_name);
         wait_supervisor_running(&client, nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS).await?;
+        print_boot_notices(&client);
         if detach {
             if json_mode {
                 let json = serde_json::json!({ "sandbox": sandbox_name, "image": image });

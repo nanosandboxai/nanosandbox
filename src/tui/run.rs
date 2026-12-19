@@ -896,6 +896,14 @@ async fn handle_event_inner(
                     content: sandbox::project::skipped_loose_note(pm.skipped_loose_items()),
                 });
             }
+            // A mount that failed, an entry that was moved.
+            let notices = crate::supervisor::client::SupervisorClient::new(&name).boot_notices();
+            if !notices.is_empty() {
+                app.set_system_message(ChatMessage {
+                    role: MessageRole::System,
+                    content: format!("{name}: {}", notices.join("\n")),
+                });
+            }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
                 panel.backend = None;
                 panel.set_supervisor(name.clone());

@@ -867,6 +867,8 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         },
     );
@@ -2028,6 +2030,8 @@ mod tests {
                 supervisor_created: None,
                 boot: None,
                 failure: None,
+                workload_ended: false,
+                notices: Vec::new(),
                 exec_ready: false,
             };
             crate::supervisor::write_state(&self.dir, &s);

@@ -394,6 +394,14 @@ impl Sandbox {
         self.runtime.as_ref().and_then(|rt| rt.vm_pid(&self.id))
     }
 
+    /// Whether the workload of a VM that has ended ran at all; if not, the
+    /// sandbox failed to start.
+    pub fn workload_ran(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(|rt| rt.workload_ran(&self.id))
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self) -> Option<i32> {
         self.runtime

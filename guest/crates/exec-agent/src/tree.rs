@@ -5,10 +5,19 @@
 //! above all), and what it left there on an earlier boot must not steer root:
 //! a symlink at `~/.local` would put a mount, a file or an owner change
 //! anywhere. So a path is walked one entry at a time, and a symlink is
-//! followed only where that user could not have made it: in a folder that only
-//! root can write, or when the image ships the same link. Any other link is
-//! removed, and a file in the way is moved aside, so it never keeps the
-//! sandbox from starting.
+//! followed only
+//!
+//! - where that user could not have made it: in a folder that only root can
+//!   write, or when the image ships the same link;
+//! - or when it leads to an existing place the user owns anyway: in its home
+//!   on the sandbox's own disk, or in the same share.
+//!
+//! Anything else in the way is renamed (`<name>.nanosb-moved-<n>`), so it
+//! never keeps the sandbox from starting, but only on the sandbox's own disk
+//! and where the user can write. A share holds the user's files on the host:
+//! nothing there is ever removed, renamed or given another owner; only missing
+//! folders are created, as the user. With no workload user there is nobody to
+//! guard against: every link is followed and nothing is moved.
 
 use std::collections::VecDeque;
 use std::ffi::{CString, OsStr, OsString};
@@ -16,6 +25,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+
+use crate::fs_ids::FsIds;
 
 /// Links followed for one path before giving up, as the kernel does.
 const MAX_LINKS: usize = 40;
@@ -30,8 +41,8 @@ pub enum Want {
 /// What to do with an entry the workload user may have put in the way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InTheWay {
-    /// Remove a link, move anything else aside.
-    Replace,
+    /// Rename it, on the sandbox's own disk and where the user can write.
+    MoveAside,
     /// Fail, changing nothing.
     Refuse,
 }
@@ -65,26 +76,50 @@ pub fn proc_path(fd: &OwnedFd) -> PathBuf {
 /// its real path and whether it was just created.
 pub type Visit<'a> = &'a mut dyn FnMut(&OwnedFd, &OsStr, &Path, bool) -> io::Result<()>;
 
+/// The workload user.
+#[derive(Debug, Clone)]
+pub struct User {
+    pub uid: u32,
+    pub gid: u32,
+    /// The home's real path.
+    pub home: Option<PathBuf>,
+}
+
 /// The sandbox's root, with the image it was made from.
 pub struct Tree {
     root: OwnedFd,
+    /// The device of the sandbox's own disk.
+    disk: libc::dev_t,
     image: Option<OwnedFd>,
-    /// Follow every link, as a process without root's rights may as well.
-    follow_all: bool,
-    log: fn(&str),
+    /// Whom to guard against; `None` without a workload user.
+    pub user: Option<User>,
+    report: fn(&str),
 }
 
 impl Tree {
     /// The tree at `root`. `image` is the image's own read-only tree, when the
-    /// root is a disk stacked over one. `log` gets a line for every entry that
-    /// was replaced.
-    pub fn open(root: &Path, image: Option<OwnedFd>, log: fn(&str)) -> io::Result<Tree> {
+    /// root is a disk stacked over one. `report` gets a line for every entry
+    /// that was moved.
+    pub fn open(
+        root: &Path,
+        image: Option<OwnedFd>,
+        user: Option<User>,
+        report: fn(&str),
+    ) -> io::Result<Tree> {
+        let root = open_dir(root)?;
         Ok(Tree {
-            root: open_dir(root)?,
+            disk: stat(&root)?.st_dev,
+            root,
             image,
-            follow_all: unsafe { libc::geteuid() } != 0,
-            log,
+            user,
+            report,
         })
+    }
+
+    /// Whether the folder `dir` is on the sandbox's own disk, not in a share.
+    /// (A file can show the device of an overlay's layer; a folder does not.)
+    pub fn on_disk(&self, dir: &OwnedFd) -> io::Result<bool> {
+        Ok(stat(dir)?.st_dev == self.disk)
     }
 
     /// Walk to `path`, creating what is missing.
@@ -146,6 +181,21 @@ impl Tree {
                 if !fits {
                     if mode == libc::S_IFLNK {
                         let to = read_link(here, &name)?;
+                        if let Some(real) = self.safe_place(here, &real, &to, &dirs)? {
+                            // Walked again by its real path, without links.
+                            links += 1;
+                            if links > MAX_LINKS {
+                                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+                            }
+                            dirs.clear();
+                            for n in names(&real).into_iter().rev() {
+                                todo.push_front(n);
+                            }
+                            if todo.is_empty() {
+                                break;
+                            }
+                            continue;
+                        }
                         if self.may_follow(here, &real, &to)? {
                             links += 1;
                             if links > MAX_LINKS {
@@ -164,22 +214,14 @@ impl Tree {
                             continue;
                         }
                     }
-                    if in_the_way == InTheWay::Refuse {
-                        return Err(bad(&format!("{} is in the way", real.display())));
-                    }
-                    self.clear(here, &name, &real, mode)?;
+                    self.make_room(here, &name, &real, in_the_way)?;
                     found = Err(io::Error::from_raw_os_error(libc::ENOENT));
                 }
             }
             let fd = match found {
                 Ok(fd) => fd,
                 Err(e) if create && e.raw_os_error() == Some(libc::ENOENT) => {
-                    let n = cstr(&name)?;
-                    if !last || want == Want::Dir {
-                        check(unsafe { libc::mkdirat(here.as_raw_fd(), n.as_ptr(), 0o755) })?;
-                    } else {
-                        drop(create_file(here, &name, 0o644)?);
-                    }
+                    self.create(here, &name, !last || want == Want::Dir)?;
                     created = true;
                     open_at(here, &name, 0)?
                 }
@@ -223,44 +265,154 @@ impl Tree {
     /// Whether the link at `real` (in the folder `dir`, leading to `to`)
     /// cannot be the workload user's.
     fn may_follow(&self, dir: &OwnedFd, real: &Path, to: &Path) -> io::Result<bool> {
-        if self.follow_all {
+        if self.user.is_none() {
             return Ok(true);
         }
-        let d = stat(dir)?;
-        if d.st_uid == 0 && d.st_mode & 0o022 == 0 {
-            return Ok(true);
+        if !self.on_disk(dir)? {
+            return Ok(false);
         }
-        Ok(self
-            .in_image(real)
-            .is_some_and(|(dir, name)| read_link(&dir, &name).is_ok_and(|shipped| shipped == to)))
+        Ok(!user_can_write(dir)?
+            || self.in_image(real).is_some_and(|(dir, name)| {
+                read_link(&dir, &name).is_ok_and(|shipped| shipped == to)
+            }))
     }
 
-    /// Make room for an entry.
-    fn clear(&self, dir: &OwnedFd, name: &OsStr, real: &Path, mode: u32) -> io::Result<()> {
-        let n = cstr(name)?;
-        if mode == libc::S_IFLNK {
-            check(unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) })?;
-            (self.log)(&format!("removed the link {} in the way", real.display()));
-            return Ok(());
+    /// Where a link the user may have made leads, when that is an existing
+    /// place of the user's own: in its home on the sandbox's disk, or in the
+    /// same share as the link. `dirs` are the folders that lead to the link.
+    fn safe_place(
+        &self,
+        dir: &OwnedFd,
+        real: &Path,
+        to: &Path,
+        dirs: &[(OwnedFd, OsString)],
+    ) -> io::Result<Option<PathBuf>> {
+        let Some(user) = &self.user else {
+            return Ok(None);
+        };
+        if self.may_follow(dir, real, to)? {
+            return Ok(None);
         }
-        for i in 0..100 {
-            let mut aside = name.to_os_string();
-            aside.push(format!(".nanosb-moved-{i}"));
-            if open_at(dir, &aside, 0).is_ok() {
+        let from = stat(dir)?.st_dev;
+        let Some((place, holder)) = self.follow_all(dirs, to)? else {
+            return Ok(None);
+        };
+        let safe = if from == self.disk {
+            let home = user.home.as_deref();
+            holder == self.disk && home.is_some_and(|h| place.starts_with(h))
+        } else {
+            holder == from
+        };
+        Ok(safe.then_some(place))
+    }
+
+    /// The real path a link leads to with every link followed, and the device
+    /// of the folder there (for a file: of the folder that holds it). `None`
+    /// when it leads nowhere.
+    fn follow_all(
+        &self,
+        dirs: &[(OwnedFd, OsString)],
+        to: &Path,
+    ) -> io::Result<Option<(PathBuf, libc::dev_t)>> {
+        let mut at: Vec<(OwnedFd, OsString)> = Vec::new();
+        if !to.is_absolute() {
+            for (fd, n) in dirs {
+                at.push((fd.try_clone()?, n.clone()));
+            }
+        }
+        let mut todo = names(to);
+        let mut links = 0;
+        while let Some(name) = todo.pop_front() {
+            if name == ".." {
+                at.pop();
                 continue;
             }
-            let a = cstr(&aside)?;
-            check(unsafe {
-                libc::renameat(dir.as_raw_fd(), n.as_ptr(), dir.as_raw_fd(), a.as_ptr())
-            })?;
-            (self.log)(&format!(
-                "moved {} aside to {}",
-                real.display(),
-                aside.to_string_lossy()
-            ));
-            return Ok(());
+            let here = at.last().map_or(&self.root, |(fd, _)| fd);
+            let Ok(fd) = open_at(here, &name, 0) else {
+                return Ok(None);
+            };
+            match stat(&fd)?.st_mode & libc::S_IFMT {
+                libc::S_IFLNK => {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return Ok(None);
+                    }
+                    let to = read_link(here, &name)?;
+                    if to.is_absolute() {
+                        at.clear();
+                    }
+                    for n in names(&to).into_iter().rev() {
+                        todo.push_front(n);
+                    }
+                }
+                libc::S_IFDIR => at.push((fd, name)),
+                _ if todo.is_empty() => {
+                    let place = real_path(&at).join(&name);
+                    return Ok(Some((place, stat(here)?.st_dev)));
+                }
+                _ => return Ok(None),
+            }
         }
-        Err(io::Error::from_raw_os_error(libc::EEXIST))
+        let here = at.last().map_or(&self.root, |(fd, _)| fd);
+        Ok(Some((real_path(&at), stat(here)?.st_dev)))
+    }
+
+    /// Rename what is in the way of an entry, where that is allowed.
+    pub fn make_room(
+        &self,
+        dir: &OwnedFd,
+        name: &OsStr,
+        real: &Path,
+        in_the_way: InTheWay,
+    ) -> io::Result<()> {
+        let real = real.display();
+        let left = |why: &str| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{real} is in the way; {why}, so it was left as it is"),
+            ))
+        };
+        if in_the_way == InTheWay::Refuse {
+            return left("it is not to be moved");
+        }
+        if !self.on_disk(dir)? {
+            return left("it is in a folder shared from the host");
+        }
+        if self.user.is_none() || !user_can_write(dir)? {
+            return left("it is the image's or root's");
+        }
+        let aside = free_name(dir, name, ".nanosb-moved-")?;
+        let (n, a) = (cstr(name)?, cstr(&aside)?);
+        check(unsafe { libc::renameat(dir.as_raw_fd(), n.as_ptr(), dir.as_raw_fd(), a.as_ptr()) })?;
+        (self.report)(&format!(
+            "{real} was in the way and is now {}",
+            aside.to_string_lossy()
+        ));
+        Ok(())
+    }
+
+    /// Create a folder, or an empty file. In a share it is the user's from the
+    /// start: nothing there is given an owner later.
+    fn create(&self, dir: &OwnedFd, name: &OsStr, folder: bool) -> io::Result<()> {
+        let make = || -> io::Result<()> {
+            if folder {
+                let n = cstr(name)?;
+                check(unsafe { libc::mkdirat(dir.as_raw_fd(), n.as_ptr(), 0o755) }).map(drop)
+            } else {
+                create_file(dir, name, 0o644).map(drop)
+            }
+        };
+        if let (Some(u), false) = (&self.user, self.on_disk(dir)?) {
+            let as_user = FsIds::enter(Some((u.uid, u.gid)))
+                .map_err(io::Error::other)
+                .and_then(|_ids| make());
+            // Refused where the share's folders are root's in the guest (a
+            // Windows host's, before they are given to the user).
+            if as_user.is_ok() {
+                return Ok(());
+            }
+        }
+        make()
     }
 
     /// The image's own entry at `real` (a path without links): its owner and
@@ -284,6 +436,31 @@ impl Tree {
         }
         Some((dir, last))
     }
+}
+
+/// Whether someone other than root can write to the folder `dir`.
+fn user_can_write(dir: &OwnedFd) -> io::Result<bool> {
+    let d = stat(dir)?;
+    Ok(d.st_uid != 0 || d.st_mode & 0o022 != 0)
+}
+
+/// A name in `dir` that nothing has: `name`, `tag` and a number. The first few
+/// numbers are tried in order; then a random one, which nobody can have taken
+/// beforehand.
+pub fn free_name(dir: &OwnedFd, name: &OsStr, tag: &str) -> io::Result<OsString> {
+    let free = |n: u64| {
+        let mut free = name.to_os_string();
+        free.push(format!("{tag}{n}"));
+        matches!(open_at(dir, &free, 0), Err(e) if e.raw_os_error() == Some(libc::ENOENT))
+            .then_some(free)
+    };
+    if let Some(n) = (0..10).find_map(free) {
+        return Ok(n);
+    }
+    use std::io::Read;
+    let mut random = [0u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    free(u64::from_ne_bytes(random)).ok_or_else(|| io::Error::from_raw_os_error(libc::EEXIST))
 }
 
 /// Create the new file `name` in `dir`; an existing entry is an error.
@@ -409,7 +586,12 @@ mod tests {
             }
             std::os::unix::fs::chown(dir.join("root/home/dev"), Some(UID), Some(UID)).unwrap();
             let image = open_dir(&dir.join("image")).unwrap();
-            let tree = Tree::open(&dir.join("root"), Some(image), |_| {}).unwrap();
+            let user = User {
+                uid: UID,
+                gid: UID,
+                home: Some("/home/dev".into()),
+            };
+            let tree = Tree::open(&dir.join("root"), Some(image), Some(user), |_| {}).unwrap();
             Some(Fixture { dir, tree })
         }
 
@@ -419,7 +601,8 @@ mod tests {
 
         fn make(&self, p: &str, want: Want) -> io::Result<Found> {
             let visit = &mut |_: &OwnedFd, _: &OsStr, _: &Path, _| Ok(());
-            self.tree.make(Path::new(p), want, InTheWay::Replace, visit)
+            self.tree
+                .make(Path::new(p), want, InTheWay::MoveAside, visit)
         }
     }
 
@@ -434,18 +617,18 @@ mod tests {
     }
 
     #[test]
-    fn a_link_the_user_made_is_replaced_at_every_level() {
+    fn a_link_out_of_the_home_is_moved_aside_at_every_level() {
         let Some(f) = Fixture::new("levels") else {
             return;
         };
         let target = "/home/dev/.local/share/app";
-        for (link, rest) in [
-            ("home/dev/.local", "share/app"),
-            ("home/dev/.local/share", "app"),
-            ("home/dev/.local/share/app", ""),
+        for link in [
+            "home/dev/.local",
+            "home/dev/.local/share",
+            "home/dev/.local/share/app",
         ] {
             // Absolute, relative and dangling ones.
-            for to in ["/etc", "../../../../etc", "/gone"] {
+            for to in ["/etc", "../../../../etc", "/gone", "/home/dev/../../etc"] {
                 let _ = std::fs::remove_dir_all(f.at("home/dev/.local"));
                 let parent = f.at(link).parent().unwrap().to_path_buf();
                 std::fs::create_dir_all(&parent).unwrap();
@@ -455,25 +638,68 @@ mod tests {
                     }
                 }
                 symlink(to, f.at(link)).unwrap();
-                let found = f.make(target, Want::Dir).unwrap();
-                assert_eq!(found.path, Path::new(target));
-                assert!(
-                    is_dir(&f.at(link)) && is_dir(&f.at(&target[1..])),
-                    "{link} -> {to}"
-                );
-                assert_eq!(std::fs::read_dir(f.at("etc")).unwrap().count(), 0, "{rest}");
-                // Asked not to replace: refused, and the link stays.
-                std::fs::remove_dir_all(f.at(link)).unwrap();
-                symlink(to, f.at(link)).unwrap();
+                // Asked not to move anything: refused, and the link stays.
                 let visit = &mut |_: &OwnedFd, _: &OsStr, _: &Path, _| Ok(());
                 let e = f
                     .tree
                     .make(Path::new(target), Want::Dir, InTheWay::Refuse, visit);
                 assert!(e.is_err());
                 assert!(f.at(link).is_symlink());
-                std::fs::remove_file(f.at(link)).unwrap();
+
+                let found = f.make(target, Want::Dir).unwrap();
+                assert_eq!(found.path, Path::new(target));
+                assert!(is_dir(&f.at(link)), "{link} -> {to}");
+                assert!(is_dir(&f.at(&target[1..])), "{link} -> {to}");
+                assert_eq!(std::fs::read_dir(f.at("etc")).unwrap().count(), 0);
+                // Kept beside it.
+                let kept = f.at(&format!("{link}.nanosb-moved-0"));
+                assert_eq!(std::fs::read_link(&kept).unwrap(), Path::new(to));
+                std::fs::remove_file(kept).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_link_to_a_place_in_the_home_is_followed() {
+        let Some(f) = Fixture::new("dotfiles") else {
+            return;
+        };
+        std::fs::create_dir_all(f.at("home/dev/dotfiles/config")).unwrap();
+        for (n, to) in [
+            "dotfiles/config",
+            "/home/dev/dotfiles/config",
+            "./dotfiles/../via",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if n == 2 {
+                symlink("dotfiles/config", f.at("home/dev/via")).unwrap();
+            }
+            let link = f.at("home/dev/.config");
+            symlink(to, &link).unwrap();
+            let found = f
+                .make(&format!("/home/dev/.config/app{n}"), Want::Dir)
+                .unwrap();
+            let real = format!("/home/dev/dotfiles/config/app{n}");
+            assert_eq!(found.path, Path::new(&real));
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(to));
+            std::fs::remove_file(link).unwrap();
+        }
+    }
+
+    #[test]
+    fn without_a_user_every_link_is_followed_and_nothing_is_moved() {
+        let Some(mut f) = Fixture::new("nouser") else {
+            return;
+        };
+        f.tree.user = None;
+        symlink("/data", f.at("home/dev/l")).unwrap();
+        let found = f.make("/home/dev/l/x", Want::Dir).unwrap();
+        assert_eq!(found.path, Path::new("/data/x"));
+        std::fs::write(f.at("home/dev/f"), "").unwrap();
+        assert!(f.make("/home/dev/f/x", Want::Dir).is_err());
+        assert!(f.at("home/dev/f").is_file());
     }
 
     #[test]
@@ -533,6 +759,17 @@ mod tests {
         f.make("/home/dev/.local/share", Want::Dir).unwrap();
         let kept = f.at("home/dev/.local.nanosb-moved-0");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "mine");
+        // Every simple name is taken already.
+        for i in 0..200 {
+            std::fs::write(f.at(&format!("home/dev/many.nanosb-moved-{i}")), "").unwrap();
+        }
+        std::fs::write(f.at("home/dev/many"), "").unwrap();
+        f.make("/home/dev/many/x", Want::Dir).unwrap();
+        // Not where the user cannot write.
+        std::fs::write(f.at("etc/file"), "root's").unwrap();
+        let e = f.make("/etc/file/x", Want::Dir).unwrap_err().to_string();
+        assert!(e.contains("left as it is"), "{e}");
+        assert!(f.at("etc/file").is_file());
         std::fs::create_dir(f.at("home/dev/conf")).unwrap();
         assert!(f.make("/home/dev/conf", Want::File).unwrap().created);
         assert!(f.at("home/dev/conf").is_file());
@@ -557,7 +794,7 @@ mod tests {
         }
         assert_eq!(f.tree.shipped(Path::new("/etc")).unwrap().st_uid, 0);
         // Unknown without an image: nothing counts as ours.
-        let bare = Tree::open(&f.at(""), None, |_| {}).unwrap();
+        let bare = Tree::open(&f.at(""), None, None, |_| {}).unwrap();
         assert!(!bare.is_ours(Path::new("/home/dev/.local")));
     }
 
@@ -575,7 +812,7 @@ mod tests {
             .make(
                 Path::new("/home/dev/a/b"),
                 Want::File,
-                InTheWay::Replace,
+                InTheWay::MoveAside,
                 visit,
             )
             .unwrap();

@@ -4,10 +4,9 @@
 use std::os::unix::fs::{symlink, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use exec_agent::tree::{open_dir, Tree};
+use exec_agent::tree::{open_dir, Tree, User};
 
-use crate::home::{Owner, Prep};
-use crate::{apply_one_mount, MountPlan};
+use crate::{apply_one_mount, home, MountPlan};
 
 const UID: u32 = 4242;
 
@@ -15,7 +14,7 @@ struct Root(PathBuf);
 
 impl Root {
     /// A root tree on a tmpfs, the home `/home/dev` in it.
-    fn new(name: &str) -> Option<(Root, Prep)> {
+    fn new(name: &str) -> Option<(Root, Tree)> {
         if !exec_agent::root_test(name) {
             return None;
         }
@@ -37,15 +36,13 @@ impl Root {
         }
         std::os::unix::fs::chown(dir.join("root/home/dev"), Some(UID), Some(UID)).unwrap();
         let image = open_dir(&dir.join("image")).unwrap();
-        let prep = Prep {
-            tree: Tree::open(&dir.join("root"), Some(image), |_| {}).unwrap(),
-            owner: Some(Owner {
-                uid: UID,
-                gid: UID,
-                home: Some("/home/dev".into()),
-            }),
+        let user = User {
+            uid: UID,
+            gid: UID,
+            home: Some("/home/dev".into()),
         };
-        Some((Root(dir), prep))
+        let tree = Tree::open(&dir.join("root"), Some(image), Some(user), |_| {}).unwrap();
+        Some((Root(dir), tree))
     }
 
     fn at(&self, p: &str) -> PathBuf {
@@ -76,7 +73,7 @@ fn dev(p: &Path) -> u64 {
 
 #[test]
 fn a_mount_never_follows_a_link_in_the_home() {
-    let Some((root, prep)) = Root::new("links") else {
+    let Some((root, tree)) = Root::new("links") else {
         return;
     };
     let target = "/home/dev/.local/share/app";
@@ -97,7 +94,7 @@ fn a_mount_never_follows_a_link_in_the_home() {
             std::os::unix::fs::chown(&d, Some(UID), Some(UID)).unwrap();
         }
         symlink("/etc", &l).unwrap();
-        apply_one_mount(&plan(&target, "tmpfs", None), &prep).unwrap();
+        apply_one_mount(&plan(&target, "tmpfs", None), &tree).unwrap();
         assert_ne!(
             dev(&root.at(&target[1..])),
             dev(&root.at("")),
@@ -118,7 +115,7 @@ fn a_mount_never_follows_a_link_in_the_home() {
 
 #[test]
 fn the_folders_of_a_mount_are_the_users() {
-    let Some((root, prep)) = Root::new("owners") else {
+    let Some((root, tree)) = Root::new("owners") else {
         return;
     };
     // One an earlier build left as root's, one the image ships.
@@ -132,7 +129,7 @@ fn the_folders_of_a_mount_are_the_users() {
         "/home/dev/.shipped/x",
         "/opt/x",
     ] {
-        apply_one_mount(&plan(t, "tmpfs", None), &prep).unwrap();
+        apply_one_mount(&plan(t, "tmpfs", None), &tree).unwrap();
     }
     for (p, uid) in [
         ("home/dev/.local", UID),
@@ -147,11 +144,11 @@ fn the_folders_of_a_mount_are_the_users() {
 
 #[test]
 fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
-    let Some((root, prep)) = Root::new("files") else {
+    let Some((root, tree)) = Root::new("files") else {
         return;
     };
     // The share, a file system of its own as in a sandbox.
-    apply_one_mount(&plan("/share", "tmpfs", None), &prep).unwrap();
+    apply_one_mount(&plan("/share", "tmpfs", None), &tree).unwrap();
     std::fs::write(root.at("share/conf"), "conf").unwrap();
     std::fs::write(root.at("etc/shadow"), "secret").unwrap();
     symlink(root.at("etc/shadow"), root.at("share/evil")).unwrap();
@@ -159,7 +156,7 @@ fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
 
     symlink("/etc/shadow", root.at("home/dev/conf")).unwrap();
     let source = root.at("share/conf");
-    apply_one_mount(&plan("/home/dev/conf", "file", Some(&source)), &prep).unwrap();
+    apply_one_mount(&plan("/home/dev/conf", "file", Some(&source)), &tree).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.at("home/dev/conf")).unwrap(),
         "conf"
@@ -171,10 +168,10 @@ fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
     assert!(!root.at("home/dev/conf").is_symlink());
 
     let evil = root.at("share/evil");
-    let e = apply_one_mount(&plan("/home/dev/evil", "file", Some(&evil)), &prep).unwrap_err();
+    let e = apply_one_mount(&plan("/home/dev/evil", "file", Some(&evil)), &tree).unwrap_err();
     assert!(e.contains("out of its share"), "{e}");
     let same = root.at("share/same");
-    apply_one_mount(&plan("/home/dev/same", "file", Some(&same)), &prep).unwrap();
+    apply_one_mount(&plan("/home/dev/same", "file", Some(&same)), &tree).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.at("home/dev/same")).unwrap(),
         "conf"
@@ -183,7 +180,7 @@ fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
 
 #[test]
 fn a_home_this_sandbox_made_is_the_users() {
-    let Some((root, mut prep)) = Root::new("home") else {
+    let Some((root, mut tree)) = Root::new("home") else {
         return;
     };
     // Created by a rootfs patch, as root.
@@ -192,9 +189,79 @@ fn a_home_this_sandbox_made_is_the_users() {
     for r in ["root", "image"] {
         std::fs::create_dir_all(root.0.join(r).join("home/shipped")).unwrap();
     }
-    for (home, uid) in [("patched", UID), ("shipped", 0), ("new", UID)] {
-        prep.make_home(&Path::new("/home").join(home)).unwrap();
-        let m = std::fs::metadata(root.at("home").join(home)).unwrap();
-        assert_eq!(m.uid(), uid, "{home}");
+    for (name, uid) in [("patched", UID), ("shipped", 0), ("new", UID)] {
+        home::make_home(&mut tree, &Path::new("/home").join(name)).unwrap();
+        let m = std::fs::metadata(root.at("home").join(name)).unwrap();
+        assert_eq!(m.uid(), uid, "{name}");
     }
+}
+
+/// A project shared at the home itself. What is in the way of a mount is the
+/// user's file on the host: it is neither removed, renamed, replaced nor
+/// chowned, and only that mount fails.
+#[test]
+fn nothing_in_a_share_is_changed() {
+    let Some((root, tree)) = Root::new("share") else {
+        return;
+    };
+    apply_one_mount(&plan("/home/dev", "tmpfs", None), &tree).unwrap();
+    let home = root.at("home/dev");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&home, mode).unwrap();
+    std::os::unix::fs::chown(&home, Some(UID), Some(UID)).unwrap();
+    std::fs::write(home.join(".codex"), "file").unwrap();
+    std::fs::create_dir_all(home.join("shared/cache")).unwrap();
+    std::fs::create_dir(home.join("roots")).unwrap();
+    for (to, link) in [
+        ("/etc", ".claude"),
+        ("/gone", ".gemini"),
+        ("shared", "modules"),
+    ] {
+        symlink(to, home.join(link)).unwrap();
+    }
+    let list = || {
+        let mut names: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                (
+                    e.file_name(),
+                    e.metadata().unwrap().uid(),
+                    e.file_type().unwrap(),
+                )
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        names
+    };
+    let before = list();
+    for t in [".claude", ".claude/x", ".codex", ".codex/x", ".gemini"] {
+        let e = apply_one_mount(&plan(&format!("/home/dev/{t}"), "tmpfs", None), &tree);
+        let e = e.unwrap_err();
+        assert!(
+            e.contains("shared from the host") && e.contains("left as it is"),
+            "{t}: {e}"
+        );
+    }
+    // A link to a place in the same share is the project's own business.
+    apply_one_mount(&plan("/home/dev/modules/cache", "tmpfs", None), &tree).unwrap();
+    assert_ne!(dev(&home.join("shared/cache")), dev(&home));
+    apply_one_mount(&plan("/home/dev/roots/new/x", "tmpfs", None), &tree).unwrap();
+    assert_eq!(list(), before);
+    // Root's folder there stays root's; in the user's, a new one is the user's.
+    assert_eq!(std::fs::metadata(home.join("roots")).unwrap().uid(), 0);
+    apply_one_mount(&plan("/home/dev/.local/x", "tmpfs", None), &tree).unwrap();
+    assert_eq!(std::fs::metadata(home.join(".local")).unwrap().uid(), UID);
+}
+
+/// Without its source a file mount prepares nothing.
+#[test]
+fn a_missing_source_leaves_the_target_alone() {
+    let Some((root, tree)) = Root::new("nosource") else {
+        return;
+    };
+    std::fs::create_dir(root.at("home/dev/conf")).unwrap();
+    let gone = root.at("gone");
+    assert!(apply_one_mount(&plan("/home/dev/conf", "file", Some(&gone)), &tree).is_err());
+    assert!(root.at("home/dev/conf").is_dir());
 }

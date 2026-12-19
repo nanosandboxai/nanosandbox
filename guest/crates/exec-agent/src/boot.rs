@@ -205,8 +205,8 @@ pub use linux::main;
 mod linux {
     use super::{BootArgs, EXIT_SETUP_FAILED};
     use crate::diag;
-    use crate::home::{Owner, Prep};
-    use exec_agent::tree::{open_dir, Tree};
+    use crate::home;
+    use exec_agent::tree::{open_dir, Tree, User};
     use exec_agent::workload_user::serves_as_workload;
     use std::ffi::CString;
     use std::os::fd::OwnedFd;
@@ -406,6 +406,23 @@ mod linux {
         gid: u32,
     }
 
+    /// The user as far as it is known before the patches, which may change
+    /// `/etc/passwd`: its home decides which links in it they follow.
+    fn expected_user(spec: &str, a: &BootArgs) -> Option<User> {
+        use exec_agent::guest_user::{is_root, resolve_with_ids};
+        if is_root(Some(spec)) {
+            return None;
+        }
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        let (passwd, group) = (read("/etc/passwd"), read("/etc/group"));
+        let r = resolve_with_ids(spec, a.home.as_deref(), &passwd, &group, a.create_ids).ok();
+        let (uid, gid) = r.as_ref().map_or((u32::MAX - 1, u32::MAX - 1), |r| (r.uid, r.gid));
+        let home = r.and_then(|r| r.home).filter(|h| h.starts_with('/'));
+        // Its real path, when it is there yet.
+        let home = home.map(|h| std::fs::canonicalize(&h).unwrap_or_else(|_| h.into()));
+        Some(User { uid, gid, home })
+    }
+
     /// Resolve `--user` in the new root: create a named user the image does
     /// not ship, record the ids for exec sessions (`/.nanosb_user.json`,
     /// read by `identity`), create the home and set the
@@ -415,7 +432,7 @@ mod linux {
         spec: &str,
         home: Option<&str>,
         ids: Option<(u32, u32)>,
-        prep: &mut Prep,
+        tree: &mut Tree,
     ) -> Result<Option<WorkloadUser>, String> {
         use exec_agent::guest_user::{append_line, is_root, resolve_with_ids};
         if is_root(Some(spec)) {
@@ -448,7 +465,7 @@ mod linux {
             uid: r.uid,
             gid: r.gid,
         };
-        prep.owner = Some(Owner {
+        tree.user = Some(User {
             uid: user.uid,
             gid: user.gid,
             home: None,
@@ -461,8 +478,7 @@ mod linux {
             std::env::set_var("LOGNAME", name);
         }
         if let Some(h) = r.home.as_deref().filter(|h| h.starts_with('/')) {
-            prep.make_home(Path::new(h))
-                .map_err(|e| format!("home {h}: {e}"))?;
+            home::make_home(tree, Path::new(h)).map_err(|e| format!("home {h}: {e}"))?;
             std::env::set_var("KRUN_HOME", h);
         }
         Ok(Some(user))
@@ -485,14 +501,47 @@ mod linux {
         Ok(())
     }
 
-    fn exec_workload(cmd: &[String], user: Option<&WorkloadUser>) -> ! {
+    /// The host's sign that the workload ran: a file in the boot root, which
+    /// macOS and Linux hosts share with the guest. Without it a VM that ends
+    /// before the agent answered has failed to start; with it the workload has
+    /// simply finished.
+    struct Ran(std::fs::File);
+
+    impl Ran {
+        /// Create the file, empty. Done while still root.
+        fn open(boot_root: &OwnedFd) -> io::Result<Ran> {
+            let file = exec_agent::tree::proc_path(boot_root)
+                .join(runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/'));
+            std::fs::File::create(file).map(Ran)
+        }
+
+        fn set(&mut self, ran: bool) {
+            use std::io::{Seek, Write};
+            let r = if ran {
+                self.0.write_all(b"1")
+            } else {
+                self.0.rewind().and_then(|_| self.0.set_len(0))
+            };
+            if let Err(e) = r.and_then(|_| self.0.sync_all()) {
+                diag(&format!("exec-agent: note that the workload ran: {e}"));
+            }
+        }
+    }
+
+    fn exec_workload(cmd: &[String], user: Option<&WorkloadUser>, mut ran: Option<Ran>) -> ! {
         if let Some(u) = user {
             if let Err(e) = drop_to(u) {
                 diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         }
+        if let Some(r) = &mut ran {
+            r.set(true);
+        }
         let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+        if let Some(r) = &mut ran {
+            r.set(false);
+        }
         diag(&format!("exec-agent: exec {}: {err}", cmd[0]));
         // The codes a shell uses: not found 127, found but not runnable 126.
         let code = if err.kind() == io::ErrorKind::NotFound {
@@ -643,6 +692,7 @@ mod linux {
     struct Setup {
         user: Option<WorkloadUser>,
         docker: Option<runtime_config::DockerConfig>,
+        ran: Option<Ran>,
     }
 
     fn setup(a: &BootArgs) -> Result<Setup, String> {
@@ -655,31 +705,29 @@ mod linux {
             let (lower, old) = overlay_root(&lower, &rw)?;
             (image, boot_root) = (Some(lower), Some(old));
         }
-        let mut prep = Prep {
-            tree: Tree::open(Path::new("/"), image, crate::log_replaced)
-                .map_err(|e| format!("open /: {e}"))?,
-            owner: None,
-        };
+        let user = a.user.as_deref().and_then(|spec| expected_user(spec, a));
+        let mut tree = Tree::open(Path::new("/"), image, user, crate::notice)
+            .map_err(|e| format!("open /: {e}"))?;
         let mut patched = Vec::new();
-        if let Some(boot_root) = boot_root {
-            patched = apply_patches(&prep.tree, &boot_root)?;
+        if let Some(boot_root) = &boot_root {
+            patched = apply_patches(&tree, boot_root)?;
             runtime_dir();
             write_scripts()?;
         }
         let user = match &a.user {
-            Some(spec) => setup_user(spec, a.home.as_deref(), a.create_ids, &mut prep)?,
+            Some(spec) => setup_user(spec, a.home.as_deref(), a.create_ids, &mut tree)?,
             None => None,
         };
-        if let Some((o, home)) = prep.owner.as_ref().and_then(|o| Some((o, o.home.as_ref()?))) {
-            if let Err(e) = exec_agent::patches::give(&prep.tree, &patched, home, o.uid, o.gid) {
+        if let Some((u, home)) = tree.user.as_ref().and_then(|u| Some((u, u.home.as_ref()?))) {
+            if let Err(e) = exec_agent::patches::give(&tree, &patched, home, u.uid, u.gid) {
                 diag(&format!("exec-agent: patches in the home: {e}"));
             }
         }
-        let docker = crate::apply_startup_config(&prep);
+        let docker = crate::apply_startup_config(&tree);
         // After the mounts: the directory may be one of them.
         if let Some(w) = a.workdir.as_deref().filter(|w| w.starts_with('/')) {
-            if let Err(e) = prep.enter_workdir(Path::new(w)) {
-                diag(&format!("exec-agent: workdir {w}: {e}; staying in /"));
+            if let Err(e) = home::enter_workdir(&tree, Path::new(w)) {
+                crate::notice(&format!("the working directory {w} is not used: {e}"));
             }
         }
         if let Some(u) = &user {
@@ -689,7 +737,9 @@ mod linux {
         write_hostname();
         crate::workspace::seed_from_env(user.as_ref().map(|u| (u.uid, u.gid)))
             .map_err(|e| format!("workspace: {e}"))?;
-        Ok(Setup { user, docker })
+        crate::write_notices();
+        let ran = boot_root.as_ref().and_then(|b| Ran::open(b).ok());
+        Ok(Setup { user, docker, ran })
     }
 
     /// Entry point of `exec-agent boot`. Never returns.
@@ -703,7 +753,7 @@ mod linux {
                 std::process::exit(2);
             }
         };
-        let Setup { user, docker } = match setup(&a) {
+        let Setup { user, docker, ran } = match setup(&a) {
             Ok(s) => s,
             Err(e) => {
                 diag(&format!("exec-agent boot: {e}"));
@@ -748,14 +798,14 @@ mod linux {
                         ));
                         std::process::exit(EXIT_SETUP_FAILED)
                     }
-                    _ => exec_workload(&a.command, user.as_ref()),
+                    _ => exec_workload(&a.command, user.as_ref(), ran),
                 }
             }
             (None, _) => {
                 if docker.is_some() {
                     diag("exec-agent boot: Docker needs the exec channel (--port); not started");
                 }
-                exec_workload(&a.command, user.as_ref())
+                exec_workload(&a.command, user.as_ref(), ran)
             }
         }
     }

@@ -2,6 +2,8 @@
 //! `tree` (the guest's file system) are platform-independent.
 
 pub mod docker_plan;
+#[cfg(target_os = "linux")]
+pub mod fs_ids;
 pub mod guest_user;
 #[cfg(target_os = "linux")]
 pub mod patches;

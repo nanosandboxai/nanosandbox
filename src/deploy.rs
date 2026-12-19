@@ -117,7 +117,7 @@ pub async fn wait_supervisor_running_progress(
                 on_boot(&boot);
                 last = Some(boot);
             }
-            if state.state == crate::supervisor::SandboxState::Running {
+            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
                 return Ok(());
             }
             // A failed start (its recorded reason) or a dead supervisor.
@@ -322,7 +322,7 @@ pub fn restart_sandbox(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
         if let Some(state) = client.read_state() {
-            if state.state == crate::supervisor::SandboxState::Running {
+            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
                 return Ok(());
             }
             if let Some(why) = nanosb_host::deploy::start_ended(&state) {

@@ -304,10 +304,35 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   root. Inside the spec `user`'s home, the directories it creates for mounts and
   the `workdir`, and what rootfs patches create, belong to that user; what the
   image ships keeps its owner. A symlink on the way to a mount, the home, the
-  `workdir` or a patch is followed only where the user cannot have made it (in a
-  folder only root can write, or the same link is in the image). Any other link
-  is removed, and a file in the way is renamed to `<name>.nanosb-moved-<n>`, with
-  a line in the console log, so neither keeps the sandbox from starting.
+  `workdir` or a patch is followed where the user cannot have made it (in a
+  folder only root can write, or the same link is in the image), and where it
+  leads to an existing place in the home on the sandbox's own disk (dotfiles
+  setups), or in the same share. Anything else in the way is renamed to
+  `<name>.nanosb-moved-<n>`, only on the sandbox's own disk and in a folder the
+  user can write. **In a share nothing is removed, renamed, replaced or given
+  another owner:** it holds the user's files on the host, such as a project
+  mounted at the home. Only a missing folder for a mount is created there. If
+  something is in the way, that one mount fails. Without a workload user every
+  link is followed and nothing is moved.
+- **Notices of a boot.** A mount that failed or an entry that was moved is in
+  `state.json` `notices` (additive, strings), for as long as that run's state is
+  kept, and in `supervisor.log`. The CLI prints them (`run`, `restart`,
+  `describe`), the TUI and the desktop show them.
+- **Single-file mounts** (`MountSpec.file`, `agent_config`). virtio-fs shares
+  folders, so on macOS and Linux the supervisor's runtime gives the file a
+  folder of its own, rebuilt on every boot, and shares that: nothing beside the
+  file is in the guest. The file is a hard link, so changes show on both sides;
+  a file that the host replaces is picked up on the next boot. Where a link is
+  not possible (another disk, another user's file), a read-only mount gets a copy
+  as of the boot and a writable one fails the start with the reason. On Windows
+  the file's folder is shared, at `/.nanosb/mnt/<tag>`.
+- **A workload that ends at once.** It may be over before the guest agent was
+  asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
+  with the workload's exit code (`state.json` `workload_ended`, additive). A VM
+  that ended without running the workload is still a failed start: no firmware, a
+  root that could not be set up, a program that does not exist (126, 127). On a
+  disk root the guest reports that the workload ran; on a directory root exit
+  code 1 is ambiguous and counts as a failed start, as before.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

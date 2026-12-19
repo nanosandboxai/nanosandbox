@@ -238,6 +238,8 @@ mod tests {
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }

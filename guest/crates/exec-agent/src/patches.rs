@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 
 use runtime_config::RootfsPatchConfig as Patch;
 
-use crate::tree::{chown_at, create_file, proc_path, stat_at, InTheWay, Tree, Want};
-
-const TEMP: &str = ".nanosb-patch.tmp";
+use crate::tree::{
+    chown_at, create_file, free_name, open_at, proc_path, stat, stat_at, InTheWay, Tree, Want,
+};
 
 /// Apply `patches` in order. `from` paths are read below `sources` (the boot
 /// root, which the new root hides). Returns the real paths of what they
@@ -61,14 +61,17 @@ struct Applier<'a> {
 impl Applier<'_> {
     fn make(&mut self, path: &Path, want: Want) -> io::Result<crate::tree::Found> {
         let made = &mut self.made;
-        let found = self
-            .tree
-            .make(path, want, InTheWay::Replace, &mut |_, _, real, created| {
+        let found = self.tree.make(
+            path,
+            want,
+            InTheWay::MoveAside,
+            &mut |_, _, real, created| {
                 if created {
                     made.push(real.to_path_buf());
                 }
                 Ok(())
-            })?;
+            },
+        )?;
         if !found.created {
             self.made.push(found.path.clone());
         }
@@ -98,15 +101,29 @@ impl Applier<'_> {
         let Some((dir, name)) = &found.at else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        let old = crate::tree::stat(&found.fd)?;
-        let temp = OsStr::new(TEMP);
-        let _ = remove_at(dir, temp);
-        let mut f = create_file(dir, temp, 0o600)?;
-        io::copy(content, &mut f)?;
-        fchown(&f, Some(old.st_uid), Some(old.st_gid))?;
+        let old = stat(&found.fd)?;
         let mode = mode.or(default_mode).unwrap_or(old.st_mode & 0o777);
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        std::fs::rename(proc_path(dir).join(TEMP), proc_path(dir).join(name))
+        let mut body = Vec::new();
+        content.read_to_end(&mut body)?;
+        // Nothing to do on a later boot, also when the disk is full by then.
+        if old.st_mode == libc::S_IFREG | mode
+            && old.st_nlink == 1
+            && old.st_size as usize == body.len()
+            && std::fs::read(found.proc_path())? == body
+        {
+            return Ok(());
+        }
+        let temp = free_name(dir, OsStr::new(".nanosb-patch"), "-")?;
+        let written = create_file(dir, &temp, 0o600).and_then(|mut f| {
+            io::Write::write_all(&mut f, &body)?;
+            fchown(&f, Some(old.st_uid), Some(old.st_gid))?;
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            std::fs::rename(proc_path(dir).join(&temp), proc_path(dir).join(name))
+        });
+        if written.is_err() {
+            let _ = remove_at(dir, &temp);
+        }
+        written
     }
 
     fn copy(&mut self, from: &Path, to: &Path, mode: Option<u32>) -> io::Result<()> {
@@ -125,7 +142,14 @@ impl Applier<'_> {
             if ty.is_symlink() {
                 let target = std::fs::read_link(entry.path())?;
                 let name = entry.file_name();
-                let _ = remove_at(&into.fd, &name);
+                match open_at(&into.fd, &name, 0).and_then(|fd| stat(&fd)) {
+                    Ok(st) if st.st_mode & libc::S_IFMT == libc::S_IFDIR => {
+                        self.tree
+                            .make_room(&into.fd, &name, &to, InTheWay::MoveAside)?
+                    }
+                    Ok(_) => remove_at(&into.fd, &name)?,
+                    Err(_) => {}
+                }
                 std::os::unix::fs::symlink(target, into.proc_path().join(&name))?;
                 self.made.push(to);
             } else if ty.is_dir() {
@@ -190,7 +214,7 @@ pub fn give(tree: &Tree, made: &[PathBuf], home: &Path, uid: u32, gid: u32) -> i
         let Ok(dir) = tree.find_dir(parent) else {
             continue;
         };
-        if stat_at(&dir.fd, &name).is_ok_and(|st| st.st_uid == 0) {
+        if tree.on_disk(&dir.fd)? && stat_at(&dir.fd, &name).is_ok_and(|st| st.st_uid == 0) {
             chown_at(&dir.fd, &name, uid, gid)?;
         }
     }
@@ -239,9 +263,26 @@ mod tests {
         symlink("/etc", at("home/dev/.config")).unwrap();
         symlink("/etc/shadow", at("home/dev/note")).unwrap();
         std::fs::hard_link(at("etc/shadow"), at("home/dev/hard")).unwrap();
+        // Names the patches may use, and a folder where they place a link.
+        std::fs::create_dir(at("home/dev/.nanosb-patch.tmp")).unwrap();
+        for i in 0..20 {
+            std::fs::create_dir(at(&format!("home/dev/.nanosb-patch-{i}"))).unwrap();
+        }
+        std::fs::create_dir_all(at("home/dev/tree/sub/l/full")).unwrap();
+        for d in ["home/dev/tree", "home/dev/tree/sub"] {
+            std::os::unix::fs::chown(at(d), Some(UID), Some(UID)).unwrap();
+        }
+        // A dotfiles folder: the patch goes into it.
+        std::fs::create_dir(at("home/dev/dotfiles")).unwrap();
+        symlink("dotfiles", at("home/dev/.dots")).unwrap();
 
         let image = open_dir(&t.join("image")).unwrap();
-        let tree = Tree::open(&t.join("root"), Some(image), |_| {}).unwrap();
+        let user = crate::tree::User {
+            uid: UID,
+            gid: UID,
+            home: Some("/home/dev".into()),
+        };
+        let tree = Tree::open(&t.join("root"), Some(image), Some(user), |_| {}).unwrap();
         let sources = open_dir(&t.join("src")).unwrap();
         let patches = [
             Patch::Mkdir {
@@ -255,6 +296,7 @@ mod tests {
             text("/home/dev/shipped/new", "n"),
             text("/home/dev/.config/app", "c"),
             text("/home/dev/note", "note"),
+            text("/home/dev/.dots/rc", "rc"),
             text("/home/dev/hard", "mine now"),
             text("/opt/outside", "o"),
             Patch::CopyFile {
@@ -279,6 +321,9 @@ mod tests {
             assert_eq!(std::fs::read_to_string(at("etc/shadow")).unwrap(), "secret");
             assert_eq!(std::fs::metadata(at("etc/shadow")).unwrap().uid(), 0);
             assert!(!at("etc/app").exists());
+            assert!(at("home/dev/.dots").is_symlink());
+            assert!(at("home/dev/tree/sub/l").is_symlink());
+            assert!(at("home/dev/tree/sub/l.nanosb-moved-0/full").is_dir());
             for (p, uid, body) in [
                 ("home/dev/made", UID, None),
                 ("home/dev/made/deep", UID, None),
@@ -286,6 +331,7 @@ mod tests {
                 ("home/dev/shipped/new", UID, Some("n")),
                 ("home/dev/.config/app", UID, Some("c")),
                 ("home/dev/note", UID, Some("note")),
+                ("home/dev/dotfiles/rc", UID, Some("rc")),
                 ("home/dev/hard", UID, Some("mine now")),
                 ("home/dev/one", UID, Some("one")),
                 ("home/dev/tree/sub/f", UID, Some("copied")),

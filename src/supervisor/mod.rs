@@ -384,6 +384,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: Vec::new(),
         exec_ready: false,
     };
     write_state(&sandbox_dir, &state);
@@ -515,7 +517,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         );
         end_start(1);
     }
-    if guest == GuestWait::VmExited {
+    // A short workload may end before the agent was asked: that sandbox ran, and
+    // goes on below to its end like any other.
+    let ran = guest == GuestWait::VmExited
+        && sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sb| sb.workload_ran());
+    if guest == GuestWait::VmExited && !ran {
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
         let exit_code = sandbox
@@ -543,7 +553,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         end_start(1);
     }
     // Every start that did not reach a ready agent ended above.
-    let exec_ready = config.vsock_socket.is_some();
+    let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+    let mut notices = boot_notices(&sandbox_dir, exec_ready);
 
     // Update state with PID
     let state = SupervisorState {
@@ -558,6 +569,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: notices.clone(),
         exec_ready,
     };
     write_state(&sandbox_dir, &state);
@@ -741,6 +754,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             },
                         );
                         let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+                        notices = boot_notices(&sandbox_dir, exec_ready);
                         write_state(
                             &sandbox_dir,
                             &SupervisorState {
@@ -756,6 +770,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                                     .and(crate::supervisor::own_creation_stamp()),
                                 boot: None,
                                 failure: None,
+                                workload_ended: false,
+                                notices: notices.clone(),
                                 exec_ready,
                             },
                         );
@@ -862,6 +878,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    let workload_ended = vm_exited_on_its_own
+        && sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sb| sb.workload_ran());
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
     }
@@ -916,6 +938,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended,
+            notices,
             exec_ready: false,
         };
         write_state(&sandbox_dir, &final_state);
@@ -1234,6 +1258,26 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
+/// What the guest's boot wants the user to know ([`SupervisorState::notices`]),
+/// logged as well. Asked for once the agent answers.
+fn boot_notices(sandbox_dir: &Path, agent_answers: bool) -> Vec<String> {
+    if !agent_answers {
+        return Vec::new();
+    }
+    let client =
+        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
+    // Most boots have none, and no file.
+    let notices: Vec<String> = client
+        .fs_read_to_string(runtime::config::BOOT_NOTICES_PATH)
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    for n in &notices {
+        warn!("{n}");
+    }
+    notices
+}
+
 /// Whether the sandbox has a VM process that still runs.
 fn vm_is_running(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
@@ -1435,6 +1479,8 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         supervisor_created: crate::supervisor::own_creation_stamp(),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: Vec::new(),
         exec_ready: false,
     };
     write_state(sandbox_dir, &state);
@@ -2178,6 +2224,8 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         });
     reconcile(state)
@@ -2488,6 +2536,8 @@ exit 0
             supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         write_state(dir.path(), &st);
@@ -2689,6 +2739,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }
@@ -2730,6 +2782,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let reconciled = reconcile(state.clone());
@@ -3013,6 +3067,8 @@ exit 0
                 supervisor_created: crate::supervisor::own_creation_stamp(),
                 boot: None,
                 failure: None,
+                workload_ended: false,
+                notices: Vec::new(),
                 exec_ready: false,
             },
         );
@@ -3098,6 +3154,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let reason = vm_log::exit_reason(
@@ -3142,6 +3200,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         write_state(&tmp, &state);
@@ -3173,6 +3233,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let read = || -> SupervisorState {

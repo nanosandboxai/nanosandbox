@@ -3,86 +3,75 @@
 //! path is walked.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use exec_agent::fs_ids::FsIds;
 use exec_agent::tree::{chown_at, stat, stat_at, Found, InTheWay, Tree, Want};
 
-/// The workload user and its home.
-#[derive(Debug, Clone)]
-pub struct Owner {
-    pub uid: u32,
-    pub gid: u32,
-    /// The home's real path.
-    pub home: Option<PathBuf>,
+/// Make the user's home: created when missing, and the user's unless the image
+/// ships it.
+pub fn make_home(tree: &mut Tree, home: &Path) -> io::Result<()> {
+    let found = tree.make(home, Want::Dir, InTheWay::MoveAside, &mut |_, _, _, _| {
+        Ok(())
+    })?;
+    let Some(user) = tree.user.clone() else {
+        return Ok(());
+    };
+    if let Some((dir, name)) = &found.at {
+        let roots = stat(&found.fd)?.st_uid == 0 && tree.is_ours(&found.path);
+        if tree.on_disk(dir)? && (found.created || roots) {
+            chown_at(dir, name, user.uid, user.gid)?;
+        }
+    }
+    if let Some(u) = &mut tree.user {
+        u.home = Some(found.path);
+    }
+    Ok(())
 }
 
-/// The root to prepare, and for whom.
-pub struct Prep {
-    pub tree: Tree,
-    pub owner: Option<Owner>,
-}
-
-impl Prep {
-    /// Make the user's home: created when missing, and the user's unless the
-    /// image ships it.
-    pub fn make_home(&mut self, home: &Path) -> io::Result<()> {
-        let found = self
-            .tree
-            .make(home, Want::Dir, InTheWay::Replace, &mut |_, _, _, _| Ok(()))?;
-        let Some(owner) = &mut self.owner else {
+/// Walk to `path`, creating what is missing. Inside the home, what is created
+/// is the user's, and so is a folder an earlier boot made as root. In a share
+/// no owner is changed.
+pub fn make(tree: &Tree, path: &Path, want: Want, in_the_way: InTheWay) -> io::Result<Found> {
+    let home = tree
+        .user
+        .as_ref()
+        .and_then(|u| Some((u, u.home.as_deref()?)));
+    tree.make(path, want, in_the_way, &mut |dir, name, real, created| {
+        let Some((user, _)) = home.filter(|(_, h)| real.starts_with(h) && real != *h) else {
             return Ok(());
         };
-        if let Some((dir, name)) = &found.at {
-            let roots = stat(&found.fd)?.st_uid == 0 && self.tree.is_ours(&found.path);
-            if found.created || roots {
-                chown_at(dir, name, owner.uid, owner.gid)?;
-            }
+        if !tree.on_disk(dir)? {
+            return Ok(());
         }
-        owner.home = Some(found.path);
+        let give = created || {
+            let st = stat_at(dir, name)?;
+            // Not a share mounted here already: that has its own owners.
+            st.st_uid == 0 && st.st_dev == stat(dir)?.st_dev && tree.is_ours(real)
+        };
+        if give {
+            chown_at(dir, name, user.uid, user.gid)?;
+        }
         Ok(())
-    }
+    })
+}
 
-    /// Walk to `path`, creating what is missing. Inside the home, what is
-    /// created is the user's, and so is a folder an earlier boot made as root.
-    pub fn make(&self, path: &Path, want: Want, in_the_way: InTheWay) -> io::Result<Found> {
-        let home = self
-            .owner
-            .as_ref()
-            .and_then(|o| Some((o, o.home.as_deref()?)));
-        // A share mounted in the home has its own owners.
-        let dev = home.and_then(|(_, h)| Some(stat(&self.tree.find_dir(h).ok()?.fd).ok()?.st_dev));
-        self.tree
-            .make(path, want, in_the_way, &mut |dir, name, real, created| {
-                let Some((owner, _)) = home.filter(|(_, h)| real.starts_with(h) && real != *h)
-                else {
-                    return Ok(());
-                };
-                let give = created || {
-                    let st = stat_at(dir, name)?;
-                    st.st_uid == 0 && Some(st.st_dev) == dev && self.tree.is_ours(real)
-                };
-                if give {
-                    chown_at(dir, name, owner.uid, owner.gid)?;
-                }
-                Ok(())
-            })
-    }
-
-    /// Make and enter the working directory. An existing one is entered as
-    /// the user, so a link there leads nowhere that user may not go.
-    pub fn enter_workdir(&self, dir: &Path) -> io::Result<()> {
-        if let Some(o) = &self.owner {
-            let as_user = crate::identity::FsIds::enter(Some((o.uid, o.gid)))
-                .map_err(io::Error::other)
-                .and_then(|_ids| std::env::set_current_dir(dir));
-            if as_user.is_ok() {
-                return Ok(());
-            }
+/// Make and enter the working directory. An existing one is entered as the
+/// user, so a link there leads nowhere that user may not go.
+pub fn enter_workdir(tree: &Tree, dir: &Path) -> io::Result<()> {
+    if let Some(u) = &tree.user {
+        let as_user = FsIds::enter(Some((u.uid, u.gid)))
+            .map_err(io::Error::other)
+            .and_then(|_ids| std::env::set_current_dir(dir));
+        if as_user.is_ok() {
+            return Ok(());
         }
-        let found = self.make(dir, Want::Dir, InTheWay::Refuse)?;
-        if let (true, Some(o), Some((at, name))) = (found.created, &self.owner, &found.at) {
-            chown_at(at, name, o.uid, o.gid)?;
-        }
-        std::env::set_current_dir(found.proc_path())
     }
+    let found = make(tree, dir, Want::Dir, InTheWay::Refuse)?;
+    if let (true, Some(u), Some((at, name))) = (found.created, &tree.user, &found.at) {
+        if tree.on_disk(at)? {
+            chown_at(at, name, u.uid, u.gid)?;
+        }
+    }
+    std::env::set_current_dir(found.proc_path())
 }
