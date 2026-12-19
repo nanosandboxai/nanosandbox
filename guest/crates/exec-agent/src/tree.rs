@@ -478,6 +478,16 @@ pub fn chown_at(dir: &OwnedFd, name: &OsStr, uid: u32, gid: u32) -> io::Result<(
     check(unsafe { libc::fchownat(dir.as_raw_fd(), n.as_ptr(), uid, gid, flags) }).map(drop)
 }
 
+/// Give an open file that is still root's a new owner.
+pub fn give_file(file: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
+    let st = stat(file)?;
+    if st.st_uid != 0 || st.st_gid != 0 {
+        return Ok(());
+    }
+    let flags = libc::AT_EMPTY_PATH;
+    check(unsafe { libc::fchownat(file.as_raw_fd(), c"".as_ptr(), uid, gid, flags) }).map(drop)
+}
+
 /// The entry `name` in `dir`, not following a link.
 pub fn stat_at(dir: &OwnedFd, name: &OsStr) -> io::Result<libc::stat> {
     stat(&open_at(dir, name, 0)?)

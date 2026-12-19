@@ -265,3 +265,39 @@ fn a_missing_source_leaves_the_target_alone() {
     assert!(apply_one_mount(&plan("/home/dev/conf", "file", Some(&gone)), &tree).is_err());
     assert!(root.at("home/dev/conf").is_dir());
 }
+
+/// Only what was really mounted is given to the user: not what a refused mount
+/// left in place, a read-only share, or one the host did not mark.
+#[test]
+fn only_mounted_and_marked_shares_are_given() {
+    let Some((root, tree)) = Root::new("give") else {
+        return;
+    };
+    apply_one_mount(&plan("/home/dev", "tmpfs", None), &tree).unwrap();
+    let home = root.at("home/dev");
+    std::fs::create_dir(home.join("real")).unwrap();
+    symlink("/etc", home.join(".claude")).unwrap();
+    std::fs::write(home.join("real/roots"), "").unwrap();
+    let entry = |target: &str, give: bool, readonly: bool| {
+        let mut p = plan(target, "virtiofs", None);
+        (p.give, p.readonly) = (give, readonly);
+        p
+    };
+    assert!(crate::to_give(&entry("/data", true, false)));
+    for (target, give, readonly) in [
+        ("/data", false, false),
+        ("/data", true, true),
+        ("/.nanosb/mnt/mount0", true, false),
+    ] {
+        assert!(!crate::to_give(&entry(target, give, readonly)), "{target}");
+    }
+    // Refused, so there is nothing to give, whatever the plan says.
+    assert!(apply_one_mount(&plan("/home/dev/.claude", "tmpfs", None), &tree).is_err());
+    // What is given is the mounted folder itself, also once another mount
+    // covers its path.
+    let mounted = apply_one_mount(&plan("/home/dev/real", "tmpfs", None), &tree).unwrap();
+    std::fs::write(home.join("real/state"), "").unwrap();
+    apply_one_mount(&plan("/home/dev/real", "tmpfs", None), &tree).unwrap();
+    let inside = exec_agent::tree::proc_path(&mounted).join("state");
+    assert!(inside.exists() && !home.join("real/state").exists());
+}

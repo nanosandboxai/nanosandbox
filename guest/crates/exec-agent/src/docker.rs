@@ -250,7 +250,9 @@ fn ensure_cgroup2() {
     }
 }
 
-fn write_daemon_json(cfg: &DockerConfig) {
+/// The daemon's config. Written before the sandbox's mounts are made
+/// (`apply_startup_config`): a `daemon.json` mounted there is the user's own.
+pub fn write_daemon_json(cfg: &DockerConfig) {
     let _ = std::fs::create_dir_all("/etc/docker");
     // Serializing a `serde_json::Value` cannot fail; never fall back to `{}`,
     // which would silently drop the pinned data-root and storage driver.
@@ -290,6 +292,12 @@ fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> boo
     }
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
+        // Something the user mounted there is on the host: no credentials go
+        // into it, and nothing in it changes.
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::metadata(dir)?.dev() != std::fs::metadata("/run")?.dev() {
+            return Err(std::io::Error::other("a mount covers it"));
+        }
         // chown before chmod: chown clears the setgid bit.
         if let Some(gid) = gid {
             chown_group(dir, gid)?;
@@ -711,7 +719,6 @@ pub fn bootstrap(cfg: DockerConfig) {
         );
         return;
     }
-    write_daemon_json(&cfg);
     start_dockerd(&cfg, auth_ready);
     diag(&format!(
         "docker: bootstrap complete (socket={})",

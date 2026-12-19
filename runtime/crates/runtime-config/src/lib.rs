@@ -82,6 +82,10 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
 
+/// Names the file for that sign where the boot root is not shared with the host
+/// (Windows): a guest path in a share. Never in the workload's environment.
+pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
+
 /// An extra virtiofs mount to be set up at the microVM layer (next mode only).
 ///
 /// The host registers the tag via `krun_add_virtiofs`; the guest-side mount

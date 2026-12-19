@@ -184,6 +184,19 @@ struct MountPlan {
     gid: Option<u32>,
     #[serde(default)]
     readonly: bool,
+    /// Give what root owns in this share to the workload user (the host's
+    /// choice: its own `state/` folders; on Windows every share).
+    #[serde(default)]
+    give: bool,
+}
+
+/// What applying the startup config leaves to do.
+#[cfg(target_os = "linux")]
+struct Started {
+    docker: Option<runtime_config::DockerConfig>,
+    /// The mounted shares to give to the workload user, each as what was
+    /// really mounted: its path may lead to something else, or to nothing.
+    give: Vec<std::os::fd::OwnedFd>,
 }
 
 /// The guest device of a `disk` mount: its `source` when that is a guest
@@ -204,7 +217,10 @@ fn disk_source(plan: &MountPlan) -> Result<String, String> {
 /// no link the workload user left there moves the mount somewhere else, and
 /// the mount itself goes onto the entry that walk found.
 #[cfg(target_os = "linux")]
-fn apply_one_mount(plan: &MountPlan, tree: &exec_agent::tree::Tree) -> Result<(), String> {
+fn apply_one_mount(
+    plan: &MountPlan,
+    tree: &exec_agent::tree::Tree,
+) -> Result<std::os::fd::OwnedFd, String> {
     use exec_agent::tree::{open_at, proc_path, InTheWay, Want};
     use std::os::unix::ffi::OsStrExt;
     let path_c = |p: std::path::PathBuf| {
@@ -318,7 +334,18 @@ fn apply_one_mount(plan: &MountPlan, tree: &exec_agent::tree::Tree) -> Result<()
             libc::chown(target.as_ptr(), uid, gid);
         }
     }
-    Ok(())
+    Ok(mounted)
+}
+
+/// Whether a mounted share is given to the workload user. Not a read-only one,
+/// nor the ones below `/.nanosb` (the folders single files are shared from, the
+/// live mounts): those expose more than what was mounted.
+#[cfg(target_os = "linux")]
+fn to_give(plan: &MountPlan) -> bool {
+    plan.give
+        && !plan.readonly
+        && matches!(plan.kind.as_str(), "virtiofs" | "file")
+        && !plan.target.starts_with("/.nanosb/")
 }
 
 /// The file to bind for a single-file mount, out of its folder's share. The
@@ -346,7 +373,7 @@ fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::Owne
 /// would not survive in the serving child. `tree` is the root, see
 /// `home::make`.
 #[cfg(target_os = "linux")]
-fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Option<runtime_config::DockerConfig> {
+fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -368,28 +395,6 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Option<runtime_config:
             }
         }
     }
-    let docker_enabled = std::env::var("NANOSB_DOCKER")
-        .ok()
-        .and_then(|d| serde_json::from_str::<runtime_config::DockerConfig>(&d).ok())
-        .is_some_and(|d| d.enabled);
-    if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
-        match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
-            Ok(plans) => {
-                for plan in &plans {
-                    // The Docker bootstrap owns the data disk: it formats a
-                    // blank one, mounts it and grows the file system after
-                    // the host grew the image.
-                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
-                        continue;
-                    }
-                    if let Err(e) = apply_one_mount(plan, tree) {
-                        notice(&format!("{} is not mounted: {}", plan.target, e));
-                    }
-                }
-            }
-            Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
-        }
-    }
     // Registry credentials ride the boot env (secrets channel), never
     // NANOSB_DOCKER. Drop the var from our env while still single-threaded so
     // exec sessions do not inherit it; docker.rs writes them to the /run tmpfs.
@@ -402,7 +407,7 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Option<runtime_config:
         })
         .unwrap_or_default();
     std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
-    match std::env::var("NANOSB_DOCKER") {
+    let docker = match std::env::var("NANOSB_DOCKER") {
         Ok(docker) => match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
             Ok(mut cfg) => {
                 cfg.registry_auths = registry_auths;
@@ -414,7 +419,35 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Option<runtime_config:
             }
         },
         Err(_) => None,
+    };
+    let docker_enabled = docker.as_ref().is_some_and(|d| d.enabled);
+    // What root writes to `/etc` goes there before anything is mounted: a file
+    // the user mounts over it is the user's, on the host.
+    if let Some(cfg) = docker.as_ref().filter(|d| d.enabled) {
+        docker::write_daemon_json(cfg);
     }
+    let mut give = Vec::new();
+    if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
+        match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
+            Ok(plans) => {
+                for plan in &plans {
+                    // The Docker bootstrap owns the data disk: it formats a
+                    // blank one, mounts it and grows the file system after
+                    // the host grew the image.
+                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
+                        continue;
+                    }
+                    match apply_one_mount(plan, tree) {
+                        Ok(mounted) if to_give(plan) => give.push(mounted),
+                        Ok(_) => {}
+                        Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
+                    }
+                }
+            }
+            Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
+        }
+    }
+    Started { docker, give }
 }
 
 /// Start the Docker bootstrap on a background thread so the vsock listener
@@ -439,7 +472,7 @@ fn run(port: u32) -> Result<(), String> {
     // A directory root: the host prepared it, and nothing is moved in it.
     let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;
-    start_docker(apply_startup_config(&tree));
+    start_docker(apply_startup_config(&tree).docker);
     serve_forever(port)
 }
 

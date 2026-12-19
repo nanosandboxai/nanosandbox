@@ -53,9 +53,9 @@ pub struct BootVmRequest {
     pub network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
-    /// virtiofs shares as `(tag, host_path)` (the guest mount point travels in
+    /// virtiofs shares as `(tag, host_path, read_only)` (the guest mount point travels in
     /// `NANOSB_MOUNTS`).
-    pub mounts: Vec<(String, String)>,
+    pub mounts: Vec<(String, String, bool)>,
     /// DNS servers
     pub dns: Vec<String>,
     /// Path to the gvproxy Unix socket (if gvproxy networking is active)
@@ -386,55 +386,37 @@ fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
         .map(|d| ("DOCKER_HOST".to_string(), format!("unix://{}", d.socket)))
 }
 
+/// Guest dir where the shares behind single-file mounts are mounted before the
+/// file is bind-mounted to its target.
+const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+
+/// The virtio-fs shares of staged mounts, in the order [`mounts_env_json`]
+/// numbers them: a folder itself, a single file's own folder.
+fn virtiofs_shares(mounts: &[Mount]) -> std::result::Result<Vec<(String, String, bool)>, String> {
+    let mut out = Vec::new();
+    for m in mounts {
+        if m.mount_type == MountType::Tmpfs || m.disk_image.is_some() {
+            continue;
+        }
+        let dir = match m.host_path.parent().filter(|_| m.file) {
+            Some(own) => own.to_path_buf(),
+            None => m
+                .host_path
+                .canonicalize()
+                .map_err(|e| format!("mount {}: {e}", m.host_path.display()))?,
+        };
+        let path = dir.to_string_lossy().into_owned();
+        out.push((format!("mount{}", out.len()), path, m.readonly));
+    }
+    Ok(out)
+}
+
 /// Serialize `config.mounts` into the `NANOSB_MOUNTS` guest env value.
 ///
 /// Produces a JSON array of `{target, kind, tag?, source?, fstype?, options[],
 /// uid?, gid?, readonly}`. `kind` is one of `virtiofs`, `tmpfs`, `file`, or
 /// `disk`. Tags mirror the host-side registration in `create()`: virtiofs
 /// mounts get `mountN`, disk-image mounts get `diskN`.
-/// Guest dir where the shares behind single-file mounts are mounted before the
-/// file is bind-mounted to its target.
-const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
-
-/// The name of the file a mount shares; `None` for a folder, a disk image or a
-/// tmpfs.
-fn file_mount_name(m: &Mount) -> Option<std::ffi::OsString> {
-    let shared = m.disk_image.is_none() && m.mount_type != MountType::Tmpfs;
-    if !shared || !(m.file || m.host_path.is_file()) {
-        return None;
-    }
-    m.host_path.file_name().map(|n| n.to_os_string())
-}
-
-/// Put the file into its stage, anew on every boot: the host may have replaced
-/// it since, and the guest can write to the stage. A hard link, so both sides
-/// see each other's changes, as with a file bind mount. Where that is not
-/// possible (another disk, a file of another user's), a read-only mount gets a
-/// copy as of this boot; a writable one is an error.
-fn stage_file_mount(m: &FileMount) -> std::result::Result<(), String> {
-    let err = |what: &str, e: std::io::Error| format!("{what} {}: {e}", m.stage.display());
-    match std::fs::remove_dir_all(&m.stage) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err("clear", e)),
-        _ => {}
-    }
-    std::fs::create_dir_all(&m.stage).map_err(|e| err("create", e))?;
-    let staged = m.stage.join(&m.name);
-    let Err(e) = std::fs::hard_link(&m.file, &staged) else {
-        return Ok(());
-    };
-    if !m.readonly {
-        return Err(format!(
-            "{} cannot be mounted writable: {e}. It must be your own file, on the same disk as {}; \
-             mount it read-only, or mount its folder",
-            m.file.display(),
-            m.stage.display()
-        ));
-    }
-    std::fs::copy(&m.file, &staged)
-        .map(drop)
-        .map_err(|e| format!("mount {}: {e}", m.file.display()))
-}
-
 fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
     let mut shares = 0usize;
     let mut disks = 0usize;
@@ -444,10 +426,10 @@ fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
     };
     let mut arr: Vec<serde_json::Value> = Vec::new();
     for m in mounts {
-        let file = file_mount_name(m);
+        let file = m.host_path.file_name().filter(|_| m.file);
         let (kind, tag) = if m.mount_type == MountType::Tmpfs {
             ("tmpfs", None)
-        } else if m.disk_image.is_some() && m.mount_type == MountType::Bind {
+        } else if m.disk_image.is_some() {
             ("disk", Some(next(&mut disks, "disk")))
         } else if file.is_some() {
             // The folder the file is shared from, then the file itself.
@@ -934,14 +916,16 @@ pub fn handle_boot_vm_subprocess() -> ! {
 }
 
 /// Host directories behind the virtiofs shares, for the VM-boot confinement
-/// profile. `mounts` holds `(tag, host_path)`: allowing the tag instead of the
+/// profile. `mounts` holds `(tag, host_path, read_only)`: allowing the tag instead of the
 /// path left every user share outside the profile, so the virtiofs server
 /// could not open it (`failed to create worker: Operation not permitted`).
 #[cfg(any(target_os = "macos", test))]
-fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (String, bool)> + '_ {
+fn virtiofs_host_paths(
+    mounts: &[(String, String, bool)],
+) -> impl Iterator<Item = (String, bool)> + '_ {
     mounts
         .iter()
-        .map(|(_tag, host_path)| (host_path.clone(), false))
+        .map(|(_tag, host_path, read_only)| (host_path.clone(), *read_only))
 }
 
 /// `LD_LIBRARY_PATH` for the Linux VM-boot child: libkrun `dlopen`s
@@ -1212,18 +1196,8 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
-    /// Single files to share, staged on every boot ([`stage_file_mount`]).
-    file_mounts: Vec<FileMount>,
-}
-
-/// A single-file mount: the host file, and the folder of its own it is shared
-/// from.
-#[derive(Clone)]
-struct FileMount {
-    file: PathBuf,
-    name: std::ffi::OsString,
-    stage: PathBuf,
-    readonly: bool,
+    /// Where single files are staged on every boot (`file_mounts`).
+    files_dir: PathBuf,
 }
 
 struct SandboxState {
@@ -1240,7 +1214,7 @@ struct SandboxState {
     /// Port mappings (host, guest, protocol)
     port_mappings: Vec<(u16, u16, String)>,
     /// Mounts to add as virtiofs
-    mounts: Vec<(String, String)>,
+    mounts: Vec<(String, String, bool)>,
     /// Custom DNS zone entries (name -> IP) for gvproxy
     dns_zones: HashMap<String, String>,
     /// gvproxy instance for virtio-net networking (None = TSI fallback)
@@ -1272,6 +1246,8 @@ struct SandboxState {
     exit_code: Arc<Mutex<Option<i32>>>,
     /// Host path of the next-mode boot env file, removed once the VM stops.
     boot_env_file: Option<PathBuf>,
+    /// What staging the single files wants the user to know.
+    boot_notices: Vec<String>,
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -1333,7 +1309,7 @@ impl LibkrunRuntime {
         env: &HashMap<String, String>,
         _network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         rootfs_source: &str,
@@ -1383,8 +1359,8 @@ impl LibkrunRuntime {
         }
 
         // Add virtiofs mounts
-        for (tag, path) in mounts {
-            ffi::add_virtiofs(ctx, tag, path)?;
+        for (tag, path, read_only) in mounts {
+            ffi::add_virtiofs(ctx, tag, path, *read_only)?;
         }
 
         // Add disk-image mounts as block devices
@@ -1469,7 +1445,7 @@ impl LibkrunRuntime {
         env: &HashMap<String, String>,
         _network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         user: Option<&str>,
@@ -1528,15 +1504,15 @@ impl LibkrunRuntime {
         }
 
         // Add standard virtiofs mounts (host-side registration)
-        for (tag, path) in mounts {
-            ffi::add_virtiofs(ctx, tag, path)?;
+        for (tag, path, read_only) in mounts {
+            ffi::add_virtiofs(ctx, tag, path, *read_only)?;
         }
 
         // Add extra virtiofs mounts (next mode: tag-based, guest-side mounting via init patch)
         for em in extra_mounts {
             // Register the tag with the host path so libkrun shares the correct
             // host directory. The init patch mounts it at `em.target` inside the guest.
-            ffi::add_virtiofs(ctx, &em.tag, &em.host_path)?;
+            ffi::add_virtiofs(ctx, &em.tag, &em.host_path, em.readonly)?;
         }
 
         // Add disk-image mounts as block devices
@@ -1850,8 +1826,8 @@ impl LibkrunRuntime {
     }
 
     /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
-    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root has only
-    /// the exit code, and 1 is also the boot process's own failure.
+    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root gives no
+    /// sign, and any other exit code than 0 may be the boot's own failure.
     pub fn workload_ran(&self, id: &str) -> bool {
         let sandboxes = self.lock_sandboxes();
         let Some(s) = sandboxes.get(id) else {
@@ -1862,7 +1838,16 @@ impl LibkrunRuntime {
             return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
         }
         let code = s.exit_code.lock().ok().and_then(|c| *c);
-        code.is_some_and(|c| (0..125).contains(&c) && c != 1)
+        code == Some(0)
+    }
+
+    /// What the last boot's host side wants the user to know.
+    pub fn boot_notices(&self, id: &str) -> Vec<String> {
+        let sandboxes = self.lock_sandboxes();
+        sandboxes
+            .get(id)
+            .map(|s| s.boot_notices.clone())
+            .unwrap_or_default()
     }
 
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
@@ -1982,9 +1967,8 @@ impl LibkrunRuntime {
 
         // Collect mount info (canonicalize paths to prevent symlink escape / path traversal).
         // Disk-image mounts are registered as block devices; everything else is virtiofs.
-        let mut mounts: Vec<(String, String)> = Vec::new();
+        let mut mounts: Vec<(String, String, bool)> = Vec::new();
         let mut disk_mounts: Vec<(String, String, String, bool)> = Vec::new();
-        let mut file_mounts: Vec<FileMount> = Vec::new();
         for m in &config.mounts {
             if let Some(format) = m.disk_image.as_deref() {
                 let canonical = m.host_path.canonicalize().map_err(|e| {
@@ -2009,29 +1993,7 @@ impl LibkrunRuntime {
                         e
                     ))
                 })?;
-                let shared = match file_mount_name(m) {
-                    Some(name) => {
-                        // virtio-fs shares folders: the file gets one of its
-                        // own, so nothing beside it reaches the guest.
-                        let stage = bundle_path
-                            .map(Path::to_path_buf)
-                            .unwrap_or_else(|| {
-                                nanosb_platform::sys::nanosb_home().join("bundles").join(id)
-                            })
-                            .join("files")
-                            .join(&tag);
-                        std::fs::create_dir_all(&stage)?;
-                        file_mounts.push(FileMount {
-                            file: canonical,
-                            name,
-                            stage: stage.clone(),
-                            readonly: m.readonly,
-                        });
-                        stage
-                    }
-                    None => canonical,
-                };
-                mounts.push((tag, shared.to_string_lossy().to_string()));
+                mounts.push((tag, canonical.to_string_lossy().to_string(), m.readonly));
             }
         }
 
@@ -2198,10 +2160,14 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
-                file_mounts,
+                files_dir: super::file_mounts::files_dir(&match bundle_path {
+                    Some(b) => b.to_path_buf(),
+                    None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
+                }),
             },
             exit_code: Arc::new(Mutex::new(None)),
             boot_env_file: None,
+            boot_notices: Vec::new(),
         };
 
         info!(
@@ -2404,7 +2370,6 @@ impl LibkrunRuntime {
         command_args: &[&str],
         network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         user: Option<&str>,
@@ -2418,10 +2383,16 @@ impl LibkrunRuntime {
         exec_agent: Option<&str>,
         boot: BootConfig,
         exit_code_slot: Arc<Mutex<Option<i32>>>,
-    ) -> std::result::Result<i32, String> {
-        for m in &boot.file_mounts {
-            stage_file_mount(m)?;
+    ) -> std::result::Result<(i32, Vec<String>), String> {
+        if let Some(bundle) = boot.files_dir.parent() {
+            super::file_mounts::sweep(bundle);
         }
+        let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
+        let mounts = virtiofs_shares(&staged.mounts)?;
+        let boot = BootConfig {
+            mount_specs: staged.mounts,
+            ..boot
+        };
         // Disk mode: rebuild the boot dir, make sure the writable disk is
         // there, and stage the patch sources the guest copies in.
         let mut spare: Option<(PathBuf, u64)> = None;
@@ -2491,7 +2462,7 @@ impl LibkrunRuntime {
             command_args: command_args.iter().map(|s| s.to_string()).collect(),
             network_scope: *network_scope,
             port_mappings: port_mappings.to_vec(),
-            mounts: mounts.to_vec(),
+            mounts,
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
             run_as_root: false,
@@ -2631,7 +2602,7 @@ impl LibkrunRuntime {
             }
         });
 
-        Ok(pid)
+        Ok((pid, staged.notices))
     }
 
     /// Boot a persistent VM subprocess.
@@ -2652,7 +2623,7 @@ impl LibkrunRuntime {
         command_args: &[&str],
         network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         env: &HashMap<String, String>,
@@ -2839,7 +2810,6 @@ impl LibkrunRuntime {
             memory_mb,
             network_scope,
             port_mappings,
-            mounts,
             dns,
             gvproxy_socket,
             env,
@@ -2862,7 +2832,6 @@ impl LibkrunRuntime {
                 state.memory_mb,
                 state.network_scope,
                 state.port_mappings.clone(),
-                state.mounts.clone(),
                 state.dns.clone(),
                 state
                     .gvproxy
@@ -2887,7 +2856,7 @@ impl LibkrunRuntime {
         };
         let id_owned = id.to_string();
         let pid1_args_refs: Vec<String> = pid1_args;
-        let vm_pid = tokio::task::spawn_blocking(move || {
+        let (vm_pid, notices) = tokio::task::spawn_blocking(move || {
             let args_refs: Vec<&str> = pid1_args_refs.iter().map(|s| s.as_str()).collect();
             Self::boot_persistent_vm_next(
                 &id_owned,
@@ -2898,7 +2867,6 @@ impl LibkrunRuntime {
                 &args_refs,
                 &network_scope,
                 &port_mappings,
-                &mounts,
                 &dns,
                 gvproxy_socket.as_deref(),
                 user.as_deref(),
@@ -2922,6 +2890,7 @@ impl LibkrunRuntime {
             let mut sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get_mut(id) {
                 state.vm_pid = Some(vm_pid);
+                state.boot_notices = notices;
                 state.boot_env_file = boot_env_file;
             }
         }
@@ -3079,6 +3048,13 @@ impl LibkrunRuntime {
         if let Some(path) = boot_env_file {
             remove_boot_env_file(&path);
         }
+        let files = self
+            .lock_sandboxes()
+            .get(id)
+            .map(|s| s.boot.files_dir.clone());
+        if let Some(Err(e)) = files.map(|f| super::file_mounts::clear(&f)) {
+            warn!("staged files of sandbox '{id}': {e}");
+        }
 
         Ok(())
     }
@@ -3205,9 +3181,18 @@ mod wait_status_tests {
 
     #[test]
     fn confinement_allows_the_share_host_path_not_its_tag() {
-        let mounts = vec![("mount0".to_string(), "/Users/u/project".to_string())];
+        let mounts = vec![
+            ("mount0".to_string(), "/Users/u/project".to_string(), false),
+            ("mount1".to_string(), "/Users/u/docs".to_string(), true),
+        ];
         let paths: Vec<_> = virtiofs_host_paths(&mounts).collect();
-        assert_eq!(paths, vec![("/Users/u/project".to_string(), false)]);
+        assert_eq!(
+            paths,
+            vec![
+                ("/Users/u/project".to_string(), false),
+                ("/Users/u/docs".to_string(), true)
+            ]
+        );
     }
 
     #[test]
@@ -3629,53 +3614,6 @@ mod tests {
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
-    }
-
-    /// A file is staged alone, as the same file; again on every boot, whatever
-    /// the guest left there.
-    #[test]
-    fn a_file_mount_is_staged_alone() {
-        use std::os::unix::fs::MetadataExt;
-        let d = tempfile::tempdir().unwrap();
-        let file = d.path().join("conf");
-        std::fs::write(&file, "one").unwrap();
-        std::fs::write(d.path().join("secret"), "").unwrap();
-        let mut m = FileMount {
-            file: file.clone(),
-            name: "conf".into(),
-            stage: d.path().join("files").join("mount0"),
-            readonly: false,
-        };
-        let names = |m: &FileMount| -> Vec<_> {
-            std::fs::read_dir(&m.stage)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect()
-        };
-        stage_file_mount(&m).unwrap();
-        assert_eq!(names(&m), ["conf"]);
-        let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
-        assert_eq!(ino(&m.stage.join("conf")), ino(&file));
-        // Replaced on the host, and a link and a folder left by the guest.
-        std::fs::write(d.path().join("new"), "two").unwrap();
-        std::fs::rename(d.path().join("new"), &file).unwrap();
-        std::fs::remove_file(m.stage.join("conf")).unwrap();
-        std::os::unix::fs::symlink(d.path().join("secret"), m.stage.join("conf")).unwrap();
-        std::fs::create_dir(m.stage.join("dir")).unwrap();
-        stage_file_mount(&m).unwrap();
-        assert_eq!(names(&m), ["conf"]);
-        assert_eq!(
-            std::fs::read_to_string(m.stage.join("conf")).unwrap(),
-            "two"
-        );
-        assert!(d.path().join("secret").exists());
-        // Gone on the host.
-        m.file = d.path().join("gone");
-        assert!(stage_file_mount(&m)
-            .unwrap_err()
-            .contains("cannot be mounted writable"));
-        m.readonly = true;
-        assert!(stage_file_mount(&m).is_err());
     }
 
     #[test]

@@ -36,6 +36,9 @@ pub trait VmDriver: Send + Sync {
     /// Whether the workload of a VM that has ended ran at all: if not, the
     /// sandbox failed to start.
     fn workload_ran(&self, id: &str) -> bool;
+    /// What the last boot's host side wants the user to know: a mount left
+    /// out, a copy shared instead of a file.
+    fn boot_notices(&self, id: &str) -> Vec<String>;
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }
@@ -88,6 +91,10 @@ impl VmDriver for super::LibkrunRuntime {
 
     fn workload_ran(&self, id: &str) -> bool {
         super::LibkrunRuntime::workload_ran(self, id)
+    }
+
+    fn boot_notices(&self, id: &str) -> Vec<String> {
+        super::LibkrunRuntime::boot_notices(self, id)
     }
     async fn stop(&self, id: &str) -> Result<()> {
         super::LibkrunRuntime::stop(self, id).await

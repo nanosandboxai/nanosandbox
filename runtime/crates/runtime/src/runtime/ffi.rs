@@ -168,8 +168,8 @@ pub fn set_root_disk(
     }
 }
 
-pub fn add_virtiofs(ctx_id: u32, tag: &str, path: &str) -> Result<(), String> {
-    libkrun_sys::safe_add_virtiofs(ctx_id, tag, path)
+pub fn add_virtiofs(ctx_id: u32, tag: &str, path: &str, read_only: bool) -> Result<(), String> {
+    libkrun_sys::safe_add_virtiofs(ctx_id, tag, path, read_only)
 }
 
 pub fn set_port_map(ctx_id: u32, mappings: Option<&[String]>) -> Result<(), String> {

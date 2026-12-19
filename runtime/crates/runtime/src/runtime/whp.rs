@@ -60,6 +60,8 @@ struct WhpSandbox {
     workspace: Option<Arc<Workspace>>,
     /// Stops the workspace's `auto_sync` watcher.
     ws_stop: Arc<AtomicBool>,
+    /// What staging the single files wants the user to know.
+    boot_notices: Vec<String>,
 }
 
 /// The Windows driver.
@@ -357,7 +359,8 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
         let host = host_path(&m.host_path)?;
         let tag = format!("mount{}", l.shares.len());
         if m.file || host.is_file() {
-            // Share the file's directory, then bind the file over the target.
+            // Share the file's own directory (`file_mounts::stage`), then bind
+            // the file over the target.
             let (dir, name) = match (host.parent(), host.file_name()) {
                 (Some(d), Some(n)) => (d.to_path_buf(), n.to_string_lossy().to_string()),
                 _ => {
@@ -476,6 +479,9 @@ fn workspace_mounts(
 /// `<sandbox dir>\hot`).
 const HOT_TAG: &str = "nanosb-hot";
 const HOT_GUEST_DIR: &str = "/.nanosb/hot";
+/// In the hot share: not empty once the workload's program runs. Only root can
+/// write there in the guest.
+const RAN_FILE: &str = "workload-ran";
 
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
@@ -721,6 +727,7 @@ impl WhpRuntime {
                 gvproxy: None,
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
+                boot_notices: Vec::new(),
             },
         );
         Ok(())
@@ -798,6 +805,7 @@ impl WhpRuntime {
             if let Ok(entries) = std::fs::read_dir(&hot) {
                 for e in entries.flatten() {
                     let _ = std::fs::remove_dir(e.path());
+                    let _ = std::fs::remove_file(e.path());
                 }
             }
             std::fs::create_dir_all(&hot)?;
@@ -808,8 +816,17 @@ impl WhpRuntime {
                 readonly: false,
                 give: false,
             });
+            spec.env.insert(
+                runtime_config::WORKLOAD_RAN_ENV.into(),
+                format!("{HOT_GUEST_DIR}/{RAN_FILE}"),
+            );
         }
-        let layout = mount_layout(&config.mounts, &extra_mounts)?;
+        super::file_mounts::sweep(&sb.bundle);
+        let files = super::file_mounts::files_dir(&sb.bundle);
+        let staged = super::file_mounts::stage(&config.mounts, &files)
+            .map_err(Error::SandboxCreationFailed)?;
+        sb.boot_notices = staged.notices;
+        let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
@@ -1024,6 +1041,12 @@ impl WhpRuntime {
                 let _ = gv.stop();
             }
         }
+        let files = lock(&self.sandboxes)
+            .get(id)
+            .map(|sb| super::file_mounts::files_dir(&sb.bundle));
+        if let Some(Err(e)) = files.map(|f| super::file_mounts::clear(&f)) {
+            warn!("staged files of sandbox '{id}': {e}");
+        }
         info!("Stopped WHP VM for sandbox '{}' (exit {})", id, code);
         Ok(())
     }
@@ -1129,12 +1152,27 @@ impl super::VmDriver for WhpRuntime {
         lock(&self.sandboxes).get(id).and_then(|sb| sb.pid)
     }
 
-    /// The boot process reports 125 when the guest never ran, and so does the
-    /// guest agent when it cannot set the root up; any other code is the
-    /// workload's.
+    /// The guest says so in the hot share (`RAN_FILE`). Without that share (no
+    /// supervisor) only exit code 0 is certain: 125 and others can be the
+    /// boot's own failure.
     fn workload_ran(&self, id: &str) -> bool {
-        self.vm_exit_code(id)
-            .is_some_and(|c| (0..256).contains(&c) && c != nanosb_win_vmm::EXIT_BOOT_FAILED)
+        let sign = lock(&self.sandboxes).get(id).and_then(|sb| {
+            sb.config
+                .disk_dir
+                .as_ref()
+                .map(|d| d.join("hot").join(RAN_FILE))
+        });
+        match sign {
+            Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
+            None => self.vm_exit_code(id) == Some(0),
+        }
+    }
+
+    fn boot_notices(&self, id: &str) -> Vec<String> {
+        lock(&self.sandboxes)
+            .get(id)
+            .map(|sb| sb.boot_notices.clone())
+            .unwrap_or_default()
     }
 
     fn vm_exit_code(&self, id: &str) -> Option<i32> {

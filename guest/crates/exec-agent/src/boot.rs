@@ -147,31 +147,6 @@ pub fn resolv_conf(list: &str) -> String {
         .collect()
 }
 
-/// The host shares in a `NANOSB_MOUNTS` plan to hand to the workload user, as
-/// `(target, whole tree)`: those the host marked with `give` and that are
-/// writable. The host knows which are the sandbox's own (its `state/`); a
-/// project or another folder of the user's is never marked on macOS and Linux.
-/// A directory share is handed over as a tree, a single-file mount as the file
-/// alone. The staging shares behind file mounts and the live
-/// mounts directory (under `/.nanosb`) are skipped: they expose host
-/// directories beyond what was mounted.
-pub fn shares_to_give(plan_json: &str) -> Vec<(String, bool)> {
-    let plans: Vec<serde_json::Value> = serde_json::from_str(plan_json).unwrap_or_default();
-    plans
-        .iter()
-        .filter(|p| p["give"].as_bool() == Some(true))
-        .filter(|p| !p["readonly"].as_bool().unwrap_or(false))
-        .filter_map(|p| {
-            let target = p["target"].as_str()?;
-            match p["kind"].as_str()? {
-                "virtiofs" if !target.starts_with("/.nanosb/") => Some((target.to_string(), true)),
-                "file" => Some((target.to_string(), false)),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 /// Where cgroup2 is mounted in the guest.
 pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// The cgroup that carries the sandbox's process limit.
@@ -502,17 +477,29 @@ mod linux {
     }
 
     /// The host's sign that the workload ran: a file in the boot root, which
-    /// macOS and Linux hosts share with the guest. Without it a VM that ends
+    /// macOS and Linux hosts share with the guest, or in the share a Windows
+    /// host names. Without it a VM that ends
     /// before the agent answered has failed to start; with it the workload has
     /// simply finished.
     struct Ran(std::fs::File);
 
     impl Ran {
         /// Create the file, empty. Done while still root.
-        fn open(boot_root: &OwnedFd) -> io::Result<Ran> {
-            let file = exec_agent::tree::proc_path(boot_root)
-                .join(runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/'));
-            std::fs::File::create(file).map(Ran)
+        fn open(boot_root: Option<&OwnedFd>) -> Option<Ran> {
+            let named = std::env::var_os(runtime_config::WORKLOAD_RAN_ENV);
+            std::env::remove_var(runtime_config::WORKLOAD_RAN_ENV);
+            let file = match named {
+                Some(p) => PathBuf::from(p),
+                None => exec_agent::tree::proc_path(boot_root?)
+                    .join(runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/')),
+            };
+            match std::fs::File::create(&file) {
+                Ok(f) => Some(Ran(f)),
+                Err(e) => {
+                    diag(&format!("exec-agent: {}: {e}", file.display()));
+                    None
+                }
+            }
         }
 
         fn set(&mut self, ran: bool) {
@@ -590,8 +577,8 @@ mod linux {
     /// On macOS and Linux that is the sandbox's own `state/`, where an earlier
     /// session may have left root's files. The user's project and other
     /// folders are not walked: a large one takes long (19 s for 300,000
-    /// files on a Mac), before the agent answers, and under a root supervisor it would change the
-    /// owner of the user's files on the host.
+    /// files on a Mac), before the agent answers, and under a root supervisor
+    /// it would change the owner of the user's files on the host.
     ///
     /// On Windows it is every writable share: the host stores no POSIX owner
     /// for its files, so the virtio-fs server reports them as root's (0:0,
@@ -603,27 +590,17 @@ mod linux {
     /// keeps it as WSL metadata on the host file); entries with another owner
     /// are left alone. Symlinks are not followed and the walk stays on each
     /// share.
-    fn give_shares_to(u: &WorkloadUser) {
-        let Ok(raw) = std::env::var("NANOSB_MOUNTS") else {
-            return;
-        };
-        let dev = |p: &str| {
-            use std::os::unix::fs::MetadataExt;
-            std::fs::symlink_metadata(p).map(|m| m.dev()).ok()
-        };
-        for (target, whole_tree) in super::shares_to_give(&raw) {
-            // Its mount failed: what is there is the sandbox's own disk, where
-            // the user may have hard-linked a file of root's.
-            if dev(&target) == dev("/") {
-                continue;
-            }
-            let done = if whole_tree {
-                chown_tree(&target, u)
+    fn give_shares(shares: &[OwnedFd], u: &WorkloadUser) {
+        for share in shares {
+            // The `.` makes a folder of the link; a file has none.
+            let path = exec_agent::tree::proc_path(share);
+            let done = if path.is_dir() {
+                chown_tree(&path.join("."), u)
             } else {
-                chown_root_owned(std::path::Path::new(&target), u)
+                exec_agent::tree::give_file(share, u.uid, u.gid)
             };
             if let Err(e) = done {
-                diag(&format!("exec-agent: give {target} to uid {}: {e}", u.uid));
+                diag(&format!("exec-agent: give a share to uid {}: {e}", u.uid));
             }
         }
     }
@@ -639,10 +616,10 @@ mod linux {
 
     /// An entry that fails (the host changed or refused it) does not keep the
     /// rest from the user; the first failure is reported at the end.
-    fn chown_tree(root: &str, u: &WorkloadUser) -> io::Result<()> {
+    fn chown_tree(root: &Path, u: &WorkloadUser) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let dev = std::fs::symlink_metadata(root)?.dev();
-        let mut stack = vec![std::path::PathBuf::from(root)];
+        let mut stack = vec![root.to_path_buf()];
         let mut failed = None;
         while let Some(p) = stack.pop() {
             let mut visit = || -> io::Result<()> {
@@ -723,7 +700,9 @@ mod linux {
                 diag(&format!("exec-agent: patches in the home: {e}"));
             }
         }
-        let docker = crate::apply_startup_config(&tree);
+        // Before the mounts, like everything root writes to `/etc`.
+        write_hostname();
+        let crate::Started { docker, give } = crate::apply_startup_config(&tree);
         // After the mounts: the directory may be one of them.
         if let Some(w) = a.workdir.as_deref().filter(|w| w.starts_with('/')) {
             if let Err(e) = home::enter_workdir(&tree, Path::new(w)) {
@@ -731,14 +710,13 @@ mod linux {
             }
         }
         if let Some(u) = &user {
-            give_shares_to(u);
+            give_shares(&give, u);
         }
         limit_pids()?;
-        write_hostname();
         crate::workspace::seed_from_env(user.as_ref().map(|u| (u.uid, u.gid)))
             .map_err(|e| format!("workspace: {e}"))?;
         crate::write_notices();
-        let ran = boot_root.as_ref().and_then(|b| Ran::open(b).ok());
+        let ran = Ran::open(boot_root.as_ref());
         Ok(Setup { user, docker, ran })
     }
 
@@ -814,28 +792,6 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_marked_writable_shares_are_given() {
-        let plan = r#"[
-            {"target":"/data","kind":"virtiofs","tag":"mount0","readonly":false,"give":true},
-            {"target":"/project","kind":"virtiofs","tag":"nanosb-1","readonly":false},
-            {"target":"/ro","kind":"virtiofs","tag":"mount1","readonly":true,"give":true},
-            {"target":"/.nanosb/mnt/mount2","kind":"virtiofs","tag":"mount2","readonly":false,"give":true},
-            {"target":"/etc/app.conf","kind":"file","source":"/.nanosb/mnt/mount2/app.conf","readonly":false,"give":true},
-            {"target":"/.nanosb/hot","kind":"virtiofs","tag":"nanosb-hot","readonly":false,"give":true},
-            {"target":"/scratch","kind":"tmpfs","readonly":false},
-            {"target":"/var/lib/docker","kind":"disk","readonly":false}
-        ]"#;
-        assert_eq!(
-            shares_to_give(plan),
-            vec![
-                ("/data".to_string(), true),
-                ("/etc/app.conf".to_string(), false)
-            ]
-        );
-        assert!(shares_to_give("not json").is_empty());
-    }
 
     #[test]
     fn pids_cgroup_files() {

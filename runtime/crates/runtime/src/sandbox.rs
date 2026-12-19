@@ -402,6 +402,15 @@ impl Sandbox {
             .is_some_and(|rt| rt.workload_ran(&self.id))
     }
 
+    /// What the last boot's host side wants the user to know: a mount left
+    /// out, a copy shared instead of a file.
+    pub fn boot_notices(&self) -> Vec<String> {
+        self.runtime
+            .as_ref()
+            .map(|rt| rt.boot_notices(&self.id))
+            .unwrap_or_default()
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self) -> Option<i32> {
         self.runtime
