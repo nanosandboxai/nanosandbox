@@ -339,6 +339,15 @@ fn open_nofollow(path: &Path) -> std::io::Result<File> {
     nanosb_platform::fs::open_nofollow(path)
 }
 
+/// The home of the sandbox's user, from its `config.json`.
+fn guest_home(sandbox_dir: &Path) -> PathBuf {
+    std::fs::read(sandbox_dir.join("config.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("home")?.as_str().map(PathBuf::from))
+        .unwrap_or_else(|| sandbox::deploy::GUEST_HOME.into())
+}
+
 /// Write `plan` into `sb`, calling `on_progress(guest file, bytes so far)`
 /// after every chunk. Re-checks each file once opened (it may have changed
 /// since the plan). Returns the bytes written.
@@ -347,11 +356,20 @@ pub fn run_upload(
     plan: &UploadPlan,
     on_progress: &mut dyn FnMut(&str, u64),
 ) -> Result<u64, ApiError> {
-    // The pane's agent must be able to edit what is uploaded, also in a Docker
-    // sandbox, where file requests are root's otherwise.
-    let sb = sb.clone().files_as_workload_user();
+    // The pane's agent must be able to edit what is uploaded to its home, also
+    // in a Docker sandbox, where file requests are root's otherwise. Elsewhere
+    // the user may not write, so there the sandbox's own identity stays.
+    let home = guest_home(&nanosb_client::sandbox_dir(sb.name()));
+    let as_user = sb.clone().files_as_workload_user();
+    let by = |path: &str| {
+        if Path::new(path).starts_with(&home) {
+            &as_user
+        } else {
+            sb
+        }
+    };
     for dir in &plan.dirs {
-        sb.fs_mkdir(dir, true)?;
+        by(dir).fs_mkdir(dir, true)?;
     }
     let mut done = 0u64;
     for f in &plan.files {
@@ -370,10 +388,12 @@ pub fn run_upload(
             return Err(too_large(&f.host.display().to_string(), meta.len()));
         }
         let base = done;
-        let written =
-            sb.fs_write_from_reader(&f.guest, file.take(MAX_UPLOAD_SIZE), UPLOAD_CHUNK, |n| {
-                on_progress(&f.guest, base + n)
-            })?;
+        let written = by(&f.guest).fs_write_from_reader(
+            &f.guest,
+            file.take(MAX_UPLOAD_SIZE),
+            UPLOAD_CHUNK,
+            |n| on_progress(&f.guest, base + n),
+        )?;
         done += written;
     }
     Ok(done)
@@ -752,8 +772,9 @@ mod tests {
         let reqs = h.requests();
         assert!(reqs[0].contains(r#""type":"fs_mkdir""#), "{reqs:?}");
         assert!(reqs[1].contains(r#""path":"/up/d/a.txt""#), "{reqs:?}");
+        // Outside the user's home, where it may not write.
         for r in &reqs[..2] {
-            assert!(r.contains(r#""workload_user":true"#), "{reqs:?}");
+            assert!(!r.contains("workload_user"), "{reqs:?}");
         }
     }
 }
