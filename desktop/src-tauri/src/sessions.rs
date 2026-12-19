@@ -47,9 +47,12 @@
 //! regular files are read (no symlink, no FIFO), each at most
 //! [`MAX_FILE_BYTES`].
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
 
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as SqlValue;
@@ -67,6 +70,10 @@ const MAX_FILES: usize = 400;
 /// How much of one conversation file is read (a whole-JSON file larger than
 /// this is skipped).
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+/// The most one listing reads of a store's files, newest first: past it only
+/// conversations parsed before are added ([`ListCache`]), so a huge store
+/// shows its newest at once and the rest with the next listings.
+pub const LIST_BUDGET: u64 = 512 * 1024 * 1024;
 /// The most a SQLite store (database and `-wal`) may weigh to be copied.
 pub const MAX_DB_BYTES: u64 = 64 * 1024 * 1024;
 /// How long the queries on one store may run before they are interrupted.
@@ -116,7 +123,8 @@ pub struct SessionList {
     pub can_delete: bool,
     /// Conversations the pane's running agent may be writing to: their
     /// files changed since its session opened (the newest when that time is
-    /// not known). Never deleted while it runs.
+    /// not known), and the one the pane is about to open. Never deleted
+    /// while it runs.
     pub in_use: Vec<String>,
 }
 
@@ -166,6 +174,12 @@ struct Query<'a> {
     id: Option<&'a str>,
     /// No cap: every file and every match (a delete looks for every copy).
     every: bool,
+    /// How much one listing reads ([`LIST_BUDGET`]); the lookups have none.
+    budget: u64,
+    /// The most read of one conversation.
+    file_cap: u64,
+    /// What an earlier listing of this store parsed.
+    cache: Option<&'a RefCell<ListCache>>,
 }
 
 impl Query<'_> {
@@ -188,7 +202,75 @@ const FULL: Query<'static> = Query {
     any: false,
     id: None,
     every: false,
+    budget: LIST_BUDGET,
+    file_cap: MAX_FILE_BYTES,
+    cache: None,
 };
+
+/// A lookup: it stops at what it wants, so it has no budget.
+const UNBOUNDED: Query<'static> = Query {
+    budget: u64::MAX,
+    ..FULL
+};
+
+/// What tells whether a file changed since it was parsed: its inode (0
+/// where there is none), size and modification time; `None`: not there.
+type Stamp = Vec<Option<(u64, u64, SystemTime)>>;
+
+fn stamp(paths: &[PathBuf]) -> Stamp {
+    paths
+        .iter()
+        .map(|p| {
+            let m = std::fs::symlink_metadata(p).ok()?;
+            #[cfg(unix)]
+            let ino = std::os::unix::fs::MetadataExt::ino(&m);
+            #[cfg(not(unix))]
+            let ino = 0;
+            Some((ino, m.len(), m.modified().ok()?))
+        })
+        .collect()
+}
+
+/// A database and its `-wal`.
+fn db_files(db: &Path) -> Vec<PathBuf> {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    vec![db.to_path_buf(), PathBuf::from(wal)]
+}
+
+/// What the last listing of one pane's store parsed, so the next one reads
+/// only what changed ([`Stamp`]). It holds what that listing looked at and
+/// nothing else: at most [`MAX_FILES`] files, or one database's rows.
+/// Deletes never use it.
+#[derive(Debug, Default)]
+pub struct ListCache {
+    /// The working folder the entries were judged for.
+    cwd: String,
+    files: HashMap<PathBuf, (Stamp, Parsed)>,
+    rows: Option<(PathBuf, Stamp, Vec<Row>)>,
+    /// How many files or databases were read (not taken from here).
+    reads: usize,
+}
+
+/// Each pane's [`ListCache`]. A pane's lock is held for its listing, so the
+/// panel and the Conversations sheet, asking at once, share one read.
+#[derive(Debug, Default)]
+pub struct ListCaches(Mutex<HashMap<u32, Arc<Mutex<ListCache>>>>);
+
+impl ListCaches {
+    fn panes(&self) -> MutexGuard<'_, HashMap<u32, Arc<Mutex<ListCache>>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn of(&self, pane: u32) -> Arc<Mutex<ListCache>> {
+        self.panes().entry(pane).or_default().clone()
+    }
+
+    /// Drop the caches of the panes that are gone.
+    pub fn retain(&self, keep: impl Fn(u32) -> bool) {
+        self.panes().retain(|id, _| keep(*id));
+    }
+}
 
 /// The saved conversations of `agent` (its `/add` name) in the working
 /// folder of the sandbox at `sandbox_dir`, newest first. `clone_dir`: the
@@ -204,17 +286,31 @@ pub fn read_sessions(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) 
     Ok(out)
 }
 
-/// When a conversation kept in files was written (epoch ms, the host's clock).
+/// When a conversation was written (epoch ms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Written {
-    /// Its files' newest modification time.
+    /// Its files' newest modification time (the host's clock); a database
+    /// row's `updated_ms` (the sandbox's clock, whole seconds in Goose and
+    /// Crush).
     pub modified_ms: i64,
-    /// When its oldest file was created, where the file system says.
+    /// When it was created (its oldest file, its row), where that is known.
     pub created_ms: Option<i64>,
+    /// It is kept in files of its own.
+    pub file: bool,
 }
 
 impl Written {
-    fn of(s: &AgentSession, path: &Path) -> Written {
+    fn of(s: &AgentSession, from: &Origin) -> Written {
+        let path = match from {
+            Origin::File(p) => p,
+            Origin::Row(created_ms) => {
+                return Written {
+                    modified_ms: s.updated_ms,
+                    created_ms: *created_ms,
+                    file: false,
+                }
+            }
+        };
         let meta = std::fs::symlink_metadata(path).ok();
         Written {
             // A Cursor chat is a folder: what counts is its database
@@ -227,6 +323,7 @@ impl Written {
                 .and_then(|m| m.created().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64),
+            file: true,
         }
     }
 
@@ -234,39 +331,47 @@ impl Written {
         Written {
             modified_ms: self.modified_ms.max(o.modified_ms),
             created_ms: self.created_ms.min(o.created_ms),
+            file: self.file,
         }
     }
 }
 
-/// Whether `agent` keeps its conversations in SQLite: a read copies the
-/// store first ([`MAX_DB_BYTES`] at most), so it costs more than a file's.
+/// Whether `agent` keeps its conversations in SQLite. A changed database is
+/// copied and queried again as a whole ([`MAX_DB_BYTES`] at most; Cursor:
+/// only the chat that changed); of a store of files only the changed file
+/// is read again ([`MAX_FILE_BYTES`] at most, [`ListCache`]).
 pub fn database_store(agent: &str) -> bool {
     matches!(agent, "opencode" | "goose" | "crush" | "cursor")
 }
 
-/// [`read_sessions`], and when each listed conversation kept in files was
-/// written: what tells whether the pane's agent wrote to it since its
-/// session opened. Rows of a database store have none (their `updated_ms`
-/// says).
+/// [`read_sessions`] and when each listed conversation was written: what
+/// tells whether the pane's agent wrote to it since its session opened.
+/// `cache`: what the last listing parsed (`None`: all is read from disk).
 pub fn read_sessions_touched(
     agent: &str,
     sandbox_dir: &Path,
     clone_dir: Option<&Path>,
-) -> Result<
-    (
-        Vec<AgentSession>,
-        std::collections::HashMap<String, Written>,
-    ),
-    Unreadable,
-> {
-    let located = read_located(agent, sandbox_dir, clone_dir, FULL)?;
-    let mut touched = std::collections::HashMap::new();
-    for (s, path) in &located {
-        if let Some(p) = path {
-            let w = Written::of(s, p);
-            let e = touched.entry(s.id.clone()).or_insert(w);
-            *e = e.join(w);
+    cache: Option<&mut ListCache>,
+) -> Result<(Vec<AgentSession>, HashMap<String, Written>), Unreadable> {
+    let located = match cache {
+        None => read_located(agent, sandbox_dir, clone_dir, FULL),
+        Some(c) => {
+            let cell = RefCell::new(std::mem::take(c));
+            let q = Query {
+                cache: Some(&cell),
+                ..FULL
+            };
+            let located = read_located(agent, sandbox_dir, clone_dir, q);
+            *c = cell.into_inner();
+            located
         }
+    };
+    let located = located?;
+    let mut touched = HashMap::new();
+    for (s, from) in &located {
+        let w = Written::of(s, from);
+        let e = touched.entry(s.id.clone()).or_insert(w);
+        *e = e.join(w);
     }
     let mut out: Vec<AgentSession> = located.into_iter().map(|(s, _)| s).collect();
     out.sort_by(|a, b| {
@@ -299,9 +404,8 @@ pub fn find_session(
         return Ok(None);
     }
     let q = Query {
-        any: false,
         id: Some(id),
-        every: false,
+        ..UNBOUNDED
     };
     Ok(read(agent, sandbox_dir, clone_dir, q)?
         .into_iter()
@@ -316,8 +420,7 @@ pub fn any_session(
 ) -> Result<bool, Unreadable> {
     let q = Query {
         any: true,
-        id: None,
-        every: false,
+        ..UNBOUNDED
     };
     Ok(!read(agent, sandbox_dir, clone_dir, q)?.is_empty())
 }
@@ -329,21 +432,46 @@ fn read(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>, q: Query<'_>)
         .collect())
 }
 
-/// [`read`], each conversation with the file it was read from (`None`: a
-/// database store's row).
+/// Where a conversation was read from.
+#[derive(Debug, Clone)]
+enum Origin {
+    File(PathBuf),
+    /// A database row, and when it was created, if its table says.
+    Row(Option<i64>),
+}
+
+/// A database store's conversation and when it was created.
+type Row = (AgentSession, Option<i64>);
+type Rows = Result<Vec<Row>, Unreadable>;
+
+/// [`read`], each conversation with where it was read from.
 fn read_located(
     agent: &str,
     sandbox_dir: &Path,
     clone_dir: Option<&Path>,
     q: Query<'_>,
-) -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
+) -> Result<Vec<(AgentSession, Origin)>, Unreadable> {
     let state = sandbox_dir.join("state");
     let cwd = workdir(sandbox_dir);
-    let file = |r: Located| -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
-        Ok(r?.into_iter().map(|(s, p)| (s, Some(p))).collect())
+    if let Some(cache) = q.cache {
+        let mut c = cache.borrow_mut();
+        if c.cwd != cwd {
+            *c = ListCache {
+                cwd: cwd.clone(),
+                ..ListCache::default()
+            };
+        }
+    }
+    let file = |r: Located| -> Result<Vec<(AgentSession, Origin)>, Unreadable> {
+        Ok(r?.into_iter().map(|(s, p)| (s, Origin::File(p))).collect())
     };
-    let row = |r: Read| -> Result<Vec<(AgentSession, Option<PathBuf>)>, Unreadable> {
-        Ok(r?.into_iter().map(|s| (s, None)).collect())
+    let row = |db: PathBuf,
+               read: &dyn Fn(&Path) -> Rows|
+     -> Result<Vec<(AgentSession, Origin)>, Unreadable> {
+        Ok(cached_rows(&db, q, read)?
+            .into_iter()
+            .map(|(s, created)| (s, Origin::Row(created)))
+            .collect())
     };
     let mut out = match agent {
         "claude" | "oh-my-claude" => file(claude(
@@ -361,23 +489,20 @@ fn read_located(
             &cwd,
             q,
         )),
-        "opencode" => row(opencode(
-            &state.join(".local_share_opencode/opencode.db"),
-            &cwd,
-            q,
-        )),
-        "goose" => row(goose(
-            &state.join(".local_share_goose/sessions/sessions.db"),
-            &cwd,
-            q,
-        )),
+        "opencode" => row(state.join(".local_share_opencode/opencode.db"), &|db| {
+            opencode(db, &cwd, q)
+        }),
+        "goose" => row(
+            state.join(".local_share_goose/sessions/sessions.db"),
+            &|db| goose(db, &cwd, q),
+        ),
         // A chat folder holding a database: never deleted (see `can_delete`).
         "cursor" => file(cursor(
             &state.join(".cursor/chats").join(md5_hex(cwd.as_bytes())),
             q,
         )),
         "crush" => match clone_dir {
-            Some(c) => row(crush(&c.join(".crush/crush.db"), q)),
+            Some(c) => row(c.join(".crush/crush.db"), &|db| crush(db, q)),
             None => Ok(Vec::new()),
         },
         _ => Ok(Vec::new()),
@@ -461,16 +586,19 @@ pub fn delete_session(
     // Every copy of the id, past the listing's caps (a Codex id can have
     // more than one rollout); the readers still decide what is listed.
     let q = Query {
-        any: false,
         id: Some(id),
         every: true,
+        ..UNBOUNDED
     };
     let listed = read_located(agent, sandbox_dir, clone_dir, q)
         .map_err(|Unreadable| DeleteRefused::Unreadable)?;
     let paths: Vec<PathBuf> = listed
         .into_iter()
         .filter(|(s, _)| s.id == id)
-        .filter_map(|(_, p)| p)
+        .filter_map(|(_, from)| match from {
+            Origin::File(p) => Some(p),
+            Origin::Row(_) => None,
+        })
         .collect();
     if paths.is_empty() {
         return Err(DeleteRefused::NotListed);
@@ -654,6 +782,7 @@ fn epoch_ms(n: i64) -> i64 {
 }
 
 /// What reading one conversation file found.
+#[derive(Debug, Clone)]
 enum Parsed {
     /// A conversation with a user message.
     Session(AgentSession),
@@ -687,14 +816,65 @@ fn id_first(
     candidates
 }
 
-/// The conversations of `candidates`, stopping once `q` has enough;
-/// [`Unreadable`] when none was found and some file was not recognised.
+/// The conversations of `candidates` (newest first), stopping once `q` has
+/// enough; [`Unreadable`] when none was found and some file was not
+/// recognised, or the budget ran out first.
 fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Parsed) -> Located {
+    collect_by(candidates, q, &|p| vec![p.to_path_buf()], parse)
+}
+
+/// What a file that turned out to be no conversation of this folder counts
+/// against the budget: only its start was read.
+const SKIP_COST: u64 = 64 * 1024;
+
+/// [`collect`] for candidates that consist of `files`: a file (or chat)
+/// whose [`Stamp`] the cache knows is not read again. Once the listing has
+/// read `q.budget` bytes only cached ones are added: the newest are read
+/// first, and the next listing goes on with the rest.
+fn collect_by(
+    candidates: Vec<PathBuf>,
+    q: Query<'_>,
+    files: &dyn Fn(&Path) -> Vec<PathBuf>,
+    parse: impl Fn(&Path) -> Parsed,
+) -> Located {
     let mut out = Vec::new();
     let mut unknown = 0usize;
+    let mut spent = 0u64;
+    let mut left_out = false;
+    let mut known = HashMap::new();
     let cap = if q.every { usize::MAX } else { MAX_FILES };
     for path in candidates.into_iter().take(cap) {
-        match parse(&path) {
+        // Taken before the read: a write meanwhile is read next time.
+        let at = stamp(&files(&path));
+        let hit = q.cache.and_then(|c| {
+            let c = c.borrow();
+            let (was, parsed) = c.files.get(&path)?;
+            (*was == at).then(|| parsed.clone())
+        });
+        let parsed = match hit {
+            Some(p) => p,
+            None if spent >= q.budget => {
+                left_out = true;
+                continue;
+            }
+            None => {
+                let parsed = parse(&path);
+                let size: u64 = at.iter().flatten().map(|f| f.1).sum();
+                spent += match parsed {
+                    Parsed::Skip => size.min(SKIP_COST),
+                    _ => size.min(q.file_cap),
+                };
+                if let Some(c) = q.cache {
+                    c.borrow_mut().reads += 1;
+                }
+                parsed
+            }
+        };
+        // One it can't make out may be half written: read again next time.
+        if q.cache.is_some() && !matches!(parsed, Parsed::Unknown) {
+            known.insert(path.clone(), (at, parsed.clone()));
+        }
+        match parsed {
             Parsed::Session(s) if q.wants(&s) => {
                 out.push((s, path));
                 if out.len() >= q.want() {
@@ -706,11 +886,31 @@ fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Pars
             _ => {}
         }
     }
-    if out.is_empty() && unknown > 0 {
+    if let Some(c) = q.cache {
+        c.borrow_mut().files = known;
+    }
+    if out.is_empty() && (unknown > 0 || left_out) {
         Err(Unreadable)
     } else {
         Ok(out)
     }
+}
+
+/// `read` of the database `db`, unless the cache has its rows as they are.
+fn cached_rows(db: &Path, q: Query<'_>, read: &dyn Fn(&Path) -> Rows) -> Rows {
+    let Some(cache) = q.cache else {
+        return read(db);
+    };
+    let at = stamp(&db_files(db));
+    if let Some((path, was, rows)) = &cache.borrow().rows {
+        if path == db && *was == at {
+            return Ok(rows.clone());
+        }
+    }
+    cache.borrow_mut().reads += 1;
+    let rows = read(db)?;
+    cache.borrow_mut().rows = Some((db.to_path_buf(), at, rows.clone()));
+    Ok(rows)
 }
 
 fn count(n: usize) -> Option<u32> {
@@ -833,7 +1033,7 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
             })
             .collect()
     };
-    collect(found, q, |path| {
+    let mut listed = collect(found, q, |path| {
         let mut lines = jsonl(path);
         let Some(meta) = lines.next() else {
             return Parsed::Skip;
@@ -903,12 +1103,19 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
         }
         let prompt = prompts.iter().find_map(|t| prompt_title(t));
         Parsed::Session(AgentSession {
-            title: title_of(&[names.get(&id).map(String::as_str), prompt.as_deref()]),
+            title: title_of(&[prompt.as_deref()]),
             id,
             updated_ms: mtime_ms(path),
             messages: count(prompts.len() + replies),
         })
-    })
+    })?;
+    // Not part of what was parsed: a rename changes only the index.
+    for (s, _) in &mut listed {
+        if let Some(name) = names.get(&s.id).and_then(|n| one_line(n)) {
+            s.title = name;
+        }
+    }
+    Ok(listed)
 }
 
 /// Gemini CLI: a project folder (its `.project_root` the cwd) with one chat
@@ -1152,9 +1359,7 @@ fn open_copy(db: &Path) -> Result<Option<DbCopy>, Unreadable> {
     if !meta.file_type().is_file() {
         return Err(Unreadable);
     }
-    let mut wal_name = db.as_os_str().to_owned();
-    wal_name.push("-wal");
-    let wal = PathBuf::from(wal_name);
+    let wal = db_files(db).swap_remove(1);
     let wal_len = match std::fs::symlink_metadata(&wal) {
         Ok(m) if m.file_type().is_file() => Some(m.len()),
         Ok(_) => return Err(Unreadable),
@@ -1253,9 +1458,22 @@ fn time(v: Option<&SqlValue>) -> i64 {
     }
 }
 
+/// `column` (a creation time) where `table` has it, else `NULL`.
+fn created(conn: &Connection, table: &str, column: &str) -> String {
+    let there = conn
+        .prepare(&format!("SELECT {column} FROM {table} LIMIT 0"))
+        .is_ok();
+    if there { column } else { "NULL" }.to_string()
+}
+
+/// A creation time column's value (`NULL` or unreadable: not known).
+fn created_ms(v: Option<&SqlValue>) -> Option<i64> {
+    Some(time(v)).filter(|t| *t > 0)
+}
+
 /// OpenCode: `session_v2` rows of the cwd (top-level ones), with a user
 /// message in `session_message`.
-fn opencode(db: &Path, cwd: &str, q: Query<'_>) -> Read {
+fn opencode(db: &Path, cwd: &str, q: Query<'_>) -> Rows {
     let Some(copy) = open_copy(db)? else {
         return Ok(Vec::new());
     };
@@ -1263,10 +1481,12 @@ fn opencode(db: &Path, cwd: &str, q: Query<'_>) -> Read {
         return Err(Unreadable);
     }
     let limit = q.want() as i64;
+    let created = created(&copy.conn, "session_v2", "time_created");
     let counted = |archived: &str| {
         format!(
             "SELECT s.id, s.title, s.time_updated, \
-               (SELECT count(*) FROM session_message m WHERE m.session_id = s.id AND m.type IN ('user', 'assistant')) \
+               (SELECT count(*) FROM session_message m WHERE m.session_id = s.id AND m.type IN ('user', 'assistant')), \
+               {created} \
              FROM session_v2 s \
              WHERE s.directory = ?1 AND s.parent_id IS NULL {archived} \
                AND (?3 IS NULL OR s.id = ?3) \
@@ -1278,19 +1498,20 @@ fn opencode(db: &Path, cwd: &str, q: Query<'_>) -> Read {
     Ok(rows(&copy.conn, &sqls, &[&cwd, &limit, &q.id])?
         .into_iter()
         .filter_map(|r| {
-            Some(AgentSession {
+            let s = AgentSession {
                 id: text(r.first())?,
                 title: title_of(&[text(r.get(1)).as_deref()]),
                 updated_ms: time(r.get(2)),
                 messages: int(r.get(3)).and_then(|n| u32::try_from(n).ok()),
-            })
+            };
+            Some((s, created_ms(r.get(4))))
         })
         .collect())
 }
 
 /// Goose: `sessions` rows of the cwd (user sessions) with a user message
 /// in `messages`. Its default name ("New session") is not a title.
-fn goose(db: &Path, cwd: &str, q: Query<'_>) -> Read {
+fn goose(db: &Path, cwd: &str, q: Query<'_>) -> Rows {
     let Some(copy) = open_copy(db)? else {
         return Ok(Vec::new());
     };
@@ -1298,11 +1519,13 @@ fn goose(db: &Path, cwd: &str, q: Query<'_>) -> Read {
         return Err(Unreadable);
     }
     let limit = q.want() as i64;
+    let created = created(&copy.conn, "sessions", "created_at");
     let sql = |filters: &str| {
         format!(
             "SELECT s.id, s.name, s.description, s.updated_at, \
                (SELECT count(*) FROM messages m WHERE m.session_id = s.id), \
-               (SELECT m.content_json FROM messages m WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.id LIMIT 1) \
+               (SELECT m.content_json FROM messages m WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.id LIMIT 1), \
+               {created} \
              FROM sessions s \
              WHERE s.working_dir = ?1 {filters} \
                AND (?3 IS NULL OR s.id = ?3) \
@@ -1323,7 +1546,7 @@ fn goose(db: &Path, cwd: &str, q: Query<'_>) -> Read {
                 .and_then(|j| serde_json::from_str::<Value>(&j).ok())
                 .and_then(|v| content_text(&v))
                 .and_then(|t| prompt_title(&t));
-            Some(AgentSession {
+            let s = AgentSession {
                 id: text(r.first())?,
                 title: title_of(&[
                     name.as_deref(),
@@ -1332,14 +1555,15 @@ fn goose(db: &Path, cwd: &str, q: Query<'_>) -> Read {
                 ]),
                 updated_ms: time(r.get(3)),
                 messages: int(r.get(4)).and_then(|n| u32::try_from(n).ok()),
-            })
+            };
+            Some((s, created_ms(r.get(6))))
         })
         .collect())
 }
 
 /// Crush: `sessions` rows (top-level, with messages) of the store in the
 /// project clone (the cwd). Not verified against a live store.
-fn crush(db: &Path, q: Query<'_>) -> Read {
+fn crush(db: &Path, q: Query<'_>) -> Rows {
     let Some(copy) = open_copy(db)? else {
         return Ok(Vec::new());
     };
@@ -1347,9 +1571,10 @@ fn crush(db: &Path, q: Query<'_>) -> Read {
         return Err(Unreadable);
     }
     let limit = q.want() as i64;
+    let created = created(&copy.conn, "sessions", "created_at");
     let sql = |parent: &str| {
         format!(
-            "SELECT id, title, updated_at, message_count FROM sessions \
+            "SELECT id, title, updated_at, message_count, {created} FROM sessions \
              WHERE message_count > 0 {parent} AND (?2 IS NULL OR id = ?2) \
              ORDER BY updated_at DESC LIMIT ?1"
         )
@@ -1358,12 +1583,13 @@ fn crush(db: &Path, q: Query<'_>) -> Read {
     Ok(rows(&copy.conn, &sqls, &[&limit, &q.id])?
         .into_iter()
         .filter_map(|r| {
-            Some(AgentSession {
+            let s = AgentSession {
                 id: text(r.first())?,
                 title: title_of(&[text(r.get(1)).as_deref()]),
                 updated_ms: time(r.get(2)),
                 messages: int(r.get(3)).and_then(|n| u32::try_from(n).ok()),
-            })
+            };
+            Some((s, created_ms(r.get(4))))
         })
         .collect())
 }
@@ -1411,7 +1637,12 @@ fn cursor(dir: &Path, q: Query<'_>) -> Located {
         .filter(|p| regular(&p.join("store.db")))
         .collect();
     chats.sort_by_key(|p| std::cmp::Reverse(updated(p)));
-    collect(chats, q, |chat| {
+    // A chat's stamp is its database's: only a changed chat is copied again.
+    let q = Query {
+        file_cap: MAX_DB_BYTES,
+        ..q
+    };
+    collect_by(chats, q, &|chat| db_files(&chat.join("store.db")), |chat| {
         let Some(id) = chat.file_name().and_then(|n| n.to_str()) else {
             return Parsed::Skip;
         };

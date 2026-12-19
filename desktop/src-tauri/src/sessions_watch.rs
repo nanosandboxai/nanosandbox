@@ -15,7 +15,8 @@
 //! [`FILES_EVERY`] / [`DATABASE_EVERY`] ([`Throttle`]); the report after its
 //! last write always goes out. A store folder appears with the first
 //! conversation: the watched set is matched to the panes and to what exists
-//! every [`SYNC_EVERY`], and a change of it reports the panes. [`report`]
+//! every [`SYNC_EVERY`], and a change of it reports the panes. Links are
+//! never followed: the guest writes these folders. [`report`]
 //! says at once that a pane's agent was opened on another conversation.
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use notify::{EventKind, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::commands::pty::PtyPanes;
 use crate::commands::workspace::Workspace;
 use crate::resume::{claude_project_key, md5_hex, omo_session_key, workdir};
 
@@ -40,6 +42,10 @@ pub const FILES_EVERY: Duration = Duration::from_secs(2);
 pub const DATABASE_EVERY: Duration = Duration::from_secs(5);
 /// How often the watched folders are matched to the panes and to what exists.
 pub const SYNC_EVERY: Duration = Duration::from_secs(2);
+/// A folder that can't be watched is tried again after this, then twice as
+/// long each time, up to [`RETRY_MOST`].
+pub const RETRY: Duration = Duration::from_secs(4);
+pub const RETRY_MOST: Duration = Duration::from_secs(120);
 /// The thread's wake-up while nothing happens.
 const TICK: Duration = Duration::from_millis(200);
 
@@ -72,8 +78,18 @@ pub enum Files {
 pub struct Root {
     /// The folder the store must stay in (the guest could link it elsewhere).
     base: PathBuf,
-    path: PathBuf,
+    /// The folder, under `base`.
+    rel: PathBuf,
     files: Files,
+}
+
+impl Root {
+    /// The folder's real path, when it is there and no link is on the way
+    /// from `base` to it.
+    fn real(&self) -> Option<PathBuf> {
+        let want = self.base.canonicalize().ok()?.join(&self.rel);
+        (want.canonicalize().ok()? == want).then_some(want)
+    }
 }
 
 impl Files {
@@ -120,7 +136,7 @@ pub fn store_roots(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) ->
     let state = sandbox_dir.join("state");
     let cwd = workdir(sandbox_dir);
     let at = |rel: PathBuf, files: Files| Root {
-        path: state.join(rel),
+        rel,
         base: state.clone(),
         files,
     };
@@ -153,7 +169,7 @@ pub fn store_roots(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) ->
         "crush" => clone_dir
             .map(|c| Root {
                 base: c.to_path_buf(),
-                path: c.join(".crush"),
+                rel: ".crush".into(),
                 files: Files::Database("crush.db"),
             })
             .into_iter()
@@ -244,6 +260,8 @@ fn identity(path: &Path) -> Option<Identity> {
 #[derive(Debug, Default)]
 pub struct Watched {
     roots: HashMap<PathBuf, (Files, Identity, Vec<u32>)>,
+    /// Folders that could not be watched: how long to wait, and until when.
+    failed: HashMap<PathBuf, (Duration, Instant)>,
 }
 
 impl Watched {
@@ -265,17 +283,20 @@ impl Watched {
     /// Match the watched folders to `wanted`: watch the new ones (a store
     /// that appeared, one deleted and made again), unwatch the gone ones.
     /// Answers the panes whose folders changed: their list may differ, with
-    /// changes made while nothing watched. A folder outside its base (a
-    /// link the guest made) is never watched.
-    pub fn sync(&mut self, watcher: &mut dyn Watcher, wanted: &[(u32, Vec<Root>)]) -> Vec<u32> {
+    /// changes made while nothing watched. A folder behind a link (the guest
+    /// can make one) is never watched; one that can't be watched is tried
+    /// again later ([`RETRY`]).
+    pub fn sync(
+        &mut self,
+        watcher: &mut dyn Watcher,
+        wanted: &[(u32, Vec<Root>)],
+        now: Instant,
+    ) -> Vec<u32> {
         let mut next: HashMap<PathBuf, (Files, Identity, Vec<u32>)> = HashMap::new();
         for (pane, roots) in wanted {
             for root in roots {
-                let (Ok(base), Ok(path)) = (root.base.canonicalize(), root.path.canonicalize())
+                let Some((path, id)) = root.real().and_then(|p| identity(&p).map(|i| (p, i)))
                 else {
-                    continue;
-                };
-                let Some(id) = identity(&path).filter(|_| path.starts_with(&base)) else {
                     continue;
                 };
                 next.entry(path)
@@ -291,6 +312,7 @@ impl Watched {
                 changed.extend(panes);
             }
         }
+        self.failed.retain(|path, _| next.contains_key(path));
         let mut kept = HashMap::new();
         for (path, root) in next {
             let known = self.roots.get(&path).is_some_and(|r| r.1 == root.1);
@@ -300,8 +322,25 @@ impl Watched {
                 } else {
                     RecursiveMode::NonRecursive
                 };
-                // Tried again on the next sync.
+                if self
+                    .failed
+                    .get(&path)
+                    .is_some_and(|(_, until)| now < *until)
+                {
+                    continue;
+                }
                 if watcher.watch(&path, mode).is_err() {
+                    let wait = self
+                        .failed
+                        .get(&path)
+                        .map_or(RETRY, |(wait, _)| (*wait * 2).min(RETRY_MOST));
+                    self.failed.insert(path, (wait, now + wait));
+                    continue;
+                }
+                self.failed.remove(&path);
+                // The guest could have put a link there since it was checked.
+                if path.canonicalize().ok().as_ref() != Some(&path) {
+                    let _ = watcher.unwatch(&path);
                     continue;
                 }
                 changed.extend(&root.2);
@@ -344,6 +383,66 @@ fn wanted(ws: &Workspace) -> Vec<(u32, Duration, Vec<Root>)> {
         .collect()
 }
 
+/// The watcher thread's state, one [`step`](Live::step) per wake-up.
+#[derive(Debug, Default)]
+pub struct Live {
+    watched: Watched,
+    throttle: Throttle,
+    /// The listing panes, with their report intervals.
+    intervals: HashMap<u32, Duration>,
+    next_sync: Option<Instant>,
+}
+
+impl Live {
+    /// Whether the watched folders are to be matched at `now` ([`Live::sync`]).
+    fn sync_due(&self, now: Instant) -> bool {
+        self.next_sync.is_none_or(|at| now >= at)
+    }
+
+    /// Match the watched folders to the panes ([`wanted`]).
+    fn sync(
+        &mut self,
+        watcher: &mut dyn Watcher,
+        wanted: Vec<(u32, Duration, Vec<Root>)>,
+        now: Instant,
+    ) {
+        self.intervals = wanted.iter().map(|(id, every, _)| (*id, *every)).collect();
+        self.throttle
+            .retain(&self.intervals.keys().copied().collect());
+        let roots: Vec<(u32, Vec<Root>)> = wanted.into_iter().map(|(id, _, r)| (id, r)).collect();
+        for id in self.watched.sync(watcher, &roots, now) {
+            self.touch(id, now);
+        }
+        self.next_sync = Some(now + SYNC_EVERY);
+    }
+
+    fn touch(&mut self, id: u32, now: Instant) {
+        if let Some(every) = self.intervals.get(&id) {
+            self.throttle.touch(id, *every, now);
+        }
+    }
+
+    /// Take in one event, if any, and `report` the panes that are due.
+    fn step(&mut self, event: Option<&notify::Event>, now: Instant, report: &mut dyn FnMut(u32)) {
+        let panes: Vec<u32> = match event {
+            // The backend dropped events: any pane may have changed.
+            Some(e) if e.need_rescan() => self.intervals.keys().copied().collect(),
+            Some(e) if is_change(&e.kind) => e
+                .paths
+                .iter()
+                .flat_map(|p| self.watched.panes_for(p))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for id in panes {
+            self.touch(id, now);
+        }
+        for id in self.throttle.due(now) {
+            report(id);
+        }
+    }
+}
+
 /// Start the watcher thread (a named thread; events go to the WebView).
 /// Without a watcher (the backend failed) the panel keeps its Refresh button.
 pub fn spawn(app: AppHandle) -> std::io::Result<()> {
@@ -351,7 +450,7 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
         .name("sessions-watch".into())
         .spawn(move || {
             let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-            let mut watcher = match notify::recommended_watcher(tx) {
+            let mut watcher = match crate::files_watch::watcher(tx) {
                 Ok(w) => w,
                 Err(e) => {
                     eprintln!(
@@ -360,55 +459,26 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
                     return;
                 }
             };
-            let mut watched = Watched::default();
-            let mut throttle = Throttle::default();
-            let mut intervals: HashMap<u32, Duration> = HashMap::new();
-            let mut next_sync = Instant::now();
+            let mut live = Live::default();
             loop {
                 let now = Instant::now();
-                if now >= next_sync {
-                    let mut roots = Vec::new();
-                    intervals.clear();
-                    for (id, every, r) in wanted(&app.state::<Workspace>()) {
-                        intervals.insert(id, every);
-                        roots.push((id, r));
-                    }
-                    throttle.retain(&intervals.keys().copied().collect());
-                    for id in watched.sync(&mut watcher, &roots) {
-                        if let Some(every) = intervals.get(&id) {
-                            throttle.touch(id, *every, now);
-                        }
-                    }
-                    next_sync = now + SYNC_EVERY;
+                if live.sync_due(now) {
+                    live.sync(&mut watcher, wanted(&app.state::<Workspace>()), now);
+                    // The listings of panes that are gone.
+                    app.state::<PtyPanes>()
+                        .lists
+                        .retain(|id| live.intervals.contains_key(&id));
                 }
-                match rx.recv_timeout(TICK) {
-                    Ok(Ok(event)) => {
-                        let at = Instant::now();
-                        // The backend dropped events: any pane may have changed.
-                        let panes: Vec<u32> = if event.need_rescan() {
-                            intervals.keys().copied().collect()
-                        } else if is_change(&event.kind) {
-                            event
-                                .paths
-                                .iter()
-                                .flat_map(|p| watched.panes_for(p))
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                        for id in panes {
-                            if let Some(every) = intervals.get(&id) {
-                                throttle.touch(id, *every, at);
-                            }
-                        }
+                let event = match rx.recv_timeout(TICK) {
+                    Ok(Ok(event)) => Some(event),
+                    Ok(Err(e)) => {
+                        eprintln!("nanosb-desktop: conversation watcher: {e}");
+                        None
                     }
-                    Ok(Err(e)) => eprintln!("nanosb-desktop: conversation watcher: {e}"),
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-                for id in throttle.due(Instant::now()) {
-                    report(&app, id);
-                }
+                };
+                live.step(event.as_ref(), Instant::now(), &mut |id| report(&app, id));
             }
         })?;
     Ok(())

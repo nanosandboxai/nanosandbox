@@ -71,7 +71,9 @@ export interface PanelConversationDetail {
  * The newest {@link PANEL_SESSIONS} show, then Show all. Empty, with no
  * agent running: "No saved conversations yet."; an agent that can't open
  * one: "This agent can't open a saved conversation."; an unreadable store
- * or a failed read: "Couldn't read the conversations." with Try again. The
+ * or a failed read: "Couldn't read the conversations." with Try again (a
+ * read nobody asked for keeps the last good list until three failed in a
+ * row). Nothing saved while the pane loads: the skeleton. The
  * list follows the agent ({@link SessionsReader}: `app://pane-sessions`,
  * read only while `active`, the rows, Show all, an open confirm and the
  * focus kept); it is also read again on Refresh, on
@@ -248,6 +250,11 @@ export class NsbSandboxSessions extends LitElement {
     return this.reader.changed();
   }
 
+  /** {@link load}, asked for: a failure is shown at once. */
+  private refresh(): void {
+    void this.reader.refresh();
+  }
+
   private attach(s: AgentSession): void {
     this.dispatchEvent(
       new CustomEvent<PanelConversationDetail>("nsb-panel-conversation", {
@@ -319,9 +326,11 @@ export class NsbSandboxSessions extends LitElement {
     if (this.failed || (list && list.supported && !list.readable))
       return html`<div class="problem" role="alert">
         <p class="note">${CANT_READ}</p>
-        <nsb-button size="sm" variant="text" @click=${() => void this.load()}>Try again</nsb-button>
+        <nsb-button size="sm" variant="text" @click=${() => this.refresh()}>Try again</nsb-button>
       </div>`;
-    if (list === null)
+    // While the sandbox starts or the terminal attaches, nothing saved is no answer yet.
+    const opening = this.status === "Loading" && list !== null && list.supported && list.sessions.length === 0 && !list.unsaved;
+    if (list === null || opening)
       return html`<div class="sk" aria-busy="true" aria-label="Loading conversations">
         <nsb-skeleton style="width:60%"></nsb-skeleton><nsb-skeleton style="width:30%"></nsb-skeleton>
       </div>`;
@@ -358,7 +367,7 @@ export class NsbSandboxSessions extends LitElement {
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
     return html`<nsb-disclosure heading="Sessions" .count=${count} persist="panel.sessions">
-        <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => void this.load()}
+        <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => this.refresh()}
           >${barIcon("refresh")}</nsb-icon-button
         >
         ${this.renderBody()}

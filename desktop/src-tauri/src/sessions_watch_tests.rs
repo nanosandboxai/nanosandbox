@@ -9,7 +9,7 @@ fn counts(agent: &str, rel: &str) -> bool {
         .iter()
         .any(|r| {
             Path::new(rel)
-                .strip_prefix(&r.path)
+                .strip_prefix(r.base.join(&r.rel))
                 .is_ok_and(|p| r.files.counts(p))
         })
 }
@@ -177,24 +177,24 @@ fn a_single_change_is_reported_once_it_settles() {
     assert!(t.due(t0 + FILES_EVERY * 5).is_empty());
 }
 
-struct Live {
+struct Fs {
     rx: mpsc::Receiver<notify::Result<notify::Event>>,
     watcher: notify::RecommendedWatcher,
     watched: Watched,
 }
 
-impl Live {
-    fn new() -> Live {
+impl Fs {
+    fn new() -> Fs {
         let (tx, rx) = mpsc::channel();
-        Live {
+        Fs {
             rx,
-            watcher: notify::recommended_watcher(tx).unwrap(),
+            watcher: crate::files_watch::watcher(tx).unwrap(),
             watched: Watched::default(),
         }
     }
 
     fn sync(&mut self, wanted: &[(u32, Vec<Root>)]) -> Vec<u32> {
-        self.watched.sync(&mut self.watcher, wanted)
+        self.watched.sync(&mut self.watcher, wanted, Instant::now())
     }
 
     /// The panes reported by what happens within `wait` (until one is, with `first`).
@@ -224,7 +224,7 @@ fn a_store_folder_that_appears_later_is_picked_up() {
     let d = dir.path();
     std::fs::create_dir_all(d.join("state/.claude")).unwrap();
     let wanted = vec![(7, store_roots("claude", d, None))];
-    let mut live = Live::new();
+    let mut live = Fs::new();
     assert!(live.sync(&wanted).is_empty());
     let store = d.join("state/.claude/projects").join(HOME_KEY);
     std::fs::create_dir_all(&store).unwrap();
@@ -263,7 +263,7 @@ fn reading_a_store_reports_nothing() {
              CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);",
         )
         .unwrap();
-    let mut live = Live::new();
+    let mut live = Fs::new();
     live.sync(&[(3, store_roots("opencode", d, None))]);
     live.panes(Duration::from_millis(1500), false);
     assert_eq!(
@@ -273,20 +273,144 @@ fn reading_a_store_reports_nothing() {
     assert!(live.panes(Duration::from_millis(1500), false).is_empty());
 }
 
-/// The guest can make its store a link: a folder outside the sandbox is
-/// not watched.
+/// The guest can make its store a link, or put one in it: nothing outside
+/// the store's own folder is watched, whether the link leaves the sandbox or
+/// points back at a folder above.
 #[cfg(unix)]
 #[test]
-fn a_store_linked_outside_the_sandbox_is_not_watched() {
+fn links_in_a_store_are_never_followed() {
+    use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let outside = dir.path().join("outside");
-    let d = dir.path().join("sb");
     std::fs::create_dir_all(&outside).unwrap();
-    std::fs::create_dir_all(d.join("state/.claude/projects")).unwrap();
-    std::os::unix::fs::symlink(&outside, d.join("state/.claude/projects").join(HOME_KEY)).unwrap();
-    let mut live = Live::new();
-    assert!(live
-        .sync(&[(1, store_roots("claude", &d, None))])
-        .is_empty());
-    assert!(live.watched.roots.is_empty());
+    // The store itself: a link out, a link to another folder in state/, and
+    // a link on the way to it.
+    for (i, target) in ["out", "above", "way"].into_iter().enumerate() {
+        let d = dir.path().join(format!("sb{i}"));
+        std::fs::create_dir_all(d.join("state/.claude/projects")).unwrap();
+        std::fs::create_dir_all(d.join("state/other").join(HOME_KEY)).unwrap();
+        let store = d.join("state/.claude/projects").join(HOME_KEY);
+        match target {
+            "out" => symlink(&outside, &store).unwrap(),
+            "above" => symlink(d.join("state"), &store).unwrap(),
+            _ => {
+                std::fs::remove_dir(d.join("state/.claude/projects")).unwrap();
+                symlink("../other", d.join("state/.claude/projects")).unwrap();
+            }
+        }
+        let mut live = Fs::new();
+        assert!(live
+            .sync(&[(1, store_roots("claude", &d, None))])
+            .is_empty());
+        assert!(live.watched.roots.is_empty(), "{target}");
+    }
+    // Links inside a store that is watched recursively.
+    let d = dir.path().join("codex");
+    let store = d.join("state/.codex/sessions");
+    std::fs::create_dir_all(&store).unwrap();
+    symlink(&outside, store.join("out")).unwrap();
+    symlink("../../..", store.join("up")).unwrap();
+    let mut live = Fs::new();
+    assert_eq!(live.sync(&[(1, store_roots("codex", &d, None))]), vec![1]);
+    live.panes(Duration::from_millis(1200), false);
+    std::fs::write(outside.join("rollout-1-a.jsonl"), "{}").unwrap();
+    std::fs::write(d.join("rollout-1-a.jsonl"), "{}").unwrap();
+    assert!(live.panes(Duration::from_millis(1200), false).is_empty());
+    std::fs::write(store.join("rollout-1-b.jsonl"), "{}").unwrap();
+    assert_eq!(live.panes(Duration::from_secs(10), true), vec![1]);
+}
+
+/// A watcher whose `watch` fails while `fails`, counting the tries.
+#[derive(Debug, Default)]
+struct Refusing {
+    fails: bool,
+    tries: usize,
+}
+
+impl Watcher for Refusing {
+    fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+        Ok(Refusing::default())
+    }
+    fn watch(&mut self, _: &Path, _: RecursiveMode) -> notify::Result<()> {
+        self.tries += 1;
+        if self.fails {
+            Err(notify::Error::generic("no more watches"))
+        } else {
+            Ok(())
+        }
+    }
+    fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+        Ok(())
+    }
+    fn kind() -> notify::WatcherKind {
+        notify::WatcherKind::NullWatcher
+    }
+}
+
+#[test]
+fn a_folder_that_cant_be_watched_is_tried_again_less_and_less() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("state/.gemini/tmp")).unwrap();
+    let wanted = vec![(1, store_roots("gemini", d, None))];
+    let mut w = Refusing {
+        fails: true,
+        tries: 0,
+    };
+    let mut watched = Watched::default();
+    let t0 = Instant::now();
+    // Ten minutes of syncs.
+    for i in 0..300u32 {
+        assert!(watched
+            .sync(&mut w, &wanted, t0 + SYNC_EVERY * i)
+            .is_empty());
+    }
+    assert!((7..=11).contains(&w.tries), "{} tries", w.tries);
+    w.fails = false;
+    let later = t0 + Duration::from_secs(600) + RETRY_MOST;
+    assert_eq!(watched.sync(&mut w, &wanted, later), vec![1]);
+    assert!(watched.failed.is_empty());
+}
+
+/// The thread's loop: a store that is there at the first sync, an event of
+/// the store, one of something else, a read's, and a lost-events notice.
+#[test]
+fn an_event_of_a_store_reports_its_pane_once_it_settles() {
+    use notify::event::{AccessKind, Event, Flag, ModifyKind};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let store = d.join("state/.claude/projects").join(HOME_KEY);
+    std::fs::create_dir_all(&store).unwrap();
+    let store = store.canonicalize().unwrap();
+    let panes = || vec![(7, FILES_EVERY, store_roots("claude", d, None))];
+    let mut w = Refusing::default();
+    let mut live = Live::default();
+    let t0 = Instant::now();
+    let step = |live: &mut Live, event: Option<&Event>, at: Instant| {
+        let mut out = Vec::new();
+        live.step(event, at, &mut |id| out.push(id));
+        out
+    };
+    assert!(live.sync_due(t0));
+    live.sync(&mut w, panes(), t0);
+    assert!(!live.sync_due(t0 + SYNC_EVERY / 2) && live.sync_due(t0 + SYNC_EVERY));
+    // The store found: its pane is read.
+    assert!(step(&mut live, None, t0).is_empty());
+    assert_eq!(step(&mut live, None, t0 + DEBOUNCE), vec![7]);
+    let t1 = t0 + FILES_EVERY * 2;
+    let modified = |p: &str| Event::new(EventKind::Modify(ModifyKind::Any)).add_path(store.join(p));
+    let read = Event::new(EventKind::Access(AccessKind::Any)).add_path(store.join("a.jsonl"));
+    assert!(step(&mut live, Some(&modified("notes.md")), t1).is_empty());
+    assert!(step(&mut live, Some(&read), t1).is_empty());
+    assert!(step(&mut live, None, t1 + DEBOUNCE).is_empty());
+    assert!(step(&mut live, Some(&modified("a.jsonl")), t1).is_empty());
+    assert_eq!(step(&mut live, None, t1 + DEBOUNCE), vec![7]);
+    let t2 = t1 + FILES_EVERY * 2;
+    let lost = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+    assert!(step(&mut live, Some(&lost), t2).is_empty());
+    assert_eq!(step(&mut live, None, t2 + DEBOUNCE), vec![7]);
+    // The pane goes with a change waiting: it is not reported.
+    step(&mut live, Some(&modified("a.jsonl")), t2 + FILES_EVERY * 2);
+    live.sync(&mut w, Vec::new(), t2 + FILES_EVERY * 2);
+    assert!(step(&mut live, None, t2 + FILES_EVERY * 4).is_empty());
 }

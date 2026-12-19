@@ -97,9 +97,11 @@ test("a_new_sandbox_shows_the_open_conversation_then_the_saved_one_with_no_click
   await expect(rows.locator("nsb-chip")).toHaveText("Current");
   await page.evaluate(() => window.__NSB_SAVE_CONVERSATION__!(1, "Write the changelog"));
   await expect(rows.locator(".t")).toHaveText(["Write the changelog", "Add a health check"]);
-  await expect(section.locator("nsb-chip")).toHaveCount(1);
   await expect(rows.nth(0).locator("nsb-chip")).toHaveText("Current");
-  await expect(section.getByRole("button", { name: "Delete Add a health check" })).toBeEnabled();
+  // The one just left was written since the pane opened: in use, kept; it can be attached.
+  await expect(rows.nth(1).locator("nsb-chip")).toHaveText("In use");
+  await expect(section.getByRole("button", { name: "Delete Add a health check" })).toBeDisabled();
+  await expect(section.getByRole("button", { name: "Switch claude to Add a health check" })).toBeEnabled();
 });
 
 test("a_live_change_keeps_the_delete_confirm_open_and_show_all", async ({ page }) => {

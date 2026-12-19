@@ -334,6 +334,70 @@ describe("nsb-sandbox-sessions", () => {
     expect(g.reads).toEqual([7, 7, 7, 9]);
   });
 
+  it("a_live_read_that_fails_keeps_the_last_list_until_the_third", async () => {
+    const good = list();
+    let answer: () => SessionList = () => good;
+    let reads = 0;
+    stubIpc(
+      {
+        pane_sessions: () => {
+          reads++;
+          return answer();
+        }
+      },
+      { events: true }
+    );
+    const el = await mount();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const flush = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      await el.updateComplete;
+    };
+    try {
+      answer = () => list({ sessions: [], current: null, readable: false });
+      await emit("app://pane-sessions", 7);
+      await flush();
+      expect([reads, titles(el).length, q(el, ".problem")]).toEqual([2, 3, null]);
+      // It is read again by itself; the second may throw.
+      answer = () => {
+        throw { code: "Internal", message: "nope" };
+      };
+      await vi.advanceTimersByTimeAsync(1000);
+      await flush();
+      expect([reads, titles(el).length]).toEqual([3, 3]);
+      await vi.advanceTimersByTimeAsync(1000);
+      await flush();
+      expect(reads).toBe(4);
+      expect(q(el, ".problem .note")?.textContent).toBe("Couldn't read the conversations.");
+      // A good one puts the list back; then a Refresh that fails says so at once.
+      answer = () => good;
+      await emit("app://pane-sessions", 7);
+      await flush();
+      expect(titles(el)).toHaveLength(3);
+      answer = () => list({ sessions: [], current: null, readable: false });
+      q(el, 'nsb-icon-button[label="Refresh conversations"]')!.click();
+      await flush();
+      expect(q(el, ".problem")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a_pane_that_loads_with_nothing_saved_shows_the_skeleton", async () => {
+    stub({ list: list({ sessions: [], current: null }) });
+    const el = await mount({ status: "Loading" });
+    expect(q(el, "nsb-skeleton")).not.toBeNull();
+    expect(q(el, ".note")).toBeNull();
+    el.status = "Stopped";
+    el.stopped = true;
+    await settle(el);
+    expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
+    // Saved ones show while it loads.
+    el.remove();
+    stub({ list: list({ current: null }) });
+    expect(titles(await mount({ status: "Loading" }))).toHaveLength(3);
+  });
+
   it("does_not_read_while_hidden_and_catches_up", async () => {
     const g = gated();
     const el = document.createElement("nsb-sandbox-sessions");

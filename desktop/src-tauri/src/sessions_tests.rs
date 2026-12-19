@@ -925,3 +925,224 @@ fn delete_removes_every_copy_past_the_listing_cap() {
     assert_eq!(delete_session("codex", d, None, "0199-dup"), Ok(()));
     assert_eq!(std::fs::read_dir(&s).unwrap().count(), 0);
 }
+
+fn cached(agent: &str, d: &Path, c: &mut ListCache) -> Vec<AgentSession> {
+    read_sessions_touched(agent, d, Some(d), Some(c)).unwrap().0
+}
+
+/// A second listing reads only the file that changed, drops a deleted one
+/// and answers as a listing from disk does; one bounded by the files there.
+#[test]
+fn a_listing_reads_again_only_what_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for i in 0..5 {
+        let p = claude_chat(d, &format!("c{i}"));
+        age(&p, 100 + i);
+    }
+    let mut c = ListCache::default();
+    let first = cached("claude", d, &mut c);
+    assert_eq!((first.len(), c.reads), (5, 5));
+    assert_eq!(cached("claude", d, &mut c), first);
+    assert_eq!(c.reads, 5, "nothing changed");
+    let p = d.join(CLAUDE_DIR).join("c3.jsonl");
+    write(
+        &p,
+        &claude_line("user", r#""message":{"content":"Another title"}"#),
+    );
+    let now = cached("claude", d, &mut c);
+    assert_eq!(c.reads, 6);
+    assert_eq!(
+        (now[0].id.as_str(), now[0].title.as_str()),
+        ("c3", "Another title")
+    );
+    assert_eq!(now, read_sessions("claude", d, None).unwrap());
+    // Replaced by another file of the same size and time: its inode differs.
+    let times = std::fs::metadata(&p).unwrap().modified().unwrap();
+    let other = d.join("other");
+    write(
+        &other,
+        &claude_line("user", r#""message":{"content":"Another tible"}"#),
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(times)
+        .unwrap();
+    std::fs::rename(&other, &p).unwrap();
+    if cfg!(unix) {
+        assert_eq!(cached("claude", d, &mut c)[0].title, "Another tible");
+    }
+    std::fs::remove_file(&p).unwrap();
+    assert_eq!(cached("claude", d, &mut c).len(), 4);
+    assert_eq!(c.files.len(), 4, "only what is there is kept");
+}
+
+/// A database is copied again only when it (or its `-wal`) changed; of
+/// Cursor's chats only the changed one.
+#[test]
+fn a_database_is_read_again_only_when_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let db = d.join(".crush/crush.db");
+    sqlite(
+        &db,
+        "CREATE TABLE sessions (id TEXT, parent_session_id TEXT, title TEXT, message_count INTEGER, updated_at INTEGER, created_at INTEGER);
+         INSERT INTO sessions VALUES ('a', NULL, 'A', 1, 1797159000, 1797158000);",
+    );
+    let mut c = ListCache::default();
+    let (list, written) = read_sessions_touched("crush", d, Some(d), Some(&mut c)).unwrap();
+    assert_eq!(ids(&list), ["a"]);
+    assert_eq!(written["a"].created_ms, Some(1_797_158_000_000));
+    assert!(!written["a"].file);
+    cached("crush", d, &mut c);
+    assert_eq!(c.reads, 1);
+    sqlite(
+        &db,
+        "INSERT INTO sessions VALUES ('b', NULL, 'B', 1, 1797159100, 1797159100);",
+    );
+    assert_eq!(ids(&cached("crush", d, &mut c)), ["b", "a"]);
+    assert_eq!(c.reads, 2);
+
+    let chats = d
+        .join("state/.cursor/chats")
+        .join(md5_hex(b"/home/developer"));
+    let blob = |id: &str, n: u32| {
+        sqlite(
+            &chats.join(id).join("store.db"),
+            &format!("CREATE TABLE IF NOT EXISTS meta (key TEXT, value TEXT); CREATE TABLE IF NOT EXISTS blobs (id TEXT, data BLOB); INSERT INTO blobs VALUES ('{n}', x'00');"),
+        )
+    };
+    for id in ["x", "y", "z"] {
+        blob(id, 1);
+    }
+    let mut c = ListCache::default();
+    assert_eq!(cached("cursor", d, &mut c).len(), 3);
+    blob("y", 2);
+    assert_eq!(cached("cursor", d, &mut c).len(), 3);
+    assert_eq!(c.reads, 4);
+}
+
+/// The panel and the sheet ask at once: one read. A renamed Codex
+/// conversation shows its name though its rollout did not change.
+#[test]
+fn panes_share_one_listing_and_codex_names_stay_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for i in 0..4 {
+        claude_chat(d, &format!("c{i}"));
+    }
+    let caches = ListCaches::default();
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                let c = caches.of(1);
+                assert_eq!(cached("claude", d, &mut c.lock().unwrap()).len(), 4);
+            });
+        }
+    });
+    assert_eq!(caches.of(1).lock().unwrap().reads, 4);
+    caches.retain(|id| id != 1);
+    assert_eq!(
+        caches.of(1).lock().unwrap().reads,
+        0,
+        "dropped with its pane"
+    );
+
+    write(
+        &d.join("state/.codex/sessions/2026/01/01/rollout-1-a.jsonl"),
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"a\",\"cwd\":\"/home/developer\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"hi\"}}",
+    );
+    let mut c = ListCache::default();
+    assert_eq!(cached("codex", d, &mut c)[0].title, "hi");
+    write(
+        &d.join("state/.codex/session_index.jsonl"),
+        r#"{"id":"a","thread_name":"Renamed"}"#,
+    );
+    assert_eq!(cached("codex", d, &mut c)[0].title, "Renamed");
+    assert_eq!(c.reads, 1);
+}
+
+/// Past the budget the newest are listed, the rest with the next listings;
+/// a store is never called empty because of it.
+#[test]
+fn a_listing_over_its_budget_keeps_the_newest() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let dirp = d.join(CLAUDE_DIR);
+    for i in 0..6u64 {
+        age(&claude_chat(d, &format!("c{i}")), 100 + i);
+    }
+    let size = std::fs::metadata(dirp.join("c0.jsonl")).unwrap().len();
+    let cell = RefCell::new(ListCache::default());
+    let q = Query {
+        budget: size * 2,
+        cache: Some(&cell),
+        ..FULL
+    };
+    let list = || -> Vec<String> {
+        claude(&dirp, q)
+            .unwrap()
+            .into_iter()
+            .map(|(s, _)| s.id)
+            .collect()
+    };
+    assert_eq!(list(), ["c0", "c1"]);
+    assert_eq!(list(), ["c0", "c1", "c2", "c3"]);
+    assert_eq!(list().len(), 6);
+    // The newest hold no conversation: can't tell, not "none".
+    let empty = r#"{"type":"assistant","message":{}}"#;
+    for i in 0..3 {
+        write(&dirp.join(format!("e{i}.jsonl")), empty);
+    }
+    let q = Query { budget: 1, ..FULL };
+    assert!(claude(&dirp, q).is_err());
+}
+
+/// Not a check but a measurement (`--ignored --nocapture`): one read of 50
+/// conversations of 5 MB, one of them being written.
+#[test]
+#[ignore = "a measurement: writes 250 MB"]
+fn measure_one_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let p = d.join(CLAUDE_DIR);
+    let line = claude_line(
+        "assistant",
+        &format!(
+            r#""message":{{"id":"m","role":"assistant","content":[{{"type":"text","text":"{}"}}]}}"#,
+            "lorem ipsum ".repeat(200)
+        ),
+    );
+    let mut body = claude_line("user", r#""message":{"content":"hi"}"#);
+    while body.len() < 5 * 1024 * 1024 {
+        body.push('\n');
+        body.push_str(&line);
+    }
+    for i in 0..50 {
+        write(&p.join(format!("c{i}.jsonl")), &body);
+    }
+    let time = |what: &str, f: &mut dyn FnMut()| {
+        let t = Instant::now();
+        f();
+        eprintln!("{what}: {:?}", t.elapsed());
+    };
+    let mut c = ListCache::default();
+    for _ in 0..2 {
+        time("every file (before)", &mut || {
+            assert_eq!(read_sessions("claude", d, None).unwrap().len(), 50);
+        });
+    }
+    time("first, filling the cache", &mut || {
+        drop(cached("claude", d, &mut c))
+    });
+    time("nothing changed", &mut || drop(cached("claude", d, &mut c)));
+    for i in 0..2 {
+        write(
+            &p.join("c7.jsonl"),
+            &format!("{body}\n{}", line.repeat(i + 1)),
+        );
+        time("one changed", &mut || drop(cached("claude", d, &mut c)));
+    }
+}

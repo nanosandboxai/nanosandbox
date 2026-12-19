@@ -143,13 +143,23 @@ impl Roots {
     }
 }
 
+/// The watcher of folders a sandbox writes to: links under a watched folder
+/// are never followed (on Linux notify would walk and watch what a guest's
+/// link points at, the host's `/` included). The watched folder itself may
+/// be reached through a link: it is canonicalised first.
+pub fn watcher(
+    tx: mpsc::Sender<notify::Result<notify::Event>>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    notify::RecommendedWatcher::new(tx, notify::Config::default().with_follow_symlinks(false))
+}
+
 /// Start the watcher thread (a named thread; events go to the WebView).
 pub fn spawn(app: AppHandle) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("files-watch".into())
         .spawn(move || {
             let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-            let mut watcher = match notify::recommended_watcher(tx) {
+            let mut watcher = match watcher(tx) {
                 Ok(w) => w,
                 Err(e) => {
                     eprintln!(

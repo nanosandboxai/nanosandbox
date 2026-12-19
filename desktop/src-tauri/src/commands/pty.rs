@@ -24,7 +24,7 @@ use ts_rs::TS;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pty_bridge::{Bridge, PtyItem, PtySink};
 use crate::resume::{Conversation, Opened, Refusal};
-use crate::sessions::{AgentSession, SessionList, Written};
+use crate::sessions::{AgentSession, ListCache, SessionList, Written};
 use crate::store::PaneStatus;
 
 use super::workspace;
@@ -425,6 +425,8 @@ impl WriterFailure {
 struct Pane {
     /// Distinguishes a reopened pane from the one a finishing thread owned.
     generation: u64,
+    /// Its record's [`OpenSession::token`].
+    open: u64,
     writer: Sender<WriterMsg>,
     bridge: Bridge,
 }
@@ -447,6 +449,9 @@ pub enum CurrentSession {
 /// A pane's open session: what it started the agent on, and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenSession {
+    /// This open's own number: two opens of one pane can overlap, and the
+    /// one that ends must not take the other's record with it.
+    pub token: u64,
     pub started: CurrentSession,
     /// Epoch ms (the host's clock), taken before the agent was started.
     pub opened_ms: i64,
@@ -458,27 +463,14 @@ pub struct OpenSession {
 /// switch or New conversation replaces a running agent).
 pub const HANDOVER_MS: i64 = 2_000;
 
-/// When the agent whose session opened at `since` wrote conversation `s`
-/// (`None`: not since). `written`: its files' times; a database store's
-/// row has only its `updated_ms`, which some stores keep in whole seconds
-/// (Goose, Crush), then compared as such.
-fn written_since(s: &AgentSession, written: Option<&Written>, since: i64) -> Option<i64> {
-    match written {
-        Some(w) => {
-            let handover = w.modified_ms < since.saturating_add(HANDOVER_MS)
-                && w.created_ms.is_some_and(|c| c < since);
-            (w.modified_ms >= since && !handover).then_some(w.modified_ms)
-        }
-        None => {
-            let whole_seconds = s.updated_ms % 1000 == 0;
-            let since = if whole_seconds {
-                since - since.rem_euclid(1000)
-            } else {
-                since
-            };
-            (s.updated_ms >= since).then_some(s.updated_ms)
-        }
-    }
+/// When the agent whose session opened at `since` wrote the conversation
+/// last written at `w` (`None`: not since). One whose creation time is not
+/// known may be older, so it counts only after the handover. (A resumed one
+/// needs no write to be current.)
+fn written_since(w: &Written, since: i64) -> Option<i64> {
+    let handover =
+        w.modified_ms < since.saturating_add(HANDOVER_MS) && w.created_ms.is_none_or(|c| c < since);
+    (w.modified_ms >= since && !handover).then_some(w.modified_ms)
 }
 
 /// The conversation the agent of a pane whose session is `open` has open
@@ -495,7 +487,10 @@ pub fn open_conversation(
 ) -> Option<String> {
     let mut newest: Option<(i64, &AgentSession)> = None;
     for s in sessions {
-        if let Some(at) = written_since(s, written.get(&s.id), open.opened_ms) {
+        if let Some(at) = written
+            .get(&s.id)
+            .and_then(|w| written_since(w, open.opened_ms))
+        {
             if newest.is_none_or(|(t, _)| at > t) {
                 newest = Some((at, s));
             }
@@ -520,6 +515,8 @@ struct Requests {
     /// The number of each pane's latest request (pending or taken).
     latest: HashMap<u32, u64>,
     next: u64,
+    /// The one each pane's open took and has not recorded yet.
+    taken: HashMap<u32, (u64, Conversation)>,
 }
 
 /// Every open terminal pane, by the WebView's pane id.
@@ -532,6 +529,8 @@ pub struct PtyPanes {
     requests: Mutex<Requests>,
     /// Each pane's open session; none once it is closed.
     open: Mutex<HashMap<u32, OpenSession>>,
+    /// What each pane's last conversation listing parsed.
+    pub lists: crate::sessions::ListCaches,
 }
 
 impl PtyPanes {
@@ -571,7 +570,31 @@ impl PtyPanes {
 
     /// Take pane `pane_id`'s request for an open (with its number).
     fn take_request(&self, pane_id: u32) -> Option<(u64, Conversation)> {
-        self.requests().pending.remove(&pane_id)
+        let mut r = self.requests();
+        let taken = r.pending.remove(&pane_id);
+        if let Some(t) = &taken {
+            r.taken.insert(pane_id, t.clone());
+        }
+        taken
+    }
+
+    /// The open that took request `n` is done with it.
+    fn request_done(&self, pane_id: u32, n: u64) {
+        let mut r = self.requests();
+        if r.taken.get(&pane_id).is_some_and(|(t, _)| *t == n) {
+            r.taken.remove(&pane_id);
+        }
+    }
+
+    /// The saved conversation pane `pane_id` is about to open (asked for,
+    /// its sandbox still starts, or its open under way).
+    pub fn about_to_open(&self, pane_id: u32) -> Option<String> {
+        let r = self.requests();
+        let asked = r.pending.get(&pane_id).or_else(|| r.taken.get(&pane_id));
+        match asked {
+            Some((_, Conversation::Resume(id))) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     /// Put back a request an open took and could not use, unless a newer
@@ -592,17 +615,20 @@ impl PtyPanes {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Record what pane `pane_id`'s open starts its agent on. Called right
-    /// before the agent is started, with the time then: a conversation it
-    /// saves at once counts as written by it.
-    pub fn set_open(&self, pane_id: u32, opened: &Opened, opened_ms: i64) {
+    /// Record what pane `pane_id`'s open starts its agent on ([`start_agent`]).
+    fn set_open(&self, pane_id: u32, opened: &Opened, opened_ms: i64) -> OpenSession {
         let started = match opened {
             Opened::Resumed(id) => CurrentSession::Id(id.clone()),
             Opened::Continued => CurrentSession::Latest,
             Opened::AsIs => CurrentSession::New,
         };
-        self.open_sessions()
-            .insert(pane_id, OpenSession { started, opened_ms });
+        let open = OpenSession {
+            token: self.generation(),
+            started,
+            opened_ms,
+        };
+        self.open_sessions().insert(pane_id, open.clone());
+        open
     }
 
     /// Pane `pane_id`'s open session (`None`: closed, ended or not opened yet).
@@ -610,8 +636,13 @@ impl PtyPanes {
         self.open_sessions().get(&pane_id).cloned()
     }
 
-    fn forget_open(&self, pane_id: u32) {
-        self.open_sessions().remove(&pane_id);
+    /// The open `token` of pane `pane_id` failed or ended: drop its record,
+    /// unless a later open's is there.
+    fn forget_open(&self, pane_id: u32, token: u64) {
+        let mut open = self.open_sessions();
+        if open.get(&pane_id).is_some_and(|o| o.token == token) {
+            open.remove(&pane_id);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u32, Pane>> {
@@ -637,7 +668,7 @@ impl PtyPanes {
     }
 
     pub(crate) fn close(&self, pane_id: u32) -> bool {
-        self.forget_open(pane_id);
+        self.open_sessions().remove(&pane_id);
         match self.lock().remove(&pane_id) {
             Some(pane) => {
                 pane.bridge.stop();
@@ -651,13 +682,13 @@ impl PtyPanes {
     /// `false` when it was already closed or replaced.
     fn close_generation(&self, pane_id: u32, generation: u64) -> bool {
         let mut panes = self.lock();
-        if panes.get(&pane_id).map(|p| p.generation) == Some(generation) {
-            panes.remove(&pane_id);
-            self.forget_open(pane_id);
-            true
-        } else {
-            false
+        if panes.get(&pane_id).map(|p| p.generation) != Some(generation) {
+            return false;
         }
+        if let Some(pane) = panes.remove(&pane_id) {
+            self.forget_open(pane_id, pane.open);
+        }
+        true
     }
 }
 
@@ -858,7 +889,8 @@ pub fn with_request<T, E>(
 ) -> Result<T, E> {
     let taken = panes.take_request(pane_id);
     let conv = taken.as_ref().map(|(_, c)| c.clone()).unwrap_or_default();
-    match open(&conv) {
+    let n = taken.as_ref().map(|(n, _)| *n);
+    let res = match open(&conv) {
         Ok(v) => Ok(v),
         Err((e, keep)) => {
             if let (true, Some((n, conv))) = (keep, taken) {
@@ -866,7 +898,73 @@ pub fn with_request<T, E>(
             }
             Err(e)
         }
+    };
+    if let Some(n) = n {
+        panes.request_done(pane_id, n);
     }
+    res
+}
+
+/// Start the agent of pane `pane_id` (`start`) on `opened`. It is recorded
+/// right before, with the time then, so a conversation the agent saves at
+/// once counts as written by it; the record goes if it does not start.
+fn start_agent<T, E>(
+    panes: &PtyPanes,
+    pane_id: u32,
+    opened: &Opened,
+    start: impl FnOnce() -> Result<T, E>,
+) -> Result<(OpenSession, T), E> {
+    let open = panes.set_open(pane_id, opened, now_ms());
+    match start() {
+        Ok(v) => Ok((open, v)),
+        Err(e) => {
+            panes.forget_open(pane_id, open.token);
+            Err(e)
+        }
+    }
+}
+
+/// Make the started session `open` the pane's: its writer thread, its place
+/// among the panes (with its record, whatever an overlapping open left
+/// there), its reader thread (`spawn_reader`); then `report` the pane.
+fn adopt_session<W: PtyWrite + Send + 'static>(
+    panes: &PtyPanes,
+    pane_id: u32,
+    open: OpenSession,
+    (writer, failure): (W, WriterFailure),
+    spawn_reader: impl FnOnce(u64, Bridge) -> std::io::Result<()>,
+    report: impl FnOnce(u32),
+) -> Result<(), ApiError> {
+    let generation = panes.generation();
+    let token = open.token;
+    let bridge = Bridge::new();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("pty-write-{pane_id}"))
+        .spawn(move || writer_loop(writer, rx, failure))
+        .map_err(|e| {
+            panes.forget_open(pane_id, token);
+            ApiError::internal(format!("spawn terminal writer: {e}"))
+        })?;
+    {
+        let mut map = panes.lock();
+        panes.open_sessions().insert(pane_id, open);
+        let pane = Pane {
+            generation,
+            open: token,
+            writer: tx,
+            bridge: bridge.clone(),
+        };
+        if let Some(old) = map.insert(pane_id, pane) {
+            old.bridge.stop();
+        }
+    }
+    if let Err(e) = spawn_reader(generation, bridge) {
+        panes.close_generation(pane_id, generation);
+        return Err(ApiError::internal(format!("spawn terminal reader: {e}")));
+    }
+    report(pane_id);
+    Ok(())
 }
 
 fn open_session(
@@ -894,128 +992,111 @@ fn open_session(
     let on_sandbox =
         |e| ApiError::from_sandbox(&sandbox, "its terminal opens only while it runs", e);
     let kept = |e| (on_sandbox(e), true);
-    let (opened, mut reader, writer) = with_request(&panes, pane_id, |conv| {
+    let (opened, open, mut reader, writer) = with_request(&panes, pane_id, |conv| {
         let (cmd, opened) = open_command(cmd, pane_agent.as_deref(), conv, folder, &sandbox_dir)
             .map_err(refusal_error)?;
         let client = SandboxClient::for_sandbox(&sandbox).map_err(kept)?;
-        panes.set_open(pane_id, &opened, now_ms());
-        let session = client
-            .sandbox(sandbox.clone())
-            .exec_pty(pane_request(
+        let (open, (reader, writer)) = start_agent(&panes, pane_id, &opened, || {
+            let session = client.sandbox(sandbox.clone()).exec_pty(pane_request(
                 cmd,
                 cols,
                 rows,
                 crate::resume::workdir(&sandbox_dir),
-            ))
-            .map_err(kept)?;
-        let (reader, writer) = session.split().map_err(kept)?;
-        Ok::<_, (ApiError, bool)>((opened, reader, writer))
-    })
-    .inspect_err(|_| panes.forget_open(pane_id))?;
+            ))?;
+            session.split()
+        })
+        .map_err(kept)?;
+        Ok::<_, (ApiError, bool)>((opened, open, reader, writer))
+    })?;
     let resumed = opened != Opened::AsIs;
     let resumed_by_id = matches!(opened, Opened::Resumed(_));
 
-    let generation = panes.generation();
-    let bridge = Bridge::new();
-    let (tx, rx) = mpsc::channel();
     let failure = WriterFailure::default();
     let writer_failure = failure.clone();
-    std::thread::Builder::new()
-        .name(format!("pty-write-{pane_id}"))
-        .spawn(move || writer_loop(writer, rx, writer_failure))
-        .map_err(|e| {
-            panes.forget_open(pane_id);
-            ApiError::internal(format!("spawn terminal writer: {e}"))
-        })?;
-    if let Some(old) = panes.lock().insert(
-        pane_id,
-        Pane {
-            generation,
-            writer: tx,
-            bridge: bridge.clone(),
-        },
-    ) {
-        old.bridge.stop();
-    }
-
     let app_for_thread = app.clone();
-    let spawned = std::thread::Builder::new()
-        .name(format!("pty-read-{pane_id}"))
-        .spawn(move || {
-            let end = bridge
-                .run(
-                    || {
-                        let item = next_item(&mut reader);
-                        if matches!(item, PtyItem::Data(_)) {
-                            crate::timing::output(pane_id);
-                        }
-                        item
-                    },
-                    ChannelSink(on_data),
-                )
-                .map_err(|e| e.to_string());
-            // A pane the WebView closed or reopened does not want this exit.
-            if !app_for_thread
-                .state::<PtyPanes>()
-                .close_generation(pane_id, generation)
-            {
-                return;
-            }
-            let mut exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
-            let ws = app_for_thread.state::<workspace::Workspace>();
-            let emit_exit = |exit: &PtyExit| {
-                if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, exit) {
-                    eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
+    let spawn_reader = move |generation: u64, bridge: Bridge| {
+        std::thread::Builder::new()
+            .name(format!("pty-read-{pane_id}"))
+            .spawn(move || {
+                let end = bridge
+                    .run(
+                        || {
+                            let item = next_item(&mut reader);
+                            if matches!(item, PtyItem::Data(_)) {
+                                crate::timing::output(pane_id);
+                            }
+                            item
+                        },
+                        ChannelSink(on_data),
+                    )
+                    .map_err(|e| e.to_string());
+                // A pane the WebView closed or reopened does not want this exit.
+                if !app_for_thread
+                    .state::<PtyPanes>()
+                    .close_generation(pane_id, generation)
+                {
+                    return;
                 }
-            };
-            let status = match session_end(ws.status_of(pane_id).as_ref(), &exit) {
-                SessionEnd::Leave { stopped } => {
-                    exit.stopped = stopped;
-                    emit_exit(&exit);
-                    None
-                }
-                SessionEnd::Report(status) => {
-                    emit_exit(&exit);
-                    Some(status)
-                }
-                // A stream that ended without an exit status may mean the
-                // sandbox is stopping (from the TUI or CLI, or it crashed):
-                // once it has, the pane shows that (Start), never the lost
-                // stream as a failure first. The terminal is told at once
-                // (it takes no more keystrokes); the status follows.
-                SessionEnd::AwaitStop(grace) => {
-                    emit_exit(&exit);
-                    let stopped = crate::stopped::wait_stopped(
-                        &nanosb_host::supervisor::sandboxes_root(),
-                        &sandbox,
-                        grace,
-                        false,
-                    );
-                    // Reopened meanwhile (`/reconnect`): the new session
-                    // owns the pane; this end is stale.
-                    if app_for_thread
-                        .state::<PtyPanes>()
-                        .lock()
-                        .contains_key(&pane_id)
-                    {
-                        return;
+                let mut exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
+                let ws = app_for_thread.state::<workspace::Workspace>();
+                let emit_exit = |exit: &PtyExit| {
+                    if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, exit) {
+                        eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
                     }
-                    Some(ended_status(&exit, stopped))
+                };
+                let status = match session_end(ws.status_of(pane_id).as_ref(), &exit) {
+                    SessionEnd::Leave { stopped } => {
+                        exit.stopped = stopped;
+                        emit_exit(&exit);
+                        None
+                    }
+                    SessionEnd::Report(status) => {
+                        emit_exit(&exit);
+                        Some(status)
+                    }
+                    // A stream that ended without an exit status may mean the
+                    // sandbox is stopping (from the TUI or CLI, or it crashed):
+                    // once it has, the pane shows that (Start), never the lost
+                    // stream as a failure first. The terminal is told at once
+                    // (it takes no more keystrokes); the status follows.
+                    SessionEnd::AwaitStop(grace) => {
+                        emit_exit(&exit);
+                        let stopped = crate::stopped::wait_stopped(
+                            &nanosb_host::supervisor::sandboxes_root(),
+                            &sandbox,
+                            grace,
+                            false,
+                        );
+                        // Reopened meanwhile (`/reconnect`): the new session
+                        // owns the pane; this end is stale.
+                        if app_for_thread
+                            .state::<PtyPanes>()
+                            .lock()
+                            .contains_key(&pane_id)
+                        {
+                            return;
+                        }
+                        Some(ended_status(&exit, stopped))
+                    }
+                };
+                // Not over a stop the app asked for meanwhile (it sets what comes next).
+                if let Some(status) = status {
+                    if ws.end_session(pane_id, status) {
+                        workspace::emit(&app_for_thread);
+                    }
                 }
-            };
-            // Not over a stop the app asked for meanwhile (it sets what comes next).
-            if let Some(status) = status {
-                if ws.end_session(pane_id, status) {
-                    workspace::emit(&app_for_thread);
-                }
-            }
-        });
-    if let Err(e) = spawned {
-        panes.close_generation(pane_id, generation);
-        return Err(ApiError::internal(format!("spawn terminal reader: {e}")));
-    }
-    // The pane's conversation is another one now: its list is read again.
-    crate::sessions_watch::report(&app, pane_id);
+            })
+            .map(|_| ())
+    };
+    adopt_session(
+        &panes,
+        pane_id,
+        open,
+        (writer, writer_failure),
+        spawn_reader,
+        // The pane's conversation is another one now: its list is read again.
+        |id| crate::sessions_watch::report(&app, id),
+    )?;
     Ok(PtyHandle {
         pane_id,
         agent,
@@ -1091,12 +1172,16 @@ pub async fn pane_sessions(app: AppHandle, id: u32) -> Result<SessionList, ApiEr
         let panes = app.state::<PtyPanes>();
         let running = pane_running(&pane.status).then(|| Running {
             open: panes.open_session(id),
+            opening: panes.about_to_open(id),
         });
+        let cache = panes.lists.of(id);
+        let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
         Ok(session_list(
             pane.agent.as_deref().filter(|_| interactive),
             pane.folder,
             &dir,
             running.as_ref(),
+            Some(&mut cache),
         ))
     })
     .await
@@ -1117,6 +1202,8 @@ fn now_ms() -> i64 {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Running {
     pub open: Option<OpenSession>,
+    /// The saved conversation it is about to open ([`PtyPanes::about_to_open`]).
+    pub opening: Option<String>,
 }
 
 /// Read the store again this long after a read of a database store failed:
@@ -1129,12 +1216,15 @@ const DB_RETRY: std::time::Duration = std::time::Duration::from_millis(150);
 /// ([`open_conversation`]), or `unsaved` says it is not saved yet; `in_use`
 /// names the conversations whose files changed since its session opened (the
 /// newest one when no session is open): the agent may be writing to them (a
-/// `/clear` or `/resume` inside it moves it to another file).
+/// `/clear` or `/resume` inside it moves it to another file), and the one the
+/// pane is about to open. `cache`: what the pane's last listing parsed
+/// (`None`: everything is read from disk).
 pub fn session_list(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
     running: Option<&Running>,
+    mut cache: Option<&mut ListCache>,
 ) -> SessionList {
     let Ok(cmd) = pane_command(sandbox_dir, agent) else {
         return SessionList::default();
@@ -1145,7 +1235,14 @@ pub fn session_list(
         return SessionList::default();
     };
     let clone = crate::resume::clone_dir(sandbox_dir);
-    let read = || crate::sessions::read_sessions_touched(agent, sandbox_dir, clone.as_deref());
+    let mut read = || {
+        crate::sessions::read_sessions_touched(
+            agent,
+            sandbox_dir,
+            clone.as_deref(),
+            cache.as_deref_mut(),
+        )
+    };
     let read = read().or_else(|e| {
         if !crate::sessions::database_store(agent) {
             return Err(e);
@@ -1162,23 +1259,29 @@ pub fn session_list(
     };
     let open = running.and_then(|r| r.open.as_ref());
     let current = open.and_then(|o| open_conversation(o, &sessions, &written));
-    let in_use = match (running, open) {
+    let mut in_use: Vec<String> = match (running, open) {
         (None, _) => Vec::new(),
         (Some(_), Some(o)) => sessions
             .iter()
             .filter(|s| {
                 written
                     .get(&s.id)
-                    .is_some_and(|w| w.modified_ms >= o.opened_ms)
+                    .is_some_and(|w| w.file && w.modified_ms >= o.opened_ms)
             })
             .map(|s| s.id.clone())
             .collect(),
         (Some(_), None) => written
             .iter()
+            .filter(|(_, w)| w.file)
             .max_by_key(|(id, w)| (w.modified_ms, std::cmp::Reverse((*id).clone())))
             .map(|(id, _)| vec![id.clone()])
             .unwrap_or_default(),
     };
+    if let Some(id) = running.and_then(|r| r.opening.clone()) {
+        if !in_use.contains(&id) && sessions.iter().any(|s| s.id == id) {
+            in_use.push(id);
+        }
+    }
     SessionList {
         sessions,
         unsaved: open.is_some() && current.is_none(),
@@ -1214,6 +1317,7 @@ pub async fn pane_session_delete(
         let panes = app.state::<PtyPanes>();
         let running = pane_running(&pane.status).then(|| Running {
             open: panes.open_session(id),
+            opening: panes.about_to_open(id),
         });
         session_delete(
             pane.agent.as_deref().filter(|_| interactive),
@@ -1221,6 +1325,7 @@ pub async fn pane_session_delete(
             &dir,
             running.as_ref(),
             &session_id,
+            &panes.lists.of(id),
         )
     })
     .await
@@ -1237,16 +1342,18 @@ fn pane_running(status: &crate::store::PaneStatus) -> bool {
 
 /// [`pane_session_delete`] for a pane of `agent` in the sandbox at
 /// `sandbox_dir`; `running`: its agent runs (its open conversation, and
-/// any conversation written since its session opened, are kept).
+/// any conversation written since its session opened, are kept). What may go
+/// is decided on a listing from disk; `cache` serves only the answer.
 pub fn session_delete(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
     running: Option<&Running>,
     session_id: &str,
+    cache: &Mutex<ListCache>,
 ) -> Result<SessionList, ApiError> {
     use crate::sessions::DeleteRefused;
-    let list = session_list(agent, folder, sandbox_dir, running);
+    let list = session_list(agent, folder, sandbox_dir, running, None);
     let agent = agent
         .filter(|_| list.supported && list.can_delete)
         .ok_or_else(|| {
@@ -1259,6 +1366,12 @@ pub fn session_delete(
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "That conversation is open in this pane. Switch to another one first.",
+        ));
+    }
+    if running.and_then(|r| r.opening.as_deref()) == Some(session_id) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "This pane is about to open that conversation.",
         ));
     }
     if list.in_use.iter().any(|id| id == session_id) {
@@ -1279,7 +1392,14 @@ pub fn session_delete(
             ApiError::new(code, r.message())
         },
     )?;
-    Ok(session_list(Some(agent), folder, sandbox_dir, running))
+    let mut cache = cache.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(session_list(
+        Some(agent),
+        folder,
+        sandbox_dir,
+        running,
+        Some(&mut cache),
+    ))
 }
 
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
@@ -1317,11 +1437,32 @@ pub fn pty_close(panes: State<'_, PtyPanes>, pane_id: u32) {
     panes.close(pane_id);
     // A conversation asked for is not carried to a later pane session.
     panes.clear_request(pane_id);
+    panes.lists.retain(|id| id != pane_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`session_list`] with nothing cached.
+    fn listed(
+        agent: Option<&str>,
+        folder: bool,
+        dir: &Path,
+        running: Option<&Running>,
+    ) -> SessionList {
+        session_list(agent, folder, dir, running, None)
+    }
+
+    fn deleted(
+        agent: Option<&str>,
+        folder: bool,
+        dir: &Path,
+        running: Option<&Running>,
+        id: &str,
+    ) -> Result<SessionList, ApiError> {
+        session_delete(agent, folder, dir, running, id, &Mutex::default())
+    }
 
     /// The interactive pane command `AgentCommandBuilder` writes for `agent`.
     fn real_pane(agent: &str) -> PaneCommand {
@@ -1433,12 +1574,9 @@ mod tests {
             (Opened::Continued, CurrentSession::Latest),
             (Opened::AsIs, CurrentSession::New),
         ] {
-            panes.set_open(1, &opened, 5);
-            let want = OpenSession {
-                started,
-                opened_ms: 5,
-            };
-            assert_eq!(panes.open_session(1), Some(want));
+            let open = panes.set_open(1, &opened, 5);
+            assert_eq!((&open.started, open.opened_ms), (&started, 5));
+            assert_eq!(panes.open_session(1), Some(open));
         }
         assert_eq!(panes.open_session(2), None, "per pane");
         panes.close(1);
@@ -1489,7 +1627,7 @@ mod tests {
         /// `(current, unsaved)` of a running pane opened `secs` ago.
         fn open(&self, started: CurrentSession, secs_ago: i64) -> (Option<String>, bool) {
             let running = running(started, self.now - secs_ago * 1000);
-            let list = session_list(Some("claude"), false, self.path(), Some(&running));
+            let list = listed(Some("claude"), false, self.path(), Some(&running));
             assert!(list.readable);
             (list.current, list.unsaved)
         }
@@ -1497,7 +1635,12 @@ mod tests {
 
     fn running(started: CurrentSession, opened_ms: i64) -> Running {
         Running {
-            open: Some(OpenSession { started, opened_ms }),
+            open: Some(OpenSession {
+                token: 0,
+                started,
+                opened_ms,
+            }),
+            opening: None,
         }
     }
 
@@ -1519,10 +1662,10 @@ mod tests {
             (Some("fresh".into()), false)
         );
         // A stopped pane has neither.
-        let list = session_list(Some("claude"), false, c.path(), None);
+        let list = listed(Some("claude"), false, c.path(), None);
         assert_eq!((list.current, list.unsaved), (None, false));
         // Nor one whose session is not open yet (its sandbox starts).
-        let list = session_list(Some("claude"), false, c.path(), Some(&Running::default()));
+        let list = listed(Some("claude"), false, c.path(), Some(&Running::default()));
         assert_eq!((list.current, list.unsaved), (None, false));
     }
 
@@ -1571,12 +1714,14 @@ mod tests {
         };
         let list = [s("left"), s("fresh")];
         let open = OpenSession {
+            token: 0,
             started: CurrentSession::New,
             opened_ms: 10_000,
         };
         let at = |modified_ms: i64, created_ms: Option<i64>| Written {
             modified_ms,
             created_ms,
+            file: true,
         };
         let current = |w: &[(&str, Written)]| {
             let w = w.iter().map(|(i, w)| (i.to_string(), *w)).collect();
@@ -1595,15 +1740,17 @@ mod tests {
             .as_deref(),
             Some("fresh")
         );
-        // Written later (a /resume in the agent), or no creation time known.
+        // Written later (a /resume in the agent), or no creation time known:
+        // only past the handover.
         assert_eq!(
             current(&[("left", at(13_000, Some(500)))]).as_deref(),
             Some("left")
         );
         assert_eq!(
-            current(&[("left", at(10_300, None))]).as_deref(),
+            current(&[("left", at(12_300, None))]).as_deref(),
             Some("left")
         );
+        assert_eq!(current(&[("left", at(10_300, None))]), None);
     }
 
     /// A database store: its rows' own update times, Goose's in whole seconds.
@@ -1630,29 +1777,206 @@ mod tests {
         ))
         .unwrap();
         let list = |started: CurrentSession| {
-            let l = session_list(Some("opencode"), false, d, Some(&running(started, t)));
+            let l = listed(Some("opencode"), false, d, Some(&running(started, t)));
             (l.current, l.unsaved)
         };
         assert_eq!(list(CurrentSession::New), (None, true));
         assert_eq!(list(CurrentSession::Latest), (Some("old".into()), false));
+        let save = |id: &str, at: i64| {
+            db.execute(
+                "UPDATE session_v2 SET time_updated = ?1 WHERE id = ?2",
+                (at, id),
+            )
+            .unwrap();
+        };
+        // The agent that answered in `old` saves it as it ends: not the new
+        // agent's. (No creation time in this table: by the window alone.)
+        save("old", t + 900);
+        assert_eq!(list(CurrentSession::New), (None, true));
+        db.execute_batch(
+            "INSERT INTO session_v2 VALUES ('other', NULL, '/home/developer', 'Other', 5, NULL);
+             INSERT INTO session_message VALUES ('3', 'other', 'user');",
+        )
+        .unwrap();
+        assert_eq!(list(id("other")), (Some("other".into()), false));
+        // The resumed one, saved at once.
+        assert_eq!(list(id("old")), (Some("old".into()), false));
+        // A /resume inside the agent, later.
+        save("old", t + HANDOVER_MS);
+        assert_eq!(list(CurrentSession::New), (Some("old".into()), false));
+        save("old", t - 60_000);
+        // With a creation time, one made since the open counts at once.
+        db.execute_batch("ALTER TABLE session_v2 ADD COLUMN time_created INTEGER")
+            .unwrap();
         db.execute_batch(&format!(
-            "INSERT INTO session_v2 VALUES ('new', NULL, '/home/developer', 'New', {}, NULL);
+            "UPDATE session_v2 SET time_created = 5;
+             INSERT INTO session_v2 VALUES ('new', NULL, '/home/developer', 'New', {0}, NULL, {0});
              INSERT INTO session_message VALUES ('2', 'new', 'user');",
             t + 900
         ))
         .unwrap();
+        save("old", t + 950);
         assert_eq!(list(CurrentSession::New), (Some("new".into()), false));
         assert_eq!(list(id("old")), (Some("new".into()), false));
-        // Whole seconds: the open's own second counts.
-        let row = |updated_ms: i64| AgentSession {
-            id: "g".into(),
-            title: "t".into(),
-            updated_ms,
-            messages: None,
+    }
+
+    /// Goose and Crush keep whole seconds: a conversation saved in the
+    /// click's own second, before or just after it, is not the new agent's.
+    #[test]
+    fn rows_saved_in_the_second_of_the_click_are_not_the_new_agents() {
+        let since = 1_797_159_000_500i64;
+        let second = since - 500;
+        let row = |modified_ms, created_ms| Written {
+            modified_ms,
+            created_ms,
+            file: false,
         };
-        assert!(written_since(&row(t - 500), None, t).is_some());
-        assert!(written_since(&row(t - 1500), None, t).is_none());
-        assert!(written_since(&row(t - 1), None, t).is_none());
+        for at in [second, second + 1000, second + 2000] {
+            for created in [None, Some(second - 60_000), Some(second)] {
+                assert_eq!(
+                    written_since(&row(at, created), since),
+                    None,
+                    "{at} {created:?}"
+                );
+            }
+        }
+        assert!(written_since(&row(second + 2000, Some(second + 1000)), since).is_some());
+        assert!(written_since(&row(second + 3000, None), since).is_some());
+    }
+
+    /// Two opens of one pane overlap: the first fails late and must not take
+    /// the second's record (its conversation could be deleted under it).
+    #[test]
+    fn a_late_failure_keeps_the_record_of_a_newer_open() {
+        let panes = PtyPanes::default();
+        let first = start_agent(&panes, 1, &Opened::Continued, || {
+            // While the first still waits for its agent, the second opens.
+            panes.close(1);
+            start_agent(&panes, 1, &Opened::Resumed("b".into()), || Ok::<_, ()>(())).unwrap();
+            Err::<(), _>("gone")
+        });
+        assert!(first.is_err());
+        assert_eq!(panes.open_session(1).unwrap().started, id("b"));
+        // Alone, a failed open leaves none.
+        assert!(start_agent(&panes, 2, &Opened::AsIs, || Err::<(), _>(())).is_err());
+        assert_eq!(panes.open_session(2), None);
+    }
+
+    struct NoWriter;
+    impl PtyWrite for NoWriter {
+        fn input(&mut self, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn resize(&mut self, _: u16, _: u16) -> Result<(), String> {
+            Ok(())
+        }
+        fn shutdown(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    /// The open's wiring: recorded, with the time, before the agent starts;
+    /// reported once the session is the pane's; gone when it ends.
+    #[test]
+    fn an_open_is_recorded_before_the_agent_starts_and_reported_after() {
+        let panes = PtyPanes::default();
+        let before = now_ms();
+        let (open, ()) = start_agent(&panes, 1, &Opened::AsIs, || {
+            let open = panes.open_session(1).expect("recorded before the start");
+            assert_eq!(open.started, CurrentSession::New);
+            assert!(open.opened_ms >= before);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(open.opened_ms <= now_ms() - 20);
+        let writer = || (NoWriter, WriterFailure::default());
+        let mut reported = Vec::new();
+        let mut generation = 0;
+        adopt_session(
+            &panes,
+            1,
+            open.clone(),
+            writer(),
+            |g, _| {
+                generation = g;
+                Ok(())
+            },
+            |id| {
+                assert!(panes.has_session(id));
+                assert_eq!(panes.open_session(id).as_ref(), Some(&open));
+                reported.push(id);
+            },
+        )
+        .unwrap();
+        assert_eq!(reported, [1]);
+        // An overlapping open that ends up the pane's brings its own record.
+        let (late, ()) = start_agent(&panes, 1, &Opened::Continued, || Ok::<_, ()>(())).unwrap();
+        start_agent(&panes, 1, &Opened::AsIs, || Ok::<_, ()>(())).unwrap();
+        adopt_session(&panes, 1, late.clone(), writer(), |_, _| Ok(()), |_| ()).unwrap();
+        assert_eq!(panes.open_session(1), Some(late));
+        // The replaced session's end changes nothing.
+        assert!(!panes.close_generation(1, generation));
+        assert!(panes.open_session(1).is_some());
+        // A reader that can't start: no session, no record, no report.
+        let (open, ()) = start_agent(&panes, 2, &Opened::AsIs, || Ok::<_, ()>(())).unwrap();
+        let refused = |_: u64, _: Bridge| Err(std::io::Error::other("no threads"));
+        let res = adopt_session(&panes, 2, open, writer(), refused, |_| panic!("reported"));
+        assert!(res.is_err());
+        assert!(!panes.has_session(2) && panes.open_session(2).is_none());
+    }
+
+    /// A conversation chosen for a stopped pane can't be deleted while its
+    /// sandbox boots, nor while the open that took the request is under way.
+    #[test]
+    fn a_conversation_about_to_open_is_in_use() {
+        let c = Claude::new(&[("new", 60), ("chosen", 7200), ("free", 7300)]);
+        let panes = PtyPanes::default();
+        request_resume(&panes, 1, "chosen".into()).unwrap();
+        let running = || Running {
+            open: None,
+            opening: panes.about_to_open(1),
+        };
+        let list = listed(Some("claude"), false, c.path(), Some(&running()));
+        assert_eq!(list.in_use, ["new", "chosen"]);
+        let del = |sid: &str| deleted(Some("claude"), false, c.path(), Some(&running()), sid);
+        assert_eq!(del("chosen").unwrap_err().code, ApiErrorCode::Conflict);
+        with_request(&panes, 1, |_| {
+            assert_eq!(panes.about_to_open(1).as_deref(), Some("chosen"));
+            assert!(del("chosen").is_err());
+            Ok::<_, ((), bool)>(())
+        })
+        .unwrap();
+        assert_eq!(panes.about_to_open(1), None);
+        del("chosen").unwrap();
+        request_resume(&panes, 1, "free".into()).unwrap();
+        panes.clear_request(1);
+        assert_eq!(panes.about_to_open(1), None);
+    }
+
+    /// A delete decides on the disk, not on what the last listing parsed;
+    /// its answer lacks the conversation.
+    #[test]
+    fn delete_does_not_trust_the_cache() {
+        let c = Claude::new(&[("a", 60), ("b", 120)]);
+        let cache = Mutex::new(ListCache::default());
+        let list = |cache: &Mutex<ListCache>| {
+            session_list(
+                Some("claude"),
+                false,
+                c.path(),
+                None,
+                Some(&mut cache.lock().unwrap()),
+            )
+        };
+        assert_eq!(list(&cache).sessions.len(), 2);
+        // Gone behind the app's back: listed from disk, refused.
+        std::fs::remove_file(c.projects().join("b.jsonl")).unwrap();
+        let err = session_delete(Some("claude"), false, c.path(), None, "b", &cache).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::NotFound);
+        let after = session_delete(Some("claude"), false, c.path(), None, "a", &cache).unwrap();
+        assert!(after.sessions.is_empty());
+        assert!(list(&cache).sessions.is_empty());
     }
 
     /// Codex writes its session's first line when it opens: nothing sent
@@ -1687,13 +2011,13 @@ mod tests {
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
             std::fs::write(&f, first).unwrap();
             let run = running(CurrentSession::New, 1);
-            let list = session_list(Some(agent), false, d, Some(&run));
+            let list = listed(Some(agent), false, d, Some(&run));
             assert!(list.readable && list.unsaved, "{agent}");
             // Continue still can't tell (unchanged).
             assert!(crate::sessions::any_session(agent, d, None).is_err());
             // Messages it does not recognise: can't tell either.
             std::fs::write(&f, format!("{first}\n{more}")).unwrap();
-            let list = session_list(Some(agent), false, d, Some(&run));
+            let list = listed(Some(agent), false, d, Some(&run));
             assert!(!list.readable && !list.unsaved, "{agent}");
         }
     }
@@ -1711,23 +2035,23 @@ mod tests {
         )
         .unwrap();
         // No pane command and no agent known: a login shell.
-        assert_eq!(session_list(None, false, d, None), SessionList::default());
+        assert_eq!(listed(None, false, d, None), SessionList::default());
         // Not created yet (no config.json): still the shell.
         assert_eq!(
-            session_list(Some("claude"), false, d, None),
+            listed(Some("claude"), false, d, None),
             SessionList::default()
         );
         // An interactive sandbox with no pane command: the pane's agent's
         // command (derived, as the open runs it).
         std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
-        assert!(session_list(Some("claude"), false, d, None).supported);
+        assert!(listed(Some("claude"), false, d, None).supported);
         std::fs::remove_file(d.join(PANE_COMMAND_FILE)).unwrap();
         std::fs::write(
             d.join(PANE_COMMAND_FILE),
             r#"{"program":"claude","args":[]}"#,
         )
         .unwrap();
-        let list = session_list(
+        let list = listed(
             Some("claude"),
             false,
             d,
@@ -1738,17 +2062,14 @@ mod tests {
         assert_eq!(list.current.as_deref(), Some("abc"));
         // A resumed id no longer listed is not current.
         let gone = running(id("gone"), i64::MAX);
-        assert_eq!(
-            session_list(Some("claude"), false, d, Some(&gone)).current,
-            None
-        );
-        assert!(!session_list(None, false, d, None).supported);
+        assert_eq!(listed(Some("claude"), false, d, Some(&gone)).current, None);
+        assert!(!listed(None, false, d, None).supported);
         std::fs::write(
             d.join(PANE_COMMAND_FILE),
             r#"{"program":"aider","args":[]}"#,
         )
         .unwrap();
-        assert!(!session_list(Some("aider"), false, d, None).supported);
+        assert!(!listed(Some("aider"), false, d, None).supported);
     }
 
     /// `can_delete`: only for an agent whose store keeps one file per
@@ -1770,7 +2091,7 @@ mod tests {
                 format!(r#"{{"program":"{program}","args":[]}}"#),
             )
             .unwrap();
-            let list = session_list(Some(agent), false, d, None);
+            let list = listed(Some(agent), false, d, None);
             assert!(list.supported, "{agent}");
             assert_eq!(list.can_delete, can, "{agent}");
         }
@@ -1814,33 +2135,31 @@ mod tests {
         // After the open the agent moved to y (a /clear): y is written now.
         chat("y", 0);
         let x = running(id("x"), opened);
-        let list = session_list(Some("claude"), false, d, Some(&x));
+        let list = listed(Some("claude"), false, d, Some(&x));
         assert_eq!(list.in_use, ["y"]);
         assert_eq!(list.current.as_deref(), Some("y"));
-        let err = session_delete(Some("claude"), false, d, Some(&x), "y").unwrap_err();
+        let err = deleted(Some("claude"), false, d, Some(&x), "y").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(projects.join("y.jsonl").exists());
         // Not written since: it may go.
-        let list = session_delete(Some("claude"), false, d, Some(&x), "old").unwrap();
+        let list = deleted(Some("claude"), false, d, Some(&x), "old").unwrap();
         assert!(!projects.join("old.jsonl").exists());
         assert_eq!(list.in_use, ["y"]);
         // Written since, then left for another one: still in use.
         chat("z", 0);
-        let list = session_list(Some("claude"), false, d, Some(&x));
+        let list = listed(Some("claude"), false, d, Some(&x));
         assert_eq!(list.in_use.len(), 2);
-        assert!(session_delete(Some("claude"), false, d, Some(&x), "y").is_err());
+        assert!(deleted(Some("claude"), false, d, Some(&x), "y").is_err());
         std::fs::remove_file(projects.join("z.jsonl")).unwrap();
         // No session open yet: the newest file is in use.
         let starting = Running::default();
         assert_eq!(
-            session_list(Some("claude"), false, d, Some(&starting)).in_use,
+            listed(Some("claude"), false, d, Some(&starting)).in_use,
             ["y"]
         );
         // A stopped pane: nothing in use, y may go.
-        assert!(session_list(Some("claude"), false, d, None)
-            .in_use
-            .is_empty());
-        session_delete(Some("claude"), false, d, None, "y").unwrap();
+        assert!(listed(Some("claude"), false, d, None).in_use.is_empty());
+        deleted(Some("claude"), false, d, None, "y").unwrap();
         assert!(!projects.join("y.jsonl").exists());
     }
 
@@ -1868,11 +2187,11 @@ mod tests {
         }
         let open = running(id("aaa"), IDLE);
         let idle = running(CurrentSession::New, IDLE);
-        let err = session_delete(Some("claude"), false, d, Some(&open), "aaa").unwrap_err();
+        let err = deleted(Some("claude"), false, d, Some(&open), "aaa").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(projects.join("aaa.jsonl").exists());
         // Another one goes; the answer is the list without it.
-        let list = session_delete(Some("claude"), false, d, Some(&open), "bbb").unwrap();
+        let list = deleted(Some("claude"), false, d, Some(&open), "bbb").unwrap();
         assert!(!projects.join("bbb.jsonl").exists());
         let mut ids: Vec<_> = list.sessions.iter().map(|s| s.id.as_str()).collect();
         ids.sort();
@@ -1880,10 +2199,10 @@ mod tests {
         assert_eq!(list.current.as_deref(), Some("aaa"));
         assert!(list.can_delete);
         // A stopped pane runs no conversation: its last one may go.
-        session_delete(Some("claude"), false, d, None, "aaa").unwrap();
+        deleted(Some("claude"), false, d, None, "aaa").unwrap();
         assert!(!projects.join("aaa.jsonl").exists());
         // Unknown id.
-        let err = session_delete(Some("claude"), false, d, Some(&idle), "zzz").unwrap_err();
+        let err = deleted(Some("claude"), false, d, Some(&idle), "zzz").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::NotFound);
         // A database store, a shell.
         std::fs::write(
@@ -1891,9 +2210,9 @@ mod tests {
             r#"{"program":"opencode","args":[]}"#,
         )
         .unwrap();
-        let err = session_delete(Some("opencode"), false, d, Some(&idle), "g1").unwrap_err();
+        let err = deleted(Some("opencode"), false, d, Some(&idle), "g1").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Unsupported);
-        let err = session_delete(None, false, d, Some(&idle), "ccc").unwrap_err();
+        let err = deleted(None, false, d, Some(&idle), "ccc").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Unsupported);
         assert!(projects.join("ccc.jsonl").exists());
     }
@@ -2047,6 +2366,7 @@ mod tests {
         panes.lock().insert(
             id,
             Pane {
+                open: 0,
                 generation: old,
                 writer: tx,
                 bridge: Bridge::new(),

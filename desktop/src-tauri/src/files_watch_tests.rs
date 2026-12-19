@@ -58,7 +58,7 @@ fn panes_follow_their_clone_and_share_one() {
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
     let (tx, _rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let mut w = notify::recommended_watcher(tx).unwrap();
+    let mut w = watcher(tx).unwrap();
     let mut roots = Roots::default();
     roots.sync(
         &mut w,
@@ -90,7 +90,7 @@ fn a_write_in_a_watched_clone_reaches_its_pane() {
     let clone = dir.path().join("clone");
     std::fs::create_dir_all(&clone).unwrap();
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let mut w = notify::recommended_watcher(tx).unwrap();
+    let mut w = watcher(tx).unwrap();
     let mut roots = Roots::default();
     roots.sync(&mut w, &[(7, clone.clone())]);
     // FSEvents may start a moment after `watch` returns.
@@ -106,4 +106,38 @@ fn a_write_in_a_watched_clone_reaches_its_pane() {
         }
     }
     assert_eq!(seen.first(), Some(&7));
+}
+
+/// A project opened through a link is still followed (its folder is
+/// canonicalised); a link inside it is not.
+#[cfg(unix)]
+#[test]
+fn a_linked_project_is_watched_but_not_the_links_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, real.join("out")).unwrap();
+    std::os::unix::fs::symlink(&real, dir.path().join("link")).unwrap();
+    let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
+    let mut w = watcher(tx).unwrap();
+    let mut roots = Roots::default();
+    roots.sync(&mut w, &[(7, dir.path().join("link"))]);
+    let panes = |wait: Duration| {
+        let end = Instant::now() + wait;
+        let mut seen = Vec::new();
+        while seen.is_empty() && Instant::now() < end {
+            if let Ok(Ok(ev)) = rx.recv_timeout(Duration::from_millis(100)) {
+                seen.extend(ev.paths.iter().flat_map(|p| roots.panes_for(p)));
+            }
+        }
+        seen
+    };
+    std::thread::sleep(Duration::from_millis(1000));
+    while rx.try_recv().is_ok() {}
+    std::fs::write(outside.join("x.rs"), "x").unwrap();
+    assert!(panes(Duration::from_millis(1200)).is_empty());
+    std::fs::write(real.join("y.rs"), "y").unwrap();
+    assert_eq!(panes(Duration::from_secs(10)).first(), Some(&7));
 }

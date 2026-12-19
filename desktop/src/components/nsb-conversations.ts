@@ -132,7 +132,7 @@ export class NsbConversations extends LitElement {
     this.reader.drop();
     this.list = null;
     this.error = null;
-    return this.reader.changed();
+    return this.reader.refresh();
   }
 
   private choose(sessionId: string | null): void {

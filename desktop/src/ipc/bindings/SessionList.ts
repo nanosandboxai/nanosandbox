@@ -39,6 +39,7 @@ can_delete: boolean,
 /**
  * Conversations the pane's running agent may be writing to: their
  * files changed since its session opened (the newest when that time is
- * not known). Never deleted while it runs.
+ * not known), and the one the pane is about to open. Never deleted
+ * while it runs.
  */
 in_use: Array<string>, };

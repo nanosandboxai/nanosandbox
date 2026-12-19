@@ -16,8 +16,14 @@ export interface SessionsView {
   /** The view shows: reads wait until it does. */
   showing: () => boolean;
   got: (list: SessionList) => void;
+  /** A failure to show (one that says nothing new is kept back, {@link SHOWN_AFTER}). */
   failed: (err: unknown) => void;
 }
+
+/** An unasked read that fails keeps the last good list until this many failed in a row. */
+export const SHOWN_AFTER = 3;
+/** After a failure kept back the list is read again, this much later. */
+export const RETRY_MS = 1000;
 
 export class SessionsReader {
   /** A read is in flight. */
@@ -27,6 +33,13 @@ export class SessionsReader {
   /** Bumped by {@link drop}: the answer in flight is not shown. */
   private gen = 0;
   private connected = false;
+  /** The user asked for the next answer (Refresh, Try again): a failure shows. */
+  private asked = false;
+  /** The pane whose last good list the view shows; -1: none. */
+  private good = -1;
+  /** Failures since the last good list. */
+  private failures = 0;
+  private retry: ReturnType<typeof setTimeout> | null = null;
   private unlisten: UnlistenFn | null = null;
 
   constructor(private readonly view: SessionsView) {}
@@ -50,6 +63,7 @@ export class SessionsReader {
     this.connected = false;
     this.drop();
     this.due = false;
+    this.stopRetry();
     this.unlisten?.();
     this.unlisten = null;
   }
@@ -58,6 +72,38 @@ export class SessionsReader {
   changed(): Promise<void> {
     this.due = true;
     return this.resume();
+  }
+
+  /** {@link changed}, asked for by the user: a failure is shown. */
+  refresh(): Promise<void> {
+    this.asked = true;
+    return this.changed();
+  }
+
+  private stopRetry(): void {
+    if (this.retry !== null) clearTimeout(this.retry);
+    this.retry = null;
+  }
+
+  /** An answer for pane `id`: shown, unless it is a failure that can wait. */
+  private answer(id: number, list: SessionList | null, err: unknown): void {
+    const ok = list !== null && (!list.supported || list.readable);
+    if (ok) {
+      this.good = id;
+      this.failures = 0;
+      this.asked = false;
+      this.view.got(list);
+      return;
+    }
+    this.failures++;
+    if (!this.asked && this.good === id && this.failures < SHOWN_AFTER) {
+      this.retry = setTimeout(() => void this.changed(), RETRY_MS);
+      return;
+    }
+    this.asked = false;
+    this.good = -1;
+    if (list !== null) this.view.got(list);
+    else this.view.failed(err);
   }
 
   /** The answer in flight is out of date (another pane, a newer list at hand). */
@@ -72,14 +118,15 @@ export class SessionsReader {
     try {
       while (this.due && this.connected && this.view.showing() && this.view.paneId() >= 0) {
         this.due = false;
+        this.stopRetry();
         const gen = this.gen;
         const id = this.view.paneId();
         const current = () => gen === this.gen && id === this.view.paneId();
         try {
           const list = await paneSessions(id);
-          if (current()) this.view.got(list);
+          if (current()) this.answer(id, list, null);
         } catch (err) {
-          if (current()) this.view.failed(err);
+          if (current()) this.answer(id, null, err);
         }
       }
     } finally {

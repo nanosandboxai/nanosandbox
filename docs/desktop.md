@@ -3598,7 +3598,8 @@ with more than one rollout). The conversation a running pane has open
 (`Connected` or loading; `SessionList.current`) is refused (`Conflict`), and
 so is any conversation whose file changed since that pane's session opened
 (`PtyPanes::open_session`, its `opened_ms`; the newest file while no session
-is open, e.g. the sandbox starts).
+is open, e.g. the sandbox starts), and the one the pane is about to open (a
+conversation chosen for a stopped pane, while its sandbox boots).
 "Running" means the app's own pane: a TUI or CLI attached to the same
 sandbox is not seen by this check.
 OpenCode, Crush and Goose (SQLite stores), Cursor (a database per chat) and
@@ -3620,7 +3621,7 @@ write to the list, with the Workspace in view.
 
 | Situation | What the list shows | *Current* | Updates |
 |---|---|---|---|
-| Sandbox starting | the saved conversations, or "No saved conversations yet." (the newest is *In use* until the agent opens; not for OpenCode, Crush and Goose) | none | when the pane's status changes |
+| Sandbox starting | the saved conversations, or the loading skeleton with none (the newest, and one you chose to open, are *In use* until the agent opens; the newest not for OpenCode, Crush and Goose) | none | when the pane's status changes |
 | Agent open, nothing sent | first row *New conversation*, "Saved after your first message", no Attach or Delete, not in the count; then the saved ones | that row | at once |
 | Agent open, continued its last conversation, nothing sent | the saved conversations | the newest | at once |
 | First message sent | the saved conversation replaces the *New conversation* row | it | about 0.5 s; up to 3 s for the first conversation of a sandbox (its folder appears then) |
@@ -3642,9 +3643,12 @@ Which conversation is open is decided in Rust
 4. else none: `SessionList.unsaved`, the *New conversation* row.
 
 The open time is taken right before the agent is started, so a file it
-creates at once counts. A conversation file that existed before and is
-written within 2 s of the open (`HANDOVER_MS`) does not: the pane's previous
-agent may still be saving it as it ends. The time is this computer's clock;
+creates at once counts. A conversation created before the open (a file's
+creation time, a row's `time_created` / `created_at`), or of an unknown age,
+that is written within 2 s of the open (`HANDOVER_MS`) does not: the pane's
+previous agent may still be saving it as it ends. Two overlapping opens of
+one pane each have their own record (`OpenSession::token`): one that fails
+late never removes the other's. The time is this computer's clock;
 a database row's is the sandbox's, so a sandbox clock that runs behind marks
 its new conversation late (the next message corrects it once past the open).
 Another program writing in the same sandbox (a second pane, the TUI or CLI)
@@ -3655,16 +3659,35 @@ OpenAgent sessions with only their first line count as not saved yet.
 files): each agent pane's store folders are watched, only for the files its
 reader uses (the [table above](#conversation-resume); never
 `-shm`, caches, logs, sub-agent transcripts), also when a folder appears
-later (checked every 2 s) and never outside the sandbox's `state/` or the
-project clone. A change sends `app://pane-sessions` with the pane id, after
+later (checked every 2 s) and never through a link: a store folder behind
+one is not watched, and links inside it are not followed (the guest writes
+these folders; on Linux a followed link would walk the host's files). A
+folder that can't be watched is tried again after 4 s, then up to 2 min
+apart. The watch of Codex's, Gemini's and Cursor's folders covers every
+real subfolder: `notify` has no depth limit. Changed files' watcher
+(`files_watch.rs`) doesn't follow links either; a project opened through a
+link works (its folder is resolved first). A change sends `app://pane-sessions` with the pane id, after
 400 ms of quiet and at most every 2 s (files) or 5 s (databases) per pane,
 always once more after the last write; opening a pane's session sends it at
 once. The panel and an open sheet (`sessions-reader.ts`) then read
 `pane_sessions`: one read at a time, one more when an event came meanwhile,
-none while the view is hidden (it catches up when it shows). The rows, Show
+none while the view is hidden (it catches up when it shows). A read nobody
+asked for that fails keeps the last good list and is tried again after 1 s;
+the error shows at the third in a row, or at once on Refresh. The rows, Show
 all, an open Delete dialog and the focused button stay. The list is also
 read on **Refresh**, when the pane starts or stops, and when the pane
 switches conversation (the window event `nsb-pane-conversation-changed`).
+
+**What a read costs** (`sessions::ListCache`, one per pane, shared by the
+panel and the sheet, dropped with the pane): only files whose inode, size or
+modification time changed are read again (at most 8 MiB of each); a database
+is copied again only when it or its `-wal` changed (Cursor: only the chat
+that changed). One listing looks at the newest 400 files, lists at most 200
+conversations and reads at most 512 MiB (`LIST_BUDGET`), newest first: a
+larger store shows its newest conversations and adds older ones with the
+next reads; when nothing can be told within the budget it says "Couldn't
+read the conversations.", never that there are none. A delete never uses the
+cache to decide: it lists from disk.
 
 The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to

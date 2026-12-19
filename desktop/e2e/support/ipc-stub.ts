@@ -764,6 +764,9 @@ class StubBackend {
   /** Conversations the agents saved since ({@link saveConversation}), newest first, by pane. */
   private readonly savedNow = new Map<number, AgentSession[]>();
 
+  /** Conversations written since each pane's terminal opened (`in_use` while it runs, as the core). */
+  private readonly written = new Map<number, Set<string>>();
+
   /** The core's sessions_watch.rs: pane `id`'s agent saved its conversation (a new one, or a `/clear`'s). */
   saveConversation(id: number, title: string): void {
     const saved = this.savedNow.get(id) ?? [];
@@ -771,6 +774,7 @@ class StubBackend {
     this.savedNow.set(id, [s, ...saved]);
     this.opensNew.delete(id);
     this.current.set(id, s.id);
+    this.written.set(id, (this.written.get(id) ?? new Set<string>()).add(s.id));
     void emit(PANE_SESSIONS_EVENT, id);
   }
 
@@ -787,7 +791,13 @@ class StubBackend {
     const running = p.status.kind === "Connected" || p.status.kind === "Loading";
     const open = this.opensNew.has(id) ? undefined : (this.current.get(id) ?? sessions[0]?.id);
     const current = running && sessions.some((s) => s.id === open) ? (open ?? null) : null;
-    return { sessions, current, unsaved: running && current === null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: [] };
+    return { sessions, current, unsaved: running && current === null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: running ? this.inUse(id, sessions) : [] };
+  }
+
+  /** What a running pane's agent wrote since it opened, and the conversation the pane is about to open. */
+  private inUse(id: number, sessions: AgentSession[]): string[] {
+    const written = this.written.get(id);
+    return sessions.filter((s) => written?.has(s.id) || this.chosen.get(id) === s.id).map((s) => s.id);
   }
 
   /** Conversations `pane_session_delete` removed, by pane. */
@@ -804,6 +814,8 @@ class StubBackend {
     if (!before.sessions.some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved." } satisfies ApiError;
     if (p.status.kind === "Connected" && before.current === sid)
       throw { code: "Conflict", message: "That conversation is open in this pane. Switch to another one first." } satisfies ApiError;
+    if (before.in_use.includes(sid))
+      throw { code: "Conflict", message: "The agent in this pane is writing to that conversation. Stop the pane or switch it first." } satisfies ApiError;
     (window.__NSB_SESSION_DELETES__ ??= []).push({ paneId: id, sessionId: sid });
     const gone = this.deleted.get(id) ?? new Set<string>();
     gone.add(sid);
@@ -835,6 +847,7 @@ class StubBackend {
     const resumed = sessionId !== undefined || (!fresh && saved && p !== undefined && canContinue(p));
     if (sessionId !== undefined) this.current.set(paneId, sessionId);
     else this.current.delete(paneId);
+    this.written.delete(paneId);
     if (resumed) this.opensNew.delete(paneId);
     else this.opensNew.add(paneId);
     (window.__NSB_PTY_OPENS__ ??= []).push(sessionId !== undefined ? { paneId, resumed, sessionId } : { paneId, resumed });
