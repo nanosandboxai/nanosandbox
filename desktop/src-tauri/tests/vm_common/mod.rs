@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use nanosb_client::SandboxClient;
-use nanosb_desktop::commands::pty::{pane_command, pane_request};
+use nanosb_desktop::commands::pty::{pane_command, pane_request, PaneCommand};
 use nanosb_desktop::commands::workspace::Workspace;
 use nanosb_desktop::new_agent::{self, CreateEnv, NewAgentReq};
 use nanosb_desktop::runtime_mgr::{self, RuntimeCfg, RuntimeSource, RuntimeStatus};
@@ -69,14 +69,19 @@ pub fn create_shell(
         timeout_secs: Some(600),
         ..NewAgentReq::default()
     };
-    let prepared = new_agent::prepare(
-        &req,
-        &|_| None,
-        &[],
-        false,
-        &new_agent::EnvLayers::default(),
-    )
-    .expect("prepare");
+    create(status, ws, state, seen, &req)
+}
+
+/// [`create_shell`] for any New sandbox request.
+pub fn create(
+    status: &RuntimeStatus,
+    ws: &Workspace,
+    state: &Path,
+    seen: &std::sync::Mutex<Vec<String>>,
+    req: &NewAgentReq,
+) -> (String, u32) {
+    let prepared = new_agent::prepare(req, &|_| None, &[], false, &new_agent::EnvLayers::default())
+        .expect("prepare");
     let name = prepared.name.clone();
     let pane = ws.add_creating(prepared.pane.clone(), new_agent::first_step(&prepared));
     let killer = nanosb_desktop::agents::ProtocolKiller::new(status.helper_socket.clone());
@@ -128,6 +133,26 @@ pub fn create_shell(
 /// match). Returns everything read.
 pub fn type_and_expect(name: &str, line: &str, marker: &str, when: &str) -> String {
     let cmd = pane_command(&nanosb_client::sandbox_dir(name), None).expect("pane command");
+    run_and_expect(name, cmd, Some(line), when, |seen| seen.contains(marker))
+}
+
+/// A login shell in the pane's own kind of session, for an agent sandbox.
+pub fn shell_command() -> PaneCommand {
+    PaneCommand {
+        program: "/bin/sh".into(),
+        args: vec!["-l".into()],
+    }
+}
+
+/// Open a terminal of `name` running `cmd` as a pane does, type `line`, and
+/// wait until `done(output so far)`. Returns everything read.
+pub fn run_and_expect(
+    name: &str,
+    cmd: PaneCommand,
+    line: Option<&str>,
+    when: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
     let client = SandboxClient::for_sandbox(name).expect("control.sock");
     let session = client
         .sandbox(name.to_string())
@@ -160,15 +185,17 @@ pub fn type_and_expect(name: &str, line: &str, marker: &str, when: &str) -> Stri
             }
         }
     });
-    writer.input(format!("{line}\n").as_bytes()).expect("type");
+    if let Some(line) = line {
+        writer.input(format!("{line}\n").as_bytes()).expect("type");
+    }
 
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut seen = String::new();
-    while !seen.contains(marker) {
+    while !done(&seen) {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(chunk) => seen.push_str(&chunk),
-            Err(_) => panic!("{when}: no '{marker}' in terminal output: {seen:?}"),
+            Err(_) => panic!("{when}: not in the terminal output: {seen:?}"),
         }
     }
     // Hang up: the supervisor ends this terminal's process (not the sandbox),

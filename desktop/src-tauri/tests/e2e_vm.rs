@@ -32,6 +32,10 @@
 //!     and proves are this sandbox's), then the safe remove of the stopped
 //!     sandbox.
 //!
+//! Two more tests, on sandboxes of their own: the pane runs as the workload
+//! user with its state on the host, and every start brings this runtime's
+//! guest agent; and the OpenCode image keeps its database in `state/`.
+//!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
 //! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
@@ -40,7 +44,7 @@
 //!
 //! ```text
 //! NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
-//!   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture
+//!   cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Windows: `NANOSB_BINARY_PATH` = the installed helper
@@ -69,11 +73,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
+use nanosb_desktop::commands::pty::pane_command;
 use nanosb_desktop::commands::workspace::Workspace;
 use nanosb_desktop::entry_store::EntryPicks;
 use nanosb_desktop::force_stop::{self, Forced};
 use nanosb_desktop::mcp_broker::{Broker, EntryLookup};
 use nanosb_desktop::mcp_store::{McpAuth, McpEntry, McpTransportSetting};
+use nanosb_desktop::new_agent::NewAgentReq;
 use nanosb_desktop::persist::{self, ProtocolProbe};
 use nanosb_desktop::remove::{self, ProtocolOps, Removed};
 use nanosb_desktop::sandbox_skills::Target;
@@ -82,7 +88,10 @@ use nanosb_desktop::vault::VaultStore;
 use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
-use vm_common::{create_shell, helper, listed, type_and_expect, wait_for, KillOnDrop};
+use vm_common::{
+    create, create_shell, helper, listed, run_and_expect, shell_command, type_and_expect, wait_for,
+    KillOnDrop,
+};
 
 const MARKER: &str = "nanosb-e2e-42";
 const MCP_ID: &str = "00000000000000e2";
@@ -240,6 +249,152 @@ fn desktop_vm_end_to_end() {
     assert_eq!(removed, Removed::Removed);
     assert_eq!(listed(&socket, &name), None, "{name} still listed");
     drop(guard);
+}
+
+/// The pane's session runs as the sandbox's workload user, with that user's
+/// home: it can create folders beside the mounted ones, what it writes into a
+/// mounted state folder is on the host, and every start brings this
+/// runtime's guest agent, also over one an earlier version left.
+/// (`NANOSB_OLD_AGENT`: that older agent; else a file that is no agent.)
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_pane_runs_as_the_workload_user_and_starts_bring_the_agent() {
+    let status = helper();
+    let socket = status.helper_socket.clone();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    // An agent's mounts (its `state/` folders) on a small image.
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        image: Some("alpine:latest".into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let data = mounted_state(&dir, "/home/developer/.local/share/opencode");
+    let check = |when: &str| {
+        let file = format!("e2e-{}", when.replace(' ', "-"));
+        let out = run_and_expect(
+            &name,
+            shell_command(),
+            Some(&format!(
+                "echo who=$(id -un) home=$HOME; mkdir -p ~/.local/share/{file} && echo made-$((6*7)); \
+                 echo $(id -un) > ~/.local/share/opencode/{file}; sync; echo end-$((6*8))"
+            )),
+            when,
+            |seen| seen.contains("end-48"),
+        );
+        assert!(
+            out.contains("who=developer home=/home/developer"),
+            "{when}: {out:?}"
+        );
+        assert!(out.contains("made-42"), "{when}: {out:?}");
+        let host = data.join(&file);
+        assert_eq!(
+            std::fs::read_to_string(&host)
+                .unwrap_or_else(|e| panic!("{when}: {}: {e}", host.display()))
+                .trim(),
+            "developer"
+        );
+        eprintln!("{when}: the pane runs as developer; its state is on the host");
+    };
+    check("first start");
+
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let agent = dir.join("agent").join("exec-agent");
+    let current = std::fs::read(&agent).expect("the staged guest agent");
+    let old = match std::env::var_os("NANOSB_OLD_AGENT") {
+        Some(p) => std::fs::read(p).expect("NANOSB_OLD_AGENT"),
+        None => b"not an agent\n".to_vec(),
+    };
+    assert_ne!(old, current);
+
+    sandbox.stop(false).expect("stop");
+    wait_for(&socket, &name, Duration::from_secs(60), "stopped", |s| {
+        s == Some(SandboxState::Stopped)
+    });
+    std::fs::write(&agent, &old).unwrap();
+    sandbox.start().expect("start");
+    assert!(
+        std::fs::read(&agent).unwrap() == current,
+        "the start kept the old guest agent"
+    );
+    check("after a start with an old agent");
+
+    std::fs::write(&agent, &old).unwrap();
+    sandbox.restart().expect("restart");
+    assert!(
+        std::fs::read(&agent).unwrap() == current,
+        "the restart kept the old guest agent"
+    );
+    check("after a restart with an old agent");
+}
+
+/// The real OpenCode image: started in a pane, it keeps its database in the
+/// sandbox's `state/` on the host. No credentials are needed for that.
+#[test]
+#[ignore = "pulls the OpenCode image; needs what the other tests here need"]
+fn opencode_keeps_its_database_in_the_sandboxs_state() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        cpus: Some(2),
+        memory_mb: Some(2048),
+        timeout_secs: Some(1800),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let db = mounted_state(&dir, "/home/developer/.local/share/opencode").join("opencode.db");
+    let cmd = pane_command(&dir, None).expect("pane command");
+    eprintln!("pane command: {cmd:?}");
+    let out = run_and_expect(&name, cmd, None, "opencode", |_| db.is_file());
+    eprintln!("opencode wrote {} bytes to its terminal", out.len());
+    let size = std::fs::metadata(&db).unwrap().len();
+    eprintln!("{}: {size} bytes", db.display());
+    assert!(size > 0);
+    let out = run_and_expect(
+        &name,
+        shell_command(),
+        Some(
+            "ps -o user,args 2>/dev/null | grep -i [o]pencode | head -3; ls -la ~/.local/share; \
+             ls -la /root/.local/share/opencode 2>&1 | tail -3; echo end-$((6*8))",
+        ),
+        "after opencode",
+        |seen| seen.contains("end-48"),
+    );
+    eprintln!("{out}");
+}
+
+/// The host folder mounted at `target` in the sandbox at `dir`.
+fn mounted_state(dir: &std::path::Path, target: &str) -> std::path::PathBuf {
+    let deploy: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("deploy.json")).unwrap()).unwrap();
+    let mounts: Vec<serde_json::Value> =
+        serde_json::from_str(deploy["extra_mounts_json"].as_str().unwrap()).unwrap();
+    let host = mounts
+        .iter()
+        .find(|m| m["target"] == target)
+        .unwrap_or_else(|| panic!("no mount at {target}: {mounts:?}"))["host_path"]
+        .as_str()
+        .unwrap();
+    let host = std::path::PathBuf::from(host);
+    assert!(host.starts_with(dir.join("state")), "{}", host.display());
+    host
 }
 
 /// Steps 6 and 7 for the running sandbox `name`; the app's own state lives

@@ -534,6 +534,11 @@ to the CLI's (`scripts/install.sh`), and neither writes the other's files:
   `NANOSB_DEPS_DIR` is set). A `NANOSB_RUNTIME_DIR` you set yourself to an existing absolute
   folder is used as is (the app installs nothing into it and Repair
   installation is off). A dev build without a bundle sets nothing.
+- **The guest agent follows the runtime.** Each sandbox has a copy of
+  `exec-agent` in its folder (`agent/`). Every start, restart, Recreate, Fork
+  and restore replaces it with the starting runtime's own before the VM boots
+  (`nanosb_host::deploy::refresh_exec_agent`), so sandboxes made by an earlier
+  version of the app start after an update.
 - **Own socket and lock.** The app's helper listens on
   `$NANOSB_HOME/desktop/helper.sock` (on Windows the named pipe for that
   path) and spawns under
@@ -3134,7 +3139,10 @@ the project, `/home/developer/<project>` (`new_agent::project_mount_point`:
 letters, digits, `.`, `_` and `-`, anything else becomes `-`, never a
 leading `.` or `-`, `project` when nothing is left), and makes it the
 sandbox's `workdir`; the terminal session starts there
-(`commands::pty::pane_request` sends it as the exec `cwd`). Claude never
+(`commands::pty::pane_request` sends it as the exec `cwd`, and asks for the
+sandbox's workload user, `developer`: an agent never runs as the guest's
+root, and its data lands in the home folders that the sandbox's `state/` is
+mounted into). Claude never
 keeps workspace trust for the home folder itself ("Yes lasts for this
 session only"), so with the project in its own folder the trust the sandbox
 is created with is kept: the agents' config (`config_gen`
@@ -4330,8 +4338,16 @@ sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
 
 ```bash
 NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
-  cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture
+  cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture --test-threads=1
 ```
+
+Two more tests in the file use sandboxes of their own:
+`a_pane_runs_as_the_workload_user_and_starts_bring_the_agent` (the pane is
+`developer` with its home, can create folders beside the mounted ones, and
+its state file is on the host; a start and a restart replace an older guest
+agent, given with `NANOSB_OLD_AGENT`), and
+`opencode_keeps_its_database_in_the_sandboxs_state` (pulls the OpenCode
+image; no credentials).
 
 It does not drive the WebView: Tauri's WebDriver has no macOS (WKWebView)
 driver, so the screen flows are covered by Playwright against a test-only IPC

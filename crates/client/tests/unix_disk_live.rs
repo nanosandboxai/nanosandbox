@@ -2,7 +2,10 @@
 //! the writable disk's fixed size enforces the disk quota, it survives a
 //! stop/start, and snapshot create / restore / fork carry it; the workload's
 //! exit code, a created user writing into a host share, rootfs patches and
-//! scripts work over the disk root.
+//! scripts work over the disk root; each verb runs with the identity v0.3.0
+//! gave it; the workload user's home and shares are its own, and every boot
+//! brings this runtime's guest agent (`NANOSB_OLD_AGENT`: an older one to
+//! start from).
 //!
 //!   cargo build --release -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
 //!   (macOS: codesign it with runtime/entitlements.plist)
@@ -235,6 +238,286 @@ fn exit_code_user_share_patches_and_scripts() {
         "written\nwritten\n",
         "the workload ran on both boots"
     );
+    sb.remove(true).unwrap();
+}
+
+/// `(uid, home)` a verb runs with in the guest, by verb.
+fn identities(sb: &nanosb_client::Sandbox, v030: bool) -> Vec<(&'static str, String)> {
+    use nanosb_client::protocol::{ExecDefaultRequest, ExecRequest, GuestEvent};
+    const ID: &str = "echo $(id -u) $HOME";
+    let mut out = Vec::new();
+    let (c, first, err) = sh(sb, ID);
+    assert_eq!(c, 0, "{err}");
+    out.push(("exec", first));
+    let mut req = ExecRequest::new("sh");
+    req.args = vec!["-c".into(), ID.into()];
+    // Ignored on macOS and Linux.
+    req.user = Some("nobody".into());
+    req.name = Some(sb.name().to_string());
+    out.push(("exec with user", sb.exec_with(req.clone()).unwrap().stdout));
+    out.push(("shell", sb.shell(ID).unwrap().stdout));
+    let mut streamed = String::new();
+    sb.exec_stream(req, |ev| {
+        if let GuestEvent::Stdout { data } = ev {
+            streamed.push_str(&data);
+        }
+    })
+    .unwrap();
+    out.push(("exec_stream", streamed));
+    let dflt = sb
+        .exec_default(ExecDefaultRequest {
+            name: Some(sb.name().to_string()),
+            args: vec!["-c".into(), ID.into()],
+            ..Default::default()
+        })
+        .unwrap();
+    out.push(("exec_default", dflt.stdout));
+    // Guest file operations: the owner of what they create.
+    sb.fs_write("/tmp/written", b"x").unwrap();
+    sb.fs_mkdir("/tmp/made/deep", true).unwrap();
+    let mut made = vec![("fs_write", "/tmp/written"), ("fs_mkdir", "/tmp/made")];
+    if !v030 {
+        // The v0.3.0 helper does not relay it.
+        sb.fs_write_stream("/tmp/streamed", b"xyz", 2).unwrap();
+        made.push(("fs_write_stream", "/tmp/streamed"));
+    }
+    for (verb, path) in made {
+        let (c, o, e) = sh(sb, &format!("stat -c %u {path}"));
+        assert_eq!(c, 0, "{verb}: {e}");
+        out.push((verb, o));
+    }
+    for (_, v) in &mut out {
+        *v = v.trim().to_string();
+    }
+    out
+}
+
+/// Who each verb runs as in the guest, with and without a spec `user` and
+/// `command`. These are v0.3.0's identities: the test passes against a v0.3.0
+/// helper as well (`NANOSB_IDENTITY_V030=1` leaves out what came later).
+#[test]
+#[ignore = "boots microVMs"]
+fn each_verb_runs_with_the_sandboxs_identity() {
+    use nanosb_client::protocol::{ExecRequest, GuestEvent};
+    let v030 = std::env::var_os("NANOSB_IDENTITY_V030").is_some();
+    let d = start_daemon("i");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let me = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&d.dir).unwrap().uid().to_string()
+    };
+    let cases = [
+        (
+            "user",
+            Some("developer"),
+            false,
+            me.as_str(),
+            "/home/developer",
+        ),
+        ("user-cmd", Some("developer"), true, "0", "/root"),
+        ("root", None, false, "0", "/root"),
+    ];
+    for (tag, user, command, uid, home) in cases {
+        let mut b = SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-id-{tag}-{pid}"));
+        if let Some(u) = user {
+            b = b.user(u).home("/home/developer");
+        }
+        if command {
+            b = b.command("sleep", &["3600"]);
+        }
+        let sb = client.create_with(b).expect("create");
+        for (verb, got) in identities(&sb, v030) {
+            eprintln!("{tag:9} {verb:16} {got}");
+            let want = match verb {
+                v if v.starts_with("fs_") => uid.to_string(),
+                // `sleep -c ...`: the configured command, not a shell.
+                "exec_default" if command => continue,
+                _ => format!("{uid} {home}"),
+            };
+            assert_eq!(got, want, "{tag}: {verb}");
+        }
+        if !v030 {
+            // The workload user on request, where exec is root's.
+            let mut req = ExecRequest::new("sh");
+            req.args = vec!["-c".into(), "echo $(id -u) $HOME".into()];
+            req.workload_user = true;
+            req.name = Some(sb.name().to_string());
+            let mut out = String::new();
+            sb.exec_stream(req.clone(), |ev| {
+                if let GuestEvent::Stdout { data } = ev {
+                    out.push_str(&data);
+                }
+            })
+            .unwrap();
+            let want = match user {
+                Some(_) => format!("{me} /home/developer"),
+                None => "0 /root".to_string(),
+            };
+            assert_eq!(out.trim(), want, "{tag}: workload_user exec_stream");
+            let buffered = sb.exec_with(req).unwrap().stdout;
+            assert_eq!(buffered.trim(), want, "{tag}: workload_user exec");
+        }
+        // A command can open its own streams again.
+        let (c, out, err) = sh(
+            &sb,
+            "echo again > /proc/self/fd/1; echo e > /proc/self/fd/2",
+        );
+        assert_eq!(
+            (c, out.as_str(), err.as_str()),
+            (0, "again\n", "e\n"),
+            "{tag}"
+        );
+        sb.remove(true).unwrap();
+    }
+}
+
+/// What a disk-mode boot does for the workload user's home and for shares a
+/// root session left files in, and that each boot brings this runtime's agent.
+#[test]
+#[ignore = "boots microVMs"]
+fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
+    use nanosb_client::protocol::{ExecRequest, GuestEvent};
+    let d = start_daemon("h");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let share = d.dir.join("share");
+    std::fs::create_dir_all(&share).unwrap();
+    let cfg = d.dir.join("app.conf");
+    std::fs::write(&cfg, "conf\n").unwrap();
+    let name = format!("udisk-home-{pid}");
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(&name)
+                .user("developer")
+                .home("/home/developer")
+                // The image ships this directory, owned by root.
+                .patch(RootfsPatch::Mkdir {
+                    path: "/home/developer/shipped-by-patch".into(),
+                    mode: None,
+                })
+                .mount(share.to_string_lossy(), "/home/developer/.local/share/app")
+                .mount(share.to_string_lossy(), "/opt/app/data")
+                .mount_file(
+                    cfg.to_string_lossy(),
+                    "/home/developer/.config/app/app.conf",
+                ),
+        )
+        .expect("create");
+    let ready = "set -e; id -un; cd ~; \
+        for d in .local .local/share .config .config/app; do stat -c '%U %n' $d; done; \
+        stat -c '%u %n' /opt /opt/app; \
+        mkdir -p .local/share/other .local/state/x .config/app/more; \
+        echo data > .local/share/app/file";
+    let (c, out, err) = sh(&sb, ready);
+    assert_eq!(c, 0, "{out}{err}");
+    let want = "developer\ndeveloper .local\ndeveloper .local/share\ndeveloper .config\n\
+        developer .config/app\n0 /opt\n0 /opt/app\n";
+    assert_eq!(out, want);
+    assert_eq!(
+        std::fs::read_to_string(share.join("file")).unwrap(),
+        "data\n"
+    );
+
+    // Root leaves private files in the share and takes a mount's parent, as
+    // sandboxes of the disk-boot pre-release have it.
+    let as_root = |sb: &nanosb_client::Sandbox, script: &str| {
+        // A sibling sandbox without a user, on the same share.
+        let (c, out, err) = sh(sb, script);
+        assert_eq!(c, 0, "{out}{err}");
+    };
+    let rooted = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(format!("udisk-root-{pid}"))
+                .mount(share.to_string_lossy(), "/s"),
+        )
+        .expect("create");
+    as_root(
+        &rooted,
+        "umask 077; mkdir -p /s/db/deep && echo secret > /s/db/deep/app.db && ln -s /etc/shadow /s/db/link",
+    );
+    rooted.remove(true).unwrap();
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+    // An agent of another version, as an update leaves it.
+    let staged = nanosb_client::sandbox_dir(&name)
+        .join("agent")
+        .join("exec-agent");
+    let current = std::fs::read(&staged).unwrap();
+    let old = std::env::var_os("NANOSB_OLD_AGENT")
+        .map(|p| std::fs::read(p).unwrap())
+        .unwrap_or_else(|| b"#!/bin/false\n".to_vec());
+    assert_ne!(current, old);
+    std::fs::write(&staged, &old).unwrap();
+    sb.start().unwrap();
+    assert!(
+        std::fs::read(&staged).unwrap() == current,
+        "start kept the old agent"
+    );
+    let (c, out, err) = sh(
+        &sb,
+        "cd ~/.local/share/app/db && cat deep/app.db && echo more >> deep/app.db && touch deep/new && stat -c %U deep",
+    );
+    assert_eq!((c, out.as_str()), (0, "secret\ndeveloper\n"), "{err}");
+
+    // A restart in place brings the agent as well.
+    std::fs::write(&staged, &old).unwrap();
+    sb.restart().unwrap();
+    assert!(
+        std::fs::read(&staged).unwrap() == current,
+        "restart kept the old agent"
+    );
+    let (c, out, _) = sh(&sb, "id -un");
+    assert_eq!((c, out.as_str()), (0, "developer\n"));
+
+    // So do a restore and a fork, whose snapshot carries no agent.
+    let snap = format!("udisk-home-snap-{pid}");
+    sb.snapshot_create(Some(&snap)).expect("snapshot");
+    for (verb, new) in [
+        ("restore", format!("udisk-home-r-{pid}")),
+        ("fork", format!("udisk-home-f-{pid}")),
+    ] {
+        match verb {
+            "restore" => sb.snapshot_restore(&snap, &new).unwrap(),
+            _ => sb.snapshot_fork(&snap, &new).unwrap(),
+        }
+        let mine = nanosb_client::sandbox_dir(&new)
+            .join("agent")
+            .join("exec-agent");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, &old).unwrap();
+        let copy = client.sandbox(&new);
+        copy.start().unwrap_or_else(|e| panic!("start {verb}: {e}"));
+        assert!(
+            std::fs::read(&mine).unwrap() == current,
+            "{verb} kept the old agent"
+        );
+        let mut req = ExecRequest::new("sh");
+        req.args = vec!["-c".into(), "id -un; tty; echo via > $(tty)".into()];
+        req.tty = true;
+        (req.cols, req.rows) = (80, 24);
+        req.name = Some(new.clone());
+        req.workload_user = true;
+        let mut out = String::new();
+        copy.exec_stream(req, |ev| {
+            if let GuestEvent::Stdout { data } = ev {
+                out.push_str(&data);
+            }
+        })
+        .unwrap();
+        assert!(
+            out.starts_with("developer\r\n") && out.contains("via"),
+            "{verb}: {out:?}"
+        );
+        copy.remove(true).unwrap();
+    }
+    sb.snapshot_remove(&snap).unwrap();
     sb.remove(true).unwrap();
 }
 
