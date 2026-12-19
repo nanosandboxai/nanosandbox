@@ -1492,6 +1492,7 @@ mod tests {
                 path: "/tmp/f".into(),
                 append: false,
                 mode: None,
+                workload_user: false,
             });
             relay_fs_write(&mut r, &mut w, &socket, "sb", req).unwrap();
         });

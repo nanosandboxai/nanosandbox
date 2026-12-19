@@ -70,10 +70,16 @@ ids, so what it creates is the user's and permissions are checked as for the
 user. On a directory root the init starts the agent as the user when it is the
 workload, and nothing can be asked back from it.
 
-`agent_identity` is for the host's own administration of the guest (live
-mounts, port relays and the isolated workspace's git on Windows). It never
-comes from a caller's request. Both flags are optional, omitted = `false`; a
-guest agent always matches the runtime that booted it.
+`FsMkdir` and `FsWriteStreamOpen` take the optional `workload_user` as well: the
+desktop's uploads set it, so the pane's agent can edit them in a Docker sandbox.
+
+`agent_identity` is for the host's own work in the guest, on Windows: live
+mounts, port relays, the isolated workspace's git, and the `su` an `exec` with
+an explicit `user` starts from. No caller can ask for it by itself. All these
+flags are optional, omitted = `false`.
+
+On a disk root, a request that is to run as the workload user fails when that
+user is not known; it never runs as root instead.
 
 v1 strings are JSON, so they can't carry arbitrary bytes:
 

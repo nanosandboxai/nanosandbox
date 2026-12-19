@@ -411,11 +411,24 @@ fn is_stream_end(ev: &GuestEvent) -> bool {
 pub struct Sandbox {
     client: SandboxClient,
     name: String,
+    files_as_user: bool,
 }
 
 impl Sandbox {
     fn bound(client: SandboxClient, name: String) -> Self {
-        Self { client, name }
+        Self {
+            client,
+            name,
+            files_as_user: false,
+        }
+    }
+
+    /// Make directories and streamed writes of this handle as the sandbox's
+    /// `user`, so that user can edit them, also where file calls are root's
+    /// (Docker, or a spec `command`). An older helper ignores it.
+    pub fn files_as_workload_user(mut self) -> Self {
+        self.files_as_user = true;
+        self
     }
 
     /// The sandbox name.
@@ -1111,6 +1124,7 @@ impl Sandbox {
             path: path.to_string(),
             append: false,
             mode: None,
+            workload_user: self.files_as_user,
         }))?;
         let chunk_size = chunk_size.max(1);
         let chunks: Vec<&[u8]> = data.chunks(chunk_size).collect();
@@ -1154,6 +1168,7 @@ impl Sandbox {
             path: path.to_string(),
             append: false,
             mode: None,
+            workload_user: self.files_as_user,
         }))?;
         let mut buf = vec![0u8; chunk_size.max(1)];
         let mut next = read_full(&mut reader, &mut buf)?;
@@ -1214,6 +1229,7 @@ impl Sandbox {
             path: path.to_string(),
             recursive,
             mode: None,
+            workload_user: self.files_as_user,
         }))
     }
 

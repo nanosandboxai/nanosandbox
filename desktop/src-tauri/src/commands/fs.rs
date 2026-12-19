@@ -347,6 +347,9 @@ pub fn run_upload(
     plan: &UploadPlan,
     on_progress: &mut dyn FnMut(&str, u64),
 ) -> Result<u64, ApiError> {
+    // The pane's agent must be able to edit what is uploaded, also in a Docker
+    // sandbox, where file requests are root's otherwise.
+    let sb = sb.clone().files_as_workload_user();
     for dir in &plan.dirs {
         sb.fs_mkdir(dir, true)?;
     }
@@ -749,5 +752,8 @@ mod tests {
         let reqs = h.requests();
         assert!(reqs[0].contains(r#""type":"fs_mkdir""#), "{reqs:?}");
         assert!(reqs[1].contains(r#""path":"/up/d/a.txt""#), "{reqs:?}");
+        for r in &reqs[..2] {
+            assert!(r.contains(r#""workload_user":true"#), "{reqs:?}");
+        }
     }
 }

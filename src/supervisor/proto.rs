@@ -478,7 +478,7 @@ fn handle(
             }
         }
         Request::FsMkdir(p) => {
-            let c = exec_client(ctx);
+            let c = exec_client(ctx).files_as_workload_user(p.workload_user);
             match c.fs_mkdir(&p.path, p.recursive, p.mode) {
                 Ok(()) => ack_ok(stream),
                 Err(e) => Err(send_agent_error(stream, e)),
@@ -1811,7 +1811,7 @@ fn fs_write_stream(
     ctx: &Ctx,
     spec: FsWriteStreamSpec,
 ) -> std::io::Result<()> {
-    let c = exec_client(ctx);
+    let c = exec_client(ctx).files_as_workload_user(spec.workload_user);
     if !c.is_available() {
         send_error(
             stream,
@@ -2618,6 +2618,7 @@ mod tests {
                     path: "/tmp/guest.bin".to_string(),
                     append: false,
                     mode: None,
+                    workload_user: false,
                 }),
             );
             assert!(matches!(

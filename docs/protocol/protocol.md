@@ -418,7 +418,7 @@ no `command` and no Docker; beside a `command`, with Docker, or without a spec
 `user` they run as root. `attach` is the workload's own console.
 `workload_user: true` (optional, for `exec` and `exec_stream`; additive, an
 older helper ignores it) asks for the spec `user` in every sandbox that has
-one. `user` is honoured by `exec` on Windows hosts only; elsewhere it is
+one; `fs_mkdir` and `fs_write_stream` take it too. `user` is honoured by `exec` on Windows hosts only; elsewhere it is
 ignored.
 
 **`ShellRequest`** — `{ name?, script, cwd?, env, user?, timeout_secs? }`.

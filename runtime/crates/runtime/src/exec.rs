@@ -449,6 +449,8 @@ pub struct ExecClient {
     protocol: ExecProtocol,
     /// Read/write timeout applied to every connection (None = unbounded).
     io_timeout: Option<Duration>,
+    /// Make directories and streamed files as the sandbox's workload user.
+    files_as_user: bool,
 }
 
 impl ExecClient {
@@ -463,7 +465,16 @@ impl ExecClient {
             socket: socket.into(),
             protocol,
             io_timeout: None,
+            files_as_user: false,
         }
+    }
+
+    /// Make directories ([`Self::fs_mkdir`]) and streamed files
+    /// ([`Self::fs_write_stream_open`]) as the sandbox's workload user, also
+    /// where file operations are root's (Docker, or a spec `command`).
+    pub fn files_as_workload_user(mut self, on: bool) -> Self {
+        self.files_as_user = on;
+        self
     }
 
     /// Choose which exec channel versions to offer.
@@ -1268,6 +1279,7 @@ impl ExecClient {
                 path: path.to_string(),
                 append,
                 mode,
+                workload_user: self.files_as_user,
             },
         )?)?;
         Ok(FsWriteStream { stream })
@@ -1331,6 +1343,7 @@ impl ExecClient {
             path: path.to_string(),
             recursive,
             mode,
+            workload_user: self.files_as_user,
         })?)
     }
 
