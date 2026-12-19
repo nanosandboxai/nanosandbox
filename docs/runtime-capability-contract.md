@@ -316,23 +316,38 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   link is followed and nothing is moved.
 - **Notices of a boot.** A mount that failed or an entry that was moved is in
   `state.json` `notices` (additive, strings), for as long as that run's state is
-  kept, and in `supervisor.log`. The CLI prints them (`run`, `restart`,
+  kept, and in `supervisor.log`. At most 20, each one plain line of at most 300
+  characters: guest text is cleaned before it is stored or shown, as are the VM's
+  last log lines in `failure` and the Docker status. The CLI prints them (`run`, `restart`,
   `describe`), the TUI and the desktop show them.
-- **Single-file mounts** (`MountSpec.file`, `agent_config`). virtio-fs shares
-  folders, so on macOS and Linux the supervisor's runtime gives the file a
-  folder of its own, rebuilt on every boot, and shares that: nothing beside the
-  file is in the guest. The file is a hard link, so changes show on both sides;
-  a file that the host replaces is picked up on the next boot. Where a link is
-  not possible (another disk, another user's file), a read-only mount gets a copy
-  as of the boot and a writable one fails the start with the reason. On Windows
-  the file's folder is shared, at `/.nanosb/mnt/<tag>`.
+- **Read-only mounts** (folders and single files) are read-only at the virtio-fs
+  device, on the host's side: root in the guest can remount the share, but not
+  write through it.
+- **Single-file mounts** (`MountSpec.file`, `agent_config`, and a plain mount
+  whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
+  folders, so on every platform the file gets a folder of its own
+  (`<bundle>/files`, for the user only), made on every boot and removed at stop:
+  nothing beside the file is in the guest. The file there is a hard link, so
+  changes show on both sides. **A file that the host replaces while the sandbox
+  runs, as most editors do when they save, is another file from then on:** the
+  guest keeps the old one until the next boot, and what it writes there is lost.
+  A file that cannot be hard-linked (another disk, another user's file) is
+  copied as of the boot when the mount is read-only, with a notice. When it is
+  writable, a mount with `file: true` fails the start and says why; a plain one
+  is left out, with a notice, and the start goes on.
+- **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
+  mounted folder or file itself, also on the host when that is a share. This is
+  the one case in which a boot does so, because the spec asks for it.
+- **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
+  Docker's `daemon.json`) is written before the mounts. A file mounted over one
+  of them is used as it is and never written.
 - **A workload that ends at once.** It may be over before the guest agent was
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
   root that could not be set up, a program that does not exist (126, 127). On a
-  disk root the guest reports that the workload ran; on a directory root exit
-  code 1 is ambiguous and counts as a failed start, as before.
+  disk root the guest reports that the workload ran. A directory root gives no
+  such sign, so there only exit code 0 counts.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

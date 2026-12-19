@@ -149,6 +149,98 @@ fn bind_ro_file_and_tmpfs_mounts() {
     sb.remove(true).unwrap();
 }
 
+/// A single file comes without its folder: nothing beside it is in the guest,
+/// changes show on both sides, and a root guest cannot write to a read-only
+/// one. Also after a restart, with the file replaced meanwhile.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn single_files_are_mounted_alone() {
+    let d = start_daemon("files");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let dir = d.dir.join("conf dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (f, text) in [
+        ("secret", "not shared\n"),
+        ("rw.conf", "rw\n"),
+        ("ro.conf", "ro\n"),
+        ("log", ""),
+    ] {
+        std::fs::write(dir.join(f), text).unwrap();
+    }
+    let at = |f: &str| dir.join(f).to_string_lossy().into_owned();
+    let mut spec = SandboxBuilder::new(image())
+        .name(format!("wfile-{}", std::process::id()))
+        .memory_mb(1024)
+        .mount_file(at("rw.conf"), "/etc/rw.conf")
+        .mount_file(at("ro.conf"), "/etc/ro.conf")
+        // Not marked as a file, as a Pod's mounts.
+        .mount(at("log"), "/var/termination-log")
+        .agent_config(".agent/settings.json", "{\"a\":1}")
+        .build();
+    spec.mounts[1].readonly = true;
+    let sb = client.create(spec).expect("create");
+    for boot in 1..=2 {
+        let (_, out, err) = sh(
+            &sb,
+            "cat /etc/rw.conf /etc/ro.conf /home/developer/.agent/settings.json; echo; \
+             ls -A /.nanosb/mnt/*; grep -r 'not shared' /.nanosb/mnt /etc 2>/dev/null; \
+             mount -o remount,rw /.nanosb/mnt/mount1; mount -o remount,rw,bind /etc/ro.conf; \
+             echo guest > /etc/ro.conf; echo guest > /.nanosb/mnt/mount1/ro.conf; \
+             echo guest >> /etc/rw.conf; echo ended > /var/termination-log",
+        );
+        assert!(
+            out.starts_with("rw\nro\n{\"a\":1}\n"),
+            "boot {boot}: {out}{err}"
+        );
+        assert!(
+            !out.contains("secret") && !out.contains("not shared"),
+            "{out}"
+        );
+        let host = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!(host("ro.conf"), "ro\n", "{err}");
+        assert_eq!(host("rw.conf"), "rw\nguest\n", "{err}");
+        assert_eq!(host("log"), "ended\n", "{err}");
+        sb.stop(false).unwrap();
+        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+        std::fs::write(dir.join("new"), "rw\n").unwrap();
+        std::fs::rename(dir.join("new"), dir.join("rw.conf")).unwrap();
+        sb.start().unwrap();
+    }
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
+        "rw\n"
+    );
+}
+
+/// A workload that ends at once has run, whatever its exit code; a program that
+/// does not exist has not.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn a_short_workload_is_a_finished_sandbox() {
+    let d = start_daemon("short");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let b = |tag: &str, cmd: &str, args: &[&str]| {
+        SandboxBuilder::new(image())
+            .name(format!("wshort-{tag}-{}", std::process::id()))
+            .memory_mb(1024)
+            .command(cmd, args)
+    };
+    for code in [0, 1, 7, 125] {
+        let sb = client
+            .create_with(b(&code.to_string(), "sh", &["-c", &format!("exit {code}")]))
+            .unwrap_or_else(|e| panic!("exit {code}: {e}"));
+        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+        assert_eq!(sb.info().unwrap().exit_code, Some(code));
+        sb.remove(true).unwrap();
+    }
+    let e = client
+        .create_with(b("none", "/no/such/program", &[]))
+        .expect_err("a program that does not exist");
+    assert!(e.to_string().contains("127"), "{e}");
+}
+
 #[test]
 #[ignore = "boots WHP microVMs"]
 fn dir_and_disk_image_volumes_persist_across_sandboxes() {
