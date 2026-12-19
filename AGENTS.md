@@ -275,6 +275,17 @@ nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
 macOS virtiofs hardening. The fork's `main` tracks upstream and has diverged from
 `nanosandbox` — never build from or push customizations to `main`.
 
+**Every change to libkrun MUST live in the fork (`nanosandboxai/libkrun`), never
+as a build-time patch of a vendored checkout and never only on a local machine.**
+We own the fork, so a libkrun change is a commit on it: develop on a fork feature
+branch off `nanosandbox`, push it, and (once verified on Linux/KVM and reviewed)
+merge to `nanosandbox` and bump `LIBKRUN_SHA` here. Record the branch/commit in
+[`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md). Do not
+add `.patch` files under `runtime/scripts/patches/` that re-implement a fork
+change, and do not edit `runtime/deps/**`. The only build-time edits allowed are
+the idempotent, regenerable overlays already documented (musl statx, libkrunfw
+netfilter) — new behavior goes in the fork.
+
 Before you touch the VM boot path, the guest init, vsock/console/networking FFI,
 or any pinned-libkrun feature, you MUST:
 

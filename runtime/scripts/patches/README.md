@@ -109,3 +109,17 @@ Set these in the VM's kernel cmdline (via `krun_set_exec` → `KRUN_INIT` env):
    virtiofs ioctl. No patch needed.
 4. **DHCP**: Already implemented via `KRUN_DHCP=1` + `do_dhcp()`. No patch
    needed for DHCP, but we add static IP as an alternative.
+
+## Network activity tap (`krun_set_net_audit_fd`)
+
+Not a build-time patch — it lives on the fork, like every other libkrun change.
+
+- Fork branch: `nanosandboxai/libkrun@feat/net-audit-tap`, commit `be8be87`,
+  based on the pinned `nanosandbox` tip `9fbc842`.
+- Adds `krun_set_net_audit_fd(ctx, fd)` and an off-path virtio-net frame tap
+  (`src/devices/src/virtio/net/audit.rs`); see the commit message.
+- **Status: prototype, macOS-verified only.** It is NOT merged into
+  `nanosandbox` and `LIBKRUN_SHA` is NOT bumped to it. Before adopting: verify
+  boot/exec on Linux/KVM, review, merge to `nanosandbox`, then bump
+  `LIBKRUN_SHA` here (host-capture plan, `docs/plans/2026-12-19-activity-monitoring-plan-2-host-capture.md`).
+- The host side gates on the CLI `net-audit` feature, off by default.
