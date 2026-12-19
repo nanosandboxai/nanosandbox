@@ -47,7 +47,7 @@
 //! regular files are read (no symlink, no FIFO), each at most
 //! [`MAX_FILE_BYTES`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as _};
 use std::path::{Path, PathBuf};
@@ -116,6 +116,9 @@ pub struct SessionList {
     /// The pane's agent can resume a conversation by id
     /// ([`crate::resume::can_resume_by_id`]); `false`: nothing is listed.
     pub supported: bool,
+    /// The newest are listed and older ones left out, for the bytes one read
+    /// may take: reading again adds more ([`ListCache::more`]).
+    pub partial: bool,
     /// The store could be read (`false`: [`Unreadable`]; nothing listed).
     pub readable: bool,
     /// A conversation can be deleted (`pane_session_delete`): the agent's
@@ -123,7 +126,7 @@ pub struct SessionList {
     pub can_delete: bool,
     /// Conversations the pane's running agent may be writing to: their
     /// files changed since its session opened (the newest when that time is
-    /// not known), and the one the pane is about to open. Never deleted
+    /// not known), the one it was started on, and the one the pane is about to open. Never deleted
     /// while it runs.
     pub in_use: Vec<String>,
 }
@@ -134,6 +137,7 @@ impl Default for SessionList {
             sessions: Vec::new(),
             current: None,
             unsaved: false,
+            partial: false,
             supported: false,
             readable: true,
             can_delete: false,
@@ -176,8 +180,6 @@ struct Query<'a> {
     every: bool,
     /// How much one listing reads ([`LIST_BUDGET`]); the lookups have none.
     budget: u64,
-    /// The most read of one conversation.
-    file_cap: u64,
     /// What an earlier listing of this store parsed.
     cache: Option<&'a RefCell<ListCache>>,
 }
@@ -203,7 +205,6 @@ const FULL: Query<'static> = Query {
     id: None,
     every: false,
     budget: LIST_BUDGET,
-    file_cap: MAX_FILE_BYTES,
     cache: None,
 };
 
@@ -214,8 +215,9 @@ const UNBOUNDED: Query<'static> = Query {
 };
 
 /// What tells whether a file changed since it was parsed: its inode (0
-/// where there is none), size and modification time; `None`: not there.
-type Stamp = Vec<Option<(u64, u64, SystemTime)>>;
+/// where there is none), size and modification time, and on Unix its change
+/// time, which a program can't set back; `None`: not there.
+type Stamp = Vec<Option<(u64, u64, SystemTime, (i64, i64))>>;
 
 fn stamp(paths: &[PathBuf]) -> Stamp {
     paths
@@ -223,10 +225,13 @@ fn stamp(paths: &[PathBuf]) -> Stamp {
         .map(|p| {
             let m = std::fs::symlink_metadata(p).ok()?;
             #[cfg(unix)]
-            let ino = std::os::unix::fs::MetadataExt::ino(&m);
+            let (ino, changed) = {
+                use std::os::unix::fs::MetadataExt;
+                (m.ino(), (m.ctime(), m.ctime_nsec()))
+            };
             #[cfg(not(unix))]
-            let ino = 0;
-            Some((ino, m.len(), m.modified().ok()?))
+            let (ino, changed) = (0, (0, 0));
+            Some((ino, m.len(), m.modified().ok()?, changed))
         })
         .collect()
 }
@@ -250,6 +255,16 @@ pub struct ListCache {
     rows: Option<(PathBuf, Stamp, Vec<Row>)>,
     /// How many files or databases were read (not taken from here).
     reads: usize,
+    /// The last listing left conversations out for its budget, and the next
+    /// one gets further (it learned of files it did not know).
+    more: bool,
+}
+
+impl ListCache {
+    /// Whether another listing would add conversations the last one left out.
+    pub fn more(&self) -> bool {
+        self.more
+    }
 }
 
 /// Each pane's [`ListCache`]. A pane's lock is held for its listing, so the
@@ -455,6 +470,7 @@ fn read_located(
     let cwd = workdir(sandbox_dir);
     if let Some(cache) = q.cache {
         let mut c = cache.borrow_mut();
+        c.more = false;
         if c.cwd != cwd {
             *c = ListCache {
                 cwd: cwd.clone(),
@@ -728,8 +744,7 @@ fn read_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
         return None;
     }
     let mut buf = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
+    Counted(std::fs::File::open(path).ok()?)
         .take(cap)
         .read_to_end(&mut buf)
         .ok()?;
@@ -744,7 +759,7 @@ fn jsonl(path: &Path) -> impl Iterator<Item = Value> {
         .flatten()
         .into_iter()
         .flat_map(|f| {
-            BufReader::new(f.take(MAX_FILE_BYTES))
+            BufReader::new(Counted(f).take(MAX_FILE_BYTES))
                 .split(b'\n')
                 .map_while(Result::ok)
         })
@@ -823,9 +838,25 @@ fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Pars
     collect_by(candidates, q, &|p| vec![p.to_path_buf()], parse)
 }
 
-/// What a file that turned out to be no conversation of this folder counts
-/// against the budget: only its start was read.
-const SKIP_COST: u64 = 64 * 1024;
+thread_local! {
+    /// The bytes of the stores this thread has read or copied.
+    static BYTES_READ: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count_read(n: u64) {
+    BYTES_READ.with(|b| b.set(b.get().wrapping_add(n)));
+}
+
+/// A reader that counts what it reads ([`BYTES_READ`]).
+struct Counted<R>(R);
+
+impl<R: std::io::Read> std::io::Read for Counted<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        count_read(n as u64);
+        Ok(n)
+    }
+}
 
 /// [`collect`] for candidates that consist of `files`: a file (or chat)
 /// whose [`Stamp`] the cache knows is not read again. Once the listing has
@@ -858,12 +889,13 @@ fn collect_by(
                 continue;
             }
             None => {
-                let parsed = parse(&path);
-                let size: u64 = at.iter().flatten().map(|f| f.1).sum();
-                spent += match parsed {
-                    Parsed::Skip => size.min(SKIP_COST),
-                    _ => size.min(q.file_cap),
+                let before = BYTES_READ.with(Cell::get);
+                let parsed = match parse(&path) {
+                    // Never listed, and the guest chose its length: not kept.
+                    Parsed::Session(s) if !valid_session_id(&s.id) => Parsed::Skip,
+                    p => p,
                 };
+                spent += BYTES_READ.with(Cell::get).wrapping_sub(before);
                 if let Some(c) = q.cache {
                     c.borrow_mut().reads += 1;
                 }
@@ -887,7 +919,9 @@ fn collect_by(
         }
     }
     if let Some(c) = q.cache {
-        c.borrow_mut().files = known;
+        let mut c = c.borrow_mut();
+        c.more = left_out && known.keys().any(|p| !c.files.contains_key(p));
+        c.files = known;
     }
     if out.is_empty() && (unknown > 0 || left_out) {
         Err(Unreadable)
@@ -908,7 +942,9 @@ fn cached_rows(db: &Path, q: Query<'_>, read: &dyn Fn(&Path) -> Rows) -> Rows {
         }
     }
     cache.borrow_mut().reads += 1;
-    let rows = read(db)?;
+    let mut rows = read(db)?;
+    // Never listed, and the guest chose their length: not kept.
+    rows.retain(|(s, _)| valid_session_id(&s.id));
     cache.borrow_mut().rows = Some((db.to_path_buf(), at, rows.clone()));
     Ok(rows)
 }
@@ -1370,9 +1406,9 @@ fn open_copy(db: &Path) -> Result<Option<DbCopy>, Unreadable> {
     }
     let dir = TempDir::new().ok_or(Unreadable)?;
     let copy = dir.0.join("store.db");
-    std::fs::copy(db, &copy).map_err(|_| Unreadable)?;
+    count_read(std::fs::copy(db, &copy).map_err(|_| Unreadable)?);
     if wal_len.is_some() {
-        std::fs::copy(&wal, dir.0.join("store.db-wal")).map_err(|_| Unreadable)?;
+        count_read(std::fs::copy(&wal, dir.0.join("store.db-wal")).map_err(|_| Unreadable)?);
     }
     // The copy is ours: opened read-write so SQLite can recover its WAL there.
     let conn = Connection::open_with_flags(
@@ -1638,10 +1674,6 @@ fn cursor(dir: &Path, q: Query<'_>) -> Located {
         .collect();
     chats.sort_by_key(|p| std::cmp::Reverse(updated(p)));
     // A chat's stamp is its database's: only a changed chat is copied again.
-    let q = Query {
-        file_cap: MAX_DB_BYTES,
-        ..q
-    };
     collect_by(chats, q, &|chat| db_files(&chat.join("store.db")), |chat| {
         let Some(id) = chat.file_name().and_then(|n| n.to_str()) else {
             return Parsed::Skip;

@@ -28,6 +28,11 @@ unsaved: boolean,
  */
 supported: boolean, 
 /**
+ * The newest are listed and older ones left out, for the bytes one read
+ * may take: reading again adds more ([`ListCache::more`]).
+ */
+partial: boolean, 
+/**
  * The store could be read (`false`: [`Unreadable`]; nothing listed).
  */
 readable: boolean, 
@@ -39,7 +44,7 @@ can_delete: boolean,
 /**
  * Conversations the pane's running agent may be writing to: their
  * files changed since its session opened (the newest when that time is
- * not known), and the one the pane is about to open. Never deleted
+ * not known), the one it was started on, and the one the pane is about to open. Never deleted
  * while it runs.
  */
 in_use: Array<string>, };

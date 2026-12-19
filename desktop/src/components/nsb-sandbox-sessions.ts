@@ -279,6 +279,7 @@ export class NsbSandboxSessions extends LitElement {
             this.reader.drop();
             this.list = list;
             this.failed = false;
+            if (list.partial) void this.load();
           }
           notify({ tone: "success", title: "Conversation deleted", detail: s.title, source: SOURCE });
         } catch (err) {

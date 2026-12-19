@@ -1089,8 +1089,11 @@ fn a_listing_over_its_budget_keeps_the_newest() {
             .collect()
     };
     assert_eq!(list(), ["c0", "c1"]);
+    assert!(cell.borrow().more());
     assert_eq!(list(), ["c0", "c1", "c2", "c3"]);
+    assert!(cell.borrow().more());
     assert_eq!(list().len(), 6);
+    assert!(!cell.borrow().more(), "nothing left out");
     // The newest hold no conversation: can't tell, not "none".
     let empty = r#"{"type":"assistant","message":{}}"#;
     for i in 0..3 {
@@ -1145,4 +1148,111 @@ fn measure_one_read() {
         );
         time("one changed", &mut || drop(cached("claude", d, &mut c)));
     }
+}
+
+/// Files that can't be made out are read every time: when they alone use up
+/// the budget, reading again would never end, so it is not asked for.
+#[test]
+fn a_listing_that_gets_no_further_asks_for_no_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let store = d.join("state/.codex/sessions");
+    let meta = r#"{"type":"session_meta","payload":{"cwd":"/home/developer"}}"#;
+    write(&store.join("rollout-9-x.jsonl"), meta);
+    write(&store.join("rollout-1-a.jsonl"), meta);
+    age(&store.join("rollout-1-a.jsonl"), 100);
+    let cell = RefCell::new(ListCache::default());
+    let q = Query {
+        budget: 1,
+        cache: Some(&cell),
+        ..FULL
+    };
+    assert!(codex(&d.join("state/.codex"), "/home/developer", q).is_err());
+    assert!(!cell.borrow().more());
+}
+
+/// The guest chooses ids and titles: an id resume can't take is never kept,
+/// whatever its length, and a title only at its listed length.
+#[test]
+fn the_cache_keeps_no_long_strings() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let long = "x".repeat(1024 * 1024);
+    let rollout = |id: &str| {
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/home/developer\"}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"{long}\"}}}}"
+        )
+    };
+    let store = d.join("state/.codex/sessions");
+    write(&store.join("rollout-1-a.jsonl"), &rollout("a"));
+    write(&store.join("rollout-2-b.jsonl"), &rollout(&long));
+    let mut c = ListCache::default();
+    assert_eq!(ids(&cached("codex", d, &mut c)), ["a"]);
+    assert_eq!(c.files.len(), 2);
+    for (_, parsed) in c.files.values() {
+        if let Parsed::Session(s) = parsed {
+            assert_eq!(s.id, "a");
+            assert!(
+                s.title.capacity() <= 4 * TITLE_CHARS + 16,
+                "{}",
+                s.title.capacity()
+            );
+        }
+    }
+    sqlite(
+        &d.join(".crush/crush.db"),
+        &format!(
+            "CREATE TABLE sessions (id TEXT, parent_session_id TEXT, title TEXT, message_count INTEGER, updated_at INTEGER);
+             INSERT INTO sessions VALUES ('a', NULL, '{long}', 1, 2), ('{long}', NULL, 'B', 1, 1);"
+        ),
+    );
+    let mut c = ListCache::default();
+    assert_eq!(ids(&cached("crush", d, &mut c)), ["a"]);
+    let rows = &c.rows.as_ref().unwrap().2;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].0.title.capacity() <= 4 * TITLE_CHARS + 16);
+}
+
+/// A skipped file costs what was read of it: Codex's other folders little,
+/// one whose single line is long all of it.
+#[test]
+fn a_skipped_file_counts_the_bytes_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let store = d.join("state/.codex/sessions");
+    let elsewhere = |pad: &str| {
+        format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"e\",\"cwd\":\"/elsewhere\",\"pad\":\"{pad}\"}}}}\n")
+    };
+    let long = "x".repeat(1024 * 1024);
+    let read = |text: &str| {
+        write(&store.join("rollout-1-e.jsonl"), text);
+        let before = BYTES_READ.with(Cell::get);
+        codex(&d.join("state/.codex"), "/home/developer", FULL).unwrap();
+        BYTES_READ.with(Cell::get) - before
+    };
+    assert!(read(&format!("{}{long}", elsewhere(""))) <= 64 * 1024);
+    assert!(read(&elsewhere(&long)) >= 1024 * 1024);
+}
+
+/// Rewritten with its size and modification time put back: still read again.
+#[cfg(unix)]
+#[test]
+fn a_file_with_its_time_put_back_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let p = d.join(CLAUDE_DIR).join("a.jsonl");
+    let chat = |t: &str| claude_line("user", &format!(r#""message":{{"content":"{t}"}}"#));
+    write(&p, &chat("one"));
+    age(&p, 100);
+    let at = std::fs::metadata(&p).unwrap().modified().unwrap();
+    let mut c = ListCache::default();
+    assert_eq!(cached("claude", d, &mut c)[0].title, "one");
+    write(&p, &chat("two"));
+    std::fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    assert_eq!(cached("claude", d, &mut c)[0].title, "two");
 }

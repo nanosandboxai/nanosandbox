@@ -28,7 +28,8 @@ export interface ConversationChoice {
  * agent ({@link SessionsReader}). Choosing fires
  * `nsb-conversation` (detail: {@link ConversationChoice}) and closes;
  * closing fires `close`. `stopped`: the pane's sandbox is not running
- * (Resume starts it), so no conversation is current. Titles are user
+ * (Resume starts it), so no conversation is current. `loading`: the pane
+ * starts, so with nothing saved the skeleton stays. Titles are user
  * text: shown, never logged.
  */
 export class NsbConversations extends LitElement {
@@ -36,6 +37,7 @@ export class NsbConversations extends LitElement {
     paneId: { type: Number },
     open: { type: Boolean },
     stopped: { type: Boolean },
+    loading: { type: Boolean },
     list: { state: true },
     error: { state: true }
   };
@@ -43,6 +45,8 @@ export class NsbConversations extends LitElement {
   paneId = -1;
   open = false;
   stopped = false;
+  /** The pane starts or attaches: nothing saved is no answer yet (the skeleton). */
+  loading = false;
   /** The answer of `pane_sessions` (null while it loads). */
   list: SessionList | null = null;
   /** Why the list could not be read. */
@@ -148,7 +152,8 @@ export class NsbConversations extends LitElement {
   private renderBody() {
     if (this.error !== null) return html`<p class="note" role="alert">Could not read the conversations: ${this.error}</p>`;
     const list = this.list;
-    if (list === null)
+    const opening = this.loading && list !== null && list.supported && list.readable && list.sessions.length === 0 && !list.unsaved;
+    if (list === null || opening)
       return html`<div aria-busy="true" aria-label="Loading conversations">
         ${[60, 45, 52].map((w) => html`<div class="sk"><nsb-skeleton style="width:${w}%"></nsb-skeleton><nsb-skeleton style="width:25%"></nsb-skeleton></div>`)}
       </div>`;

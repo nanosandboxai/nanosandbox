@@ -1191,6 +1191,7 @@ export class NsbPane extends LitElement {
             .paneId=${pane.id}
             .open=${this.conversationsOpen}
             .stopped=${isStopped(pane)}
+            .loading=${pane.status.kind === "Loading"}
             @close=${() => (this.conversationsOpen = false)}
             @nsb-conversation=${(e: CustomEvent<ConversationChoice>) => void this.onConversation(e.detail)}
           ></nsb-conversations>`
