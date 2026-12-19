@@ -60,9 +60,6 @@ use std::path::{Path, PathBuf};
 /// The resources' root inside the app's resource directory.
 pub const RESOURCE_SUBDIR: &str = "runtime";
 
-/// The app's runtime folders, relative to `$NANOSB_HOME`.
-pub const RUNTIME_ROOT: &str = "desktop/runtime";
-
 /// The completion record inside a version folder, written last.
 pub const COMPLETE_FILE: &str = "installed.json";
 
@@ -131,7 +128,8 @@ impl Layout {
 
 /// `$NANOSB_HOME/desktop/runtime`.
 pub fn runtime_root(nanosb_home: &Path) -> PathBuf {
-    nanosb_home.join(RUNTIME_ROOT)
+    // Part by part, so a Windows path shown to the user has no `/` in it.
+    nanosb_home.join("desktop").join("runtime")
 }
 
 /// `$NANOSB_HOME/desktop/runtime/<version>`.
