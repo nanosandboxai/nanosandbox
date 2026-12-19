@@ -12,6 +12,8 @@
 #   3. runs each in an alpine container (on Linux/aarch64 hosts it runs directly).
 #
 # Usage: scripts/guest-test.sh [extra test-binary args, e.g. a test name filter]
+# Tests of what root does in the guest need root: the container has it; run the
+# script itself as root on a Linux/aarch64 host, else they say SKIPPED.
 # Needs: rustup target aarch64-unknown-linux-musl; docker on non-Linux hosts.
 # Env:   GUEST_TEST_IMAGE (default alpine:latest), GUEST_TEST_KEEP=1 keeps the mirror.
 set -euo pipefail
@@ -71,7 +73,10 @@ for bin in $bins; do
   if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "aarch64" ]; then
     "$bin" "$@"
   else
-    docker run --rm --platform linux/arm64 -v "$(dirname "$bin")":/t:ro "$IMAGE" \
+    # As root, with the right to mount (in namespaces of the tests' own).
+    docker run --rm --platform linux/arm64 --cap-add SYS_ADMIN \
+      --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
+      -e NANOSB_REQUIRE_ROOT_TESTS=1 -v "$(dirname "$bin")":/t:ro "$IMAGE" \
       "/t/$(basename "$bin")" "$@"
   fi
 done

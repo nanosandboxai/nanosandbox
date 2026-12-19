@@ -395,9 +395,15 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
                 .name(&name)
                 .user("developer")
                 .home("/home/developer")
-                // The image ships this directory, owned by root.
+                // Patches are applied as root; what they make in the home is
+                // the user's all the same.
                 .patch(RootfsPatch::Mkdir {
-                    path: "/home/developer/shipped-by-patch".into(),
+                    path: "/home/developer/patched/dir".into(),
+                    mode: None,
+                })
+                .patch(RootfsPatch::Text {
+                    path: "/home/developer/patched/file".into(),
+                    content: "from a patch\n".into(),
                     mode: None,
                 })
                 .mount(share.to_string_lossy(), "/home/developer/.local/share/app")
@@ -409,46 +415,64 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
         )
         .expect("create");
     let ready = "set -e; id -un; cd ~; \
-        for d in .local .local/share .config .config/app; do stat -c '%U %n' $d; done; \
+        for d in . .local .local/share .config .config/app patched patched/dir patched/file; do stat -c '%U %n' $d; done; \
         stat -c '%u %n' /opt /opt/app; \
-        mkdir -p .local/share/other .local/state/x .config/app/more; \
+        mkdir -p .local/share/other .local/state/x .config/app/more patched/more; \
+        echo more >> patched/file; \
         echo data > .local/share/app/file";
     let (c, out, err) = sh(&sb, ready);
     assert_eq!(c, 0, "{out}{err}");
-    let want = "developer\ndeveloper .local\ndeveloper .local/share\ndeveloper .config\n\
-        developer .config/app\n0 /opt\n0 /opt/app\n";
+    let want = "developer\ndeveloper .\ndeveloper .local\ndeveloper .local/share\n\
+        developer .config\ndeveloper .config/app\ndeveloper patched\n\
+        developer patched/dir\ndeveloper patched/file\n0 /opt\n0 /opt/app\n";
     assert_eq!(out, want);
     assert_eq!(
         std::fs::read_to_string(share.join("file")).unwrap(),
         "data\n"
     );
 
-    // Root leaves private files in the share and takes a mount's parent, as
-    // sandboxes of the disk-boot pre-release have it.
-    let as_root = |sb: &nanosb_client::Sandbox, script: &str| {
-        // A sibling sandbox without a user, on the same share.
-        let (c, out, err) = sh(sb, script);
-        assert_eq!(c, 0, "{out}{err}");
-    };
+    // What is root's stays refused to the user, over every channel.
+    let (c, _, _) = sh(&sb, "cat /etc/shadow");
+    assert_ne!(c, 0, "the user reads /etc/shadow");
+    assert!(sb.fs_read("/etc/shadow").is_err());
+    assert!(sb.fs_write("/etc/passwd", b"x").is_err());
+    assert!(sb.fs_mkdir("/etc/made", true).is_err());
+
+    // The user leads the mount's folder to /etc: the mount keeps its folder
+    // busy, but not the one above.
+    let (c, _, err) = sh(
+        &sb,
+        "cd ~ && mv .local .moved && ln -s /etc .local && ls .local/passwd",
+    );
+    assert_eq!(c, 0, "{err}");
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+
+    // A share of the sandbox's own `state/`, as agent sandboxes have, and
+    // root's private files in it and in the user's own folder, as sandboxes of
+    // the disk-boot pre-release left them.
+    let dir = nanosb_client::sandbox_dir(&name);
+    let state = dir.join("state").join("app");
+    std::fs::create_dir_all(&state).unwrap();
+    add_extra_mount(&dir, &state, "/home/developer/.app");
     let rooted = client
         .create_with(
             SandboxBuilder::new(image())
                 .memory_mb(512)
                 .name(format!("udisk-root-{pid}"))
-                .mount(share.to_string_lossy(), "/s"),
+                .mount(share.to_string_lossy(), "/share")
+                .mount(state.to_string_lossy(), "/state"),
         )
         .expect("create");
-    as_root(
+    let (c, out, err) = sh(
         &rooted,
-        "umask 077; mkdir -p /s/db/deep && echo secret > /s/db/deep/app.db && ln -s /etc/shadow /s/db/link",
+        "umask 077; for s in /share /state; do mkdir -p $s/db/deep; echo secret > $s/db/deep/app.db; \
+         ln -s /etc/shadow $s/db/link; done",
     );
+    assert_eq!(c, 0, "{out}{err}");
     rooted.remove(true).unwrap();
-    sb.stop(false).unwrap();
-    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
     // An agent of another version, as an update leaves it.
-    let staged = nanosb_client::sandbox_dir(&name)
-        .join("agent")
-        .join("exec-agent");
+    let staged = dir.join("agent").join("exec-agent");
     let current = std::fs::read(&staged).unwrap();
     let old = std::env::var_os("NANOSB_OLD_AGENT")
         .map(|p| std::fs::read(p).unwrap())
@@ -460,11 +484,31 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
         std::fs::read(&staged).unwrap() == current,
         "start kept the old agent"
     );
+    // The planted link is gone, nothing was made behind it, and the mount is
+    // where it belongs.
     let (c, out, err) = sh(
         &sb,
-        "cd ~/.local/share/app/db && cat deep/app.db && echo more >> deep/app.db && touch deep/new && stat -c %U deep",
+        "cd ~ && test ! -L .local && stat -c '%U %n' .local .local/share && cat .local/share/app/file; \
+         ls -d /etc/share /etc/share/app 2>/dev/null; stat -c '%u %n' /etc /etc/shadow /etc/passwd",
     );
-    assert_eq!((c, out.as_str()), (0, "secret\ndeveloper\n"), "{err}");
+    let want =
+        "developer .local\ndeveloper .local/share\ndata\n0 /etc\n0 /etc/shadow\n0 /etc/passwd\n";
+    assert_eq!((c, out.as_str()), (0, want), "{err}");
+    // Root's files in the state folder are the user's now, the target of the
+    // link there is not.
+    let (c, out, err) = sh(
+        &sb,
+        "cd ~/.app/db && cat deep/app.db && echo more >> deep/app.db && touch deep/new && stat -c %U deep; \
+         stat -c '%u %U' /etc/shadow",
+    );
+    assert_eq!(
+        (c, out.as_str()),
+        (0, "secret\ndeveloper\n0 root\n"),
+        "{err}"
+    );
+    // The user's own folder is not walked: root's files there stay root's.
+    let (c, _, _) = sh(&sb, "cat ~/.local/share/app/db/deep/app.db");
+    assert_ne!(c, 0, "a user mount was given away");
 
     // A restart in place brings the agent as well.
     std::fs::write(&staged, &old).unwrap();
@@ -519,6 +563,113 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
     }
     sb.snapshot_remove(&snap).unwrap();
     sb.remove(true).unwrap();
+}
+
+/// Add a share to a stopped sandbox's stored spec, as the host layer does for
+/// an agent's folders.
+fn add_extra_mount(dir: &std::path::Path, host: &std::path::Path, target: &str) {
+    let file = dir.join("deploy.json");
+    let mut spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let mut mounts: Vec<serde_json::Value> =
+        serde_json::from_str(spec["extra_mounts_json"].as_str().unwrap()).unwrap();
+    mounts.push(serde_json::json!({
+        "tag": "nanosb-0", "host_path": host, "target": target, "readonly": false,
+    }));
+    spec["extra_mounts_json"] = serde_json::to_string(&mounts).unwrap().into();
+    std::fs::write(&file, spec.to_string()).unwrap();
+}
+
+/// A command without a `cwd` starts in the working directory as it is mounted,
+/// not in the folder under the mount. The home, made by a patch and not named
+/// in the spec, is the user's.
+#[test]
+#[ignore = "boots microVMs"]
+fn the_working_directory_is_the_mounted_one() {
+    let d = start_daemon("w");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let project = d.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("marker"), "here\n").unwrap();
+    for (tag, command) in [("exec", false), ("cmd", true)] {
+        let mut b = SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-wd-{tag}-{}", std::process::id()))
+            .user("developer")
+            .workdir("/home/developer/project")
+            .mount(project.to_string_lossy(), "/home/developer/project")
+            .patch(RootfsPatch::Mkdir {
+                path: "/home/developer/patched".into(),
+                mode: None,
+            });
+        if command {
+            b = b.command("sh", &["-c", "cat marker > from-workload; sleep 3600"]);
+        }
+        let sb = client.create_with(b).expect("create");
+        let (c, out, err) = sh(&sb, "pwd; cat marker; stat -c %U /home/developer");
+        assert_eq!(
+            (c, out.as_str()),
+            (0, "/home/developer/project\nhere\ndeveloper\n"),
+            "{tag}: {err}"
+        );
+        if command {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !project.join("from-workload").is_file() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let seen = std::fs::read_to_string(project.join("from-workload")).unwrap();
+            assert_eq!(seen, "here\n", "the workload's directory");
+        }
+        sb.remove(true).unwrap();
+    }
+}
+
+/// Boot time with a project of `NANOSB_BOOT_FILES` files mounted writable.
+/// Prints the seconds from the start to an answering terminal.
+#[test]
+#[ignore = "boots microVMs and writes many files"]
+fn boot_time_with_a_large_project() {
+    let Some(count) = std::env::var("NANOSB_BOOT_FILES")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+    else {
+        eprintln!("NANOSB_BOOT_FILES not set; skipping");
+        return;
+    };
+    let d = start_daemon("b");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let project = d.dir.join("project");
+    for i in 0..count {
+        let dir = project.join(format!("d{}/s{}", i / 10_000, i / 100 % 100));
+        if i % 100 == 0 {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        std::fs::File::create(dir.join(i.to_string())).unwrap();
+    }
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(1024)
+                .name(format!("udisk-big-{}", std::process::id()))
+                .user("developer")
+                .home("/home/developer"),
+        )
+        .expect("create");
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+    let dir = nanosb_client::sandbox_dir(sb.name());
+    add_extra_mount(&dir, &project, "/home/developer/project");
+    for run in 1..=2 {
+        let t = Instant::now();
+        let started = sb.start();
+        eprintln!(
+            "start {run} with {count} files: {:.1} s {started:?}",
+            t.elapsed().as_secs_f64()
+        );
+        sb.stop(true).ok();
+        sb.wait_until_stopped(Duration::from_secs(60)).ok();
+    }
+    sb.remove(true).ok();
 }
 
 /// The exec agent's own unit tests, run in a disk-mode guest:
