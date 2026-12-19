@@ -1,6 +1,7 @@
 // Pure helpers for workspace panes (no DOM, no IPC).
 import type { Pane } from "./ipc/bindings/Pane";
 import type { PaneStatus } from "./ipc/bindings/PaneStatus";
+import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import type { StartupStep } from "./ipc/bindings/StartupStep";
 
 /**
@@ -97,6 +98,16 @@ export function isAttaching(status: PaneStatus): boolean {
 export function canFollowLogs(status: PaneStatus): boolean {
   if (status.kind === "Stopped" || status.kind === "Stopping") return false;
   return status.kind !== "Loading" || isAttaching(status);
+}
+
+/**
+ * Whether the pane shows its sandbox as paused: its row (the core's state)
+ * says so, over a terminal that is live, attaching or dropped. A stop, a
+ * restart or a start under way, and a stopped or failed one, show as such.
+ */
+export function showsPaused(pane: Pick<Pane, "status" | "startup">, row: Pick<SandboxRow, "state"> | null): boolean {
+  if (row?.state !== "paused" && row?.state !== "resuming") return false;
+  return !createFailed(pane) && (pane.status.kind === "Connected" || pane.status.kind === "Exited" || pane.status.kind === "Error" || isAttaching(pane.status));
 }
 
 /** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */

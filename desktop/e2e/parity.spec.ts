@@ -18,6 +18,17 @@ async function sketch(page: Page, id: string, file: string, section?: string): P
   await page.locator(".screen.on .win").screenshot({ path: `design/parity/${file}` });
 }
 
+/** The states the core would send for these sandboxes. */
+async function setStates(page: Page, states: Record<string, string>, overdue = false): Promise<void> {
+  await page.locator("nsb-shell").evaluate(
+    (el, o) => {
+      const shell = el as HTMLElement & { sandboxes: { name: string }[] };
+      shell.sandboxes = shell.sandboxes.map((r) => (o.states[r.name] ? { ...r, state: o.states[r.name], overdue: o.overdue } : r));
+    },
+    { states, overdue }
+  );
+}
+
 /** Variant A's window `n` (0: default, 1: hover on the controls + project menu open), frame removed. */
 async function toolbarSketch(page: Page, n: number, file: string): Promise<void> {
   await page.goto("/design/sketches/toolbar-variants.html");
@@ -372,6 +383,19 @@ test.describe("parity", () => {
     await pane.locator(".loading .head").waitFor();
     await page.waitForTimeout(1200);
     await pane.screenshot({ path: "design/parity/pane-stopping-app.png" });
+  });
+
+  test("parity_pane_paused_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws");
+    const ws = page.locator("nsb-workspace");
+    const pane = ws.locator('nsb-pane[aria-label^="claude"]');
+    await pane.locator(".xterm").waitFor();
+    await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
+    await setStates(page, { "claude-a3f9c1": "paused" });
+    await pane.locator(".paused .head").waitFor();
+    await page.waitForTimeout(600);
+    await pane.screenshot({ path: "design/parity/pane-paused-app.png" });
   });
 
   test("parity_pane_stopped_app", async ({ page }) => {
@@ -793,7 +817,7 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/skills-catalogs-app.png" });
   });
 
-  // A row action in flight (sketch 2a): Restart pressed and held.
+  // The table's states (sketch 2a), with Restart pressed and held on one row.
   test("parity_sb_busy_sketch", async ({ page }) => {
     await sketch(page, "sb-busy", "sb-busy-sketch.png");
   });
@@ -803,6 +827,7 @@ test.describe("parity", () => {
     const view = page.locator("nsb-sandboxes");
     await view.getByRole("row", { name: /pg-test/ }).waitFor();
     await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => (el.selected = null));
+    await setStates(page, { "codex-7be210": "stopping", "web-preview": "paused", "pg-test": "pausing" });
     await page.evaluate(() => (window.__NSB_HOLD_ACTIONS__ = true));
     await view.getByRole("button", { name: "Restart opencode-91aa4e" }).click();
     await view.getByRole("button", { name: "Restarting opencode-91aa4e" }).waitFor();
@@ -891,6 +916,12 @@ test.describe("parity", () => {
     await page.mouse.move(0, 0);
     await page.waitForTimeout(600);
     await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-starting-app.png" });
+    // Stopping, past its grace: every action off but Kill.
+    await setStates(page, { "codex-7be210": "stopping" }, true);
+    await page.locator("nsb-sandboxes").evaluate((el) => ((el as HTMLElementTagNameMap["nsb-sandboxes"]).selected = "codex-7be210"));
+    await page.locator("nsb-sandbox-drawer h3", { hasText: "codex-7be210" }).waitFor();
+    await page.waitForTimeout(600);
+    await page.locator("nsb-sandbox-drawer").screenshot({ path: "design/parity/sb-dr-stopping-app.png" });
     const long = "opencode-91aa4e-feature-branch";
     await page.locator("nsb-shell").evaluate((el, n) => {
       const shell = el as HTMLElement & { sandboxes: { name: string }[] };

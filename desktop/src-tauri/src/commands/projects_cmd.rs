@@ -365,6 +365,10 @@ pub fn destroy(app: &AppHandle, ids: &[u32]) -> Result<CommandOutcome, ApiError>
     let ptys = app.state::<super::pty::PtyPanes>();
     // Like `/kill`, `/destroy` only stops: the sandboxes' records stay
     // (Remove and `/gc` forget them).
+    let killer = super::sandboxes::ShownKiller {
+        app,
+        killer: &killer,
+    };
     let out = destroy_with(&ws, ids, &killer, |id| {
         ptys.close(id);
     });

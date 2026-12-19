@@ -2642,10 +2642,13 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
         let ws = app.state::<Workspace>();
         let name = ws.sandbox_of(id)?;
         // Its panes show Stopping meanwhile (this one goes with the kill).
-        let ((sandbox, teardown), mut others) =
-            super::sandboxes::requested_stop(&app, &name, ws.has_clone(id), || {
-                ws.kill_pane(id, &killer)
-            })?;
+        let ((sandbox, teardown), mut others) = super::sandboxes::requested_stop(
+            &app,
+            &name,
+            ws.has_clone(id),
+            crate::activity::Activity::Stop,
+            || ws.kill_pane(id, &killer),
+        )?;
         others.retain(|(pane, _)| *pane != id);
         super::sandboxes::settle_in_background(&app, &sandbox, others);
         if killer.forced() {

@@ -25,6 +25,7 @@ export class NsbDrawerFiles extends LitElement {
   static properties = {
     sandbox: {},
     capabilities: { attribute: false },
+    blocked: { attribute: false },
     path: { state: true },
     entries: { state: true },
     preview: { state: true },
@@ -36,6 +37,8 @@ export class NsbDrawerFiles extends LitElement {
   sandbox = "";
   /** The runtime's capabilities: Upload needs `fs_write_relay`. */
   capabilities: string[] = [];
+  /** Why the guest can't be asked now (paused, stopping), if it can't: nothing is read or sent meanwhile. */
+  blocked: string | null = null;
   path = FILES_START;
   entries: FsEntryDto[] = [];
   preview: FsPreview | null = null;
@@ -129,7 +132,7 @@ export class NsbDrawerFiles extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load(this.path);
+    if (!this.blocked) void this.load(this.path);
     void this.listen();
   }
 
@@ -142,7 +145,14 @@ export class NsbDrawerFiles extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("sandbox") && changed.get("sandbox") !== undefined && this.isConnected) {
       this.upload = null;
-      void this.load(FILES_START);
+      this.path = FILES_START;
+      this.entries = [];
+      this.preview = null;
+      this.error = null;
+      if (!this.blocked) void this.load(FILES_START);
+    } else if (changed.has("blocked") && changed.get("blocked") && !this.blocked && this.isConnected) {
+      // It runs again: read what is shown.
+      if (!this.preview) void this.load(this.path);
     }
   }
 
@@ -187,6 +197,7 @@ export class NsbDrawerFiles extends LitElement {
 
   /** List `path` (and close any preview). */
   async load(path: string): Promise<void> {
+    if (this.blocked) return;
     const gen = ++this.loadGen;
     try {
       const entries = await fsList(this.sandbox, path);
@@ -201,6 +212,7 @@ export class NsbDrawerFiles extends LitElement {
   }
 
   private async open(entry: FsEntryDto): Promise<void> {
+    if (this.blocked) return;
     if (entry.kind === "dir") {
       await this.load(entry.path);
       return;
@@ -214,7 +226,7 @@ export class NsbDrawerFiles extends LitElement {
 
   /** Upload host paths into the current directory. */
   async uploadPaths(paths: string[]): Promise<void> {
-    const blocked = uploadBlocked(this.capabilities);
+    const blocked = this.blocked ?? uploadBlocked(this.capabilities);
     if (blocked) {
       notify({ tone: "warning", title: "Upload unavailable", detail: blocked, source: "drawer-files" });
       return;
@@ -287,15 +299,20 @@ export class NsbDrawerFiles extends LitElement {
         <span class="r"
           ><button
             class="btn"
-            ?disabled=${uploadBlocked(this.capabilities) !== null}
-            title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${this.path} (or drop them here)`}
+            ?disabled=${(this.blocked ?? uploadBlocked(this.capabilities)) !== null}
+            title=${this.blocked ?? uploadBlocked(this.capabilities) ?? `Upload host files into ${this.path} (or drop them here)`}
             @click=${() => void this.pick()}
           >
             Upload
           </button></span
         >
       </div>
-      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing} ${this.renderUpload()} ${this.renderBody()}
+      ${this.blocked
+        ? html`<div class="note blocked" role="status">${this.blocked}.</div>`
+        : this.error
+          ? html`<div class="notice" role="alert">${this.error}</div>`
+          : nothing}
+      ${this.renderUpload()} ${this.blocked && this.entries.length === 0 ? nothing : this.renderBody()}
       ${this.dragging ? html`<div class="drop">Drop to upload into ${this.path}</div>` : nothing}
     `;
   }

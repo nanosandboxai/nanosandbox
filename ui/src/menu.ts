@@ -16,6 +16,8 @@ export interface MenuItem {
   /** Destructive (red). */
   danger?: boolean;
   disabled?: boolean;
+  /** Tooltip: why the item is disabled. */
+  title?: string;
 }
 export type MenuEntry = MenuItem | { separator: true } | { heading: string };
 
@@ -224,6 +226,7 @@ export class NsbMenu extends LitElement {
       class="option ${i === this.active ? "active" : ""} ${e.danger ? "danger" : ""}"
       role="menuitem"
       aria-disabled=${e.disabled ? "true" : nothing}
+      title=${e.title ?? nothing}
       @mousemove=${() => !e.disabled && i !== this.active && (this.active = i)}
       @click=${() => this.activate(i)}
     >

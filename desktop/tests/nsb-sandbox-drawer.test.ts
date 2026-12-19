@@ -186,6 +186,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     agent: "claude",
     model: "opus-4",
     state: "running",
+    overdue: false,
     exit_code: null,
     ports: [],
     project: null,

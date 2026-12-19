@@ -61,6 +61,7 @@ function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow>
     agent: null,
     model: null,
     state,
+    overdue: false,
     exit_code: null,
     ports: [],
     project: null,
@@ -178,8 +179,10 @@ describe("nsb-sandboxes", () => {
     el.applyPatch({ upserted: [row("old", "starting")], removed: [] });
     await el.updateComplete;
     const btn = (label: string) => el.shadowRoot!.querySelector<HTMLButtonElement>(`.rowact button[aria-label="${label}"]`)!;
+    // The core's state, not the click, drives the buttons: a starting one can be killed.
     expect(btn("Open terminal old").disabled).toBe(false);
-    expect(btn("Kill old").disabled).toBe(true);
+    expect(btn("Kill old").disabled).toBe(false);
+    expect(btn("Kill old").getAttribute("aria-busy")).toBeNull();
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
     btn("Open terminal old").click();
@@ -292,6 +295,7 @@ describe("nsb-sandboxes", () => {
     expect([kill?.open, kill?.heading]).toEqual([false, "Kill a?"]);
     expect([...(kill?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Kill"]);
 
+    await vi.waitFor(() => expect(buttons()[0]?.disabled).toBe(false));
     // Open terminal opens the terminal (the shell attaches a pane).
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));

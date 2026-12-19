@@ -4,7 +4,12 @@ import type { SandboxRowState } from "./SandboxRowState";
 /**
  * One sandbox as the Sandboxes view renders it.
  */
-export type SandboxRow = { name: string, image: string, agent: string | null, model: string | null, state: SandboxRowState, exit_code: number | null, 
+export type SandboxRow = { name: string, image: string, agent: string | null, model: string | null, state: SandboxRowState, 
+/**
+ * `Stopping` or `Restarting` for longer than its grace
+ * ([`crate::activity::OVERDUE`]): Kill is offered again.
+ */
+overdue: boolean, exit_code: number | null, 
 /**
  * `host->guest/proto` strings. The list protocol does not carry published
  * ports, so this is empty until it does.

@@ -429,9 +429,10 @@ test("a_failed_restart_shows_the_failure_not_live", async ({ page }) => {
   expect(states).not.toContain("Live");
 });
 
-// Stop while the sandbox restarts: the stop takes over (Stopping, then
-// Stopped), never Failed, and the terminal is not reattached.
-test("stop_during_a_restart_ends_stopped", async ({ page }) => {
+// While the sandbox restarts nothing else can be asked of it (the core's
+// state, the same as the table's): Stop and Kill are off and say why, in the
+// panel and the pane, until it runs again.
+test("a_restarting_sandbox_takes_no_stop_until_it_runs", async ({ page }) => {
   await page.addInitScript(() => {
     window.__NSB_SLOW_RESTART__ = true;
   });
@@ -439,22 +440,20 @@ test("stop_during_a_restart_ends_stopped", async ({ page }) => {
   const ws = page.locator("nsb-workspace");
   const pane = ws.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane.locator(".xterm")).toBeVisible();
-  // Its terminal has attached (pty_open goes back to Attaching terminal first, as the core does).
   await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
-  const seen = await recordStates(page, "claude");
   const drawer = ws.locator("nsb-ws-drawer");
-  await drawer.getByRole("button", { name: /^More actions for / }).click();
+  const more = drawer.getByRole("button", { name: /^More actions for / });
+  await more.click();
   await page.getByRole("menuitem", { name: "Restart" }).click();
   await expect(pane.locator(".ph .chip.state").first()).toHaveText("Restarting");
-  await drawer.getByRole("button", { name: /^More actions for / }).click();
-  await page.getByRole("menuitem", { name: "Stop" }).click();
-  await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
-  await expect(pane.locator(".startup .head")).toHaveText("Stopped");
-  await page.waitForTimeout(3_000); // past the slow reboot: nothing reattaches
-  await expect(pane.locator(".startup .head")).toHaveText("Stopped");
-  const text = await pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
-  expect(text).not.toContain("[reconnecting…]");
-  const states = await seen();
-  expect(states).not.toContain("Failed");
-  expect(states).toEqual(expect.arrayContaining(["Restarting", "Stopping", "Stopped"]));
+  await more.click();
+  for (const name of ["Restart", "Stop", "Kill"]) {
+    const item = page.getByRole("menuitem", { name, exact: true });
+    await expect(item).toHaveAttribute("aria-disabled", "true");
+    await expect(item).toHaveAttribute("title", "claude-a3f9c1 is restarting");
+  }
+  await page.keyboard.press("Escape");
+  await pane.getByRole("button", { name: "More", exact: true }).click();
+  await expect(pane.getByRole("menuitem", { name: "Kill" })).toBeDisabled();
+  await expect(pane.getByRole("menuitem", { name: "Kill" })).toBeEnabled({ timeout: 10_000 });
 });

@@ -26,6 +26,11 @@ export function stateTone(state: SandboxRow["state"]): StatusTone {
       return "ok";
     case "starting":
     case "paused":
+    case "pausing":
+    case "resuming":
+    case "stopping":
+    case "restarting":
+    case "removing":
       return "warn";
     case "error":
       return "error";
@@ -58,7 +63,7 @@ const spinner = (slot?: string) => html`<nsb-progress slot=${slot ?? nothing} ci
 
 /** A labelled header button (the filled primary, or Show log / Stop). */
 function labelled(b: HeaderButton, o: HeaderOptions, filled: boolean, busy: boolean) {
-  const pressed = b.kind === "action" && o.inflight === b.action;
+  const pressed = b.busy === true || (b.kind === "action" && o.inflight === b.action);
   const run = () => (b.kind === "open" ? o.onOpen() : b.kind === "showlog" ? o.onShowLog() : b.action && o.onAction(b.action));
   return html`<nsb-button
     class=${filled ? "primary" : "second"}
@@ -73,11 +78,11 @@ function labelled(b: HeaderButton, o: HeaderOptions, filled: boolean, busy: bool
 
 /** An icon button of the state (Restart, Stop): the spinner and its in-flight name while pressed. */
 function iconAction(b: HeaderButton, o: HeaderOptions, busy: boolean) {
-  const pressed = o.inflight === b.action;
+  const pressed = b.busy === true || o.inflight === b.action;
   const label = pressed ? `${b.doing} ${o.row.name}` : `${b.label} ${o.row.name}`;
   return html`<nsb-icon-button
     class="ia"
-    label=${b.disabled ?? label}
+    label=${pressed ? label : (b.disabled ?? label)}
     aria-busy=${pressed ? "true" : nothing}
     ?disabled=${b.disabled !== null || busy}
     @click=${() => b.action && o.onAction(b.action)}
@@ -87,7 +92,7 @@ function iconAction(b: HeaderButton, o: HeaderOptions, busy: boolean) {
 
 function menuEntries(o: HeaderOptions): MenuEntry[] {
   return drawerMenu(o.row, o.capabilities, o.canRecreate).map((e) =>
-    "separator" in e ? e : { value: e.value, label: e.label, icon: kitIcon(e.icon), danger: e.danger }
+    "separator" in e ? e : { value: e.value, label: e.label, icon: kitIcon(e.icon), danger: e.danger, disabled: e.disabled, title: e.title }
   );
 }
 
@@ -96,14 +101,15 @@ function menuEntries(o: HeaderOptions): MenuEntry[] {
  * (one line, ellipsis, full name as tooltip), then right-aligned the
  * state's primary button, its icon buttons, ••• and the close ×; line 2
  * is only the status line. While an action runs its button shows the
- * spinner and the others are disabled; Open terminal and the × never are
- * (a Start answers only once the sandbox runs; its pane follows the boot).
+ * spinner and the others are disabled, from the click (`inflight`) and then
+ * for as long as the core's state says so (`headerPlan`); the × never is.
  */
 export function renderHeader(o: HeaderOptions) {
   const { row } = o;
   const plan = headerPlan(row, o.capabilities);
   const busy = o.inflight !== null || o.menuBusy;
-  const menuSpin = o.menuBusy || o.inflight === "remove";
+  const off = plan.busy ?? null;
+  const menuSpin = o.menuBusy || o.inflight === "remove" || row.state === "removing";
 
   return html`<header class="hd">
     <div class="l1">
@@ -114,7 +120,7 @@ export function renderHeader(o: HeaderOptions) {
         ${plan.secondary ? labelled(plan.secondary, o, false, busy) : nothing}
         ${plan.icons.map((b) => iconAction(b, o, busy))}
         <nsb-menu class="more" label="Actions for ${row.name}" align="end" .items=${menuEntries(o)} @select=${(e: CustomEvent<{ value: string }>) => o.onMenu(e.detail.value as MenuAction)}>
-          <nsb-icon-button slot="trigger" label="More actions" kbd=${moreKey()} aria-busy=${menuSpin ? "true" : nothing} ?disabled=${busy}
+          <nsb-icon-button slot="trigger" label=${off ?? "More actions"} kbd=${off ? "" : moreKey()} aria-busy=${menuSpin ? "true" : nothing} ?disabled=${busy || off !== null}
             >${menuSpin ? spinner() : barIcon("more")}</nsb-icon-button
           >
         </nsb-menu>

@@ -4,7 +4,10 @@
 //!
 //! The frontend reports which view is visible and whether the window is
 //! focused ([`Watchers::set_visibility`]); the poll interval follows
-//! ([`poll_interval`]). While the runtime is unavailable the watcher idles; it
+//! ([`poll_interval`]), and is short while an action the app asked for is
+//! under way ([`BUSY_INTERVAL`]). What the frontend gets is the runtime's
+//! list with those actions laid over it ([`crate::activity`]): an action
+//! publishes its row at once ([`Watchers::publish`]), without a list. While the runtime is unavailable the watcher idles; it
 //! resumes by itself once [`RuntimeMonitor`] reports a compatible helper again.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +18,7 @@ use std::time::{Duration, Instant};
 use nanosb_protocol::{SandboxInfo, SandboxState};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::activity::{Activities, Activity};
 use crate::dto::{
     label_keys, MetricsEvent, SandboxRow, SandboxRowState, SandboxesPatch, METRICS_EVENT,
     SANDBOXES_EVENT,
@@ -29,6 +33,9 @@ pub const METRICS_CALL_TIMEOUT: Duration = Duration::from_millis(1000);
 pub const FAST_INTERVAL: Duration = Duration::from_millis(1000);
 /// Poll period otherwise (keeps the status-bar count and rows fresh).
 pub const SLOW_INTERVAL: Duration = Duration::from_millis(5000);
+
+/// Poll period while an action is under way (its end shows soon).
+pub const BUSY_INTERVAL: Duration = Duration::from_millis(300);
 
 /// How often to poll given what the user is looking at.
 pub fn poll_interval(sandboxes_visible: bool, window_focused: bool) -> Duration {
@@ -51,10 +58,13 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
         model: label(label_keys::MODEL),
         state: match info.state {
             SandboxState::Starting => SandboxRowState::Starting,
+            // Absent from an older helper: never paused, as it reports.
+            SandboxState::Running if info.paused => SandboxRowState::Paused,
             SandboxState::Running => SandboxRowState::Running,
             SandboxState::Stopped => SandboxRowState::Stopped,
             SandboxState::Error => SandboxRowState::Error,
         },
+        overdue: false,
         exit_code: info.exit_code,
         ports: Vec::new(),
         project: label(label_keys::PROJECT),
@@ -108,7 +118,11 @@ pub fn diff(prev: &[SandboxRow], next: &[SandboxRow]) -> SandboxesPatch {
 struct State {
     sandboxes_visible: bool,
     focused: bool,
-    /// Last list the frontend knows about (baseline for [`diff`]).
+    /// The runtime's last list, without the app's own actions.
+    listed: Vec<SandboxRow>,
+    /// What the app is doing to its sandboxes.
+    activities: Activities,
+    /// The rows the frontend has (baseline for [`diff`]).
     prev: Vec<SandboxRow>,
     /// Names whose metrics the visible rows want.
     metrics: Vec<String>,
@@ -120,11 +134,41 @@ struct State {
     metrics_cursor: usize,
 }
 
+impl State {
+    /// `listed` as the app shows it.
+    fn shown(&self, now: Instant) -> Vec<SandboxRow> {
+        self.listed
+            .iter()
+            .map(|r| self.activities.show(r, now))
+            .collect()
+    }
+
+    fn interval(&self) -> Duration {
+        let usual = poll_interval(self.sandboxes_visible, self.focused);
+        if self.activities.awaited(Instant::now()) {
+            usual.min(BUSY_INTERVAL)
+        } else {
+            usual
+        }
+    }
+
+    /// Adopt what `listed` shows now; the change for the frontend.
+    fn step(&mut self) -> SandboxesPatch {
+        let next = self.shown(Instant::now());
+        let patch = diff(&self.prev, &next);
+        self.prev = next;
+        patch
+    }
+}
+
 /// Shared watcher state (Tauri-managed). One instance, one thread.
 #[derive(Default)]
 pub struct Watchers {
     state: Mutex<State>,
     wake: Condvar,
+    /// Held from working out a patch to its emit, so patches reach the
+    /// frontend in the order they were made.
+    emitting: Mutex<()>,
 }
 
 impl Watchers {
@@ -168,9 +212,79 @@ impl Watchers {
         self.lock().metrics.clone()
     }
 
-    /// Record `rows` as what the frontend has now (after `sandboxes_list`).
-    pub fn set_baseline(&self, rows: Vec<SandboxRow>) {
-        self.lock().prev = rows;
+    /// The activities' generation, read before a list is asked for.
+    pub fn generation(&self) -> u64 {
+        self.lock().activities.generation()
+    }
+
+    /// `rows` were just listed (the list began at `generation`) for the
+    /// frontend (`sandboxes_list`): what it gets, now the patches' baseline.
+    pub fn set_baseline(&self, rows: Vec<SandboxRow>, generation: u64) -> Vec<SandboxRow> {
+        let mut s = self.lock();
+        let now = Instant::now();
+        s.activities.settle(&rows, generation, now);
+        s.listed = rows;
+        s.prev = s.shown(now);
+        s.prev.clone()
+    }
+
+    /// `name` as the app shows it, from the last list.
+    pub fn shown(&self, name: &str) -> Option<SandboxRow> {
+        let s = self.lock();
+        let row = s.listed.iter().find(|r| r.name == name)?;
+        Some(s.activities.show(row, Instant::now()))
+    }
+
+    /// [`Activities::begin`]; the caller then [`Watchers::publish`]es it.
+    pub fn begin(&self, name: &str, what: Activity, alive: bool) -> Result<u64, ApiError> {
+        self.lock()
+            .activities
+            .begin(name, what, alive, Instant::now())
+    }
+
+    /// [`Activities::stop_sent`].
+    pub fn stop_sent(&self, name: &str, run: Option<u64>) {
+        self.lock().activities.stop_sent(name, run, Instant::now());
+    }
+
+    /// [`Activities::end`]; lists again at once.
+    pub fn end(&self, name: &str, id: u64, took: bool, run: Option<u64>) {
+        self.lock()
+            .activities
+            .end(name, id, took, run, Instant::now());
+        self.nudge();
+    }
+
+    /// [`Activities::follow`].
+    pub fn follow(&self, name: &str, what: Activity) -> u64 {
+        self.lock().activities.follow(name, what, Instant::now())
+    }
+
+    /// [`Activities::stop_asked_since`].
+    pub fn stop_asked_since(&self, name: &str, generation: u64) -> bool {
+        self.lock().activities.stop_asked_since(name, generation)
+    }
+
+    /// `rows`, just listed, as the app shows them.
+    pub fn overlay(&self, rows: &[SandboxRow]) -> Vec<SandboxRow> {
+        let s = self.lock();
+        let now = Instant::now();
+        rows.iter().map(|r| s.activities.show(r, now)).collect()
+    }
+
+    /// Tell the frontend what changed without a new list (an action began
+    /// or was refused).
+    pub fn publish(&self, emit_patch: &dyn Fn(&SandboxesPatch)) {
+        let _order = self.emitting.lock().unwrap_or_else(|p| p.into_inner());
+        let patch = self.lock().step();
+        if !patch.is_empty() {
+            emit_patch(&patch);
+        }
+    }
+
+    /// [`Watchers::publish`] to the app's WebView.
+    pub fn publish_to(&self, app: &AppHandle) {
+        self.publish(&|p| emit(app, SANDBOXES_EVENT, p));
     }
 
     /// Ask for a poll as soon as possible (after an action).
@@ -182,18 +296,19 @@ impl Watchers {
         self.wake.notify_all();
     }
 
-    /// Diff `next` against the baseline, adopt it, return the patch.
-    pub fn advance(&self, next: Vec<SandboxRow>) -> SandboxesPatch {
+    /// Adopt the runtime's list `next` (begun at `generation`); the change
+    /// for the frontend.
+    pub fn advance(&self, next: Vec<SandboxRow>, generation: u64) -> SandboxesPatch {
         let mut s = self.lock();
-        let patch = diff(&s.prev, &next);
-        s.prev = next;
-        patch
+        s.activities.settle(&next, generation, Instant::now());
+        s.listed = next;
+        s.step()
     }
 
     /// Block until the next list poll is due (interval elapsed or poked).
     fn wait_next(&self) {
         let mut s = self.lock();
-        let interval = poll_interval(s.sandboxes_visible, s.focused);
+        let interval = s.interval();
         if !s.poke {
             let (g, _) = self
                 .wake
@@ -216,6 +331,13 @@ impl Watchers {
             s = g;
         }
         s.metrics_poke = false;
+    }
+
+    /// Whether `name` can be sampled: not one known to be paused, stopping
+    /// or not running (its metrics may wait for its guest).
+    fn sampled(&self, name: &str) -> bool {
+        self.shown(name)
+            .is_none_or(|r| r.state == SandboxRowState::Running)
     }
 
     /// The next names to sample, rotating from where the last tick stopped.
@@ -340,12 +462,17 @@ fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&
     let Some(source) = factory() else {
         return;
     };
+    let generation = watchers.generation();
     // A failed list leaves the baseline alone; the next tick retries.
-    if let Ok(rows) = source.list() {
-        let patch = watchers.advance(rows);
-        if !patch.is_empty() {
-            emit_patch(&patch);
-        }
+    let Ok(rows) = source.list() else {
+        // An overdue stop still shows.
+        watchers.publish(emit_patch);
+        return;
+    };
+    let _order = watchers.emitting.lock().unwrap_or_else(|p| p.into_inner());
+    let patch = watchers.advance(rows, generation);
+    if !patch.is_empty() {
+        emit_patch(&patch);
     }
 }
 
@@ -387,6 +514,9 @@ fn metrics_tick(
             break;
         }
         done += 1;
+        if !watchers.sampled(name) {
+            continue;
+        }
         // The sandbox may have stopped since the list; skip it quietly.
         if let Ok(event) = source.metrics(name) {
             emit_metrics(&event);
@@ -414,6 +544,7 @@ mod tests {
             detached: false,
             ephemeral: false,
             labels: HashMap::new(),
+            paused: false,
         }
     }
 
@@ -484,9 +615,62 @@ mod tests {
     fn advance_adopts_the_new_baseline() {
         let w = Watchers::default();
         let a = rows(&[("a", SandboxState::Running)]);
-        assert_eq!(w.advance(a.clone()).upserted.len(), 1);
-        assert!(w.advance(a).is_empty());
-        assert_eq!(w.advance(Vec::new()).removed, vec!["a".to_string()]);
+        assert_eq!(w.advance(a.clone(), 0).upserted.len(), 1);
+        assert!(w.advance(a, 0).is_empty());
+        assert_eq!(w.advance(Vec::new(), 0).removed, vec!["a".to_string()]);
+    }
+
+    /// A paused VM reads `running` with `paused: true`; an older helper has
+    /// no such field and its row stays running.
+    #[test]
+    fn paused_comes_from_the_additive_field() {
+        let mut i = info("a", SandboxState::Running);
+        assert_eq!(row_from_info(&i).state, SandboxRowState::Running);
+        i.paused = true;
+        assert_eq!(row_from_info(&i).state, SandboxRowState::Paused);
+        i.state = SandboxState::Stopped;
+        assert_eq!(row_from_info(&i).state, SandboxRowState::Stopped);
+        let old: SandboxInfo =
+            serde_json::from_str(r#"{"name":"a","state":"running","image":"i","labels":{}}"#)
+                .unwrap();
+        assert_eq!(row_from_info(&old).state, SandboxRowState::Running);
+    }
+
+    /// An action shows at once, without a list; lists come faster until its
+    /// end shows; `sandboxes_list` answers with the same state.
+    #[test]
+    fn an_action_is_published_before_any_list() {
+        let w = Watchers::default();
+        let running = rows(&[("a", SandboxState::Running)]);
+        w.set_baseline(running.clone(), w.generation());
+        let seen = Mutex::new(Vec::new());
+        let emit = |p: &SandboxesPatch| {
+            seen.lock()
+                .unwrap()
+                .extend(p.upserted.iter().map(|r| r.state));
+        };
+        let id = w.begin("a", Activity::Stop, true).unwrap();
+        w.publish(&emit);
+        assert_eq!(*seen.lock().unwrap(), vec![SandboxRowState::Stopping]);
+        assert!(!w.sampled("a"), "no metrics of a stopping sandbox");
+        assert_eq!(w.lock().interval(), BUSY_INTERVAL);
+        w.end("a", id, true, None);
+        // The ack: still running, nothing new to tell.
+        assert!(w.advance(running.clone(), w.generation()).is_empty());
+        let again = w.set_baseline(running.clone(), w.generation());
+        assert_eq!(again[0].state, SandboxRowState::Stopping);
+        let stopped = rows(&[("a", SandboxState::Stopped)]);
+        let p = w.advance(stopped, w.generation());
+        assert_eq!(p.upserted[0].state, SandboxRowState::Stopped);
+        assert_eq!(w.lock().interval(), SLOW_INTERVAL);
+
+        // Refused: the real state is back without a list.
+        w.set_baseline(running, w.generation());
+        let id = w.begin("a", Activity::Stop, true).unwrap();
+        w.publish(&emit);
+        w.end("a", id, false, None);
+        w.publish(&emit);
+        assert_eq!(seen.lock().unwrap().last(), Some(&SandboxRowState::Running));
     }
 
     #[test]

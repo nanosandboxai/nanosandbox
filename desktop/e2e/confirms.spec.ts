@@ -101,8 +101,8 @@ test("workspace_kill_confirms_in_the_kit_dialog", async ({ page }) => {
 
 // The user's case: Start pressed on a stopped row; the core's Restart answers
 // only once the sandbox runs, so while it boots the row reads Starting with
-// the action still in flight. Open terminal stays on (the other buttons are
-// off) and opens the pane, which follows the boot.
+// the action still in flight. The state decides, not the click: Open terminal
+// and Kill are on, and Open terminal opens the pane, which follows the boot.
 test("open_terminal_stays_on_while_a_start_is_in_flight", async ({ page }) => {
   await page.addInitScript(() => {
     window.__NSB_BOOT_WHILE_HELD__ = true;
@@ -115,7 +115,7 @@ test("open_terminal_stays_on_while_a_start_is_in_flight", async ({ page }) => {
   await expect(row.locator(".st")).toContainText("Starting");
   const open = row.getByRole("button", { name: "Open terminal opencode-91aa4e" });
   await expect(open).toBeEnabled();
-  await expect(row.getByRole("button", { name: "Kill opencode-91aa4e" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "Kill opencode-91aa4e" })).toBeEnabled();
   await open.click();
   const pane = page.getByRole("region", { name: /^opencode/ });
   await expect(pane.locator(".st.now")).toContainText("Checking resources");
@@ -141,5 +141,9 @@ test("sandbox_row_restart_shows_a_spinner_until_it_settles", async ({ page }) =>
   await expect(goose.getByRole("button", { name: "Open terminal goose-c41d08" })).toBeEnabled();
   await expect(goose.getByRole("button", { name: "Kill goose-c41d08" })).toBeEnabled();
   await page.evaluate(() => (window.__NSB_HOLD_ACTIONS__ = false));
-  await expect(view.getByRole("button", { name: "Restart opencode-91aa4e" })).toBeEnabled();
+  // Answered: it starts, then runs; the row's state has taken over from the click.
+  const row = view.locator("tr", { hasText: "opencode-91aa4e" });
+  await expect(busy).toHaveCount(0);
+  await expect(row.locator(".st")).toHaveText("running");
+  await expect(row.getByRole("button", { name: "Pause opencode-91aa4e" })).toBeEnabled();
 });

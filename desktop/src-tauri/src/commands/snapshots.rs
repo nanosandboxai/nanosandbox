@@ -11,7 +11,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use ts_rs::TS;
 
-use super::sandboxes::{blocking, connect, require_cap};
+use super::sandboxes::{blocking, connect, refuse_paused, require_cap};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::watchers::Watchers;
 
@@ -198,6 +198,8 @@ pub async fn snapshot_list(app: AppHandle, sandbox: String) -> Result<Vec<Snapsh
 pub async fn snapshot_create(app: AppHandle, sandbox: String) -> Result<SnapshotRow, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
+        // Its guest could not write out what it holds in memory first.
+        refuse_paused(&client, &sandbox, "snapshot it")?;
         create(&client, &status.capabilities, &sandbox)
     })
     .await
@@ -241,6 +243,7 @@ pub async fn snapshot_fork(
 pub async fn sandbox_fork(app: AppHandle, sandbox: String) -> Result<String, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
+        refuse_paused(&client, &sandbox, "fork it")?;
         let snap = create(&client, &status.capabilities, &sandbox)?;
         let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snap.id, &name)?;
@@ -322,6 +325,7 @@ mod tests {
             detached: false,
             ephemeral: false,
             labels: Default::default(),
+            paused: false,
         })
     }
 

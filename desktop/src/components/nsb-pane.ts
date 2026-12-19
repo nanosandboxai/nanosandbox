@@ -8,7 +8,9 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart } from "../ipc/client";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
+import { busyReason } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
@@ -27,6 +29,7 @@ import {
   paneStatusText,
   pullPercent,
   shortId,
+  showsPaused,
   showsStartup,
   showsStateView,
   stateHeadline,
@@ -88,6 +91,7 @@ export class NsbPane extends LitElement {
 
   static properties = {
     pane: { attribute: false },
+    row: { attribute: false },
     focused: { type: Boolean, reflect: true },
     zoomed: { type: Boolean, reflect: true },
     // In the Tabs layout the tab names the pane, so its header doesn't repeat it.
@@ -108,6 +112,8 @@ export class NsbPane extends LitElement {
   };
 
   pane: Pane | null = null;
+  /** The pane's sandbox as the core shows it (the Sandboxes row); null when it is not listed. */
+  row: SandboxRow | null = null;
   focused = false;
   zoomed = false;
   /** Shown under a tab (Tabs layout): the header leaves the name to the tab. */
@@ -123,6 +129,8 @@ export class NsbPane extends LitElement {
    * once the new sandbox attaches.
    */
   private recreating = false;
+  /** Its sandbox was paused when last seen. */
+  private wasPaused = false;
   /** Show log: the boot log under the start-up steps is expanded. */
   logOpen = false;
   /** The boot log's last lines (null: not read yet), or why it could not be read. */
@@ -604,6 +612,11 @@ export class NsbPane extends LitElement {
       if (pane) this.setAttribute("aria-label", `${pane.display_name ?? pane.agent ?? pane.sandbox} ${shortId(pane)}`);
       else this.removeAttribute("aria-label");
     }
+    if (changed.has("row") && pane && this.row?.state === "running" && this.wasPaused) {
+      // Resumed: a terminal that could not open while it was paused opens now.
+      this.wasPaused = false;
+      if (pane.status.kind === "Error" || pane.status.kind === "Exited") void this.reconnect();
+    } else if (this.row?.state === "paused") this.wasPaused = true;
     if (changed.has("pane") && this.recreating && pane && canOpenTerminal(pane.status)) {
       this.recreating = false;
       // The sandbox runs again: its agent starts over on an empty terminal.
@@ -700,6 +713,22 @@ export class NsbPane extends LitElement {
     }
   }
 
+  /** Resume the paused sandbox; its terminal goes on where it was. */
+  private async resume(): Promise<void> {
+    const pane = this.pane;
+    if (!pane || this.busy) return;
+    this.menuOpen = false;
+    this.busy = true;
+    try {
+      await sandboxAction(pane.sandbox, "resume");
+      this.focusFromView();
+    } catch (err) {
+      notifyError(`Could not resume ${pane.sandbox}`, err, { source: "pane" });
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private askRecreateConfirm(): void {
     const name = this.pane?.display_name ?? this.pane?.sandbox ?? "";
     this.confirm = {
@@ -769,6 +798,11 @@ export class NsbPane extends LitElement {
         action: canStart(pane) ? { label: "Start", run: () => void this.start() } : undefined,
         source: "pane"
       });
+      return Promise.resolve();
+    }
+    if (this.row?.state === "paused") {
+      const name = this.pane?.sandbox ?? "";
+      notify({ tone: "info", title: `${name} is paused`, detail: "Resume it to use its terminal.", action: { label: "Resume", run: () => void this.resume() }, source: "pane" });
       return Promise.resolve();
     }
     if (this.headless) return this.logView?.restart() ?? Promise.resolve();
@@ -863,6 +897,11 @@ export class NsbPane extends LitElement {
   sendText(text: string): void {
     // A headless pane is read-only.
     if (this.headless) return;
+    if (this.pane && showsPaused(this.pane, this.row)) {
+      // Says so, with Resume; nothing is sent.
+      void this.reconnect();
+      return;
+    }
     this.terminal?.sendText(`${text}\r`);
   }
 
@@ -914,6 +953,12 @@ export class NsbPane extends LitElement {
     const stopped = pane !== null && isStopped(pane);
     // Not while a stop or restart is under way (it reattaches by itself).
     const settling = pane !== null && (pane.status.kind === "Stopping" || isRestarting(pane.status));
+    const paused = pane !== null && showsPaused(pane, this.row);
+    // While the app stops or restarts it, until that takes too long. (A
+    // stopped pane's Kill only closes it.)
+    const name = pane?.sandbox ?? "";
+    const acting = (this.row ? busyReason(this.row) : null) ?? (settling ? `${name} is ${pane.status.kind === "Stopping" ? "stopping" : "restarting"}` : null);
+    const noKill = this.row?.overdue ? null : acting;
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
       ${stopped
@@ -922,6 +967,8 @@ export class NsbPane extends LitElement {
           : nothing
         : failed || settling
           ? nothing
+          : paused
+            ? html`<button role="menuitem" ?disabled=${this.busy || this.row?.state === "resuming"} @click=${() => void this.resume()}>${barIcon("play")}Resume</button>`
           : html`<button role="menuitem" @click=${() => {
                 this.menuOpen = false;
                 void this.reconnect();
@@ -931,12 +978,17 @@ export class NsbPane extends LitElement {
                     <button role="menuitem" @click=${() => this.openConversations()}>${barIcon("chat")}Conversations</button>`
                 : nothing}`}
       <button role="menuitem" @click=${() => void this.copyOutput()}>${barIcon("copy")}Copy output</button>
-      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>
+      <button role="menuitem" class="danger" ?disabled=${noKill !== null} title=${noKill ?? nothing} @click=${() => this.act("kill")}>${barIcon("x")}Kill</button>
     </div>`;
   }
 
   private renderChips(pane: Pane) {
     const headless = pane.mode === "Headless";
+    if (showsPaused(pane, this.row))
+      return html`${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
+        ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
+        ${headless ? html`<span class="chip">headless</span>` : nothing}
+        <span class="chip state" title="The sandbox is paused">${this.row?.state === "resuming" ? "Resuming" : "Paused"}</span>`;
     // Short state words only; the detail is in the body and the chip's tooltip.
     if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status)))
       return html`<span class="chip state" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`;
@@ -1121,7 +1173,22 @@ export class NsbPane extends LitElement {
     this.terminal?.focusTerminal();
   }
 
+  /** The sandbox is paused: what that means and Resume, over the terminal (which takes no keys meanwhile). */
+  private renderPaused(pane: Pane) {
+    const resuming = this.busy || this.row?.state === "resuming";
+    return html`<div class="loading centred paused" role="status">
+      <div class="steps startup bare">
+        <div class="head" role="heading" aria-level="3">Paused</div>
+        <div class="msg plain">The ${pane.agent ? "agent" : "sandbox"} is on hold and goes on where it was when you resume it.</div>
+        <div class="foot">
+          <nsb-button class="resume" variant="filled" size="sm" ?loading=${resuming} @click=${() => void this.resume()}>${kitIcon("play", "icon")}${resuming ? "Resuming" : "Resume"}</nsb-button>
+        </div>
+      </div>
+    </div>`;
+  }
+
   private renderSteps(pane: Pane) {
+    if (showsPaused(pane, this.row)) return this.renderPaused(pane);
     if (inTransition(pane.status)) return this.renderTransition(pane);
     if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
     // Connected, the open not answered yet (an agent pane): the steps it has, as they are.
@@ -1147,11 +1214,12 @@ export class NsbPane extends LitElement {
     const pane = this.pane;
     if (!pane) return nothing;
     const loading = pane.status.kind === "Loading";
+    const paused = showsPaused(pane, this.row);
     return html`
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
         ${this.tabbed
           ? nothing
-          : html`<span class="dot ${pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
+          : html`<span class="dot ${paused ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
               <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)}
@@ -1170,7 +1238,8 @@ export class NsbPane extends LitElement {
           : html`<nsb-terminal
           .sandbox=${pane.sandbox}
           .paneId=${pane.id}
-          .active=${canOpenTerminal(pane.status) && !createFailed(pane)}
+          .active=${canOpenTerminal(pane.status) && !createFailed(pane) && !paused}
+          .paused=${paused}
           @focusin=${() => !this.focused && this.act("focus")}
           @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}

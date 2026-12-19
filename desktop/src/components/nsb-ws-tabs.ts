@@ -15,6 +15,8 @@ export type TabAction = { kind: "select"; id: number } | { kind: "hide"; id: num
 export interface TabItem {
   pane: Pane;
   index: number;
+  /** Its sandbox is paused (the core's state). */
+  paused?: boolean;
 }
 
 /**
@@ -198,16 +200,16 @@ export class NsbWsTabs extends LitElement {
       ${repeat(
         this.tabs,
         (t) => t.pane.id,
-        ({ pane, index }) => {
+        ({ pane, index, paused }) => {
           const on = pane.id === this.active;
-          const dot = pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status);
+          const dot = paused ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status);
           return html`<div
             class="tab"
             role="tab"
             tabindex=${on ? 0 : -1}
             aria-selected=${on}
             data-id=${pane.id}
-            title=${pane.sandbox}
+            title=${paused ? `${pane.sandbox} · paused` : pane.sandbox}
             @click=${() => this.emit({ kind: "select", id: pane.id })}
             @keydown=${(e: KeyboardEvent) => (e.key === "Enter" || e.key === " ") && this.emit({ kind: "select", id: pane.id })}
           >

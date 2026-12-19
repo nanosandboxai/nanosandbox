@@ -26,6 +26,8 @@ import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, duration } from "../format";
 import { deltaParts, fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
+import { statusLine } from "../sandbox-drawer";
+import { blocked, busyReason, isStopped, type Control } from "../sandboxes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
@@ -91,12 +93,12 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
     switch (row.state) {
       case "running":
         return "ok";
-      case "starting":
-        return "warn";
+      case "stopped":
+        return "idle";
       case "error":
         return "error";
       default:
-        return "idle";
+        return "warn";
     }
   }
   switch (pane.status.kind) {
@@ -302,13 +304,18 @@ export class NsbWsDrawer extends LitElement {
     else notify({ tone: "success", title: `Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}`, detail: skipped, source: "workspace-drawer" });
   }
 
+  /** Why Upload is off: the runtime can't, or the guest doesn't answer now (paused, stopping, not running). */
+  private uploadOff(): string | null {
+    return uploadBlocked(this.capabilities) ?? (this.row ? blocked("guest", this.row) : null);
+  }
+
   /** Upload host paths into the focused pane's sandbox. */
   async uploadPaths(paths: string[]): Promise<void> {
     const pane = this.pane;
     if (!pane || paths.length === 0) return;
-    const blocked = uploadBlocked(this.capabilities);
-    if (blocked) {
-      notify({ tone: "warning", title: "Upload unavailable", detail: blocked, source: "workspace-drawer" });
+    const why = this.uploadOff();
+    if (why) {
+      notify({ tone: "warning", title: "Upload unavailable", detail: why, source: "workspace-drawer" });
       return;
     }
     this.starting = true;
@@ -528,6 +535,13 @@ export class NsbWsDrawer extends LitElement {
           notifyError(`Could not restart ${name}`, err, { source: "workspace-drawer" });
         }
         return;
+      case "resume":
+        try {
+          await sandboxAction(name, "resume");
+        } catch (err) {
+          notifyError(`Could not resume ${name}`, err, { source: "workspace-drawer" });
+        }
+        return;
       case "stop":
         this.confirm = {
           title: `Stop ${name}?`,
@@ -535,7 +549,8 @@ export class NsbWsDrawer extends LitElement {
           label: "Stop",
           run: async () => {
             await sandboxAction(name, "stop");
-            notify({ tone: "success", title: `${name} stopped`, source: "workspace-drawer" });
+            // Asked for, not stopped yet: its state says when it has.
+            notify({ tone: "info", title: `Stopping ${name}`, source: "workspace-drawer" });
           }
         };
         return;
@@ -662,16 +677,26 @@ export class NsbWsDrawer extends LitElement {
 
   private uptime(): string | null {
     const row = this.row;
-    if (!row || row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
+    if (!row) return null;
+    // What it is doing instead of an uptime.
+    if (row.state === "paused" || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
+    if (row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
     return `up ${duration((this.now || Date.now()) - row.started_at_ms)}`;
   }
 
   private menuItems(): MenuEntry[] {
-    const running = !this.row || this.row.state === "running" || this.row.state === "starting";
+    const row = this.row;
+    const off = (control: Control) => {
+      const why = row ? blocked(control, row) : null;
+      return why ? { disabled: true, title: why } : {};
+    };
+    const stopped = row !== null && isStopped(row);
     return [
-      { value: "restart", label: "Restart", icon: kitIcon("reset") },
-      { value: "stop", label: "Stop", icon: kitIcon("stop"), disabled: !running },
-      { value: "kill", label: "Kill", icon: kitIcon("x"), danger: true },
+      ...(row?.state === "paused" || row?.state === "resuming" ? [{ value: "resume", label: "Resume", icon: kitIcon("play"), ...off("resume") }] : []),
+      { value: "restart", label: "Restart", icon: kitIcon("reset"), ...off("restart") },
+      { value: "stop", label: "Stop", icon: kitIcon("stop"), ...off("stop") },
+      // A stopped one's Kill closes its pane.
+      { value: "kill", label: "Kill", icon: kitIcon("x"), danger: true, ...(stopped ? {} : off("kill")) },
       { separator: true },
       ...(this.has("snapshots") ? [{ value: "snapshots", label: "Snapshots", icon: kitIcon("snapshot") }] : []),
       { value: "sandboxes", label: "Open in Sandboxes", icon: kitIcon("open") },
@@ -791,12 +816,12 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private renderBar(pane: Pane) {
-    const blocked = uploadBlocked(this.capabilities);
+    const why = this.uploadOff();
     return html`<div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
       ${pane.folder
         ? this.renderAction("diff", "Diff", "Works directly in the folder: no clone to diff", () => undefined, true)
         : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
-      ${this.renderAction("upload", "Upload", blocked ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || blocked !== null)}
+      ${this.renderAction("upload", "Upload", why ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || why !== null)}
       ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
     </div>`;
   }

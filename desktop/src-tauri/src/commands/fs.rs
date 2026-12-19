@@ -17,7 +17,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use ts_rs::TS;
 
-use super::sandboxes::{blocking, connect, require_cap};
+use super::sandboxes::{blocking, connect, refuse_paused, require_cap};
 use crate::error::{ApiError, ApiErrorCode};
 
 /// The most a preview reads (1 MiB).
@@ -393,6 +393,7 @@ pub async fn fs_list(
 ) -> Result<Vec<FsEntryDto>, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
+        refuse_paused(&client, &sandbox, "list its files")?;
         list(&client, &status.capabilities, &sandbox, &path)
     })
     .await
@@ -408,6 +409,7 @@ pub async fn fs_read(
 ) -> Result<FsPreview, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
+        refuse_paused(&client, &sandbox, "open its files")?;
         read(&client, &status.capabilities, &sandbox, &path, max_bytes)
     })
     .await
@@ -428,6 +430,7 @@ pub async fn fs_upload(
         require_cap(&status.capabilities, "fs")?;
         // A helper without the relay fix hangs every upload (0.3.0).
         require_cap(&status.capabilities, UPLOAD_CAP)?;
+        refuse_paused(&client, &sandbox, "upload into it")?;
         let paths: Vec<PathBuf> = host_paths.into_iter().map(PathBuf::from).collect();
         let plan = plan_upload(&paths, &dest)?;
         spawn_upload(&app, client, sandbox, plan)

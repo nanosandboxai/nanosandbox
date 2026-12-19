@@ -8,7 +8,7 @@ import type { Pane } from "../ipc/bindings/Pane";
 import type { PaletteItem } from "../ipc/bindings/PaletteItem";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paletteComplete, toApiError, workspaceSnapshot } from "../ipc/client";
-import { paletteGroups, type ActionItem, type GoToView, type PaletteAction, type PaletteGroupRows } from "../palette";
+import { paletteGroups, type ActionItem, type GoToView, type PaletteAction, type PaletteGroupRows, type PaletteRow } from "../palette";
 
 /**
  * The ⌘K command palette (sketch screen 4 `#pal`): every TUI slash command
@@ -111,6 +111,10 @@ export class NsbPalette extends LitElement {
     .it.on {
       background: rgba(var(--accent-rgb), 0.1);
     }
+    .it[aria-disabled="true"] {
+      opacity: 0.5;
+      cursor: default;
+    }
     .it code {
       font: 12px var(--mono);
       color: var(--text);
@@ -185,6 +189,11 @@ export class NsbPalette extends LitElement {
     void this.complete();
   }
 
+  /** Choose a row, unless its sandbox's state doesn't allow it now. */
+  private pick(row: PaletteRow): void {
+    if (!row.disabled) this.choose(row.action);
+  }
+
   private choose(action: PaletteAction): void {
     if (action.kind === "fill") {
       this.setQuery(action.line);
@@ -205,7 +214,7 @@ export class NsbPalette extends LitElement {
     } else if (e.key === "Enter") {
       e.preventDefault();
       const row = rows[this.selected];
-      if (row) this.choose(row.action);
+      if (row) this.pick(row);
       else if (this.query.trim()) this.choose({ kind: "run", line: this.query.trim() });
     } else if (e.key === "Escape") {
       e.preventDefault();
@@ -241,10 +250,12 @@ export class NsbPalette extends LitElement {
                 class="it ${on ? "on" : ""}"
                 role="option"
                 aria-selected=${on}
+                aria-disabled=${r.disabled ? "true" : nothing}
+                title=${r.disabled ?? nothing}
                 @mouseenter=${() => (this.selected = i)}
-                @click=${() => this.choose(r.action)}
+                @click=${() => this.pick(r)}
               >
-                <code>${r.label}</code><span class="d">${r.detail}</span>${on ? html`<span class="kbd">↵</span>` : nothing}
+                <code>${r.label}</code><span class="d">${r.detail}</span>${on && !r.disabled ? html`<span class="kbd">↵</span>` : nothing}
               </div>`;
             })}
           </div>`

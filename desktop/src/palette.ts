@@ -4,6 +4,7 @@ import type { PaletteItem } from "./ipc/bindings/PaletteItem";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import { duration } from "./format";
 import { shortId } from "./panes";
+import { blocked, busyReason, isStopped, type Control } from "./sandboxes";
 import { keyHint } from "./key-hints";
 
 /** An app action the palette offers (not a slash command). */
@@ -21,6 +22,8 @@ export interface PaletteRow {
   label: string;
   detail: string;
   action: PaletteAction;
+  /** Why it can't be run now (its sandbox's state), if it can't. */
+  disabled?: string;
 }
 
 export interface PaletteGroupRows {
@@ -63,6 +66,8 @@ function needsArgument(pattern: string): boolean {
 export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRow | undefined, now: number): string {
   if (!pane) return `panel ${index}`;
   let state: string;
+  // The core's state for its sandbox, when that is not just running.
+  if (row && (row.state === "paused" || busyReason(row))) return `panel ${index} · ${row.state}`;
   switch (pane.status.kind) {
     case "Loading":
       state = "starting";
@@ -86,6 +91,18 @@ export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRo
       break;
   }
   return `panel ${index} · ${state}`;
+}
+
+/** What each lifecycle command asks of its sandbox. */
+const COMMAND_CONTROL: Record<string, Control> = { "/stop": "stop", "/kill": "kill", "/restart": "restart", "/pause": "pause", "/resume": "resume" };
+
+/** Why `command` can't be run on the pane's sandbox now, in the state the core sent (the same rule as the buttons). */
+export function commandBlocked(command: string | null | undefined, pane: Pane | undefined, row: SandboxRow | undefined): string | null {
+  const control = command ? COMMAND_CONTROL[command] : undefined;
+  if (!control || !pane || !row) return null;
+  // `/kill` on a pane whose sandbox has stopped closes the pane.
+  if (control === "kill" && isStopped(row)) return null;
+  return blocked(control, row);
 }
 
 /** Text matched against go-to targets: the query without a leading `/`. */
@@ -127,10 +144,12 @@ export function paletteGroups(
         const index = panes.findIndex((p) => p.id === a.pane_id);
         const pane = index >= 0 ? panes[index] : undefined;
         const row = pane ? sandboxes.find((s) => s.name === pane.sandbox) : undefined;
+        const off = commandBlocked(a.command, pane, row);
         return {
           label: pane?.agent ? `${pane.agent} · ${shortId(pane)}` : a.label,
-          detail: pane ? paneDetail(index, pane, row, now) : a.detail,
-          action: { kind: "run", line: a.insert }
+          detail: off ?? (pane ? paneDetail(index, pane, row, now) : a.detail),
+          action: { kind: "run", line: a.insert },
+          ...(off ? { disabled: off } : {})
         };
       })
     });

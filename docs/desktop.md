@@ -492,7 +492,8 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `import`, `commands::import` | Import sandbox.yml (`import_preview`, `import_apply`): the `nanosb apply` path shared with the CLI (`nanosb_host::apply`) |
 | `pty_bridge`, `commands::pty` | Terminal fast path: supervisor `exec_pty` → coalesced bytes → `tauri::ipc::Channel` → `xterm.write` (see `desktop/bench/pty.md`) |
 | `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
-| `watchers` | Sandbox list poll (1 s while visible, 5 s hidden), per-row metrics |
+| `watchers` | Sandbox list poll (1 s while visible, 5 s hidden, 300 ms while an action is under way), per-row metrics (none while a sandbox is paused or stopping) |
+| `activity` | What the app is doing to each sandbox, laid over that list: the one place a row's state is decided (*Sandbox states*) |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
 | `vault`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`) — paths, counts and names only cross IPC |
@@ -1164,7 +1165,7 @@ and the empty Workspace show it); Settings sits at its bottom.
 | View | What it does |
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files with an inline diff preview; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
-| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions (while one is under way its icon button, in the row and the drawer, shows a spinner and is disabled, named "Restarting <name>", the row's other buttons off meanwhile, until the action answers, except Open terminal: a Start or Restart answers only once the sandbox runs, and its Open terminal stays on while it starts, as the drawer's does; a starting sandbox shows a spinner and "Starting" in its State cell, and Open terminal and Kill as its row actions), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
+| Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
@@ -3906,7 +3907,8 @@ truly refused (the old run, same `started_at`, still runs); one that failed
 after it began (a failed boot, a reply that timed out, a stop meanwhile) is
 watched like a sent one, never shown Live over a dead terminal. A Stop or
 Kill during the restart takes its panes over (Stopping, then Stopped as a
-requested stop). While a pane restarts or stops it offers no Reconnect and
+requested stop); the app offers one only once the restart takes longer than
+30 s (*Sandbox states*). While a pane restarts or stops it offers no Reconnect and
 the open of its terminal does not change it.
 
 **Stop and restart steps** (`Pane.stopping`, `desktop/src-tauri/src/stopping.rs`;
@@ -3977,6 +3979,90 @@ The header chip always has short state words — **Starting**, **Live**,
 **Exited 3**, **Disconnected**, **Failed**, **Stopping**, **Stopped** — and never shrinks;
 the detail is in the body and the chip's tooltip, never a cut-off message.
 
+### Sandbox states
+
+Every control of a sandbox — the table row, the drawer's header, the
+Workspace's pane (chip, menu) and sandbox panel, the ⌘K palette's lifecycle
+commands, bulk delete, the running counts — is drawn from one state, decided
+in the Rust core and sent in the row (`SandboxRow.state`, `overdue`). No view
+keeps a guess of its own beyond the moment between a click and the core's
+answer, when the pressed button shows its spinner and the others are off.
+
+| State | Table row | Drawer header |
+|---|---|---|
+| Starting | Open terminal, Kill | Open terminal, Stop |
+| Running | Open terminal, Pause, Kill | Open terminal, Restart, Stop |
+| Pausing | Open terminal, Pause (spinner), Kill: all off | Open terminal, Restart, Stop: all off |
+| Paused | Resume, Kill | Resume, Stop |
+| Resuming | Resume (spinner), Kill: all off | Resume (spinner), Stop: all off |
+| Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
+| Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
+| Stopping or Restarting for over 30 s | Kill | the same, and Kill; the status line adds "taking longer than usual" |
+| Removing (stopped; its work is saved, then it goes) | "Removing" with the spinner, no buttons | Start: off |
+| Stopped, Failed | Restart, Remove | Start (and Show log when failed) |
+
+••• is off with the header's buttons. A button that is off because of the
+state says why in its tooltip ("web is stopping", "web is paused. Resume it
+first"); `desktop/src/sandboxes.ts` `blocked()` is the one rule the pane's
+and panel's menus, the palette and the Files tab share.
+
+**How the state is decided** (`desktop/src-tauri/src/activity.rs`, owned by
+`Watchers`). The runtime acknowledges a stop or kill at once, while the
+sandbox still runs, and its `list` says `running` until it has stopped. So
+`with_activity` (`commands/sandboxes.rs`) records every action before it is
+sent, wherever it was asked for (the row, the drawer, a pane's Kill, the
+palette's `/stop` and `/kill`, bulk delete, Recreate, `/destroy`), and the
+row goes out at once, without waiting for a list:
+
+- A stop's row reads `stopping` until a list **begun after** the stop was
+  taken says stopped, failed or gone, however long that takes. Past 30 s
+  (`OVERDUE`, the panes' `REQUESTED_STOP_GRACE`) it stays `stopping` with
+  `overdue` set, and Kill is offered again.
+- A refused or failed request is forgotten at once: the row shows the real
+  state again and the error is a notification. A Remove whose stop was taken
+  but timed out stays `stopping` (overdue), because it is.
+- The record names the run it acts on (`started_at`), so a sandbox started
+  again under the same name (TUI, CLI) never inherits it. A sandbox stopped
+  outside the app, or that crashed or exited, just changes state as the list
+  says.
+- An action the state does not allow is refused in the core too
+  (`Conflict`, "web is stopping. Try again in a moment."): a typed palette
+  command meets the same rule as a button. A Start the user kills before it
+  ran is not reported as a failure.
+- While an action is under way the list is read every 300 ms
+  (`BUSY_INTERVAL`), and at once when a request returns.
+
+**Paused.** `pause` suspends the VM process; the protocol reports it as the
+additive `SandboxInfo.paused` (the state stays `running`,
+`docs/protocol/protocol.md`). A helper that does not send the field shows a
+paused sandbox as running, as before; the row waits 3 s (`CONFIRM`) for it,
+then shows what the runtime says. A suspended guest answers nothing, so what
+needs it is off until Resume, and refused in the core before it is sent
+(`refuse_paused`): opening a terminal, the Files tab and uploads, Snapshot
+and Fork (the guest could not write out what it holds in memory first).
+A pane of a paused sandbox reads **Paused** over its terminal, takes no keys
+(they would all run at once on the resume) and offers **Resume**; its live
+session goes on where it was, and one that could not open meanwhile opens
+then. `/discard` resets the clone from the host. Logs, Env, Skills and MCP
+(including Apply: host files), Stop, Kill, Remove, Recreate and Restart work
+on a paused sandbox: the runtime resumes it to stop it.
+
+**Counts and lists.** "N running" (page head, rail, status bar) counts
+running and pausing ones. The Running filter keeps every sandbox whose VM is
+up, so one being killed does not vanish from it. Prune stopped and bulk
+delete leave out a sandbox that is being stopped, restarted or removed (its
+checkbox is off).
+
+**Focus.** When the focused row button goes away or off, its row takes the
+focus (Open terminal, Pause, Kill are then one Tab away); in the drawer, the
+×. The same after a confirm whose opener is gone.
+
+Tests: `activity_tests.rs`, `watchers.rs` (Rust),
+`desktop/tests/sandbox-states.test.ts` (the table, for the row and the
+header), `desktop/e2e/sandbox-states.spec.ts` (Chromium and WebKit; its stub
+acknowledges first and stops later), and a real VM in
+`desktop/src-tauri/tests/e2e_vm.rs` `a_rows_state_follows_the_sandbox`.
+
 ### Sandboxes drawer
 
 A row click opens the Sandboxes page's detail drawer (`nsb-sandbox-drawer`,
@@ -3996,11 +4082,12 @@ there is no action bar.
     **Stop** (the row's Kill path for a starting sandbox, behind its
     confirm); the status line says Starting.
   - Paused: **Resume** and the Stop icon button.
-  - Kill is not in the drawer: the table row and the ⌘K palette keep it.
-  - A pressed action shows the kit spinner and its in-flight name
-    ("Restarting claude-a3f9c1"; Start reads "Starting"); the other buttons
-    but Open terminal are disabled until it answers, and a failure is a
-    notification.
+  - While the app acts on it (pausing, resuming, stopping, restarting,
+    removing) the buttons stay in place, all off, the one under way with the
+    kit spinner and its in-flight name ("Stopping claude-a3f9c1"): see
+    *Sandbox states*. A failure is a notification.
+  - Kill is in the drawer only once a stop or restart takes too long;
+    otherwise the table row and the ⌘K palette have it.
 - **Header, line 2:** only the status line: "Running · up 14 min" (tooltip
   "Started today 12:01"), "Stopped · exit 0 · 2 h ago", "Failed · exit 1 ·
   3 min ago" (Failed in red), "Starting · Starting microVM · 12 s" (the boot

@@ -226,6 +226,11 @@ fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool +
         if !status.capabilities.iter().any(|c| c == "exec") {
             return false;
         }
+        // Paused: the reset would time out here and still run once it is
+        // resumed, over newer work. The host one does it now.
+        if super::sandboxes::refuse_paused(&client, sandbox, "reset its clone").is_err() {
+            return false;
+        }
         client
             .sandbox(sandbox.to_string())
             .exec("git", args)

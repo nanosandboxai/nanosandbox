@@ -98,9 +98,10 @@ pub mod label_keys {
     pub const BRANCH: &str = "nanosb.branch";
 }
 
-/// Lifecycle state shown in the table. The protocol reports
-/// starting/running/stopped/error; `Paused` is reserved for helpers that
-/// report it (none do today).
+/// The state every view shows a sandbox in, decided here in the core: what
+/// the runtime reports (starting / running / stopped / error, and paused
+/// from `SandboxInfo.paused`), or what the app is doing to it meanwhile
+/// ([`crate::activity`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -110,6 +111,16 @@ pub enum SandboxRowState {
     Stopped,
     Error,
     Paused,
+    /// Pause was asked for; not suspended yet.
+    Pausing,
+    /// Resume was asked for; not running yet.
+    Resuming,
+    /// A Stop, Kill, Remove or Recreate was asked for; still running.
+    Stopping,
+    /// A restart was asked for; it does not run again yet.
+    Restarting,
+    /// Stopped, and being removed.
+    Removing,
 }
 
 /// One sandbox as the Sandboxes view renders it.
@@ -121,6 +132,9 @@ pub struct SandboxRow {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub state: SandboxRowState,
+    /// `Stopping` or `Restarting` for longer than its grace
+    /// ([`crate::activity::OVERDUE`]): Kill is offered again.
+    pub overdue: bool,
     pub exit_code: Option<i32>,
     /// `host->guest/proto` strings. The list protocol does not carry published
     /// ports, so this is empty until it does.

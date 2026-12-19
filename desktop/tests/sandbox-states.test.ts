@@ -1,0 +1,321 @@
+// Every control of a sandbox follows the state the core sends for it
+// (docs/desktop.md, Sandbox states): the table row, the drawer's header, the
+// Workspace's pane and panel, the palette, the counts and bulk delete.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Pane } from "../src/ipc/bindings/Pane";
+import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
+
+const ipc = vi.hoisted(() => ({
+  actions: [] as string[],
+  files: [] as string[],
+  inputs: 0,
+  opens: 0,
+  hold: null as Promise<void> | null,
+  fail: false
+}));
+
+vi.mock("../src/ipc/client", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/ipc/client")>();
+  return {
+    ...real,
+    sandboxAction: async (name: string, action: string) => {
+      ipc.actions.push(`${name}:${action}`);
+      if (ipc.hold) await ipc.hold;
+      if (ipc.fail) throw { code: "Conflict", message: `${name} is busy` };
+    },
+    sandboxStopAndRemove: async (name: string) => {
+      ipc.actions.push(`${name}:remove`);
+    },
+    sandboxesProjectWork: async () => [],
+    sandboxesDrawerWidthGet: async () => 440,
+    sandboxLastRun: async () => null,
+    sandboxBootPhase: async () => null,
+    sandboxDetails: async () => ({ cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: [], home: null }),
+    logsRecent: async () => ({ lines: [], source: "file" }),
+    fsList: async (_s: string, path: string) => {
+      ipc.files.push(path);
+      return [];
+    },
+    onUpload: async () => () => {},
+    ptyOpen: async () => {
+      ipc.opens += 1;
+      return { pane_id: 1, agent: null, resumed: false, resume_uncertain: false, resumed_by_id: false };
+    },
+    ptyInput: async () => {
+      ipc.inputs += 1;
+    },
+    onPtyExit: async () => () => {}
+  };
+});
+
+const { NsbSandboxes } = await import("../src/components/nsb-sandboxes");
+await import("../src/components/nsb-drawer-files");
+await import("../src/components/nsb-ws-drawer");
+await import("../src/components/nsb-pane");
+const { blocked, busyReason, filterRows, runningCount, startingCount } = await import("../src/sandboxes");
+const { drawerMenu } = await import("../src/sandbox-drawer");
+const { paletteGroups } = await import("../src/palette");
+const { noticeStore } = await import("../src/notices");
+
+const CAPS = ["lifecycle", "pause", "restart", "logs", "fs", "fs_write_relay", "snapshots"];
+type State = SandboxRow["state"];
+
+function row(state: State, over: Partial<SandboxRow> = {}): SandboxRow {
+  return { name: "web", image: "img", agent: "claude", model: null, state, overdue: false, exit_code: null, ports: [], project: null, branch: null, started_at_ms: Date.now() - 60_000, labels: {}, ...over };
+}
+
+async function mount(rows: SandboxRow[], selected: string | null = null) {
+  const el = document.createElement("nsb-sandboxes") as InstanceType<typeof NsbSandboxes>;
+  el.rows = rows;
+  el.capabilities = CAPS;
+  el.selected = selected;
+  document.body.append(el);
+  await el.updateComplete;
+  return el;
+}
+
+/** A button as the user meets it: "Label", "Label (off)" or "Label (busy)". */
+const shown = (label: string, off: boolean, busy: boolean) => `${label}${busy ? " (busy)" : off ? " (off)" : ""}`;
+
+function rowButtons(el: Element): string[] {
+  return [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button") ?? [])].map((b) =>
+    shown((b.getAttribute("aria-label") ?? "").replace(/ web$/, ""), b.disabled, b.getAttribute("aria-busy") === "true")
+  );
+}
+
+function headerButtons(el: Element): string[] {
+  const root = el.shadowRoot?.querySelector("nsb-sandbox-drawer")?.shadowRoot;
+  return [...(root?.querySelectorAll<HTMLElement & { disabled: boolean }>(".acts nsb-button, .acts nsb-icon-button") ?? [])].map((b) => {
+    const label = b.tagName === "NSB-BUTTON" ? (b.textContent ?? "").replace(/\s+/g, " ").trim() : b.slot === "trigger" ? "•••" : b.querySelector("nsb-progress") ? (b.getAttribute("label") ?? "").replace(/ web$/, "") : b.querySelector("svg") ? "icon" : "";
+    return shown(label, b.disabled, b.getAttribute("aria-busy") === "true");
+  });
+}
+
+const stateCell = (el: Element) => el.shadowRoot?.querySelector("tbody td:nth-child(4)");
+
+beforeEach(() => {
+  ipc.actions = [];
+  ipc.files = [];
+  ipc.inputs = 0;
+  ipc.opens = 0;
+  ipc.hold = null;
+  ipc.fail = false;
+  noticeStore.reset();
+});
+afterEach(() => document.body.replaceChildren());
+
+// State, what the State cell reads, its spinner, the row's and the header's buttons.
+const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][] = [
+  ["starting", {}, "Starting", true, ["Open terminal", "Kill"], ["Open terminal", "Stop", "•••"]],
+  ["running", {}, "running", false, ["Open terminal", "Pause", "Kill"], ["Open terminal", "icon", "icon", "•••"]],
+  ["pausing", {}, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill (off)"], ["Open terminal (off)", "icon (off)", "icon (off)", "••• (off)"]],
+  ["paused", {}, "paused", false, ["Resume", "Kill"], ["Resume", "icon", "•••"]],
+  ["resuming", {}, "resuming", false, ["Resuming (busy)", "Kill (off)"], ["Resuming (busy)", "icon (off)", "••• (off)"]],
+  ["stopping", {}, "Stopping", true, [], ["Open terminal (off)", "icon (off)", "Stopping (busy)", "••• (off)"]],
+  ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "icon (off)", "Stopping (busy)", "••• (off)"]],
+  ["restarting", {}, "Restarting", true, [], ["Open terminal (off)", "Restarting (busy)", "icon (off)", "••• (off)"]],
+  ["restarting", { overdue: true }, "Restarting", true, ["Kill"], ["Open terminal (off)", "Kill", "Restarting (busy)", "icon (off)", "••• (off)"]],
+  ["removing", {}, "Removing", true, [], ["Start (off)", "••• (busy)"]],
+  ["stopped", { exit_code: 0 }, "exited 0", false, ["Restart", "Remove"], ["Start", "•••"]],
+  ["error", { exit_code: 1 }, "error 1", false, ["Restart", "Remove"], ["Start", "Show log", "•••"]]
+];
+
+describe("sandbox states", () => {
+  it.each(TABLE)("%s %o: the row and the drawer offer the same", async (state, over, text, spinner, inRow, inHeader) => {
+    const el = await mount([row(state as State, over)], "web");
+    expect(stateCell(el)?.textContent?.trim()).toBe(text);
+    expect(stateCell(el)?.querySelector("nsb-progress") !== null).toBe(spinner);
+    expect(rowButtons(el)).toEqual(inRow);
+    await el.shadowRoot?.querySelector("nsb-sandbox-drawer")?.updateComplete;
+    expect(headerButtons(el)).toEqual(inHeader);
+    // A button that is off says why.
+    const busy = busyReason(row(state as State));
+    for (const b of el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button[disabled]") ?? []) {
+      expect(b.title).toBe(b.getAttribute("aria-busy") === "true" ? b.getAttribute("aria-label") : busy);
+    }
+    const more = el.shadowRoot?.querySelector("nsb-sandbox-drawer")?.shadowRoot?.querySelector('nsb-icon-button[slot="trigger"]');
+    expect(more?.getAttribute("label")).toBe(busy ?? "More actions");
+  });
+
+  it("kill_shows_stopping_from_the_answer_on_and_never_the_running_buttons", async () => {
+    const el = await mount([row("running")]);
+    el.requestAction("web", "kill");
+    await el.updateComplete;
+    el.shadowRoot?.querySelector<HTMLElement>('nsb-dialog.confirm [data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(ipc.actions).toEqual(["web:kill"]));
+    // The core recorded it before it sent it: the row arrives before the ack.
+    el.applyPatch({ upserted: [row("stopping")], removed: [] });
+    await el.updateComplete;
+    expect(rowButtons(el)).toEqual([]);
+    // The ack (the promise settled) changes nothing: it still stops.
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    expect([stateCell(el)?.textContent?.trim(), rowButtons(el), el.inflight]).toEqual(["Stopping", [], {}]);
+    el.applyPatch({ upserted: [row("stopped", { exit_code: 137 })], removed: [] });
+    await el.updateComplete;
+    expect(rowButtons(el)).toEqual(["Restart", "Remove"]);
+  });
+
+  it("a_click_spins_its_button_until_the_core_answers_then_the_row_decides", async () => {
+    let release!: () => void;
+    ipc.hold = new Promise<void>((r) => (release = r));
+    const el = await mount([row("running")]);
+    el.requestAction("web", "pause");
+    await el.updateComplete;
+    expect(rowButtons(el)).toEqual(["Open terminal (off)", "Pausing (busy)", "Kill (off)"]);
+    // Asked for twice: sent once.
+    el.requestAction("web", "pause");
+    expect(ipc.actions).toEqual(["web:pause"]);
+    el.applyPatch({ upserted: [row("paused")], removed: [] });
+    await el.updateComplete;
+    // The list was faster than the answer: no button stays busy for it.
+    expect(rowButtons(el)).toEqual(["Resume", "Kill"]);
+    release();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Refused: the real state, with every button back.
+    ipc.hold = null;
+    ipc.fail = true;
+    el.requestAction("web", "resume");
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ title: "Could not resume web" }));
+    await el.updateComplete;
+    expect(rowButtons(el)).toEqual(["Resume", "Kill"]);
+  });
+
+  it("counts_and_the_running_filter_agree", () => {
+    const all = (["starting", "running", "pausing", "paused", "resuming", "stopping", "restarting", "removing", "stopped", "error"] as State[]).map((s) => row(s, { name: s }));
+    expect([runningCount(all), startingCount(all)]).toEqual([2, 1]);
+    // Its VM is up: a sandbox being killed does not vanish from the filtered table.
+    expect(filterRows(all, "running", "").map((r) => r.name)).toEqual(["running", "pausing", "paused", "resuming", "stopping", "restarting"]);
+    expect(filterRows(all, "stopped", "").map((r) => r.name)).toEqual(["stopped", "error"]);
+  });
+
+  it("bulk_delete_leaves_out_what_is_being_acted_on", async () => {
+    const el = await mount([row("running", { name: "a" }), row("stopping", { name: "b" }), row("stopped", { name: "c" })]);
+    const boxes = () => [...el.shadowRoot!.querySelectorAll<HTMLElement & { disabled: boolean; label: string }>("nsb-checkbox")];
+    expect(boxes().map((b) => b.disabled)).toEqual([false, false, true, false]);
+    expect(boxes()[2].title).toBe("b is stopping");
+    boxes()[0].click();
+    await el.updateComplete;
+    expect(el.picked).toEqual(["a", "c"]);
+    // One that starts stopping is unticked; asked for while the dialog was open, it is skipped.
+    await el.requestBulkDelete();
+    el.applyPatch({ upserted: [row("restarting", { name: "a" })], removed: [] });
+    await el.updateComplete;
+    expect(el.picked).toEqual(["c"]);
+    await el.confirm?.run();
+    expect(ipc.actions).toEqual(["c:remove"]);
+    expect(noticeStore.items[0]).toMatchObject({ title: "1 sandbox removed, 1 skipped", detail: "Skipped: a (is restarting)." });
+  });
+
+  it("the_palette_offers_a_command_only_where_the_state_allows_it", () => {
+    const pane = { id: 1, sandbox: "web", agent: "claude", branch: null, status: { kind: "Connected" } } as Pane;
+    const at = (command: string, r: SandboxRow) => {
+      const g = paletteGroups(`${command} `, [{ group: "Argument", label: "web", insert: `${command} 0`, detail: "", command, pane_id: 1 }], [pane], [r], [], 0);
+      return g[0].rows[0];
+    };
+    expect(at("/kill", row("stopping"))).toMatchObject({ detail: "web is stopping", disabled: "web is stopping" });
+    expect(at("/kill", row("stopping", { overdue: true })).disabled).toBeUndefined();
+    expect(at("/kill", row("running")).disabled).toBeUndefined();
+    expect(at("/pause", row("paused")).disabled).toBe("web is already paused");
+    expect(at("/resume", row("paused"))).toMatchObject({ detail: "panel 0 · paused" });
+    expect(at("/resume", row("running")).disabled).toBe("web is not paused");
+    expect(at("/stop", row("stopped")).disabled).toBe("web is not running");
+    expect(at("/logs", row("stopping")).disabled).toBeUndefined();
+  });
+
+  it("the_panel_menu_follows_the_same_rule", async () => {
+    const el = document.createElement("nsb-ws-drawer");
+    el.pane = paneOf({});
+    el.row = row("running");
+    document.body.append(el);
+    const items = async (r: SandboxRow) => {
+      el.row = r;
+      await el.updateComplete;
+      const menu = el.shadowRoot?.querySelector("nsb-menu") as unknown as { items: { value?: string; disabled?: boolean; title?: string }[] };
+      return menu.items.filter((i) => ["resume", "restart", "stop", "kill"].includes(i.value ?? "")).map((i) => `${i.value}${i.disabled ? ` (${i.title})` : ""}`);
+    };
+    expect(await items(row("running"))).toEqual(["restart", "stop", "kill"]);
+    expect(await items(row("stopping"))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill (web is stopping)"]);
+    expect(await items(row("stopping", { overdue: true }))).toEqual(["restart (web is stopping)", "stop (web is stopping)", "kill"]);
+    expect(await items(row("paused"))).toEqual(["resume", "restart", "stop", "kill"]);
+    expect(await items(row("stopped"))).toEqual(["restart", "stop (web is not running)", "kill"]);
+  });
+
+  it("a_paused_pane_says_so_takes_no_input_and_resumes", async () => {
+    const el = document.createElement("nsb-pane");
+    el.pane = paneOf({});
+    el.row = row("running");
+    document.body.append(el);
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    await vi.waitFor(() => expect(ipc.opens).toBe(1));
+    expect(root.querySelector(".paused")).toBeNull();
+    el.row = row("paused");
+    await el.updateComplete;
+    expect(root.querySelector(".ph .chip.state")?.textContent).toBe("Paused");
+    expect(root.querySelector(".paused .head")?.textContent).toBe("Paused");
+    el.sendText("ls");
+    expect(ipc.inputs).toBe(0);
+    expect(noticeStore.items[0]).toMatchObject({ title: "web is paused", action: { label: "Resume" } });
+    // Its menu: Resume and Kill, no Reconnect.
+    el.menuOpen = true;
+    await el.updateComplete;
+    expect([...root.querySelectorAll(".menu button")].map((b) => b.textContent?.trim())).toEqual(["Resume", "Copy output", "Kill"]);
+    root.querySelector<HTMLElement>(".paused nsb-button.resume")?.click();
+    await vi.waitFor(() => expect(ipc.actions).toEqual(["web:resume"]));
+    el.row = row("running");
+    await el.updateComplete;
+    expect(root.querySelector(".paused")).toBeNull();
+    // The live session went on: not opened again.
+    expect(ipc.opens).toBe(1);
+
+    // Stopping (asked for anywhere): Kill is off, with the reason.
+    el.row = row("stopping");
+    el.menuOpen = true;
+    await el.updateComplete;
+    const kill = root.querySelector<HTMLButtonElement>(".menu button.danger");
+    expect([kill?.disabled, kill?.title]).toEqual([true, "web is stopping"]);
+  });
+
+  it("a_pane_restored_on_a_paused_sandbox_opens_its_terminal_on_resume", async () => {
+    const el = document.createElement("nsb-pane");
+    el.pane = paneOf({ status: { kind: "Loading", step: "Reattaching terminal" } });
+    el.row = row("paused");
+    document.body.append(el);
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.opens).toBe(0);
+    expect(el.shadowRoot?.querySelector(".paused")).not.toBeNull();
+    el.row = row("running");
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.opens).toBe(1));
+  });
+
+  it("no_snapshot_or_fork_of_a_paused_sandbox", async () => {
+    const off = (state: State) => drawerMenu(row(state), CAPS, true).flatMap((e) => ("value" in e && e.disabled ? [`${e.value}: ${e.title}`] : []));
+    expect(off("running")).toEqual([]);
+    expect(off("paused")).toEqual(["snapshot: web is paused. Resume it first", "fork: web is paused. Resume it first"]);
+  });
+
+  it("the_files_tab_waits_for_a_paused_guest", async () => {
+    const el = document.createElement("nsb-drawer-files");
+    el.sandbox = "web";
+    el.capabilities = CAPS;
+    el.blocked = blocked("guest", row("paused"));
+    document.body.append(el);
+    await el.updateComplete;
+    expect(ipc.files).toEqual([]);
+    expect(el.shadowRoot?.querySelector(".blocked")?.textContent).toBe("web is paused. Resume it first.");
+    const upload = el.shadowRoot?.querySelector<HTMLButtonElement>(".bar .btn");
+    expect([upload?.disabled, upload?.title]).toEqual([true, "web is paused. Resume it first"]);
+    el.blocked = null;
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.files).toEqual(["/"]));
+    expect(el.shadowRoot?.querySelector(".blocked")).toBeNull();
+  });
+});
+
+function paneOf(over: Partial<Pane>): Pane {
+  return { id: 1, sandbox: "web", agent: "claude", display_name: null, model: null, project: null, branch: null, folder: false, mode: "Interactive", status: { kind: "Connected" }, startup: null, stopping: null, resumable: false, ...over };
+}

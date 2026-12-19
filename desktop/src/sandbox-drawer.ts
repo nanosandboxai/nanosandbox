@@ -13,6 +13,7 @@ import type { SandboxSkillsView } from "./ipc/bindings/SandboxSkillsView";
 import { count } from "./bulk";
 import { logTime } from "./drawer";
 import { needsAction } from "./mcp-check";
+import { blocked, busyReason } from "./sandboxes";
 import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
@@ -80,6 +81,8 @@ export interface HeaderButton {
   icon?: "term" | "play" | "refresh" | "stop";
   /** Why it is unavailable (its tooltip), if it is. */
   disabled: string | null;
+  /** Its action is under way (the spinner and `doing`). */
+  busy?: boolean;
 }
 
 /** The header's actions for the row's state (sketch 2c / 2c′ / 2c‴). */
@@ -90,6 +93,8 @@ export interface HeaderPlan {
   secondary: HeaderButton | null;
   /** The state's icon buttons (Running: Restart, Stop; Paused: Stop). */
   icons: HeaderButton[];
+  /** Why ••• is off too, while the app acts on the sandbox. */
+  busy?: string;
 }
 
 function capped(action: SandboxAction, label: string, doing: string, icon: HeaderButton["icon"], caps: readonly string[], cap: string | null): HeaderButton {
@@ -102,20 +107,33 @@ function capped(action: SandboxAction, label: string, doing: string, icon: Heade
  * Restart, Stop; Stopped → Start (the restart action); Error → Start and
  * Show log; Starting → Open terminal (its pane waits for the boot) and
  * Stop (the row's Kill path: a starting sandbox is killed, after the row's
- * confirm); Paused → Resume and Stop. Kill is not
- * otherwise here (the table row and the palette keep it).
+ * confirm); Paused → Resume and Stop. While the app acts on it (the core's
+ * Pausing, Resuming, Stopping, Restarting, Removing) the buttons stay where
+ * they were, all off with the reason, the one under way with its spinner.
+ * Kill is here only once a stop or restart takes too long (`overdue`); the
+ * table row and the palette keep it otherwise.
  */
 export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan {
   const stop = capped("stop", "Stop", "Stopping", "stop", caps, null);
   const start = capped("restart", "Start", "Starting", "play", caps, "restart");
   const open: HeaderButton = { kind: "open", label: "Open terminal", icon: "term", disabled: null };
+  const restart = capped("restart", "Restart", "Restarting", "refresh", caps, "restart");
+  const why = busyReason(row);
+  const off = (b: HeaderButton, busy = false): HeaderButton => ({ ...b, disabled: why, ...(busy ? { busy } : {}) });
+  const kill: HeaderButton | null = row.overdue ? { kind: "action", action: "kill", label: "Kill", doing: "Killing", disabled: null } : null;
   switch (row.state) {
     case "running":
-      return {
-        primary: open,
-        secondary: null,
-        icons: [capped("restart", "Restart", "Restarting", "refresh", caps, "restart"), stop]
-      };
+      return { primary: open, secondary: null, icons: [restart, stop] };
+    case "pausing":
+      return { primary: off(open), secondary: null, icons: [off(restart), off(stop)], busy: why ?? undefined };
+    case "resuming":
+      return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: null, icons: [off(stop)], busy: why ?? undefined };
+    case "stopping":
+      return { primary: off(open), secondary: kill, icons: [off(restart), off(stop, true)], busy: why ?? undefined };
+    case "restarting":
+      return { primary: off(open), secondary: kill, icons: [off(restart, true), off(stop)], busy: why ?? undefined };
+    case "removing":
+      return { primary: off(start), secondary: null, icons: [], busy: why ?? undefined };
     case "stopped":
       return { primary: start, secondary: null, icons: [] };
     case "error":
@@ -127,6 +145,9 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
       return { primary: capped("resume", "Resume", "Resuming", "play", caps, "pause"), secondary: null, icons: [stop] };
   }
 }
+
+/** Said of a stop or restart past its grace. */
+export const SLOW = "taking longer than usual";
 
 /** One part of the status line ("Running", "up 14 min"); `tone` err for Failed. */
 export interface StatusPart {
@@ -153,6 +174,16 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
       return [{ text: "Starting" }, ...(phase ? [{ text: phase }] : []), ...(started !== null ? [{ text: span(now - started) }] : [])];
     case "paused":
       return [{ text: "Paused" }];
+    case "pausing":
+      return [{ text: "Pausing" }];
+    case "resuming":
+      return [{ text: "Resuming" }];
+    case "stopping":
+      return [{ text: "Stopping" }, ...(row.overdue ? [{ text: SLOW }] : [])];
+    case "restarting":
+      return [{ text: "Restarting" }, ...(row.overdue ? [{ text: SLOW }] : [])];
+    case "removing":
+      return [{ text: "Removing" }];
     case "stopped":
     case "error": {
       const failed = row.state === "error" || lastRun?.failed === true;
@@ -172,21 +203,23 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
 export type MenuAction = "snapshot" | "fork" | "recreate" | "copy" | "reveal" | "remove";
 
 /** One ••• item (icons from icons.ts `BAR_ICONS`). */
-export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "x"; danger?: boolean } | { separator: true };
+export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapshot" | "fork" | "reset" | "copy" | "folder" | "x"; danger?: boolean; disabled?: boolean; title?: string } | { separator: true };
 
 /**
  * The ••• menu (sketch 2c″), in order: Snapshot, Fork, Recreate, Copy name,
  * Reveal folder, a separator, Remove. An item that does not apply is left
  * out: Snapshot and Fork without `snapshots`, Recreate for a sandbox the app
- * did not create, Reveal folder with no project.
+ * did not create, Reveal folder with no project. Snapshot and Fork are off
+ * while it is paused: its guest can't write out what it holds in memory.
  */
 export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate: boolean): DrawerMenuEntry[] {
   const snaps = caps.includes("snapshots");
+  const held = row.state === "paused" ? { disabled: true, title: blocked("guest", row) ?? "" } : {};
   return [
     ...(snaps
       ? [
-          { value: "snapshot", label: "Snapshot", icon: "snapshot" } as const,
-          { value: "fork", label: "Fork", icon: "fork" } as const
+          { value: "snapshot", label: "Snapshot", icon: "snapshot", ...held } as const,
+          { value: "fork", label: "Fork", icon: "fork", ...held } as const
         ]
       : []),
     ...(canRecreate ? [{ value: "recreate", label: "Recreate", icon: "reset" } as const] : []),

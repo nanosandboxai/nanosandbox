@@ -39,6 +39,7 @@ const ROW: SandboxRow = {
   agent: "claude",
   model: "opus-4",
   state: "running",
+  overdue: false,
   exit_code: null,
   ports: [],
   project: "/Users/me/code/examples",
@@ -361,7 +362,7 @@ describe("nsb-ws-drawer", () => {
     expect(actions).toHaveLength(1);
     dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
     await vi.waitFor(() => expect(actions).toEqual([["claude-3cf31efa", "restart"], ["claude-3cf31efa", "stop"]]));
-    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "claude-3cf31efa stopped" }));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "info", title: "Stopping claude-3cf31efa" }));
     // Open in Sandboxes names the sandbox; Kill goes to the Workspace's confirm.
     const seen: unknown[] = [];
     el.addEventListener("nsb-open-sandbox", (e) => seen.push((e as CustomEvent).detail));

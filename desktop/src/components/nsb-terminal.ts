@@ -190,7 +190,8 @@ export class NsbTerminal extends LitElement {
   static properties = {
     sandbox: {},
     paneId: { type: Number },
-    active: { type: Boolean }
+    active: { type: Boolean },
+    paused: { type: Boolean }
   };
 
   sandbox = "";
@@ -202,6 +203,8 @@ export class NsbTerminal extends LitElement {
    * opens.)
    */
   active = true;
+  /** The sandbox is paused: nothing typed is sent (it would all run at once on the resume). */
+  paused = false;
 
   private term: Terminal | null = null;
   private fit: FitAddon | null = null;
@@ -517,7 +520,7 @@ export class NsbTerminal extends LitElement {
   }
 
   private input(bytes: Uint8Array): void {
-    if (this.exited || this.closed) return;
+    if (this.exited || this.closed || this.paused) return;
     if (isTyping(bytes)) this.typed = true;
     if (!this.opened) {
       if (this.pendingInputBytes + bytes.length > MAX_PENDING_INPUT) return;

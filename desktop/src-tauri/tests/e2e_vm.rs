@@ -32,9 +32,10 @@
 //!     and proves are this sandbox's), then the safe remove of the stopped
 //!     sandbox.
 //!
-//! Two more tests, on sandboxes of their own: the pane runs as the workload
+//! Three more tests, on sandboxes of their own: the pane runs as the workload
 //! user with its state on the host, and every start brings this runtime's
-//! guest agent; and the OpenCode image keeps its database in `state/`.
+//! guest agent; the OpenCode image keeps its database in `state/`; and a
+//! row's state follows a real pause, resume, kill, start, stop and remove.
 //!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
@@ -72,9 +73,11 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nanosb_desktop::activity::Activity;
 use nanosb_desktop::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use nanosb_desktop::commands::pty::pane_command;
 use nanosb_desktop::commands::workspace::Workspace;
+use nanosb_desktop::dto::SandboxRowState as Row;
 use nanosb_desktop::entry_store::EntryPicks;
 use nanosb_desktop::force_stop::{self, Forced};
 use nanosb_desktop::mcp_broker::{Broker, EntryLookup};
@@ -85,6 +88,7 @@ use nanosb_desktop::remove::{self, ProtocolOps, Removed};
 use nanosb_desktop::sandbox_skills::Target;
 use nanosb_desktop::settings_store::{settings_file, SettingsStore};
 use nanosb_desktop::vault::VaultStore;
+use nanosb_desktop::watchers::{rows_from_infos, Watchers};
 use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
@@ -249,6 +253,146 @@ fn desktop_vm_end_to_end() {
     assert_eq!(removed, Removed::Removed);
     assert_eq!(listed(&socket, &name), None, "{name} still listed");
     drop(guard);
+}
+
+/// The state a row shows ([`nanosb_desktop::activity`] over the runtime's
+/// list) follows a real VM: paused once paused and running once resumed; a
+/// kill, which the runtime acknowledges while the VM still runs, reads
+/// Stopping until it has stopped; a start from outside does not inherit it;
+/// a paused sandbox still stops, and is removed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_rows_state_follows_the_sandbox() {
+    let status = helper();
+    let socket = status.helper_socket.clone();
+    let state = tempfile::tempdir().unwrap();
+    let ws = Workspace::default();
+    let (name, _) = create_shell(&status, &ws, state.path(), &Mutex::default());
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: socket.clone(),
+    };
+    let client = nanosb_client::SandboxClient::connect(&socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let watchers = Watchers::default();
+    // One list, as the watcher takes it: what the runtime says, what the row shows.
+    let list = || {
+        let generation = watchers.generation();
+        let raw = rows_from_infos(&client.list(true).expect("list"));
+        let real = raw.iter().find(|r| r.name == name).cloned();
+        watchers.advance(raw, generation);
+        (
+            real.as_ref().map(|r| r.state),
+            watchers.shown(&name).map(|r| r.state),
+            real.and_then(|r| r.started_at_ms),
+        )
+    };
+    // Lists until the row shows `end`; every state on the way, real and shown.
+    let until = |end: Option<Row>, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut seen: Vec<(Option<Row>, Option<Row>)> = Vec::new();
+        loop {
+            let (real, shown, _) = list();
+            if seen.last() != Some(&(real, shown)) {
+                seen.push((real, shown));
+            }
+            if shown == end {
+                eprintln!("{what}: {seen:?}");
+                return seen;
+            }
+            assert!(Instant::now() < deadline, "{what}: {seen:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let act = |what: Activity, request: &dyn Fn()| {
+        let id = watchers.begin(&name, what, true).expect("allowed");
+        let before = watchers.shown(&name).map(|r| r.state);
+        request();
+        let (_, _, run) = list();
+        watchers.end(&name, id, true, run);
+        before
+    };
+
+    until(Some(Row::Running), "created");
+    type_and_expect(
+        &name,
+        "echo nanosb-e2e-$((6*7))",
+        MARKER,
+        "before the pause",
+    );
+
+    // Pause, then resume.
+    let asked = act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    assert_eq!(asked, Some(Row::Pausing));
+    until(Some(Row::Paused), "pause");
+    assert!(client.get(&name).expect("get").paused);
+    let t = Instant::now();
+    sandbox.metrics().expect("metrics of a paused sandbox");
+    eprintln!("paused: metrics in {:?}", t.elapsed());
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "not asked of the guest"
+    );
+    let asked = act(Activity::Resume, &|| sandbox.resume().expect("resume"));
+    assert_eq!(asked, Some(Row::Resuming));
+    until(Some(Row::Running), "resume");
+    assert!(!client.get(&name).expect("get").paused);
+    type_and_expect(
+        &name,
+        "echo nanosb-e2e-$((6*7))",
+        MARKER,
+        "after the resume",
+    );
+
+    // Kill: acknowledged at once, Stopping until it has stopped.
+    // (Synced first: a sandbox killed seconds after its first boot, before its
+    // guest wrote its disk out, does not start again. That is the runtime's
+    // root disk, not the row's state this test is about.)
+    type_and_expect(
+        &name,
+        "sync; echo nanosb-e2e-$((6*7))",
+        MARKER,
+        "sync before the kill",
+    );
+    let asked = act(Activity::Stop, &|| sandbox.kill().expect("kill"));
+    assert_eq!(asked, Some(Row::Stopping));
+    let seen = until(Some(Row::Stopped), "kill");
+    assert!(
+        seen.iter()
+            .all(|(_, shown)| matches!(shown, Some(Row::Stopping | Row::Stopped))),
+        "never the running buttons again: {seen:?}"
+    );
+    assert!(
+        seen.contains(&(Some(Row::Running), Some(Row::Stopping))),
+        "the runtime still said running after the ack: {seen:?}"
+    );
+
+    // Started from outside the app: never Stopping. Paused, it still stops.
+    sandbox.start().expect("start");
+    let seen = until(Some(Row::Running), "start outside the app");
+    assert!(
+        !seen.iter().any(|(_, s)| *s == Some(Row::Stopping)),
+        "{seen:?}"
+    );
+    act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    until(Some(Row::Paused), "pause again");
+    act(Activity::Stop, &|| sandbox.stop(false).expect("stop"));
+    until(Some(Row::Stopped), "stop while paused");
+
+    // Remove a paused one.
+    sandbox.start().expect("start");
+    until(Some(Row::Running), "started again");
+    act(Activity::Pause, &|| sandbox.pause().expect("pause"));
+    until(Some(Row::Paused), "pause before the remove");
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    act(Activity::Remove, &|| {
+        remove::stop_and_remove(&ops, &name, remove::STOP_WAIT, &mut || Ok(())).expect("remove");
+    });
+    until(None, "remove while paused");
+    assert!(!ops.forced.get());
 }
 
 /// The pane's session runs as the sandbox's workload user, with that user's

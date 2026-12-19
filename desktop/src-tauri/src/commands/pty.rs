@@ -759,6 +759,16 @@ fn open_blocking(
     // does not exist, so there is no terminal to open (and the open must
     // not replace the cause with a connect failure).
     refuse_failed_create(&app.state::<workspace::Workspace>(), pane_id, &sandbox)?;
+    // A paused one opens it once it is resumed (the pane asks again then):
+    // its guest would not answer, and its current session stays.
+    // The helper as last checked: an open never waits for one.
+    let helper = app
+        .state::<crate::runtime_mgr::RuntimeMonitor>()
+        .status()
+        .and_then(|s| SandboxClient::connect(&s.helper_socket).ok());
+    if let Some(client) = helper {
+        super::sandboxes::refuse_paused(&client, &sandbox, "open its terminal")?;
+    }
     // Drop any existing session first, then go back to Loading: the old
     // session's reader thread (still running after a reconnect or reattach)
     // must find its generation gone, or its late exit would mark the new

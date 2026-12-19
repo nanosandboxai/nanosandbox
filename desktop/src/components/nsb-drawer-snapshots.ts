@@ -7,6 +7,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SnapshotRow } from "../ipc/bindings/SnapshotRow";
 import { ago } from "../format";
 import { drawerStyles } from "./drawer.styles";
+import { blocked, busyReason } from "../sandboxes";
 import { barIcon } from "./icons";
 import { requestConfirm } from "./confirm-dialog";
 
@@ -119,11 +120,15 @@ export class NsbDrawerSnapshots extends LitElement {
   }
 
   render() {
-    const live = this.state === "running" || this.state === "starting";
+    const live = this.state !== "stopped" && this.state !== "error";
+    // Its files change under a stop or restart: no snapshot of it meanwhile.
+    // Nor of a paused one: its guest can't write out what it holds in memory.
+    const row = { name: this.sandbox, state: this.state, overdue: false };
+    const busy = this.state === "paused" ? blocked("guest", row) : busyReason(row);
     return html`
       <div class="bar">
         <span>${this.rows.length} snapshot${this.rows.length === 1 ? "" : "s"}</span>
-        <span class="r"><button class="btn" ?disabled=${this.busy} @click=${() => this.snapshotNow()}>Snapshot now</button></span>
+        <span class="r"><button class="btn" ?disabled=${this.busy || busy !== null} title=${busy ?? nothing} @click=${() => this.snapshotNow()}>Snapshot now</button></span>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.rows.length === 0

@@ -70,10 +70,12 @@ export function renderHeadBox(ids: readonly string[], selected: readonly string[
   ></nsb-checkbox>`;
 }
 
-/** A row's checkbox (its click does not reach the row: the Sandboxes row opens the drawer). */
-export function renderRowBox(id: string, label: string, selected: readonly string[], set: SetSelection) {
+/** A row's checkbox (its click does not reach the row: the Sandboxes row opens the drawer); `off`: why it can't be ticked now. */
+export function renderRowBox(id: string, label: string, selected: readonly string[], set: SetSelection, off: string | null = null) {
   return html`<nsb-checkbox
     class="pick"
+    title=${off ?? nothing}
+    ?disabled=${off !== null}
     label="Select ${label}"
     .checked=${live(selected.includes(id))}
     @click=${(e: Event) => e.stopPropagation()}

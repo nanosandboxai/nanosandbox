@@ -481,11 +481,12 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // Before anything is stopped: the new sandbox could not start.
     super::agents::refuse_missing_files(app, &prepared)?;
     let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let stop = crate::activity::Activity::Stop;
     match &pane {
         Some(p) => {
             // The pane shows Stopping until it is created again.
             let ((_, notes), _) =
-                super::sandboxes::requested_stop(app, sandbox, ws.has_clone(p.id), || {
+                super::sandboxes::requested_stop(app, sandbox, ws.has_clone(p.id), stop, || {
                     ws.stop_for_recreate(p.id, &killer)
                 })?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
@@ -494,12 +495,18 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             app.state::<super::pty::PtyPanes>().close(p.id);
         }
         // No project (`check_recreate`): there is no clone to tear down.
-        None => match killer.kill(sandbox) {
-            Ok(()) => {}
-            Err(e) if e.code == ApiErrorCode::NotFound => {}
-            Err(e) => return Err(e),
-        },
+        None => {
+            super::sandboxes::requested_stop(app, sandbox, false, stop, || {
+                match killer.kill(sandbox) {
+                    Err(e) if e.code != ApiErrorCode::NotFound => Err(e),
+                    _ => Ok(()),
+                }
+            })?;
+        }
     }
+    // Its row says Restarting from its end to the new sandbox's start; an
+    // early return below forgets it.
+    let acting = super::sandboxes::recreating(app, sandbox);
     if killer.forced() {
         super::app::notify(app, crate::force_stop::forced_notice(sandbox));
     }
@@ -548,6 +555,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     };
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
+        acting.end(ok);
         app.state::<Recreating>().end(name);
         if !ok {
             super::app::notify(

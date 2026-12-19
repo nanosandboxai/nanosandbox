@@ -6,6 +6,7 @@ use nanosb_client::SandboxClient;
 use nanosb_host::supervisor::client::SupervisorClient;
 use tauri::{AppHandle, Manager, State};
 
+use crate::activity::Activity;
 use crate::dto::{
     LastRun, PruneFailure, PruneReport, SandboxAction, SandboxDetails, SandboxRow, SandboxRowState,
 };
@@ -111,15 +112,118 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
+/// Whether the supervisor of `name` still runs (its state is not final and
+/// it answers).
+fn alive(name: &str) -> bool {
+    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+    let state = SupervisorClient::at(dir.clone()).read_state();
+    state.as_ref().is_some_and(|s| s.state.is_active())
+        && crate::stopping::supervisor_answers(&dir, state.as_ref())
+}
+
+/// The run of `name` its `state.json` names (`started_at`, ms).
+fn run_of(name: &str) -> Option<u64> {
+    SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(name))
+        .read_state()
+        .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at))
+}
+
+/// An action recorded over a sandbox's row ([`crate::activity`]) until
+/// [`Acting::end`]; dropped without it, the action counts as failed.
+pub(crate) struct Acting {
+    app: AppHandle,
+    name: String,
+    id: u64,
+    ended: bool,
+}
+
+impl Acting {
+    fn new(app: &AppHandle, name: &str, id: u64) -> Self {
+        app.state::<Watchers>().publish_to(app);
+        Self {
+            app: app.clone(),
+            name: name.to_string(),
+            id,
+            ended: false,
+        }
+    }
+
+    /// The request returned; `took`: the sandbox took it. Lists at once.
+    pub(crate) fn end(mut self, took: bool) {
+        self.finish(took);
+    }
+
+    fn finish(&mut self, took: bool) {
+        if std::mem::replace(&mut self.ended, true) {
+            return;
+        }
+        let watchers = self.app.state::<Watchers>();
+        let run = if took { run_of(&self.name) } else { None };
+        watchers.end(&self.name, self.id, took, run);
+        watchers.publish_to(&self.app);
+    }
+}
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        self.finish(false);
+    }
+}
+
+/// Run `request` with `what` recorded on `name`: its row shows it from now
+/// until the runtime's list says it happened; a refused or failed request
+/// puts the real state back. `Conflict` without running it when the state
+/// does not allow it.
+pub(crate) fn with_activity<T>(
+    app: &AppHandle,
+    name: &str,
+    what: Activity,
+    request: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    let id = app.state::<Watchers>().begin(name, what, alive(name))?;
+    let acting = Acting::new(app, name, id);
+    let result = request();
+    let stops = matches!(what, Activity::Stop | Activity::Remove);
+    // A stop that failed on a sandbox that did stop: the list says so next.
+    acting.end(result.is_ok() || (stops && !alive(name)));
+    result
+}
+
+/// Record the create half of a Recreate on `name`, whose stop was just
+/// sent: its row shows Stopping, then Restarting until the end.
+pub(crate) fn recreating(app: &AppHandle, name: &str) -> Acting {
+    let id = app.state::<Watchers>().follow(name, Activity::Restart);
+    Acting::new(app, name, id)
+}
+
+/// `Conflict` when `name` is paused: its guest answers nothing until it is
+/// resumed, so `what` ("open its files") would hang until a timeout, and a
+/// command sent to it would still run after the app gave up on it.
+pub(crate) fn refuse_paused(
+    client: &SandboxClient,
+    name: &str,
+    what: &str,
+) -> Result<(), ApiError> {
+    match client.get(name) {
+        Ok(info) if info.paused => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{name} is paused. Resume it to {what}."),
+        )),
+        // Not known to be paused: the call itself says what is wrong.
+        _ => Ok(()),
+    }
+}
+
 /// Every sandbox the runtime owns (running or not). Also becomes the watcher's
 /// baseline so later `app://sandboxes` patches apply on top of this list.
 #[tauri::command]
 pub async fn sandboxes_list(app: AppHandle) -> Result<Vec<SandboxRow>, ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
+        let watchers = app.state::<Watchers>();
+        let generation = watchers.generation();
         let rows = rows_from_infos(&client.list(true)?);
-        app.state::<Watchers>().set_baseline(rows.clone());
-        Ok(rows)
+        Ok(watchers.set_baseline(rows, generation))
     })
     .await
 }
@@ -269,7 +373,20 @@ pub async fn sandbox_action(
     name: String,
     action: SandboxAction,
 ) -> Result<(), ApiError> {
-    blocking(move || run_action(&app, &name, action)).await
+    blocking(move || {
+        let asked = app.state::<Watchers>().generation();
+        match run_action(&app, &name, action) {
+            // Started, then killed by the user: that its start ended is no news.
+            Err(_)
+                if action == SandboxAction::Restart
+                    && app.state::<Watchers>().stop_asked_since(&name, asked) =>
+            {
+                Ok(())
+            }
+            r => r,
+        }
+    })
+    .await
 }
 
 /// One lifecycle action on `name` (blocking); also used by the Workspace's
@@ -297,15 +414,19 @@ pub(crate) fn run_action(
         // The panes show Stopping, then Stopped once it has (not the
         // session's end as a failure).
         SandboxAction::Stop => {
-            let ((), panes) = requested_stop(app, name, false, || stop_or_force(sb.stop(false)))?;
+            let ((), panes) = requested_stop(app, name, false, Activity::Stop, || {
+                stop_or_force(sb.stop(false))
+            })?;
             settle_in_background(app, name, panes);
         }
         SandboxAction::Kill => {
-            let ((), panes) = requested_stop(app, name, false, || stop_or_force(sb.kill()))?;
+            let ((), panes) = requested_stop(app, name, false, Activity::Stop, || {
+                stop_or_force(sb.kill())
+            })?;
             settle_in_background(app, name, panes);
         }
-        SandboxAction::Pause => sb.pause()?,
-        SandboxAction::Resume => sb.resume()?,
+        SandboxAction::Pause => with_activity(app, name, Activity::Pause, || Ok(sb.pause()?))?,
+        SandboxAction::Resume => with_activity(app, name, Activity::Resume, || Ok(sb.resume()?))?,
         SandboxAction::Restart => {
             // A restart re-uses the saved mounts: refuse up front when the
             // project clone (or another mounted path) is gone.
@@ -341,16 +462,23 @@ pub(crate) fn run_action(
                 watch_later: &watch_later,
                 steps: &steps,
             };
-            let ((), panes) = crate::restart::requested_restart(
-                &app.state::<crate::commands::workspace::Workspace>(),
-                name,
-                &hooks,
-                || {
-                    // The panes' steps follow the restart while it runs.
-                    watch_restart_steps(app, name, before.clone());
-                    Ok(restarter.restart()?)
-                },
-            )?;
+            let what = if from_stopped {
+                Activity::Start
+            } else {
+                Activity::Restart
+            };
+            let ((), panes) = with_activity(app, name, what, || {
+                crate::restart::requested_restart(
+                    &app.state::<crate::commands::workspace::Workspace>(),
+                    name,
+                    &hooks,
+                    || {
+                        // The panes' steps follow the restart while it runs.
+                        watch_restart_steps(app, name, before.clone());
+                        Ok(restarter.restart()?)
+                    },
+                )
+            })?;
             watch_restart_in_background(app, name, before, panes);
             // The reply comes once it runs again: its pending skills are
             // loaded (a pane's Start runs this restart too).
@@ -387,11 +515,13 @@ pub(crate) fn run_action(
 /// change; a failed `stop` leaves the panes as they were (or `Stopped`
 /// when the sandbox did stop). While it runs the panes' steps follow it
 /// ([`watch_stop_steps`]; `saves`: the request saves a project clone once
-/// the sandbox stopped: Kill, Remove, Recreate).
+/// the sandbox stopped: Kill, Remove, Recreate). `what` is recorded on the
+/// sandbox's row ([`with_activity`]): refused there, no pane changes.
 pub(crate) fn requested_stop<T>(
     app: &AppHandle,
     name: &str,
     saves: bool,
+    what: Activity,
     stop: impl FnOnce() -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
@@ -412,8 +542,10 @@ pub(crate) fn requested_stop<T>(
         watch_stop_steps(app, name, saves);
         stop()
     };
-    crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
-        crate::stopped::status_if_stopped(&root, name, true)
+    with_activity(app, name, what, || {
+        crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
+            crate::stopped::status_if_stopped(&root, name, true)
+        })
     })
 }
 
@@ -596,6 +728,47 @@ pub(crate) fn settle_in_background(
     }
 }
 
+/// A killer whose kills show on the sandboxes' rows (`/destroy`).
+pub(crate) struct ShownKiller<'a> {
+    pub app: &'a AppHandle,
+    pub killer: &'a dyn crate::agents::SandboxKiller,
+}
+
+impl crate::agents::SandboxKiller for ShownKiller<'_> {
+    fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+        with_activity(self.app, sandbox, Activity::Stop, || {
+            self.killer.kill(sandbox)
+        })
+    }
+}
+
+/// The remove's runtime calls, telling the row once the stop was taken:
+/// from then on its state follows the sandbox, however the remove ends.
+struct TellingOps<'a> {
+    ops: &'a crate::remove::ProtocolOps<'a>,
+    app: &'a AppHandle,
+}
+
+impl crate::remove::RemoveOps for TellingOps<'_> {
+    fn state(&self, name: &str) -> Result<SandboxRowState, ApiError> {
+        self.ops.state(name)
+    }
+    fn stop(&self, name: &str) -> Result<(), ApiError> {
+        self.ops.stop(name)?;
+        self.app.state::<Watchers>().stop_sent(name, run_of(name));
+        Ok(())
+    }
+    fn wait_stopped(&self, name: &str, timeout: std::time::Duration) -> Result<(), ApiError> {
+        self.ops.wait_stopped(name, timeout)?;
+        // Removing from now on.
+        self.app.state::<Watchers>().nudge();
+        Ok(())
+    }
+    fn remove(&self, name: &str) -> Result<(), ApiError> {
+        self.ops.remove(name)
+    }
+}
+
 /// Stop `name` (unless stopped) and wait for it, save its project work (a
 /// pane's clone, or the clones its saved config names: auto-commit, fetch
 /// back, remove), then remove it; close its panes and forget its env. On a
@@ -651,8 +824,9 @@ pub(crate) fn remove_sandbox(
         forced: std::cell::Cell::new(false),
     };
     // Its panes show Stopping meanwhile (they go once it is removed).
-    let removed = requested_stop(app, name, saves, || {
-        stop_and_remove(&ops, name, STOP_WAIT, &mut save)
+    let telling = TellingOps { ops: &ops, app };
+    let removed = requested_stop(app, name, saves, Activity::Remove, || {
+        stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
     if ops.forced.get() {
         super::app::notify(app, crate::force_stop::forced_notice(name));
@@ -763,7 +937,9 @@ pub async fn sandbox_stop_and_remove(app: AppHandle, name: String) -> Result<(),
 pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
-        let names = prune_candidates(&rows_from_infos(&client.list(true)?));
+        // As the page shows them: not one being removed or started already.
+        let rows = rows_from_infos(&client.list(true)?);
+        let names = prune_candidates(&app.state::<Watchers>().overlay(&rows));
         let report = prune_with(names, |n| remove_sandbox(&app, &client, n));
         app.state::<Watchers>().nudge();
         Ok(report)
@@ -903,6 +1079,7 @@ mod tests {
             agent: None,
             model: None,
             state,
+            overdue: false,
             exit_code: None,
             ports: Vec::new(),
             project: None,
@@ -949,6 +1126,10 @@ mod tests {
             row("c", SandboxRowState::Error),
             row("d", SandboxRowState::Starting),
             row("e", SandboxRowState::Paused),
+            // Under way: a Start and a Remove of a stopped one, a stop.
+            row("f", SandboxRowState::Restarting),
+            row("g", SandboxRowState::Removing),
+            row("h", SandboxRowState::Stopping),
         ];
         assert_eq!(prune_candidates(&rows), vec!["b", "c"]);
     }
@@ -987,6 +1168,30 @@ mod tests {
             ApiError::from(Error::Unsupported("pause".into())).code,
             ApiErrorCode::Unsupported
         );
+    }
+
+    /// A guest call on a paused sandbox is refused before it is sent; one
+    /// that runs, or a runtime that does not say, goes on.
+    #[test]
+    fn guest_calls_are_refused_while_paused() {
+        use nanosb_client::testserver::FakeHelper;
+        for (paused, refused) in [
+            (r#","paused":true"#, true),
+            (r#","paused":false"#, false),
+            ("", false),
+        ] {
+            let h = FakeHelper::start();
+            h.push_script(&format!(
+                r#"{{"type":"sandbox","name":"box","state":"running","image":"i","labels":{{}}{paused}}}"#
+            ));
+            let client = SandboxClient::connect(h.path()).unwrap();
+            let r = refuse_paused(&client, "box", "open its files");
+            assert_eq!(r.is_err(), refused);
+            if let Err(e) = r {
+                assert_eq!(e.code, ApiErrorCode::Conflict);
+                assert_eq!(e.message, "box is paused. Resume it to open its files.");
+            }
+        }
     }
 
     #[test]

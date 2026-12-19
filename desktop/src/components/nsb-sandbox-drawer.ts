@@ -7,6 +7,7 @@ import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
 import { modHeld } from "../keymap";
+import { blocked, busyReason } from "../sandboxes";
 import { sandboxRecreate } from "../ipc/env";
 import { sandboxMcpGet } from "../ipc/mcp";
 import { sandboxSkillsGet } from "../ipc/skills";
@@ -53,6 +54,11 @@ export function dotClass(state: SandboxRow["state"]): string {
       return "";
     case "starting":
     case "paused":
+    case "pausing":
+    case "resuming":
+    case "stopping":
+    case "restarting":
+    case "removing":
       return "w";
     case "error":
       return "e";
@@ -86,6 +92,8 @@ export interface ActionButton {
   label: string;
   /** Why it is unavailable (shown as its tooltip), if it is. */
   disabled: string | null;
+  /** Its action is under way (the spinner in place of its icon). */
+  busy?: boolean;
 }
 
 const OPEN: ActionButton = { action: "open", label: "Open terminal", disabled: null };
@@ -96,12 +104,20 @@ function needsCap(action: SandboxAction, capabilities: readonly string[], cap: s
   return { action, label, disabled: ok ? null : `${label} needs a runtime with the \`${cap}\` capability` };
 }
 
+/** `buttons` while `action` is under way: its spinner, the others off and saying why. */
+function during(action: SandboxAction, buttons: ActionButton[], why: string | null): ActionButton[] {
+  return buttons.map((b) => (b.action === action ? { ...b, disabled: why, busy: true } : { ...b, disabled: why }));
+}
+
 /**
- * A table row's state actions (sketch 2 `.rowact`): pause and kill for a
+ * A table row's state actions (sketch 2 / 2a `.rowact`): pause and kill for a
  * running sandbox, kill while starting, resume and kill when paused,
- * restart and remove when stopped. An action the runtime lacks is shown
- * disabled with the reason. (The drawer's header has its own set:
- * `headerPlan` in sandbox-drawer.ts.)
+ * restart and remove when stopped. While it is being paused or resumed the
+ * same ones, off, with the spinner on the pressed one; while it stops,
+ * restarts or is removed none, until the core says it takes too long
+ * (`overdue`): then Kill. An action the runtime lacks is shown disabled
+ * with the reason. (The drawer's header has its own set: `headerPlan` in
+ * sandbox-drawer.ts.)
  */
 export function primaryActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
   const kill: ActionButton = { action: "kill", label: ACTION_LABEL.kill, disabled: null };
@@ -115,6 +131,15 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
     case "stopped":
     case "error":
       return [needsCap("restart", capabilities, "restart"), { action: "remove", label: ACTION_LABEL.remove, disabled: null }];
+    case "pausing":
+      return during("pause", [needsCap("pause", capabilities, "pause"), kill], busyReason(row));
+    case "resuming":
+      return during("resume", [needsCap("resume", capabilities, "pause"), kill], busyReason(row));
+    case "stopping":
+    case "restarting":
+      return row.overdue ? [kill] : [];
+    case "removing":
+      return [];
   }
 }
 
@@ -123,7 +148,8 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
  * for the boot and attaches once it runs), then the primary actions.
  */
 export function rowActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
-  return [...(row.state === "running" || row.state === "starting" ? [OPEN] : []), ...primaryActions(row, capabilities)];
+  const open = row.state === "running" || row.state === "starting" ? [OPEN] : row.state === "pausing" ? [{ ...OPEN, disabled: busyReason(row) }] : [];
+  return [...open, ...primaryActions(row, capabilities)];
 }
 
 /** The icon a table row shows for an action (sketch `.rowact`, icons.ts). */
@@ -192,6 +218,9 @@ export class NsbSandboxDrawer extends LitElement {
   /** A starting sandbox's boot phase label (`sandbox_boot_phase`, read every second while it starts). */
   bootPhase: string | null = null;
   private phaseTimer: ReturnType<typeof setInterval> | null = null;
+
+  /** A header action had the keyboard focus when this update began. */
+  private heldFocus = false;
 
   /** The sandbox (and state) the views and last run were read for. */
   private readFor = "";
@@ -284,6 +313,24 @@ export class NsbSandboxDrawer extends LitElement {
     this.phaseTimer = setInterval(() => void read(), PHASE_POLL_MS);
   }
 
+  /** The header button that had the focus before this update went away or off: the × (always on) takes it. */
+  protected updated(): void {
+    if (!this.heldFocus) return;
+    this.heldFocus = false;
+    const at = this.focusedAction();
+    if (!at || at.disabled) this.focusClose();
+  }
+
+  /** The header action with the keyboard focus, if any. */
+  private focusedAction(): (HTMLElement & { disabled?: boolean }) | null {
+    return this.hasUpdated ? this.renderRoot.querySelector<HTMLElement>(".hd .acts :is(nsb-button, nsb-icon-button):focus-within") : null;
+  }
+
+  /** Focus the header's × (Close details). */
+  focusClose(): void {
+    this.renderRoot.querySelector<HTMLElement>("nsb-icon-button.x")?.focus();
+  }
+
   private stopPhase(): void {
     if (this.phaseTimer) clearInterval(this.phaseTimer);
     this.phaseTimer = null;
@@ -295,6 +342,7 @@ export class NsbSandboxDrawer extends LitElement {
   }
 
   protected willUpdate(): void {
+    this.heldFocus = this.focusedAction() !== null;
     const row = this.row;
     if (row) {
       const key = `${row.name}\n${row.state}`;
@@ -486,7 +534,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
-        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities}></nsb-drawer-files>`;
+        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
       case "snapshots":
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
       case "env":

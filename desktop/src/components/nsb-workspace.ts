@@ -52,7 +52,7 @@ import type { PanelConversationDetail } from "./nsb-sandbox-sessions";
 import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
-import { createFailed, failureCause, newCreateFailures } from "../panes";
+import { createFailed, failureCause, newCreateFailures, showsPaused } from "../panes";
 import "./nsb-pane";
 import "./nsb-ws-tabs";
 import "./nsb-first-run";
@@ -622,7 +622,11 @@ export class NsbWorkspace extends LitElement {
     const view = this.view();
     if (view.layout !== "tabs") return nothing;
     const all = this.snapshot.panes;
-    const tabs: TabItem[] = visiblePanes(view).map((pane) => ({ pane, index: all.findIndex((p) => p.id === pane.id) }));
+    const tabs: TabItem[] = visiblePanes(view).map((pane) => ({
+      pane,
+      index: all.findIndex((p) => p.id === pane.id),
+      paused: showsPaused(pane, this.sandboxes.find((r) => r.name === pane.sandbox) ?? null)
+    }));
     return html`<nsb-ws-tabs .tabs=${tabs} .active=${activeTab(view)} @nsb-tab=${(e: CustomEvent<TabAction>) => this.onTab(e.detail)}></nsb-ws-tabs>`;
   }
 
@@ -644,6 +648,7 @@ export class NsbWorkspace extends LitElement {
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
+            .row=${this.sandboxes.find((r) => r.name === p.sandbox) ?? null}
             ?focused=${p.id === current}
             ?zoomed=${p.id === view.zoomed}
             ?tabbed=${view.layout === "tabs"}

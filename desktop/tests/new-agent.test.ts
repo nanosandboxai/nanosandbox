@@ -159,7 +159,7 @@ describe("palette groups", () => {
   ];
   const panes = [pane(1, "claude", "nanosb/a3f9c1", { kind: "Connected" }), pane(2, "goose", "nanosb/c41d08", { kind: "Loading", step: "Booting microVM" })];
   const now = 1_000_000_000;
-  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, exit_code: null, ports: [], project: null, branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
+  const rows = [{ name: "claude-1", image: "claude", agent: "claude", model: null, state: "running" as const, overdue: false, exit_code: null, ports: [], project: null, branch: null, started_at_ms: now - 14 * 60_000, labels: {} }];
 
   it("groups_commands_arguments_and_go_to", () => {
     const groups = paletteGroups("/k", items, panes, rows, [{ key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" }], now);

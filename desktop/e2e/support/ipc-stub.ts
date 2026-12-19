@@ -104,6 +104,10 @@ declare global {
     __NSB_SLOW_OPEN_ANSWER__?: number;
     /** Each step of a stub stop takes this many ms (default 300). */
     __NSB_SLOW_STOP__?: number;
+    /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
+    __NSB_OVERDUE__?: number;
+    /** Every state the stub's core sent for a sandbox, in order ("claude-a3f9c1:stopping"). */
+    __NSB_ROW_STATES__?: string[];
     /** The claude pane of `ws` works in a folder (folder mode: no clone). */
     __NSB_FOLDER_PANE__?: boolean;
     /** `pty_open` calls in order: the pane and whether its agent continued its last conversation (`PtyHandle.resumed`), and the conversation it resumed by id. */
@@ -202,7 +206,7 @@ const BOOTSTRAP: AppBootstrap = {
     helper_socket: "~/.nanosandbox/desktop/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
-    capabilities: ["lifecycle", "restart", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
+    capabilities: ["lifecycle", "pause", "restart", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
     source: "SpawnedBundled",
     compatible: true,
     runtime_exe: "nanosb-runtime",
@@ -214,7 +218,7 @@ const BOOTSTRAP: AppBootstrap = {
 
 function sandboxes(now: number): SandboxRow[] {
   const ago = (ms: number) => now - ms;
-  const base = { exit_code: null, ports: [], project: null, branch: null, labels: {} };
+  const base = { overdue: false, exit_code: null, ports: [], project: null, branch: null, labels: {} };
   return [
     {
       ...base,
@@ -905,6 +909,81 @@ class StubBackend {
     return p.id;
   }
 
+  /** The core's state for a sandbox changed (`app://sandboxes`). */
+  private async setRow(name: string, over: Partial<SandboxRow>): Promise<void> {
+    const row = this.rows.find((r) => r.name === name);
+    if (!row) return;
+    const next = { ...row, overdue: false, ...over };
+    this.rows = this.rows.map((r) => (r.name === name ? next : r));
+    (window.__NSB_ROW_STATES__ ??= []).push(`${name}:${next.state}`);
+    await emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [next], removed: [] });
+  }
+
+  /**
+   * One lifecycle action as the core does it (activity.rs): the row shows
+   * what is under way before the request is sent; the runtime then answers
+   * a stop or kill **at once**, while the sandbox still runs, and the row
+   * reads stopped only once it has stopped.
+   */
+  private async act(name: string, action: string): Promise<null> {
+    const before = this.rows.find((r) => r.name === name);
+    const up = before && before.state !== "stopped" && before.state !== "error";
+    switch (action) {
+      case "stop":
+      case "kill": {
+        await this.setRow(name, { state: "stopping" });
+        // A runtime refusal for the notifications test (e2e/notify.spec.ts).
+        if (name === "web-preview" && action === "kill") {
+          await this.setRow(name, { state: "running" });
+          throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
+        }
+        const overdue = window.__NSB_OVERDUE__;
+        if (overdue !== undefined && action === "stop") {
+          setTimeout(() => void this.setRow(name, { state: "stopping", overdue: true }), overdue);
+          return null;
+        }
+        void this.stopPanes(name).then(() => this.setRow(name, { state: "stopped", exit_code: action === "kill" ? 137 : 0 }));
+        return null;
+      }
+      case "pause":
+      case "resume":
+        await this.setRow(name, { state: action === "pause" ? "pausing" : "resuming" });
+        await delay(200);
+        await this.setRow(name, { state: action === "pause" ? "paused" : "running" });
+        return null;
+      case "restart":
+        (window.__NSB_RESTARTS__ ??= []).push(name);
+        this.skills.started(name);
+        this.mcp.started(name);
+        await this.setRow(name, { state: up ? "restarting" : "starting", exit_code: null });
+        void this.restartPanes(name).then(async () => {
+          const now = this.rows.find((r) => r.name === name)?.state;
+          // Not over a stop asked for meanwhile; codex's boot fails.
+          if (now === "restarting" || now === "starting") await this.setRow(name, { state: name === "codex-7be210" ? "error" : "running", started_at_ms: Date.now() });
+        });
+        return null;
+      // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
+      // running one and waits for it first (`sandbox_stop_and_remove`).
+      case "remove":
+        return this.removeRow(name);
+    }
+    return null;
+  }
+
+  private async removeRow(name: string): Promise<null> {
+    const row = this.rows.find((r) => r.name === name);
+    if (!row) return null;
+    if (row.state !== "stopped" && row.state !== "error") {
+      await this.setRow(name, { state: "stopping" });
+      await delay(100);
+    }
+    await this.setRow(name, { state: "removing" });
+    await delay(50);
+    this.rows = this.rows.filter((r) => r.name !== name);
+    await emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [], removed: [name] });
+    return null;
+  }
+
   /**
    * A Stop the app asked for, in the core's order: the sandbox's panes show
    * `Stopping`, their terminal's stream ends (without an exit status, as a
@@ -968,6 +1047,7 @@ class StubBackend {
   /** `pane_kill`, in the core's order: Stopping with its steps (stopping.rs), then the pane goes. */
   private async killPane(id: number): Promise<PaneKilled> {
     const p = this.snap.panes.find((x) => x.id === id);
+    if (p) await this.setRow(p.sandbox, { state: "stopping" });
     if (p) {
       // As the core: only a git clone is saved (a project, not folder mode).
       const steps = stopStepIds(p.project !== null && !p.folder);
@@ -980,6 +1060,7 @@ class StubBackend {
       }
       await delay(step);
     }
+    if (p) await this.setRow(p.sandbox, { state: "stopped", exit_code: 137 });
     await this.update((s) => ({
       ...s,
       panes: s.panes.filter((x) => x.id !== id),
@@ -1115,45 +1196,21 @@ class StubBackend {
         if (args.name === "goose-c41d08") {
           throw { code: "Conflict", message: "goose-c41d08 is still stopping, so it was not removed. Try again in a moment." } satisfies ApiError;
         }
-        this.rows = this.rows.filter((r) => r.name !== args.name);
-        return null;
+        return this.removeRow(String(args.name));
       case "sandbox_action":
         if (window.__NSB_HOLD_ACTIONS__) {
           // A held Start / Restart of a stopped sandbox: it boots meanwhile (the
           // core's Restart answers only once it runs), so its row reads starting.
           const row = this.rows.find((r) => r.name === args.name);
           if (window.__NSB_BOOT_WHILE_HELD__ && args.action === "restart" && row && row.state === "stopped") {
-            const starting: SandboxRow = { ...row, state: "starting", exit_code: null };
-            this.rows = this.rows.map((r) => (r.name === row.name ? starting : r));
-            void emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [starting], removed: [] });
+            void this.setRow(row.name, { state: "starting", exit_code: null });
           }
           return (async () => {
             while (window.__NSB_HOLD_ACTIONS__) await new Promise((r) => setTimeout(r, 50));
             return this.handle(cmd, args);
           })();
         }
-        // A runtime refusal for the notifications test (e2e/notify.spec.ts).
-        if (args.name === "web-preview" && args.action === "kill") {
-          throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
-        }
-        if (args.action === "stop") {
-          this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
-          void this.stopPanes(String(args.name));
-        }
-        if (args.action === "restart") {
-          (window.__NSB_RESTARTS__ ??= []).push(String(args.name));
-          this.skills.started(String(args.name));
-          this.mcp.started(String(args.name));
-          void this.restartPanes(String(args.name));
-        }
-        if (args.action === "kill") {
-          this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 137 } : r));
-          void this.stopPanes(String(args.name));
-        }
-        // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
-        // running one and waits for it first (`sandbox_stop_and_remove`).
-        if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);
-        return null;
+        return this.act(String(args.name), String(args.action));
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);
       case "pane_boot_log":

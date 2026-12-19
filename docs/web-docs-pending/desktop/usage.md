@@ -456,6 +456,16 @@ row opens the drawer beside the table. Its header holds every action:
   terminal** and **Stop** while it starts; **Resume** and Stop when it is
   paused. Kill stays on the
   table row and in the ⌘K palette.
+- The buttons follow what the sandbox is really doing. After Stop, Kill or
+  Remove it reads *Stopping* until it has stopped, and nothing else can be
+  asked of it meanwhile, here, in its pane or in the palette; if that takes
+  more than 30 seconds, Kill is offered again. A restart reads *Restarting*
+  until the sandbox runs again. A button that is off says why when you point
+  at it.
+- **Pause** freezes the sandbox: its agent stops where it is and uses no CPU.
+  Its pane reads *Paused* and takes no typing; **Resume** (in the pane, the
+  row or the drawer) goes on from there. Files, uploads, snapshots and forks
+  wait until you resume it.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
   Copy name, Reveal folder (with a project) and Remove. Remove asks first;
   a running sandbox is stopped first and its project work is saved to its

@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
+import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/splitter";
@@ -14,7 +15,7 @@ import {
   sandboxesProjectWork,
   sandboxesPruneStopped
 } from "../ipc/client";
-import { SANDBOXES_DRAWER_WIDTH, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, type UsageSample } from "../sandbox-drawer";
+import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -25,6 +26,7 @@ import { bytes, duration } from "../format";
 import {
   FILTERS,
   applyPatch,
+  busyReason,
   filterRows,
   isStopped,
   runningCount,
@@ -93,6 +95,23 @@ export function sparkHeight(pct: number): number {
   return 2 + Math.round(12 * Math.min(1, Math.max(0, pct) / 40));
 }
 
+/** An action from its click to the core's answer, and the row's state when it was clicked. */
+export interface Inflight {
+  action: SandboxAction;
+  state: SandboxRow["state"] | null;
+}
+
+/** States whose State cell shows a spinner with these words (the pressed button has none to show it). */
+const SPINNING: Partial<Record<SandboxRow["state"], string>> = {
+  starting: "Starting",
+  stopping: "Stopping",
+  restarting: "Restarting",
+  removing: "Removing"
+};
+
+/** How long after a confirm closed its focus has gone back (the kit dialog's leave). */
+const CONFIRM_LEFT_MS = 300;
+
 /** Actions that destroy state and need a confirmation first. */
 export function needsConfirm(action: SandboxAction): boolean {
   return action === "kill" || action === "remove";
@@ -135,8 +154,14 @@ export class NsbSandboxes extends LitElement {
   picked: string[] = [];
   /** A staying confirm's progress or error (bulk delete). */
   confirmRun: ConfirmRun = CONFIRM_IDLE;
-  /** Row actions under way, by sandbox name: ends when the action's promise settles. */
-  inflight: Record<string, SandboxAction> = {};
+  /**
+   * Row actions just asked for, by sandbox name: only from the click until
+   * the core's state for it arrives (a row in another state) or the action
+   * is answered. What shows after that is the row's state, never a guess.
+   */
+  inflight: Record<string, Inflight> = {};
+  /** A row action (or the drawer's) had the focus when this update began. */
+  private held: { name: string; action: string } | null = null;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
   /** The last 2 min of usage per sandbox (the drawer's sparklines), from the same `metrics`. */
@@ -487,10 +512,17 @@ export class NsbSandboxes extends LitElement {
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     // A removed or filtered-out row is no longer selected (never deleted unseen).
+    // Nor is one the app acts on (stopping, being removed): it can't be deleted now.
     if (changed.has("rows") || changed.has("filter") || changed.has("query") || changed.has("picked")) {
-      this.picked = keepShown(this.picked, this.visibleRows.map((r) => r.name));
+      this.picked = keepShown(this.picked, this.pickable.map((r) => r.name));
     }
-    if (changed.has("rows")) this.pruneSamples();
+    if (changed.has("rows")) {
+      this.pruneSamples();
+      this.answered();
+    }
+    const act = this.focusedAction();
+    const name = act?.closest<HTMLElement>("tr")?.dataset.name;
+    this.held = act && name ? { name, action: act.dataset.action ?? "" } : null;
     if (!changed.has("metrics")) return;
     const before = changed.get("metrics") as Record<string, MetricsEvent> | undefined;
     const next = { ...this.cpuHistory };
@@ -526,7 +558,48 @@ export class NsbSandboxes extends LitElement {
     return filterRows(this.rows, this.filter, this.query);
   }
 
+  /** The shown rows that can be ticked for delete: not those the app acts on. */
+  private get pickable(): SandboxRow[] {
+    return this.visibleRows.filter((r) => busyReason(r) === null);
+  }
+
+  /** The core's state for an action arrived: the row shows that now. */
+  private answered(): void {
+    const left = Object.entries(this.inflight).filter(([name, f]) => this.rows.find((r) => r.name === name)?.state === f.state);
+    if (left.length < Object.keys(this.inflight).length) this.inflight = Object.fromEntries(left);
+  }
+
+  /** The row action with the keyboard focus, if any. */
+  private focusedAction(): HTMLButtonElement | null {
+    return this.hasUpdated ? this.renderRoot.querySelector<HTMLButtonElement>(".rowact button:focus") : null;
+  }
+
+  private rowEl(name: string): HTMLElement | undefined {
+    return [...this.renderRoot.querySelectorAll<HTMLElement>("tbody tr")].find((tr) => tr.dataset.name === name);
+  }
+
+  /** The focused row action went away, off, or became another one: its row keeps the focus. */
+  private keepFocus(): void {
+    const held = this.held;
+    this.held = null;
+    if (!held) return;
+    const at = this.focusedAction();
+    if (at && !at.disabled && at.dataset.action === held.action) return;
+    this.rowEl(held.name)?.focus();
+  }
+
+  /** A confirm closed and its opener is gone or off: the row (or the drawer's ×) takes the focus. */
+  private focusAfterConfirm(name: string, drawer: boolean): void {
+    setTimeout(() => {
+      if (!this.isConnected || this.confirm || (document.activeElement && document.activeElement !== document.body)) return;
+      const d = drawer ? this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer") : null;
+      if (d) d.focusClose();
+      else this.rowEl(name)?.focus();
+    }, CONFIRM_LEFT_MS);
+  }
+
   protected updated(): void {
+    this.keepFocus();
     const names = [
       ...new Set([
         ...this.visibleRows.filter((r) => r.state === "running").map((r) => r.name),
@@ -540,33 +613,39 @@ export class NsbSandboxes extends LitElement {
     }
   }
 
-  /** Mark `action` as under way on `name` until `fn` settles (the row and drawer show a spinner). */
+  /** Show `action`'s spinner on `name` from now until its row's state says it, or `fn` settles. */
   private async track<T>(name: string, action: SandboxAction, fn: () => Promise<T>): Promise<T> {
-    this.inflight = { ...this.inflight, [name]: action };
+    const mine: Inflight = { action, state: this.rows.find((r) => r.name === name)?.state ?? null };
+    this.inflight = { ...this.inflight, [name]: mine };
     try {
       return await fn();
     } finally {
-      const { [name]: _done, ...rest } = this.inflight;
-      this.inflight = rest;
+      if (this.inflight[name] === mine) {
+        const { [name]: _done, ...rest } = this.inflight;
+        this.inflight = rest;
+      }
     }
   }
 
-  /** Ask for confirmation when the action is destructive, else run it. */
-  requestAction(name: string, action: SandboxAction): void {
+  /** Ask for confirmation when the action is destructive, else run it (`drawer`: asked for in the drawer). */
+  requestAction(name: string, action: SandboxAction, drawer = false): void {
     if (this.inflight[name]) return;
     if (!needsConfirm(action)) {
       void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => this.track(name, action, () => sandboxAction(name, action)));
       return;
     }
     if (action === "remove") {
-      void this.askRemove(name);
+      void this.askRemove(name, drawer);
       return;
     }
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
       body: "The sandbox is stopped immediately without a graceful shutdown.",
       label: ACTION_LABEL[action],
-      run: () => this.track(name, action, () => sandboxAction(name, action))
+      run: () => {
+        this.focusAfterConfirm(name, drawer);
+        return this.track(name, action, () => sandboxAction(name, action));
+      }
     };
   }
 
@@ -578,7 +657,7 @@ export class NsbSandboxes extends LitElement {
    * its project work, then removes it: the dialog stays busy meanwhile and
    * keeps a refusal.
    */
-  private async askRemove(name: string): Promise<void> {
+  private async askRemove(name: string, drawer: boolean): Promise<void> {
     const row = this.rows.find((r) => r.name === name);
     const running = !!row && !isStopped(row);
     // If the core cannot tell, say so anyway (the save runs whenever there is a clone).
@@ -595,7 +674,11 @@ export class NsbSandboxes extends LitElement {
       stay: true,
       run: async (progress) => {
         progress?.(running ? "Stopping…" : "Removing…");
-        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+        try {
+          await this.track(name, "remove", () => sandboxStopAndRemove(name));
+        } finally {
+          this.focusAfterConfirm(name, drawer);
+        }
       }
     };
   }
@@ -652,7 +735,11 @@ export class NsbSandboxes extends LitElement {
         // The core stops and waits for a running one, saves its project
         // work, and only then removes it (never a bare remove).
         const report = await runBulk(
-          rows.map((r) => ({ label: r.name, item: r, skip: null })),
+          rows.map((r) => {
+            // Asked for elsewhere while the dialog was open.
+            const now = this.rows.find((x) => x.name === r.name);
+            return { label: r.name, item: r, skip: now ? (busyReason(now)?.slice(r.name.length + 1) ?? null) : null };
+          }),
           (r) => sandboxStopAndRemove(r.name),
           progress
         );
@@ -706,7 +793,9 @@ export class NsbSandboxes extends LitElement {
     const live = row.state === "running";
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
     const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : row.state;
-    const uptime = (live || row.state === "starting") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
+    const spinning = SPINNING[row.state];
+    const asked = this.inflight[row.name]?.action;
+    const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
     const picked = this.picked.includes(row.name);
     return html`<tr
       class="pickable ${row.name === this.selected ? "sel" : ""} ${picked ? "picked" : ""}"
@@ -719,14 +808,14 @@ export class NsbSandboxes extends LitElement {
           void this.closeDrawer();
           return;
         }
-        rowKeydown(e, row.name, this.picked, this.setPicked);
+        if (busyReason(row) === null) rowKeydown(e, row.name, this.picked, this.setPicked);
       }}
     >
-      <td class="pk">${renderRowBox(row.name, row.name, this.picked, this.setPicked)}</td>
+      <td class="pk">${renderRowBox(row.name, row.name, this.picked, this.setPicked, busyReason(row))}</td>
       <td><b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
-      <td>${row.state === "starting"
-        ? html`<span class="st" role="status"><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>Starting</span>`
+      <td>${spinning
+        ? html`<span class="st" role="status" title=${row.overdue ? `${spinning} is ${SLOW}` : nothing}><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
         : html`<span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span>`}</td>
       ${this.renderCpu(row, m)}
       <td class=${live && m ? "" : "muted"}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
@@ -734,15 +823,16 @@ export class NsbSandboxes extends LitElement {
       <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
       <td class="acts" @click=${(e: Event) => e.stopPropagation()}>
         <span class="rowact">
-          ${rowActions(row, this.capabilities).map((a) => {
-            const busy = a.action !== "open" && this.inflight[row.name] === a.action;
+          ${repeat(rowActions(row, this.capabilities), (a) => a.action, (a) => {
+            const busy = a.busy === true || (asked !== undefined && asked === a.action);
             const label = busy ? `${ACTION_DOING[a.action as SandboxAction]} ${row.name}` : `${a.label} ${row.name}`;
             return html`<button
               class="ib"
+              data-action=${a.action}
               aria-label=${label}
               aria-busy=${busy ? "true" : nothing}
-              title=${a.disabled ?? label}
-              ?disabled=${a.disabled !== null || (a.action !== "open" && this.inflight[row.name] !== undefined)}
+              title=${busy ? label : (a.disabled ?? (asked ? `${ACTION_DOING[asked]} ${row.name}` : label))}
+              ?disabled=${a.disabled !== null || asked !== undefined}
               @click=${() => this.rowAction(row, a)}
             >
               ${busy ? html`<nsb-progress circular plain size="14" aria-hidden="true"></nsb-progress>` : barIcon(ACTION_ICON[a.action])}
@@ -781,7 +871,7 @@ export class NsbSandboxes extends LitElement {
 
   render() {
     const rows = this.visibleRows;
-    const ids = rows.map((r) => r.name);
+    const ids = this.pickable.map((r) => r.name);
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
     const stopped = this.rows.filter(isStopped).length;
     const drawerW = clampSandboxesDrawer(this.dragWidth ?? this.drawerWidth, this.pageWidth);
@@ -827,8 +917,8 @@ export class NsbSandboxes extends LitElement {
               .usage=${this.usage[selected.name] ?? []}
               .capabilities=${this.capabilities}
               .now=${this.now}
-              .inflight=${this.inflight[selected.name] ?? null}
-              @nsb-action=${(e: CustomEvent<SandboxActionDetail>) => this.requestAction(e.detail.name, e.detail.action)}
+              .inflight=${this.inflight[selected.name]?.action ?? null}
+              @nsb-action=${(e: CustomEvent<SandboxActionDetail>) => this.requestAction(e.detail.name, e.detail.action, true)}
               @nsb-close=${() => void this.closeDrawer()}
               @nsb-confirm=${(e: CustomEvent<Confirm>) => (this.confirm = e.detail)}
             ></nsb-sandbox-drawer>`
