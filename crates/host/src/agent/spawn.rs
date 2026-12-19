@@ -248,6 +248,21 @@ pub fn prepare_agent_spawn(
         exec_agent_mount = Some(mount);
     }
 
+    // A single file mounted into the project's clone needs an empty file there
+    // to cover; the clone's automatic commit must not pick it up.
+    let files: Vec<&str> = rc
+        .mounts
+        .iter()
+        .filter(|m| m.file || m.host_path.is_file())
+        .map(|m| m.container_path.as_str())
+        .collect();
+    let clones = sandbox::project::clones_roots();
+    for m in &plan.mounts {
+        if clones.iter().any(|c| m.host_path.starts_with(c)) {
+            sandbox::project::exclude_file_mounts(&m.host_path, &m.guest_path, &files);
+        }
+    }
+
     let config_json = serde_json::to_string(&rc)
         .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json)
