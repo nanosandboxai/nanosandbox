@@ -137,6 +137,70 @@ Describe 'Get-HttpStatus' {
   }
 }
 
+Describe 'Get-MissingAsset' {
+  BeforeAll {
+    $script:setupName = 'nanosandbox-desktop-windows-amd64-setup.exe'
+    $script:wanted = @($setupName, 'checksums-desktop.sha256')
+  }
+  It 'is empty when every asset is listed' {
+    Get-MissingAsset $true @('install.sh', 'checksums-desktop.sha256', $setupName) $wanted | Should -Be ''
+  }
+  It 'names a setup.exe that is not listed (v0.3.0)' {
+    Get-MissingAsset $true @('install.sh', 'checksums.sha256') $wanted | Should -Be $setupName
+  }
+  It 'names a checksums file that is not listed' {
+    Get-MissingAsset $true @($setupName) $wanted | Should -Be 'checksums-desktop.sha256'
+  }
+  It 'treats a release without assets as missing them' {
+    Get-MissingAsset $true @() $wanted | Should -Be $setupName
+  }
+  It 'is empty when the API is unavailable' { Get-MissingAsset $false @() $wanted | Should -Be '' }
+}
+
+Describe 'Get-ReleaseAssetList' {
+  It 'lists the asset names' {
+    Mock Invoke-RestMethod { [pscustomobject]@{ assets = @([pscustomobject]@{ name = 'a' }, [pscustomobject]@{ name = 'b' }) } }
+    $l = Get-ReleaseAssetList 'o/r' 'v1'
+    $l.Known | Should -BeTrue
+    $l.Names | Should -Be @('a', 'b')
+  }
+  It 'is known and empty for a release without assets' {
+    Mock Invoke-RestMethod { [pscustomobject]@{ assets = @() } }
+    $l = Get-ReleaseAssetList 'o/r' 'v1'
+    $l.Known | Should -BeTrue
+    $l.Names.Count | Should -Be 0
+  }
+  It 'is unknown when the API fails' {
+    Mock Invoke-RestMethod { throw 'rate limit' }
+    (Get-ReleaseAssetList 'o/r' 'v1').Known | Should -BeFalse
+  }
+  It 'is unknown when a proxy answers with a page' {
+    Mock Invoke-RestMethod { '<html></html>' }
+    (Get-ReleaseAssetList 'o/r' 'v1').Known | Should -BeFalse
+  }
+}
+
+Describe 'Save-Url' {
+  BeforeAll { Mock Write-Warn { } }
+  It 'retries once when the connection drops' {
+    $script:calls = 0
+    Mock Invoke-WebRequest { $script:calls++; if ($script:calls -eq 1) { throw 'connection closed' } }
+    { Save-Url 'https://x/y' 'out' } | Should -Not -Throw
+    Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+  }
+  It 'fails after the second drop' {
+    Mock Invoke-WebRequest { throw 'connection closed' }
+    { Save-Url 'https://x/y' 'out' } | Should -Throw '*connection closed*'
+    Should -Invoke Invoke-WebRequest -Times 2 -Exactly
+  }
+  It 'does not retry an HTTP error' {
+    Mock Get-HttpStatus { 404 }
+    Mock Invoke-WebRequest { throw 'not found' }
+    { Save-Url 'https://x/y' 'out' } | Should -Throw '*not found*'
+    Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+  }
+}
+
 Describe 'Get-PurgeChoice' {
   It '-RemoveData wins' { Get-PurgeChoice $true '0' | Should -Be 'yes' }
   It 'asks when unset' { Get-PurgeChoice $false '' | Should -Be 'ask' }

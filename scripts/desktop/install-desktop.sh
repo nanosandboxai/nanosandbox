@@ -162,6 +162,19 @@ download() {  # <asset> <dest>
     curl -fsSL "$url" -o "$2"
 }
 
+# A failed download of <asset>: says so plainly when the release doesn't have
+# it. Asks for the HTTP status again: curl's exit code for a 404 varies
+# (22 or 56, by version and protocol).
+download_failed() {  # <asset> <what to say otherwise>
+    local status
+    status="$(curl -sIL -o /dev/null -w '%{http_code}' \
+        "https://github.com/${RELEASE_REPO}/releases/download/${TAG}/$1" 2>/dev/null || true)"
+    if [[ "$status" == "404" ]]; then
+        error "Release ${TAG} has no $1; this release may come without the desktop app. Pick a release that lists it (https://github.com/${RELEASE_REPO}/releases) and set NANOSB_VERSION."
+    fi
+    error "$2"
+}
+
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -201,7 +214,7 @@ fetch_asset() {
         cp "$NANOSB_DESKTOP_ASSET" "$ASSET_FILE"
     else
         resolve_tag
-        download "$ASSET" "$ASSET_FILE" || error "Could not download ${ASSET} from release ${TAG}."
+        download "$ASSET" "$ASSET_FILE" || download_failed "$ASSET" "Could not download ${ASSET} from release ${TAG}."
     fi
 
     CHECKSUMS_FILE="$WORK/$CHECKSUMS_ASSET"
@@ -217,7 +230,7 @@ fetch_asset() {
         error "NANOSB_DESKTOP_ASSET needs NANOSB_DESKTOP_CHECKSUMS (or NANOSB_DESKTOP_SKIP_VERIFY=1 for a local build)."
     else
         download "$CHECKSUMS_ASSET" "$CHECKSUMS_FILE" \
-            || error "Could not download ${CHECKSUMS_ASSET} from release ${TAG}; refusing to install unverified files."
+            || download_failed "$CHECKSUMS_ASSET" "Could not download ${CHECKSUMS_ASSET} from release ${TAG}; refusing to install unverified files."
     fi
     verify "$ASSET_FILE" "$ASSET" "$CHECKSUMS_FILE"
 }

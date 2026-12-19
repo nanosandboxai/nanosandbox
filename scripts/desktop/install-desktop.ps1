@@ -230,9 +230,47 @@ function Get-HttpStatus($err) {
   return 0
 }
 
+# Downloads a file. A connection that drops with no HTTP status is tried once
+# more; an HTTP error (404, 403, ...) is not.
 function Save-Url([string]$url, [string]$out) {
   Enable-Tls12
-  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
+  try {
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
+  } catch {
+    if ((Get-HttpStatus $_) -ne 0) { throw }
+    Write-Warn "The download was interrupted ($($_.Exception.Message)); trying once more."
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
+  }
+}
+
+# The names of a release's assets from the GitHub API. Known is $false when
+# the API can't be read (rate limit, proxy, offline): that says nothing about
+# the release.
+function Get-ReleaseAssetList([string]$repo, [string]$tag) {
+  Enable-Tls12
+  try {
+    $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 15 -Headers @{ Accept = 'application/vnd.github+json' } `
+      -Uri "https://api.github.com/repos/$repo/releases/tags/$tag"
+    if (-not $r.PSObject.Properties['assets']) { return @{ Known = $false; Names = @() } }
+    return @{ Known = $true; Names = @($r.assets | ForEach-Object { $_.name }) }
+  } catch {
+    return @{ Known = $false; Names = @() }
+  }
+}
+
+# The first wanted asset a release doesn't have; '' when it has them all or
+# its asset list is not known (the download then decides).
+function Get-MissingAsset([bool]$known, [string[]]$names, [string[]]$wanted) {
+  if (-not $known) { return '' }
+  foreach ($w in @($wanted)) {
+    if (@($names) -notcontains $w) { return $w }
+  }
+  return ''
+}
+
+function Get-MissingAssetMessage([string]$repo, [string]$tag, [string]$name) {
+  return "Release $tag has no $name; this release may have no Windows installer. " +
+    "Pick a release that lists it (https://github.com/$repo/releases) and set `$env:NANOSB_VERSION = '<version>'."
 }
 
 function Resolve-LatestTag([string]$repo) {
@@ -323,11 +361,16 @@ function Install-NanosandboxDesktop {
       } else {
         Write-Info "Version: $tag"
       }
+      # Ask the release what it has first: Windows PowerShell 5.1 can report a
+      # missing asset as a dropped connection instead of a 404.
+      $wanted = @($setupAsset)
+      if (-not $Checksums) { $wanted += $checksumsAsset }
+      $assets = Get-ReleaseAssetList $repoName $tag
+      $missing = Get-MissingAsset $assets.Known $assets.Names $wanted
+      if ($missing) { throw (Get-MissingAssetMessage $repoName $tag $missing) }
       try { Save-Url (Get-ReleaseAssetUrl $repoName $tag $setupAsset) $setup }
       catch {
-        if ((Get-HttpStatus $_) -eq 404) {
-          throw "Release $tag has no $setupAsset; this release may have no Windows installer. Try an older version: `$env:NANOSB_VERSION = '<older version>'."
-        }
+        if ((Get-HttpStatus $_) -eq 404) { throw (Get-MissingAssetMessage $repoName $tag $setupAsset) }
         throw "Could not download $setupAsset from release ${tag}: $($_.Exception.Message)"
       }
     }
@@ -343,7 +386,10 @@ function Install-NanosandboxDesktop {
         throw 'NANOSB_DESKTOP_ASSET needs NANOSB_DESKTOP_CHECKSUMS (or NANOSB_DESKTOP_SKIP_VERIFY=1 for a local build).'
       } else {
         try { Save-Url (Get-ReleaseAssetUrl $repoName $tag $checksumsAsset) $sums }
-        catch { throw "Could not download $checksumsAsset from release ${tag}; refusing to install unverified files." }
+        catch {
+          if ((Get-HttpStatus $_) -eq 404) { throw (Get-MissingAssetMessage $repoName $tag $checksumsAsset) }
+          throw "Could not download $checksumsAsset from release ${tag} ($($_.Exception.Message)); refusing to install unverified files."
+        }
       }
       $want = Get-ExpectedSha256 @(Get-Content -LiteralPath $sums) $setupAsset
       if (-not $want) { throw "$checksumsAsset has no entry for $setupAsset; refusing to install it." }

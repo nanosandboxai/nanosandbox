@@ -185,11 +185,12 @@ cp "$ASSETS/sums-v1" "$REL/checksums-desktop.sha256"
 URL_LOG="$SANDBOX/urls.log"
 cat > "$MOCKBIN/curl" << EOF
 #!/bin/bash
-out=""; url=""
+out=""; url=""; status=""
 while [ \$# -gt 0 ]; do
   case "\$1" in
     -o) out="\$2"; shift 2 ;;
     -H) shift 2 ;;
+    -w) status=1; shift 2 ;;
     -*) shift ;;
     *)  url="\$1"; shift ;;
   esac
@@ -200,6 +201,11 @@ case "\$url" in
   */releases)        printf '[{\n  "tag_name": "sdk-v9.9.9",\n},{\n  "tag_name": "v0.7.1",\n}]\n' ; exit 0 ;;
 esac
 f="$REL/\$(basename "\$url")"
+if [ -n "\$status" ]; then   # the status request after a failed download
+  if [ -n "\${MOCK_STATUS:-}" ]; then printf '%s' "\$MOCK_STATUS"
+  elif [ -f "\$f" ]; then printf 200; else printf 404; fi
+  exit 0
+fi
 [ -f "\$f" ] || exit 22
 cp "\$f" "\$out"
 EOF
@@ -242,6 +248,28 @@ if TEST_PATH="$MOCKBIN:$PATH" run_in "$H2" "$INSTALLER" "${LINUX[@]}" NANOSB_VER
    && grep -q "sudo apt-get install -y ./$DEB_NAME" "$OUT" \
    && grep -qx "apt-get install -y ./$DEB_NAME" "$SANDBOX/sudo.log"; then ok
 else fail "$(cat "$SANDBOX/sudo.log" 2>/dev/null; tail -5 "$OUT")"; fi
+
+begin "a release without the desktop app says so, for the app and the checksums"
+H3="$(new_home)"
+errs=""
+mv "$REL/$APPIMAGE_NAME" "$REL/hidden"
+TEST_PATH="$MOCKBIN:$PATH" run_in "$H3" "$INSTALLER" "${LINUX[@]}" NANOSB_VERSION=0.3.0 && errs="$errs app-ok"
+grep -q "Release v0.3.0 has no $APPIMAGE_NAME; .*without the desktop app.*set NANOSB_VERSION" "$OUT" || errs="$errs app-msg"
+mv "$REL/hidden" "$REL/$APPIMAGE_NAME"
+mv "$REL/checksums-desktop.sha256" "$REL/hidden"
+TEST_PATH="$MOCKBIN:$PATH" run_in "$H3" "$INSTALLER" "${LINUX[@]}" NANOSB_VERSION=0.3.0 && errs="$errs sums-ok"
+grep -q 'Release v0.3.0 has no checksums-desktop.sha256' "$OUT" || errs="$errs sums-msg"
+mv "$REL/hidden" "$REL/checksums-desktop.sha256"
+[ -e "$H3/.local" ] && errs="$errs installed-something"
+[ -z "$errs" ] && ok || fail "$errs ($(tail -3 "$OUT"))"
+
+begin "another download failure is not reported as a missing asset"
+mv "$REL/$APPIMAGE_NAME" "$REL/hidden"
+if TEST_PATH="$MOCKBIN:$PATH" run_in "$H3" "$INSTALLER" "${LINUX[@]}" NANOSB_VERSION=0.7.1 MOCK_STATUS=503; then
+  fail "installer succeeded without the asset"
+elif grep -q "Could not download $APPIMAGE_NAME from release v0.7.1" "$OUT" && ! grep -q 'has no' "$OUT"; then ok
+else fail "$(tail -3 "$OUT")"; fi
+mv "$REL/hidden" "$REL/$APPIMAGE_NAME"
 
 # ── Uninstall ────────────────────────────────────────────────────────────────
 

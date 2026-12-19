@@ -45,7 +45,8 @@ It resolves the release (`NANOSB_VERSION`, with or without a leading `v`,
 else the newest product release, skipping `sdk-*` tags; `RELEASE_REPO`
 overrides the repository), downloads into a private temp folder, and checks the
 asset's sha256 against the release's `checksums-desktop.sha256`: a mismatch
-or a missing entry stops it before anything is installed. It never uses
+or a missing entry stops it before anything is installed. A release without
+the desktop files (any before 0.4.0) is named as such. It never uses
 `sudo` (except the `.deb` path below), never writes under `$NANOSB_HOME`
 (the app installs its runtime on first launch) and never touches the CLI's
 files.
@@ -91,7 +92,10 @@ files.
   file), refuses anything but Windows 11 (build 22000 or later) on x64 (Arm64
   is refused with a plain message), downloads
   `nanosandbox-desktop-windows-amd64-setup.exe` and checks it against
-  `checksums-desktop.sha256` like the shell script, then runs the NSIS
+  `checksums-desktop.sha256` like the shell script (first reading the
+  release's asset list from the GitHub API, so a release without the Windows
+  installer is named as such; when the API can't be read it goes on to the
+  download, and a dropped connection is retried once), then runs the NSIS
   installer silently (`/S`, per user, no admin) and waits for it. It finds
   the installed app through its uninstall entry
   (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nanosandbox`:
