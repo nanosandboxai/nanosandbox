@@ -289,6 +289,15 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   whatever the clock did. The field is optional and additive: older files read
   as absent, it is omitted when unreadable, and the node agent and the shim,
   which read `state.json` only through `nanosb supervise`, need no change.
+- **The guest agent is the runtime's.** Right before every boot (first start,
+  in-place restart, a start after an update, a restored or forked sandbox) the
+  supervisor puts the agent of the runtime it belongs to into
+  `<sandbox_dir>/agent/exec-agent`: an identical copy is left alone, another
+  one is replaced by rename, and never while the sandbox's VM runs. A sandbox
+  made by an earlier version therefore starts after an update. With no agent
+  installed for the runtime the sandbox keeps its copy and the supervisor logs a
+  warning. A node needs `exec-agent` where `nanosb supervise` already looks for
+  it; nothing else changes for the node agent or the shim.
 - **Mount directories in the home.** A disk root creates the missing
   directories of a mount target inside the spec `user`'s home (and those of the
   `workdir`) as that user. A directory the image ships keeps its owner, and a

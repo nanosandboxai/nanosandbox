@@ -422,6 +422,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let booted = match first_boot(
         &rt,
         &sandbox,
+        &sandbox_dir,
         config.clone(),
         extra_mounts.clone(),
         boot_progress_fn(&recorder),
@@ -698,7 +699,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
-            let outcome = match boot_existing(&rt, &sandbox, extra_mounts.clone()) {
+            let outcome = match boot_existing(&rt, &sandbox, &sandbox_dir, extra_mounts.clone()) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
                     vm_threads = vec![
@@ -1224,6 +1225,14 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
+/// Whether the sandbox has a VM process that still runs.
+fn vm_is_running(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
+    let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .is_some_and(|sb| sb.vm_exit_code().is_none() && sb.vm_pid().is_some_and(pid_alive))
+}
+
 struct BootedVm {
     stdin_writer: std::io::PipeWriter,
     stdout_read: std::io::PipeReader,
@@ -1323,6 +1332,7 @@ fn boot_progress_fn(recorder: &Recorder) -> runtime::BootProgressFn {
 fn first_boot(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
     config: runtime::config::SandboxConfig,
     extra_mounts: Vec<ExtraMount>,
     on_boot: runtime::BootProgressFn,
@@ -1331,14 +1341,27 @@ fn first_boot(
         .block_on(RuntimeSandbox::create_with_boot_progress(config, on_boot))
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
-    boot_existing(rt, sandbox, extra_mounts)
+    boot_existing(rt, sandbox, sandbox_dir, extra_mounts)
 }
 
 fn boot_existing(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
-    extra_mounts: Vec<ExtraMount>,
+    sandbox_dir: &Path,
+    mut extra_mounts: Vec<ExtraMount>,
 ) -> std::result::Result<BootedVm, String> {
+    // Every boot goes through here, whatever started it.
+    match nanosb_host::deploy::refresh_exec_agent(
+        sandbox_dir,
+        &mut extra_mounts,
+        vm_is_running(sandbox),
+    ) {
+        Ok(nanosb_host::deploy::AgentRefresh::KeptNoSource) => {
+            warn!("no guest agent is installed for this runtime; the sandbox keeps the one it has")
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("guest agent: {e}")),
+    }
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
     {

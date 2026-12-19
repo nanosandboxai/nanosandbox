@@ -221,7 +221,8 @@ fn populate_boot_dir(boot_dir: &Path, agent: &Path) -> std::result::Result<(), S
 
 /// The exec agent binary to put in the boot dir: the one the host layer
 /// staged for this sandbox (the `agent` extra mount), else
-/// `NANOSB_GUEST_BIN_DIR`, else `<nanosb home>/guest-bin`.
+/// `NANOSB_GUEST_BIN_DIR`, else this runtime's own `guest-bin`
+/// (`NANOSB_RUNTIME_DIR`), else `<nanosb home>/guest-bin`.
 fn disk_agent_host_path(extra_mounts: &[ExtraMount]) -> PathBuf {
     if let Some(m) = extra_mounts.iter().find(|m| m.tag == "agent") {
         let p = Path::new(&m.host_path).join("exec-agent");
@@ -232,7 +233,8 @@ fn disk_agent_host_path(extra_mounts: &[ExtraMount]) -> PathBuf {
     if let Some(d) = std::env::var_os("NANOSB_GUEST_BIN_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(d).join("exec-agent");
     }
-    nanosb_platform::sys::nanosb_home()
+    runtime_config::runtime_dir()
+        .unwrap_or_else(nanosb_platform::sys::nanosb_home)
         .join("guest-bin")
         .join("exec-agent")
 }

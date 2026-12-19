@@ -163,7 +163,10 @@ pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
 /// virtiofs keeps its open inode instead of seeing it truncated.
 fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
     let body = std::fs::read(src)?;
-    let unchanged = std::fs::read(target).is_ok_and(|cur| cur == body);
+    // The guest can write to this folder (the `agent` share): never read,
+    // chmod or write through a link it may have left there.
+    let regular = std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file());
+    let unchanged = regular && std::fs::read(target).is_ok_and(|cur| cur == body);
     if !unchanged {
         let file_name = target
             .file_name()
@@ -171,7 +174,13 @@ fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
             .unwrap_or_default();
         let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
         let staged = (|| -> std::io::Result<()> {
-            std::fs::write(&tmp, &body)?;
+            let _ = std::fs::remove_file(&tmp);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            std::io::Write::write_all(&mut f, &body)?;
+            drop(f);
             nanosb_platform::sys::set_executable(&tmp)?;
             std::fs::rename(&tmp, target)
         })();
@@ -440,6 +449,46 @@ pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
     stage_exec_agent(&sandbox_dir.join("agent"))?;
     let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
     Ok(())
+}
+
+/// Give a sandbox the guest agent of the runtime that is about to boot its
+/// VM. The supervisor calls it before every boot (the first one and an
+/// in-place restart), so a sandbox made by an earlier version never boots
+/// with that version's agent, which may not know how this runtime boots it.
+///
+/// The `agent` share always ends up at `<sandbox_dir>/agent`: a restored or
+/// forked sandbox never shares another sandbox's copy. A no-op without that
+/// share. With no agent installed for this runtime an existing copy is kept
+/// (logged by the caller through the returned [`AgentRefresh`]).
+pub fn refresh_exec_agent(
+    sandbox_dir: &Path,
+    extra_mounts: &mut [runtime_config::ExtraMount],
+    vm_running: bool,
+) -> anyhow::Result<AgentRefresh> {
+    let Some(mount) = extra_mounts.iter_mut().find(|m| m.tag == "agent") else {
+        return Ok(AgentRefresh::NotUsed);
+    };
+    if vm_running {
+        anyhow::bail!("the sandbox's VM is still running; its guest agent was not replaced");
+    }
+    let dir = sandbox_dir.join("agent");
+    mount.host_path = dir.to_string_lossy().to_string();
+    if exec_agent_path().is_none() && dir.join("exec-agent").is_file() {
+        return Ok(AgentRefresh::KeptNoSource);
+    }
+    stage_exec_agent(&dir)?;
+    Ok(AgentRefresh::Current)
+}
+
+/// What [`refresh_exec_agent`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentRefresh {
+    /// The sandbox does not use the exec agent share.
+    NotUsed,
+    /// The copy is this runtime's agent.
+    Current,
+    /// This runtime has no agent installed; the sandbox keeps its copy.
+    KeptNoSource,
 }
 
 /// [`plan_exec_agent`] + [`materialize_exec_agent`], for front doors that
@@ -1051,6 +1100,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Every boot gets this runtime's agent: an older copy is replaced, an
+    /// identical one left, and a running VM's copy never touched.
+    #[test]
+    fn refresh_gives_the_sandbox_this_runtimes_agent() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        let sandbox = tmp.join("sandboxes").join("box");
+        let staged = sandbox.join("agent").join("exec-agent");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::create_dir_all(sandbox.join("agent")).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"new").unwrap();
+        std::fs::write(&staged, b"old").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        let mount = |tag: &str, host: &Path| runtime_config::ExtraMount {
+            tag: tag.into(),
+            host_path: host.to_string_lossy().into_owned(),
+            target: format!("/{tag}"),
+            readonly: false,
+        };
+
+        // Running: refused, the copy stays.
+        let mut mounts = vec![mount("agent", &sandbox.join("agent"))];
+        assert!(refresh_exec_agent(&sandbox, &mut mounts, true).is_err());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"old");
+
+        // Older: replaced. A fork whose spec still names its source's folder
+        // gets its own, and the source's copy stays.
+        let source = tmp.join("sandboxes").join("source").join("agent");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("exec-agent"), b"old").unwrap();
+        let mut mounts = vec![mount("state", &source), mount("agent", &source)];
+        assert_eq!(
+            refresh_exec_agent(&sandbox, &mut mounts, false).unwrap(),
+            AgentRefresh::Current
+        );
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        assert_eq!(std::fs::read(source.join("exec-agent")).unwrap(), b"old");
+        assert_eq!(mounts[0].host_path, source.to_string_lossy());
+        assert_eq!(mounts[1].host_path, sandbox.join("agent").to_string_lossy());
+
+        // Identical: left as it is.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ino = std::fs::metadata(&staged).unwrap().ino();
+            refresh_exec_agent(&sandbox, &mut mounts, false).unwrap();
+            assert_eq!(std::fs::metadata(&staged).unwrap().ino(), ino);
+        }
+
+        // No agent installed: the copy is kept; without one it is an error.
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(guest_bin.join("exec-agent")).unwrap();
+            assert_eq!(
+                refresh_exec_agent(&sandbox, &mut mounts, false).unwrap(),
+                AgentRefresh::KeptNoSource
+            );
+            std::fs::remove_file(&staged).unwrap();
+            assert!(refresh_exec_agent(&sandbox, &mut mounts, false).is_err());
+        }
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+
+        // A sandbox without the share is not touched.
+        assert_eq!(
+            refresh_exec_agent(&sandbox, &mut [], false).unwrap(),
+            AgentRefresh::NotUsed
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// Restaging never truncates the file a running guest executes: new
     /// content is renamed over it (new inode), identical content is skipped
     /// (same inode).
@@ -1093,6 +1214,18 @@ mod tests {
         let mut old = Vec::new();
         std::io::Read::read_to_end(&mut &held, &mut old).unwrap();
         assert_eq!(old, b"v1");
+        // The guest can write to the share: a link it left at the target or
+        // the temp name is replaced, never written through.
+        let outside = tmp.join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::fs::remove_file(&staged).unwrap();
+        std::os::unix::fs::symlink(&outside, &staged).unwrap();
+        let tmp_name = format!(".exec-agent.tmp.{}", std::process::id());
+        std::os::unix::fs::symlink(&outside, dest.join(&tmp_name)).unwrap();
+        install_file_atomically(&guest_bin.join("exec-agent"), &staged).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(std::fs::symlink_metadata(&staged).unwrap().is_file());
+        assert_eq!(std::fs::read(&staged).unwrap(), b"v2-longer");
         let leftovers: Vec<_> = std::fs::read_dir(&dest)
             .unwrap()
             .flatten()
