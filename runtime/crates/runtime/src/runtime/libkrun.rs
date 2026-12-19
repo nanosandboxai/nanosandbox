@@ -956,31 +956,68 @@ fn decode_wait_status(status: libc::c_int) -> i32 {
     }
 }
 
-/// Pre-load `libkrunfw.5.dylib` using its full path so that libkrun's internal
-/// `dlopen("libkrunfw.5.dylib")` (bare name) finds it already loaded.
+/// Make `libkrunfw.5.dylib` available to libkrun's internal
+/// `dlopen("libkrunfw.5.dylib")` (bare name).
 ///
-/// On modern macOS, `dlopen` with a bare filename only searches `/usr/lib` and
-/// the dyld cache — `/usr/local/lib` and `/opt/homebrew/lib` are NOT searched.
-/// Entitled/codesigned binaries also have `DYLD_FALLBACK_LIBRARY_PATH` stripped.
-/// Pre-loading with `RTLD_GLOBAL` makes the library available process-wide.
-/// Ensure `libkrunfw.5.dylib` is discoverable by libkrun's internal `dlopen`.
+/// A bare name is only looked up in the process's CWD, the Cryptexes folder
+/// and `/usr/lib`, and a binary signed with the hardened runtime (the desktop
+/// app's helper) may not load from the CWD at all ("relative path not allowed
+/// in hardened program"). So the firmware is loaded here by its full path:
+/// dyld then answers the bare name with the loaded image, whose install name
+/// is the bare name.
 ///
-/// On modern macOS, `dlopen("libkrunfw.5.dylib")` (bare name) only searches the
-/// process's CWD, `/System/Volumes/Preboot/Cryptexes/OS`, and `/usr/lib`.
-/// Entitled/codesigned binaries also have `DYLD_FALLBACK_LIBRARY_PATH` stripped.
-///
-/// The workaround: `chdir` to the directory containing the firmware dylib so that
-/// libkrun's bare-name `dlopen` finds it in the CWD. This is safe because this
-/// function is called in a forked child process that will be consumed by the VM.
+/// The `chdir` stays for a firmware with another install name under a binary
+/// without the hardened runtime. It is safe because this runs in the VM's own
+/// process.
 #[cfg(target_os = "macos")]
 fn preload_libkrunfw() {
     // Shared with `firmware::search_dirs` so the Docker netfilter marker check
     // looks at the same directories, in the same order.
     if let Some(dir) = crate::firmware::macos_firmware_dir() {
+        if let Err(e) = load_firmware(&dir.join(crate::firmware::MACOS_FIRMWARE)) {
+            // Captured by the parent into the sandbox's log.
+            eprintln!("internal-boot-vm: cannot load the firmware: {e}");
+        }
         if let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
             unsafe { libc::chdir(cdir.as_ptr()) };
         }
     }
+}
+
+/// Whether this executable can load the firmware a VM needs, the way its VM
+/// process does: [`preload_libkrunfw`], then libkrun's own bare-name `dlopen`.
+/// It depends on how the executable is signed (hardened runtime, library
+/// validation), so only the executable itself can tell. Run as
+/// `nanosb-runtime internal-check-firmware` by the desktop app's startup
+/// checks, its installer script and the release job. Boots nothing; changes
+/// the process's CWD.
+#[cfg(target_os = "macos")]
+pub fn check_firmware_loads() -> std::result::Result<(), String> {
+    if crate::firmware::macos_firmware_dir().is_none() {
+        return Err(format!("{} not found", crate::firmware::MACOS_FIRMWARE));
+    }
+    preload_libkrunfw();
+    load_firmware(Path::new(crate::firmware::MACOS_FIRMWARE))
+}
+
+/// Load the firmware library at `path` for the rest of the process (the
+/// handle is never closed).
+#[cfg(target_os = "macos")]
+fn load_firmware(path: &Path) -> std::result::Result<(), String> {
+    let cpath = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let handle = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+    if !handle.is_null() {
+        return Ok(());
+    }
+    let err = unsafe { libc::dlerror() };
+    Err(if err.is_null() {
+        format!("{}: dlopen failed", path.display())
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(err) }
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -3665,5 +3702,35 @@ mod tests {
         let (key, value) = docker_host_env(Some(&docker)).expect("docker host env pair");
         assert_eq!(key, "DOCKER_HOST");
         assert_eq!(value, "unix:///run/docker.sock");
+    }
+
+    /// The firmware loaded by its full path answers a later bare-name
+    /// `dlopen` from another folder: what a hardened-runtime helper relies
+    /// on, as it may not load from the CWD.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_firmware_loaded_by_path_answers_its_bare_name() {
+        const NAME: &str = "libnanosb-test-fw.dylib";
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("fw.c");
+        std::fs::write(&src, "int nanosb_test_fw(void) { return 1; }\n").unwrap();
+        let lib = dir.path().join(NAME);
+        let built = std::process::Command::new("cc")
+            .args(["-dynamiclib", "-install_name", NAME, "-o"])
+            .arg(&lib)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(built.success());
+        assert!(load_firmware(Path::new(NAME)).is_err());
+        load_firmware(&lib).unwrap();
+        load_firmware(Path::new(NAME)).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_firmware_is_an_error_naming_it() {
+        let err = load_firmware(Path::new("/nonexistent/libkrunfw.5.dylib")).unwrap_err();
+        assert!(err.contains("/nonexistent/libkrunfw.5.dylib"), "{err}");
     }
 }

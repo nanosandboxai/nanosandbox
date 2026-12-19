@@ -277,6 +277,18 @@ install_macos() {
         warn "it cannot start sandboxes. Use an official release build."
     fi
 
+    # Can the app's helper, signed as it is, load the VM firmware? macOS can
+    # refuse it with every file in place, and then no sandbox starts. Checked
+    # before the swap, so a bad build never replaces a working app.
+    local helper="$STAGED/Contents/MacOS/nanosb-runtime"
+    if [[ ! -x "$helper" ]]; then
+        error "${ASSET} is incomplete: the app has no nanosb-runtime."
+    fi
+    if ! NANOSB_RUNTIME_DIR="$STAGED/Contents/Resources/runtime" \
+            "$helper" internal-check-firmware </dev/null >/dev/null 2>"$WORK/firmware.err"; then
+        error "This build cannot start sandboxes on this Mac, so it was not installed: $(tr '\n' ' ' < "$WORK/firmware.err")"
+    fi
+
     local old="$APPS_DIR/.${APP_NAME}.old.$$"
     if [[ -e "$dest" ]]; then
         mv "$dest" "$old"

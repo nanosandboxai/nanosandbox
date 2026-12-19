@@ -546,7 +546,7 @@ of detail:
 |------|----------------|------------------|
 | Check this computer | OS, architecture and virtualization: macOS on Apple silicon with Hypervisor.framework (`kern.hv_support`), Linux with `/dev/kvm` present and readable and writable, or Windows 11 x64 with the machine checks of `nanosb doctor` (firmware virtualization, Windows Hypervisor Platform, a WHP partition as this user; `preflight::machine_checks`) — `nanosb_host::doctor::host_checks`, the same checks as `nanosb doctor` | "macOS 15.2 · arm64 · Hypervisor.framework available" / "Linux 6.8 · x86_64 · /dev/kvm ready" |
 | Install the runtime | copies the bundle into the version folder (above), with a bar and "Copying files · X MB of Y MB" | "Copied Y MB to ~/.nanosandbox/desktop/runtime/<version>", or "Already installed" (a dev build: "Not needed: this build has no bundled runtime") |
-| Check runtime files | the firmware (`libkrunfw`), the network helper (`gvproxy`; missing is a warning) and the guest agent where the runtime looks for them (`nanosb_host::doctor::file_checks`), and the helper's hypervisor entitlement (re-signed first when it is the app's own, `preflight::signature_check`); on Windows the WHP support files and `gvproxy.exe` beside the helper (`preflight::windows_file_checks`; a missing `gvproxy.exe` fails) | "Firmware, network helper, guest agent and signature are in place" |
+| Check runtime files | the firmware (`libkrunfw`), the network helper (`gvproxy`; missing is a warning) and the guest agent where the runtime looks for them (`nanosb_host::doctor::file_checks`), and the helper's hypervisor entitlement (re-signed first when it is the app's own, `preflight::signature_check`) and that it can load the firmware (`preflight::firmware_load_check`); on Windows the WHP support files and `gvproxy.exe` beside the helper (`preflight::windows_file_checks`; a missing `gvproxy.exe` fails) | "Firmware, network helper, guest agent and signature are in place" |
 | Start the runtime | a helper answers on `desktop/helper.sock` (Start, below) | "Answering on desktop/helper.sock", or "Already running · …" |
 | Check your data | the sandboxes and cached images in `$NANOSB_HOME`, and the CLI installation's version (`$NANOSB_HOME/bin/nanosb --version`, 2 s at most; skipped when unknown) against the app's (`nanosb_host::installations::sharing_warnings`) | "2 sandboxes · 5 images · shared with the nanosb command 0.4.0"; a CLI too old to share the data is an amber **warning**, never a failure |
 
@@ -611,7 +611,8 @@ version folder, pre-flight, start the helper there), then checks that the
 app carries a complete bundle (every required file), that every bundled
 file is in the version folder and identical, that a helper answers a new
 `hello`, that a helper it started runs from the version folder's `bin/`,
-and that no runtime file, mixed set or machine check blocks a sandbox. It
+that no runtime file, mixed set or machine check blocks a sandbox, and
+(macOS) that the installed helper can load the VM firmware (below). It
 never stops a helper it did not start (no older-helper replacement either):
 the app's runtime, installed beside an older helper still serving, waits for
 that helper's restart. At the end the helper it started is stopped only by
@@ -624,6 +625,17 @@ arguments, 3 when the report file cannot be written, 4 when the app's
 runtime is installed but an older helper still serves, 101 on a crash.
 Installers and test machines use it with a scratch `NANOSB_HOME`
 (`desktop/src-tauri/src/self_check.rs`).
+
+**Can the helper load the VM firmware? (macOS).** A helper signed with the
+hardened runtime may not load a library by a bare name from its working
+folder, so a complete, correctly signed app can still be unable to start any
+sandbox. The VM process therefore loads `libkrunfw` by its full path first
+(`preload_libkrunfw`), and `nanosb-runtime internal-check-firmware` (hidden;
+boots nothing, exits 0 or 1 with dyld's reason) tries exactly that load. It
+runs in the startup screen's "Check runtime files" step
+(`preflight::firmware_load_check`), in `--self-check`, in
+`install-desktop.sh` before the new app replaces the installed one, and in
+the release job on the signed app.
 
 **Runtime files.** The files a sandbox needs are checked whether the app
 started the helper or reuses one (`runtime_files`, `preflight::runtime_files`):

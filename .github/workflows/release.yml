@@ -967,6 +967,11 @@ jobs:
             codesign -d --entitlements - --xml "$app/Contents/MacOS/$exe" | grep -q com.apple.security.hypervisor \
               || { echo "::error::$exe lacks the hypervisor entitlement"; exit 1; }
           done
+          # As signed (the hardened runtime restricts dlopen), can the helper
+          # load the VM firmware? Without it no sandbox starts.
+          NANOSB_RUNTIME_DIR="$PWD/$app/Contents/Resources/runtime" \
+            "$app/Contents/MacOS/nanosb-runtime" internal-check-firmware \
+            || { echo "::error::the signed nanosb-runtime cannot load libkrunfw; sandboxes would not start"; exit 1; }
           ls -la "$app/Contents/MacOS" "$app/Contents/Resources/runtime" \
             "$app/Contents/Resources/runtime/libs" "$app/Contents/Resources/runtime/guest-bin"
 

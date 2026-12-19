@@ -345,6 +345,11 @@ pub fn real_file_checks(cfg: &RuntimeCfg) -> Vec<nanosb_host::doctor::Check> {
             &preflight::RealHost,
             &nanosb_host::doctor::RealProbe,
         ));
+        checks.extend(preflight::firmware_load_check(
+            &exe,
+            &cfg.nanosb_home,
+            cfg.runtime_dir.as_deref(),
+        ));
     }
     checks
 }

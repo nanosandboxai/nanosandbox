@@ -274,7 +274,7 @@ else fail "foreign symlink removed"; fi
 if [ "$HOST_OS" = "Darwin" ]; then
   printf '\n%b━━━ Desktop installer: macOS path ━━━%b\n' "$BOLD" "$RESET"
 
-  make_dmg() {  # <marker> <out.dmg>
+  make_dmg() {  # <marker> <out.dmg> [<exit status of the helper's firmware check>]
     local src="$SANDBOX/dmgsrc-$1"
     local app="$src/Nanosandbox.app"
     mkdir -p "$app/Contents/MacOS"
@@ -292,6 +292,10 @@ if [ "$HOST_OS" = "Darwin" ]; then
 EOF
     printf '#!/bin/sh\necho %s\n' "$1" > "$app/Contents/MacOS/nanosb-desktop-testdummy"
     chmod +x "$app/Contents/MacOS/nanosb-desktop-testdummy"
+    printf '#!/bin/sh\n[ "$1" = internal-check-firmware ] || exit 2\n[ -n "$NANOSB_RUNTIME_DIR" ] || exit 2\n[ %s = 0 ] || echo "firmware refused" >&2\nexit %s\n' \
+      "${3:-0}" "${3:-0}" > "$app/Contents/MacOS/nanosb-runtime"
+    chmod +x "$app/Contents/MacOS/nanosb-runtime"
+    codesign -s - --force "$app/Contents/MacOS/nanosb-runtime" >/dev/null 2>&1
     codesign -s - --force "$app" >/dev/null 2>&1
     xattr -w com.apple.quarantine "0081;00000000;test;" "$app" 2>/dev/null || true
     hdiutil create -quiet -fs HFS+ -volname Nanosandbox -srcfolder "$src" -ov -format UDZO "$2"
@@ -333,6 +337,15 @@ EOF
     fail "installer accepted a mismatching dmg"
   elif grep -q two "$APP/Contents/MacOS/nanosb-desktop-testdummy"; then ok
   else fail "installed app changed"; fi
+
+  begin "a build whose helper cannot load the firmware is refused, the app kept"
+  make_dmg three "$ASSETS/three.dmg" 1
+  printf '%s  ./%s\n' "$(sha "$ASSETS/three.dmg")" "$DMG_NAME" > "$ASSETS/sums-three"
+  if run_in "$HM" "$INSTALLER" "${MAC[@]}" NANOSB_DESKTOP_ASSET="$ASSETS/three.dmg" NANOSB_DESKTOP_CHECKSUMS="$ASSETS/sums-three"; then
+    fail "installer accepted a build that cannot start sandboxes"
+  elif grep -q two "$APP/Contents/MacOS/nanosb-desktop-testdummy" \
+     && grep -q 'firmware refused' "$OUT" && [ "$(ls -A "$APPS")" = "Nanosandbox.app" ]; then ok
+  else fail "$(ls -A "$APPS"; tail -5 "$OUT")"; fi
 
   begin "uninstall removes the app and keeps \$NANOSB_HOME"
   mkdir -p "$HM/.nanosandbox/sandboxes/s1"

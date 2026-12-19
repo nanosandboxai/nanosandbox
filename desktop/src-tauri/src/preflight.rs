@@ -513,6 +513,50 @@ pub fn signature_check(
     Some(check)
 }
 
+/// Whether the app's own helper, signed as it is, can load the VM firmware
+/// (`nanosb-runtime internal-check-firmware`): every file can be in place
+/// and macOS still refuse the load, and then no sandbox starts. `None` off
+/// macOS, and for a helper outside the app's runtime folder (it may be older
+/// and not know the command).
+pub fn firmware_load_check(
+    exe: &Path,
+    nanosb_home: &Path,
+    runtime_dir: Option<&Path>,
+) -> Option<doctor::Check> {
+    let dir = runtime_dir?;
+    if !cfg!(target_os = "macos") || exe.parent() != Some(dir.join("bin").as_path()) {
+        return None;
+    }
+    let out = std::process::Command::new(exe)
+        .arg("internal-check-firmware")
+        .env("NANOSB_HOME", nanosb_home)
+        .env("NANOSB_RUNTIME_DIR", dir)
+        .stdin(std::process::Stdio::null())
+        .output();
+    let problem = match out {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Some(format!("{}: {e}", exe.display())),
+    };
+    Some(doctor::Check {
+        id: "firmware_load".into(),
+        name: "VM firmware loads".into(),
+        status: if problem.is_none() {
+            Status::Ok
+        } else {
+            Status::Fail
+        },
+        fix: problem.is_some().then(|| FILES_FIX_REPAIR.to_string()),
+        message: match problem {
+            None => "the runtime can load it".into(),
+            Some(why) => {
+                format!("The runtime cannot load the VM firmware, so no sandbox can start. {why}")
+            }
+        },
+        command: None,
+    })
+}
+
 /// A helper without the hypervisor entitlement: signed ad hoc with it when
 /// it is the app's own (`<runtime_dir>/bin`, with
 /// `<runtime_dir>/entitlements.plist`), else reported. One that carries it

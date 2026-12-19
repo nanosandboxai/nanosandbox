@@ -34,6 +34,7 @@ use serde::Serialize;
 use crate::bundled::{self, Bundle};
 use crate::dto::RuntimeUpdate;
 use crate::helper_stop::Stopper;
+use crate::preflight;
 use crate::runtime_mgr::{self, RuntimeSource, RuntimeStatus, SpawnedHelper, Spawner};
 use crate::runtime_sup::{self, Deps, Hooks, RuntimeMonitor, RuntimeState};
 
@@ -320,6 +321,13 @@ pub fn check(monitor: &RuntimeMonitor, spawner: &dyn Spawner, stopper: &dyn Stop
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
+    }
+    if let Some(c) =
+        preflight::firmware_load_check(&installed_helper, &home, runtime_dir.as_deref())
+    {
+        if c.is_fail() {
+            failures.push(c.message);
+        }
     }
     let files = monitor.files();
     let problems: Vec<String> = files

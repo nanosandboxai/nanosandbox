@@ -910,3 +910,35 @@ fn the_firmware_folder_of_a_runtime_folder_is_its_libs() {
         firmware_dir_for(None, Some(OsStr::new("/h")))
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_firmware_load_check_asks_the_apps_own_helper() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = dir.path().join("rt");
+    std::fs::create_dir_all(rt.join("bin")).unwrap();
+    let exe = rt.join("bin/nanosb-runtime");
+    let script = |body: &str| {
+        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let check = || firmware_load_check(&exe, dir.path(), Some(&rt)).unwrap();
+
+    script(&format!(
+        "[ \"$1\" = internal-check-firmware ] && [ \"$NANOSB_RUNTIME_DIR\" = \"{}\" ]",
+        rt.display()
+    ));
+    assert_eq!(check().status, Status::Ok);
+
+    script("echo 'relative path not allowed in hardened program' >&2; exit 1");
+    let failed = check();
+    assert!(failed.is_fail());
+    assert!(failed.message.contains("no sandbox can start"));
+    assert!(failed.message.contains("not allowed in hardened program"));
+    assert_eq!(failed.fix.as_deref(), Some(FILES_FIX_REPAIR));
+
+    // Not the app's own helper: not asked.
+    assert!(firmware_load_check(Path::new("/opt/nanosb-runtime"), dir.path(), Some(&rt)).is_none());
+    assert!(firmware_load_check(&exe, dir.path(), None).is_none());
+}

@@ -27,6 +27,8 @@ pub(crate) mod gvproxy;
 #[cfg(unix)]
 mod libkrun;
 
+#[cfg(target_os = "macos")]
+pub use self::libkrun::check_firmware_loads;
 #[cfg(unix)]
 pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime};
 

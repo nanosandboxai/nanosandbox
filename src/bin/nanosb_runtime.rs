@@ -32,6 +32,16 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
     }
+    // Can this executable, signed as it is, load the VM firmware?
+    #[cfg(target_os = "macos")]
+    if args.get(1).map(String::as_str) == Some("internal-check-firmware") {
+        if let Err(e) = runtime::runtime::check_firmware_loads() {
+            eprintln!("nanosb-runtime: cannot load the VM firmware: {e}");
+            std::process::exit(1);
+        }
+        println!("ok");
+        return Ok(());
+    }
     // Windows: the WHP driver re-launches this executable as the VM boot
     // subprocess (`--spec <run dir>\vm-spec.json`).
     #[cfg(windows)]
