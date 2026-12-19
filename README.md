@@ -62,13 +62,25 @@ sha256 against `checksums-desktop.sha256` and installs it without `sudo`:
 into `~/.nanosandbox/desktop/` on first launch; the script itself writes
 nothing under `~/.nanosandbox`.
 
-- **Windows 11 x64:** the script is for macOS and Linux. Download
-  `nanosandbox-desktop-windows-amd64-setup.exe` from the release and run it
-  as your normal user (a per-user installer, no admin). It is not signed yet,
-  so SmartScreen asks once (*More info → Run anyway*, after checking it
-  against `checksums-desktop.sha256`). Windows Hypervisor Platform must be
-  on, as for the CLI. The app installs its runtime into
-  `%USERPROFILE%\.nanosandbox\desktop\runtime\<version>\bin` on first launch.
+- **Windows 11 x64:** use `install-desktop.ps1` in PowerShell, as your
+  normal user (no admin):
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
+  ```
+
+  (If that URL answers 404, use the versioned one:
+  `.../releases/download/v0.4.0/install-desktop.ps1`.)
+  It checks `nanosandbox-desktop-windows-amd64-setup.exe` against
+  `checksums-desktop.sha256` and runs it silently (a per-user installer into
+  `%LOCALAPPDATA%\Nanosandbox`). The installer is not signed yet, but a file
+  downloaded this way gets no SmartScreen prompt; a `-setup.exe` downloaded
+  in a browser does (*More info → Run anyway*, after checking its checksum).
+  Windows Hypervisor Platform must be on, as for the CLI; the script tells
+  you when it is off and offers to turn it on. The app installs its runtime
+  into `%USERPROFILE%\.nanosandbox\desktop\runtime\<version>\bin` on first
+  launch. Uninstall with `uninstall-desktop.ps1` the same way (`-RemoveData`
+  also removes the app's own data).
 
 Or download the installer from the
 [latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest):
@@ -266,7 +278,7 @@ shared with the TUI); closing it never stops sandboxes, and reopening
 reattaches their panes.
 
 - **Install:** `install-desktop.sh` or the `.dmg` / `.AppImage` / `.deb`
-  from the release (Windows: the `-setup.exe`); see
+  from the release (Windows: `install-desktop.ps1` or the `-setup.exe`); see
   [Install the desktop app](#install-the-desktop-app).
   The runtime (`nanosb-runtime`, gvproxy, libkrunfw, exec-agent) is bundled
   and installed by the app into its own folder, separate from the CLI's.

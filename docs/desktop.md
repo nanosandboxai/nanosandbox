@@ -45,7 +45,8 @@ It resolves the release (`NANOSB_VERSION`, with or without a leading `v`,
 else the newest product release, skipping `sdk-*` tags; `RELEASE_REPO`
 overrides the repository), downloads into a private temp folder, and checks the
 asset's sha256 against the release's `checksums-desktop.sha256`: a mismatch
-or a missing entry stops it before anything is installed. It never uses
+or a missing entry stops it before anything is installed. A release without
+the desktop files (any before 0.4.0) is named as such. It never uses
 `sudo` (except the `.deb` path below), never writes under `$NANOSB_HOME`
 (the app installs its runtime on first launch) and never touches the CLI's
 files.
@@ -73,12 +74,69 @@ files.
   readable and writable, prints the app's fix (`sudo usermod -aG kvm $USER`,
   then log out and back in) as a note.
 
+- **Windows 11 x64:** the same channel is `install-desktop.ps1`
+  ([`scripts/desktop/install-desktop.ps1`](../scripts/desktop/install-desktop.ps1)),
+  in PowerShell as your normal user (no admin):
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -c "irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install-desktop.ps1 | iex"
+  ```
+
+  If that URL answers 404 (GitHub's "latest" release can be an `sdk-v*` one),
+  use the versioned form, e.g.
+  `irm https://github.com/nanosandboxai/nanosandbox/releases/download/v0.4.0/install-desktop.ps1 | iex`.
+
+  It takes the same `NANOSB_VERSION`, `RELEASE_REPO`, `NANOSB_DESKTOP_ASSET`,
+  `NANOSB_DESKTOP_CHECKSUMS` and `NANOSB_DESKTOP_SKIP_VERIFY` (also as
+  `-Version`, `-Repo`, `-Asset`, `-Checksums`, `-SkipVerify` when run as a
+  file), refuses anything but Windows 11 (build 22000 or later) on x64 (Arm64
+  is refused with a plain message), downloads
+  `nanosandbox-desktop-windows-amd64-setup.exe` and checks it against
+  `checksums-desktop.sha256` like the shell script (first reading the
+  release's asset list from the GitHub API, so a release without the Windows
+  installer is named as such; when the API can't be read it goes on to the
+  download, and a dropped connection is retried once), then runs the NSIS
+  installer silently (`/S`, per user, no admin) and waits for it. It finds
+  the installed app through its uninstall entry
+  (`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Nanosandbox`:
+  `DisplayIcon`, else `InstallLocation`) and fails if the exe is not there.
+  `Invoke-WebRequest` writes no Mark-of-the-Web, so the unsigned installer
+  runs **without the SmartScreen prompt** a browser download gets (a local
+  `NANOSB_DESKTOP_ASSET` is unblocked after its checksum passed). While the
+  installed app runs, it refuses and asks you to quit it (the silent NSIS
+  installer would close it). When the Windows Hypervisor Platform feature is
+  off (`Win32_OptionalFeature`, no admin needed) it prints
+  `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All`
+  and, as `install.ps1` does, asks whether to run it in a separate elevated
+  window, only when a person is at an interactive console
+  (`-EnableHypervisorPlatform No`, or `NANOSB_DESKTOP_ENABLE_WHP=No` under
+  `iex`, skips the question; there is no `Yes`); it never elevates on its own, and a declined or failed administrator
+  prompt only warns (the app stays installed). Failures throw, so
+  `powershell -File` / `-c` exit with 1. Under `iex` the script runs in your
+  session's scope, so it sets `$ErrorActionPreference`, `$ProgressPreference`
+  and strict mode only inside its main function: your session keeps its own.
+  It runs on Windows PowerShell 5.1 (TLS 1.2 turned on for the download) and
+  PowerShell 7.
+  `NANOSB_DESKTOP_ARCH` / `NANOSB_DESKTOP_WINBUILD` are test-only overrides.
+
 Local builds and tests use `NANOSB_DESKTOP_ASSET` (a local file instead of the
 download) with `NANOSB_DESKTOP_CHECKSUMS` (a local checksums file), or
 `NANOSB_DESKTOP_SKIP_VERIFY=1` (only with `NANOSB_DESKTOP_ASSET`; it warns).
 `NANOSB_DESKTOP_OS` / `NANOSB_DESKTOP_ARCH` are test-only platform overrides.
 The tests are [`test/test_desktop_installer.sh`](../test/test_desktop_installer.sh)
-(CI job `desktop-installer`, Ubuntu and macOS).
+(CI job `desktop-installer`, Ubuntu and macOS). On Windows,
+[`test/desktop-installer.Tests.ps1`](../test/desktop-installer.Tests.ps1)
+(Pester 5: checksum lines, release tags and URLs, the platform check, the
+uninstall entry) and
+[`test/test_desktop_installer.ps1`](../test/test_desktop_installer.ps1) (a
+real install and uninstall of a freshly built `-setup.exe`: a checksum
+mismatch and Arm64 refused, the exe and the HKCU entry present and then gone,
+nothing written into `$NANOSB_HOME`, the app data kept unless `-RemoveData`,
+the CLI's `bin\` untouched; one more cycle the documented way, Windows
+PowerShell 5.1 with the script piped into `iex`, checking that the caller's
+session keeps its preferences and strict mode) run in CI's `desktop-windows`
+(stub runtime) and
+release's `build-desktop-windows` (the release installer).
 
 `uninstall-desktop.sh` removes `Nanosandbox.app` from `/Applications` and
 `~/Applications` (only from `NANOSB_DESKTOP_APPS_DIR` when set), or the
@@ -89,6 +147,16 @@ sandboxes keep running. `PURGE_DESKTOP_DATA=1` (or *yes* at its prompt)
 also removes `$NANOSB_HOME/desktop` (the app's runtime copy, settings and
 secret store), not while the app's runtime still runs from there; the shared
 data (sandboxes, images, volumes) and the CLI's files are never removed.
+
+On Windows, `uninstall-desktop.ps1` (`powershell -ExecutionPolicy Bypass -c
+"irm https://github.com/nanosandboxai/nanosandbox/releases/latest/download/uninstall-desktop.ps1 | iex"`)
+runs the app's NSIS uninstaller silently, found through the same HKCU entry
+(`UninstallString`), in place (`/S _?=<install folder>`, so it is waited
+for), then removes the uninstaller and the empty folder and checks the entry
+and the exe are gone. It refuses while the app runs. The app data follows the
+shell script: kept unless `-RemoveData` or `PURGE_DESKTOP_DATA=1` (or *yes*
+at its prompt), then only `$NANOSB_HOME\desktop`, not while the app's
+runtime still runs from there.
 
 Or download an installer from the GitHub release (`v<VERSION>`):
 
@@ -135,9 +203,11 @@ macOS keeps the app's keychain access and permissions across updates. Without
 the secrets the release is ad-hoc signed.
 
 The Windows installer is **not signed** yet (no Authenticode certificate):
-Microsoft Defender SmartScreen shows "Windows protected your PC" for the
-downloaded file; choose *More info → Run anyway*. Check the file against
-`checksums-desktop.sha256` from the same release first.
+Microsoft Defender SmartScreen shows "Windows protected your PC" for a file
+downloaded in a browser; choose *More info → Run anyway*. Check the file
+against `checksums-desktop.sha256` from the same release first.
+`install-desktop.ps1` downloads with `Invoke-WebRequest`, which marks
+nothing as from the internet, so SmartScreen does not ask.
 
 ## Build and run from source
 
@@ -306,7 +376,8 @@ macOS and Linux builds; a failed Windows build only leaves the
 installers or the update manifest. They are
 **best-effort until a release dry run has exercised these jobs**: a release
 without them is still complete for everything else. `publish-desktop` also
-attaches `install-desktop.sh`, `uninstall-desktop.sh` and
+attaches `install-desktop.sh`, `uninstall-desktop.sh`,
+`install-desktop.ps1`, `uninstall-desktop.ps1` and
 `nanosandbox-desktop-icon.png` (from `desktop/src-tauri/icons/128x128@2x.png`,
 256×256, the Linux menu icon), all listed in `checksums-desktop.sha256`.
 
