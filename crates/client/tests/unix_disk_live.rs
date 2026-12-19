@@ -242,7 +242,11 @@ fn exit_code_user_share_patches_and_scripts() {
 }
 
 /// `(uid, home)` a verb runs with in the guest, by verb.
-fn identities(sb: &nanosb_client::Sandbox, v030: bool) -> Vec<(&'static str, String)> {
+fn identities(
+    sb: &nanosb_client::Sandbox,
+    command: bool,
+    v030: bool,
+) -> Vec<(&'static str, String)> {
     use nanosb_client::protocol::{ExecDefaultRequest, ExecRequest, GuestEvent};
     const ID: &str = "echo $(id -u) $HOME";
     let mut out = Vec::new();
@@ -267,7 +271,11 @@ fn identities(sb: &nanosb_client::Sandbox, v030: bool) -> Vec<(&'static str, Str
     let dflt = sb
         .exec_default(ExecDefaultRequest {
             name: Some(sb.name().to_string()),
-            args: vec!["-c".into(), ID.into()],
+            args: if command {
+                vec![ID.into()]
+            } else {
+                vec!["-c".into(), ID.into()]
+            },
             ..Default::default()
         })
         .unwrap();
@@ -326,15 +334,17 @@ fn each_verb_runs_with_the_sandboxs_identity() {
             b = b.user(u).home("/home/developer");
         }
         if command {
-            b = b.command("sleep", &["3600"]);
+            // Also what `exec_default` runs again, with its own arguments.
+            b = b.command(
+                "sh",
+                &["-c", "test -z \"$1\" && exec sleep 3600; eval \"$1\"", "sh"],
+            );
         }
         let sb = client.create_with(b).expect("create");
-        for (verb, got) in identities(&sb, v030) {
+        for (verb, got) in identities(&sb, command, v030) {
             eprintln!("{tag:9} {verb:16} {got}");
             let want = match verb {
                 v if v.starts_with("fs_") => uid.to_string(),
-                // `sleep -c ...`: the configured command, not a shell.
-                "exec_default" if command => continue,
                 _ => format!("{uid} {home}"),
             };
             assert_eq!(got, want, "{tag}: {verb}");
@@ -372,6 +382,164 @@ fn each_verb_runs_with_the_sandboxs_identity() {
         );
         sb.remove(true).unwrap();
     }
+}
+
+/// With Docker, exec and file verbs are root's and a request may ask for the
+/// workload user. (Only the identities: the image has no dockerd, whose start
+/// then fails on its own.)
+#[test]
+#[ignore = "boots microVMs"]
+fn with_docker_the_user_is_asked_for() {
+    use nanosb_client::protocol::{DockerConfig, ExecRequest};
+    let d = start_daemon("k");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let mut spec = SandboxBuilder::new(image())
+        .memory_mb(1024)
+        .name(format!("udisk-dk-{}", std::process::id()))
+        .user("developer")
+        .home("/home/developer")
+        .build();
+    spec.docker = Some(DockerConfig {
+        enabled: true,
+        ..DockerConfig::default()
+    });
+    let sb = client.create(spec).expect("create");
+    for (verb, got) in identities(&sb, false, false) {
+        let want = if verb.starts_with("fs_") {
+            "0"
+        } else {
+            "0 /root"
+        };
+        assert_eq!(got, want, "{verb}");
+    }
+    let mut req = ExecRequest::new("sh");
+    req.args = vec!["-c".into(), "echo $(id -un) $HOME".into()];
+    req.name = Some(sb.name().to_string());
+    req.workload_user = true;
+    let out = sb.exec_with(req).unwrap().stdout;
+    assert_eq!(out, "developer /home/developer\n");
+    let mine = sb.clone().files_as_workload_user();
+    mine.fs_mkdir("/home/developer/up", true).unwrap();
+    mine.fs_write_stream("/home/developer/up/f", b"x", 1)
+        .unwrap();
+    let (_, out, _) = sh(&sb, "stat -c %U /home/developer/up /home/developer/up/f");
+    assert_eq!(out, "developer\ndeveloper\n");
+    sb.remove(true).unwrap();
+}
+
+/// Single files from the host: their content, both ways, with nothing else of
+/// their folder in the guest.
+#[test]
+#[ignore = "boots microVMs"]
+fn single_files_are_mounted_alone() {
+    let d = start_daemon("f");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let dir = d.dir.join("conf");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("secret"), "not shared\n").unwrap();
+    std::fs::write(dir.join("rw.conf"), "rw\n").unwrap();
+    std::fs::write(dir.join("ro.conf"), "ro\n").unwrap();
+    std::os::unix::fs::symlink("ro.conf", dir.join("link.conf")).unwrap();
+    let file = |host: &std::path::Path, guest: &str, readonly: bool| {
+        let mut spec = SandboxBuilder::new("x")
+            .mount_file(host.to_string_lossy(), guest)
+            .build();
+        let mut m = spec.mounts.remove(0);
+        m.readonly = readonly;
+        m
+    };
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(format!("udisk-file-{}", std::process::id()))
+                .user("developer")
+                .home("/home/developer")
+                .mount_spec(file(
+                    &dir.join("rw.conf"),
+                    "/home/developer/.c/rw.conf",
+                    false,
+                ))
+                .mount_spec(file(&dir.join("ro.conf"), "/etc/ro.conf", true))
+                .mount_spec(file(&dir.join("link.conf"), "/etc/link.conf", true))
+                // A path that exists in the guest as well, and is root's here.
+                .mount_spec(file(std::path::Path::new("/etc/hosts"), "/opt/hosts", true))
+                .agent_config(".agent/settings.json", "{\"a\":1}"),
+        )
+        .expect("create");
+    for boot in 1..=2 {
+        let (c, out, err) = sh(
+            &sb,
+            "cat ~/.c/rw.conf /etc/ro.conf /etc/link.conf ~/.agent/settings.json; echo; \
+             echo x 2>/dev/null >> /etc/ro.conf || echo refused; ls -A /.nanosb/mnt/*; \
+             grep -r 'not shared' /.nanosb/mnt /etc /home 2>/dev/null",
+        );
+        assert!(
+            out.starts_with("rw\nro\nro\n{\"a\":1}\nrefused\n"),
+            "{boot} {c}: {out}{err}"
+        );
+        assert!(
+            !out.contains("secret") && !out.contains("not shared"),
+            "{out}"
+        );
+        let (_, hosts, _) = sh(&sb, "cat /opt/hosts");
+        assert_eq!(hosts, std::fs::read_to_string("/etc/hosts").unwrap());
+        // Written on either side, seen on the other.
+        let (c, _, err) = sh(&sb, "echo guest >> ~/.c/rw.conf");
+        assert_eq!(c, 0, "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
+            "rw\nguest\n"
+        );
+        sb.stop(false).unwrap();
+        sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+        // Replaced on the host while it was stopped, as editors do.
+        std::fs::write(dir.join("new"), "rw\n").unwrap();
+        std::fs::rename(dir.join("new"), dir.join("rw.conf")).unwrap();
+        sb.start().unwrap();
+        assert_eq!(
+            notices(&nanosb_client::sandbox_dir(sb.name())),
+            Vec::<String>::new()
+        );
+    }
+    sb.remove(true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
+        "rw\n"
+    );
+}
+
+/// A workload that ends at once has run: the create succeeds and the sandbox is
+/// stopped with its exit code. One whose program does not exist failed to
+/// start.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_short_workload_is_a_finished_sandbox() {
+    let d = start_daemon("s");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let b = |tag: &str, cmd: &str, args: &[&str]| {
+        SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-short-{tag}-{}", std::process::id()))
+            .command(cmd, args)
+    };
+    for code in [0, 1, 7, 125, 137] {
+        let sb = client
+            .create_with(b(&code.to_string(), "sh", &["-c", &format!("exit {code}")]))
+            .unwrap_or_else(|e| panic!("exit {code}: {e}"));
+        sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+        assert_eq!(sb.info().unwrap().exit_code, Some(code));
+        sb.remove(true).unwrap();
+    }
+    let t = Instant::now();
+    client
+        .create_with(b("eph", "true", &[]).ephemeral(true))
+        .expect("an ephemeral one");
+    assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+    let e = client
+        .create_with(b("none", "/no/such/program", &[]))
+        .expect_err("a program that does not exist");
+    assert!(e.to_string().contains("127"), "{e}");
 }
 
 /// What a disk-mode boot does for the workload user's home and for shares a
@@ -430,6 +598,8 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
         std::fs::read_to_string(share.join("file")).unwrap(),
         "data\n"
     );
+    let (_, out, _) = sh(&sb, "cat ~/.config/app/app.conf");
+    assert_eq!(out, "conf\n", "the single-file mount");
 
     // What is root's stays refused to the user, over every channel.
     let (c, _, _) = sh(&sb, "cat /etc/shadow");
@@ -442,7 +612,8 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
     // busy, but not the one above.
     let (c, _, err) = sh(
         &sb,
-        "cd ~ && mv .local .moved && ln -s /etc .local && ls .local/passwd",
+        "cd ~ && mv .local .moved && ln -s /etc .local && ls .local/passwd; \
+         mkdir -p dotfiles/app && mv .config/app/app.conf /tmp 2>/dev/null; mv .config .config-old; ln -s dotfiles .config",
     );
     assert_eq!(c, 0, "{err}");
     sb.stop(false).unwrap();
@@ -488,12 +659,18 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
     // where it belongs.
     let (c, out, err) = sh(
         &sb,
-        "cd ~ && test ! -L .local && stat -c '%U %n' .local .local/share && cat .local/share/app/file; \
+        "cd ~ && test ! -L .local && test -L .local.nanosb-moved-0 && test -L .config && \
+         cat dotfiles/app/app.conf && stat -c '%U %n' .local .local/share && cat .local/share/app/file; \
          ls -d /etc/share /etc/share/app 2>/dev/null; stat -c '%u %n' /etc /etc/shadow /etc/passwd",
     );
     let want =
-        "developer .local\ndeveloper .local/share\ndata\n0 /etc\n0 /etc/shadow\n0 /etc/passwd\n";
+        "conf\ndeveloper .local\ndeveloper .local/share\ndata\n0 /etc\n0 /etc/shadow\n0 /etc/passwd\n";
     assert_eq!((c, out.as_str()), (0, want), "{err}");
+    let said = notices(&dir);
+    assert!(
+        said.len() == 1 && said[0].starts_with("/home/developer/.local was in the way"),
+        "{said:?}"
+    );
     // Root's files in the state folder are the user's now, the target of the
     // link there is not.
     let (c, out, err) = sh(
@@ -565,6 +742,115 @@ fn the_home_the_shares_and_the_agent_are_ready_for_the_user() {
     sb.remove(true).unwrap();
 }
 
+/// Every entry below `dir`: its kind, mode, and content or link target.
+fn tree_of(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            let what = if m.is_symlink() {
+                format!("link to {}", std::fs::read_link(&p).unwrap().display())
+            } else if m.is_dir() {
+                todo.push(p.clone());
+                "folder".to_string()
+            } else {
+                format!("file {:?}", std::fs::read(&p).unwrap())
+            };
+            let name = p.strip_prefix(dir).unwrap().display().to_string();
+            out.insert(name, format!("{:o} {what}", m.permissions().mode()));
+        }
+    }
+    out
+}
+
+/// What the sandbox's last boot said to the user (`state.json`).
+fn notices(dir: &std::path::Path) -> Vec<String> {
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    serde_json::from_value(state["notices"].clone()).unwrap_or_default()
+}
+
+/// A project mounted at the home itself, with the agent's folders mounted on
+/// top of it: what the project has in their place is the user's own, on the
+/// host, and stays as it is. A link that leads somewhere in the project is
+/// followed; any other, or a file, costs that one mount, with a reason the
+/// host can show.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_project_at_the_home_is_never_changed() {
+    let d = start_daemon("p");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let project = d.dir.join("project");
+    for dir in ["app", "shared/cache", "src"] {
+        std::fs::create_dir_all(project.join(dir)).unwrap();
+    }
+    std::fs::write(project.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(project.join(".codex"), "my file\n").unwrap();
+    for (to, link) in [
+        ("/etc", ".claude"),
+        ("/nowhere", ".gemini"),
+        ("../shared", "app/node_modules"),
+    ] {
+        std::os::unix::fs::symlink(to, project.join(link)).unwrap();
+    }
+    let before = tree_of(&project);
+
+    let name = format!("udisk-proj-{}", std::process::id());
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(&name)
+                .user("developer")
+                .home("/home/developer"),
+        )
+        .expect("create");
+    sb.stop(false).unwrap();
+    sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+    let dir = nanosb_client::sandbox_dir(&name);
+    add_extra_mount(&dir, &project, "/home/developer");
+    for (n, target) in [".claude", ".codex", ".gemini", "app/node_modules/cache"]
+        .iter()
+        .enumerate()
+    {
+        let state = dir.join("state").join(n.to_string());
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("mounted"), "yes\n").unwrap();
+        add_extra_mount(&dir, &state, &format!("/home/developer/{target}"));
+    }
+    for boot in 1..=2 {
+        sb.start().unwrap();
+        let (c, out, err) = sh(
+            &sb,
+            "cd ~ && cat src/main.rs .codex shared/cache/mounted; readlink .claude; \
+             ls /etc/mounted .claude/mounted 2>/dev/null; id -un",
+        );
+        let want = "fn main() {}\nmy file\nyes\n/etc\ndeveloper\n";
+        assert_eq!((c, out.as_str()), (0, want), "boot {boot}: {err}");
+        assert_eq!(
+            tree_of(&project),
+            before,
+            "boot {boot}: the project changed"
+        );
+        // The host knows which mounts failed, and why.
+        let said = notices(&dir);
+        for target in [".claude", ".codex", ".gemini"] {
+            let target = format!("/home/developer/{target} is not mounted");
+            assert!(
+                said.iter().any(|n| n.starts_with(&target)),
+                "{target}: {said:?}"
+            );
+        }
+        assert_eq!(said.len(), 3, "{said:?}");
+        sb.stop(false).unwrap();
+        sb.wait_until_stopped(Duration::from_secs(30)).unwrap();
+    }
+    sb.remove(true).unwrap();
+}
+
 /// Add a share to a stopped sandbox's stored spec, as the host layer does for
 /// an agent's folders.
 fn add_extra_mount(dir: &std::path::Path, host: &std::path::Path, target: &str) {
@@ -574,7 +860,7 @@ fn add_extra_mount(dir: &std::path::Path, host: &std::path::Path, target: &str) 
     let mut mounts: Vec<serde_json::Value> =
         serde_json::from_str(spec["extra_mounts_json"].as_str().unwrap()).unwrap();
     mounts.push(serde_json::json!({
-        "tag": "nanosb-0", "host_path": host, "target": target, "readonly": false,
+        "tag": format!("nanosb-{}", mounts.len()), "host_path": host, "target": target, "readonly": false,
     }));
     spec["extra_mounts_json"] = serde_json::to_string(&mounts).unwrap().into();
     std::fs::write(&file, spec.to_string()).unwrap();
