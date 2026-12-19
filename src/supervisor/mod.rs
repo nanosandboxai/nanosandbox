@@ -37,6 +37,7 @@
 //! See the plan §5 for verb definitions.
 
 mod boot_control;
+pub mod guest_text;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -44,6 +45,7 @@ pub mod transport;
 pub mod vm_log;
 pub mod volumes;
 
+use nanosb_host::deploy::RuntimeAgent;
 use nanosb_host::supervisor::boot::{self, BootRecorder};
 pub use nanosb_host::supervisor::client;
 pub use nanosb_host::supervisor::{
@@ -383,6 +385,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: Vec::new(),
         exec_ready: false,
     };
     write_state(&sandbox_dir, &state);
@@ -417,12 +421,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `Option` lets the owner `take()` the sandbox out for the consuming
     // `destroy()` while the handle stays shared.
     let sandbox: Arc<Mutex<Option<RuntimeSandbox>>> = Arc::new(Mutex::new(None));
+    let agent = RuntimeAgent::load();
     // Boot phases go to state.json while `Starting` (see `nanosb_host::supervisor::boot`).
     let recorder = boot_recorder(&sandbox_dir, &state);
     let booted = match first_boot(
         &rt,
         &sandbox,
         &sandbox_dir,
+        &agent,
         config.clone(),
         extra_mounts.clone(),
         boot_progress_fn(&recorder),
@@ -512,7 +518,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         );
         end_start(1);
     }
-    if guest == GuestWait::VmExited {
+    // A short workload may end before the agent was asked: that sandbox ran, and
+    // goes on below to its end like any other.
+    let ran = guest == GuestWait::VmExited
+        && sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sb| sb.workload_ran());
+    if guest == GuestWait::VmExited && !ran {
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
         let exit_code = sandbox
@@ -540,7 +554,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         end_start(1);
     }
     // Every start that did not reach a ready agent ended above.
-    let exec_ready = config.vsock_socket.is_some();
+    let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+    let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
 
     // Update state with PID
     let state = SupervisorState {
@@ -555,9 +570,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         supervisor_created: supervisor_pid.and(crate::supervisor::own_creation_stamp()),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: notices.clone(),
         exec_ready,
     };
     write_state(&sandbox_dir, &state);
+
+    let running_since = Instant::now();
 
     // Start the timeout clock only now that the VM is running, so image pull,
     // rootfs extraction, and boot time are not charged against the budget.
@@ -699,74 +718,83 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
-            let outcome = match boot_existing(&rt, &sandbox, &sandbox_dir, extra_mounts.clone()) {
-                Ok(booted) => {
-                    *stdin_writer.lock().unwrap() = booted.stdin_writer;
-                    vm_threads = vec![
-                        spawn_output_reader(
-                            booted.stdout_read,
-                            running.clone(),
-                            scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
-                            logs_dir.clone(),
-                            subscribers.clone(),
-                            nanosb_protocol::LogSource::Stdout,
-                        ),
-                        spawn_output_reader(
-                            booted.stderr_read,
-                            running.clone(),
-                            scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
-                            logs_dir.clone(),
-                            subscribers.clone(),
-                            nanosb_protocol::LogSource::Stderr,
-                        ),
-                    ];
-                    // A VM that exits here is seen by the loop below, and so
-                    // is a stop asked for meanwhile.
-                    let guest = wait_for_guest_exec(
-                        &config,
-                        &sandbox_dir,
-                        guest_wait(),
-                        &|| vm_has_exited(&sandbox),
-                        &|| {
-                            stop_requested.load(Ordering::SeqCst)
-                                || STOP_SIGNAL.load(Ordering::SeqCst)
-                        },
-                    );
-                    let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-                    write_state(
-                        &sandbox_dir,
-                        &SupervisorState {
-                            sandbox_name: args.sandbox_name.clone(),
-                            state: SandboxState::Running,
-                            pid: booted.vm_pid,
-                            exit_code: None,
-                            started_at: started_at.clone(),
-                            config_hash: config_hash.clone(),
-                            exited_at_ms: None,
-                            supervisor_pid,
-                            supervisor_created: supervisor_pid
-                                .and(crate::supervisor::own_creation_stamp()),
-                            boot: None,
-                            failure: None,
-                            exec_ready,
-                        },
-                    );
-                    deadline = deadline_for(args.timeout_secs);
-                    restart_failed = false;
-                    Ok(())
-                }
-                Err(e) => {
-                    error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
-                    write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
-                    restart_failed = true;
-                    restart_failed_at = Instant::now();
-                    Err(e)
-                }
-            };
+            let outcome =
+                match boot_existing(&rt, &sandbox, &sandbox_dir, &agent, extra_mounts.clone()) {
+                    Ok(booted) => {
+                        *stdin_writer.lock().unwrap() = booted.stdin_writer;
+                        vm_threads = vec![
+                            spawn_output_reader(
+                                booted.stdout_read,
+                                running.clone(),
+                                scrollback.clone(),
+                                log_file.clone(),
+                                current_log_size.clone(),
+                                logs_dir.clone(),
+                                subscribers.clone(),
+                                nanosb_protocol::LogSource::Stdout,
+                            ),
+                            spawn_output_reader(
+                                booted.stderr_read,
+                                running.clone(),
+                                scrollback.clone(),
+                                log_file.clone(),
+                                current_log_size.clone(),
+                                logs_dir.clone(),
+                                subscribers.clone(),
+                                nanosb_protocol::LogSource::Stderr,
+                            ),
+                        ];
+                        // A VM that exits here is seen by the loop below, and so
+                        // is a stop asked for meanwhile.
+                        let guest = wait_for_guest_exec(
+                            &config,
+                            &sandbox_dir,
+                            guest_wait(),
+                            &|| vm_has_exited(&sandbox),
+                            &|| {
+                                stop_requested.load(Ordering::SeqCst)
+                                    || STOP_SIGNAL.load(Ordering::SeqCst)
+                            },
+                        );
+                        let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+                        notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
+                        write_state(
+                            &sandbox_dir,
+                            &SupervisorState {
+                                sandbox_name: args.sandbox_name.clone(),
+                                state: SandboxState::Running,
+                                pid: booted.vm_pid,
+                                exit_code: None,
+                                started_at: started_at.clone(),
+                                config_hash: config_hash.clone(),
+                                exited_at_ms: None,
+                                supervisor_pid,
+                                supervisor_created: supervisor_pid
+                                    .and(crate::supervisor::own_creation_stamp()),
+                                boot: None,
+                                failure: None,
+                                workload_ended: false,
+                                notices: notices.clone(),
+                                exec_ready,
+                            },
+                        );
+                        deadline = deadline_for(args.timeout_secs);
+                        restart_failed = false;
+                        Ok(())
+                    }
+                    Err(e) => {
+                        error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
+                        write_error_state(
+                            &sandbox_dir,
+                            &args.sandbox_name,
+                            &started_at,
+                            &config_hash,
+                        );
+                        restart_failed = true;
+                        restart_failed_at = Instant::now();
+                        Err(e)
+                    }
+                };
             if let Some(tx) = restart_reply.lock().unwrap().take() {
                 let _ = tx.send(outcome);
             }
@@ -854,6 +882,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(100));
     }
 
+    let workload_ended = vm_exited_on_its_own
+        && sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sb| sb.workload_ran());
     if let Some(sb) = sandbox.lock().unwrap().take() {
         let _ = rt.block_on(sb.destroy());
     }
@@ -908,6 +942,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended,
+            notices,
             exec_ready: false,
         };
         write_state(&sandbox_dir, &final_state);
@@ -921,6 +957,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     if owned {
+        // One who still waits for this start reads the state a few times a
+        // second: a workload that was over at once must have been seen.
+        if ephemeral && running_since.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         cleanup_after_stop(&sandbox_dir, ephemeral);
     }
 
@@ -1239,6 +1280,35 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
+/// What this boot wants the user to know ([`SupervisorState::notices`]), from
+/// the host's side and, once the agent answers, the guest's. Cleaned, as guest
+/// text is (the host's names paths the spec chose), and logged.
+fn boot_notices(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    agent_answers: bool,
+) -> Vec<String> {
+    let mut notices = sandbox
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|sb| sb.boot_notices())
+        .unwrap_or_default();
+    if agent_answers {
+        let client =
+            ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
+        // Most boots have none, and no file.
+        if let Some(json) = guest_text::read_file(&client, runtime::config::BOOT_NOTICES_PATH) {
+            notices.extend(guest_text::notices(&json));
+        }
+    }
+    let notices = guest_text::clean_all(notices);
+    for n in &notices {
+        warn!("{n}");
+    }
+    notices
+}
+
 /// Whether the sandbox has a VM process that still runs.
 fn vm_is_running(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
@@ -1347,6 +1417,7 @@ fn first_boot(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
+    agent: &RuntimeAgent,
     config: runtime::config::SandboxConfig,
     extra_mounts: Vec<ExtraMount>,
     on_boot: runtime::BootProgressFn,
@@ -1355,13 +1426,14 @@ fn first_boot(
         .block_on(RuntimeSandbox::create_with_boot_progress(config, on_boot))
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
-    boot_existing(rt, sandbox, sandbox_dir, extra_mounts)
+    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts)
 }
 
 fn boot_existing(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
+    agent: &RuntimeAgent,
     mut extra_mounts: Vec<ExtraMount>,
 ) -> std::result::Result<BootedVm, String> {
     // Every boot goes through here, whatever started it.
@@ -1369,13 +1441,15 @@ fn boot_existing(
         sandbox_dir,
         &mut extra_mounts,
         vm_is_running(sandbox),
+        agent,
     ) {
-        Ok(nanosb_host::deploy::AgentRefresh::KeptNoSource) => {
-            warn!("no guest agent is installed for this runtime; the sandbox keeps the one it has")
+        Ok(nanosb_host::deploy::AgentRefresh::Kept(why)) => {
+            warn!("this runtime's guest agent cannot be used ({why}); the sandbox keeps its copy")
         }
         Ok(_) => {}
         Err(e) => return Err(format!("guest agent: {e}")),
     }
+    nanosb_host::deploy::mark_state_shares(sandbox_dir, &mut extra_mounts);
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
     {
@@ -1436,6 +1510,8 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         supervisor_created: crate::supervisor::own_creation_stamp(),
         boot: None,
         failure: None,
+        workload_ended: false,
+        notices: Vec::new(),
         exec_ready: false,
     };
     write_state(sandbox_dir, &state);
@@ -2179,6 +2255,8 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         });
     reconcile(state)
@@ -2489,6 +2567,8 @@ exit 0
             supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         write_state(dir.path(), &st);
@@ -2690,6 +2770,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }
@@ -2731,6 +2813,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let reconciled = reconcile(state.clone());
@@ -3014,6 +3098,8 @@ exit 0
                 supervisor_created: crate::supervisor::own_creation_stamp(),
                 boot: None,
                 failure: None,
+                workload_ended: false,
+                notices: Vec::new(),
                 exec_ready: false,
             },
         );
@@ -3099,6 +3185,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let reason = vm_log::exit_reason(
@@ -3143,6 +3231,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         write_state(&tmp, &state);
@@ -3174,6 +3264,8 @@ exit 0
             supervisor_created: None,
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         };
         let read = || -> SupervisorState {

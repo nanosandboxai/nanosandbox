@@ -22,8 +22,14 @@ pub fn handle_fs(
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    // Files are the workload user's when the channel serves as that user.
-    let _ids = FsIds::enter(identity::for_fs())?;
+    // Files are the workload user's when the channel serves as that user, or
+    // the request asks for it.
+    let asked = match &req {
+        FsRequest::FsMkdir { workload_user, .. }
+        | FsRequest::FsWriteStreamOpen { workload_user, .. } => *workload_user,
+        _ => false,
+    };
+    let _ids = FsIds::enter(identity::for_request(asked, false)?)?;
     match req {
         FsRequest::FsRead {
             path,
@@ -61,7 +67,9 @@ pub fn handle_fs(
             }
             w.fs(&FsResponse::Ok)
         }
-        FsRequest::FsWriteStreamOpen { path, append, mode } => {
+        FsRequest::FsWriteStreamOpen {
+            path, append, mode, ..
+        } => {
             if fs_stream.is_some() {
                 return Err("a streamed write is already open".to_string());
             }
@@ -149,6 +157,7 @@ pub fn handle_fs(
             path,
             recursive,
             mode,
+            ..
         } => {
             if recursive {
                 std::fs::create_dir_all(&path).map_err(|e| format!("mkdir {}: {}", path, e))?;

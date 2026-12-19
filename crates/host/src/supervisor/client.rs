@@ -123,6 +123,12 @@ impl SupervisorClient {
             .and_then(|s| serde_json::from_str(&s).ok())
     }
 
+    /// What the sandbox's last boot wants the user to know
+    /// ([`SupervisorState::notices`]), one line each.
+    pub fn boot_notices(&self) -> Vec<String> {
+        self.read_state().map(|s| s.notices).unwrap_or_default()
+    }
+
     /// Connect to the control socket.
     fn connect(&self) -> ClientResult<LocalStream> {
         let sock_path = self.control_socket_path();

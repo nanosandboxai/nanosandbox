@@ -250,13 +250,17 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     }
     let client =
         ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
-    match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
-        Ok(raw) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
-            state: nanosb_protocol::DockerState::Failed,
-            error: Some("unreadable docker status".into()),
-            restarts: 0,
-            updated_ms: now_ms(),
-        })),
+    match super::guest_text::read_file(&client, runtime::config::DOCKER_STATUS_PATH) {
+        Some(raw) => {
+            let mut status = serde_json::from_slice(&raw).unwrap_or_else(|_| DockerStatus {
+                state: nanosb_protocol::DockerState::Failed,
+                error: Some("unreadable docker status".into()),
+                restarts: 0,
+                updated_ms: now_ms(),
+            });
+            status.error = status.error.map(|e| super::guest_text::clean(&e));
+            Some(status)
+        }
         _ => Some(DockerStatus {
             state: nanosb_protocol::DockerState::Starting,
             error: None,
@@ -478,7 +482,7 @@ fn handle(
             }
         }
         Request::FsMkdir(p) => {
-            let c = exec_client(ctx);
+            let c = exec_client(ctx).files_as_workload_user(p.workload_user);
             match c.fs_mkdir(&p.path, p.recursive, p.mode) {
                 Ok(()) => ack_ok(stream),
                 Err(e) => Err(send_agent_error(stream, e)),
@@ -644,6 +648,15 @@ fn mount_add(
     } else {
         (host.clone(), None)
     };
+    if m.readonly {
+        // The link sits in a share that root in the guest can write to.
+        return Err((
+            C::Unsupported,
+            "a running sandbox cannot get a read-only mount on Windows: root in the sandbox \
+             could still write to it. Add the mount when you create the sandbox"
+                .into(),
+        ));
+    }
     // `mklink` wants a plain drive path, not the `\\?\` form.
     let dir_s = dir.to_string_lossy().to_string();
     let dir_s = dir_s.strip_prefix(r"\\?\").unwrap_or(&dir_s).to_string();
@@ -676,11 +689,7 @@ fn mount_add(
         }
         None => run("mkdir", &["-p", target])?,
     }
-    run("mount", &["-o", "bind", &source, target])?;
-    if m.readonly {
-        run("mount", &["-o", "remount,bind,ro", target])?;
-    }
-    Ok(())
+    run("mount", &["-o", "bind", &source, target])
 }
 
 fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
@@ -874,6 +883,8 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
             supervisor_created: crate::supervisor::own_creation_stamp(),
             boot: None,
             failure: None,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         },
     );
@@ -1824,7 +1835,7 @@ fn fs_write_stream(
     ctx: &Ctx,
     spec: FsWriteStreamSpec,
 ) -> std::io::Result<()> {
-    let c = exec_client(ctx);
+    let c = exec_client(ctx).files_as_workload_user(spec.workload_user);
     if !c.is_available() {
         send_error(
             stream,
@@ -2041,6 +2052,8 @@ mod tests {
                 supervisor_created: None,
                 boot: None,
                 failure: None,
+                workload_ended: false,
+                notices: Vec::new(),
                 exec_ready: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
@@ -2710,6 +2723,7 @@ mod tests {
                     path: "/tmp/guest.bin".to_string(),
                     append: false,
                     mode: None,
+                    workload_user: false,
                 }),
             );
             assert!(matches!(

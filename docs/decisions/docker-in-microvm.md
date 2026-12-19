@@ -210,7 +210,7 @@ the guest-bin dir, the same as `nanosb exec`.
 
 **Tier 1 is implemented.** Setting `docker.enabled: true` provisions a sparse
 raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk
-with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json`, and starts
+with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json` (one that the user mounts there replaces it, the pinned storage settings included), and starts
 `dockerd` in the guest at boot with `--bridge=none --iptables=false
 --ip6tables=false`. `DOCKER_HOST` is set in the boot environment by the
 host runtime (the exec-agent no longer sets it). The guest exec-agent links

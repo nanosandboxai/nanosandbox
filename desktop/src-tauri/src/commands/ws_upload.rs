@@ -22,6 +22,8 @@ pub const UPLOAD_DIR: &str = "/home/developer/.uploads";
 /// the folder not being creatable — stops the upload before a write.
 pub fn prepare(sb: &Sandbox, host_paths: &[PathBuf]) -> Result<UploadPlan, ApiError> {
     let plan = plan_upload(host_paths, UPLOAD_DIR)?;
+    // The folder is the pane's agent's, also in a Docker sandbox.
+    let sb = sb.clone().files_as_workload_user();
     sb.fs_mkdir(UPLOAD_DIR, true).map_err(|e| {
         let e = ApiError::from(e);
         ApiError::new(e.code, format!("cannot create {UPLOAD_DIR}: {}", e.message))
@@ -90,6 +92,9 @@ mod tests {
             "{reqs:?}"
         );
         assert!(reqs[0].contains(r#""recursive":true"#), "{reqs:?}");
+        for r in &reqs[..2] {
+            assert!(r.contains(r#""workload_user":true"#), "{reqs:?}");
+        }
         assert!(
             reqs[1].contains("/home/developer/.uploads/notes.md"),
             "{reqs:?}"

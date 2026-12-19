@@ -463,6 +463,11 @@ pub struct FsWriteStreamSpec {
     pub append: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
+    /// Act as the sandbox's workload user, so what is created is that user's,
+    /// also where file verbs are root's (Docker, or a spec `command`). A helper
+    /// that predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 /// mkdir with recursion + mode.
@@ -475,6 +480,11 @@ pub struct FsMkdirSpec {
     pub recursive: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
+    /// Act as the sandbox's workload user, so what is created is that user's,
+    /// also where file verbs are root's (Docker, or a spec `command`). A helper
+    /// that predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 /// rmdir with recursion.

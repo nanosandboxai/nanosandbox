@@ -60,6 +60,10 @@ struct WhpSandbox {
     workspace: Option<Arc<Workspace>>,
     /// Stops the workspace's `auto_sync` watcher.
     ws_stop: Arc<AtomicBool>,
+    /// What staging the single files wants the user to know.
+    boot_notices: Vec<String>,
+    /// The sign that this start's workload ran (`RAN_FILE`), on the host.
+    ran_sign: Option<PathBuf>,
 }
 
 /// The Windows driver.
@@ -279,6 +283,9 @@ fn plan(
         "target": target,
         "kind": kind,
         "readonly": readonly,
+        // Every share: Windows has no POSIX owner for the host's files, so
+        // the guest sees them as root's until they are given to the user.
+        "give": matches!(kind, "virtiofs" | "file"),
         "options": m.map(|m| m.options.clone()).unwrap_or_default(),
     });
     if let Some(t) = tag {
@@ -354,7 +361,8 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
         let host = host_path(&m.host_path)?;
         let tag = format!("mount{}", l.shares.len());
         if m.file || host.is_file() {
-            // Share the file's directory, then bind the file over the target.
+            // Share the file's own directory (`file_mounts::stage`), then bind
+            // the file over the target.
             let (dir, name) = match (host.parent(), host.file_name()) {
                 (Some(d), Some(n)) => (d.to_path_buf(), n.to_string_lossy().to_string()),
                 _ => {
@@ -448,6 +456,7 @@ fn workspace_mounts(
                 host_path: ws.dir.to_string_lossy().into_owned(),
                 target: WS_GUEST_DIR.into(),
                 readonly: false,
+                give: false,
             });
         }
         None => {
@@ -459,6 +468,7 @@ fn workspace_mounts(
                         host_path: p.path.to_string_lossy().into_owned(),
                         target: p.mount_point.clone(),
                         readonly: false,
+                        give: false,
                     },
                 );
             }
@@ -471,6 +481,18 @@ fn workspace_mounts(
 /// `<sandbox dir>\hot`).
 const HOT_TAG: &str = "nanosb-hot";
 const HOT_GUEST_DIR: &str = "/.nanosb/hot";
+/// In the hot share, followed by this start's own token: not empty once the
+/// workload's program runs. Only root can write there in the guest. A file of an
+/// earlier start that could not be deleted has another name.
+const RAN_FILE: &str = "workload-ran-";
+
+/// The name of the sign for the start that happens now.
+fn ran_file() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{RAN_FILE}{}-{}", std::process::id(), now.as_nanos())
+}
 
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
@@ -716,6 +738,8 @@ impl WhpRuntime {
                 gvproxy: None,
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
+                boot_notices: Vec::new(),
+                ran_sign: None,
             },
         );
         Ok(())
@@ -793,6 +817,7 @@ impl WhpRuntime {
             if let Ok(entries) = std::fs::read_dir(&hot) {
                 for e in entries.flatten() {
                     let _ = std::fs::remove_dir(e.path());
+                    let _ = std::fs::remove_file(e.path());
                 }
             }
             std::fs::create_dir_all(&hot)?;
@@ -801,9 +826,21 @@ impl WhpRuntime {
                 host_path: hot.to_string_lossy().into_owned(),
                 target: HOT_GUEST_DIR.into(),
                 readonly: false,
+                give: false,
             });
+            let sign = ran_file();
+            spec.env.insert(
+                runtime_config::WORKLOAD_RAN_ENV.into(),
+                format!("{HOT_GUEST_DIR}/{sign}"),
+            );
+            sb.ran_sign = Some(hot.join(sign));
         }
-        let layout = mount_layout(&config.mounts, &extra_mounts)?;
+        super::file_mounts::sweep(&sb.bundle);
+        let files = super::file_mounts::files_dir(&sb.bundle);
+        let staged = super::file_mounts::stage(&config.mounts, &files)
+            .map_err(Error::SandboxCreationFailed)?;
+        sb.boot_notices = staged.notices;
+        let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
@@ -1018,6 +1055,12 @@ impl WhpRuntime {
                 let _ = gv.stop();
             }
         }
+        let files = lock(&self.sandboxes)
+            .get(id)
+            .map(|sb| super::file_mounts::files_dir(&sb.bundle));
+        if let Some(Err(e)) = files.map(|f| super::file_mounts::clear(&f)) {
+            warn!("staged files of sandbox '{id}': {e}");
+        }
         info!("Stopped WHP VM for sandbox '{}' (exit {})", id, code);
         Ok(())
     }
@@ -1121,6 +1164,26 @@ impl super::VmDriver for WhpRuntime {
 
     fn vm_pid(&self, id: &str) -> Option<i32> {
         lock(&self.sandboxes).get(id).and_then(|sb| sb.pid)
+    }
+
+    /// The guest says so in the hot share (`RAN_FILE`). Without that share (no
+    /// supervisor) only exit code 0 is certain: 125 and others can be the
+    /// boot's own failure.
+    fn workload_ran(&self, id: &str) -> bool {
+        let sign = lock(&self.sandboxes)
+            .get(id)
+            .and_then(|sb| sb.ran_sign.clone());
+        match sign {
+            Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
+            None => self.vm_exit_code(id) == Some(0),
+        }
+    }
+
+    fn boot_notices(&self, id: &str) -> Vec<String> {
+        lock(&self.sandboxes)
+            .get(id)
+            .map(|sb| sb.boot_notices.clone())
+            .unwrap_or_default()
     }
 
     fn vm_exit_code(&self, id: &str) -> Option<i32> {
@@ -1386,6 +1449,14 @@ mod tests {
     }
 
     #[test]
+    fn each_start_has_its_own_sign() {
+        let first = ran_file();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_ne!(first, ran_file());
+        assert!(first.starts_with(RAN_FILE));
+    }
+
+    #[test]
     fn mounts_become_shares_disks_and_a_guest_plan() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("data dir");
@@ -1408,12 +1479,14 @@ mod tests {
                 host_path: tmp.path().display().to_string(),
                 target: "/agent".into(),
                 readonly: false,
+                give: false,
             },
             ExtraMount {
                 tag: "workspace".into(),
                 host_path: dir.display().to_string(),
                 target: "/workspace".into(),
                 readonly: false,
+                give: false,
             },
         ];
         let l = mount_layout(&mounts, &extra).unwrap();
@@ -1428,6 +1501,10 @@ mod tests {
         assert_eq!(p[0]["tag"], "mount0");
         assert_eq!(p[0]["target"], "/data");
         assert_eq!(p[0]["readonly"], true);
+        for e in p.iter() {
+            let share = e["kind"] == "virtiofs" || e["kind"] == "file";
+            assert_eq!(e["give"], share, "{e}");
+        }
         assert_eq!(p[1]["kind"], "virtiofs");
         assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
         assert_eq!(p[2]["kind"], "file");
@@ -1505,6 +1582,7 @@ mod tests {
             host_path: tmp.path().to_string_lossy().into_owned(),
             target: target.into(),
             readonly: false,
+            give: false,
         };
         let planned = vec![
             em("agent", "/agent"),
@@ -1542,6 +1620,7 @@ mod tests {
             host_path: r"C:\s\agent".into(),
             target: "/agent".into(),
             readonly: false,
+            give: false,
         };
         assert_eq!(
             WhpRuntime::agent_host_path(

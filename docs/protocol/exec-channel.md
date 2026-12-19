@@ -65,15 +65,23 @@ Who a command, a session or a file operation runs as in the guest:
 
 The agent of a disk root stays root, so it drops per request: a command gets
 the user's uid, gid and home (`HOME` from `KRUN_HOME`), and its PTY and pipes
-belong to that user; an `FsRequest` is carried out with the user's file-system
-ids, so what it creates is the user's and permissions are checked as for the
-user. On a directory root the init starts the agent as the user when it is the
-workload, and nothing can be asked back from it.
+belong to that user. An `FsRequest` is not handed to that user's process: the
+agent's thread takes the user's uid and gid for file access only (`setfsuid`),
+so what it creates is the user's and permissions are checked as for the user,
+while the process itself stays root. On a directory root the init starts the
+agent as the user when it is the workload, and nothing can be asked back from it.
 
-`agent_identity` is for the host's own administration of the guest (live
-mounts, port relays and the isolated workspace's git on Windows). It never
-comes from a caller's request. Both flags are optional, omitted = `false`; a
-guest agent always matches the runtime that booted it.
+`FsMkdir` and `FsWriteStreamOpen` take the optional `workload_user` as well: the
+desktop's uploads into the user's home set it, so the pane's agent can edit them
+in a Docker sandbox.
+
+`agent_identity` is for the host's own work in the guest, on Windows: live
+mounts, port relays, the isolated workspace's git, and the `su` an `exec` with
+an explicit `user` starts from. No caller can ask for it by itself. All these
+flags are optional, omitted = `false`.
+
+On a disk root, a request that is to run as the workload user fails when that
+user is not known; it never runs as root instead.
 
 v1 strings are JSON, so they can't carry arbitrary bytes:
 

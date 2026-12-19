@@ -157,29 +157,44 @@ pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
 /// Argument that turns the exec agent into an idle placeholder workload.
 pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
 
-/// Install `src` at `target` (mode 0755) without disturbing a running guest:
+/// Install `src` at `target` (mode 0755) without disturbing a running guest;
+/// see [`install_bytes`].
+fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
+    install_bytes(&std::fs::read(src)?, target)
+}
+
+/// Install `body` at `target` (mode 0755) without disturbing a running guest:
 /// identical content is left alone, and new content is written to a temp file
 /// and renamed over `target`, so a process executing the old file over
 /// virtiofs keeps its open inode instead of seeing it truncated.
-fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
-    let body = std::fs::read(src)?;
+fn install_bytes(body: &[u8], target: &Path) -> anyhow::Result<()> {
     // The guest can write to this folder (the `agent` share): never read,
-    // chmod or write through a link it may have left there.
-    let regular = std::fs::symlink_metadata(target).is_ok_and(|m| m.is_file());
-    let unchanged = regular && std::fs::read(target).is_ok_and(|cur| cur == body);
+    // chmod or write through a link it may have left there, and read nothing
+    // that cannot be identical.
+    let current = std::fs::symlink_metadata(target).ok();
+    let unchanged = current
+        .as_ref()
+        .is_some_and(|m| m.is_file() && m.len() == body.len() as u64)
+        && std::fs::read(target).is_ok_and(|cur| cur == body);
     if !unchanged {
+        if current.is_some_and(|m| m.is_dir()) {
+            std::fs::remove_dir_all(target)?;
+        }
         let file_name = target
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
         let staged = (|| -> std::io::Result<()> {
+            if std::fs::symlink_metadata(&tmp).is_ok_and(|m| m.is_dir()) {
+                std::fs::remove_dir_all(&tmp)?;
+            }
             let _ = std::fs::remove_file(&tmp);
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&tmp)?;
-            std::io::Write::write_all(&mut f, &body)?;
+            std::io::Write::write_all(&mut f, body)?;
             drop(f);
             nanosb_platform::sys::set_executable(&tmp)?;
             std::fs::rename(&tmp, target)
@@ -436,6 +451,7 @@ pub fn plan_exec_agent(
         host_path: agent_dir.to_string_lossy().to_string(),
         target: "/agent".to_string(),
         readonly: false,
+        give: false,
     }
 }
 
@@ -451,6 +467,21 @@ pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The guest agent of the running runtime, read once: a supervisor keeps
+/// booting its sandbox with the agent it started with, also when an update
+/// replaces the installed file before an in-place restart.
+pub struct RuntimeAgent(Result<Vec<u8>, String>);
+
+impl RuntimeAgent {
+    /// Read the installed agent.
+    pub fn load() -> Self {
+        Self(match exec_agent_path() {
+            Some(p) => std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display())),
+            None => Err(format!("none in {}", guest_bin_dir().display())),
+        })
+    }
+}
+
 /// Give a sandbox the guest agent of the runtime that is about to boot its
 /// VM. The supervisor calls it before every boot (the first one and an
 /// in-place restart), so a sandbox made by an earlier version never boots
@@ -458,12 +489,13 @@ pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
 ///
 /// The `agent` share always ends up at `<sandbox_dir>/agent`: a restored or
 /// forked sandbox never shares another sandbox's copy. A no-op without that
-/// share. With no agent installed for this runtime an existing copy is kept
-/// (logged by the caller through the returned [`AgentRefresh`]).
+/// share. When this runtime's agent is missing or cannot be read, the
+/// sandbox's own copy is kept ([`AgentRefresh::Kept`]).
 pub fn refresh_exec_agent(
     sandbox_dir: &Path,
     extra_mounts: &mut [runtime_config::ExtraMount],
     vm_running: bool,
+    agent: &RuntimeAgent,
 ) -> anyhow::Result<AgentRefresh> {
     let Some(mount) = extra_mounts.iter_mut().find(|m| m.tag == "agent") else {
         return Ok(AgentRefresh::NotUsed);
@@ -472,23 +504,46 @@ pub fn refresh_exec_agent(
         anyhow::bail!("the sandbox's VM is still running; its guest agent was not replaced");
     }
     let dir = sandbox_dir.join("agent");
+    let target = dir.join("exec-agent");
     mount.host_path = dir.to_string_lossy().to_string();
-    if exec_agent_path().is_none() && dir.join("exec-agent").is_file() {
-        return Ok(AgentRefresh::KeptNoSource);
+    match &agent.0 {
+        Ok(body) => {
+            std::fs::create_dir_all(&dir)?;
+            install_bytes(body, &target)?;
+            Ok(AgentRefresh::Current)
+        }
+        // A link is not a copy: it could name any file of the host.
+        Err(why) if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) => {
+            Ok(AgentRefresh::Kept(why.clone()))
+        }
+        Err(why) => anyhow::bail!("this runtime's guest agent cannot be used: {why}"),
     }
-    stage_exec_agent(&dir)?;
-    Ok(AgentRefresh::Current)
 }
 
 /// What [`refresh_exec_agent`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentRefresh {
     /// The sandbox does not use the exec agent share.
     NotUsed,
     /// The copy is this runtime's agent.
     Current,
-    /// This runtime has no agent installed; the sandbox keeps its copy.
-    KeptNoSource,
+    /// This runtime's agent is missing or unreadable (why); the sandbox keeps
+    /// its copy.
+    Kept(String),
+}
+
+/// Mark the shares that are the sandbox's own (`<sandbox_dir>/state/…`), whose
+/// root-owned files the guest gives to the workload user at boot
+/// ([`runtime_config::ExtraMount::give`]). A project, a clone or any other
+/// folder stays unmarked.
+pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config::ExtraMount]) {
+    let state = std::fs::canonicalize(sandbox_dir.join("state")).ok();
+    for m in extra_mounts {
+        m.give = match (&state, std::fs::canonicalize(&m.host_path)) {
+            (Some(state), Ok(host)) => host.starts_with(state),
+            _ => false,
+        };
+    }
 }
 
 /// [`plan_exec_agent`] + [`materialize_exec_agent`], for front doors that
@@ -680,7 +735,8 @@ pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
 /// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
 /// the supervisor records in `state.json` while `Starting` (polled every
 /// 100 ms; an unchanged phase is not reported again). Fails at once when the
-/// start ends ([`start_ended`]), with the recorded reason.
+/// start ends ([`start_ended`]), with the recorded reason. A sandbox whose
+/// workload has already run to its end has started.
 pub fn wait_for_running_progress(
     name: &str,
     timeout_secs: u64,
@@ -703,13 +759,19 @@ pub fn wait_for_running_at(
     use crate::supervisor::SandboxState;
     let deadline = std::time::Instant::now() + timeout;
     let mut last: Option<crate::supervisor::BootProgress> = None;
+    let mut seen = false;
     loop {
-        if let Some(state) = client.read_state() {
+        let state = client.read_state();
+        if state.is_none() && seen && !client.sandbox_dir().exists() {
+            anyhow::bail!("the sandbox was removed while it started");
+        }
+        if let Some(state) = state {
+            seen = true;
             if let Some(boot) = state.boot.clone().filter(|b| last.as_ref() != Some(b)) {
                 on_boot(&boot);
                 last = Some(boot);
             }
-            if state.state == SandboxState::Running {
+            if state.state == SandboxState::Running || state.workload_ended {
                 return Ok(());
             }
             if let Some(why) = start_ended(&state) {
@@ -759,7 +821,15 @@ pub fn wait_for_exec_channel_at(
     while !exec_sock.exists() {
         // The state is read every 200 ms (the socket every 50 ms).
         if polls.is_multiple_of(4) {
-            if let Some(why) = client.read_state().as_ref().and_then(start_ended) {
+            let state = client.read_state();
+            if state.as_ref().is_some_and(|s| s.workload_ended) {
+                // Nothing left to talk to, and nothing wrong.
+                return Ok(());
+            }
+            if state.is_none() && !client.sandbox_dir().exists() {
+                anyhow::bail!("the sandbox was removed while it started");
+            }
+            if let Some(why) = state.as_ref().and_then(start_ended) {
                 anyhow::bail!("{why}");
             }
         }
@@ -833,6 +903,8 @@ mod tests {
             supervisor_created: None,
             boot: None,
             failure,
+            workload_ended: false,
+            notices: Vec::new(),
             exec_ready: false,
         }
     }
@@ -876,6 +948,41 @@ mod tests {
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         assert!(err.contains("libkrunfw.5.dylib"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A workload that is over before anyone looked has started. A sandbox that
+    /// is removed while it starts has not.
+    #[test]
+    fn a_workload_that_ran_to_its_end_is_not_a_failed_start() {
+        let mut ended = st(SandboxState::Stopped, None, None);
+        ended.workload_ended = true;
+        let dir = state_dir("ended", &ended);
+        let client = SupervisorClient::at(dir.clone());
+        let wait = std::time::Duration::from_secs(5);
+        wait_for_running_at(&client, wait, &mut |_| {}).unwrap();
+        wait_for_exec_channel_at(&client, wait).unwrap();
+
+        let starting = st(
+            SandboxState::Starting,
+            Some(std::process::id() as i32),
+            None,
+        );
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&starting).unwrap(),
+        )
+        .unwrap();
+        let gone = dir.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::remove_dir_all(gone).unwrap();
+        });
+        let t0 = std::time::Instant::now();
+        let e = wait_for_running_at(&client, wait, &mut |_| {}).unwrap_err();
+        assert!(e.to_string().contains("was removed"), "{e}");
+        assert!(t0.elapsed() < wait);
+        t.join().unwrap();
+        assert!(wait_for_exec_channel_at(&client, wait).is_err());
     }
 
     #[test]
@@ -1100,6 +1207,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// Only the sandbox's own `state/` is given away: not the project, nor a
+    /// folder that merely looks like it, nor one a link leads to.
+    #[test]
+    fn only_state_shares_are_marked() {
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sandbox = tmp.join("box");
+        for d in ["box/state/.claude", "box/state-old", "project"] {
+            std::fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        let link = sandbox.join("state/link");
+        let dirs = [
+            (sandbox.join("state/.claude"), true),
+            (sandbox.join("state-old"), false),
+            (tmp.join("project"), false),
+            (sandbox.join("state/gone"), false),
+            // Made on Unix only; missing elsewhere, with the same result.
+            (link.clone(), false),
+        ];
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.join("project"), &link).unwrap();
+        let mut mounts: Vec<_> = dirs
+            .iter()
+            .map(|(d, _)| runtime_config::ExtraMount {
+                tag: "t".into(),
+                host_path: d.to_string_lossy().into_owned(),
+                target: "/t".into(),
+                readonly: false,
+                // A stored mark is never trusted.
+                give: true,
+            })
+            .collect();
+        mark_state_shares(&sandbox, &mut mounts);
+        for (m, (d, give)) in mounts.iter().zip(&dirs) {
+            assert_eq!(m.give, *give, "{}", d.display());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     /// Every boot gets this runtime's agent: an older copy is replaced, an
     /// identical one left, and a running VM's copy never touched.
     #[test]
@@ -1120,11 +1266,14 @@ mod tests {
             host_path: host.to_string_lossy().into_owned(),
             target: format!("/{tag}"),
             readonly: false,
+            give: false,
         };
+
+        let new = RuntimeAgent::load();
 
         // Running: refused, the copy stays.
         let mut mounts = vec![mount("agent", &sandbox.join("agent"))];
-        assert!(refresh_exec_agent(&sandbox, &mut mounts, true).is_err());
+        assert!(refresh_exec_agent(&sandbox, &mut mounts, true, &new).is_err());
         assert_eq!(std::fs::read(&staged).unwrap(), b"old");
 
         // Older: replaced. A fork whose spec still names its source's folder
@@ -1134,7 +1283,7 @@ mod tests {
         std::fs::write(source.join("exec-agent"), b"old").unwrap();
         let mut mounts = vec![mount("state", &source), mount("agent", &source)];
         assert_eq!(
-            refresh_exec_agent(&sandbox, &mut mounts, false).unwrap(),
+            refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap(),
             AgentRefresh::Current
         );
         assert_eq!(std::fs::read(&staged).unwrap(), b"new");
@@ -1147,26 +1296,46 @@ mod tests {
         {
             use std::os::unix::fs::MetadataExt;
             let ino = std::fs::metadata(&staged).unwrap().ino();
-            refresh_exec_agent(&sandbox, &mut mounts, false).unwrap();
+            refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
             assert_eq!(std::fs::metadata(&staged).unwrap().ino(), ino);
         }
 
-        // No agent installed: the copy is kept; without one it is an error.
+        // An update of the installed file meanwhile: a restart in place keeps
+        // the agent the supervisor started with.
+        std::fs::write(guest_bin.join("exec-agent"), b"newer").unwrap();
+        refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+
+        // Something else in its place, or a huge file, is replaced.
+        std::fs::remove_file(&staged).unwrap();
+        std::fs::create_dir_all(staged.join("sub")).unwrap();
+        refresh_exec_agent(&sandbox, &mut mounts, false, &new).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+
+        // Unreadable (a folder here) or missing: the copy is kept, but never a
+        // link; without one it is an error.
+        std::fs::remove_file(guest_bin.join("exec-agent")).unwrap();
+        std::fs::create_dir(guest_bin.join("exec-agent")).unwrap();
+        let unreadable = RuntimeAgent::load();
+        let kept = refresh_exec_agent(&sandbox, &mut mounts, false, &unreadable).unwrap();
+        assert!(matches!(kept, AgentRefresh::Kept(_)), "{kept:?}");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"new");
+        std::fs::remove_dir(guest_bin.join("exec-agent")).unwrap();
         #[cfg(unix)]
         {
-            std::fs::remove_file(guest_bin.join("exec-agent")).unwrap();
-            assert_eq!(
-                refresh_exec_agent(&sandbox, &mut mounts, false).unwrap(),
-                AgentRefresh::KeptNoSource
-            );
+            let missing = RuntimeAgent::load();
+            let kept = refresh_exec_agent(&sandbox, &mut mounts, false, &missing).unwrap();
+            assert!(matches!(kept, AgentRefresh::Kept(_)), "{kept:?}");
             std::fs::remove_file(&staged).unwrap();
-            assert!(refresh_exec_agent(&sandbox, &mut mounts, false).is_err());
+            assert!(refresh_exec_agent(&sandbox, &mut mounts, false, &missing).is_err());
+            std::os::unix::fs::symlink(source.join("exec-agent"), &staged).unwrap();
+            assert!(refresh_exec_agent(&sandbox, &mut mounts, false, &missing).is_err());
         }
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
 
         // A sandbox without the share is not touched.
         assert_eq!(
-            refresh_exec_agent(&sandbox, &mut [], false).unwrap(),
+            refresh_exec_agent(&sandbox, &mut [], false, &new).unwrap(),
             AgentRefresh::NotUsed
         );
         let _ = std::fs::remove_dir_all(&tmp);

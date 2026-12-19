@@ -294,15 +294,75 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   supervisor puts the agent of the runtime it belongs to into
   `<sandbox_dir>/agent/exec-agent`: an identical copy is left alone, another
   one is replaced by rename, and never while the sandbox's VM runs. A sandbox
-  made by an earlier version therefore starts after an update. With no agent
-  installed for the runtime the sandbox keeps its copy and the supervisor logs a
+  made by an earlier version therefore starts after an update. A supervisor
+  reads the agent once, when it starts: a restart in place keeps that one, also
+  when an update has replaced the installed file. When the runtime's agent is
+  missing or unreadable, the sandbox keeps its copy and the supervisor logs a
   warning. A node needs `exec-agent` where `nanosb supervise` already looks for
   it; nothing else changes for the node agent or the shim.
-- **Mount directories in the home.** A disk root creates the missing
-  directories of a mount target inside the spec `user`'s home (and those of the
-  `workdir`) as that user. A directory the image ships keeps its owner, and a
-  symlink in the home is not followed. Files a root session left in a writable
-  share are given to the user on the next boot.
+- **The user's home on a disk root.** Every boot prepares the root as guest
+  root. Inside the spec `user`'s home, the directories it creates for mounts and
+  the `workdir`, and what rootfs patches create, belong to that user; what the
+  image ships keeps its owner. A symlink on the way to a mount, the home, the
+  `workdir` or a patch is followed where the user cannot have made it (in a
+  folder only root can write, or the same link is in the image), and where it
+  leads to an existing place in the home on the sandbox's own disk (dotfiles
+  setups), or in the same share. Anything else in the way is renamed to
+  `<name>.nanosb-moved-<n>`, only on the sandbox's own disk and in a folder the
+  user can write. **In a share nothing is removed, renamed, replaced or given
+  another owner:** it holds the user's files on the host, such as a project
+  mounted at the home. Only a missing folder for a mount is created there. If
+  something is in the way, that one mount fails. Without a workload user every
+  link is followed and nothing is moved.
+- **Notices of a boot.** A mount that failed or an entry that was moved is in
+  `state.json` `notices` (additive, strings), for as long as that run's state is
+  kept, and in `supervisor.log`. At most 20, each one plain line of at most 300
+  characters: guest text is cleaned before it is stored or shown, as are the VM's
+  last log lines in `failure` and the Docker status. The CLI prints them (`run`, `restart`,
+  `describe`), the TUI and the desktop show them.
+- **Read-only mounts** (folders and single files) are read-only at the virtio-fs
+  device, on the host's side: root in the guest can remount the share, but not
+  write through it. A live read-only mount (`mount_add`) cannot be, so it is
+  refused on Windows; macOS and Linux have no live mounts.
+- **Single-file mounts** (`MountSpec.file`, `agent_config`, and a plain mount
+  whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
+  folders, so on every platform the file gets a folder of its own
+  (`<bundle>/files`, for the user only), made on every boot and removed at stop:
+  nothing beside the file is in the guest. The file there is a hard link, so
+  changes show on both sides. **A file that the host replaces while the sandbox
+  runs, as most editors do when they save, is another file from then on:** the
+  guest keeps the old one until the next boot, and what it writes there is lost.
+  A file that cannot be hard-linked (another disk, another user's file) is
+  copied as of the boot when the mount is read-only, with a notice. When it is
+  writable, a mount with `file: true` fails the start and says why; a plain one
+  is left out, with a notice, and the start goes on.
+- **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
+  mounted folder or file itself, also on the host when that is a share. This is
+  the one case in which a boot does so, because the spec asks for it.
+- **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
+  Docker's `daemon.json`) is written before the mounts. A file mounted over one
+  of them is used as it is and never written. So a `daemon.json` of the user's
+  replaces the pinned Docker storage settings (`data-root`, storage driver) too.
+- **A workload that ends at once.** It may be over before the guest agent was
+  asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
+  with the workload's exit code (`state.json` `workload_ended`, additive). A VM
+  that ended without running the workload is still a failed start: no firmware, a
+  root that could not be set up, a program that does not exist (126, 127). On a
+  disk root the guest reports that the workload ran. A directory root gives no
+  such sign, so there only exit code 0 counts.
+- **Owners in shares.** On macOS and Linux, files that root left in the
+  sandbox's own `state/` folders are given to the user at boot; the supervisor
+  marks those shares (`ExtraMount.give`). A project or any other mounted folder
+  is never walked or changed. On Windows every writable share is walked, because
+  the host's files appear as root's in the guest: the boot costs at least one
+  request to the share per file and folder. (On a Mac a project of 300,000 files
+  took 19 s; Windows is not measured.) A file added on the host while the sandbox
+  runs appears as root's until the next boot.
+- **Sandboxes from builds between v0.3.0 and v0.4.0.** Their agents ran as root
+  with `HOME=/root`. What an agent kept there (on the sandbox's own disk) is not
+  moved to the user's home, and files it created in a mounted project may stay
+  root's inside the guest: recreate such a sandbox, or copy the data with a root
+  session.
 - **Exec channel v2** (epic #288). The agent serves connections concurrently
   (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
   framing, exact bytes, and persistent sessions that survive a disconnect. The
@@ -313,9 +373,9 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   side.
 - **Identity of exec and file verbs.** With a spec `user`, no `command` and no
   Docker, they run as that user with its home; beside a `command`, with Docker,
-  or without a `user` they run as root. This is v0.3.0's behaviour. (The disk
-  root's agent is always root and drops per request; before it did, builds
-  between v0.3.0 and v0.4.0 ran all of them as root.) An exec request may set
+  or without a `user` they run as root. That is what v0.3.0 did without Docker.
+  The guest agent of a disk root is always root and drops per request. A command
+  without a `cwd` starts in the `workdir` as it is mounted. An exec request may set
   `workload_user: true` to run as the workload user (the uid/gid in
   `/.nanosb_user.json`) in every sandbox that has one: the TUI's and the
   desktop's agent terminals do. It is also an optional field of the wire

@@ -166,6 +166,7 @@ pub fn extra_mounts_from_plan(
             host_path: mount.host_path.to_string_lossy().to_string(),
             target: mount.guest_path.clone(),
             readonly: mount.readonly,
+            give: false,
         })
         .collect()
 }

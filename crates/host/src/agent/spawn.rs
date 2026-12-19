@@ -234,6 +234,7 @@ pub fn prepare_agent_spawn(
             host_path: agent_dir.to_string_lossy().to_string(),
             target: "/agent".to_string(),
             readonly: false,
+            give: false,
         });
         interactive_exec = Some((program, args));
     }
@@ -245,6 +246,21 @@ pub fn prepare_agent_spawn(
         .map_err(|e| anyhow::anyhow!("Failed to set up Docker: {}", e))?
     {
         exec_agent_mount = Some(mount);
+    }
+
+    // A single file mounted into the project's clone needs an empty file there
+    // to cover; the clone's automatic commit must not pick it up.
+    let files: Vec<&str> = rc
+        .mounts
+        .iter()
+        .filter(|m| m.file || m.host_path.is_file())
+        .map(|m| m.container_path.as_str())
+        .collect();
+    let clones = sandbox::project::clones_roots();
+    for m in &plan.mounts {
+        if clones.iter().any(|c| m.host_path.starts_with(c)) {
+            sandbox::project::exclude_file_mounts(&m.host_path, &m.guest_path, &files);
+        }
     }
 
     let config_json = serde_json::to_string(&rc)

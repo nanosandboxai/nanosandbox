@@ -571,6 +571,15 @@ jobs:
         working-directory: guest/crates/exec-agent
         run: cargo test
 
+      # What root does for the workload user (identity, mounts, patches): these
+      # tests say SKIPPED above; here they run, or fail.
+      - name: Tests as root
+        working-directory: guest/crates/exec-agent
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo --preserve-env=NANOSB_REQUIRE_ROOT_TESTS
+          NANOSB_REQUIRE_ROOT_TESTS: "1"
+        run: cargo test --lib --bins
+
       - name: Build release (aarch64-unknown-linux-musl)
         working-directory: guest/crates/exec-agent
         env:

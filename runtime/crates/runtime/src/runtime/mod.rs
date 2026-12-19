@@ -12,6 +12,7 @@
 
 mod disk_boot;
 pub mod driver;
+mod file_mounts;
 pub mod sandbox;
 pub mod validation;
 
@@ -147,6 +148,16 @@ impl Runtime {
     /// Get the VM process id (if spawned).
     pub fn vm_pid(&self, id: &str) -> Option<i32> {
         self.backend.vm_pid(id)
+    }
+
+    /// Whether the workload of a VM that has ended ran at all.
+    pub fn workload_ran(&self, id: &str) -> bool {
+        self.backend.workload_ran(id)
+    }
+
+    /// What the last boot's host side wants the user to know.
+    pub fn boot_notices(&self, id: &str) -> Vec<String> {
+        self.backend.boot_notices(id)
     }
 
     /// Get the VM exit code (if the VM has exited).

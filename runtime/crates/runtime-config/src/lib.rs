@@ -73,6 +73,19 @@ impl Default for ConsoleSpec {
     }
 }
 
+/// What a disk root's boot wants the user to know (a JSON array of strings:
+/// mounts that failed, entries that were moved), written in the guest before
+/// the exec agent answers. Missing when there is nothing.
+pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
+
+/// In the boot root of a disk root (shared with a macOS or Linux host): not
+/// empty once the workload's program runs.
+pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
+
+/// Names the file for that sign where the boot root is not shared with the host
+/// (Windows): a guest path in a share. Never in the workload's environment.
+pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
+
 /// An extra virtiofs mount to be set up at the microVM layer (next mode only).
 ///
 /// The host registers the tag via `krun_add_virtiofs`; the guest-side mount
@@ -89,6 +102,12 @@ pub struct ExtraMount {
     /// Whether the mount is read-only
     #[serde(default)]
     pub readonly: bool,
+    /// Whether what root owns in this share is given to the workload user
+    /// when a disk root boots. Set by the supervisor for the sandbox's own
+    /// `state/` folders only, never for a project or another folder of the
+    /// user's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub give: bool,
 }
 
 /// Configuration for creating a sandbox
@@ -565,6 +584,7 @@ impl SandboxConfigBuilder {
             host_path: host_path.into(),
             target: target.into(),
             readonly,
+            give: false,
         });
         self
     }
@@ -1594,6 +1614,7 @@ mod tests {
             host_path: "/host/test".to_string(),
             target: "/mnt/test".to_string(),
             readonly: false,
+            give: false,
         };
         assert!(!mount.readonly);
     }
@@ -1605,6 +1626,7 @@ mod tests {
             host_path: "/host/config".to_string(),
             target: "/mnt/config".to_string(),
             readonly: true,
+            give: false,
         };
         assert!(mount.readonly);
     }
@@ -1616,6 +1638,7 @@ mod tests {
             host_path: "/host/workspace".to_string(),
             target: "/mnt/workspace".to_string(),
             readonly: false,
+            give: false,
         };
         let json = serde_json::to_string(&mount).unwrap();
         let deserialized: ExtraMount = serde_json::from_str(&json).unwrap();

@@ -713,6 +713,16 @@ pub fn add_line_mode(mut req: NewAgentReq) -> (NewAgentReq, Option<String>) {
     }
 }
 
+/// What a sandbox's boot wants the user to know (a mount that failed, an entry
+/// in the way that was moved), as notifications.
+pub fn boot_notices(name: &str) -> Vec<String> {
+    nanosb_host::supervisor::client::SupervisorClient::new(name)
+        .boot_notices()
+        .into_iter()
+        .map(|n| format!("{name}: {n}"))
+        .collect()
+}
+
 /// The notice for a palette `/add` on a folder with no git repository.
 pub fn add_folder_notice(folder: &Path) -> String {
     format!(
@@ -1567,6 +1577,9 @@ pub fn finish_create(
     // else's running sandbox).
     env.ws.mark_created(pane_id, &env.sandboxes_root);
     if let Some(note) = skipped {
+        (env.notice)(note);
+    }
+    for note in boot_notices(&name) {
         (env.notice)(note);
     }
     if let Some(source) = source {

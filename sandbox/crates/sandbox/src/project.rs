@@ -349,6 +349,56 @@ fn write_agent_state_excludes(clone: &Path) {
     let _ = std::fs::write(&exclude, content);
 }
 
+/// Keep git out of the empty files that single-file mounts need as their place
+/// in a project's clone: `targets` are the mounts' guest paths, the clone (or a
+/// multi-repo project's folder of clones) is mounted at `guest_root`. A file
+/// the project has itself is not touched. Best-effort.
+pub fn exclude_file_mounts(clone: &Path, guest_root: &str, targets: &[&str]) {
+    for target in targets {
+        let Ok(rel) = Path::new(target).strip_prefix(guest_root) else {
+            continue;
+        };
+        let place = clone.join(rel);
+        if rel.as_os_str().is_empty() || place.symlink_metadata().is_ok() {
+            continue;
+        }
+        // The repository it lands in: the nearest one above, in the clone.
+        let Some(repo) = place
+            .ancestors()
+            .skip(1)
+            .take_while(|d| d.starts_with(clone))
+            .find(|d| d.join(".git").is_dir())
+        else {
+            continue;
+        };
+        let Ok(inside) = place.strip_prefix(repo) else {
+            continue;
+        };
+        // Anchored, with what is special in a pattern escaped.
+        let mut line = String::from("/");
+        for c in inside.to_string_lossy().replace('\\', "/").chars() {
+            if matches!(c, '*' | '?' | '[' | ' ') {
+                line.push('\\');
+            }
+            line.push(c);
+        }
+        let info = repo.join(".git").join("info");
+        let exclude = info.join("exclude");
+        let mut body = std::fs::read_to_string(&exclude).unwrap_or_default();
+        if body.lines().any(|l| l == line) {
+            continue;
+        }
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&line);
+        body.push('\n');
+        if std::fs::create_dir_all(&info).is_ok() {
+            let _ = std::fs::write(&exclude, body);
+        }
+    }
+}
+
 /// The commit a resumed branch starts at: the source's `refs/nanosb/<id>`
 /// for `branch_name`, fetched into the clone (`None` when the source has no
 /// such ref).
@@ -2990,6 +3040,48 @@ mod tests {
         write_agent_state_excludes(&clone);
         let second = std::fs::read_to_string(clone.join(".git/info/exclude")).unwrap();
         assert_eq!(first, second, "exclude must not be duplicated");
+    }
+
+    /// The empty file a mount needs in the clone never reaches a commit; the
+    /// project's own files do.
+    #[test]
+    fn the_place_of_a_file_mount_is_not_committed() {
+        let tmp = TempDir::new().unwrap();
+        let clone = tmp.path().join("clones");
+        let sub = clone.join("sub");
+        for d in [&clone, &sub] {
+            drop(git2::Repository::init(d).unwrap());
+        }
+        std::fs::write(clone.join("own.env"), "mine").unwrap();
+        let targets = [
+            "/home/developer/app/.env",
+            "/home/developer/app/my [x].conf",
+            "/home/developer/app/own.env",
+            "/home/developer/app/sub/deep/.env",
+            "/etc/app.conf",
+        ];
+        for _ in 0..2 {
+            exclude_file_mounts(&clone, "/home/developer/app", &targets);
+        }
+        std::fs::create_dir_all(sub.join("deep")).unwrap();
+        for f in [".env", "my [x].conf", "sub/deep/.env", "other"] {
+            std::fs::write(clone.join(f), "").unwrap();
+        }
+        let new = |dir: &Path| -> Vec<String> {
+            let mut o = git2::StatusOptions::new();
+            o.include_untracked(true).recurse_untracked_dirs(true);
+            let repo = git2::Repository::open(dir).unwrap();
+            let found = repo.statuses(Some(&mut o)).unwrap();
+            found
+                .iter()
+                .map(|s| s.path().unwrap().to_string())
+                .filter(|p| !p.starts_with("sub/"))
+                .collect()
+        };
+        assert_eq!(new(&clone), ["other", "own.env"]);
+        assert!(new(&sub).is_empty(), "{:?}", new(&sub));
+        let body = std::fs::read_to_string(clone.join(".git/info/exclude")).unwrap();
+        assert_eq!(body.matches("/.env").count(), 1, "{body}");
     }
 
     // ── Task 1: struct construction tests ────────────────────────────

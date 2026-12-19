@@ -53,9 +53,9 @@ pub struct BootVmRequest {
     pub network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
-    /// virtiofs shares as `(tag, host_path)` (the guest mount point travels in
+    /// virtiofs shares as `(tag, host_path, read_only)` (the guest mount point travels in
     /// `NANOSB_MOUNTS`).
-    pub mounts: Vec<(String, String)>,
+    pub mounts: Vec<(String, String, bool)>,
     /// DNS servers
     pub dns: Vec<String>,
     /// Path to the gvproxy Unix socket (if gvproxy networking is active)
@@ -253,6 +253,7 @@ fn disk_mounts_plan(extra_mounts: &[ExtraMount], mount_specs: &[Mount]) -> serde
                 "tag": em.tag,
                 "options": [],
                 "readonly": em.readonly,
+                "give": em.give,
             })
         })
         .collect();
@@ -385,6 +386,31 @@ fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
         .map(|d| ("DOCKER_HOST".to_string(), format!("unix://{}", d.socket)))
 }
 
+/// Guest dir where the shares behind single-file mounts are mounted before the
+/// file is bind-mounted to its target.
+const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+
+/// The virtio-fs shares of staged mounts, in the order [`mounts_env_json`]
+/// numbers them: a folder itself, a single file's own folder.
+fn virtiofs_shares(mounts: &[Mount]) -> std::result::Result<Vec<(String, String, bool)>, String> {
+    let mut out = Vec::new();
+    for m in mounts {
+        if m.mount_type == MountType::Tmpfs || m.disk_image.is_some() {
+            continue;
+        }
+        let dir = match m.host_path.parent().filter(|_| m.file) {
+            Some(own) => own.to_path_buf(),
+            None => m
+                .host_path
+                .canonicalize()
+                .map_err(|e| format!("mount {}: {e}", m.host_path.display()))?,
+        };
+        let path = dir.to_string_lossy().into_owned();
+        out.push((format!("mount{}", out.len()), path, m.readonly));
+    }
+    Ok(out)
+}
+
 /// Serialize `config.mounts` into the `NANOSB_MOUNTS` guest env value.
 ///
 /// Produces a JSON array of `{target, kind, tag?, source?, fstype?, options[],
@@ -392,71 +418,77 @@ fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
 /// `disk`. Tags mirror the host-side registration in `create()`: virtiofs
 /// mounts get `mountN`, disk-image mounts get `diskN`.
 fn mounts_env_json(mounts: &[Mount]) -> serde_json::Value {
-    let mut virtiofs_idx = 0usize;
-    let mut disk_idx = 0usize;
-    let arr: Vec<serde_json::Value> = mounts
-        .iter()
-        .map(|m| {
-            let (kind, tag) = match m.mount_type {
-                MountType::Tmpfs => ("tmpfs", None),
-                MountType::VirtioFs => {
-                    let t = format!("mount{}", virtiofs_idx);
-                    virtiofs_idx += 1;
-                    ("virtiofs", Some(t))
-                }
-                MountType::Bind => {
-                    if m.disk_image.is_some() {
-                        let t = format!("disk{}", disk_idx);
-                        disk_idx += 1;
-                        ("disk", Some(t))
-                    } else if m.file {
-                        let t = format!("mount{}", virtiofs_idx);
-                        virtiofs_idx += 1;
-                        ("file", Some(t))
-                    } else {
-                        let t = format!("mount{}", virtiofs_idx);
-                        virtiofs_idx += 1;
-                        ("virtiofs", Some(t))
-                    }
-                }
-            };
-            let mut obj = serde_json::Map::new();
+    let mut shares = 0usize;
+    let mut disks = 0usize;
+    let next = |n: &mut usize, kind: &str| {
+        *n += 1;
+        format!("{kind}{}", *n - 1)
+    };
+    let mut arr: Vec<serde_json::Value> = Vec::new();
+    for m in mounts {
+        let file = m.host_path.file_name().filter(|_| m.file);
+        let (kind, tag) = if m.mount_type == MountType::Tmpfs {
+            ("tmpfs", None)
+        } else if m.disk_image.is_some() {
+            ("disk", Some(next(&mut disks, "disk")))
+        } else if file.is_some() {
+            // The folder the file is shared from, then the file itself.
+            let t = next(&mut shares, "mount");
+            arr.push(serde_json::json!({
+                "target": format!("{FILE_SHARE_DIR}/{t}"),
+                "kind": "virtiofs",
+                "tag": t,
+                "options": [],
+                "readonly": m.readonly,
+            }));
+            ("file", Some(t))
+        } else {
+            ("virtiofs", Some(next(&mut shares, "mount")))
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "target".into(),
+            serde_json::Value::String(m.container_path.clone()),
+        );
+        obj.insert("kind".into(), serde_json::Value::String(kind.to_string()));
+        let staged = match (&file, &tag) {
+            (Some(name), Some(t)) => {
+                Some(format!("{FILE_SHARE_DIR}/{t}/{}", name.to_string_lossy()))
+            }
+            _ => None,
+        };
+        if let Some(t) = tag {
+            obj.insert("tag".into(), serde_json::Value::String(t));
+        }
+        if m.mount_type != MountType::Tmpfs {
             obj.insert(
-                "target".into(),
-                serde_json::Value::String(m.container_path.clone()),
-            );
-            obj.insert("kind".into(), serde_json::Value::String(kind.to_string()));
-            if let Some(t) = tag {
-                obj.insert("tag".into(), serde_json::Value::String(t));
-            }
-            if m.mount_type != MountType::Tmpfs {
-                obj.insert(
-                    "source".into(),
-                    serde_json::Value::String(m.host_path.to_string_lossy().to_string()),
-                );
-            }
-            if let Some(fs) = &m.fstype {
-                obj.insert("fstype".into(), serde_json::Value::String(fs.clone()));
-            }
-            obj.insert(
-                "options".into(),
-                serde_json::Value::Array(
-                    m.options
-                        .iter()
-                        .map(|o| serde_json::Value::String(o.clone()))
-                        .collect(),
+                "source".into(),
+                serde_json::Value::String(
+                    staged.unwrap_or_else(|| m.host_path.to_string_lossy().to_string()),
                 ),
             );
-            if let Some(uid) = m.uid {
-                obj.insert("uid".into(), serde_json::Value::Number(uid.into()));
-            }
-            if let Some(gid) = m.gid {
-                obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
-            }
-            obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
-            serde_json::Value::Object(obj)
-        })
-        .collect();
+        }
+        if let Some(fs) = &m.fstype {
+            obj.insert("fstype".into(), serde_json::Value::String(fs.clone()));
+        }
+        obj.insert(
+            "options".into(),
+            serde_json::Value::Array(
+                m.options
+                    .iter()
+                    .map(|o| serde_json::Value::String(o.clone()))
+                    .collect(),
+            ),
+        );
+        if let Some(uid) = m.uid {
+            obj.insert("uid".into(), serde_json::Value::Number(uid.into()));
+        }
+        if let Some(gid) = m.gid {
+            obj.insert("gid".into(), serde_json::Value::Number(gid.into()));
+        }
+        obj.insert("readonly".into(), serde_json::Value::Bool(m.readonly));
+        arr.push(serde_json::Value::Object(obj));
+    }
     serde_json::Value::Array(arr)
 }
 
@@ -466,7 +498,7 @@ fn apply_rootfs_patches(
     rootfs: &Path,
     patches: &[RootfsPatchConfig],
 ) -> std::result::Result<(), String> {
-    runtime_config::patch::apply(rootfs, patches, false)
+    runtime_config::patch::apply(rootfs, patches)
 }
 
 /// Materialize named scripts at `<rootfs>/.nanosb/scripts/<name>` (mode 0755).
@@ -884,14 +916,16 @@ pub fn handle_boot_vm_subprocess() -> ! {
 }
 
 /// Host directories behind the virtiofs shares, for the VM-boot confinement
-/// profile. `mounts` holds `(tag, host_path)`: allowing the tag instead of the
+/// profile. `mounts` holds `(tag, host_path, read_only)`: allowing the tag instead of the
 /// path left every user share outside the profile, so the virtiofs server
 /// could not open it (`failed to create worker: Operation not permitted`).
 #[cfg(any(target_os = "macos", test))]
-fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (String, bool)> + '_ {
+fn virtiofs_host_paths(
+    mounts: &[(String, String, bool)],
+) -> impl Iterator<Item = (String, bool)> + '_ {
     mounts
         .iter()
-        .map(|(_tag, host_path)| (host_path.clone(), false))
+        .map(|(_tag, host_path, read_only)| (host_path.clone(), *read_only))
 }
 
 /// `LD_LIBRARY_PATH` for the Linux VM-boot child: libkrun `dlopen`s
@@ -1162,6 +1196,8 @@ struct BootConfig {
     docker: Option<DockerConfig>,
     /// Disk mode (WIN-31); None for a directory or user disk-image root.
     disk: Option<DiskMode>,
+    /// Where single files are staged on every boot (`file_mounts`).
+    files_dir: PathBuf,
 }
 
 struct SandboxState {
@@ -1178,7 +1214,7 @@ struct SandboxState {
     /// Port mappings (host, guest, protocol)
     port_mappings: Vec<(u16, u16, String)>,
     /// Mounts to add as virtiofs
-    mounts: Vec<(String, String)>,
+    mounts: Vec<(String, String, bool)>,
     /// Custom DNS zone entries (name -> IP) for gvproxy
     dns_zones: HashMap<String, String>,
     /// gvproxy instance for virtio-net networking (None = TSI fallback)
@@ -1210,6 +1246,8 @@ struct SandboxState {
     exit_code: Arc<Mutex<Option<i32>>>,
     /// Host path of the next-mode boot env file, removed once the VM stops.
     boot_env_file: Option<PathBuf>,
+    /// What staging the single files wants the user to know.
+    boot_notices: Vec<String>,
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -1271,7 +1309,7 @@ impl LibkrunRuntime {
         env: &HashMap<String, String>,
         _network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         rootfs_source: &str,
@@ -1321,8 +1359,8 @@ impl LibkrunRuntime {
         }
 
         // Add virtiofs mounts
-        for (tag, path) in mounts {
-            ffi::add_virtiofs(ctx, tag, path)?;
+        for (tag, path, read_only) in mounts {
+            ffi::add_virtiofs(ctx, tag, path, *read_only)?;
         }
 
         // Add disk-image mounts as block devices
@@ -1407,7 +1445,7 @@ impl LibkrunRuntime {
         env: &HashMap<String, String>,
         _network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         user: Option<&str>,
@@ -1466,15 +1504,15 @@ impl LibkrunRuntime {
         }
 
         // Add standard virtiofs mounts (host-side registration)
-        for (tag, path) in mounts {
-            ffi::add_virtiofs(ctx, tag, path)?;
+        for (tag, path, read_only) in mounts {
+            ffi::add_virtiofs(ctx, tag, path, *read_only)?;
         }
 
         // Add extra virtiofs mounts (next mode: tag-based, guest-side mounting via init patch)
         for em in extra_mounts {
             // Register the tag with the host path so libkrun shares the correct
             // host directory. The init patch mounts it at `em.target` inside the guest.
-            ffi::add_virtiofs(ctx, &em.tag, &em.host_path)?;
+            ffi::add_virtiofs(ctx, &em.tag, &em.host_path, em.readonly)?;
         }
 
         // Add disk-image mounts as block devices
@@ -1787,6 +1825,31 @@ impl LibkrunRuntime {
         self.lock_sandboxes().get(id).and_then(|s| s.vm_pid)
     }
 
+    /// Whether the sandbox's workload ran, for a VM that has ended. On a disk
+    /// root the guest says so (`WORKLOAD_RAN_FILE`). A directory root gives no
+    /// sign, and any other exit code than 0 may be the boot's own failure.
+    pub fn workload_ran(&self, id: &str) -> bool {
+        let sandboxes = self.lock_sandboxes();
+        let Some(s) = sandboxes.get(id) else {
+            return false;
+        };
+        if s.boot.disk.is_some() {
+            let sign = runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/');
+            return std::fs::metadata(s.rootfs_path.join(sign)).is_ok_and(|m| m.len() > 0);
+        }
+        let code = s.exit_code.lock().ok().and_then(|c| *c);
+        code == Some(0)
+    }
+
+    /// What the last boot's host side wants the user to know.
+    pub fn boot_notices(&self, id: &str) -> Vec<String> {
+        let sandboxes = self.lock_sandboxes();
+        sandboxes
+            .get(id)
+            .map(|s| s.boot_notices.clone())
+            .unwrap_or_default()
+    }
+
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         let slot = self.lock_sandboxes().get(id).map(|s| s.exit_code.clone())?;
         slot.lock().ok().and_then(|v| *v)
@@ -1904,7 +1967,7 @@ impl LibkrunRuntime {
 
         // Collect mount info (canonicalize paths to prevent symlink escape / path traversal).
         // Disk-image mounts are registered as block devices; everything else is virtiofs.
-        let mut mounts: Vec<(String, String)> = Vec::new();
+        let mut mounts: Vec<(String, String, bool)> = Vec::new();
         let mut disk_mounts: Vec<(String, String, String, bool)> = Vec::new();
         for m in &config.mounts {
             if let Some(format) = m.disk_image.as_deref() {
@@ -1930,7 +1993,7 @@ impl LibkrunRuntime {
                         e
                     ))
                 })?;
-                mounts.push((tag, canonical.to_string_lossy().to_string()));
+                mounts.push((tag, canonical.to_string_lossy().to_string(), m.readonly));
             }
         }
 
@@ -2097,9 +2160,14 @@ impl LibkrunRuntime {
                 rlimits: config.rlimits.clone(),
                 docker: config.docker.clone(),
                 disk,
+                files_dir: super::file_mounts::files_dir(&match bundle_path {
+                    Some(b) => b.to_path_buf(),
+                    None => nanosb_platform::sys::nanosb_home().join("bundles").join(id),
+                }),
             },
             exit_code: Arc::new(Mutex::new(None)),
             boot_env_file: None,
+            boot_notices: Vec::new(),
         };
 
         info!(
@@ -2302,7 +2370,6 @@ impl LibkrunRuntime {
         command_args: &[&str],
         network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         user: Option<&str>,
@@ -2316,7 +2383,16 @@ impl LibkrunRuntime {
         exec_agent: Option<&str>,
         boot: BootConfig,
         exit_code_slot: Arc<Mutex<Option<i32>>>,
-    ) -> std::result::Result<i32, String> {
+    ) -> std::result::Result<(i32, Vec<String>), String> {
+        if let Some(bundle) = boot.files_dir.parent() {
+            super::file_mounts::sweep(bundle);
+        }
+        let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
+        let mounts = virtiofs_shares(&staged.mounts)?;
+        let boot = BootConfig {
+            mount_specs: staged.mounts,
+            ..boot
+        };
         // Disk mode: rebuild the boot dir, make sure the writable disk is
         // there, and stage the patch sources the guest copies in.
         let mut spare: Option<(PathBuf, u64)> = None;
@@ -2386,7 +2462,7 @@ impl LibkrunRuntime {
             command_args: command_args.iter().map(|s| s.to_string()).collect(),
             network_scope: *network_scope,
             port_mappings: port_mappings.to_vec(),
-            mounts: mounts.to_vec(),
+            mounts,
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
             run_as_root: false,
@@ -2526,7 +2602,7 @@ impl LibkrunRuntime {
             }
         });
 
-        Ok(pid)
+        Ok((pid, staged.notices))
     }
 
     /// Boot a persistent VM subprocess.
@@ -2547,7 +2623,7 @@ impl LibkrunRuntime {
         command_args: &[&str],
         network_scope: &NetworkScope,
         port_mappings: &[(u16, u16, String)],
-        mounts: &[(String, String)],
+        mounts: &[(String, String, bool)],
         dns: &[String],
         gvproxy_socket: Option<&str>,
         env: &HashMap<String, String>,
@@ -2734,7 +2810,6 @@ impl LibkrunRuntime {
             memory_mb,
             network_scope,
             port_mappings,
-            mounts,
             dns,
             gvproxy_socket,
             env,
@@ -2757,7 +2832,6 @@ impl LibkrunRuntime {
                 state.memory_mb,
                 state.network_scope,
                 state.port_mappings.clone(),
-                state.mounts.clone(),
                 state.dns.clone(),
                 state
                     .gvproxy
@@ -2782,7 +2856,7 @@ impl LibkrunRuntime {
         };
         let id_owned = id.to_string();
         let pid1_args_refs: Vec<String> = pid1_args;
-        let vm_pid = tokio::task::spawn_blocking(move || {
+        let (vm_pid, notices) = tokio::task::spawn_blocking(move || {
             let args_refs: Vec<&str> = pid1_args_refs.iter().map(|s| s.as_str()).collect();
             Self::boot_persistent_vm_next(
                 &id_owned,
@@ -2793,7 +2867,6 @@ impl LibkrunRuntime {
                 &args_refs,
                 &network_scope,
                 &port_mappings,
-                &mounts,
                 &dns,
                 gvproxy_socket.as_deref(),
                 user.as_deref(),
@@ -2817,6 +2890,7 @@ impl LibkrunRuntime {
             let mut sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get_mut(id) {
                 state.vm_pid = Some(vm_pid);
+                state.boot_notices = notices;
                 state.boot_env_file = boot_env_file;
             }
         }
@@ -2974,6 +3048,13 @@ impl LibkrunRuntime {
         if let Some(path) = boot_env_file {
             remove_boot_env_file(&path);
         }
+        let files = self
+            .lock_sandboxes()
+            .get(id)
+            .map(|s| s.boot.files_dir.clone());
+        if let Some(Err(e)) = files.map(|f| super::file_mounts::clear(&f)) {
+            warn!("staged files of sandbox '{id}': {e}");
+        }
 
         Ok(())
     }
@@ -3100,9 +3181,18 @@ mod wait_status_tests {
 
     #[test]
     fn confinement_allows_the_share_host_path_not_its_tag() {
-        let mounts = vec![("mount0".to_string(), "/Users/u/project".to_string())];
+        let mounts = vec![
+            ("mount0".to_string(), "/Users/u/project".to_string(), false),
+            ("mount1".to_string(), "/Users/u/docs".to_string(), true),
+        ];
         let paths: Vec<_> = virtiofs_host_paths(&mounts).collect();
-        assert_eq!(paths, vec![("/Users/u/project".to_string(), false)]);
+        assert_eq!(
+            paths,
+            vec![
+                ("/Users/u/project".to_string(), false),
+                ("/Users/u/docs".to_string(), true)
+            ]
+        );
     }
 
     #[test]
@@ -3491,7 +3581,7 @@ mod tests {
         let json = serde_json::to_string(&value).unwrap();
         let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed.len(), 5);
         let first = parsed[0].as_object().unwrap();
         assert_eq!(first.get("target").unwrap().as_str().unwrap(), "/workspace");
         assert_eq!(first.get("kind").unwrap().as_str().unwrap(), "virtiofs");
@@ -3502,7 +3592,13 @@ mod tests {
         assert_eq!(tmpfs.get("kind").unwrap().as_str().unwrap(), "tmpfs");
         assert!(tmpfs.get("source").is_none());
 
-        let file = parsed[2].as_object().unwrap();
+        // The file's own share, then the file out of it.
+        assert_eq!(parsed[2]["target"], "/.nanosb/mnt/mount1");
+        assert_eq!(parsed[2]["kind"], "virtiofs");
+        assert_eq!(parsed[2]["tag"], "mount1");
+        assert_eq!(parsed[2]["readonly"], true);
+        assert_eq!(parsed[3]["source"], "/.nanosb/mnt/mount1/secret");
+        let file = parsed[3].as_object().unwrap();
         assert_eq!(file.get("kind").unwrap().as_str().unwrap(), "file");
         assert_eq!(file.get("tag").unwrap().as_str().unwrap(), "mount1");
         assert!(file.get("readonly").unwrap().as_bool().unwrap());
@@ -3514,7 +3610,7 @@ mod tests {
             "noexec"
         );
 
-        let disk = parsed[3].as_object().unwrap();
+        let disk = parsed[4].as_object().unwrap();
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
@@ -3559,6 +3655,7 @@ mod tests {
             host_path: host.to_string(),
             target: format!("/{tag}"),
             readonly: false,
+            give: false,
         };
         assert_eq!(boot_env_file_host_path(&[mount("data", "/d")]), None);
         assert_eq!(
@@ -3595,6 +3692,7 @@ mod tests {
             host_path: "/tmp/a".to_string(),
             target: "/agent".to_string(),
             readonly: false,
+            give: false,
         };
 
         // Next mode with the agent mount: the env file carries it; kept.
