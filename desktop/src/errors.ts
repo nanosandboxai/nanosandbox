@@ -98,6 +98,9 @@ export function runtimeFilesSentence(message: string): string | null {
  * in plain words; null for anything else.
  */
 export function vmFailureSentence(message: string): string | null {
+  // The disk of a sandbox made before its disk had a journal, hit by a kill.
+  if (/the disk of sandbox '[^']+' is damaged and can't be read/.test(message)) return "Its disk is damaged and can't be read. Start it again to begin with a new disk: its project and agent state are kept.";
+  if (/EXT4-fs error/.test(message)) return "Its disk is damaged. Free some disk space and start it again: the start repairs it.";
   const lib = message.match(/Couldn't find or load ([\w.+-]+)/);
   if (lib) return `The VM could not start: ${lib[1].replace(/\.$/, "")} could not be loaded.`;
   if (/the VM exited(?: \(code -?\d+\))? before its guest agent answered/.test(message)) return "The VM stopped before the sandbox was ready.";

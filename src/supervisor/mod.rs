@@ -830,6 +830,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
             if force {
+                sync_guest_before_kill(&sandbox_dir);
                 if let Some(runtime) = sb.runtime_ref() {
                     if let Err(e) = runtime.stop_vm(sb.id(), StopKind::Force) {
                         tracing::warn!("force kill failed for '{}': {e}", args.sandbox_name);
@@ -1102,6 +1103,19 @@ fn resume_vm_for_stop(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) {
     if let Some(sb) = guard.as_mut() {
         if let Some(runtime) = sb.runtime_ref() {
             let _ = runtime.resume(sb.id());
+        }
+    }
+}
+
+/// A kill drops what the guest has not written to its disk yet, up to half a
+/// minute of it. Ask it to write first, for a second at most: a convenience,
+/// not what keeps the disk sound (its journal does).
+fn sync_guest_before_kill(sandbox_dir: &Path) {
+    let exec = sandbox_dir.join("exec.sock");
+    if sandbox_dir.join("rw.ext4").exists() && exec.exists() {
+        let client = ExecClient::new(exec).with_io_timeout(Duration::from_secs(1));
+        if let Err(e) = client.exec("sync", &[]) {
+            tracing::debug!("guest sync before the kill skipped: {e}");
         }
     }
 }
@@ -1458,7 +1472,7 @@ fn now_ms() -> u64 {
 
 /// Files the host-side disk check leaves out: the guest's disks in disk
 /// mode; the writable one is fixed-size, so the quota is its size (WIN-31).
-const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
+const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "rw-damaged.ext4", "boot.ext4"];
 
 /// Recursive on-disk size of a directory tree, in bytes
 /// ([`nanosb_platform::sys::file_usage_bytes`] per file).

@@ -13,6 +13,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::error::{DisplayPath, Error, Result};
+use crate::journal::{self, JOURNAL_INO};
 use crate::layout::*;
 use crate::xattr::{self, DiskXattr};
 
@@ -76,6 +77,9 @@ pub struct ImageOptions {
     pub label: Vec<u8>,
     /// Superblock creation/write time.
     pub timestamp: u32,
+    /// Give the image a journal, so it survives its VM being killed while
+    /// the guest writes. Any image mounted read-write needs one.
+    pub journal: bool,
 }
 
 impl ImageOptions {
@@ -86,6 +90,7 @@ impl ImageOptions {
             uuid: *b"nanosb-ext4-root",
             label: Vec::new(),
             timestamp: 0,
+            journal: false,
         }
     }
 }
@@ -286,7 +291,33 @@ impl ImageBuilder {
             ..Default::default()
         }));
         b.link(ROOT_INO, b"lost+found".to_vec(), lf);
+        if b.opts.journal {
+            b.add_journal()?;
+        }
         Ok(b)
+    }
+
+    /// An empty journal in its reserved inode, at the start of the image:
+    /// the first allocation, so its extents are few enough for the inode
+    /// (and for the superblock's backup of it).
+    fn add_journal(&mut self) -> Result<()> {
+        let blocks = journal::default_blocks(self.geo.blocks_count);
+        let mut extents = Vec::new();
+        let mut at = 0;
+        while at < blocks {
+            let (start, n) = self.alloc.alloc(&self.geo, (blocks - at) as u64)?;
+            push_extent(&mut extents, at, n as u32, start);
+            at += n as u32;
+        }
+        let first = extents[0].physical;
+        let uuid = self.opts.uuid;
+        self.write_block(first, &journal::superblock(blocks, &uuid))?;
+        let inode = self.inode_mut(JOURNAL_INO);
+        inode.mode = S_IFREG | 0o600;
+        inode.size = blocks as u64 * BLOCK_SIZE;
+        inode.blocks = blocks as u64;
+        inode.data = Data::Extents(extents);
+        Ok(())
     }
 
     /// Inodes still available.
@@ -979,6 +1010,16 @@ impl ImageBuilder {
         put_u16(&mut s, 88, INODE_SIZE as u16);
         put_u16(&mut s, 90, group as u16);
         put_u32(&mut s, 92, COMPAT_EXT_ATTR);
+        if self.opts.journal {
+            let j = self.inode(JOURNAL_INO);
+            put_u32(&mut s, 92, COMPAT_EXT_ATTR | COMPAT_HAS_JOURNAL);
+            put_u32(&mut s, 224, JOURNAL_INO);
+            // Backup of the journal inode's block map and size, for e2fsck.
+            s[253] = 1;
+            s[268..328].copy_from_slice(&j.i_block);
+            put_u32(&mut s, 328, (j.size >> 32) as u32);
+            put_u32(&mut s, 332, j.size as u32);
+        }
         put_u32(&mut s, 96, INCOMPAT_FILETYPE | INCOMPAT_EXTENTS);
         put_u32(
             &mut s,

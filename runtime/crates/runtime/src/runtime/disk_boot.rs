@@ -140,7 +140,8 @@ pub fn guest_command(
 /// the size of `quota_mb` and return its path and size. A changed quota or
 /// `fresh` recreates it (ext4 cannot shrink in place); an empty disk is a
 /// spare from `spare_dir` when one of that size is ready (see
-/// [`disk_image::make_spare_writable_disk`]).
+/// [`disk_image::make_spare_writable_disk`]). A kept disk made without a
+/// journal gets one ([`disk_image::add_journal`]).
 pub fn prepare_writable_disk(
     id: &str,
     disk_dir: &Path,
@@ -166,6 +167,7 @@ pub fn prepare_writable_disk(
     {
         disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
     }
+    disk_image::add_journal(id, &rw_disk)?;
     Ok((rw_disk, rw_bytes))
 }
 
@@ -258,6 +260,73 @@ mod tests {
         std::fs::hard_link(&rw, &marker).unwrap();
         prepare_writable_disk("t", d.path(), 128, true, None).unwrap();
         assert!(!same_file(&rw, &marker));
+    }
+
+    /// A disk an earlier version made (no journal) is rebuilt with one at the
+    /// next start and keeps its files; a damaged one that has nothing left to
+    /// read says so and names the way out; a spare without a journal is
+    /// never used.
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_without_a_journal_gets_one() {
+        use nanosb_ext4::{has_journal, ImageBuilder, ImageOptions, Metadata};
+        let d = tempfile::tempdir().unwrap();
+        let rw = d.path().join(RW_DISK);
+        let old = |path: &Path| {
+            let mut b = ImageBuilder::create(path, ImageOptions::new(64 << 20)).unwrap();
+            let meta = Metadata::with_mode(0o644);
+            b.add_file("upper/home/a.txt", &meta, &mut &b"mine"[..])
+                .unwrap();
+            b.finish().unwrap();
+        };
+        old(&rw);
+        assert!(!has_journal(&rw).unwrap());
+        prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        assert!(has_journal(&rw).unwrap());
+        let mut img = nanosb_ext4::reader::Ext4Image::open(&rw).unwrap();
+        let mut found = false;
+        img.walk(&mut |img, p, i| {
+            if p == b"/upper/home/a.txt" {
+                let mut data = Vec::new();
+                img.read_content(i, &mut data)?;
+                found = data == b"mine";
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(found);
+
+        // Its root directory is gone.
+        old(&rw);
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            let mut f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&rw)
+                .unwrap();
+            let mut gdt = [0u8; 12];
+            std::os::unix::fs::FileExt::read_exact_at(&f, &mut gdt, 4096).unwrap();
+            let table = u32::from_le_bytes(gdt[8..12].try_into().unwrap()) as u64;
+            f.seek(SeekFrom::Start(table * 4096 + 256)).unwrap();
+            f.write_all(&[0; 256]).unwrap();
+        }
+        let before = std::fs::read(&rw).unwrap();
+        let e = prepare_writable_disk("t", d.path(), 64, false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("damaged") && e.contains("Start the sandbox again"));
+        let aside = d.path().join(disk_image::DAMAGED_DISK);
+        assert!(std::fs::read(&aside).unwrap() == before, "kept as it was");
+        // The way out: the next start has a new disk.
+        prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
+        assert!(has_journal(&rw).unwrap());
+
+        let spare = d.path().join("spare");
+        std::fs::create_dir_all(&spare).unwrap();
+        old(&disk_image::spare_writable_disk_path(&spare, 64 << 20));
+        let (rw, _) = prepare_writable_disk("t", d.path(), 64, true, Some(&spare)).unwrap();
+        assert!(has_journal(&rw).unwrap());
     }
 
     #[cfg(unix)]

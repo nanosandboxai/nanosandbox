@@ -13,7 +13,11 @@
 //! - **writable disk** (WIN-30): one sparse ext4 file per sandbox; the guest
 //!   stacks it over the base with overlayfs (`exec-agent boot`), so writes
 //!   never touch the base. Deleting it resets the sandbox root
-//!   (`fresh_rootfs`).
+//!   (`fresh_rootfs`). It has a journal: the VM process can go at any
+//!   moment (Kill, a crash, a host power loss) with the guest's writes half
+//!   way out, and only a journal makes the next mount see all or nothing of
+//!   each change. One made before that is rebuilt with one at its next start
+//!   ([`add_journal`]).
 //!
 //! Images are built with `nanosb-ext4`, in user space on every host OS.
 
@@ -73,8 +77,8 @@ pub fn writable_disk_bytes(quota_mb: u64) -> u64 {
 }
 
 pub use build::{
-    build_base_image, create_boot_disk, create_writable_disk, make_spare_writable_disk,
-    take_spare_writable_disk,
+    add_journal, build_base_image, create_boot_disk, create_writable_disk,
+    make_spare_writable_disk, take_spare_writable_disk,
 };
 
 /// The spare empty writable disk of `bytes` kept in `dir`. Every empty
@@ -84,6 +88,9 @@ pub use build::{
 pub fn spare_writable_disk_path(dir: &Path, bytes: u64) -> PathBuf {
     dir.join(format!("spare-rw-{}m.ext4", bytes >> 20))
 }
+
+/// Where a writable disk that can't be read any more is kept, beside it.
+pub const DAMAGED_DISK: &str = "rw-damaged.ext4";
 
 /// Copy a sandbox disk, keeping it sparse (snapshots, WIN-31).
 pub use nanosb_ext4::copy_sparse as copy_disk;
@@ -174,12 +181,98 @@ mod build {
         Ok(out)
     }
 
-    /// An empty ext4 file system of `bytes` (sparse) at `path`.
-    pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
-        let tmp = path.with_extension("tmp");
+    /// A writable disk of `bytes`: with a journal, whatever kills its VM.
+    fn writable_options(bytes: u64) -> ImageOptions {
         let mut opts = ImageOptions::new(bytes);
         opts.label = b"nanosb-rw".to_vec();
-        let b = ImageBuilder::create(&tmp, opts).map_err(|e| ext4_err("create disk", e))?;
+        opts.journal = true;
+        opts
+    }
+
+    /// Host disk space to leave free when a disk is rebuilt.
+    const REBUILD_SPARE_BYTES: u64 = 512 << 20;
+
+    /// Give the writable disk at `path` a journal if it was made without
+    /// one, by copying its files into a new disk of the same size: earlier
+    /// kills may have left it inconsistent, so nothing but its directory tree
+    /// is trusted. Files that tree can no longer read are dropped (and
+    /// logged). A disk with nothing left to read is set aside
+    /// ([`DAMAGED_DISK`]) and the start fails, saying so: the next one begins
+    /// with a new disk. With no room for the copy the old disk stays as it is.
+    pub fn add_journal(id: &str, path: &Path) -> Result<()> {
+        let damaged = |why: String| {
+            let aside = path.with_file_name(DAMAGED_DISK);
+            if let Err(e) = std::fs::rename(path, &aside) {
+                return Error::from(e);
+            }
+            Error::SandboxCreationFailed(format!(
+                "the disk of sandbox '{id}' is damaged and can't be read ({why}); it was kept as {}. Start the sandbox again to begin with a new disk: its project and agent state are not on it.",
+                aside.display()
+            ))
+        };
+        match nanosb_ext4::has_journal(path) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(nanosb_ext4::Error::Corrupt(why)) => return Err(damaged(why)),
+            Err(e) => return Err(ext4_err("writable disk", e)),
+        }
+        let bytes = std::fs::metadata(path)?.len();
+        let used = nanosb_platform::sparse::data_bytes(path)?;
+        let free = nanosb_platform::sys::disk_free_bytes(path.parent().unwrap_or(path));
+        if free.is_some_and(|f| f < used + REBUILD_SPARE_BYTES) {
+            warn!(
+                "sandbox '{id}': no room to rebuild its disk with a journal ({} MiB needed); a kill may still damage it",
+                (used + REBUILD_SPARE_BYTES) >> 20
+            );
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let tmp = path.with_extension("rebuild.ext4");
+        let _ = std::fs::remove_file(&tmp);
+        let report = match nanosb_ext4::rebuild_image(path, &tmp, writable_options(bytes)) {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                if let nanosb_ext4::Error::Corrupt(why) = e {
+                    return Err(damaged(why));
+                }
+                warn!("sandbox '{id}': its disk was not rebuilt with a journal: {e}");
+                return Ok(());
+            }
+        };
+        // The sandbox's own files are all under `upper`: keep the old disk
+        // rather than start without any of them.
+        if report.lost.iter().any(|p| p == b"/upper") {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(damaged("its files are gone".into()));
+        }
+        std::fs::rename(&tmp, path)?;
+        if !report.lost.is_empty() {
+            let names: Vec<_> = report
+                .lost
+                .iter()
+                .take(20)
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect();
+            warn!(
+                "sandbox '{id}': its disk was damaged when its VM was killed; {} files could not be read and were dropped: {}",
+                report.lost.len(),
+                names.join(", ")
+            );
+        }
+        info!(
+            "sandbox '{id}': disk rebuilt with a journal ({} entries, {} ms)",
+            report.copied,
+            started.elapsed().as_millis()
+        );
+        Ok(())
+    }
+
+    /// An empty ext4 file system of `bytes` (sparse, with a journal) at `path`.
+    pub fn create_writable_disk(path: &Path, bytes: u64) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        let b = ImageBuilder::create(&tmp, writable_options(bytes))
+            .map_err(|e| ext4_err("create disk", e))?;
         b.finish().map_err(|e| ext4_err("create disk", e))?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -191,6 +284,11 @@ mod build {
     pub fn take_spare_writable_disk(spare_dir: &Path, bytes: u64, path: &Path) -> bool {
         let spare = super::spare_writable_disk_path(spare_dir, bytes);
         if !std::fs::metadata(&spare).is_ok_and(|m| m.len() == bytes) {
+            return false;
+        }
+        if !nanosb_ext4::has_journal(&spare).unwrap_or(false) {
+            // Made by an earlier version.
+            let _ = std::fs::remove_file(&spare);
             return false;
         }
         std::fs::rename(&spare, path).is_ok()
@@ -222,9 +320,7 @@ mod build {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = spare.with_extension(format!("partial-{}-{n}", std::process::id()));
-        let mut opts = ImageOptions::new(bytes);
-        opts.label = b"nanosb-rw".to_vec();
-        let built = ImageBuilder::create(&tmp, opts)
+        let built = ImageBuilder::create(&tmp, writable_options(bytes))
             .and_then(|b| b.finish())
             .map_err(|e| ext4_err("spare disk", e));
         if let Err(e) = built {
