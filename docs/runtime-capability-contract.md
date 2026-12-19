@@ -322,7 +322,8 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   `describe`), the TUI and the desktop show them.
 - **Read-only mounts** (folders and single files) are read-only at the virtio-fs
   device, on the host's side: root in the guest can remount the share, but not
-  write through it.
+  write through it. A live read-only mount (`mount_add`) cannot be, so it is
+  refused on Windows; macOS and Linux have no live mounts.
 - **Single-file mounts** (`MountSpec.file`, `agent_config`, and a plain mount
   whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
   folders, so on every platform the file gets a folder of its own
@@ -340,7 +341,8 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   the one case in which a boot does so, because the spec asks for it.
 - **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
   Docker's `daemon.json`) is written before the mounts. A file mounted over one
-  of them is used as it is and never written.
+  of them is used as it is and never written. So a `daemon.json` of the user's
+  replaces the pinned Docker storage settings (`data-root`, storage driver) too.
 - **A workload that ends at once.** It may be over before the guest agent was
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM

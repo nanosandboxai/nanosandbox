@@ -11,7 +11,8 @@ pub const MAX_BYTES: usize = 64 * 1024;
 
 /// `text` as one plain line: no control characters (escape sequences, line
 /// breaks), none that change the direction of what follows, at most
-/// [`MAX_CHARS`] characters.
+/// [`MAX_CHARS`] characters. The joiners U+200C and U+200D stay: Persian, Indic
+/// scripts and combined emoji need them.
 pub fn clean(text: &str) -> String {
     let mut out = String::new();
     let mut kept = 0;
@@ -33,7 +34,15 @@ pub fn clean(text: &str) -> String {
 fn is_unsafe(c: char) -> bool {
     c.is_control()
         || c.is_whitespace()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(c, '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
+/// A file the guest wrote, read over its exec channel; `None` when it is not
+/// there, the agent does not answer, or it is longer than [`MAX_BYTES`].
+pub fn read_file(client: &runtime::exec::ExecClient, path: &str) -> Option<Vec<u8>> {
+    // One byte more tells a longer one.
+    let body = client.fs_read(path, Some(0), Some(MAX_BYTES as u64 + 1));
+    body.ok().filter(|b| b.len() <= MAX_BYTES)
 }
 
 /// The notices in `json`, cleaned; none when it is too long or no list.
@@ -67,6 +76,9 @@ mod tests {
         assert!(!c.chars().any(char::is_control));
         assert_eq!(clean("plain, with ž and 漢字"), "plain, with ž and 漢字");
         assert_eq!(clean("\x1b\n"), "");
+        for joined in ["می\u{200c}خواهم", "क्\u{200d}ष", "👩\u{200d}💻"] {
+            assert_eq!(clean(joined), joined);
+        }
     }
 
     #[test]

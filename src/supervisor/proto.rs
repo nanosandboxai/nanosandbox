@@ -250,9 +250,9 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     }
     let client =
         ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
-    match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
-        Ok(raw) => {
-            let mut status = serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
+    match super::guest_text::read_file(&client, runtime::config::DOCKER_STATUS_PATH) {
+        Some(raw) => {
+            let mut status = serde_json::from_slice(&raw).unwrap_or_else(|_| DockerStatus {
                 state: nanosb_protocol::DockerState::Failed,
                 error: Some("unreadable docker status".into()),
                 restarts: 0,
@@ -648,6 +648,15 @@ fn mount_add(
     } else {
         (host.clone(), None)
     };
+    if m.readonly {
+        // The link sits in a share that root in the guest can write to.
+        return Err((
+            C::Unsupported,
+            "a running sandbox cannot get a read-only mount on Windows: root in the sandbox \
+             could still write to it. Add the mount when you create the sandbox"
+                .into(),
+        ));
+    }
     // `mklink` wants a plain drive path, not the `\\?\` form.
     let dir_s = dir.to_string_lossy().to_string();
     let dir_s = dir_s.strip_prefix(r"\\?\").unwrap_or(&dir_s).to_string();
@@ -680,11 +689,7 @@ fn mount_add(
         }
         None => run("mkdir", &["-p", target])?,
     }
-    run("mount", &["-o", "bind", &source, target])?;
-    if m.readonly {
-        run("mount", &["-o", "remount,bind,ro", target])?;
-    }
-    Ok(())
+    run("mount", &["-o", "bind", &source, target])
 }
 
 fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {

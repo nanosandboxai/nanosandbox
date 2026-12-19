@@ -463,6 +463,9 @@ volume's backing path. That running-mount refusal applies only to the
 helper's name-less `volume_remove`; a supervisor (a request with `name`)
 removes as before. The helper advertises the name-less form with the
 `host_volumes` capability. `mount_add` always needs a sandbox.
+Only Windows has live mounts, and only writable ones: a read-only mount, whose
+protection would end at the guest's root, answers `unsupported`; declare it at
+create time.
 
 **`MountAddSpec`** — `{ name?, mount: MountSpec }`.
 

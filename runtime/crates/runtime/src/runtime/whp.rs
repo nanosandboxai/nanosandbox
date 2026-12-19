@@ -62,6 +62,8 @@ struct WhpSandbox {
     ws_stop: Arc<AtomicBool>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// The sign that this start's workload ran (`RAN_FILE`), on the host.
+    ran_sign: Option<PathBuf>,
 }
 
 /// The Windows driver.
@@ -479,9 +481,18 @@ fn workspace_mounts(
 /// `<sandbox dir>\hot`).
 const HOT_TAG: &str = "nanosb-hot";
 const HOT_GUEST_DIR: &str = "/.nanosb/hot";
-/// In the hot share: not empty once the workload's program runs. Only root can
-/// write there in the guest.
-const RAN_FILE: &str = "workload-ran";
+/// In the hot share, followed by this start's own token: not empty once the
+/// workload's program runs. Only root can write there in the guest. A file of an
+/// earlier start that could not be deleted has another name.
+const RAN_FILE: &str = "workload-ran-";
+
+/// The name of the sign for the start that happens now.
+fn ran_file() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{RAN_FILE}{}-{}", std::process::id(), now.as_nanos())
+}
 
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
@@ -728,6 +739,7 @@ impl WhpRuntime {
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
+                ran_sign: None,
             },
         );
         Ok(())
@@ -816,10 +828,12 @@ impl WhpRuntime {
                 readonly: false,
                 give: false,
             });
+            let sign = ran_file();
             spec.env.insert(
                 runtime_config::WORKLOAD_RAN_ENV.into(),
-                format!("{HOT_GUEST_DIR}/{RAN_FILE}"),
+                format!("{HOT_GUEST_DIR}/{sign}"),
             );
+            sb.ran_sign = Some(hot.join(sign));
         }
         super::file_mounts::sweep(&sb.bundle);
         let files = super::file_mounts::files_dir(&sb.bundle);
@@ -1156,12 +1170,9 @@ impl super::VmDriver for WhpRuntime {
     /// supervisor) only exit code 0 is certain: 125 and others can be the
     /// boot's own failure.
     fn workload_ran(&self, id: &str) -> bool {
-        let sign = lock(&self.sandboxes).get(id).and_then(|sb| {
-            sb.config
-                .disk_dir
-                .as_ref()
-                .map(|d| d.join("hot").join(RAN_FILE))
-        });
+        let sign = lock(&self.sandboxes)
+            .get(id)
+            .and_then(|sb| sb.ran_sign.clone());
         match sign {
             Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
             None => self.vm_exit_code(id) == Some(0),
@@ -1435,6 +1446,14 @@ mod tests {
         assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
         c.max_pids = 64;
         assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+    }
+
+    #[test]
+    fn each_start_has_its_own_sign() {
+        let first = ran_file();
+        std::thread::sleep(Duration::from_millis(20));
+        assert_ne!(first, ran_file());
+        assert!(first.starts_with(RAN_FILE));
     }
 
     #[test]

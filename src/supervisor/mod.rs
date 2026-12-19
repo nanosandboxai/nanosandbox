@@ -1283,9 +1283,8 @@ fn boot_notices(
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
-        // Most boots have none, and no file. One byte more tells a longer one.
-        let limit = guest_text::MAX_BYTES as u64 + 1;
-        if let Ok(json) = client.fs_read(runtime::config::BOOT_NOTICES_PATH, Some(0), Some(limit)) {
+        // Most boots have none, and no file.
+        if let Some(json) = guest_text::read_file(&client, runtime::config::BOOT_NOTICES_PATH) {
             notices.extend(guest_text::notices(&json));
         }
     }
