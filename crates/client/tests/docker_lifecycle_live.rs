@@ -37,7 +37,8 @@ fn paused_stop_drains_live() {
     wait_for_docker_state(&sandbox, DockerState::Ready, READY);
 
     sandbox.pause().expect("pause");
-    // The wire state has no `paused`; prove the VM process is really stopped.
+    assert!(sandbox.info().expect("info").paused, "not reported paused");
+    // And the VM process is really stopped.
     let pid = read_state(&name).expect("state.json")["pid"]
         .as_i64()
         .expect("state.pid") as i32;

@@ -269,7 +269,7 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
 /// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
 /// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
 /// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
-fn process_is_stopped(pid: i32) -> bool {
+pub fn process_is_stopped(pid: i32) -> bool {
     nanosb_platform::process::is_suspended(pid).unwrap_or(false)
 }
 
@@ -1107,6 +1107,7 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels: std::collections::HashMap::new(),
+        paused: live && state.pid.is_some_and(process_is_stopped),
     }
 }
 
@@ -1659,7 +1660,12 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
     };
     // Windows has no `ps`: the guest reports its own memory.
     #[cfg(windows)]
-    let (rss_bytes, memory_total) = guest_memory(ctx).unwrap_or((rss_bytes, 0));
+    let (rss_bytes, memory_total) = if state.pid.is_some_and(process_is_stopped) {
+        // A paused guest answers nothing: no wait for it.
+        (rss_bytes, 0)
+    } else {
+        guest_memory(ctx).unwrap_or((rss_bytes, 0))
+    };
     #[cfg(not(windows))]
     let memory_total = 0;
     Metrics {
@@ -2193,6 +2199,79 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(paused.is_none(), "paused VM must not be probed");
+    }
+
+    /// `get` and `list` say `paused` while the VM process is suspended (the
+    /// state stays `running`), and no longer once it is resumed.
+    #[test]
+    fn get_and_list_report_a_paused_vm() {
+        let h = TestHarness::new();
+        let mut child = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        }
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+        let pid = child.id() as i32;
+        let mut s = crate::supervisor::read_current_state(&h.dir);
+        s.state = crate::supervisor::SandboxState::Running;
+        s.pid = Some(pid);
+        crate::supervisor::write_state(&h.dir, &s);
+        let ask = |req: Request| {
+            let ctx = h.ctx();
+            let (mut server, mut client) = pair();
+            let mut reader = BufReader::new(server.try_clone().unwrap());
+            handle(&mut server, &mut reader, &ctx, req).unwrap();
+            recv_resp(&mut client)
+        };
+        let seen = || {
+            let Response::Sandbox(get) = ask(Request::Get { name: "t".into() }) else {
+                panic!("not a sandbox")
+            };
+            let Response::List(mut list) = ask(Request::List {
+                all: true,
+                label: None,
+                limit: None,
+                cursor: None,
+            }) else {
+                panic!("not a list")
+            };
+            let listed = list.sandboxes.remove(0);
+            assert_eq!((get.state, get.paused), (listed.state, listed.paused));
+            assert_eq!(get.state, nanosb_protocol::SandboxState::Running);
+            get.paused
+        };
+        let wait_for = |want: bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while process_is_stopped(pid) != want && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            seen()
+        };
+        let before = seen();
+        let paused = {
+            assert!(matches!(
+                ask(Request::Pause { name: None }),
+                Response::Ok { .. }
+            ));
+            wait_for(true)
+        };
+        let resumed = {
+            assert!(matches!(
+                ask(Request::Resume { name: None }),
+                Response::Ok { .. }
+            ));
+            wait_for(false)
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((before, paused, resumed), (false, true, false));
     }
 
     /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the

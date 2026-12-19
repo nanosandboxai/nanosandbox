@@ -39,6 +39,11 @@ pub struct SandboxInfo {
     pub ephemeral: bool,
     #[serde(default)]
     pub labels: HashMap<String, String>,
+    /// The VM is paused (`pause`): `state` still reads `running`, so a client
+    /// that does not know this field keeps decoding. Left out when false, and
+    /// by a helper that does not report it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// Result of a buffered command execution.
@@ -828,6 +833,27 @@ pub enum GuestEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `paused` is additive: an older helper's info (no field) reads as not
+    /// paused, a running one's is written without it, and a client that
+    /// does not know it still decodes the state as `running`.
+    #[test]
+    fn paused_is_optional_and_left_out_when_false() {
+        let old = r#"{"name":"a","state":"running","image":"alpine","labels":{}}"#;
+        let mut info: SandboxInfo = serde_json::from_str(old).unwrap();
+        assert!(!info.paused);
+        assert!(!serde_json::to_string(&info).unwrap().contains("paused"));
+        info.paused = true;
+        let wire = serde_json::to_value(&info).unwrap();
+        assert_eq!(wire["paused"], true);
+        assert_eq!(wire["state"], "running");
+        #[derive(serde::Deserialize)]
+        struct OldInfo {
+            state: SandboxState,
+        }
+        let back: OldInfo = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.state, SandboxState::Running);
+    }
 
     #[test]
     fn sandbox_spec_new_fields_roundtrip() {

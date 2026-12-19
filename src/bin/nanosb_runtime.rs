@@ -1230,7 +1230,11 @@ fn selector_matches(labels: &std::collections::HashMap<String, String>, selector
 }
 
 fn sandbox_info(name: &str) -> Option<SandboxInfo> {
-    let dir = sandboxes_dir().join(name);
+    sandbox_info_in(&sandboxes_dir().join(name), name)
+}
+
+/// What the sandbox folder `dir` of `name` says about it.
+fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
     let state_raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
     let state: serde_json::Value = serde_json::from_str(&state_raw).ok()?;
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
@@ -1281,6 +1285,7 @@ fn sandbox_info(name: &str) -> Option<SandboxInfo> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels,
+        paused: live && pid.is_some_and(nanosb_cli::supervisor::proto::process_is_stopped),
     })
 }
 
@@ -1635,6 +1640,45 @@ mod tests {
             caps.contains(&Capability::DockerBridge),
             driver && runtime::firmware::docker_netfilter_supported()
         );
+    }
+
+    /// The helper's `list` / `get` say `paused` while the VM process named
+    /// by `state.json` is suspended; a stopped sandbox never is.
+    #[test]
+    fn sandbox_info_reports_a_paused_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
+            .args(if cfg!(windows) {
+                &["-n", "30", "127.0.0.1"][..]
+            } else {
+                &["30"][..]
+            })
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        let write = |state: &str| {
+            std::fs::write(
+                dir.path().join(nanosb_protocol::STATE_FILE),
+                format!(r#"{{"state":"{state}","pid":{pid},"started_at":"t"}}"#),
+            )
+            .unwrap();
+        };
+        write("running");
+        let paused = || super::sandbox_info_in(dir.path(), "a").unwrap().paused;
+        let before = paused();
+        nanosb_platform::process::suspend(pid).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !paused() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let during = paused();
+        write("stopped");
+        let stopped = paused();
+        let _ = nanosb_platform::process::resume(pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!((before, during, stopped), (false, true, false));
     }
 
     mod volumes {

@@ -386,6 +386,7 @@ mod tests {
             detached: false,
             ephemeral: false,
             labels: Default::default(),
+            paused: false,
         }
     }
 
