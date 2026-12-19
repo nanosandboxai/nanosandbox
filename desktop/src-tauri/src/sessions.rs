@@ -97,9 +97,15 @@ pub struct AgentSession {
 pub struct SessionList {
     /// Newest first.
     pub sessions: Vec<AgentSession>,
-    /// The conversation the pane's agent runs, best effort: the one it
-    /// resumed, else the newest.
+    /// The conversation the pane's running agent has open: the one written
+    /// last since its session opened, else the one it resumed or continued
+    /// (`commands::pty::open_conversation`). `None` when the agent does not
+    /// run, or its conversation is not saved yet ([`SessionList::unsaved`]).
     pub current: Option<String>,
+    /// The running agent has a conversation open that is not saved yet
+    /// (agents save one only after its first message): a new one, or one
+    /// that is no longer in the list. Then `current` is `None`.
+    pub unsaved: bool,
     /// The pane's agent can resume a conversation by id
     /// ([`crate::resume::can_resume_by_id`]); `false`: nothing is listed.
     pub supported: bool,
@@ -119,6 +125,7 @@ impl Default for SessionList {
         SessionList {
             sessions: Vec::new(),
             current: None,
+            unsaved: false,
             supported: false,
             readable: true,
             can_delete: false,
@@ -197,22 +204,68 @@ pub fn read_sessions(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) 
     Ok(out)
 }
 
-/// [`read_sessions`], and for each listed conversation kept in files the
-/// newest modification time of its files (epoch ms, the host's clock):
-/// what tells whether the pane's agent wrote to it since its session
-/// opened. Database stores have none.
+/// When a conversation kept in files was written (epoch ms, the host's clock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    /// Its files' newest modification time.
+    pub modified_ms: i64,
+    /// When its oldest file was created, where the file system says.
+    pub created_ms: Option<i64>,
+}
+
+impl Written {
+    fn of(s: &AgentSession, path: &Path) -> Written {
+        let meta = std::fs::symlink_metadata(path).ok();
+        Written {
+            // A Cursor chat is a folder: what counts is its database
+            // (`updated_ms`), not the folder's own time.
+            modified_ms: match &meta {
+                Some(m) if m.is_dir() => s.updated_ms,
+                _ => mtime_ms(path),
+            },
+            created_ms: meta
+                .and_then(|m| m.created().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64),
+        }
+    }
+
+    fn join(self, o: Written) -> Written {
+        Written {
+            modified_ms: self.modified_ms.max(o.modified_ms),
+            created_ms: self.created_ms.min(o.created_ms),
+        }
+    }
+}
+
+/// Whether `agent` keeps its conversations in SQLite: a read copies the
+/// store first ([`MAX_DB_BYTES`] at most), so it costs more than a file's.
+pub fn database_store(agent: &str) -> bool {
+    matches!(agent, "opencode" | "goose" | "crush" | "cursor")
+}
+
+/// [`read_sessions`], and when each listed conversation kept in files was
+/// written: what tells whether the pane's agent wrote to it since its
+/// session opened. Rows of a database store have none (their `updated_ms`
+/// says).
 pub fn read_sessions_touched(
     agent: &str,
     sandbox_dir: &Path,
     clone_dir: Option<&Path>,
-) -> Result<(Vec<AgentSession>, std::collections::HashMap<String, i64>), Unreadable> {
+) -> Result<
+    (
+        Vec<AgentSession>,
+        std::collections::HashMap<String, Written>,
+    ),
+    Unreadable,
+> {
     let located = read_located(agent, sandbox_dir, clone_dir, FULL)?;
     let mut touched = std::collections::HashMap::new();
     for (s, path) in &located {
         if let Some(p) = path {
-            let t = mtime_ms(p);
-            let e = touched.entry(s.id.clone()).or_insert(t);
-            *e = (*e).max(t);
+            let w = Written::of(s, p);
+            let e = touched.entry(s.id.clone()).or_insert(w);
+            *e = e.join(w);
         }
     }
     let mut out: Vec<AgentSession> = located.into_iter().map(|(s, _)| s).collect();
@@ -606,6 +659,10 @@ enum Parsed {
     Session(AgentSession),
     /// A conversation of a format the reader knows, with no user message.
     Empty,
+    /// Only its first line (the meta of a format not verified live): the
+    /// agent opened it and nothing was sent yet. Listed as [`Parsed::Empty`];
+    /// for the continue and resume checks as [`Parsed::Unknown`].
+    Bare,
     /// A conversation file of this folder the reader does not recognise.
     Unknown,
     /// Not a conversation of this folder.
@@ -645,6 +702,7 @@ fn collect(candidates: Vec<PathBuf>, q: Query<'_>, parse: impl Fn(&Path) -> Pars
                 }
             }
             Parsed::Unknown => unknown += 1,
+            Parsed::Bare if q.any || q.id.is_some() => unknown += 1,
             _ => {}
         }
     }
@@ -792,11 +850,13 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
         };
         let (mut events, mut items) = (Vec::new(), Vec::new());
         let (mut event_replies, mut item_replies) = (0usize, 0usize);
+        let mut bare = true;
         for line in lines {
             let Some(p) = line.get("payload") else {
                 continue;
             };
             let ptype = p.get("type").and_then(Value::as_str);
+            bare = false;
             match (line.get("type").and_then(Value::as_str), ptype) {
                 (Some("event_msg"), Some("user_message")) => {
                     if let Some(m) = p.get("message").and_then(Value::as_str) {
@@ -839,7 +899,7 @@ fn codex(root: &Path, cwd: &str, q: Query<'_>) -> Located {
         if prompts.is_empty() {
             // Not verified live: a rollout of this folder whose prompts it
             // can't find may be a format it doesn't know.
-            return Parsed::Unknown;
+            return if bare { Parsed::Bare } else { Parsed::Unknown };
         }
         let prompt = prompts.iter().find_map(|t| prompt_title(t));
         Parsed::Session(AgentSession {
@@ -962,6 +1022,7 @@ fn omo(dir: &Path, cwd: &str, q: Query<'_>) -> Located {
     });
     collect(found, q, |path| {
         let (mut id, mut name, mut prompt) = (None, None, None);
+        let mut bare = true;
         let (mut users, mut replies) = (0usize, 0usize);
         for (i, line) in jsonl(path).enumerate() {
             let ltype = line.get("type").and_then(Value::as_str);
@@ -982,6 +1043,7 @@ fn omo(dir: &Path, cwd: &str, q: Query<'_>) -> Located {
                 }
                 continue;
             }
+            bare &= ltype.is_some() && ltype != Some("message");
             match ltype {
                 Some("message") => {
                     let Some(m) = line.get("message") else {
@@ -1023,7 +1085,7 @@ fn omo(dir: &Path, cwd: &str, q: Query<'_>) -> Located {
             return Parsed::Unknown;
         };
         if users == 0 {
-            return Parsed::Unknown;
+            return if bare { Parsed::Bare } else { Parsed::Unknown };
         }
         Parsed::Session(AgentSession {
             id,

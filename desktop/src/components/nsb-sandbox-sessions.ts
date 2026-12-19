@@ -1,10 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import type { SessionList } from "../ipc/bindings/SessionList";
 import type { AgentSession } from "../ipc/bindings/AgentSession";
-import { paneSessionDelete, paneSessions } from "../ipc/client";
+import { paneSessionDelete } from "../ipc/client";
 import { agentName } from "../mcp";
 import {
   CANT_OPEN,
@@ -13,6 +14,8 @@ import {
   DELETE_TITLE,
   NO_SESSIONS,
   PANEL_SESSIONS,
+  UNSAVED_HELP,
+  UNSAVED_TITLE,
   cantDeleteOpenTip,
   deleteBody,
   deleteLabel,
@@ -23,6 +26,7 @@ import {
   switchLabel,
   type ConversationChangedDetail
 } from "../conversations";
+import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, barIconStyles } from "./icons";
 import "@nanosandbox/ui/button";
@@ -60,13 +64,19 @@ export interface PanelConversationDetail {
  *   hidden when the agent's store
  *   can't delete (`can_delete` false: a database store).
  *
- * The newest {@link PANEL_SESSIONS} show, then Show all. Empty: "No saved
- * conversations yet."; an agent that can't open one: "This agent can't
- * open a saved conversation."; an unreadable store or a failed read:
- * "Couldn't read the conversations." with Try again. The list is read
- * again on Refresh, when the pane's conversation changes
- * (`CONVERSATION_CHANGED_EVENT`), when `status` changes and when the view
- * shows again (`active`). Titles are user text: shown, never logged.
+ * A conversation the running agent has open and has not saved yet
+ * (`unsaved`) is the first row: "New conversation", the Current chip,
+ * "Saved after your first message", no buttons, not in the count.
+ *
+ * The newest {@link PANEL_SESSIONS} show, then Show all. Empty, with no
+ * agent running: "No saved conversations yet."; an agent that can't open
+ * one: "This agent can't open a saved conversation."; an unreadable store
+ * or a failed read: "Couldn't read the conversations." with Try again. The
+ * list follows the agent ({@link SessionsReader}: `app://pane-sessions`,
+ * read only while `active`, the rows, Show all, an open confirm and the
+ * focus kept); it is also read again on Refresh, on
+ * `CONVERSATION_CHANGED_EVENT`, when `status` changes and when the view
+ * shows again. Titles are user text: shown, never logged.
  */
 export class NsbSandboxSessions extends LitElement {
   static properties = {
@@ -101,8 +111,20 @@ export class NsbSandboxSessions extends LitElement {
   all = false;
   /** The delete waiting for its OK. */
   confirm: Confirm | null = null;
-  /** Bumped by every read: an older answer is dropped. */
-  private seq = 0;
+  private readonly reader = new SessionsReader({
+    paneId: () => this.paneId,
+    showing: () => this.active,
+    got: (list) => {
+      this.list = list;
+      this.failed = false;
+    },
+    failed: (err) => {
+      this.failed = true;
+      console.info(`nanosb: conversations of pane ${this.paneId} not read: ${errorText(err)}`);
+    }
+  });
+  /** The row button focused before this render. */
+  private focusBefore: RowFocus | null = null;
 
   static styles = [
     boxSizing,
@@ -195,12 +217,13 @@ export class NsbSandboxSessions extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(CONVERSATION_CHANGED_EVENT, this.onChanged);
+    void this.reader.connect();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener(CONVERSATION_CHANGED_EVENT, this.onChanged);
-    this.seq++;
+    this.reader.disconnect();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -208,29 +231,21 @@ export class NsbSandboxSessions extends LitElement {
       this.list = null;
       this.all = false;
       this.confirm = null;
+      this.failed = false;
     }
+    this.focusBefore = changed.has("list") ? rowFocus(this.shadowRoot) : null;
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    restoreRowFocus(this.shadowRoot, this.focusBefore, "nsb-icon-button.refresh");
+    this.focusBefore = null;
     const shownAgain = changed.has("active") && this.active && changed.get("active") === false;
     if (changed.has("paneId") || (changed.has("status") && changed.get("status") !== undefined) || shownAgain) void this.load();
   }
 
-  /** Read the pane's conversations again. */
-  async load(): Promise<void> {
-    if (this.paneId < 0) return;
-    const seq = ++this.seq;
-    const id = this.paneId;
-    try {
-      const list = await paneSessions(id);
-      if (seq !== this.seq) return;
-      this.list = list;
-      this.failed = false;
-    } catch (err) {
-      if (seq !== this.seq) return;
-      this.failed = true;
-      console.info(`nanosb: conversations of pane ${id} not read: ${errorText(err)}`);
-    }
+  /** Read the pane's conversations again (once the read in flight is done; when the view shows). */
+  load(): Promise<void> {
+    return this.reader.changed();
   }
 
   private attach(s: AgentSession): void {
@@ -253,7 +268,8 @@ export class NsbSandboxSessions extends LitElement {
         try {
           const list = await paneSessionDelete(paneId, s.id);
           if (paneId === this.paneId) {
-            this.seq++;
+            // A read begun before the delete still has the conversation.
+            this.reader.drop();
             this.list = list;
             this.failed = false;
           }
@@ -310,14 +326,27 @@ export class NsbSandboxSessions extends LitElement {
         <nsb-skeleton style="width:60%"></nsb-skeleton><nsb-skeleton style="width:30%"></nsb-skeleton>
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
-    if (list.sessions.length === 0) return html`<p class="note">${NO_SESSIONS}</p>`;
-    const now = Date.now();
     // A stopped pane runs no conversation (as the Conversations sheet).
+    const unsaved = list.unsaved && !this.stopped;
+    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">${NO_SESSIONS}</p>`;
+    const now = Date.now();
     const current = this.stopped ? null : list.current;
     const inUse = this.stopped ? [] : list.in_use;
     const more = list.sessions.length > PANEL_SESSIONS;
     return html`<div class="rows">
-        ${shownSessions(list.sessions, this.all).map((s) => this.row(s, current, inUse, list.can_delete, now))}
+        ${unsaved
+          ? html`<div class="it unsaved">
+              <span class="lab">
+                <span class="tl"><span class="t">${UNSAVED_TITLE}</span><nsb-chip tone="info">Current</nsb-chip></span>
+                <span class="m">${UNSAVED_HELP}</span>
+              </span>
+            </div>`
+          : nothing}
+        ${repeat(
+          shownSessions(list.sessions, this.all),
+          (s) => s.id,
+          (s) => this.row(s, current, inUse, list.can_delete, now)
+        )}
       </div>
       ${more
         ? html`<nsb-button class="all" size="sm" variant="text" @click=${() => (this.all = !this.all)}
@@ -329,7 +358,7 @@ export class NsbSandboxSessions extends LitElement {
   render() {
     const count = this.list?.supported && this.list.readable && !this.failed ? this.list.sessions.length : "";
     return html`<nsb-disclosure heading="Sessions" .count=${count} persist="panel.sessions">
-        <nsb-icon-button slot="actions" label="Refresh conversations" @click=${() => void this.load()}
+        <nsb-icon-button class="refresh" slot="actions" label="Refresh conversations" @click=${() => void this.load()}
           >${barIcon("refresh")}</nsb-icon-button
         >
         ${this.renderBody()}

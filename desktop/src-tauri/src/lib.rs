@@ -42,6 +42,7 @@ pub mod sandbox_mcp;
 pub mod sandbox_skills;
 pub mod self_check;
 pub mod sessions;
+pub mod sessions_watch;
 pub mod settings_store;
 pub mod skill_store;
 pub mod startup;
@@ -165,6 +166,8 @@ pub fn run() {
             commands::workflow::spawn_commit_poller(app.handle().clone())?;
             // Live Changed files: the panel reads the list again when a clone changes.
             files_watch::spawn(app.handle().clone())?;
+            // Live Sessions: the panel reads the list again when the agent saves.
+            sessions_watch::spawn(app.handle().clone())?;
             // The MCP sign-in proxy (127.0.0.1, `mcp.broker.port`).
             commands::mcp_auth::start(app.handle(), home.clone());
             persist::start(app.handle(), home, load_warning)?;

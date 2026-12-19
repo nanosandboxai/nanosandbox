@@ -590,6 +590,15 @@ export async function onPaneFiles(cb: (paneId: number) => void): Promise<Unliste
   return listen<number>(PANE_FILES_EVENT, (event) => cb(event.payload));
 }
 
+/** `app://pane-sessions` (`sessions_watch.rs`): a pane's saved conversations, or the one it has open, may differ. */
+export const PANE_SESSIONS_EVENT = "app://pane-sessions";
+
+/** Listen for conversation changes (payload: the pane id). */
+export async function onPaneSessions(cb: (paneId: number) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<number>(PANE_SESSIONS_EVENT, (event) => cb(event.payload));
+}
+
 export function snapshotList(sandbox: string): Promise<SnapshotRow[]> {
   return call<SnapshotRow[]>("snapshot_list", { sandbox });
 }

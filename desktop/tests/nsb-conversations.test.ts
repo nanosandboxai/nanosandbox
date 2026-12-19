@@ -2,6 +2,7 @@
 // and the sheet (loading, rows, Current, empty, unsupported, choosing).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionList } from "../src/ipc/bindings/SessionList";
+import { emit } from "@tauri-apps/api/event";
 import { clearIpc, stubIpc } from "./support/ipc";
 import { relativeTime, sessionMeta, START_NOTE, SWITCH_NOTE } from "../src/conversations";
 import "../src/components/nsb-conversations";
@@ -41,6 +42,7 @@ const LIST: SessionList = {
     { id: "s-old", title: "Untitled", updated_ms: Date.now() - 2 * DAY, messages: null }
   ],
   current: "s-new",
+  unsaved: false,
   supported: true,
   readable: true,
   can_delete: true,
@@ -60,8 +62,8 @@ const rows = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLEleme
 
 describe("nsb-conversations", () => {
   afterEach(() => {
-    clearIpc();
     document.body.innerHTML = "";
+    clearIpc();
   });
 
   it("lists_conversations_newest_first_with_current_and_resume", async () => {
@@ -120,17 +122,17 @@ describe("nsb-conversations", () => {
   });
 
   it("says_when_there_are_none_or_the_agent_cannot_resume_or_the_read_failed", async () => {
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: true, readable: true, can_delete: true, in_use: [] }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: true, readable: true, can_delete: true, in_use: [] }) });
     let el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("No saved conversations in this sandbox yet."));
     el.remove();
     clearIpc();
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: false, readable: true, can_delete: false, in_use: [] }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: false, readable: true, can_delete: false, in_use: [] }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("This agent can't open a saved conversation."));
     el.remove();
     clearIpc();
-    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, supported: true, readable: false }) });
+    stubIpc({ pane_sessions: () => ({ sessions: [], current: null, unsaved: false, supported: true, readable: false }) });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".note")?.textContent).toBe("Couldn't read the agent's saved conversations. Try again."));
     el.remove();
@@ -142,5 +144,39 @@ describe("nsb-conversations", () => {
     });
     el = await mount();
     await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.note[role="alert"]')).not.toBeNull());
+  });
+
+  it("shows_the_unsaved_conversation_and_follows_the_agent_while_open", async () => {
+    let answer: SessionList = { ...LIST, current: null, unsaved: true };
+    let reads = 0;
+    stubIpc(
+      {
+        pane_sessions: () => {
+          reads++;
+          return answer;
+        }
+      },
+      { events: true }
+    );
+    const el = await mount();
+    await vi.waitFor(() => expect(rows(el).length).toBe(3));
+    const first = rows(el)[0];
+    expect(first.querySelector(".title span")?.textContent).toBe("New conversation");
+    expect(first.querySelector("nsb-chip")?.textContent).toBe("Current");
+    expect(first.querySelector('[slot="help"]')?.textContent).toBe("Saved after your first message");
+    expect(first.querySelector("nsb-button")).toBeNull();
+    await emit("app://pane-sessions", 8);
+    expect(reads).toBe(1);
+    answer = LIST;
+    await emit("app://pane-sessions", 7);
+    expect(el.shadowRoot?.querySelector("nsb-skeleton")).toBeNull();
+    await vi.waitFor(() => expect(rows(el).length).toBe(2));
+    expect(rows(el)[0].querySelector("nsb-chip")?.textContent).toBe("Current");
+    // Closed: nothing is read.
+    el.open = false;
+    await el.updateComplete;
+    await emit("app://pane-sessions", 7);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(reads).toBe(2);
   });
 });

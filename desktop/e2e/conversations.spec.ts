@@ -58,6 +58,19 @@ test("conversations_lists_and_resumes_one_in_a_running_pane", async ({ page }) =
   await again.getByRole("button", { name: "New conversation" }).click();
   await expect(dialog(pane)).toBeHidden();
   await expect.poll(async () => (await opens(page)).filter((o) => o.paneId === 1).at(-1)).toEqual({ paneId: 1, resumed: false });
+  // The open conversation is the unsaved one; the sheet follows it to the saved one.
+  await openSheet(pane);
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0)).toContainText("New conversation");
+  await expect(rows.nth(0).locator("nsb-chip")).toHaveText("Current");
+  await expect(rows.nth(0).locator('[slot="help"]')).toHaveText("Saved after your first message");
+  await expect(rows.nth(0).getByRole("button")).toHaveCount(0);
+  await expect(pane.locator("nsb-conversations nsb-chip")).toHaveCount(1);
+  await page.evaluate(() => window.__NSB_SAVE_CONVERSATION__!(1, "Add a health check"));
+  await expect(rows.nth(0).locator(".title > span")).toHaveText("Add a health check");
+  await expect(rows).toHaveCount(5);
+  await expect(rows.nth(0).locator("nsb-chip")).toHaveText("Current");
+  await expect(rows.nth(0).getByRole("button", { name: "Resume Add a health check" })).toBeDisabled();
 });
 
 test("a_chosen_conversation_shows_opening_it", async ({ page }) => {
@@ -95,7 +108,7 @@ test("a_stopped_pane_starts_on_a_chosen_conversation", async ({ page }) => {
   await expect.poll(async () => (await opens(page)).filter((o) => o.paneId === 2).at(-1), { timeout: 10_000 }).toEqual({ paneId: 2, resumed: true, sessionId: "s-theme" });
 });
 
-test("the_sheet_loads_with_a_skeleton_and_says_when_there_are_none", async ({ page }) => {
+test("the_sheet_loads_with_a_skeleton_then_shows_the_unsaved_conversation", async ({ page }) => {
   await page.addInitScript(() => {
     window.__NSB_SLOW_SESSIONS__ = 1500;
     window.__NSB_NO_SESSIONS__ = true;
@@ -103,7 +116,7 @@ test("the_sheet_loads_with_a_skeleton_and_says_when_there_are_none", async ({ pa
   const pane = await runningPane(page);
   const sheet = await openSheet(pane);
   await expect(pane.locator("nsb-conversations nsb-skeleton").first()).toBeVisible();
-  await expect(sheet.getByText("No saved conversations in this sandbox yet.")).toBeVisible({ timeout: 5_000 });
+  await expect(sheet.getByText("Saved after your first message")).toBeVisible({ timeout: 5_000 });
   await expect(pane.locator("nsb-conversations nsb-skeleton")).toHaveCount(0);
 });
 

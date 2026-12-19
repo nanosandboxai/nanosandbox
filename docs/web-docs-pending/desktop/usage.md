@@ -178,8 +178,12 @@ tab):
   it again; the app remembers it. A folded section that holds changes not
   applied shows a dot.
 - **Sessions** — the agent's saved conversations in this sandbox, newest
-  first, with *Current* on the one the pane runs (the newest 10, then
-  *Show all*). The arrow icon at a row's end switches the pane to that
+  first, with *Current* on the one the agent has open (the newest 10, then
+  *Show all*). The list follows the agent by itself: a conversation shows a
+  moment after your first message, and *Current* moves when you use
+  `/clear` or `/resume` in the agent and send a message. Until that first
+  message the open conversation is the row *New conversation*, "Saved after
+  your first message". The arrow icon at a row's end switches the pane to that
   conversation: the agent restarts on it, and the conversation you leave
   stays saved. The trash icon deletes a conversation after you confirm; it
   can't be restored (for Claude Code, its sub-agent transcripts and
@@ -405,7 +409,8 @@ menu (or *Choose conversation* in the menu beside a stopped pane's
 *Start*). It lists the agent's saved conversations in this sandbox, newest
 first: the agent's title for it (or your first message), when it last
 changed, how many messages it has when the agent records that, and
-*Current* on the one the pane runs. *Resume* restarts the agent in the
+*Current* on the one the agent has open (*New conversation* while it has
+saved nothing yet). *Resume* restarts the agent in the
 pane on that conversation (on a stopped pane, it starts the sandbox on
 it); *New conversation* at the top starts a fresh one. Your current
 conversation stays saved. Conversations you never typed into are not

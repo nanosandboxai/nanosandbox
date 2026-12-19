@@ -34,7 +34,7 @@ import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
-import { METRICS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import { METRICS_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
 import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
@@ -116,6 +116,10 @@ declare global {
     __NSB_NO_SESSIONS__?: boolean;
     /** `pane_sessions` lists this many conversations (more than the stub's four; the panel's Show all). */
     __NSB_MANY_SESSIONS__?: number;
+    /** Reads of `pane_sessions` so far, by pane. */
+    __NSB_SESSION_READS__?: Record<number, number>;
+    /** The agent of this pane saves its open conversation as `title` and the app says so (`app://pane-sessions`). */
+    __NSB_SAVE_CONVERSATION__?: (paneId: number, title: string) => void;
     /** `pane_session_delete` calls in order: the pane and the conversation. */
     __NSB_SESSION_DELETES__?: { paneId: number; sessionId: string }[];
     /** How many `logs_recent` reads fail as an unreadable log file. */
@@ -755,17 +759,35 @@ class StubBackend {
   private readonly chosen = new Map<number, string>();
   /** The conversation each pane runs (`pane_sessions` `current`). */
   private readonly current = new Map<number, string>();
+  /** Panes whose open conversation is a new one, not saved yet (`pane_sessions` `unsaved`). */
+  private readonly opensNew = new Set<number>();
+  /** Conversations the agents saved since ({@link saveConversation}), newest first, by pane. */
+  private readonly savedNow = new Map<number, AgentSession[]>();
+
+  /** The core's sessions_watch.rs: pane `id`'s agent saved its conversation (a new one, or a `/clear`'s). */
+  saveConversation(id: number, title: string): void {
+    const saved = this.savedNow.get(id) ?? [];
+    const s: AgentSession = { id: `s-saved-${saved.length + 1}`, title, updated_ms: Date.now(), messages: 1 };
+    this.savedNow.set(id, [s, ...saved]);
+    this.opensNew.delete(id);
+    this.current.set(id, s.id);
+    void emit(PANE_SESSIONS_EVENT, id);
+  }
 
   /** `pane_sessions`: the stub's conversations for an agent pane that can resume one. */
   private async sessions(id: number): Promise<SessionList> {
+    const reads = (window.__NSB_SESSION_READS__ ??= {});
+    reads[id] = (reads[id] ?? 0) + 1;
     await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
-    if (!canContinue(p)) return { sessions: [], current: null, supported: false, readable: true, can_delete: false, in_use: [] };
+    if (!canContinue(p)) return { sessions: [], current: null, unsaved: false, supported: false, readable: true, can_delete: false, in_use: [] };
     const gone = this.deleted.get(id) ?? new Set<string>();
-    const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()).filter((s) => !gone.has(s.id));
-    const current = this.current.get(id) ?? sessions[0]?.id ?? null;
-    return { sessions, current: sessions.some((s) => s.id === current) ? current : null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: [] };
+    const sessions = [...(this.savedNow.get(id) ?? []), ...(window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now()))].filter((s) => !gone.has(s.id));
+    const running = p.status.kind === "Connected" || p.status.kind === "Loading";
+    const open = this.opensNew.has(id) ? undefined : (this.current.get(id) ?? sessions[0]?.id);
+    const current = running && sessions.some((s) => s.id === open) ? (open ?? null) : null;
+    return { sessions, current, unsaved: running && current === null, supported: true, readable: true, can_delete: canDeleteSessions(p.agent), in_use: [] };
   }
 
   /** Conversations `pane_session_delete` removed, by pane. */
@@ -813,6 +835,8 @@ class StubBackend {
     const resumed = sessionId !== undefined || (!fresh && saved && p !== undefined && canContinue(p));
     if (sessionId !== undefined) this.current.set(paneId, sessionId);
     else this.current.delete(paneId);
+    if (resumed) this.opensNew.delete(paneId);
+    else this.opensNew.add(paneId);
     (window.__NSB_PTY_OPENS__ ??= []).push(sessionId !== undefined ? { paneId, resumed, sessionId } : { paneId, resumed });
     return resumed;
   }
@@ -996,6 +1020,7 @@ class StubBackend {
     if (p) {
       await delay(100);
       await this.updatePane(paneId, { status: { kind: "Connected" }, startup: null });
+      void emit(PANE_SESSIONS_EVENT, paneId);
       // The open's answer comes a moment after the Connected snapshot.
       await delay(window.__NSB_SLOW_OPEN_ANSWER__ ?? 0);
     }
@@ -1277,6 +1302,7 @@ export function installStub(value: string): StubScreen | null {
     return null;
   }
   const backend = new StubBackend(value);
+  window.__NSB_SAVE_CONVERSATION__ = (paneId, title) => backend.saveConversation(paneId, title);
   mockWindows("main");
   mockIPC((cmd, args) => backend.handle(cmd, (args ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   console.info(`nanosb: ${STUB_MARKER} serving the "${value}" sketch screen`);

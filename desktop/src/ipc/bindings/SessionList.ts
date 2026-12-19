@@ -10,10 +10,18 @@ export type SessionList = {
  */
 sessions: Array<AgentSession>, 
 /**
- * The conversation the pane's agent runs, best effort: the one it
- * resumed, else the newest.
+ * The conversation the pane's running agent has open: the one written
+ * last since its session opened, else the one it resumed or continued
+ * (`commands::pty::open_conversation`). `None` when the agent does not
+ * run, or its conversation is not saved yet ([`SessionList::unsaved`]).
  */
 current: string | null, 
+/**
+ * The running agent has a conversation open that is not saved yet
+ * (agents save one only after its first message): a new one, or one
+ * that is no longer in the list. Then `current` is `None`.
+ */
+unsaved: boolean, 
 /**
  * The pane's agent can resume a conversation by id
  * ([`crate::resume::can_resume_by_id`]); `false`: nothing is listed.

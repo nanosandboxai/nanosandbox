@@ -3530,16 +3530,19 @@ conversation** open a kit sheet (`nsb-conversations.ts`, sketch 1f):
 "Switching restarts the agent in this pane. Your current conversation stays
 saved." ("Resume starts the sandbox on that conversation." for a stopped
 pane), then one row per conversation from `pane_sessions` (`SessionList`:
-`sessions` newest first, at most 200; `current`; `supported`): its title
+`sessions` newest first, at most 200; `current`; `unsaved`; `supported`): its title
 (one line, at most 80 characters; *Untitled* without one), a *Current* chip
-on the one the pane runs (best effort: the id it resumed, else the newest
-in the store's order; the app never compares its clock with the store's), the
+on the one the pane's agent has open
+([which one](#when-a-conversation-shows-in-sessions)), the
 time ("3 min ago", "yesterday", "Dec 3") and the message count when the
 store keeps one, and **Resume** at the row's right end (off on the current
 one). It loads with skeleton rows and says "No saved conversations in this
 sandbox yet." when there are none, or "Couldn't read the agent's saved
 conversations. Try again." when its store could not be read (`SessionList.readable`
-false). Resume closes the sheet and reopens the
+false). A conversation the agent has open and not saved yet is the first row
+("New conversation", *Current*, "Saved after your first message", no
+Resume), and while the sheet is open its list follows the agent, as the
+panel's does. Resume closes the sheet and reopens the
 terminal on that conversation (a stopped pane: starts its sandbox on it).
 Titles are your own text: the app shows them and never logs them.
 
@@ -3549,8 +3552,8 @@ The sandbox panel's first section, **Sessions** (`nsb-sandbox-sessions.ts`,
 sketch 3f, 3h, 3k), lists the same conversations as the sheet
 (`pane_sessions`), newest first, with **Refresh** on its header line: each
 row's title (one line, the full title as its tooltip), a *Current* chip on
-the one the pane runs (none for a stopped pane), the time and message count,
-and two icon buttons at the row's right end:
+the one the pane's agent has open (none for a stopped pane), the time and
+message count, and two icon buttons at the row's right end:
 
 - **Attach** ("Switch <pane> to <title>") switches this pane to that
   conversation, the same path as the sheet's Resume
@@ -3592,9 +3595,10 @@ the file is removed by path: a folder swapped for a junction in between
 would still be followed (the guest's file share can't create one). The
 delete looks for every file of the id, past the listing's caps (a Codex id
 with more than one rollout). The conversation a running pane has open
-(`Connected` or loading) is refused (`Conflict`), and so is any
-conversation whose file changed since that pane's session opened (the
-open time `PtyPanes::opened_ms`; the newest file when it is not known).
+(`Connected` or loading; `SessionList.current`) is refused (`Conflict`), and
+so is any conversation whose file changed since that pane's session opened
+(`PtyPanes::open_session`, its `opened_ms`; the newest file while no session
+is open, e.g. the sandbox starts).
 "Running" means the app's own pane: a TUI or CLI attached to the same
 sandbox is not seen by this check.
 OpenCode, Crush and Goose (SQLite stores), Cursor (a database per chat) and
@@ -3603,14 +3607,64 @@ hidden. Claude Code's other per-conversation data (a `<id>/` folder of
 sub-agent transcripts beside the file, `todos/`) is left as it is. The answer
 is the pane's list again.
 
-The newest 10 show, then **Show all** / **Show fewer**. Empty: "No saved
-conversations yet."; an agent pane that can't open a saved conversation:
+The newest 10 show, then **Show all** / **Show fewer**. Empty with no agent
+running: "No saved conversations yet."; an agent pane that can't open a saved conversation:
 "This agent can't open a saved conversation."; a store or read that failed:
-"Couldn't read the conversations." with **Try again**. The list is read
-again on Refresh, when the pane switches conversation (the window event
-`nsb-pane-conversation-changed`, from the sheet, the panel or New
-conversation), when the pane starts or stops, and when the Workspace shows
-again.
+"Couldn't read the conversations." with **Try again**.
+
+##### When a conversation shows in Sessions
+
+Agents save a conversation only after its first message, so a new one has no
+file yet: the app shows it as a row of its own. Times are from the agent's
+write to the list, with the Workspace in view.
+
+| Situation | What the list shows | *Current* | Updates |
+|---|---|---|---|
+| Sandbox starting | the saved conversations, or "No saved conversations yet." (the newest is *In use* until the agent opens; not for OpenCode, Crush and Goose) | none | when the pane's status changes |
+| Agent open, nothing sent | first row *New conversation*, "Saved after your first message", no Attach or Delete, not in the count; then the saved ones | that row | at once |
+| Agent open, continued its last conversation, nothing sent | the saved conversations | the newest | at once |
+| First message sent | the saved conversation replaces the *New conversation* row | it | about 0.5 s; up to 3 s for the first conversation of a sandbox (its folder appears then) |
+| Later messages | its time, title and count move on | it | 0.5 s after the agent goes quiet; while it writes, every 2 s (files) or 5 s (OpenCode, Crush, Goose, Cursor: a read copies the database) |
+| *New conversation* (pane menu, sheet) | *New conversation* row first, the one you left stays | that row | at once |
+| `/clear` or `/resume` in the agent | no change until the agent writes to the other conversation (usually your next message) | the one left, then the one written | as a message |
+| Switched from the panel or the sheet | the same list | the chosen one | at once |
+| Agent restarted (Restart, Reconnect, Recreate) | the same list | the one it continues, else the *New conversation* row | when its terminal opens again |
+| Sandbox stopped, agent exited | the saved conversations, or "No saved conversations yet." | none | at once |
+| Agent that can't list (Aider, Crush in a folder pane) | "This agent can't open a saved conversation." (a shell or headless pane has no section) | none | |
+
+Which conversation is open is decided in Rust
+(`commands::pty::open_conversation`) for a pane with an open session:
+
+1. the one written last since the session opened (a file's modification
+   time, a database row's update time), so it follows the agent;
+2. else the one the pane resumed by id, if it is listed;
+3. else, when the pane continued the latest one, the newest listed;
+4. else none: `SessionList.unsaved`, the *New conversation* row.
+
+The open time is taken right before the agent is started, so a file it
+creates at once counts. A conversation file that existed before and is
+written within 2 s of the open (`HANDOVER_MS`) does not: the pane's previous
+agent may still be saving it as it ends. The time is this computer's clock;
+a database row's is the sandbox's, so a sandbox clock that runs behind marks
+its new conversation late (the next message corrects it once past the open).
+Another program writing in the same sandbox (a second pane, the TUI or CLI)
+moves *Current* too: the store doesn't say who wrote. Codex and Oh My
+OpenAgent sessions with only their first line count as not saved yet.
+
+**Live updates** (`sessions_watch.rs`, its own `notify` watcher, as Changed
+files): each agent pane's store folders are watched, only for the files its
+reader uses (the [table above](#conversation-resume); never
+`-shm`, caches, logs, sub-agent transcripts), also when a folder appears
+later (checked every 2 s) and never outside the sandbox's `state/` or the
+project clone. A change sends `app://pane-sessions` with the pane id, after
+400 ms of quiet and at most every 2 s (files) or 5 s (databases) per pane,
+always once more after the last write; opening a pane's session sends it at
+once. The panel and an open sheet (`sessions-reader.ts`) then read
+`pane_sessions`: one read at a time, one more when an event came meanwhile,
+none while the view is hidden (it catches up when it shows). The rows, Show
+all, an open Delete dialog and the focused button stay. The list is also
+read on **Refresh**, when the pane starts or stops, and when the pane
+switches conversation (the window event `nsb-pane-conversation-changed`).
 
 The steps of that open: a create, Start, Retry or Recreate lists its
 start-up list with times. `pty_open` itself first sets the pane back to

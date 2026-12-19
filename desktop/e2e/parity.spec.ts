@@ -641,7 +641,7 @@ test.describe("parity", () => {
   });
 
   test("parity_panel_mcp_app", async ({ page }) => {
-    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.setViewportSize({ width: 1180, height: 720 });
     // As sketch 3h, the agent is Codex (the SSE server shows its warning icon), the
     // sandbox has sentry and legacy-docs besides github and leaves out both default skills.
     await page.addInitScript(() => {
@@ -669,7 +669,7 @@ test.describe("parity", () => {
 
   // As sketch 3h′: the same panel after Connect on sentry, the browser not back yet.
   test("parity_panel_mcp_connecting_app", async ({ page }) => {
-    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.setViewportSize({ width: 1180, height: 720 });
     await page.addInitScript(() => {
       window.__NSB_MCP_AGENT__ = "codex";
       window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02", "0000000000000d04"], excluded: [] };
@@ -693,7 +693,7 @@ test.describe("parity", () => {
 
   // As sketch 3h″: the same panel, sentry's kept sign-in could not be refreshed.
   test("parity_panel_mcp_refresh_app", async ({ page }) => {
-    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.setViewportSize({ width: 1180, height: 720 });
     await page.addInitScript(() => {
       window.__NSB_MCP_AGENT__ = "codex";
       window.__NSB_MCP_SANDBOX_PICKS__ = { picked: ["0000000000000d02", "0000000000000d04"], excluded: [] };

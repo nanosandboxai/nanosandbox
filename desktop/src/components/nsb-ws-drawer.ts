@@ -905,7 +905,7 @@ export class NsbWsDrawer extends LitElement {
               .agent=${pane.agent}
               .status=${pane.status.kind}
               .stopped=${pane.status.kind === "Stopped"}
-              .active=${this.active}
+              .active=${this.active && !(this.screen === "changes" && this.branch !== null)}
             ></nsb-sandbox-sessions>`}
         ${createFailed(pane)
           ? nothing

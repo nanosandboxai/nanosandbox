@@ -1,8 +1,10 @@
 import { LitElement, css, html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import type { AgentSession } from "../ipc/bindings/AgentSession";
 import type { SessionList } from "../ipc/bindings/SessionList";
-import { paneSessions } from "../ipc/client";
-import { CANT_OPEN, SWITCH_NOTE, START_NOTE, sessionMeta } from "../conversations";
+import { CANT_OPEN, SWITCH_NOTE, START_NOTE, UNSAVED_HELP, UNSAVED_TITLE, sessionMeta } from "../conversations";
 import { errorText } from "../errors";
+import { SessionsReader, restoreRowFocus, rowFocus, type RowFocus } from "../sessions-reader";
 import { barIcon, barIconStyles } from "./icons";
 import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/row";
@@ -20,7 +22,10 @@ export interface ConversationChoice {
  * with *New conversation* at the top right, the note, then one row per
  * conversation, newest first (title, Current chip, time and message
  * count, *Resume* at the row's right end; off on the current one), a
- * skeleton while it loads and a line when there are none. Choosing fires
+ * skeleton while it loads and a line when there are none. A conversation
+ * the running agent has not saved yet (`unsaved`) is the first row ("New
+ * conversation", Current, no button). While open the list follows the
+ * agent ({@link SessionsReader}). Choosing fires
  * `nsb-conversation` (detail: {@link ConversationChoice}) and closes;
  * closing fires `close`. `stopped`: the pane's sandbox is not running
  * (Resume starts it), so no conversation is current. Titles are user
@@ -42,8 +47,19 @@ export class NsbConversations extends LitElement {
   list: SessionList | null = null;
   /** Why the list could not be read. */
   error: string | null = null;
-  /** The latest load; an older one that answers later is dropped. */
-  private seq = 0;
+  private readonly reader = new SessionsReader({
+    paneId: () => this.paneId,
+    showing: () => this.open,
+    got: (list) => {
+      this.list = list;
+      this.error = null;
+    },
+    failed: (err) => {
+      this.error = errorText(err);
+    }
+  });
+  /** The row button focused before this render. */
+  private focusBefore: RowFocus | null = null;
 
   static styles = [
     barIconStyles,
@@ -91,22 +107,32 @@ export class NsbConversations extends LitElement {
     `
   ];
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    void this.reader.connect();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.reader.disconnect();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    this.focusBefore = changed.has("list") ? rowFocus(this.shadowRoot) : null;
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    restoreRowFocus(this.shadowRoot, this.focusBefore, ".meta nsb-button");
+    this.focusBefore = null;
     if ((changed.has("open") || changed.has("paneId")) && this.open) void this.load();
   }
 
-  /** Read the pane's conversations again. */
-  async load(): Promise<void> {
-    const seq = ++this.seq;
-    const id = this.paneId;
+  /** Read the pane's conversations from scratch (the sheet opened): the skeleton shows until they come. */
+  load(): Promise<void> {
+    this.reader.drop();
     this.list = null;
     this.error = null;
-    try {
-      const list = await paneSessions(id);
-      if (seq === this.seq) this.list = list;
-    } catch (err) {
-      if (seq === this.seq) this.error = errorText(err);
-    }
+    return this.reader.changed();
   }
 
   private choose(sessionId: string | null): void {
@@ -115,7 +141,7 @@ export class NsbConversations extends LitElement {
   }
 
   private close(): void {
-    this.seq++;
+    this.reader.drop();
     this.dispatchEvent(new CustomEvent("close"));
   }
 
@@ -128,17 +154,24 @@ export class NsbConversations extends LitElement {
       </div>`;
     if (!list.supported) return html`<p class="note">${CANT_OPEN}</p>`;
     if (!list.readable) return html`<p class="note" role="alert">Couldn't read the agent's saved conversations. Try again.</p>`;
-    if (list.sessions.length === 0) return html`<p class="note">No saved conversations in this sandbox yet.</p>`;
+    const unsaved = list.unsaved && !this.stopped;
+    if (list.sessions.length === 0 && !unsaved) return html`<p class="note">No saved conversations in this sandbox yet.</p>`;
     const now = Date.now();
     const current = this.stopped ? null : list.current;
-    return html`${list.sessions.map((s) => {
+    const saved = (s: AgentSession) => {
       const isCurrent = s.id === current;
       return html`<nsb-row data-session=${s.id}>
         <span slot="label" class="title"><span title=${s.title}>${s.title}</span>${isCurrent ? html`<nsb-chip tone="info">Current</nsb-chip>` : nothing}</span>
         <span slot="help">${sessionMeta(s, now)}</span>
         <nsb-button size="sm" label="Resume ${s.title}" ?disabled=${isCurrent} @click=${() => this.choose(s.id)}>Resume</nsb-button>
       </nsb-row>`;
-    })}`;
+    };
+    return html`${unsaved
+      ? html`<nsb-row class="unsaved">
+          <span slot="label" class="title"><span>${UNSAVED_TITLE}</span><nsb-chip tone="info">Current</nsb-chip></span>
+          <span slot="help">${UNSAVED_HELP}</span>
+        </nsb-row>`
+      : nothing}${repeat(list.sessions, (s) => s.id, saved)}`;
   }
 
   render() {

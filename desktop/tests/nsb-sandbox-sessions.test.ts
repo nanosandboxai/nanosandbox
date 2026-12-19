@@ -6,6 +6,7 @@ import type { SessionList } from "../src/ipc/bindings/SessionList";
 import type { AgentSession } from "../src/ipc/bindings/AgentSession";
 import { DISCLOSURE_STORAGE_PREFIX } from "@nanosandbox/ui/disclosure";
 import { clearIpc, stubIpc } from "./support/ipc";
+import { emit } from "@tauri-apps/api/event";
 import { CONVERSATION_CHANGED_EVENT, PANEL_SESSIONS } from "../src/conversations";
 
 const { noticeStore } = await import("../src/notices");
@@ -22,7 +23,7 @@ function session(id: string, title: string, agoMin: number, messages: number | n
 const SESSIONS = [session("s-new", "Parser refactor", 3, 24), session("s-mid", "Fix the flaky upload test", 120, 9), session("s-old", "Untitled", 3000, null)];
 
 function list(p: Partial<SessionList> = {}): SessionList {
-  return { sessions: SESSIONS, current: "s-new", supported: true, readable: true, can_delete: true, in_use: [], ...p };
+  return { sessions: SESSIONS, current: "s-new", unsaved: false, supported: true, readable: true, can_delete: true, in_use: [], ...p };
 }
 
 type Calls = [string, Record<string, unknown>][];
@@ -53,6 +54,27 @@ async function mount(over: Partial<El> = {}): Promise<El> {
   await el.updateComplete;
   return el;
 }
+
+/** `pane_sessions` answered by the test, one read at a time; events work. */
+function gated(): { answers: ((l: SessionList) => void)[]; reads: number[] } {
+  const g = { answers: [] as ((l: SessionList) => void)[], reads: [] as number[] };
+  stubIpc(
+    {
+      pane_sessions: (a) => {
+        g.reads.push(a.id as number);
+        return new Promise<SessionList>((r) => g.answers.push(r));
+      }
+    },
+    { events: true }
+  );
+  return g;
+}
+
+/** Let queued promise callbacks and the render after them run. */
+const settle = async (el: El) => {
+  await new Promise((r) => setTimeout(r, 0));
+  await el.updateComplete;
+};
 
 const q = <T extends Element = HTMLElement>(el: El, sel: string) => el.shadowRoot!.querySelector<T>(sel);
 const qa = <T extends Element = HTMLElement>(el: El, sel: string) => [...el.shadowRoot!.querySelectorAll<T>(sel)];
@@ -223,5 +245,152 @@ describe("nsb-sandbox-sessions", () => {
     state.list = list();
     q(el, ".problem nsb-button")!.click();
     await vi.waitFor(() => expect(rows(el)).toHaveLength(3));
+  });
+
+  it("an_unsaved_conversation_is_the_first_row_until_it_is_saved", async () => {
+    const state = { list: list({ sessions: [], current: null, unsaved: true }) };
+    stub(state);
+    const el = await mount();
+    expect(titles(el)).toEqual(["New conversation"]);
+    const row = rows(el)[0];
+    expect(row.querySelector("nsb-chip")?.textContent).toBe("Current");
+    expect(row.querySelector(".m")?.textContent).toBe("Saved after your first message");
+    expect(row.querySelectorAll("nsb-icon-button")).toHaveLength(0);
+    expect(q(el, ".note")).toBeNull();
+    expect((q(el, "nsb-disclosure") as unknown as { count: number }).count).toBe(0);
+    // Beside older saved ones: first, not counted, none of them Current.
+    state.list = list({ current: null, unsaved: true });
+    await el.load();
+    await settle(el);
+    expect(titles(el)).toEqual(["New conversation", "Parser refactor", "Fix the flaky upload test", "Untitled"]);
+    expect(qa(el, "nsb-chip")).toHaveLength(1);
+    expect((q(el, "nsb-disclosure") as unknown as { count: number }).count).toBe(3);
+    // Saved: the real row takes its place.
+    state.list = list();
+    await el.load();
+    await settle(el);
+    expect(titles(el)).toEqual(["Parser refactor", "Fix the flaky upload test", "Untitled"]);
+    // A pane that has stopped has none open.
+    state.list = list({ sessions: [], current: null, unsaved: true });
+    await el.load();
+    el.stopped = true;
+    await settle(el);
+    expect(rows(el)).toHaveLength(0);
+    expect(q(el, ".note")?.textContent).toBe("No saved conversations yet.");
+  });
+
+  it("reads_again_when_the_app_says_this_pane_changed", async () => {
+    const g = gated();
+    const el = document.createElement("nsb-sandbox-sessions");
+    Object.assign(el, { paneId: 7, paneName: "claude", agent: "claude", status: "Connected" });
+    document.body.append(el);
+    await settle(el);
+    g.answers[0](list({ sessions: [], current: null, unsaved: true }));
+    await settle(el);
+    await emit("app://pane-sessions", 8);
+    await settle(el);
+    expect(g.reads).toEqual([7]);
+    await emit("app://pane-sessions", 7);
+    await settle(el);
+    expect(g.reads).toEqual([7, 7]);
+    // No skeleton while it reads: the rows stay.
+    expect(q(el, "nsb-skeleton")).toBeNull();
+    expect(titles(el)).toEqual(["New conversation"]);
+    g.answers[1](list());
+    await settle(el);
+    expect(titles(el)[0]).toBe("Parser refactor");
+    // Gone from the page: no more reads.
+    el.remove();
+    await emit("app://pane-sessions", 7);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(g.reads).toHaveLength(2);
+  });
+
+  it("one_read_at_a_time_and_one_more_after_it", async () => {
+    const g = gated();
+    const el = document.createElement("nsb-sandbox-sessions");
+    Object.assign(el, { paneId: 7, agent: "claude", status: "Connected" });
+    document.body.append(el);
+    await settle(el);
+    for (let i = 0; i < 5; i++) await emit("app://pane-sessions", 7);
+    q(el, 'nsb-icon-button[label="Refresh conversations"]')!.click();
+    await settle(el);
+    expect(g.reads).toHaveLength(1);
+    g.answers[0](list({ sessions: [], current: null }));
+    await settle(el);
+    expect(g.reads).toHaveLength(2);
+    g.answers[1](list());
+    await settle(el);
+    expect(g.reads).toHaveLength(2);
+    expect(titles(el)).toHaveLength(3);
+    // Another pane while a read runs: its answer is not shown for the new one.
+    await emit("app://pane-sessions", 7);
+    await settle(el);
+    el.paneId = 9;
+    await settle(el);
+    g.answers[2](list());
+    await settle(el);
+    expect(el.list).toBeNull();
+    expect(g.reads).toEqual([7, 7, 7, 9]);
+  });
+
+  it("does_not_read_while_hidden_and_catches_up", async () => {
+    const g = gated();
+    const el = document.createElement("nsb-sandbox-sessions");
+    Object.assign(el, { paneId: 7, agent: "claude", status: "Connected" });
+    document.body.append(el);
+    await settle(el);
+    g.answers[0](list());
+    el.active = false;
+    await settle(el);
+    await emit("app://pane-sessions", 7);
+    await emit("app://pane-sessions", 7);
+    el.status = "Loading";
+    await settle(el);
+    expect(g.reads).toHaveLength(1);
+    el.active = true;
+    await settle(el);
+    expect(g.reads).toHaveLength(2);
+    expect(titles(el)).toHaveLength(3);
+  });
+
+  it("a_live_read_keeps_show_all_the_open_confirm_and_the_focused_row", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => session(`s-${i}`, `Work ${i}`, i + 1));
+    const g = gated();
+    const el = document.createElement("nsb-sandbox-sessions");
+    Object.assign(el, { paneId: 7, paneName: "claude", agent: "claude", status: "Connected" });
+    document.body.append(el);
+    await settle(el);
+    g.answers[0](list({ sessions: many, current: "s-0" }));
+    await settle(el);
+    q(el, "nsb-button.all")!.click();
+    await el.updateComplete;
+    button(rows(el)[3], "delete")!.click();
+    await el.updateComplete;
+    const focused = button(rows(el)[5], "attach")!;
+    focused.focus();
+    expect(el.shadowRoot!.activeElement).toBe(focused);
+    // The agent went back to conversation 5: it moves to the top.
+    await emit("app://pane-sessions", 7);
+    await settle(el);
+    g.answers[1](list({ sessions: [many[6], ...many.filter((_, i) => i !== 6)], current: "s-6" }));
+    await settle(el);
+    expect(titles(el)).toHaveLength(12);
+    expect(titles(el)[0]).toBe("Work 6");
+    expect((q(el, "nsb-dialog.confirm") as unknown as { open: boolean }).open).toBe(true);
+    expect(q(el, "nsb-dialog.confirm")!.textContent).toContain("Work 3");
+    expect(el.shadowRoot!.activeElement?.closest(".it")?.getAttribute("data-session")).toBe("s-5");
+    // The focused row itself moves: the focus goes with it.
+    await emit("app://pane-sessions", 7);
+    await settle(el);
+    g.answers[2](list({ sessions: [many[5], ...many.filter((_, i) => i !== 5)], current: "s-0" }));
+    await settle(el);
+    expect(el.shadowRoot!.activeElement?.closest(".it")?.getAttribute("data-session")).toBe("s-5");
+    // It becomes Current (Attach off): the focus goes to Refresh, not out of the panel.
+    await emit("app://pane-sessions", 7);
+    await settle(el);
+    g.answers[3](list({ sessions: many, current: "s-5" }));
+    await settle(el);
+    expect(el.shadowRoot!.activeElement?.getAttribute("label")).toBe("Refresh conversations");
   });
 });

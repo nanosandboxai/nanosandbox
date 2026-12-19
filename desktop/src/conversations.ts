@@ -58,6 +58,9 @@ export function conversationChanged(paneId: number): void {
 
 /** The empty and problem lines of the list (the sheet and the panel). */
 export const NO_SESSIONS = "No saved conversations yet.";
+/** The row of an open conversation the agent has not saved yet (`SessionList.unsaved`): its title and its help line. */
+export const UNSAVED_TITLE = "New conversation";
+export const UNSAVED_HELP = "Saved after your first message";
 export const CANT_OPEN = "This agent can't open a saved conversation.";
 export const CANT_READ = "Couldn't read the conversations.";
 

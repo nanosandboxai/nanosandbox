@@ -24,7 +24,7 @@ use ts_rs::TS;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pty_bridge::{Bridge, PtyItem, PtySink};
 use crate::resume::{Conversation, Opened, Refusal};
-use crate::sessions::{AgentSession, SessionList};
+use crate::sessions::{AgentSession, SessionList, Written};
 use crate::store::PaneStatus;
 
 use super::workspace;
@@ -429,25 +429,87 @@ struct Pane {
     bridge: Bridge,
 }
 
-/// The conversation a pane's agent runs, as far as the app knows
-/// ([`PtyPanes::current_session`]). The host never compares its clock with
-/// the store's: it is the id the pane opened, or the newest in store order.
+/// What a pane's last open started its agent on. Which conversation the
+/// agent has open now is [`open_conversation`]'s to say: it may have moved
+/// on since (`/clear`, `/resume` inside it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CurrentSession {
     /// It resumed this one.
     Id(String),
-    /// It continued its latest one, or started a new one (then the newest).
+    /// It continued its latest one.
     Latest,
+    /// It started a new one: *New conversation*, or nothing saved to
+    /// continue ([`Opened::AsIs`]; a shell and an agent that can't resume
+    /// open that way too, but their panes list no conversations).
+    New,
 }
 
-impl CurrentSession {
-    /// The id among `sessions` (newest first) this names, best effort.
-    pub fn resolve(&self, sessions: &[AgentSession]) -> Option<String> {
-        match self {
-            CurrentSession::Id(id) => Some(id.clone()),
-            CurrentSession::Latest => sessions.first().map(|s| s.id.clone()),
+/// A pane's open session: what it started the agent on, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenSession {
+    pub started: CurrentSession,
+    /// Epoch ms (the host's clock), taken before the agent was started.
+    pub opened_ms: i64,
+}
+
+/// A conversation that existed before a pane's session opened and was
+/// written within this of the open does not count as written by the new
+/// agent: the pane's previous agent may still be saving it as it ends (a
+/// switch or New conversation replaces a running agent).
+pub const HANDOVER_MS: i64 = 2_000;
+
+/// When the agent whose session opened at `since` wrote conversation `s`
+/// (`None`: not since). `written`: its files' times; a database store's
+/// row has only its `updated_ms`, which some stores keep in whole seconds
+/// (Goose, Crush), then compared as such.
+fn written_since(s: &AgentSession, written: Option<&Written>, since: i64) -> Option<i64> {
+    match written {
+        Some(w) => {
+            let handover = w.modified_ms < since.saturating_add(HANDOVER_MS)
+                && w.created_ms.is_some_and(|c| c < since);
+            (w.modified_ms >= since && !handover).then_some(w.modified_ms)
+        }
+        None => {
+            let whole_seconds = s.updated_ms % 1000 == 0;
+            let since = if whole_seconds {
+                since - since.rem_euclid(1000)
+            } else {
+                since
+            };
+            (s.updated_ms >= since).then_some(s.updated_ms)
         }
     }
+}
+
+/// The conversation the agent of a pane whose session is `open` has open
+/// among `sessions` (newest first); `None`: one that is not saved yet.
+///
+/// 1. The one written last since the session opened (it follows a `/clear`
+///    or `/resume` inside the agent);
+/// 2. else the one it resumed, if it is listed;
+/// 3. else, when it continued its latest one, the newest listed.
+pub fn open_conversation(
+    open: &OpenSession,
+    sessions: &[AgentSession],
+    written: &HashMap<String, Written>,
+) -> Option<String> {
+    let mut newest: Option<(i64, &AgentSession)> = None;
+    for s in sessions {
+        if let Some(at) = written_since(s, written.get(&s.id), open.opened_ms) {
+            if newest.is_none_or(|(t, _)| at > t) {
+                newest = Some((at, s));
+            }
+        }
+    }
+    if let Some((_, s)) = newest {
+        return Some(s.id.clone());
+    }
+    match &open.started {
+        CurrentSession::Id(id) => sessions.iter().find(|s| &s.id == id),
+        CurrentSession::Latest => sessions.first(),
+        CurrentSession::New => None,
+    }
+    .map(|s| s.id.clone())
 }
 
 /// The pending conversation requests, with the order they were made in.
@@ -468,11 +530,8 @@ pub struct PtyPanes {
     /// Panes whose next open starts a conversation other than the latest
     /// ([`PtyPanes::request`]): a new one, or one chosen by id.
     requests: Mutex<Requests>,
-    /// The conversation each pane's last open started its agent on.
-    current: Mutex<HashMap<u32, CurrentSession>>,
-    /// When each pane's last open started its agent (epoch ms, the host's
-    /// clock): a conversation file written since is one the agent uses.
-    opened: Mutex<HashMap<u32, i64>>,
+    /// Each pane's open session; none once it is closed.
+    open: Mutex<HashMap<u32, OpenSession>>,
 }
 
 impl PtyPanes {
@@ -529,35 +588,30 @@ impl PtyPanes {
         self.requests().pending.remove(&pane_id);
     }
 
-    fn currents(&self) -> MutexGuard<'_, HashMap<u32, CurrentSession>> {
-        self.current.lock().unwrap_or_else(|p| p.into_inner())
+    fn open_sessions(&self) -> MutexGuard<'_, HashMap<u32, OpenSession>> {
+        self.open.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Record what pane `pane_id`'s open started its agent on.
-    pub fn set_current(&self, pane_id: u32, opened: &Opened) {
-        let current = match opened {
+    /// Record what pane `pane_id`'s open starts its agent on. Called right
+    /// before the agent is started, with the time then: a conversation it
+    /// saves at once counts as written by it.
+    pub fn set_open(&self, pane_id: u32, opened: &Opened, opened_ms: i64) {
+        let started = match opened {
             Opened::Resumed(id) => CurrentSession::Id(id.clone()),
-            Opened::Continued | Opened::AsIs => CurrentSession::Latest,
+            Opened::Continued => CurrentSession::Latest,
+            Opened::AsIs => CurrentSession::New,
         };
-        self.currents().insert(pane_id, current);
-        self.opened
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(pane_id, now_ms());
+        self.open_sessions()
+            .insert(pane_id, OpenSession { started, opened_ms });
     }
 
-    /// When pane `pane_id`'s last open started its agent (epoch ms).
-    pub fn opened_ms(&self, pane_id: u32) -> Option<i64> {
-        self.opened
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&pane_id)
-            .copied()
+    /// Pane `pane_id`'s open session (`None`: closed, ended or not opened yet).
+    pub fn open_session(&self, pane_id: u32) -> Option<OpenSession> {
+        self.open_sessions().get(&pane_id).cloned()
     }
 
-    /// What pane `pane_id`'s agent runs, if it was opened.
-    pub fn current_session(&self, pane_id: u32) -> Option<CurrentSession> {
-        self.currents().get(&pane_id).cloned()
+    fn forget_open(&self, pane_id: u32) {
+        self.open_sessions().remove(&pane_id);
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<u32, Pane>> {
@@ -583,6 +637,7 @@ impl PtyPanes {
     }
 
     pub(crate) fn close(&self, pane_id: u32) -> bool {
+        self.forget_open(pane_id);
         match self.lock().remove(&pane_id) {
             Some(pane) => {
                 pane.bridge.stop();
@@ -598,6 +653,7 @@ impl PtyPanes {
         let mut panes = self.lock();
         if panes.get(&pane_id).map(|p| p.generation) == Some(generation) {
             panes.remove(&pane_id);
+            self.forget_open(pane_id);
             true
         } else {
             false
@@ -842,6 +898,7 @@ fn open_session(
         let (cmd, opened) = open_command(cmd, pane_agent.as_deref(), conv, folder, &sandbox_dir)
             .map_err(refusal_error)?;
         let client = SandboxClient::for_sandbox(&sandbox).map_err(kept)?;
+        panes.set_open(pane_id, &opened, now_ms());
         let session = client
             .sandbox(sandbox.clone())
             .exec_pty(pane_request(
@@ -853,8 +910,8 @@ fn open_session(
             .map_err(kept)?;
         let (reader, writer) = session.split().map_err(kept)?;
         Ok::<_, (ApiError, bool)>((opened, reader, writer))
-    })?;
-    panes.set_current(pane_id, &opened);
+    })
+    .inspect_err(|_| panes.forget_open(pane_id))?;
     let resumed = opened != Opened::AsIs;
     let resumed_by_id = matches!(opened, Opened::Resumed(_));
 
@@ -866,7 +923,10 @@ fn open_session(
     std::thread::Builder::new()
         .name(format!("pty-write-{pane_id}"))
         .spawn(move || writer_loop(writer, rx, writer_failure))
-        .map_err(|e| ApiError::internal(format!("spawn terminal writer: {e}")))?;
+        .map_err(|e| {
+            panes.forget_open(pane_id);
+            ApiError::internal(format!("spawn terminal writer: {e}"))
+        })?;
     if let Some(old) = panes.lock().insert(
         pane_id,
         Pane {
@@ -954,6 +1014,8 @@ fn open_session(
         panes.close_generation(pane_id, generation);
         return Err(ApiError::internal(format!("spawn terminal reader: {e}")));
     }
+    // The pane's conversation is another one now: its list is read again.
+    crate::sessions_watch::report(&app, pane_id);
     Ok(PtyHandle {
         pane_id,
         agent,
@@ -1009,9 +1071,11 @@ pub fn request_resume(panes: &PtyPanes, id: u32, session_id: String) -> Result<(
 }
 
 /// The saved conversations of pane `id`'s agent, newest first
-/// ([`crate::sessions::list_sessions`]), and the one it runs (best effort).
+/// ([`crate::sessions::list_sessions`]), and the one it has open
+/// ([`open_conversation`]).
 /// `supported: false` (nothing listed) for a pane that can't open a saved
 /// conversation: a shell, a headless pane, an agent with no resume by id.
+/// [`crate::sessions_watch`] says when to read it again.
 #[tauri::command]
 pub async fn pane_sessions(app: AppHandle, id: u32) -> Result<SessionList, ApiError> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -1025,16 +1089,14 @@ pub async fn pane_sessions(app: AppHandle, id: u32) -> Result<SessionList, ApiEr
         let dir = nanosb_client::sandbox_dir(&pane.sandbox);
         let interactive = pane.mode == crate::store::PaneMode::Interactive;
         let panes = app.state::<PtyPanes>();
-        let current = panes.current_session(id);
         let running = pane_running(&pane.status).then(|| Running {
-            opened_ms: panes.opened_ms(id),
+            open: panes.open_session(id),
         });
-        Ok(session_list_for(
+        Ok(session_list(
             pane.agent.as_deref().filter(|_| interactive),
             pane.folder,
             &dir,
-            current.as_ref(),
-            running,
+            running.as_ref(),
         ))
     })
     .await
@@ -1049,36 +1111,30 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// A pane whose agent runs (`Connected` or loading), its session opened at
-/// `opened_ms` (`None`: not known). Only the app's own panes are seen: a TUI
-/// or CLI attached to the same sandbox is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A pane whose agent runs or is starting (`Connected` or loading), with
+/// its open session (`None`: not opened yet, or just ended). Only the app's
+/// own panes are seen: a TUI or CLI attached to the same sandbox is not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Running {
-    pub opened_ms: Option<i64>,
+    pub open: Option<OpenSession>,
 }
 
-/// The [`SessionList`] of a pane of `agent` in the sandbox at `sandbox_dir`
-/// whose agent is not known to run.
+/// Read the store again this long after a read of a database store failed:
+/// the copy may have caught the agent's SQLite mid-write.
+const DB_RETRY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The [`SessionList`] of a pane of `agent` in the sandbox at
+/// `sandbox_dir`. `running` (`None`: a stopped pane, whose agent has no
+/// conversation open): `current` is the conversation its agent has open
+/// ([`open_conversation`]), or `unsaved` says it is not saved yet; `in_use`
+/// names the conversations whose files changed since its session opened (the
+/// newest one when no session is open): the agent may be writing to them (a
+/// `/clear` or `/resume` inside it moves it to another file).
 pub fn session_list(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
-    current: Option<&CurrentSession>,
-) -> SessionList {
-    session_list_for(agent, folder, sandbox_dir, current, None)
-}
-
-/// The [`SessionList`] of a pane of `agent` in the sandbox at
-/// `sandbox_dir`. `running`: its agent runs; then `in_use` names the
-/// conversations whose files changed since its session opened (the newest
-/// one when the open time is not known): the agent may be writing to them
-/// (a `/clear` or `/resume` inside it moves it to another file).
-pub fn session_list_for(
-    agent: Option<&str>,
-    folder: bool,
-    sandbox_dir: &Path,
-    current: Option<&CurrentSession>,
-    running: Option<Running>,
+    running: Option<&Running>,
 ) -> SessionList {
     let Ok(cmd) = pane_command(sandbox_dir, agent) else {
         return SessionList::default();
@@ -1089,35 +1145,43 @@ pub fn session_list_for(
         return SessionList::default();
     };
     let clone = crate::resume::clone_dir(sandbox_dir);
-    let Ok((sessions, touched)) =
-        crate::sessions::read_sessions_touched(agent, sandbox_dir, clone.as_deref())
-    else {
+    let read = || crate::sessions::read_sessions_touched(agent, sandbox_dir, clone.as_deref());
+    let read = read().or_else(|e| {
+        if !crate::sessions::database_store(agent) {
+            return Err(e);
+        }
+        std::thread::sleep(DB_RETRY);
+        read()
+    });
+    let Ok((sessions, written)) = read else {
         return SessionList {
             supported: true,
             readable: false,
             ..SessionList::default()
         };
     };
-    let current = current
-        .and_then(|c| c.resolve(&sessions))
-        .filter(|id| sessions.iter().any(|s| &s.id == id));
-    let in_use = match running {
-        None => Vec::new(),
-        Some(Running {
-            opened_ms: Some(since),
-        }) => sessions
+    let open = running.and_then(|r| r.open.as_ref());
+    let current = open.and_then(|o| open_conversation(o, &sessions, &written));
+    let in_use = match (running, open) {
+        (None, _) => Vec::new(),
+        (Some(_), Some(o)) => sessions
             .iter()
-            .filter(|s| touched.get(&s.id).is_some_and(|t| *t >= since))
+            .filter(|s| {
+                written
+                    .get(&s.id)
+                    .is_some_and(|w| w.modified_ms >= o.opened_ms)
+            })
             .map(|s| s.id.clone())
             .collect(),
-        Some(Running { opened_ms: None }) => touched
+        (Some(_), None) => written
             .iter()
-            .max_by_key(|(id, t)| (**t, std::cmp::Reverse((*id).clone())))
+            .max_by_key(|(id, w)| (w.modified_ms, std::cmp::Reverse((*id).clone())))
             .map(|(id, _)| vec![id.clone()])
             .unwrap_or_default(),
     };
     SessionList {
         sessions,
+        unsaved: open.is_some() && current.is_none(),
         current,
         supported: true,
         readable: true,
@@ -1149,15 +1213,13 @@ pub async fn pane_session_delete(
         let interactive = pane.mode == crate::store::PaneMode::Interactive;
         let panes = app.state::<PtyPanes>();
         let running = pane_running(&pane.status).then(|| Running {
-            opened_ms: panes.opened_ms(id),
+            open: panes.open_session(id),
         });
-        let current = panes.current_session(id);
         session_delete(
             pane.agent.as_deref().filter(|_| interactive),
             pane.folder,
             &dir,
-            current.as_ref(),
-            running,
+            running.as_ref(),
             &session_id,
         )
     })
@@ -1180,12 +1242,11 @@ pub fn session_delete(
     agent: Option<&str>,
     folder: bool,
     sandbox_dir: &Path,
-    current: Option<&CurrentSession>,
-    running: Option<Running>,
+    running: Option<&Running>,
     session_id: &str,
 ) -> Result<SessionList, ApiError> {
     use crate::sessions::DeleteRefused;
-    let list = session_list_for(agent, folder, sandbox_dir, current, running);
+    let list = session_list(agent, folder, sandbox_dir, running);
     let agent = agent
         .filter(|_| list.supported && list.can_delete)
         .ok_or_else(|| {
@@ -1194,7 +1255,7 @@ pub fn session_delete(
                 DeleteRefused::Unsupported.message(),
             )
         })?;
-    if running.is_some() && list.current.as_deref() == Some(session_id) {
+    if list.current.as_deref() == Some(session_id) {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "That conversation is open in this pane. Switch to another one first.",
@@ -1218,13 +1279,7 @@ pub fn session_delete(
             ApiError::new(code, r.message())
         },
     )?;
-    Ok(session_list_for(
-        Some(agent),
-        folder,
-        sandbox_dir,
-        current,
-        running,
-    ))
+    Ok(session_list(Some(agent), folder, sandbox_dir, running))
 }
 
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
@@ -1364,35 +1419,283 @@ mod tests {
         assert_eq!(panes.requested(3), Conversation::Continue);
     }
 
-    /// What a pane's agent runs, for *Conversations*' Current: the id it
-    /// resumed, else the newest in store order (no clock compared).
+    /// What an open records: split by what the agent was started on, gone
+    /// once the pane closes.
     #[test]
-    fn the_current_conversation_is_resolved_best_effort() {
-        let s = |id: &str, at: i64| AgentSession {
+    fn an_open_session_is_recorded_until_the_pane_closes() {
+        let panes = PtyPanes::default();
+        assert_eq!(panes.open_session(1), None);
+        for (opened, started) in [
+            (
+                Opened::Resumed("old".into()),
+                CurrentSession::Id("old".into()),
+            ),
+            (Opened::Continued, CurrentSession::Latest),
+            (Opened::AsIs, CurrentSession::New),
+        ] {
+            panes.set_open(1, &opened, 5);
+            let want = OpenSession {
+                started,
+                opened_ms: 5,
+            };
+            assert_eq!(panes.open_session(1), Some(want));
+        }
+        assert_eq!(panes.open_session(2), None, "per pane");
+        panes.close(1);
+        assert_eq!(panes.open_session(1), None);
+    }
+
+    /// A Claude sandbox: its pane command and conversations (written `secs`
+    /// ago; a negative one is ahead).
+    struct Claude {
+        dir: tempfile::TempDir,
+        now: i64,
+    }
+
+    impl Claude {
+        fn new(chats: &[(&str, i64)]) -> Claude {
+            let dir = tempfile::tempdir().unwrap();
+            let c = Claude { dir, now: now_ms() };
+            std::fs::write(c.path().join("config.json"), INTERACTIVE_CONFIG).unwrap();
+            std::fs::write(
+                c.path().join(PANE_COMMAND_FILE),
+                r#"{"program":"claude","args":[]}"#,
+            )
+            .unwrap();
+            std::fs::create_dir_all(c.projects()).unwrap();
+            for (id, secs_ago) in chats {
+                c.chat(id, *secs_ago);
+            }
+            c
+        }
+        fn path(&self) -> &Path {
+            self.dir.path()
+        }
+        fn projects(&self) -> std::path::PathBuf {
+            self.path().join("state/.claude/projects/-home-developer")
+        }
+        fn chat(&self, id: &str, secs_ago: i64) {
+            let p = self.projects().join(format!("{id}.jsonl"));
+            std::fs::write(&p, r#"{"type":"user","message":{"content":"hi"}}"#).unwrap();
+            let t = std::time::UNIX_EPOCH
+                + std::time::Duration::from_millis((self.now - secs_ago * 1000) as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+        /// `(current, unsaved)` of a running pane opened `secs` ago.
+        fn open(&self, started: CurrentSession, secs_ago: i64) -> (Option<String>, bool) {
+            let running = running(started, self.now - secs_ago * 1000);
+            let list = session_list(Some("claude"), false, self.path(), Some(&running));
+            assert!(list.readable);
+            (list.current, list.unsaved)
+        }
+    }
+
+    fn running(started: CurrentSession, opened_ms: i64) -> Running {
+        Running {
+            open: Some(OpenSession { started, opened_ms }),
+        }
+    }
+
+    fn id(id: &str) -> CurrentSession {
+        CurrentSession::Id(id.into())
+    }
+
+    /// Rule 4: a new conversation beside older saved ones is not the newest
+    /// old one; it is unsaved until the agent writes it.
+    #[test]
+    fn a_new_conversation_is_unsaved_until_the_agent_writes_it() {
+        let c = Claude::new(&[]);
+        assert_eq!(c.open(CurrentSession::New, 60), (None, true));
+        let c = Claude::new(&[("old", 3600), ("older", 7200)]);
+        assert_eq!(c.open(CurrentSession::New, 60), (None, true));
+        c.chat("fresh", 5);
+        assert_eq!(
+            c.open(CurrentSession::New, 60),
+            (Some("fresh".into()), false)
+        );
+        // A stopped pane has neither.
+        let list = session_list(Some("claude"), false, c.path(), None);
+        assert_eq!((list.current, list.unsaved), (None, false));
+        // Nor one whose session is not open yet (its sandbox starts).
+        let list = session_list(Some("claude"), false, c.path(), Some(&Running::default()));
+        assert_eq!((list.current, list.unsaved), (None, false));
+    }
+
+    /// Rules 2 and 3: nothing written yet since the open.
+    #[test]
+    fn a_resumed_or_continued_conversation_is_current_before_it_is_written() {
+        let c = Claude::new(&[("new", 3600), ("old", 7200)]);
+        assert_eq!(c.open(id("old"), 60), (Some("old".into()), false));
+        assert_eq!(
+            c.open(CurrentSession::Latest, 60),
+            (Some("new".into()), false)
+        );
+        // A resumed id that is gone; continued with nothing listed.
+        assert_eq!(c.open(id("gone"), 60), (None, true));
+        assert_eq!(
+            Claude::new(&[]).open(CurrentSession::Latest, 60),
+            (None, true)
+        );
+    }
+
+    /// Rule 1: the conversation written last since the open, whatever the
+    /// pane opened: a `/clear` (a new file) and a `/resume` (an old one).
+    #[test]
+    fn current_follows_the_agent_to_the_conversation_it_writes() {
+        let c = Claude::new(&[("a", 3600), ("b", 7200)]);
+        c.chat("a", 30);
+        assert_eq!(c.open(id("a"), 60), (Some("a".into()), false));
+        c.chat("cleared", 10);
+        for started in [id("a"), CurrentSession::Latest, CurrentSession::New] {
+            assert_eq!(c.open(started, 60), (Some("cleared".into()), false));
+        }
+        c.chat("b", 5);
+        assert_eq!(c.open(id("a"), 60), (Some("b".into()), false));
+    }
+
+    /// The open time is taken before the agent starts: a conversation it
+    /// creates right then counts; an older one its predecessor still saves
+    /// as it ends does not.
+    #[test]
+    fn a_file_written_right_at_start_counts_but_not_the_last_agents_goodbye() {
+        let s = |id: &str| AgentSession {
             id: id.into(),
             title: "t".into(),
-            updated_ms: at,
+            updated_ms: 0,
             messages: None,
         };
-        let list = [s("new", 200), s("old", 100)];
-        let panes = PtyPanes::default();
-        assert_eq!(panes.current_session(1), None);
-        panes.set_current(1, &Opened::Resumed("old".into()));
+        let list = [s("left"), s("fresh")];
+        let open = OpenSession {
+            started: CurrentSession::New,
+            opened_ms: 10_000,
+        };
+        let at = |modified_ms: i64, created_ms: Option<i64>| Written {
+            modified_ms,
+            created_ms,
+        };
+        let current = |w: &[(&str, Written)]| {
+            let w = w.iter().map(|(i, w)| (i.to_string(), *w)).collect();
+            open_conversation(&open, &list, &w)
+        };
         assert_eq!(
-            panes.current_session(1).unwrap().resolve(&list).as_deref(),
-            Some("old")
+            current(&[("fresh", at(10_000, Some(10_000)))]).as_deref(),
+            Some("fresh")
         );
-        panes.set_current(1, &Opened::Continued);
+        assert_eq!(current(&[("left", at(10_300, Some(500)))]), None);
         assert_eq!(
-            panes.current_session(1).unwrap().resolve(&list).as_deref(),
-            Some("new")
+            current(&[
+                ("left", at(10_300, Some(500))),
+                ("fresh", at(10_100, Some(10_050)))
+            ])
+            .as_deref(),
+            Some("fresh")
         );
-        panes.set_current(1, &Opened::AsIs);
+        // Written later (a /resume in the agent), or no creation time known.
         assert_eq!(
-            panes.current_session(1).unwrap().resolve(&list).as_deref(),
-            Some("new")
+            current(&[("left", at(13_000, Some(500)))]).as_deref(),
+            Some("left")
         );
-        assert_eq!(panes.current_session(1).unwrap().resolve(&[]), None);
+        assert_eq!(
+            current(&[("left", at(10_300, None))]).as_deref(),
+            Some("left")
+        );
+    }
+
+    /// A database store: its rows' own update times, Goose's in whole seconds.
+    #[test]
+    fn current_in_a_database_store_is_the_row_updated_since_the_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        std::fs::write(
+            d.join(PANE_COMMAND_FILE),
+            r#"{"program":"opencode","args":[]}"#,
+        )
+        .unwrap();
+        let store = d.join("state/.local_share_opencode");
+        std::fs::create_dir_all(&store).unwrap();
+        let t = 1_797_159_000_500i64;
+        let db = rusqlite::Connection::open(store.join("opencode.db")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_updated INTEGER, time_archived INTEGER);
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT);
+             INSERT INTO session_v2 VALUES ('old', NULL, '/home/developer', 'Old', {}, NULL);
+             INSERT INTO session_message VALUES ('1', 'old', 'user');",
+            t - 60_000
+        ))
+        .unwrap();
+        let list = |started: CurrentSession| {
+            let l = session_list(Some("opencode"), false, d, Some(&running(started, t)));
+            (l.current, l.unsaved)
+        };
+        assert_eq!(list(CurrentSession::New), (None, true));
+        assert_eq!(list(CurrentSession::Latest), (Some("old".into()), false));
+        db.execute_batch(&format!(
+            "INSERT INTO session_v2 VALUES ('new', NULL, '/home/developer', 'New', {}, NULL);
+             INSERT INTO session_message VALUES ('2', 'new', 'user');",
+            t + 900
+        ))
+        .unwrap();
+        assert_eq!(list(CurrentSession::New), (Some("new".into()), false));
+        assert_eq!(list(id("old")), (Some("new".into()), false));
+        // Whole seconds: the open's own second counts.
+        let row = |updated_ms: i64| AgentSession {
+            id: "g".into(),
+            title: "t".into(),
+            updated_ms,
+            messages: None,
+        };
+        assert!(written_since(&row(t - 500), None, t).is_some());
+        assert!(written_since(&row(t - 1500), None, t).is_none());
+        assert!(written_since(&row(t - 1), None, t).is_none());
+    }
+
+    /// Codex writes its session's first line when it opens: nothing sent
+    /// yet, so the conversation is unsaved, not unreadable.
+    #[test]
+    fn a_session_file_with_only_its_first_line_is_an_unsaved_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join("config.json"), INTERACTIVE_CONFIG).unwrap();
+        for (agent, program, file, first, more) in [
+            (
+                "codex",
+                "codex",
+                "state/.codex/sessions/2026/12/19/rollout-1-a.jsonl",
+                r#"{"type":"session_meta","payload":{"id":"a","cwd":"/home/developer"}}"#,
+                r#"{"type":"event_msg","payload":{"type":"something_new"}}"#,
+            ),
+            (
+                "oh-my-openagent",
+                "omo",
+                "state/.omo/agent/sessions/--home-developer--/1_a.jsonl",
+                r#"{"type":"session","id":"a","cwd":"/home/developer"}"#,
+                r#"{"type":"message","message":{"role":"other"}}"#,
+            ),
+        ] {
+            std::fs::write(
+                d.join(PANE_COMMAND_FILE),
+                format!(r#"{{"program":"{program}","args":[]}}"#),
+            )
+            .unwrap();
+            let f = d.join(file);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(&f, first).unwrap();
+            let run = running(CurrentSession::New, 1);
+            let list = session_list(Some(agent), false, d, Some(&run));
+            assert!(list.readable && list.unsaved, "{agent}");
+            // Continue still can't tell (unchanged).
+            assert!(crate::sessions::any_session(agent, d, None).is_err());
+            // Messages it does not recognise: can't tell either.
+            std::fs::write(&f, format!("{first}\n{more}")).unwrap();
+            let list = session_list(Some(agent), false, d, Some(&run));
+            assert!(!list.readable && !list.unsaved, "{agent}");
+        }
     }
 
     /// `pane_sessions`: listed for an agent pane that can resume by id;
@@ -1424,12 +1727,17 @@ mod tests {
             r#"{"program":"claude","args":[]}"#,
         )
         .unwrap();
-        let list = session_list(Some("claude"), false, d, Some(&CurrentSession::Latest));
+        let list = session_list(
+            Some("claude"),
+            false,
+            d,
+            Some(&running(CurrentSession::Latest, i64::MAX)),
+        );
         assert!(list.supported);
         assert_eq!(list.sessions.len(), 1);
         assert_eq!(list.current.as_deref(), Some("abc"));
         // A resumed id no longer listed is not current.
-        let gone = CurrentSession::Id("gone".into());
+        let gone = running(id("gone"), i64::MAX);
         assert_eq!(
             session_list(Some("claude"), false, d, Some(&gone)).current,
             None
@@ -1469,10 +1777,8 @@ mod tests {
         assert!(!SessionList::default().can_delete);
     }
 
-    /// A running pane whose agent wrote nothing since its session opened.
-    const RUNNING_IDLE: Option<Running> = Some(Running {
-        opened_ms: Some(i64::MAX),
-    });
+    /// The open time of a pane whose agent wrote nothing since.
+    const IDLE: i64 = i64::MAX;
 
     /// A running agent may move to another file (`/clear`, `/resume`
     /// inside it) while the pane still names the one it opened: every
@@ -1507,31 +1813,34 @@ mod tests {
         let opened = now_ms() - 60_000;
         // After the open the agent moved to y (a /clear): y is written now.
         chat("y", 0);
-        let running = Some(Running {
-            opened_ms: Some(opened),
-        });
-        let x = CurrentSession::Id("x".into());
-        let list = session_list_for(Some("claude"), false, d, Some(&x), running);
+        let x = running(id("x"), opened);
+        let list = session_list(Some("claude"), false, d, Some(&x));
         assert_eq!(list.in_use, ["y"]);
-        assert_eq!(list.current.as_deref(), Some("x"));
-        let err = session_delete(Some("claude"), false, d, Some(&x), running, "y").unwrap_err();
+        assert_eq!(list.current.as_deref(), Some("y"));
+        let err = session_delete(Some("claude"), false, d, Some(&x), "y").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(projects.join("y.jsonl").exists());
         // Not written since: it may go.
-        let list = session_delete(Some("claude"), false, d, Some(&x), running, "old").unwrap();
+        let list = session_delete(Some("claude"), false, d, Some(&x), "old").unwrap();
         assert!(!projects.join("old.jsonl").exists());
         assert_eq!(list.in_use, ["y"]);
-        // Open time not known: the newest file is in use.
-        let unknown = Some(Running { opened_ms: None });
+        // Written since, then left for another one: still in use.
+        chat("z", 0);
+        let list = session_list(Some("claude"), false, d, Some(&x));
+        assert_eq!(list.in_use.len(), 2);
+        assert!(session_delete(Some("claude"), false, d, Some(&x), "y").is_err());
+        std::fs::remove_file(projects.join("z.jsonl")).unwrap();
+        // No session open yet: the newest file is in use.
+        let starting = Running::default();
         assert_eq!(
-            session_list_for(Some("claude"), false, d, Some(&x), unknown).in_use,
+            session_list(Some("claude"), false, d, Some(&starting)).in_use,
             ["y"]
         );
         // A stopped pane: nothing in use, y may go.
-        assert!(session_list(Some("claude"), false, d, Some(&x))
+        assert!(session_list(Some("claude"), false, d, None)
             .in_use
             .is_empty());
-        session_delete(Some("claude"), false, d, Some(&x), None, "y").unwrap();
+        session_delete(Some("claude"), false, d, None, "y").unwrap();
         assert!(!projects.join("y.jsonl").exists());
     }
 
@@ -1557,14 +1866,13 @@ mod tests {
             )
             .unwrap();
         }
-        let open = CurrentSession::Id("aaa".into());
-        let err =
-            session_delete(Some("claude"), false, d, Some(&open), RUNNING_IDLE, "aaa").unwrap_err();
+        let open = running(id("aaa"), IDLE);
+        let idle = running(CurrentSession::New, IDLE);
+        let err = session_delete(Some("claude"), false, d, Some(&open), "aaa").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(projects.join("aaa.jsonl").exists());
         // Another one goes; the answer is the list without it.
-        let list =
-            session_delete(Some("claude"), false, d, Some(&open), RUNNING_IDLE, "bbb").unwrap();
+        let list = session_delete(Some("claude"), false, d, Some(&open), "bbb").unwrap();
         assert!(!projects.join("bbb.jsonl").exists());
         let mut ids: Vec<_> = list.sessions.iter().map(|s| s.id.as_str()).collect();
         ids.sort();
@@ -1572,10 +1880,10 @@ mod tests {
         assert_eq!(list.current.as_deref(), Some("aaa"));
         assert!(list.can_delete);
         // A stopped pane runs no conversation: its last one may go.
-        session_delete(Some("claude"), false, d, Some(&open), None, "aaa").unwrap();
+        session_delete(Some("claude"), false, d, None, "aaa").unwrap();
         assert!(!projects.join("aaa.jsonl").exists());
         // Unknown id.
-        let err = session_delete(Some("claude"), false, d, None, RUNNING_IDLE, "zzz").unwrap_err();
+        let err = session_delete(Some("claude"), false, d, Some(&idle), "zzz").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::NotFound);
         // A database store, a shell.
         std::fs::write(
@@ -1583,9 +1891,9 @@ mod tests {
             r#"{"program":"opencode","args":[]}"#,
         )
         .unwrap();
-        let err = session_delete(Some("opencode"), false, d, None, RUNNING_IDLE, "g1").unwrap_err();
+        let err = session_delete(Some("opencode"), false, d, Some(&idle), "g1").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Unsupported);
-        let err = session_delete(None, false, d, None, RUNNING_IDLE, "ccc").unwrap_err();
+        let err = session_delete(None, false, d, Some(&idle), "ccc").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Unsupported);
         assert!(projects.join("ccc.jsonl").exists());
     }
