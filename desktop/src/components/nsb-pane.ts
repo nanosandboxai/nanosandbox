@@ -673,7 +673,7 @@ export class NsbPane extends LitElement {
    */
   async start(freshConversation = false, sessionId: string | null = null): Promise<void> {
     const pane = this.pane;
-    if (!pane || !canStart(pane) || this.busy) return;
+    if (!pane || !canStart(pane) || this.busy || this.ending() !== null) return;
     this.menuOpen = false;
     this.busy = true;
     try {
@@ -702,7 +702,7 @@ export class NsbPane extends LitElement {
   /** Recreate: create the stopped sandbox again in this pane, from its saved settings. */
   private async recreate(): Promise<void> {
     const pane = this.pane;
-    if (!pane || this.busy) return;
+    if (!pane || this.busy || this.ending() !== null) return;
     this.busy = true;
     try {
       await sandboxRecreate(pane.sandbox);
@@ -767,6 +767,17 @@ export class NsbPane extends LitElement {
     return this.pane?.mode === "Headless";
   }
 
+  /**
+   * Why nothing can be started, opened or recreated here now: the app stops
+   * or removes the sandbox, or its row says it still does while the pane's
+   * own status has not caught up (or the other way round).
+   */
+  private ending(): string | null {
+    const row = this.row;
+    if (row && (row.state === "stopping" || row.state === "removing")) return busyReason(row);
+    return this.pane?.status.kind === "Stopping" ? `${this.pane.sandbox} is stopping` : null;
+  }
+
   private act(action: PaneAction): void {
     const id = this.pane?.id;
     if (id === undefined) return;
@@ -788,6 +799,7 @@ export class NsbPane extends LitElement {
   reconnect(opts: { fresh?: boolean } = {}): Promise<void> {
     if (this.pane && createFailed(this.pane)) return Promise.resolve();
     // A stop or restart under way: its terminal is reattached (or the pane stopped) by it.
+    if (this.ending() !== null) return Promise.resolve();
     if (this.pane && (this.pane.status.kind === "Stopping" || isRestarting(this.pane.status))) return Promise.resolve();
     if (this.pane && isStopped(this.pane)) {
       const pane = this.pane;
@@ -813,7 +825,7 @@ export class NsbPane extends LitElement {
   private async newConversation(): Promise<void> {
     const pane = this.pane;
     this.menuOpen = false;
-    if (!pane) return;
+    if (!pane || this.ending() !== null) return;
     try {
       await paneNewConversation(pane.id);
     } catch (err) {
@@ -848,7 +860,7 @@ export class NsbPane extends LitElement {
    */
   async switchConversation(id: string | null): Promise<void> {
     const pane = this.pane;
-    if (!pane) return;
+    if (!pane || this.ending() !== null) return;
     if (isStopped(pane)) {
       try {
         await (id === null ? this.start(true) : this.start(false, id));
@@ -952,16 +964,15 @@ export class NsbPane extends LitElement {
     const failed = pane !== null && createFailed(pane);
     const stopped = pane !== null && isStopped(pane);
     // Not while a stop or restart is under way (it reattaches by itself).
-    const settling = pane !== null && (pane.status.kind === "Stopping" || isRestarting(pane.status));
+    const acting = (this.row ? busyReason(this.row) : null) ?? this.ending() ?? (pane !== null && isRestarting(pane.status) ? `${pane.sandbox} is restarting` : null);
+    const settling = acting !== null;
     const paused = pane !== null && showsPaused(pane, this.row);
     // While the app stops or restarts it, until that takes too long. (A
     // stopped pane's Kill only closes it.)
-    const name = pane?.sandbox ?? "";
-    const acting = (this.row ? busyReason(this.row) : null) ?? (settling ? `${name} is ${pane.status.kind === "Stopping" ? "stopping" : "restarting"}` : null);
     const noKill = this.row?.overdue ? null : acting;
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
-      ${stopped
+      ${stopped && !settling
         ? pane !== null && canStart(pane)
           ? html`<button role="menuitem" @click=${() => void this.start()}>${barIcon("play")}Start</button>`
           : nothing
@@ -1049,16 +1060,18 @@ export class NsbPane extends LitElement {
    */
   private renderActions(pane: Pane) {
     const stateView = showsStateView(pane);
+    // The app still stops or removes it: nothing can be asked of it yet.
+    const off = this.ending();
     const failedCreate = createFailed(pane);
     const start = stateView && canStart(pane);
     const recreate = stateView && !failedCreate && this.recreateBlocked === null;
     return html`<div class="foot">
       ${start
         ? html`<span class="split"
-            ><nsb-button class="start" variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button
+            ><nsb-button class="start" variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy || off !== null} title=${off ?? nothing} @click=${() => void this.start()}>Start</nsb-button
             >${continuesConversation(pane)
               ? html`<nsb-menu label="Start" .items=${this.startItems()} @select=${(e: CustomEvent<{ value: string }>) => this.onStartMenu(e.detail.value)}
-                  ><nsb-button slot="trigger" class="more" variant="filled" size="sm" icon-only label="More ways to start" ?disabled=${this.busy}
+                  ><nsb-button slot="trigger" class="more" variant="filled" size="sm" icon-only label="More ways to start" ?disabled=${this.busy || off !== null} title=${off ?? nothing}
                     >${barIcon("chev")}</nsb-button
                   ></nsb-menu
                 >`
@@ -1066,15 +1079,15 @@ export class NsbPane extends LitElement {
           >`
         : nothing}
       ${failedCreate
-        ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.retry()}>Retry</nsb-button>`
+        ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy || off !== null} title=${off ?? nothing} @click=${() => void this.retry()}>Retry</nsb-button>`
         : nothing}
       ${recreate
-        ? html`<nsb-button variant=${start ? "outline" : "filled"} size="sm" ?disabled=${this.busy} @click=${() => this.askRecreateConfirm()}>Recreate</nsb-button>`
+        ? html`<nsb-button variant=${start ? "outline" : "filled"} size="sm" ?disabled=${this.busy || off !== null} title=${off ?? nothing} @click=${() => this.askRecreateConfirm()}>Recreate</nsb-button>`
         : nothing}
       <nsb-button class="log" variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
         >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
       >
-      ${stateView ? html`<nsb-button variant="ghost" size="sm" @click=${() => this.act("kill")}>Close pane</nsb-button>` : nothing}
+      ${stateView ? html`<nsb-button variant="ghost" size="sm" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => this.act("kill")}>Close pane</nsb-button>` : nothing}
     </div>`;
   }
 

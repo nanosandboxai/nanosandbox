@@ -11,13 +11,15 @@ use std::path::PathBuf;
 pub use crate::process_unix::{
     boot_time_ms, command_no_window, configure_detached, contract_exit_code,
     detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
-    no_inherited_fds, own_child, resume, suspend, terminate, OwnedChildGuard, ProcessHandle,
+    no_inherited_fds, own_child, resume, suspend, suspended_among, terminate, OwnedChildGuard,
+    ProcessHandle,
 };
 #[cfg(windows)]
 pub use crate::process_windows::{
     boot_time_ms, command_no_window, configure_detached, contract_exit_code,
     detach_current_process, install_stop_handler, is_alive, is_suspended, list_processes,
-    no_inherited_fds, own_child, resume, suspend, terminate, OwnedChildGuard, ProcessHandle,
+    no_inherited_fds, own_child, resume, suspend, suspended_among, terminate, OwnedChildGuard,
+    ProcessHandle,
 };
 
 // `ProcessHandle` (both OSes): one process, held so that acting on it never
@@ -252,6 +254,10 @@ mod tests {
         assert!(wait_for(true));
         resume(pid).unwrap();
         assert!(!wait_for(false));
+        assert_eq!(
+            suspended_among(&[-1, 0, std::process::id() as i32]).unwrap(),
+            Vec::<i32>::new()
+        );
         assert!(!is_suspended(i32::MAX - 7).unwrap(), "no such process");
     }
 

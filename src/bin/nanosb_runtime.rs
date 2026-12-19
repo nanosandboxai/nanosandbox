@@ -1186,7 +1186,7 @@ fn list_sandboxes(
     if let Ok(entries) = std::fs::read_dir(sandboxes_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(info) = sandbox_info(&name) {
+            if let Some(info) = sandbox_info_unpaused(&sandboxes_dir().join(&name), &name) {
                 if !all && !matches!(info.state, nanosb_protocol::SandboxState::Running) {
                     continue;
                 }
@@ -1208,6 +1208,16 @@ fn list_sandboxes(
         None => 0,
     };
     let mut page: Vec<SandboxInfo> = out[start..].to_vec();
+    // One look at the process table for all of them.
+    let pids: Vec<i32> = page
+        .iter()
+        .filter(|i| !i.detached)
+        .filter_map(|i| i.pid)
+        .collect();
+    let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
+    for info in &mut page {
+        info.paused = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
+    }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {
             page.truncate(n);
@@ -1235,6 +1245,16 @@ fn sandbox_info(name: &str) -> Option<SandboxInfo> {
 
 /// What the sandbox folder `dir` of `name` says about it.
 fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
+    let mut info = sandbox_info_unpaused(dir, name)?;
+    info.paused = !info.detached
+        && info
+            .pid
+            .is_some_and(nanosb_cli::supervisor::proto::process_is_stopped);
+    Some(info)
+}
+
+/// [`sandbox_info_in`] without looking whether its VM is paused.
+fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
     let state_raw = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)).ok()?;
     let state: serde_json::Value = serde_json::from_str(&state_raw).ok()?;
     let config: serde_json::Value = std::fs::read_to_string(dir.join("config.json"))
@@ -1285,7 +1305,7 @@ fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels,
-        paused: live && pid.is_some_and(nanosb_cli::supervisor::proto::process_is_stopped),
+        paused: false,
     })
 }
 

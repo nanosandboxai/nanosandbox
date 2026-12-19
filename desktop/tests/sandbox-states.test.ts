@@ -3,6 +3,7 @@
 // Workspace's pane and panel, the palette, the counts and bulk delete.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Pane } from "../src/ipc/bindings/Pane";
+import type { Control } from "../src/sandboxes";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 
 const ipc = vi.hoisted(() => ({
@@ -52,9 +53,10 @@ const { NsbSandboxes } = await import("../src/components/nsb-sandboxes");
 await import("../src/components/nsb-drawer-files");
 await import("../src/components/nsb-ws-drawer");
 await import("../src/components/nsb-pane");
-const { blocked, busyReason, filterRows, runningCount, startingCount } = await import("../src/sandboxes");
+const { RowFeed, blocked, busyReason, filterRows, runningCount, startingCount } = await import("../src/sandboxes");
 const { drawerMenu } = await import("../src/sandbox-drawer");
 const { paletteGroups } = await import("../src/palette");
+const cases = (await import("./control-cases.json")).default;
 const { noticeStore } = await import("../src/notices");
 
 const CAPS = ["lifecycle", "pause", "restart", "logs", "fs", "fs_write_relay", "snapshots"];
@@ -109,6 +111,7 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["starting", {}, "Starting", true, ["Open terminal", "Kill"], ["Open terminal", "Stop", "•••"]],
   ["running", {}, "running", false, ["Open terminal", "Pause", "Kill"], ["Open terminal", "icon", "icon", "•••"]],
   ["pausing", {}, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill (off)"], ["Open terminal (off)", "icon (off)", "icon (off)", "••• (off)"]],
+  ["pausing", { overdue: true }, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill"], ["Open terminal (off)", "Kill", "icon (off)", "icon (off)", "••• (off)"]],
   ["paused", {}, "paused", false, ["Resume", "Kill"], ["Resume", "icon", "•••"]],
   ["resuming", {}, "resuming", false, ["Resuming (busy)", "Kill (off)"], ["Resuming (busy)", "icon (off)", "••• (off)"]],
   ["stopping", {}, "Stopping", true, [], ["Open terminal (off)", "icon (off)", "Stopping (busy)", "••• (off)"]],
@@ -180,6 +183,73 @@ describe("sandbox states", () => {
     await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ title: "Could not resume web" }));
     await el.updateComplete;
     expect(rowButtons(el)).toEqual(["Resume", "Kill"]);
+  });
+
+  it("the_buttons_rules_are_the_cores", () => {
+    // activity.rs `blocked` reads the same table.
+    for (const c of cases as { state: State; control: Control; why: string | null }[]) {
+      expect([c, blocked(c.control, row(c.state))]).toEqual([c, c.why]);
+    }
+  });
+
+  it("a_list_and_the_patches_may_overtake_each_other", async () => {
+    const patch = (revision: number, state: State) => ({ revision, upserted: [row(state)], removed: [] });
+    const list = (revision: number, state: State) => ({ revision, rows: [row(state), row("running", { name: "b" })] });
+    const shown = (f: InstanceType<typeof RowFeed>) => f.rows.map((r) => `${r.name}:${r.state}`);
+    // The patch made after the list arrives before its answer: kept over it.
+    let feed = new RowFeed();
+    await feed.load(async () => {
+      feed.patch(patch(2, "stopping"));
+      return list(1, "running");
+    });
+    expect(shown(feed)).toEqual(["b:running", "web:stopping"]);
+    // One made before the list arrives after it: dropped.
+    feed = new RowFeed();
+    await feed.load(async () => list(5, "stopped"));
+    feed.patch(patch(4, "stopping"));
+    expect(shown(feed)).toEqual(["web:stopped", "b:running"]);
+    feed.patch(patch(6, "starting"));
+    expect(shown(feed)).toEqual(["b:running", "web:starting"]);
+    // Two lists answered in the other order: the newer one stays.
+    feed = new RowFeed();
+    await feed.load(async () => {
+      await feed.load(async () => list(3, "stopped"));
+      return list(2, "running");
+    });
+    expect(shown(feed)).toEqual(["web:stopped", "b:running"]);
+    // A failed one changes nothing, and patches go on.
+    await expect(feed.load(() => Promise.reject(new Error("down")))).rejects.toThrow("down");
+    feed.patch(patch(4, "starting"));
+    expect(shown(feed)).toEqual(["b:running", "web:starting"]);
+  });
+
+  it("a_pane_behind_its_row_offers_nothing_while_it_stops", async () => {
+    const el = document.createElement("nsb-pane");
+    const start = vi.spyOn(el, "start");
+    document.body.append(el);
+    const menu = () => [...el.shadowRoot!.querySelectorAll(".menu button:not([disabled])")].map((b) => b.textContent?.trim());
+    const foot = () => [...el.shadowRoot!.querySelectorAll<HTMLElement & { disabled: boolean }>(".foot nsb-button")].filter((b) => !b.disabled).map((b) => b.textContent?.trim());
+    // Live in the pane, stopping (or being removed) in the row.
+    for (const state of ["stopping", "removing"] as State[]) {
+      el.pane = paneOf({ resumable: true });
+      el.row = row(state);
+      el.menuOpen = true;
+      await el.updateComplete;
+      expect(menu()).toEqual(["Copy output"]);
+      await vi.waitFor(() => expect(ipc.opens).toBe(1));
+      const opens = ipc.opens;
+      await el.reconnect();
+      expect(ipc.opens).toBe(opens);
+    }
+    // Stopped in the pane, not yet (or being removed) in the row.
+    el.pane = paneOf({ status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } });
+    await el.updateComplete;
+    expect([menu(), foot()]).toEqual([["Copy output"], ["Show log"]]);
+    el.row = row("stopped");
+    await el.updateComplete;
+    expect(menu()).toContain("Start");
+    expect(foot()).toEqual(expect.arrayContaining(["Start", "Close pane"]));
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("counts_and_the_running_filter_agree", () => {
@@ -290,6 +360,31 @@ describe("sandbox states", () => {
     el.row = row("running");
     await el.updateComplete;
     await vi.waitFor(() => expect(ipc.opens).toBe(1));
+  });
+
+  it("restart_and_recreate_in_the_panels_are_off_while_it_stops", async () => {
+    const env = document.createElement("nsb-panel-env");
+    env.sandbox = "web";
+    env.env = { sandbox: "web", entries: [], picks: { picked: [], excluded: [] }, env_file: null, env_file_error: null, pending: true, managed: true, changed_since_start: false, recreate_blocked: null };
+    env.acting = "web is stopping";
+    document.body.append(env);
+    const skills = document.createElement("nsb-sandbox-skills");
+    const mcp = document.createElement("nsb-sandbox-mcp");
+    for (const el of [skills, mcp]) {
+      el.acting = "web is stopping";
+      document.body.append(el);
+      // Read already: only the dialog's buttons matter here.
+      el.view = { restart_pending: true, supported: true, managed: true, effective: [], readonly_files: [], yml: [], skipped_ids: [], picks: { picked: [], excluded: [] }, pending_ids: [], pending_changes: 0, can_recreate: true } as never;
+      await el.updateComplete;
+    }
+    await env.updateComplete;
+    const off = (el: Element, text: string) => {
+      const b = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])].find((x) => x.textContent?.trim() === text);
+      return [b?.disabled, b?.title];
+    };
+    expect(off(env, "Apply and recreate")).toEqual([true, "web is stopping"]);
+    expect(off(skills, "Restart")).toEqual([true, "web is stopping"]);
+    expect(off(mcp, "Restart now")).toEqual([true, "web is stopping"]);
   });
 
   it("no_snapshot_or_fork_of_a_paused_sandbox", async () => {

@@ -4,4 +4,8 @@ import type { SandboxRow } from "./SandboxRow";
 /**
  * Incremental change to the sandbox list. Empty patches are never emitted.
  */
-export type SandboxesPatch = { upserted: Array<SandboxRow>, removed: Array<string>, };
+export type SandboxesPatch = { 
+/**
+ * The revision the rows are at with it ([`crate::watchers::SandboxList`]).
+ */
+revision: number, upserted: Array<SandboxRow>, removed: Array<string>, };

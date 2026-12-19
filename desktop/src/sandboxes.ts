@@ -1,5 +1,6 @@
 // Pure helpers for the Sandboxes view (no DOM, no IPC).
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
+import type { SandboxList } from "./ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "./ipc/bindings/SandboxesPatch";
 
 export type SandboxFilter = "all" | "running" | "stopped" | "agents";
@@ -12,11 +13,48 @@ export const FILTERS: readonly { key: SandboxFilter; label: string }[] = [
 ];
 
 /** Apply a backend patch: upserts replace by name, removals drop; sorted by name. */
-export function applyPatch(rows: readonly SandboxRow[], patch: SandboxesPatch): SandboxRow[] {
+export function applyPatch(rows: readonly SandboxRow[], patch: Pick<SandboxesPatch, "upserted" | "removed">): SandboxRow[] {
   const byName = new Map(rows.map((r) => [r.name, r] as const));
   for (const name of patch.removed) byName.delete(name);
   for (const row of patch.upserted) byName.set(row.name, row);
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The rows as the core last sent them. A list's answer and the patches take
+ * different ways here, so either may overtake the other: a patch counts
+ * only over an older revision, and a list keeps the patches newer than it.
+ */
+export class RowFeed {
+  rows: SandboxRow[] = [];
+  private revision = 0;
+  /** Lists asked for and not answered yet. */
+  private loading = 0;
+  /** The patches that arrived meanwhile. */
+  private held: SandboxesPatch[] = [];
+
+  patch(p: SandboxesPatch): void {
+    if (this.loading > 0) this.held.push(p);
+    if (p.revision <= this.revision) return;
+    this.revision = p.revision;
+    this.rows = applyPatch(this.rows, p);
+  }
+
+  /** Ask for the list and take its answer (an older one changes nothing). */
+  async load(ask: () => Promise<SandboxList>): Promise<void> {
+    this.loading++;
+    try {
+      const list = await ask();
+      const newer = this.held.filter((p) => p.revision > list.revision).sort((a, b) => a.revision - b.revision);
+      const revision = newer.at(-1)?.revision ?? list.revision;
+      if (revision < this.revision) return;
+      this.revision = revision;
+      this.rows = newer.reduce(applyPatch, list.rows);
+    } finally {
+      this.loading--;
+      if (this.loading === 0) this.held = [];
+    }
+  }
 }
 
 /** Stopped for the filter and prune: the sandbox is not running any more. */
@@ -53,7 +91,9 @@ export type Control = "open" | "guest" | "pause" | "resume" | "restart" | "stop"
  * Why `control` is off in the state the core sent for `row` (its tooltip),
  * or null when it can be asked for: the one rule the table, the drawer, the
  * Workspace's pane and panel and the palette share. A stop or restart past
- * its grace (`overdue`) takes a Kill again.
+ * its grace (`overdue`), or a pause nothing answers, takes a Kill again. The
+ * core refuses the same (activity.rs `blocked`; one table checks both,
+ * tests/control-cases.json).
  */
 export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state" | "overdue">): string | null {
   const busy = busyReason(row);

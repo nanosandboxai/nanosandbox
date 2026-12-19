@@ -125,9 +125,9 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
     case "running":
       return { primary: open, secondary: null, icons: [restart, stop] };
     case "pausing":
-      return { primary: off(open), secondary: null, icons: [off(restart), off(stop)], busy: why ?? undefined };
+      return { primary: off(open), secondary: kill, icons: [off(restart), off(stop)], busy: why ?? undefined };
     case "resuming":
-      return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: null, icons: [off(stop)], busy: why ?? undefined };
+      return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: kill, icons: [off(stop)], busy: why ?? undefined };
     case "stopping":
       return { primary: off(open), secondary: kill, icons: [off(restart), off(stop, true)], busy: why ?? undefined };
     case "restarting":
@@ -175,9 +175,9 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "paused":
       return [{ text: "Paused" }];
     case "pausing":
-      return [{ text: "Pausing" }];
+      return [{ text: "Pausing" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "resuming":
-      return [{ text: "Resuming" }];
+      return [{ text: "Resuming" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "stopping":
       return [{ text: "Stopping" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "restarting":

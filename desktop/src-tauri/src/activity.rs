@@ -20,7 +20,12 @@
 //!
 //! A refused or failed request is forgotten at once: the real state is back.
 //! A stop (or restart) still under way after [`OVERDUE`] keeps its state
-//! with `overdue` set, and Kill is offered again.
+//! with `overdue` set, and Kill is offered again; so does a Pause or Resume
+//! whose request is not answered within [`PAUSE_OVERDUE`].
+//!
+//! A Remove that succeeded takes its row away at once ([`Activities::removed`]):
+//! a list begun before that no longer brings it back. A stop asked for before
+//! the app was relaunched goes on showing ([`Activities::seed`]).
 //!
 //! Nothing is guessed about a sandbox the app did not act on, and a record
 //! names the run it acts on: one started again under the same name (from the
@@ -41,6 +46,10 @@ pub const OVERDUE: Duration = crate::stopped::REQUESTED_STOP_GRACE;
 /// runtime that does not report `paused` never confirms it, and its row
 /// then shows what it does report.
 pub const CONFIRM: Duration = Duration::from_secs(3);
+
+/// How long an unanswered Pause or Resume keeps every other control off: the
+/// supervisor answers at once, so after that it does not answer at all.
+pub const PAUSE_OVERDUE: Duration = Duration::from_secs(5);
 
 /// What the app asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +89,7 @@ struct Entry {
     /// The sandbox took it: when, and the [`Activities::generation`] then (a
     /// list read before it says nothing about it).
     sent: Option<(Instant, u64)>,
-    /// The run it acts on (`started_at`), once known.
+    /// The run it acts on (`started_at`), read before it was sent.
     run: Option<u64>,
 }
 
@@ -92,6 +101,28 @@ pub struct Activities {
     generation: u64,
     /// The generation each sandbox's last stop was asked for in.
     last_stop: HashMap<String, u64>,
+    /// The generation each sandbox was removed in: older lists still have it.
+    removed: HashMap<String, u64>,
+}
+
+/// Why `what` is refused on the sandbox shown as `row`: the rules its
+/// buttons follow (`desktop/src/sandboxes.ts` `blocked`; the two are checked
+/// against one table, `desktop/tests/control-cases.json`). What is under way
+/// is [`Activities::begin`]'s to judge.
+pub fn blocked(what: Activity, row: &SandboxRow) -> Option<String> {
+    use SandboxRowState as S;
+    let name = &row.name;
+    let why = match (row.state, what) {
+        (S::Running, Activity::Resume) => "is not paused",
+        (S::Paused, Activity::Pause) => "is already paused",
+        (S::Starting, Activity::Pause | Activity::Resume) => "is starting",
+        (S::Starting, Activity::Restart | Activity::Start) => "is starting",
+        (S::Stopped | S::Error, Activity::Pause | Activity::Resume | Activity::Stop) => {
+            "is not running"
+        }
+        _ => return None,
+    };
+    Some(format!("{name} {why}"))
 }
 
 /// Whether the runtime says the sandbox is not running.
@@ -111,16 +142,31 @@ impl Activities {
     }
 
     /// Record that the app asks for `what` on `name`, whose supervisor
-    /// answers (`alive`) or not. `Conflict` when the state it shows does not
-    /// allow it (the buttons are off then; a typed command gets here).
+    /// answers (`alive`) or not, in its run `run`. `Conflict` while another
+    /// action is under way that does not allow it.
     pub fn begin(
         &mut self,
         name: &str,
         what: Activity,
         alive: bool,
+        run: Option<u64>,
         now: Instant,
     ) -> Result<u64, ApiError> {
-        let entries = self.entries.entry(name.to_string()).or_default();
+        self.allow(name, what, alive, now)?;
+        Ok(self.follow(name, what, run, now))
+    }
+
+    /// [`Activities::begin`]'s refusal, recording nothing.
+    pub fn allow(
+        &mut self,
+        name: &str,
+        what: Activity,
+        alive: bool,
+        now: Instant,
+    ) -> Result<(), ApiError> {
+        let Some(entries) = self.entries.get_mut(name) else {
+            return Ok(());
+        };
         // It has stopped, only no list said so yet.
         if !alive {
             entries.retain(|e| e.in_flight || !e.what.stops());
@@ -139,6 +185,8 @@ impl Activities {
                 // A starting sandbox can be stopped.
                 Activity::Start if what.stops() => None,
                 Activity::Start => Some("is starting"),
+                // The supervisor does not answer: a Kill stops it by force.
+                Activity::Pause | Activity::Resume if what.stops() && overdue => None,
                 Activity::Pause => Some("is being paused"),
                 Activity::Resume => Some("is being resumed"),
             });
@@ -146,13 +194,13 @@ impl Activities {
             let refused = conflict(format!("{name} {why}. Try again in a moment."));
             return Err(refused);
         }
-        Ok(self.follow(name, what, now))
+        Ok(())
     }
 
     /// Record `what` as the next part of an action already under way (a
     /// Recreate's create after its stop): never refused; a stop before it
     /// shows first.
-    pub fn follow(&mut self, name: &str, what: Activity, now: Instant) -> u64 {
+    pub fn follow(&mut self, name: &str, what: Activity, run: Option<u64>, now: Instant) -> u64 {
         self.next_id += 1;
         self.generation += 1;
         if what.stops() {
@@ -167,29 +215,28 @@ impl Activities {
                 asked: now,
                 in_flight: true,
                 sent: None,
-                run: None,
+                run,
             });
         self.next_id
     }
 
     /// The sandbox took the stop of every request still in flight on `name`,
-    /// in its run `run`, while the request goes on (a Remove waits for the
-    /// stop, saves and removes).
-    pub fn stop_sent(&mut self, name: &str, run: Option<u64>, now: Instant) {
+    /// while the request goes on (a Remove waits for the stop, saves and
+    /// removes).
+    pub fn stop_sent(&mut self, name: &str, now: Instant) {
         self.generation += 1;
         let generation = self.generation;
         for e in self.entries.get_mut(name).into_iter().flatten() {
             if e.in_flight && e.what.stops() && e.sent.is_none() {
                 e.sent = Some((now, generation));
-                e.run = run;
             }
         }
     }
 
-    /// The request `id` returned. `took`: the sandbox took it (in its run
-    /// `run`), so the row waits for the list to show it; else it is
-    /// forgotten, unless its stop was already sent ([`Activities::stop_sent`]).
-    pub fn end(&mut self, name: &str, id: u64, took: bool, run: Option<u64>, now: Instant) {
+    /// The request `id` returned. `took`: the sandbox took it, so the row
+    /// waits for the list to show it; else it is forgotten, unless its stop
+    /// was already sent ([`Activities::stop_sent`]).
+    pub fn end(&mut self, name: &str, id: u64, took: bool, now: Instant) {
         self.generation += 1;
         let generation = self.generation;
         let Some(entries) = self.entries.get_mut(name) else {
@@ -197,19 +244,45 @@ impl Activities {
         };
         if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
             e.in_flight = false;
-            if took {
-                if e.sent.is_none() {
-                    e.run = run;
-                    e.sent = Some((now, generation));
-                } else if let Some(sent) = &mut e.sent {
-                    // What it did after the stop (the remove) needs a newer list.
-                    sent.1 = generation;
-                }
+            if took && e.sent.is_none() {
+                e.sent = Some((now, generation));
             }
         }
         entries.retain(|e| e.id != id || e.sent.is_some());
         if entries.is_empty() {
             self.entries.remove(name);
+        }
+    }
+
+    /// `name` was removed: nothing is under way on it any more, and a list
+    /// begun before now has it no longer ([`Activities::gone`]).
+    pub fn removed(&mut self, name: &str) {
+        self.generation += 1;
+        self.entries.remove(name);
+        self.last_stop.remove(name);
+        self.removed.insert(name.to_string(), self.generation);
+    }
+
+    /// Whether a list begun at `generation` is older than `name`'s removal.
+    pub fn gone(&self, name: &str, generation: u64) -> bool {
+        self.removed.get(name).is_some_and(|g| *g > generation)
+    }
+
+    /// `name`'s run `run` was asked to stop `age` ago, before this launch.
+    pub fn seed(&mut self, name: &str, run: u64, age: Duration, now: Instant) {
+        if self.entries.contains_key(name) {
+            return;
+        }
+        // A clock that does not go back that far (just booted): long ago.
+        let sent = now.checked_sub(age).unwrap_or(now);
+        let id = self.follow(name, Activity::Stop, Some(run), sent);
+        let generation = self.generation;
+        for e in self.entries.get_mut(name).into_iter().flatten() {
+            if e.id == id {
+                e.in_flight = false;
+                // Any list may end it.
+                e.sent = Some((sent, generation.saturating_sub(1)));
+            }
         }
     }
 
@@ -221,6 +294,7 @@ impl Activities {
     /// Forget what `rows` (the runtime's list, begun at `generation`) shows
     /// has happened.
     pub fn settle(&mut self, rows: &[SandboxRow], generation: u64, now: Instant) {
+        self.removed.retain(|_, g| *g > generation);
         self.entries.retain(|name, entries| {
             let row = rows.iter().find(|r| &r.name == name);
             entries.retain(|e| {
@@ -284,6 +358,7 @@ impl Activities {
             } else {
                 SandboxRowState::Resuming
             };
+            shown.overdue = overdue(entries, now);
         }
         shown
     }
@@ -295,10 +370,18 @@ impl Activities {
     }
 }
 
-/// Whether every stop in `entries` (with none, every restart) is past its
-/// grace, counted from when the sandbox took it.
+/// Whether every stop in `entries` (with none, every restart; with none,
+/// every unanswered pause) is past its grace, counted from when the sandbox
+/// took it. Never while a Remove runs: it gives up by itself, and no Kill is
+/// taken meanwhile.
 fn overdue(entries: &[Entry], now: Instant) -> bool {
-    let of = |f: fn(Activity) -> bool| {
+    if entries
+        .iter()
+        .any(|e| e.what == Activity::Remove && e.in_flight)
+    {
+        return false;
+    }
+    let of = |f: fn(Activity) -> bool, grace: Duration| {
         let mut since = entries
             .iter()
             .filter(|e| f(e.what))
@@ -311,10 +394,11 @@ fn overdue(entries: &[Entry], now: Instant) -> bool {
         since
             .peek()
             .is_some()
-            .then(|| since.all(|t| now.duration_since(t) >= OVERDUE))
+            .then(|| since.all(|t| now.duration_since(t) >= grace))
     };
-    of(Activity::stops)
-        .or_else(|| of(Activity::starts))
+    of(Activity::stops, OVERDUE)
+        .or_else(|| of(Activity::starts, OVERDUE))
+        .or_else(|| of(Activity::pauses, PAUSE_OVERDUE))
         .unwrap_or(false)
 }
 

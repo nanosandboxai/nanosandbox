@@ -60,7 +60,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     sandboxesList: async () => {
       if (boot.listError) throw boot.listError;
-      return boot.sandboxes;
+      return { revision: 1, rows: boot.sandboxes };
     },
     viewVisibility: async () => {
       if (boot.visibilityError) throw boot.visibilityError;

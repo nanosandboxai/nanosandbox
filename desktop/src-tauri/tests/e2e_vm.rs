@@ -305,11 +305,14 @@ fn a_rows_state_follows_the_sandbox() {
         }
     };
     let act = |what: Activity, request: &dyn Fn()| {
-        let id = watchers.begin(&name, what, true).expect("allowed");
+        let id = watchers.begin(&name, what, true, None).expect("allowed");
         let before = watchers.shown(&name).map(|r| r.state);
         request();
-        let (_, _, run) = list();
-        watchers.end(&name, id, true, run);
+        if what == Activity::Remove {
+            watchers.removed(&name);
+        } else {
+            watchers.end(&name, id, true);
+        }
         before
     };
 
@@ -345,15 +348,6 @@ fn a_rows_state_follows_the_sandbox() {
     );
 
     // Kill: acknowledged at once, Stopping until it has stopped.
-    // (Synced first: a sandbox killed seconds after its first boot, before its
-    // guest wrote its disk out, does not start again. That is the runtime's
-    // root disk, not the row's state this test is about.)
-    type_and_expect(
-        &name,
-        "sync; echo nanosb-e2e-$((6*7))",
-        MARKER,
-        "sync before the kill",
-    );
     let asked = act(Activity::Stop, &|| sandbox.kill().expect("kill"));
     assert_eq!(asked, Some(Row::Stopping));
     let seen = until(Some(Row::Stopped), "kill");

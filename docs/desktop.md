@@ -4009,7 +4009,7 @@ and panel's menus, the palette and the Files tab share.
 **How the state is decided** (`desktop/src-tauri/src/activity.rs`, owned by
 `Watchers`). The runtime acknowledges a stop or kill at once, while the
 sandbox still runs, and its `list` says `running` until it has stopped. So
-`with_activity` (`commands/sandboxes.rs`) records every action before it is
+`with_activity` (`desktop/src-tauri/src/acting.rs`) records every action before it is
 sent, wherever it was asked for (the row, the drawer, a pane's Kill, the
 palette's `/stop` and `/kill`, bulk delete, Recreate, `/destroy`), and the
 row goes out at once, without waiting for a list:
@@ -4021,16 +4021,36 @@ row goes out at once, without waiting for a list:
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
   but timed out stays `stopping` (overdue), because it is.
+- A Remove that succeeded takes its row away when it returns; a list begun
+  before that does not bring it back.
+- A Kill (*Close pane*) of a sandbox that has already stopped shows nothing,
+  unless its work is being saved: then `stopping`, so nothing starts it.
+- Quit and opened again during a stop, the app goes on showing it: the first
+  list looks for `desktop-stop-requested` (`stopped::asked_to_stop`); when it
+  names the listed run, the stop is taken up, as old as the file
+  (`Activities::seed`).
+- A Pause or Resume whose supervisor does not answer within 5 s
+  (`PAUSE_OVERDUE`) offers Kill too.
 - The record names the run it acts on (`started_at`), so a sandbox started
   again under the same name (TUI, CLI) never inherits it. A sandbox stopped
   outside the app, or that crashed or exited, just changes state as the list
   says.
 - An action the state does not allow is refused in the core too
-  (`Conflict`, "web is stopping. Try again in a moment."): a typed palette
-  command meets the same rule as a button. A Start the user kills before it
+  (`Watchers::begin`: "web is stopping. Try again in a moment.", "web is
+  already paused."): a typed palette command meets the same rules as a
+  button. Both sides are checked against one table,
+  `desktop/tests/control-cases.json`. A Start the user kills before it
   ran is not reported as a failure.
 - While an action is under way the list is read every 300 ms
-  (`BUSY_INTERVAL`), and at once when a request returns.
+  (`BUSY_INTERVAL`), and at once when a request returns. With the runtime
+  down nothing is listed, but what is under way still turns overdue.
+- `sandboxes_list`'s answer and the `app://sandboxes` patches may overtake
+  each other on their way to the WebView: both carry a revision, and
+  `RowFeed` (`sandboxes.ts`) ignores what is older than it has.
+- A pane's own status can be a moment behind its row (or ahead of it): while
+  either says stopping or being removed, the pane offers no Reconnect, New
+  conversation, Start, Recreate or Close pane. Restart now and Recreate in
+  the Skills, MCP servers and Env panels are off meanwhile too.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,
@@ -4055,9 +4075,11 @@ checkbox is off).
 
 **Focus.** When the focused row button goes away or off, its row takes the
 focus (Open terminal, Pause, Kill are then one Tab away); in the drawer, the
-×. The same after a confirm whose opener is gone.
+×. The same after a confirm whose opener is gone; after a Remove, the row now
+in its place.
 
-Tests: `activity_tests.rs`, `watchers.rs` (Rust),
+Tests: `activity_tests.rs`, `acting_tests.rs` (an action is recorded and
+published before its request runs), `watchers.rs` (Rust),
 `desktop/tests/sandbox-states.test.ts` (the table, for the row and the
 header), `desktop/e2e/sandbox-states.spec.ts` (Chromium and WebKit; its stub
 acknowledges first and stops later), and a real VM in

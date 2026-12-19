@@ -198,3 +198,34 @@ test("focus_stays_on_the_action_or_goes_to_its_row", async ({ page }) => {
   await set("stopping");
   await expect(row).toBeFocused();
 });
+
+// Quit and opened again during a stop: the core reads that it was asked for
+// (desktop-stop-requested) and the row goes on saying Stopping.
+test("a_relaunch_during_a_stop_goes_on_showing_it", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_STOPPING_AT_LAUNCH__ = 2_500;
+  });
+  await openScreen(page, "sb");
+  const row = page.locator(`nsb-sandboxes tr[data-name="${NAME}"]`);
+  const seen = await record(page);
+  await expect(row.locator(".st")).toHaveText("Stopping");
+  await expect(row.locator(".rowact button")).toHaveCount(0);
+  await expect(row.locator(".st")).toHaveText("exited 0");
+  await expect.poll(async () => (await seen()).at(-1)).toBe("exited 0: restart remove");
+  expect((await seen()).filter((s) => s.startsWith("running"))).toEqual([]);
+});
+
+// A Remove: Stopping, Removing, gone. The row after it takes the focus.
+test("remove_ends_with_the_row_gone_and_focus_on_the_next", async ({ page }) => {
+  await openScreen(page, "sb");
+  const view = page.locator("nsb-sandboxes");
+  await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => (el.selected = null));
+  const seen = await record(page);
+  await view.getByRole("button", { name: "Remove opencode-91aa4e" }).click();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove" }).click();
+  await expect(view.locator('tr[data-name="opencode-91aa4e"]')).toHaveCount(0);
+  await expect(view.locator('tr[data-name="pg-test"]')).toBeFocused();
+  const states = await page.evaluate(() => window.__NSB_ROW_STATES__ ?? []);
+  expect(states).toEqual(["opencode-91aa4e:removing"]);
+  await seen();
+});

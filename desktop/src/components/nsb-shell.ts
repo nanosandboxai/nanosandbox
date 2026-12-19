@@ -25,7 +25,7 @@ import {
 } from "../ipc/client";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { applyPatch, runningCount, startingCount } from "../sandboxes";
+import { RowFeed, isUp, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
@@ -167,6 +167,7 @@ export class NsbShell extends LitElement {
   project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
   sandboxes: SandboxRow[] = [];
+  private readonly feed = new RowFeed();
   /** Latest live metrics by sandbox name (`app://metrics`). */
   metrics: Record<string, MetricsEvent> = {};
   /** The Workspace panel's sandbox, whose metrics the panel's meters want. */
@@ -314,7 +315,10 @@ export class NsbShell extends LitElement {
       onRuntime((u) => this.applyRuntimeUpdate(u)),
       onRuntimeState((st) => this.applyRuntimeState(st)),
       onStartup((c) => this.applyStartup(c)),
-      onSandboxes((patch) => (this.sandboxes = applyPatch(this.sandboxes, patch))),
+      onSandboxes((patch) => {
+        this.feed.patch(patch);
+        this.sandboxes = this.feed.rows;
+      }),
       onMetrics((m) => (this.metrics = { ...this.metrics, [m.name]: m }))
     ]);
     if (this.isConnected) this.unlisten = unlisteners;
@@ -370,7 +374,8 @@ export class NsbShell extends LitElement {
   /** (Re)load the full list; later patches apply on top of it. */
   async loadSandboxes(): Promise<void> {
     try {
-      this.sandboxes = await sandboxesList();
+      await this.feed.load(sandboxesList);
+      this.sandboxes = this.feed.rows;
       this.sandboxesError = null;
     } catch (err) {
       this.sandboxesError = toApiError(err);
@@ -747,7 +752,7 @@ export class NsbShell extends LitElement {
     } catch (err) {
       console.info(`nanosb: no runtime info for the confirm: ${toApiError(err).message}`);
     }
-    const ask = confirmFor(what, info, runningCount(this.sandboxes));
+    const ask = confirmFor(what, info, this.sandboxes.filter(isUp).length);
     this.runtimeBusy = false;
     if (!ask) {
       void this.runtimeAction(what);

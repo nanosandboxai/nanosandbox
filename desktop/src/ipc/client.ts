@@ -17,9 +17,9 @@ import type { UpdateInfo } from "./bindings/UpdateInfo";
 import type { MetricsEvent } from "./bindings/MetricsEvent";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { SandboxAction } from "./bindings/SandboxAction";
-import type { SandboxRow } from "./bindings/SandboxRow";
 import type { LastRun } from "./bindings/LastRun";
 import type { SandboxDetails } from "./bindings/SandboxDetails";
+import type { SandboxList } from "./bindings/SandboxList";
 import type { SandboxesPatch } from "./bindings/SandboxesPatch";
 import type { PtyExit } from "./bindings/PtyExit";
 import type { PtyHandle } from "./bindings/PtyHandle";
@@ -205,8 +205,8 @@ export async function call<T>(cmd: string, args?: Record<string, unknown>): Prom
   }
 }
 
-export function sandboxesList(): Promise<SandboxRow[]> {
-  return call<SandboxRow[]>("sandboxes_list");
+export function sandboxesList(): Promise<SandboxList> {
+  return call<SandboxList>("sandboxes_list");
 }
 
 export function sandboxAction(name: string, action: SandboxAction): Promise<void> {

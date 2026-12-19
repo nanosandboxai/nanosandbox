@@ -45,6 +45,7 @@ export class NsbPanelEnv extends LitElement {
     sandbox: {},
     env: { attribute: false },
     store: {},
+    acting: { attribute: false },
     picks: { state: true },
     askingRecreate: { state: true }
   };
@@ -53,6 +54,8 @@ export class NsbPanelEnv extends LitElement {
   env: SandboxEnv | null = null;
   /** Where secret values go ("encrypted secret store"). */
   store = "encrypted secret store";
+  /** Why the sandbox can't be recreated now (the app acts on it), if it can't. */
+  acting: string | null = null;
   /** The picks shown: the sandbox's, or a change still being saved. */
   picks: EntryPicks = { picked: [], excluded: [] };
   askingRecreate = false;
@@ -173,7 +176,7 @@ export class NsbPanelEnv extends LitElement {
   }
 
   private renderRecreate(env: SandboxEnv) {
-    const blocked = env.recreate_blocked ?? "";
+    const blocked = env.recreate_blocked ?? this.acting ?? "";
     return html`<nsb-button size="sm" variant="tonal" ?disabled=${blocked !== ""} title=${blocked || nothing} @click=${() => (this.askingRecreate = true)}>Apply and recreate</nsb-button>`;
   }
 
@@ -204,7 +207,7 @@ export class NsbPanelEnv extends LitElement {
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
         ${RECREATE_BODY}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-        <nsb-button slot="actions" variant="filled" data-close="confirm">Apply and recreate</nsb-button>
+        <nsb-button slot="actions" variant="filled" data-close="confirm" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Apply and recreate</nsb-button>
       </nsb-dialog>`;
   }
 }

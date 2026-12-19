@@ -308,6 +308,17 @@ pub fn is_suspended(pid: i32) -> io::Result<bool> {
         .is_some_and(|c| c == 'T' || c == 't'))
 }
 
+/// Which of `pids` are stopped ([`is_suspended`]).
+pub fn suspended_among(pids: &[i32]) -> io::Result<Vec<i32>> {
+    let mut suspended = Vec::new();
+    for pid in pids {
+        if *pid > 0 && is_suspended(*pid)? {
+            suspended.push(*pid);
+        }
+    }
+    Ok(suspended)
+}
+
 static STOP_FLAG: OnceLock<&'static AtomicBool> = OnceLock::new();
 
 extern "C" fn handle_stop_signal(_sig: libc::c_int) {

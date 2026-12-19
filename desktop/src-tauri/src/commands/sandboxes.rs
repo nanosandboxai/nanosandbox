@@ -6,13 +6,14 @@ use nanosb_client::SandboxClient;
 use nanosb_host::supervisor::client::SupervisorClient;
 use tauri::{AppHandle, Manager, State};
 
+use crate::acting::{with_activity, with_stop};
 use crate::activity::Activity;
 use crate::dto::{
     LastRun, PruneFailure, PruneReport, SandboxAction, SandboxDetails, SandboxRow, SandboxRowState,
 };
 use crate::error::{ApiError, ApiErrorCode};
 use crate::runtime_mgr::{RuntimeMonitor, RuntimeStatus};
-use crate::watchers::{rows_from_infos, Watchers};
+use crate::watchers::{rows_from_infos, SandboxList, Watchers};
 
 /// The capability a [`SandboxAction`] needs beyond base lifecycle, if any.
 pub fn required_capability(action: SandboxAction) -> Option<&'static str> {
@@ -112,88 +113,28 @@ pub(crate) async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-/// Whether the supervisor of `name` still runs (its state is not final and
-/// it answers).
-fn alive(name: &str) -> bool {
-    let dir = nanosb_host::supervisor::sandboxes_root().join(name);
-    let state = SupervisorClient::at(dir.clone()).read_state();
-    state.as_ref().is_some_and(|s| s.state.is_active())
-        && crate::stopping::supervisor_answers(&dir, state.as_ref())
-}
-
-/// The run of `name` its `state.json` names (`started_at`, ms).
-fn run_of(name: &str) -> Option<u64> {
-    SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(name))
-        .read_state()
-        .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at))
-}
-
-/// An action recorded over a sandbox's row ([`crate::activity`]) until
-/// [`Acting::end`]; dropped without it, the action counts as failed.
-pub(crate) struct Acting {
-    app: AppHandle,
-    name: String,
-    id: u64,
-    ended: bool,
-}
-
-impl Acting {
-    fn new(app: &AppHandle, name: &str, id: u64) -> Self {
-        app.state::<Watchers>().publish_to(app);
-        Self {
-            app: app.clone(),
-            name: name.to_string(),
-            id,
-            ended: false,
-        }
+/// The app as [`crate::acting`] sees it.
+impl crate::acting::Host for AppHandle {
+    fn watchers(&self) -> impl std::ops::Deref<Target = Watchers> {
+        self.state::<Watchers>()
     }
 
-    /// The request returned; `took`: the sandbox took it. Lists at once.
-    pub(crate) fn end(mut self, took: bool) {
-        self.finish(took);
+    fn emit(&self, patch: &crate::dto::SandboxesPatch) {
+        crate::watchers::emit(self, crate::dto::SANDBOXES_EVENT, patch);
     }
 
-    fn finish(&mut self, took: bool) {
-        if std::mem::replace(&mut self.ended, true) {
-            return;
-        }
-        let watchers = self.app.state::<Watchers>();
-        let run = if took { run_of(&self.name) } else { None };
-        watchers.end(&self.name, self.id, took, run);
-        watchers.publish_to(&self.app);
+    fn alive(&self, name: &str) -> bool {
+        let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+        let state = SupervisorClient::at(dir.clone()).read_state();
+        state.as_ref().is_some_and(|s| s.state.is_active())
+            && crate::stopping::supervisor_answers(&dir, state.as_ref())
     }
-}
 
-impl Drop for Acting {
-    fn drop(&mut self) {
-        self.finish(false);
+    fn run(&self, name: &str) -> Option<u64> {
+        SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(name))
+            .read_state()
+            .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at))
     }
-}
-
-/// Run `request` with `what` recorded on `name`: its row shows it from now
-/// until the runtime's list says it happened; a refused or failed request
-/// puts the real state back. `Conflict` without running it when the state
-/// does not allow it.
-pub(crate) fn with_activity<T>(
-    app: &AppHandle,
-    name: &str,
-    what: Activity,
-    request: impl FnOnce() -> Result<T, ApiError>,
-) -> Result<T, ApiError> {
-    let id = app.state::<Watchers>().begin(name, what, alive(name))?;
-    let acting = Acting::new(app, name, id);
-    let result = request();
-    let stops = matches!(what, Activity::Stop | Activity::Remove);
-    // A stop that failed on a sandbox that did stop: the list says so next.
-    acting.end(result.is_ok() || (stops && !alive(name)));
-    result
-}
-
-/// Record the create half of a Recreate on `name`, whose stop was just
-/// sent: its row shows Stopping, then Restarting until the end.
-pub(crate) fn recreating(app: &AppHandle, name: &str) -> Acting {
-    let id = app.state::<Watchers>().follow(name, Activity::Restart);
-    Acting::new(app, name, id)
 }
 
 /// `Conflict` when `name` is paused: its guest answers nothing until it is
@@ -217,7 +158,7 @@ pub(crate) fn refuse_paused(
 /// Every sandbox the runtime owns (running or not). Also becomes the watcher's
 /// baseline so later `app://sandboxes` patches apply on top of this list.
 #[tauri::command]
-pub async fn sandboxes_list(app: AppHandle) -> Result<Vec<SandboxRow>, ApiError> {
+pub async fn sandboxes_list(app: AppHandle) -> Result<SandboxList, ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
         let watchers = app.state::<Watchers>();
@@ -410,6 +351,13 @@ pub(crate) fn run_action(
         }
         Ok(())
     };
+    // A stop of one that has stopped: said here, not sent.
+    if matches!(action, SandboxAction::Stop | SandboxAction::Kill) {
+        use crate::acting::Host;
+        let (alive, run) = (app.alive(name), app.run(name));
+        app.state::<Watchers>()
+            .check(name, Activity::Stop, alive, run)?;
+    }
     match action {
         // The panes show Stopping, then Stopped once it has (not the
         // session's end as a failure).
@@ -542,7 +490,7 @@ pub(crate) fn requested_stop<T>(
         watch_stop_steps(app, name, saves);
         stop()
     };
-    with_activity(app, name, what, || {
+    with_stop(app, name, what, saves, || {
         crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
             crate::stopped::status_if_stopped(&root, name, true)
         })
@@ -755,7 +703,9 @@ impl crate::remove::RemoveOps for TellingOps<'_> {
     }
     fn stop(&self, name: &str) -> Result<(), ApiError> {
         self.ops.stop(name)?;
-        self.app.state::<Watchers>().stop_sent(name, run_of(name));
+        self.app.state::<Watchers>().stop_sent(name);
+        // A relaunch meanwhile goes on showing it.
+        crate::stopped::mark_requested(&nanosb_host::supervisor::sandboxes_root().join(name));
         Ok(())
     }
     fn wait_stopped(&self, name: &str, timeout: std::time::Duration) -> Result<(), ApiError> {

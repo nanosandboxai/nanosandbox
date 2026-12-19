@@ -193,6 +193,9 @@ pub struct SandboxDetails {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SandboxesPatch {
+    /// The revision the rows are at with it ([`crate::watchers::SandboxList`]).
+    #[ts(type = "number")]
+    pub revision: u64,
     pub upserted: Vec<SandboxRow>,
     pub removed: Vec<String>,
 }

@@ -36,6 +36,7 @@ import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
 import { METRICS_EVENT, PANE_SESSIONS_EVENT, PTY_EXIT_EVENT, SANDBOXES_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
 import type { AttachPane } from "../../src/ipc/bindings/AttachPane";
+import type { SandboxList } from "../../src/ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "../../src/ipc/bindings/SandboxesPatch";
 import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
@@ -106,6 +107,8 @@ declare global {
     __NSB_SLOW_STOP__?: number;
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
     __NSB_OVERDUE__?: number;
+    /** The app was relaunched while claude-a3f9c1 stops: the core goes on showing it (activity.rs `seed`); it stops after this many ms. */
+    __NSB_STOPPING_AT_LAUNCH__?: number;
     /** Every state the stub's core sent for a sandbox, in order ("claude-a3f9c1:stopping"). */
     __NSB_ROW_STATES__?: string[];
     /** The claude pane of `ws` works in a folder (folder mode: no clone). */
@@ -611,6 +614,8 @@ function stubSandboxesDrawerWidth(set?: number): number {
 class StubBackend {
   private snap: WorkspaceSnapshot;
   private rows: SandboxRow[];
+  /** The rows' revision (watchers.rs `SandboxList`). */
+  private revision = 1;
   private nextId = 6;
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
@@ -632,7 +637,9 @@ class StubBackend {
     // `vol-idle`: no sandbox is running, yet the Volumes view still lists
     // (the helper serves the volume verbs itself).
     const rows = sandboxes(Date.now());
-    this.rows = screen === "vol-idle" ? rows.map((r): SandboxRow => ({ ...r, state: "stopped" })) : rows;
+    this.rows = window.__NSB_STOPPING_AT_LAUNCH__ ? rows.map((r) => (r.name === "claude-a3f9c1" ? { ...r, state: "stopping" } : r)) : screen === "vol-idle" ? rows.map((r): SandboxRow => ({ ...r, state: "stopped" })) : rows;
+    const left = window.__NSB_STOPPING_AT_LAUNCH__;
+    if (left) setTimeout(() => void this.setRow("claude-a3f9c1", { state: "stopped", exit_code: 0 }), left);
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
     this.pages = new PagesStub(PROJECT, BOOTSTRAP);
@@ -916,7 +923,7 @@ class StubBackend {
     const next = { ...row, overdue: false, ...over };
     this.rows = this.rows.map((r) => (r.name === name ? next : r));
     (window.__NSB_ROW_STATES__ ??= []).push(`${name}:${next.state}`);
-    await emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [next], removed: [] });
+    await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [next], removed: [] });
   }
 
   /**
@@ -956,11 +963,12 @@ class StubBackend {
         this.skills.started(name);
         this.mcp.started(name);
         await this.setRow(name, { state: up ? "restarting" : "starting", exit_code: null });
-        void this.restartPanes(name).then(async () => {
-          const now = this.rows.find((r) => r.name === name)?.state;
-          // Not over a stop asked for meanwhile; codex's boot fails.
-          if (now === "restarting" || now === "starting") await this.setRow(name, { state: name === "codex-7be210" ? "error" : "running", started_at_ms: Date.now() });
-        });
+        // Answers only once it runs again.
+        await this.restartPanes(name);
+        // Not over a stop asked for meanwhile; codex's boot fails.
+        if (["restarting", "starting"].includes(this.rows.find((r) => r.name === name)?.state ?? "")) {
+          await this.setRow(name, { state: name === "codex-7be210" ? "error" : "running", started_at_ms: Date.now() });
+        }
         return null;
       // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
       // running one and waits for it first (`sandbox_stop_and_remove`).
@@ -980,7 +988,7 @@ class StubBackend {
     await this.setRow(name, { state: "removing" });
     await delay(50);
     this.rows = this.rows.filter((r) => r.name !== name);
-    await emit<SandboxesPatch>(SANDBOXES_EVENT, { upserted: [], removed: [name] });
+    await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [], removed: [name] });
     return null;
   }
 
@@ -1060,13 +1068,14 @@ class StubBackend {
       }
       await delay(step);
     }
-    if (p) await this.setRow(p.sandbox, { state: "stopped", exit_code: 137 });
     await this.update((s) => ({
       ...s,
       panes: s.panes.filter((x) => x.id !== id),
       hidden: s.hidden.filter((h) => h !== id),
       focused: s.focused === id ? nextVisible(s, id) : s.focused
     }));
+    // The list after the kill returned says it stopped.
+    if (p) void delay(50).then(() => this.setRow(p.sandbox, { state: "stopped", exit_code: 137 }));
     return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` } satisfies PaneKilled;
   }
 
@@ -1172,7 +1181,7 @@ class StubBackend {
           ? { ...BOOTSTRAP, runtime: { ...BOOTSTRAP.runtime, capabilities: [...BOOTSTRAP.runtime.capabilities, "images"] } }
           : BOOTSTRAP;
       case "sandboxes_list":
-        return this.rows;
+        return { revision: this.revision, rows: this.rows } satisfies SandboxList;
       case "workspace_snapshot":
         return this.snap;
       case "startup_notices":
@@ -1194,6 +1203,8 @@ class StubBackend {
         // A VM that does not stop within the wait is not removed (the bulk
         // delete's partial failure, e2e/bulk.spec.ts).
         if (args.name === "goose-c41d08") {
+          // Its stop was taken: it goes on stopping, and Kill is offered.
+          void this.setRow("goose-c41d08", { state: "stopping", overdue: true });
           throw { code: "Conflict", message: "goose-c41d08 is still stopping, so it was not removed. Try again in a moment." } satisfies ApiError;
         }
         return this.removeRow(String(args.name));

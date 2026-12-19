@@ -87,6 +87,19 @@ pub(crate) fn parse_started_at_ms(s: &str) -> Option<u64> {
     u64::try_from(ts).ok()
 }
 
+/// The stops of `rows`' current runs asked for before this launch, and how
+/// long ago ([`crate::stopped::asked_to_stop`]).
+fn asked_before(root: &std::path::Path, rows: &[SandboxRow]) -> Vec<(String, u64, Duration)> {
+    rows.iter()
+        .filter(|r| !matches!(r.state, SandboxRowState::Stopped | SandboxRowState::Error))
+        .filter_map(|r| {
+            let run = r.started_at_ms?;
+            let (asked, age) = crate::stopped::asked_to_stop(&root.join(&r.name))?;
+            (parse_started_at_ms(&asked) == Some(run)).then(|| (r.name.clone(), run, age))
+        })
+        .collect()
+}
+
 /// Rows sorted by name (the order the UI and [`diff`] rely on).
 pub fn rows_from_infos(infos: &[SandboxInfo]) -> Vec<SandboxRow> {
     let mut rows: Vec<SandboxRow> = infos.iter().map(row_from_info).collect();
@@ -101,6 +114,7 @@ pub fn diff(prev: &[SandboxRow], next: &[SandboxRow]) -> SandboxesPatch {
     let before: BTreeMap<&str, &SandboxRow> = prev.iter().map(|r| (r.name.as_str(), r)).collect();
     let after: BTreeSet<&str> = next.iter().map(|r| r.name.as_str()).collect();
     SandboxesPatch {
+        revision: 0,
         upserted: next
             .iter()
             .filter(|r| before.get(r.name.as_str()) != Some(r))
@@ -124,6 +138,10 @@ struct State {
     activities: Activities,
     /// The rows the frontend has (baseline for [`diff`]).
     prev: Vec<SandboxRow>,
+    /// Goes up with every list and patch handed to the frontend.
+    revision: u64,
+    /// The stops asked for before this launch were looked for.
+    seeded: bool,
     /// Names whose metrics the visible rows want.
     metrics: Vec<String>,
     /// List now instead of waiting out the interval.
@@ -152,13 +170,67 @@ impl State {
         }
     }
 
+    /// Why `what` can't be asked of `name` now ([`Watchers::begin`]).
+    fn check(
+        &mut self,
+        name: &str,
+        what: Activity,
+        alive: bool,
+        run: Option<u64>,
+        now: Instant,
+    ) -> Result<(), ApiError> {
+        self.activities.allow(name, what, alive, now)?;
+        let Some(row) = self.listed.iter().find(|r| r.name == name) else {
+            return Ok(());
+        };
+        let ended = matches!(row.state, SandboxRowState::Stopped | SandboxRowState::Error);
+        // Not by a list the sandbox has left behind (stopped or started since).
+        let current = ended != alive && (run.is_none() || ended || row.started_at_ms == run);
+        match crate::activity::blocked(what, row).filter(|_| current) {
+            Some(why) => Err(ApiError::new(
+                crate::error::ApiErrorCode::Conflict,
+                format!("{why}."),
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// Adopt what `listed` shows now; the change for the frontend.
     fn step(&mut self) -> SandboxesPatch {
         let next = self.shown(Instant::now());
-        let patch = diff(&self.prev, &next);
+        let mut patch = diff(&self.prev, &next);
         self.prev = next;
+        if !patch.is_empty() {
+            self.revision += 1;
+            patch.revision = self.revision;
+        }
         patch
     }
+
+    /// The runtime's list `rows`, begun at `generation`.
+    fn adopt(&mut self, mut rows: Vec<SandboxRow>, generation: u64, now: Instant) {
+        rows.retain(|r| !self.activities.gone(&r.name, generation));
+        if !std::mem::replace(&mut self.seeded, true) {
+            let root = nanosb_host::supervisor::sandboxes_root();
+            for (name, run, age) in asked_before(&root, &rows) {
+                self.activities.seed(&name, run, age, now);
+            }
+        }
+        self.activities.settle(&rows, generation, now);
+        self.listed = rows;
+    }
+}
+
+/// What `sandboxes_list` answers: the rows, and the revision they are. The
+/// answer and the patches take different ways to the frontend: it applies a
+/// patch only over an older revision, and after a list the patches newer
+/// than it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxList {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub rows: Vec<SandboxRow>,
 }
 
 /// Shared watcher state (Tauri-managed). One instance, one thread.
@@ -219,13 +291,16 @@ impl Watchers {
 
     /// `rows` were just listed (the list began at `generation`) for the
     /// frontend (`sandboxes_list`): what it gets, now the patches' baseline.
-    pub fn set_baseline(&self, rows: Vec<SandboxRow>, generation: u64) -> Vec<SandboxRow> {
+    pub fn set_baseline(&self, rows: Vec<SandboxRow>, generation: u64) -> SandboxList {
         let mut s = self.lock();
         let now = Instant::now();
-        s.activities.settle(&rows, generation, now);
-        s.listed = rows;
+        s.adopt(rows, generation, now);
         s.prev = s.shown(now);
-        s.prev.clone()
+        s.revision += 1;
+        SandboxList {
+            revision: s.revision,
+            rows: s.prev.clone(),
+        }
     }
 
     /// `name` as the app shows it, from the last list.
@@ -235,29 +310,65 @@ impl Watchers {
         Some(s.activities.show(row, Instant::now()))
     }
 
-    /// [`Activities::begin`]; the caller then [`Watchers::publish`]es it.
-    pub fn begin(&self, name: &str, what: Activity, alive: bool) -> Result<u64, ApiError> {
+    /// [`Activities::begin`], refused also where the buttons are off in the
+    /// state the last list gave ([`crate::activity::blocked`]); the caller
+    /// then [`Watchers::publish`]es it.
+    pub fn begin(
+        &self,
+        name: &str,
+        what: Activity,
+        alive: bool,
+        run: Option<u64>,
+    ) -> Result<u64, ApiError> {
+        let mut s = self.lock();
+        let now = Instant::now();
+        s.check(name, what, alive, run, now)?;
+        Ok(s.activities.follow(name, what, run, now))
+    }
+
+    /// [`Watchers::begin`]'s refusal, recording nothing.
+    pub fn check(
+        &self,
+        name: &str,
+        what: Activity,
+        alive: bool,
+        run: Option<u64>,
+    ) -> Result<(), ApiError> {
+        self.lock().check(name, what, alive, run, Instant::now())
+    }
+
+    /// [`Activities::allow`].
+    pub fn allow(&self, name: &str, what: Activity, alive: bool) -> Result<(), ApiError> {
         self.lock()
             .activities
-            .begin(name, what, alive, Instant::now())
+            .allow(name, what, alive, Instant::now())
     }
 
     /// [`Activities::stop_sent`].
-    pub fn stop_sent(&self, name: &str, run: Option<u64>) {
-        self.lock().activities.stop_sent(name, run, Instant::now());
+    pub fn stop_sent(&self, name: &str) {
+        self.lock().activities.stop_sent(name, Instant::now());
     }
 
     /// [`Activities::end`]; lists again at once.
-    pub fn end(&self, name: &str, id: u64, took: bool, run: Option<u64>) {
-        self.lock()
-            .activities
-            .end(name, id, took, run, Instant::now());
+    pub fn end(&self, name: &str, id: u64, took: bool) {
+        self.lock().activities.end(name, id, took, Instant::now());
+        self.nudge();
+    }
+
+    /// `name` was removed: its row goes with the next [`Watchers::publish`].
+    pub fn removed(&self, name: &str) {
+        let mut s = self.lock();
+        s.activities.removed(name);
+        s.listed.retain(|r| r.name != name);
+        drop(s);
         self.nudge();
     }
 
     /// [`Activities::follow`].
-    pub fn follow(&self, name: &str, what: Activity) -> u64 {
-        self.lock().activities.follow(name, what, Instant::now())
+    pub fn follow(&self, name: &str, what: Activity, run: Option<u64>) -> u64 {
+        self.lock()
+            .activities
+            .follow(name, what, run, Instant::now())
     }
 
     /// [`Activities::stop_asked_since`].
@@ -282,11 +393,6 @@ impl Watchers {
         }
     }
 
-    /// [`Watchers::publish`] to the app's WebView.
-    pub fn publish_to(&self, app: &AppHandle) {
-        self.publish(&|p| emit(app, SANDBOXES_EVENT, p));
-    }
-
     /// Ask for a poll as soon as possible (after an action).
     pub fn nudge(&self) {
         let mut s = self.lock();
@@ -300,8 +406,7 @@ impl Watchers {
     /// for the frontend.
     pub fn advance(&self, next: Vec<SandboxRow>, generation: u64) -> SandboxesPatch {
         let mut s = self.lock();
-        s.activities.settle(&next, generation, Instant::now());
-        s.listed = next;
+        s.adopt(next, generation, Instant::now());
         s.step()
     }
 
@@ -387,7 +492,7 @@ impl Watchers {
     }
 }
 
-fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
+pub(crate) fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
     if let Err(e) = app.emit(event, payload) {
         eprintln!("nanosb-desktop: failed to emit {event}: {e}");
     }
@@ -460,6 +565,8 @@ fn list_loop(
 
 fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&SandboxesPatch)) {
     let Some(source) = factory() else {
+        // No runtime: what is under way still turns overdue.
+        watchers.publish(emit_patch);
         return;
     };
     let generation = watchers.generation();
@@ -620,6 +727,81 @@ mod tests {
         assert_eq!(w.advance(Vec::new(), 0).removed, vec!["a".to_string()]);
     }
 
+    /// Relaunched during a stop: the run `desktop-stop-requested` names is
+    /// taken up, aged by the file; another run, or a stopped one, is not.
+    #[test]
+    fn a_stop_asked_for_before_the_launch_is_found() {
+        let root = tempfile::tempdir().unwrap();
+        let started = "2026-12-19T10:00:00+00:00";
+        let run = parse_started_at_ms(started);
+        let mut listed = rows(&[
+            ("asked", SandboxState::Running),
+            ("later", SandboxState::Running),
+            ("never", SandboxState::Running),
+            ("over", SandboxState::Stopped),
+        ]);
+        for r in &mut listed {
+            r.started_at_ms = run;
+            std::fs::create_dir_all(root.path().join(&r.name)).unwrap();
+        }
+        for (name, asked) in [
+            ("asked", started),
+            ("later", "2026-12-19T09:00:00+00:00"),
+            ("over", started),
+        ] {
+            let file = root
+                .path()
+                .join(name)
+                .join(crate::stopped::STOP_REQUEST_FILE);
+            std::fs::write(&file, asked).unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(40);
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        let found = asked_before(root.path(), &listed);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0.as_str(), Some(found[0].1)), ("asked", run));
+        assert!((39..60).contains(&found[0].2.as_secs()), "{found:?}");
+    }
+
+    /// With the runtime down there is no list, but a stop still turns
+    /// overdue at the frontend, so Kill is offered.
+    #[test]
+    fn overdue_is_published_while_the_runtime_is_down() {
+        let w = Watchers::default();
+        w.set_baseline(rows(&[("a", SandboxState::Running)]), 0);
+        let now = Instant::now();
+        let Some(long_ago) = now.checked_sub(crate::activity::OVERDUE) else {
+            return; // the host booted a moment ago
+        };
+        {
+            let mut s = w.lock();
+            let id = s.activities.follow("a", Activity::Stop, None, long_ago);
+            s.activities.end("a", id, true, long_ago);
+        }
+        let seen = Mutex::new(Vec::new());
+        list_tick(&w, &|| None, &|p| {
+            seen.lock()
+                .unwrap()
+                .extend(p.upserted.iter().map(|r| (r.state, r.overdue)));
+        });
+        assert_eq!(*seen.lock().unwrap(), [(SandboxRowState::Stopping, true)]);
+    }
+
+    /// Lists and patches carry one rising revision.
+    #[test]
+    fn revisions_rise_with_every_list_and_patch() {
+        let w = Watchers::default();
+        let first = w.set_baseline(rows(&[("a", SandboxState::Running)]), 0);
+        let p = w.advance(rows(&[("a", SandboxState::Stopped)]), w.generation());
+        let second = w.set_baseline(rows(&[("a", SandboxState::Stopped)]), w.generation());
+        assert!(first.revision < p.revision && p.revision < second.revision);
+    }
+
     /// A paused VM reads `running` with `paused: true`; an older helper has
     /// no such field and its row stays running.
     #[test]
@@ -649,16 +831,16 @@ mod tests {
                 .unwrap()
                 .extend(p.upserted.iter().map(|r| r.state));
         };
-        let id = w.begin("a", Activity::Stop, true).unwrap();
+        let id = w.begin("a", Activity::Stop, true, None).unwrap();
         w.publish(&emit);
         assert_eq!(*seen.lock().unwrap(), vec![SandboxRowState::Stopping]);
         assert!(!w.sampled("a"), "no metrics of a stopping sandbox");
         assert_eq!(w.lock().interval(), BUSY_INTERVAL);
-        w.end("a", id, true, None);
+        w.end("a", id, true);
         // The ack: still running, nothing new to tell.
         assert!(w.advance(running.clone(), w.generation()).is_empty());
         let again = w.set_baseline(running.clone(), w.generation());
-        assert_eq!(again[0].state, SandboxRowState::Stopping);
+        assert_eq!(again.rows[0].state, SandboxRowState::Stopping);
         let stopped = rows(&[("a", SandboxState::Stopped)]);
         let p = w.advance(stopped, w.generation());
         assert_eq!(p.upserted[0].state, SandboxRowState::Stopped);
@@ -666,9 +848,9 @@ mod tests {
 
         // Refused: the real state is back without a list.
         w.set_baseline(running, w.generation());
-        let id = w.begin("a", Activity::Stop, true).unwrap();
+        let id = w.begin("a", Activity::Stop, true, None).unwrap();
         w.publish(&emit);
-        w.end("a", id, false, None);
+        w.end("a", id, false);
         w.publish(&emit);
         assert_eq!(seen.lock().unwrap().last(), Some(&SandboxRowState::Running));
     }

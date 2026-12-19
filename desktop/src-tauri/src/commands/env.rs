@@ -506,7 +506,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     }
     // Its row says Restarting from its end to the new sandbox's start; an
     // early return below forgets it.
-    let acting = super::sandboxes::recreating(app, sandbox);
+    let acting = crate::acting::Acting::recreating(app, sandbox);
     if killer.forced() {
         super::app::notify(app, crate::force_stop::forced_notice(sandbox));
     }

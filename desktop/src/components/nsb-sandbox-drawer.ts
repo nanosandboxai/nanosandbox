@@ -105,8 +105,8 @@ function needsCap(action: SandboxAction, capabilities: readonly string[], cap: s
 }
 
 /** `buttons` while `action` is under way: its spinner, the others off and saying why. */
-function during(action: SandboxAction, buttons: ActionButton[], why: string | null): ActionButton[] {
-  return buttons.map((b) => (b.action === action ? { ...b, disabled: why, busy: true } : { ...b, disabled: why }));
+function during(action: SandboxAction, buttons: ActionButton[], why: string | null, overdue: boolean): ActionButton[] {
+  return buttons.map((b) => (b.action === action ? { ...b, disabled: why, busy: true } : b.action === "kill" && overdue ? b : { ...b, disabled: why }));
 }
 
 /**
@@ -132,9 +132,9 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
     case "error":
       return [needsCap("restart", capabilities, "restart"), { action: "remove", label: ACTION_LABEL.remove, disabled: null }];
     case "pausing":
-      return during("pause", [needsCap("pause", capabilities, "pause"), kill], busyReason(row));
+      return during("pause", [needsCap("pause", capabilities, "pause"), kill], busyReason(row), row.overdue);
     case "resuming":
-      return during("resume", [needsCap("resume", capabilities, "pause"), kill], busyReason(row));
+      return during("resume", [needsCap("resume", capabilities, "pause"), kill], busyReason(row), row.overdue);
     case "stopping":
     case "restarting":
       return row.overdue ? [kill] : [];
@@ -540,9 +540,9 @@ export class NsbSandboxDrawer extends LitElement {
       case "env":
         return html`<nsb-drawer-env .sandbox=${row.name}></nsb-drawer-env>`;
       case "skills":
-        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state}></nsb-sandbox-skills>`;
+        return html`<nsb-sandbox-skills variant="drawer" .sandbox=${row.name} .status=${row.state} .acting=${busyReason(row)}></nsb-sandbox-skills>`;
       case "mcp":
-        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state}></nsb-sandbox-mcp>`;
+        return html`<nsb-sandbox-mcp variant="drawer" .sandbox=${row.name} .status=${row.state} .acting=${busyReason(row)}></nsb-sandbox-mcp>`;
     }
   }
 

@@ -55,13 +55,13 @@ impl World {
             .real
             .as_ref()
             .is_some_and(|r| !matches!(r.state, S::Stopped | S::Error));
-        self.acts.begin("web", what, alive, self.now)
+        let run = self.real.as_ref().and_then(|r| r.started_at_ms);
+        self.acts.begin("web", what, alive, run, self.now)
     }
     /// Asked for and acknowledged.
     fn done(&mut self, what: Activity) -> u64 {
         let id = self.begin(what).unwrap();
-        let run = self.real.as_ref().and_then(|r| r.started_at_ms);
-        self.acts.end("web", id, true, run, self.now);
+        self.acts.end("web", id, true, self.now);
         id
     }
     fn wait(&mut self, d: Duration) {
@@ -81,7 +81,7 @@ fn a_stop_shows_stopping_until_the_sandbox_stopped() {
         let mut w = World::new(S::Running);
         let id = w.begin(Activity::Stop).unwrap();
         assert_eq!(w.shown(), STOPPING, "before the request is sent");
-        w.acts.end("web", id, true, Some(1), w.now);
+        w.acts.end("web", id, true, w.now);
         for _ in 0..5 {
             w.wait(Duration::from_secs(1));
             assert_eq!(w.list(), STOPPING, "acknowledged, still running");
@@ -120,7 +120,7 @@ fn a_refused_action_shows_the_real_state_again() {
         let mut w = World::new(S::Running);
         let id = w.begin(what).unwrap();
         assert_ne!(w.shown(), OK, "{what:?}");
-        w.acts.end("web", id, false, Some(1), w.now);
+        w.acts.end("web", id, false, w.now);
         assert_eq!(w.shown(), OK, "{what:?}");
         assert!(!w.acts.awaited(w.now));
     }
@@ -175,7 +175,7 @@ fn a_start_right_after_a_stop_replaces_it() {
     let before = w.acts.generation();
     let id = w
         .acts
-        .begin("web", Activity::Start, false, w.now)
+        .begin("web", Activity::Start, false, Some(1), w.now)
         .expect("it has stopped");
     w.real(S::Stopped, 1);
     assert_eq!(w.shown(), Some((S::Starting, false)));
@@ -186,8 +186,8 @@ fn a_start_right_after_a_stop_replaces_it() {
     assert_eq!(w.shown(), STOPPING);
     assert!(w.acts.stop_asked_since("web", before));
     assert!(!w.acts.stop_asked_since("web", w.acts.generation()));
-    w.acts.end("web", id, false, None, w.now);
-    w.acts.end("web", kill, true, Some(2), w.now);
+    w.acts.end("web", id, false, w.now);
+    w.acts.end("web", kill, true, w.now);
     assert_eq!(w.list(), STOPPING);
     w.real(S::Stopped, 2);
     assert_eq!(w.list(), Some((S::Stopped, false)));
@@ -199,27 +199,37 @@ fn a_start_right_after_a_stop_replaces_it() {
 #[test]
 fn a_remove_stops_then_removes() {
     let mut w = World::new(S::Running);
-    let id = w.begin(Activity::Remove).unwrap();
-    w.acts.stop_sent("web", Some(1), w.now);
+    w.begin(Activity::Remove).unwrap();
+    w.acts.stop_sent("web", w.now);
     assert_eq!(w.list(), STOPPING);
     w.real(S::Stopped, 1);
     assert_eq!(w.list(), Some((S::Removing, false)));
     assert!(w.begin(Activity::Start).is_err(), "not while it is removed");
-    w.acts.end("web", id, true, None, w.now);
-    w.real = None;
-    assert_eq!(w.list(), None);
+    // Removed: nothing is left of it, whatever an older list says, and a new
+    // sandbox of the same name begins clean.
+    let old = w.acts.generation();
+    w.acts.removed("web");
+    assert!(w.acts.gone("web", old));
+    assert!(!w.acts.awaited(w.now));
+    w.real(S::Starting, 2);
+    assert_eq!(w.shown(), Some((S::Starting, false)));
+    assert!(!w.acts.gone("web", w.acts.generation()));
 
     let mut w = World::new(S::Running);
     let id = w.begin(Activity::Remove).unwrap();
-    w.acts.stop_sent("web", Some(1), w.now);
+    w.acts.stop_sent("web", w.now);
     w.wait(OVERDUE);
-    w.acts.end("web", id, false, Some(1), w.now);
+    // No Kill while the remove still runs: it would be refused.
+    assert_eq!(w.list(), STOPPING);
+    assert!(w.begin(Activity::Stop).is_err());
+    w.acts.end("web", id, false, w.now);
     assert_eq!(w.list(), Some((S::Stopping, true)));
+    assert!(w.begin(Activity::Stop).is_ok());
     // A stopped one is only removed; a refusal puts Stopped back.
     let mut w = World::new(S::Stopped);
     let id = w.begin(Activity::Remove).unwrap();
     assert_eq!(w.shown(), Some((S::Removing, false)));
-    w.acts.end("web", id, false, None, w.now);
+    w.acts.end("web", id, false, w.now);
     assert_eq!(w.shown(), Some((S::Stopped, false)));
 }
 
@@ -237,8 +247,8 @@ fn a_restart_shows_restarting_until_it_runs() {
     w.wait(OVERDUE);
     assert_eq!(w.list(), Some((S::Restarting, true)));
     let kill = w.begin(Activity::Stop).unwrap();
-    w.acts.end("web", kill, false, None, w.now);
-    w.acts.end("web", id, true, Some(2), w.now);
+    w.acts.end("web", kill, false, w.now);
+    w.acts.end("web", id, true, w.now);
     assert_eq!(w.list(), OK);
 }
 
@@ -248,14 +258,14 @@ fn a_restart_shows_restarting_until_it_runs() {
 fn a_recreate_goes_from_stopping_to_restarting() {
     let mut w = World::new(S::Running);
     w.done(Activity::Stop);
-    let create = w.acts.follow("web", Activity::Restart, w.now);
+    let create = w.acts.follow("web", Activity::Restart, Some(1), w.now);
     assert_eq!(w.list(), STOPPING);
     w.real(S::Stopped, 1);
     assert_eq!(w.list(), Some((S::Restarting, false)));
     w.real(S::Starting, 2);
     assert_eq!(w.list(), Some((S::Restarting, false)));
     w.real(S::Running, 2);
-    w.acts.end("web", create, true, Some(2), w.now);
+    w.acts.end("web", create, true, w.now);
     assert_eq!(w.list(), OK);
 }
 
@@ -281,4 +291,67 @@ fn pause_and_resume_wait_for_the_list() {
     w.real(S::Paused, 1);
     w.done(Activity::Stop);
     assert_eq!(w.list(), STOPPING);
+}
+
+/// A supervisor that answers neither: Kill is the way out.
+#[test]
+fn an_unanswered_pause_takes_a_kill() {
+    for what in [Activity::Pause, Activity::Resume] {
+        let mut w = World::new(S::Running);
+        w.begin(what).unwrap();
+        assert!(w.begin(Activity::Stop).is_err());
+        w.wait(PAUSE_OVERDUE);
+        assert_eq!(w.list().map(|s| s.1), Some(true), "{what:?}");
+        assert!(w.begin(Activity::Restart).is_err());
+        w.begin(Activity::Stop).unwrap();
+        assert_eq!(w.shown(), STOPPING);
+    }
+}
+
+/// A stop asked for before the app was relaunched: still Stopping, its
+/// grace counted from when it was asked; over once the list says so.
+#[test]
+fn a_stop_from_before_the_launch_goes_on() {
+    for (age, late) in [(3, false), (40, true)] {
+        let mut w = World::new(S::Running);
+        // The test's clock must reach back that far.
+        w.now += Duration::from_secs(60);
+        w.acts.seed("web", 1, Duration::from_secs(age), w.now);
+        assert_eq!(w.list(), Some((S::Stopping, late)));
+        w.real(S::Stopped, 1);
+        assert_eq!(w.list(), Some((S::Stopped, false)));
+    }
+    let mut w = World::new(S::Running);
+    w.acts.seed("web", 1, Duration::ZERO, w.now);
+    w.real(S::Running, 2);
+    assert_eq!(w.list(), OK, "another run");
+}
+
+/// The core refuses what the buttons do not offer: one table for both
+/// (`desktop/src/sandboxes.ts` `blocked`, `desktop/tests/sandbox-states.test.ts`).
+#[test]
+fn typed_commands_follow_the_buttons_rules() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../tests/control-cases.json")).unwrap();
+    assert!(cases.len() > 20);
+    for c in &cases {
+        let state = match c["state"].as_str().unwrap() {
+            "starting" => S::Starting,
+            "running" => S::Running,
+            "paused" => S::Paused,
+            "stopped" => S::Stopped,
+            "error" => S::Error,
+            other => panic!("{other}"),
+        };
+        let what = match c["control"].as_str().unwrap() {
+            "pause" => Activity::Pause,
+            "resume" => Activity::Resume,
+            "restart" => Activity::Restart,
+            "stop" => Activity::Stop,
+            "remove" => Activity::Remove,
+            other => panic!("{other}"),
+        };
+        let why = blocked(what, &row(state, None));
+        assert_eq!(why.as_deref(), c["why"].as_str(), "{c}");
+    }
 }

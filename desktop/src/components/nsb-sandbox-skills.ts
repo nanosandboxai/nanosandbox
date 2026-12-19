@@ -95,6 +95,7 @@ export class NsbSandboxSkills extends LitElement {
     sharedBar: { type: Boolean, attribute: "shared-bar" },
     status: {},
     active: { type: Boolean },
+    acting: { attribute: false },
     view: { state: true },
     skills: { state: true },
     staged: { state: true },
@@ -111,6 +112,8 @@ export class NsbSandboxSkills extends LitElement {
   status = "";
   /** The view holding it shows (false: hidden); shown again, it reads the sandbox again. */
   active = true;
+  /** Why the sandbox can't be restarted or recreated now (the app acts on it), if it can't. */
+  acting: string | null = null;
   /** What the sandbox has (null until read). */
   view: SandboxSkillsView | null = null;
   /** The store's skills (the picker's rows). */
@@ -399,7 +402,7 @@ export class NsbSandboxSkills extends LitElement {
       >
         ${RESTART_BODY}
         <nsb-button slot="actions" data-close="later">Later</nsb-button>
-        <nsb-button slot="actions" variant="filled" data-close="restart">Restart now</nsb-button>
+        <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Restart now</nsb-button>
       </nsb-dialog>`;
     return html`${restart}
       <nsb-dialog
@@ -415,7 +418,7 @@ export class NsbSandboxSkills extends LitElement {
         ${this.failure?.canRecreate === false
           ? html`<nsb-button slot="actions" variant="filled" data-close="close">Close</nsb-button>`
           : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-              <nsb-button slot="actions" variant="filled" data-close="recreate">Recreate</nsb-button>`}
+              <nsb-button slot="actions" variant="filled" data-close="recreate" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Recreate</nsb-button>`}
       </nsb-dialog>`;
   }
 
@@ -444,7 +447,7 @@ export class NsbSandboxSkills extends LitElement {
     return html`${view.restart_pending
         ? html`<div class="bar restart-line" role="status">
             ${barIcon("dot")}<span>${RESTART_TO_LOAD}</span>
-            <nsb-button size="sm" variant="tonal" ?disabled=${this.busy} @click=${() => void this.restart()}>Restart</nsb-button>
+            <nsb-button size="sm" variant="tonal" ?disabled=${this.busy || this.acting !== null} title=${this.acting ?? nothing} @click=${() => void this.restart()}>Restart</nsb-button>
           </div>`
         : nothing}
       ${bar.show && view.supported

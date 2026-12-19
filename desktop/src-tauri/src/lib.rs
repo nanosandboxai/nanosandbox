@@ -3,6 +3,7 @@
 //! Talks to the runtime only through the NDJSON protocol (`nanosb-client`);
 //! never links libkrun (`scripts/check-no-ffi.sh nanosb-desktop`).
 
+pub mod acting;
 pub mod activity;
 pub mod agents;
 pub mod backoff;

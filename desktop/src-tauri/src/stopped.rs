@@ -246,6 +246,19 @@ pub fn mark_requested(dir: &Path) {
     }
 }
 
+/// The run (`started_at`) the sandbox in `dir` was last asked to stop by the
+/// app ([`mark_requested`]), and how long ago.
+pub fn asked_to_stop(dir: &Path) -> Option<(String, Duration)> {
+    let file = dir.join(STOP_REQUEST_FILE);
+    let run = std::fs::read_to_string(&file).ok()?;
+    let age = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .unwrap_or_default();
+    (!run.is_empty()).then_some((run, age))
+}
+
 /// Whether the app asked for the stop that ended `state`'s run: the record
 /// [`mark_requested`] wrote names that run (a later run, started from the
 /// TUI or CLI, is not covered by it).

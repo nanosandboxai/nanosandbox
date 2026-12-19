@@ -304,6 +304,11 @@ export class NsbWsDrawer extends LitElement {
     else notify({ tone: "success", title: `Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}`, detail: skipped, source: "workspace-drawer" });
   }
 
+  /** Why the sandbox can't be restarted or recreated now: the app acts on it. */
+  private acting(): string | null {
+    return this.row ? busyReason(this.row) : null;
+  }
+
   /** Why Upload is off: the runtime can't, or the guest doesn't answer now (paused, stopping, not running). */
   private uploadOff(): string | null {
     return uploadBlocked(this.capabilities) ?? (this.row ? blocked("guest", this.row) : null);
@@ -828,6 +833,7 @@ export class NsbWsDrawer extends LitElement {
 
   private renderSheets(pane: Pane) {
     const s = this.sheet;
+    const acting = this.acting();
     return html`<nsb-sheet
         class="env"
         heading="Environment"
@@ -841,6 +847,7 @@ export class NsbWsDrawer extends LitElement {
                 .sandbox=${pane.sandbox}
                 .env=${this.env}
                 .store=${this.store}
+                .acting=${acting}
                 @nsb-env-changed=${(e: CustomEvent<EnvChangedDetail>) => (this.env = e.detail)}
               ></nsb-panel-env>`
             : html`<p class="note">This sandbox's environment could not be read.</p>`
@@ -868,7 +875,7 @@ export class NsbWsDrawer extends LitElement {
     if (b.state === "restart") {
       return html`<div class="changes restart-line" role="status">
         ${barIcon("dot")}<span class="msg">${RESTART_TO_LOAD}</span>
-        <nsb-button size="sm" variant="tonal" ?disabled=${b.busy || this.applying} @click=${() => void this.restartFor(pane.sandbox)}>Restart</nsb-button>
+        <nsb-button size="sm" variant="tonal" ?disabled=${b.busy || this.applying || this.acting() !== null} title=${this.acting() ?? nothing} @click=${() => void this.restartFor(pane.sandbox)}>Restart</nsb-button>
       </div>`;
     }
     return html`<div class="changes unapplied" role="status">
@@ -888,7 +895,7 @@ export class NsbWsDrawer extends LitElement {
     >
       ${RESTART_BODY}
       <nsb-button slot="actions" data-close="later">Later</nsb-button>
-      <nsb-button slot="actions" variant="filled" data-close="restart">Restart now</nsb-button>
+      <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting() !== null} title=${this.acting() ?? nothing}>Restart now</nsb-button>
     </nsb-dialog>`;
   }
 
@@ -934,8 +941,8 @@ export class NsbWsDrawer extends LitElement {
             ></nsb-sandbox-sessions>`}
         ${createFailed(pane)
           ? nothing
-          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>
-              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
+          : html`<nsb-sandbox-skills class="skills" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-skills>
+              <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
         <section class="files" aria-label="Changed files">
           <nsb-disclosure heading="Changed files" .count=${this.files.length} persist="panel.files">
             <nsb-icon-button slot="actions" label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>

@@ -288,9 +288,16 @@ pub fn resume(pid: i32) -> io::Result<()> {
 /// reason, read from `NtQuerySystemInformation(SystemProcessInformation)`.
 /// A pid with no such process is not suspended.
 pub fn is_suspended(pid: i32) -> io::Result<bool> {
-    if pid <= 0 {
-        return Ok(false);
+    Ok(suspended_among(&[pid])?.contains(&pid))
+}
+
+/// Which of `pids` are suspended ([`is_suspended`]), from one snapshot of
+/// the process table.
+pub fn suspended_among(pids: &[i32]) -> io::Result<Vec<i32>> {
+    if !pids.iter().any(|p| *p > 0) {
+        return Ok(Vec::new());
     }
+    let mut suspended = Vec::new();
     let buf = system_process_information()?;
     let bytes = buf.len() * 8;
     let base = buf.as_ptr() as *const u8;
@@ -309,23 +316,21 @@ pub fn is_suspended(pid: i32) -> io::Result<bool> {
     let mut off = 0usize;
     loop {
         let next = read_u32(off + SPI_NEXT_ENTRY_OFFSET)? as usize;
-        if read_usize(off + SPI_UNIQUE_PROCESS_ID)? == pid as usize {
+        let pid = read_usize(off + SPI_UNIQUE_PROCESS_ID)? as i32;
+        if pid > 0 && pids.contains(&pid) {
             let threads = read_u32(off + SPI_NUMBER_OF_THREADS)? as usize;
-            if threads == 0 {
-                return Ok(false);
-            }
+            let mut all = threads > 0;
             for i in 0..threads {
                 let t = off + SPI_SIZE + i * STI_SIZE;
-                if read_u32(t + STI_THREAD_STATE)? != THREAD_STATE_WAITING
-                    || read_u32(t + STI_WAIT_REASON)? != WAIT_REASON_SUSPENDED
-                {
-                    return Ok(false);
-                }
+                all &= read_u32(t + STI_THREAD_STATE)? == THREAD_STATE_WAITING
+                    && read_u32(t + STI_WAIT_REASON)? == WAIT_REASON_SUSPENDED;
             }
-            return Ok(true);
+            if all {
+                suspended.push(pid);
+            }
         }
         if next == 0 {
-            return Ok(false);
+            return Ok(suspended);
         }
         off += next;
     }

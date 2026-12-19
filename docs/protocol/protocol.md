@@ -490,7 +490,8 @@ depend on the runtime crate.
   after `pause` until `resume` (or a stop) and left out otherwise, also by a
   helper that does not report it; `state` stays `running` meanwhile (there is
   no `paused` state value, so older clients keep decoding `list` and `get`).
-  It is read from the VM process itself (stopped by a signal, or every thread
+  `pause` on a paused sandbox is acknowledged and changes nothing: one
+  `resume` is always enough. `paused` is read from the VM process itself (stopped by a signal, or every thread
   suspended on Windows), not remembered. `config_hash` is the SHA-256
   of the sandbox's effective runtime config (boot env merged back into `env`,
   serialized with sorted keys); `nanosb apply` compares it to decide

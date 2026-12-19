@@ -506,7 +506,7 @@ export class NsbSandboxes extends LitElement {
   }
 
   /** Apply a backend patch to the rows (the shell does the same to its copy). */
-  applyPatch(patch: SandboxesPatch): void {
+  applyPatch(patch: Pick<SandboxesPatch, "upserted" | "removed">): void {
     this.rows = applyPatch(this.rows, patch);
   }
 
@@ -588,13 +588,15 @@ export class NsbSandboxes extends LitElement {
     this.rowEl(held.name)?.focus();
   }
 
-  /** A confirm closed and its opener is gone or off: the row (or the drawer's ×) takes the focus. */
-  private focusAfterConfirm(name: string, drawer: boolean): void {
+  /** A confirm closed and its opener is gone or off: the row (or the drawer's ×) takes the focus; a removed row's, the one now at its place (`at`). */
+  private focusAfterConfirm(name: string, drawer: boolean, at = 0): void {
     setTimeout(() => {
       if (!this.isConnected || this.confirm || (document.activeElement && document.activeElement !== document.body)) return;
       const d = drawer ? this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer") : null;
+      const rows = this.visibleRows;
+      const next = rows.some((r) => r.name === name) ? name : rows[Math.min(Math.max(at, 0), rows.length - 1)]?.name;
       if (d) d.focusClose();
-      else this.rowEl(name)?.focus();
+      else if (next !== undefined) this.rowEl(next)?.focus();
     }, CONFIRM_LEFT_MS);
   }
 
@@ -674,10 +676,11 @@ export class NsbSandboxes extends LitElement {
       stay: true,
       run: async (progress) => {
         progress?.(running ? "Stopping…" : "Removing…");
+        const at = this.visibleRows.findIndex((r) => r.name === name);
         try {
           await this.track(name, "remove", () => sandboxStopAndRemove(name));
         } finally {
-          this.focusAfterConfirm(name, drawer);
+          this.focusAfterConfirm(name, drawer, at);
         }
       }
     };

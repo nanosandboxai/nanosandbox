@@ -767,8 +767,15 @@ fn handle_wait(
     }
 }
 
+/// Pausing a paused VM changes nothing: Windows counts suspends, so a second
+/// one would need a second resume.
 fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
-    control_vm(stream, ctx, process::suspend)
+    control_vm(stream, ctx, |pid| {
+        if process_is_stopped(pid) {
+            return Ok(());
+        }
+        process::suspend(pid)
+    })
 }
 
 fn resume_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
@@ -2260,7 +2267,13 @@ mod tests {
                 ask(Request::Pause { name: None }),
                 Response::Ok { .. }
             ));
-            wait_for(true)
+            let paused = wait_for(true);
+            // Twice: one resume is still enough (Windows counts suspends).
+            assert!(matches!(
+                ask(Request::Pause { name: None }),
+                Response::Ok { .. }
+            ));
+            paused
         };
         let resumed = {
             assert!(matches!(
