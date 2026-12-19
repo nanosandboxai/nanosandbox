@@ -219,7 +219,7 @@ impl Proc {
             }
         }
 
-        let ids = identity::for_exec(req.workload_user, req.agent_identity);
+        let ids = identity::for_request(req.workload_user, req.agent_identity)?;
         // The PTY and the pipes belong to the user too, so the command can
         // open them again (`/dev/stdout`, `$(tty)`). Held until the spawn.
         let fs_ids = FsIds::enter(ids)?;

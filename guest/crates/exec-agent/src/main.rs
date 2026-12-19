@@ -18,6 +18,8 @@ mod boot;
 mod conn_limit;
 mod docker;
 mod fs;
+#[cfg(target_os = "linux")]
+mod home;
 mod identity;
 mod peer;
 mod process;
@@ -30,6 +32,8 @@ mod vsock;
 mod wire;
 mod workspace;
 
+#[cfg(all(test, target_os = "linux"))]
+mod mount_tests;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +64,12 @@ fn main() {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
     }
+}
+
+/// What the walk to a path replaced (`exec_agent::tree`), for the console log.
+#[cfg(target_os = "linux")]
+fn log_replaced(what: &str) {
+    diag(&format!("exec-agent: {what}"));
 }
 
 /// Write a diagnostic line straight to fd 2 (unbuffered, bypasses stdio).
@@ -156,51 +166,6 @@ struct MountPlan {
     readonly: bool,
 }
 
-/// Who owns the directories created in the workload user's home to mount on
-/// (see `exec_agent::mount_dirs`).
-struct HomeOwner {
-    home: std::path::PathBuf,
-    uid: u32,
-    gid: u32,
-    /// The home, working and mount directories the image does not ship: this
-    /// sandbox made them, on this boot or an earlier one.
-    ours: Vec<std::path::PathBuf>,
-}
-
-impl HomeOwner {
-    /// Take the home itself when this sandbox made it (a rootfs patch that
-    /// writes into it creates it as root).
-    fn take_home(&self) -> std::io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let root_owned =
-            std::fs::symlink_metadata(&self.home).is_ok_and(|m| m.is_dir() && m.uid() == 0);
-        if root_owned && self.ours.contains(&self.home) {
-            std::os::unix::fs::lchown(&self.home, Some(self.uid), Some(self.gid))?;
-        }
-        Ok(())
-    }
-
-    /// Create `dir` when it lies in the home; a no-op anywhere else.
-    fn create(&self, dir: &std::path::Path) -> std::io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let home_dev = std::fs::metadata(&self.home).map(|m| m.dev()).ok();
-        exec_agent::mount_dirs::create_in_home(
-            &self.home,
-            dir,
-            &self.ours,
-            &mut |p, created| {
-                let m = std::fs::symlink_metadata(p)?;
-                // An existing one: only if it is still root's, and not the
-                // root of a share mounted there already.
-                if created || (m.uid() == 0 && Some(m.dev()) == home_dev) {
-                    std::os::unix::fs::lchown(p, Some(self.uid), Some(self.gid))?;
-                }
-                Ok(())
-            },
-        )
-    }
-}
-
 /// The guest device of a `disk` mount: its `source` when that is a guest
 /// device path, else the virtio-blk disk whose serial is its `tag` (the
 /// host's block id; device letters follow the attach order).
@@ -215,25 +180,31 @@ fn disk_source(plan: &MountPlan) -> Result<String, String> {
     }
 }
 
-fn apply_one_mount(plan: &MountPlan, owner: Option<&HomeOwner>) -> Result<(), String> {
-    let create_dirs = |dir: &std::path::Path| {
-        if let Some(Err(e)) = owner.map(|o| o.create(dir)) {
-            diag(&format!("exec-agent: create {}: {e}", dir.display()));
-        }
-        let _ = std::fs::create_dir_all(dir);
+/// Mount one entry of the plan. Its target is walked as `home::Prep` does, so
+/// no link the workload user left there moves the mount somewhere else, and
+/// the mount itself goes onto the entry that walk found.
+#[cfg(target_os = "linux")]
+fn apply_one_mount(plan: &MountPlan, prep: &home::Prep) -> Result<(), String> {
+    use exec_agent::tree::{open_at, proc_path, InTheWay, Want};
+    use std::os::unix::ffi::OsStrExt;
+    let path_c = |p: std::path::PathBuf| {
+        std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string())
     };
-    if plan.kind == "file" {
-        // A file is bind-mounted over a file: create an empty one to cover.
-        if let Some(parent) = std::path::Path::new(&plan.target).parent() {
-            create_dirs(parent);
-        }
-        if std::fs::symlink_metadata(&plan.target).is_err() {
-            let _ = std::fs::File::create(&plan.target);
-        }
+    // A file is bind-mounted over a file: an empty one is created to cover.
+    let want = if plan.kind == "file" {
+        Want::File
     } else {
-        create_dirs(std::path::Path::new(&plan.target));
-    }
-    let target = std::ffi::CString::new(plan.target.clone()).map_err(|e| e.to_string())?;
+        Want::Dir
+    };
+    let found = prep
+        .make(
+            std::path::Path::new(&plan.target),
+            want,
+            InTheWay::Replace,
+        )
+        .map_err(|e| format!("prepare the target: {e}"))?;
+    let (dir, name) = found.at.as_ref().ok_or("the target is the root")?;
+    let target = path_c(found.proc_path())?;
     let mut flags: libc::c_ulong = 0;
     for opt in &plan.options {
         match opt.as_str() {
@@ -272,6 +243,17 @@ fn apply_one_mount(plan: &MountPlan, owner: Option<&HomeOwner>) -> Result<(), St
         "tmpfs" => plan.options.join(","),
         _ => String::new(),
     };
+    // Held until the mount: the file itself, wherever its name leads by now.
+    let mut _source_fd = None;
+    let source = if plan.kind == "file" {
+        let fd = open_bind_source(std::path::Path::new(&source))
+            .map_err(|e| format!("{source}: {e}"))?;
+        let p = proc_path(&fd).to_string_lossy().into_owned();
+        _source_fd = Some(fd);
+        p
+    } else {
+        source
+    };
     let c_source = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
     let c_fstype = std::ffi::CString::new(fstype).map_err(|e| e.to_string())?;
     let c_data = std::ffi::CString::new(data).map_err(|e| e.to_string())?;
@@ -287,6 +269,9 @@ fn apply_one_mount(plan: &MountPlan, owner: Option<&HomeOwner>) -> Result<(), St
     if rc != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    // Opened again by name, the entry is what was mounted.
+    let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
+    let target = path_c(proc_path(&mounted))?;
     // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
     if extra & libc::MS_BIND != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
         let rc = unsafe {
@@ -315,13 +300,32 @@ fn apply_one_mount(plan: &MountPlan, owner: Option<&HomeOwner>) -> Result<(), St
     Ok(())
 }
 
+/// The file to bind for a single-file mount, out of its folder's share. The
+/// share is writable in the guest, so a link there must not lead out of it.
+#[cfg(target_os = "linux")]
+fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use exec_agent::tree::{open_dir, stat};
+    use std::os::unix::fs::OpenOptionsExt;
+    let share = stat(&open_dir(path.parent().unwrap_or(path))?)?.st_dev;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(path)?;
+    let fd = std::os::fd::OwnedFd::from(file);
+    if stat(&fd)?.st_dev != share {
+        return Err(std::io::Error::other("the file is a link out of its share"));
+    }
+    Ok(fd)
+}
+
 /// Apply the startup config (rlimits, hostname, mounts) and return the
 /// Docker config to bootstrap, if Docker is enabled. The caller starts the
 /// bootstrap ([`start_docker`]) in the process that keeps serving the exec
 /// channel: `exec-agent boot` forks before it, so a thread spawned here
-/// would not survive in the serving child. `owner` gets the directories
-/// created in its home for the mounts.
-fn apply_startup_config(owner: Option<&HomeOwner>) -> Option<runtime_config::DockerConfig> {
+/// would not survive in the serving child. `prep` makes the directories the
+/// mounts need.
+#[cfg(target_os = "linux")]
+fn apply_startup_config(prep: &home::Prep) -> Option<runtime_config::DockerConfig> {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -357,7 +361,7 @@ fn apply_startup_config(owner: Option<&HomeOwner>) -> Option<runtime_config::Doc
                     if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
                         continue;
                     }
-                    if let Err(e) = apply_one_mount(plan, owner) {
+                    if let Err(e) = apply_one_mount(plan, prep) {
                         diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
                     }
                 }
@@ -411,7 +415,9 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    start_docker(apply_startup_config(None));
+    let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, log_replaced)
+        .map_err(|e| format!("open /: {e}"))?;
+    start_docker(apply_startup_config(&home::Prep { tree, owner: None }));
     serve_forever(port)
 }
 

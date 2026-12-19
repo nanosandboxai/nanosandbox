@@ -234,6 +234,7 @@ pub fn prepare_agent_spawn(
             host_path: agent_dir.to_string_lossy().to_string(),
             target: "/agent".to_string(),
             readonly: false,
+            give: false,
         });
         interactive_exec = Some((program, args));
     }

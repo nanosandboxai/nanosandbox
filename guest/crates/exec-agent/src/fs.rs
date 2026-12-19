@@ -23,7 +23,7 @@ pub fn handle_fs(
     use std::path::Path;
 
     // Files are the workload user's when the channel serves as that user.
-    let _ids = FsIds::enter(identity::for_fs())?;
+    let _ids = FsIds::enter(identity::for_request(false, false)?)?;
     match req {
         FsRequest::FsRead {
             path,

@@ -279,6 +279,9 @@ fn plan(
         "target": target,
         "kind": kind,
         "readonly": readonly,
+        // Every share: Windows has no POSIX owner for the host's files, so
+        // the guest sees them as root's until they are given to the user.
+        "give": matches!(kind, "virtiofs" | "file"),
         "options": m.map(|m| m.options.clone()).unwrap_or_default(),
     });
     if let Some(t) = tag {
@@ -448,6 +451,7 @@ fn workspace_mounts(
                 host_path: ws.dir.to_string_lossy().into_owned(),
                 target: WS_GUEST_DIR.into(),
                 readonly: false,
+                give: false,
             });
         }
         None => {
@@ -459,6 +463,7 @@ fn workspace_mounts(
                         host_path: p.path.to_string_lossy().into_owned(),
                         target: p.mount_point.clone(),
                         readonly: false,
+                        give: false,
                     },
                 );
             }
@@ -801,6 +806,7 @@ impl WhpRuntime {
                 host_path: hot.to_string_lossy().into_owned(),
                 target: HOT_GUEST_DIR.into(),
                 readonly: false,
+                give: false,
             });
         }
         let layout = mount_layout(&config.mounts, &extra_mounts)?;
@@ -1408,12 +1414,14 @@ mod tests {
                 host_path: tmp.path().display().to_string(),
                 target: "/agent".into(),
                 readonly: false,
+                give: false,
             },
             ExtraMount {
                 tag: "workspace".into(),
                 host_path: dir.display().to_string(),
                 target: "/workspace".into(),
                 readonly: false,
+                give: false,
             },
         ];
         let l = mount_layout(&mounts, &extra).unwrap();
@@ -1428,6 +1436,10 @@ mod tests {
         assert_eq!(p[0]["tag"], "mount0");
         assert_eq!(p[0]["target"], "/data");
         assert_eq!(p[0]["readonly"], true);
+        for e in p.iter() {
+            let share = e["kind"] == "virtiofs" || e["kind"] == "file";
+            assert_eq!(e["give"], share, "{e}");
+        }
         assert_eq!(p[1]["kind"], "virtiofs");
         assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
         assert_eq!(p[2]["kind"], "file");
@@ -1505,6 +1517,7 @@ mod tests {
             host_path: tmp.path().to_string_lossy().into_owned(),
             target: target.into(),
             readonly: false,
+            give: false,
         };
         let planned = vec![
             em("agent", "/agent"),
@@ -1542,6 +1555,7 @@ mod tests {
             host_path: r"C:\s\agent".into(),
             target: "/agent".into(),
             readonly: false,
+            give: false,
         };
         assert_eq!(
             WhpRuntime::agent_host_path(

@@ -1475,6 +1475,7 @@ mod cli {
                 host_path: agent_dir.to_string_lossy().to_string(),
                 target: "/agent".to_string(),
                 readonly: false,
+                give: false,
             });
             config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
             config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);

@@ -294,15 +294,33 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   supervisor puts the agent of the runtime it belongs to into
   `<sandbox_dir>/agent/exec-agent`: an identical copy is left alone, another
   one is replaced by rename, and never while the sandbox's VM runs. A sandbox
-  made by an earlier version therefore starts after an update. With no agent
-  installed for the runtime the sandbox keeps its copy and the supervisor logs a
+  made by an earlier version therefore starts after an update. A supervisor
+  reads the agent once, when it starts: a restart in place keeps that one, also
+  when an update has replaced the installed file. When the runtime's agent is
+  missing or unreadable, the sandbox keeps its copy and the supervisor logs a
   warning. A node needs `exec-agent` where `nanosb supervise` already looks for
   it; nothing else changes for the node agent or the shim.
-- **Mount directories in the home.** A disk root creates the missing
-  directories of a mount target inside the spec `user`'s home (and those of the
-  `workdir`) as that user. A directory the image ships keeps its owner, and a
-  symlink in the home is not followed. Files a root session left in a writable
-  share are given to the user on the next boot.
+- **The user's home on a disk root.** Every boot prepares the root as guest
+  root. Inside the spec `user`'s home, the directories it creates for mounts and
+  the `workdir`, and what rootfs patches create, belong to that user; what the
+  image ships keeps its owner. A symlink on the way to a mount, the home, the
+  `workdir` or a patch is followed only where the user cannot have made it (in a
+  folder only root can write, or the same link is in the image). Any other link
+  is removed, and a file in the way is renamed to `<name>.nanosb-moved-<n>`, with
+  a line in the console log, so neither keeps the sandbox from starting.
+- **Owners in shares.** On macOS and Linux, files that root left in the
+  sandbox's own `state/` folders are given to the user at boot; the supervisor
+  marks those shares (`ExtraMount.give`). A project or any other mounted folder
+  is never walked or changed. On Windows every writable share is walked, because
+  the host's files appear as root's in the guest: the boot costs at least one
+  request to the share per file and folder. (On a Mac a project of 300,000 files
+  took 19 s; Windows is not measured.) A file added on the host while the sandbox
+  runs appears as root's until the next boot.
+- **Sandboxes from builds between v0.3.0 and v0.4.0.** Their agents ran as root
+  with `HOME=/root`. What an agent kept there (on the sandbox's own disk) is not
+  moved to the user's home, and files it created in a mounted project may stay
+  root's inside the guest: recreate such a sandbox, or copy the data with a root
+  session.
 - **Exec channel v2** (epic #288). The agent serves connections concurrently
   (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
   framing, exact bytes, and persistent sessions that survive a disconnect. The
@@ -313,9 +331,9 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   side.
 - **Identity of exec and file verbs.** With a spec `user`, no `command` and no
   Docker, they run as that user with its home; beside a `command`, with Docker,
-  or without a `user` they run as root. This is v0.3.0's behaviour. (The disk
-  root's agent is always root and drops per request; before it did, builds
-  between v0.3.0 and v0.4.0 ran all of them as root.) An exec request may set
+  or without a `user` they run as root. That is what v0.3.0 did without Docker.
+  The guest agent of a disk root is always root and drops per request. A command
+  without a `cwd` starts in the `workdir` as it is mounted. An exec request may set
   `workload_user: true` to run as the workload user (the uid/gid in
   `/.nanosb_user.json`) in every sandbox that has one: the TUI's and the
   desktop's agent terminals do. It is also an optional field of the wire

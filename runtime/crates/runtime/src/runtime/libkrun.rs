@@ -253,6 +253,7 @@ fn disk_mounts_plan(extra_mounts: &[ExtraMount], mount_specs: &[Mount]) -> serde
                 "tag": em.tag,
                 "options": [],
                 "readonly": em.readonly,
+                "give": em.give,
             })
         })
         .collect();
@@ -466,7 +467,7 @@ fn apply_rootfs_patches(
     rootfs: &Path,
     patches: &[RootfsPatchConfig],
 ) -> std::result::Result<(), String> {
-    runtime_config::patch::apply(rootfs, patches, false)
+    runtime_config::patch::apply(rootfs, patches)
 }
 
 /// Materialize named scripts at `<rootfs>/.nanosb/scripts/<name>` (mode 0755).
@@ -3559,6 +3560,7 @@ mod tests {
             host_path: host.to_string(),
             target: format!("/{tag}"),
             readonly: false,
+            give: false,
         };
         assert_eq!(boot_env_file_host_path(&[mount("data", "/d")]), None);
         assert_eq!(
@@ -3595,6 +3597,7 @@ mod tests {
             host_path: "/tmp/a".to_string(),
             target: "/agent".to_string(),
             readonly: false,
+            give: false,
         };
 
         // Next mode with the agent mount: the env file carries it; kept.

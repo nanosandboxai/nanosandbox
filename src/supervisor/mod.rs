@@ -44,6 +44,7 @@ pub mod transport;
 pub mod vm_log;
 pub mod volumes;
 
+use nanosb_host::deploy::RuntimeAgent;
 use nanosb_host::supervisor::boot::{self, BootRecorder};
 pub use nanosb_host::supervisor::client;
 pub use nanosb_host::supervisor::{
@@ -417,12 +418,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `Option` lets the owner `take()` the sandbox out for the consuming
     // `destroy()` while the handle stays shared.
     let sandbox: Arc<Mutex<Option<RuntimeSandbox>>> = Arc::new(Mutex::new(None));
+    let agent = RuntimeAgent::load();
     // Boot phases go to state.json while `Starting` (see `nanosb_host::supervisor::boot`).
     let recorder = boot_recorder(&sandbox_dir, &state);
     let booted = match first_boot(
         &rt,
         &sandbox,
         &sandbox_dir,
+        &agent,
         config.clone(),
         extra_mounts.clone(),
         boot_progress_fn(&recorder),
@@ -699,74 +702,80 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
-            let outcome = match boot_existing(&rt, &sandbox, &sandbox_dir, extra_mounts.clone()) {
-                Ok(booted) => {
-                    *stdin_writer.lock().unwrap() = booted.stdin_writer;
-                    vm_threads = vec![
-                        spawn_output_reader(
-                            booted.stdout_read,
-                            running.clone(),
-                            scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
-                            logs_dir.clone(),
-                            subscribers.clone(),
-                            nanosb_protocol::LogSource::Stdout,
-                        ),
-                        spawn_output_reader(
-                            booted.stderr_read,
-                            running.clone(),
-                            scrollback.clone(),
-                            log_file.clone(),
-                            current_log_size.clone(),
-                            logs_dir.clone(),
-                            subscribers.clone(),
-                            nanosb_protocol::LogSource::Stderr,
-                        ),
-                    ];
-                    // A VM that exits here is seen by the loop below, and so
-                    // is a stop asked for meanwhile.
-                    let guest = wait_for_guest_exec(
-                        &config,
-                        &sandbox_dir,
-                        guest_wait(),
-                        &|| vm_has_exited(&sandbox),
-                        &|| {
-                            stop_requested.load(Ordering::SeqCst)
-                                || STOP_SIGNAL.load(Ordering::SeqCst)
-                        },
-                    );
-                    let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-                    write_state(
-                        &sandbox_dir,
-                        &SupervisorState {
-                            sandbox_name: args.sandbox_name.clone(),
-                            state: SandboxState::Running,
-                            pid: booted.vm_pid,
-                            exit_code: None,
-                            started_at: started_at.clone(),
-                            config_hash: config_hash.clone(),
-                            exited_at_ms: None,
-                            supervisor_pid,
-                            supervisor_created: supervisor_pid
-                                .and(crate::supervisor::own_creation_stamp()),
-                            boot: None,
-                            failure: None,
-                            exec_ready,
-                        },
-                    );
-                    deadline = deadline_for(args.timeout_secs);
-                    restart_failed = false;
-                    Ok(())
-                }
-                Err(e) => {
-                    error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
-                    write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
-                    restart_failed = true;
-                    restart_failed_at = Instant::now();
-                    Err(e)
-                }
-            };
+            let outcome =
+                match boot_existing(&rt, &sandbox, &sandbox_dir, &agent, extra_mounts.clone()) {
+                    Ok(booted) => {
+                        *stdin_writer.lock().unwrap() = booted.stdin_writer;
+                        vm_threads = vec![
+                            spawn_output_reader(
+                                booted.stdout_read,
+                                running.clone(),
+                                scrollback.clone(),
+                                log_file.clone(),
+                                current_log_size.clone(),
+                                logs_dir.clone(),
+                                subscribers.clone(),
+                                nanosb_protocol::LogSource::Stdout,
+                            ),
+                            spawn_output_reader(
+                                booted.stderr_read,
+                                running.clone(),
+                                scrollback.clone(),
+                                log_file.clone(),
+                                current_log_size.clone(),
+                                logs_dir.clone(),
+                                subscribers.clone(),
+                                nanosb_protocol::LogSource::Stderr,
+                            ),
+                        ];
+                        // A VM that exits here is seen by the loop below, and so
+                        // is a stop asked for meanwhile.
+                        let guest = wait_for_guest_exec(
+                            &config,
+                            &sandbox_dir,
+                            guest_wait(),
+                            &|| vm_has_exited(&sandbox),
+                            &|| {
+                                stop_requested.load(Ordering::SeqCst)
+                                    || STOP_SIGNAL.load(Ordering::SeqCst)
+                            },
+                        );
+                        let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+                        write_state(
+                            &sandbox_dir,
+                            &SupervisorState {
+                                sandbox_name: args.sandbox_name.clone(),
+                                state: SandboxState::Running,
+                                pid: booted.vm_pid,
+                                exit_code: None,
+                                started_at: started_at.clone(),
+                                config_hash: config_hash.clone(),
+                                exited_at_ms: None,
+                                supervisor_pid,
+                                supervisor_created: supervisor_pid
+                                    .and(crate::supervisor::own_creation_stamp()),
+                                boot: None,
+                                failure: None,
+                                exec_ready,
+                            },
+                        );
+                        deadline = deadline_for(args.timeout_secs);
+                        restart_failed = false;
+                        Ok(())
+                    }
+                    Err(e) => {
+                        error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
+                        write_error_state(
+                            &sandbox_dir,
+                            &args.sandbox_name,
+                            &started_at,
+                            &config_hash,
+                        );
+                        restart_failed = true;
+                        restart_failed_at = Instant::now();
+                        Err(e)
+                    }
+                };
             if let Some(tx) = restart_reply.lock().unwrap().take() {
                 let _ = tx.send(outcome);
             }
@@ -1333,6 +1342,7 @@ fn first_boot(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
+    agent: &RuntimeAgent,
     config: runtime::config::SandboxConfig,
     extra_mounts: Vec<ExtraMount>,
     on_boot: runtime::BootProgressFn,
@@ -1341,13 +1351,14 @@ fn first_boot(
         .block_on(RuntimeSandbox::create_with_boot_progress(config, on_boot))
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
-    boot_existing(rt, sandbox, sandbox_dir, extra_mounts)
+    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts)
 }
 
 fn boot_existing(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
+    agent: &RuntimeAgent,
     mut extra_mounts: Vec<ExtraMount>,
 ) -> std::result::Result<BootedVm, String> {
     // Every boot goes through here, whatever started it.
@@ -1355,13 +1366,15 @@ fn boot_existing(
         sandbox_dir,
         &mut extra_mounts,
         vm_is_running(sandbox),
+        agent,
     ) {
-        Ok(nanosb_host::deploy::AgentRefresh::KeptNoSource) => {
-            warn!("no guest agent is installed for this runtime; the sandbox keeps the one it has")
+        Ok(nanosb_host::deploy::AgentRefresh::Kept(why)) => {
+            warn!("this runtime's guest agent cannot be used ({why}); the sandbox keeps its copy")
         }
         Ok(_) => {}
         Err(e) => return Err(format!("guest agent: {e}")),
     }
+    nanosb_host::deploy::mark_state_shares(sandbox_dir, &mut extra_mounts);
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
     {

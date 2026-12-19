@@ -7,40 +7,42 @@
 
 use std::sync::OnceLock;
 
-use exec_agent::workload_user::{parse_workload_user, runs_as_workload, WORKLOAD_USER_FILE};
+use exec_agent::workload_user::{recorded_user, runs_as_workload, WORKLOAD_USER_FILE};
 
 /// The workload user's `(uid, gid)`.
 pub type Ids = (u32, u32);
 
-static DEFAULT: OnceLock<Ids> = OnceLock::new();
+/// What `boot` set up: the workload user, and whether requests run as that
+/// user unless they ask otherwise. Unset on a directory root.
+static CHANNEL: OnceLock<(Option<Ids>, bool)> = OnceLock::new();
 
-/// Serve as the workload user `ids` unless a request asks otherwise (see
-/// `workload_user::serves_as_workload`). Called once, before serving.
+/// Serve a sandbox whose workload user is `user`; `by_default` is
+/// `workload_user::serves_as_workload`. Called once, before serving.
 #[cfg(target_os = "linux")]
-pub fn serve_as(ids: Ids) {
-    let _ = DEFAULT.set(ids);
+pub fn configure(user: Option<Ids>, by_default: bool) {
+    let _ = CHANNEL.set((user, by_default));
 }
 
-/// The ids an exec request runs with; `None` is the agent's own identity.
-pub fn for_exec(workload_user: bool, agent_identity: bool) -> Option<Ids> {
-    let default = DEFAULT.get().copied();
-    if !runs_as_workload(default.is_some(), workload_user, agent_identity)
+/// The ids a request runs with; `None` is the agent's own identity. A
+/// configured workload user that cannot be told is an error: the request must
+/// not run as root instead.
+pub fn for_request(workload_user: bool, agent_identity: bool) -> Result<Option<Ids>, String> {
+    let channel = CHANNEL.get().copied();
+    let by_default = channel.is_some_and(|(user, by_default)| by_default && user.is_some());
+    if !runs_as_workload(by_default, workload_user, agent_identity)
         || unsafe { libc::geteuid() } != 0
     {
         // An agent that is not root is the workload user already.
-        return None;
+        return Ok(None);
     }
-    default.or_else(|| {
-        // None recorded: no workload user is configured, the workload is root.
-        std::fs::read_to_string(WORKLOAD_USER_FILE)
-            .ok()
-            .and_then(|body| parse_workload_user(&body))
-    })
-}
-
-/// The ids a file operation runs with.
-pub fn for_fs() -> Option<Ids> {
-    for_exec(false, false)
+    match channel {
+        Some((user, _)) => Ok(user),
+        // A directory root: the host wrote the ids, and the init was told so.
+        None => recorded_user(
+            std::fs::read_to_string(WORKLOAD_USER_FILE),
+            std::env::var("KRUN_CONFIG").is_ok_and(|f| f == WORKLOAD_USER_FILE),
+        ),
+    }
 }
 
 /// While it lives, this thread touches files as the given user: what it
@@ -117,13 +119,12 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
-    /// As root (the guest tests): a file made meanwhile is the user's, a
-    /// root-only file is refused, another thread is untouched, and the
-    /// thread is root again afterwards.
+    /// A file made meanwhile is the user's, a root-only file is refused,
+    /// another thread is untouched, and the thread is root again afterwards.
+    /// Needs root: CI and `scripts/guest-test.sh` run it as root.
     #[test]
     fn file_operations_run_as_the_user_on_this_thread_only() {
-        if unsafe { libc::geteuid() } != 0 {
-            assert!(for_exec(true, false).is_none());
+        if !exec_agent::root_test("file_operations_run_as_the_user_on_this_thread_only") {
             return;
         }
         let d = std::env::temp_dir().join(format!("nsb-fsids-{}", std::process::id()));

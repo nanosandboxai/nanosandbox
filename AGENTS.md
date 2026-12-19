@@ -130,7 +130,8 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
 
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
 # so run from its own directory). Needs both musl targets via rustup.
-(cd guest/crates/exec-agent && cargo test)   # lib, bin and doc tests
+(cd guest/crates/exec-agent && cargo test)   # lib, bin and doc tests; tests that need root say SKIPPED
+# (run by scripts/guest-test.sh, by CI's root step and by unix_disk_live)
 (cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
   cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
 
@@ -527,7 +528,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
 | Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
-| Who runs in the guest (exec, terminals and file verbs per sandbox; the wire `ExecRequest.workload_user`; owners of mount directories in the home) and the guest agent each boot gets | `guest/crates/exec-agent/src/{identity,workload_user,mount_dirs,boot}.rs`, `src/supervisor/proto.rs` (`exec_identity`), `crates/host/src/deploy.rs` (`refresh_exec_agent`, called by `src/supervisor/mod.rs` `boot_existing`), live `crates/client/tests/unix_disk_live.rs`, `docs/runtime-capability-contract.md` §3.3 |
+| Who runs in the guest (exec, terminals and file verbs per sandbox; the wire `ExecRequest.workload_user`; owners of mount directories in the home) and the guest agent each boot gets | `guest/crates/exec-agent/src/{identity,workload_user,home,tree,patches,boot}.rs`, `src/supervisor/proto.rs` (`exec_identity`), `crates/host/src/deploy.rs` (`refresh_exec_agent`, `mark_state_shares`, called by `src/supervisor/mod.rs` `boot_existing`), live `crates/client/tests/unix_disk_live.rs`, `docs/runtime-capability-contract.md` §3.3 |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `crates/host/src/agent/spawn.rs` (`NANOSB_BINARY_PATH`), `runtime/crates/runtime-config/src/firmware.rs` (`NANOSB_HOME` → the `libkrunfw` folder; `NANOSB_RUNTIME_DIR` → one installation's own `bin/gvproxy`, `libs/`, `guest-bin/`, also read by `runtime/crates/runtime/src/{firmware.rs,runtime/gvproxy.rs,runtime/libkrun.rs}` and `crates/host/src/deploy.rs`; resolved for the checks by `crates/host/src/doctor.rs` (`Search::from_env`), which `desktop/src-tauri/src/preflight.rs` and `nanosb doctor` share), `crates/host/src/installations.rs` (CLI + desktop installations sharing `$NANOSB_HOME`, `SHARED_DATA_MIN_VERSION`, reported by `nanosb doctor`), `src/supervisor/mod.rs` (`NANOSB_GUEST_WAIT_SECS`), `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `desktop/src-tauri/src/updater.rs` (`NANOSB_UPDATE_URL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
