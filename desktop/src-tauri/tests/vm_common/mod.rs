@@ -142,9 +142,19 @@ pub fn type_and_expect(name: &str, line: &str, marker: &str, when: &str) -> Stri
 
     let (tx, rx) = mpsc::channel::<String>();
     std::thread::spawn(move || {
-        while let Ok(Some(event)) = reader.next() {
-            if let nanosb_protocol::GuestEvent::Stdout { data } = event {
-                if tx.send(data).is_err() {
+        // Anything but output goes to the test's log: it says why a session
+        // ended early.
+        loop {
+            match reader.next() {
+                Ok(Some(nanosb_protocol::GuestEvent::Stdout { data })) => {
+                    if tx.send(data).is_err() {
+                        break;
+                    }
+                }
+                Ok(Some(other)) => eprintln!("terminal event: {other:?}"),
+                Ok(None) => break,
+                Err(e) => {
+                    eprintln!("terminal ended: {e:?}");
                     break;
                 }
             }
