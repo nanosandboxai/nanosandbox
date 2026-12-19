@@ -289,6 +289,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   whatever the clock did. The field is optional and additive: older files read
   as absent, it is omitted when unreadable, and the node agent and the shim,
   which read `state.json` only through `nanosb supervise`, need no change.
+- **Mount directories in the home.** A disk root creates the missing
+  directories of a mount target inside the spec `user`'s home (and those of the
+  `workdir`) as that user. A directory the image ships keeps its owner, and a
+  symlink in the home is not followed. Files a root session left in a writable
+  share are given to the user on the next boot.
 - **Exec channel v2** (epic #288). The agent serves connections concurrently
   (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
   framing, exact bytes, and persistent sessions that survive a disconnect. The
@@ -297,11 +302,16 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   node agent and the shim reach the guest only through `nanosb supervise`'s
   `ExecClient`, so they get the same negotiation with no change on their
   side.
-- A resident agent runs as root (the init starts it before the drop to the spec
-  `user`). An exec request may set `workload_user: true` to run that session as
-  the workload user instead (the uid/gid in `/.nanosb_user.json`); it is a no-op
-  when the agent is not root or no user is configured. SDK exec does not set it
-  (sessions keep the agent's identity); the TUI's agent PTY does. With Docker
+- **Identity of exec and file verbs.** With a spec `user`, no `command` and no
+  Docker, they run as that user with its home; beside a `command`, with Docker,
+  or without a `user` they run as root. This is v0.3.0's behaviour. (The disk
+  root's agent is always root and drops per request; before it did, builds
+  between v0.3.0 and v0.4.0 ran all of them as root.) An exec request may set
+  `workload_user: true` to run as the workload user (the uid/gid in
+  `/.nanosb_user.json`) in every sandbox that has one: the TUI's and the
+  desktop's agent terminals do. It is also an optional field of the wire
+  `ExecRequest`. The node agent and the shim need no change: a Pod with a
+  `command` keeps root exec, a spec without one gets its `user` again. With Docker
   enabled and no workload `command`, the agent runs resident with an `idle`
   placeholder workload, because the Docker bootstrap needs root.
 

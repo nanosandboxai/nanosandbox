@@ -154,6 +154,12 @@ Retry only `timeout`/`transport` for idempotent calls; treat `not_found` as a
 missing sandbox; check `supports()` before optional verbs; re-raise unknown
 errors. A non-zero `exec` exit code is a result, not a protocol error.
 
+`exec`, `shell` and the file calls run in the guest as the sandbox's `user`
+when the spec has one and neither a `command` nor Docker; otherwise as root.
+For a sandbox with a `command` or Docker, add the optional
+`"workload_user": true` to the request passed to `exec_with` / `exec_stream`
+(Rust: `ExecRequest::workload_user`) to run as the `user` there as well.
+
 Each SDK exposes the code plus helpers (`is_not_found`/`isNotFound`, …). Full
 table, accessors, and per-language handlers:
 <https://nanosandbox.ai/docs/sdk/errors>.

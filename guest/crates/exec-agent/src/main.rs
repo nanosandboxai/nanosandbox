@@ -18,6 +18,7 @@ mod boot;
 mod conn_limit;
 mod docker;
 mod fs;
+mod identity;
 mod peer;
 mod process;
 mod proto;
@@ -155,6 +156,51 @@ struct MountPlan {
     readonly: bool,
 }
 
+/// Who owns the directories created in the workload user's home to mount on
+/// (see `exec_agent::mount_dirs`).
+struct HomeOwner {
+    home: std::path::PathBuf,
+    uid: u32,
+    gid: u32,
+    /// The home, working and mount directories the image does not ship: this
+    /// sandbox made them, on this boot or an earlier one.
+    ours: Vec<std::path::PathBuf>,
+}
+
+impl HomeOwner {
+    /// Take the home itself when this sandbox made it (a rootfs patch that
+    /// writes into it creates it as root).
+    fn take_home(&self) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let root_owned =
+            std::fs::symlink_metadata(&self.home).is_ok_and(|m| m.is_dir() && m.uid() == 0);
+        if root_owned && self.ours.contains(&self.home) {
+            std::os::unix::fs::lchown(&self.home, Some(self.uid), Some(self.gid))?;
+        }
+        Ok(())
+    }
+
+    /// Create `dir` when it lies in the home; a no-op anywhere else.
+    fn create(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let home_dev = std::fs::metadata(&self.home).map(|m| m.dev()).ok();
+        exec_agent::mount_dirs::create_in_home(
+            &self.home,
+            dir,
+            &self.ours,
+            &mut |p, created| {
+                let m = std::fs::symlink_metadata(p)?;
+                // An existing one: only if it is still root's, and not the
+                // root of a share mounted there already.
+                if created || (m.uid() == 0 && Some(m.dev()) == home_dev) {
+                    std::os::unix::fs::lchown(p, Some(self.uid), Some(self.gid))?;
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
 /// The guest device of a `disk` mount: its `source` when that is a guest
 /// device path, else the virtio-blk disk whose serial is its `tag` (the
 /// host's block id; device letters follow the attach order).
@@ -169,17 +215,23 @@ fn disk_source(plan: &MountPlan) -> Result<String, String> {
     }
 }
 
-fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
+fn apply_one_mount(plan: &MountPlan, owner: Option<&HomeOwner>) -> Result<(), String> {
+    let create_dirs = |dir: &std::path::Path| {
+        if let Some(Err(e)) = owner.map(|o| o.create(dir)) {
+            diag(&format!("exec-agent: create {}: {e}", dir.display()));
+        }
+        let _ = std::fs::create_dir_all(dir);
+    };
     if plan.kind == "file" {
         // A file is bind-mounted over a file: create an empty one to cover.
         if let Some(parent) = std::path::Path::new(&plan.target).parent() {
-            let _ = std::fs::create_dir_all(parent);
+            create_dirs(parent);
         }
         if std::fs::symlink_metadata(&plan.target).is_err() {
             let _ = std::fs::File::create(&plan.target);
         }
     } else {
-        let _ = std::fs::create_dir_all(&plan.target);
+        create_dirs(std::path::Path::new(&plan.target));
     }
     let target = std::ffi::CString::new(plan.target.clone()).map_err(|e| e.to_string())?;
     let mut flags: libc::c_ulong = 0;
@@ -267,8 +319,9 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
 /// Docker config to bootstrap, if Docker is enabled. The caller starts the
 /// bootstrap ([`start_docker`]) in the process that keeps serving the exec
 /// channel: `exec-agent boot` forks before it, so a thread spawned here
-/// would not survive in the serving child.
-fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
+/// would not survive in the serving child. `owner` gets the directories
+/// created in its home for the mounts.
+fn apply_startup_config(owner: Option<&HomeOwner>) -> Option<runtime_config::DockerConfig> {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -304,7 +357,7 @@ fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
                     if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
                         continue;
                     }
-                    if let Err(e) = apply_one_mount(plan) {
+                    if let Err(e) = apply_one_mount(plan, owner) {
                         diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
                     }
                 }
@@ -358,7 +411,7 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    start_docker(apply_startup_config());
+    start_docker(apply_startup_config(None));
     serve_forever(port)
 }
 

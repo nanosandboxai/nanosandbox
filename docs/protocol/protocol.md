@@ -407,9 +407,19 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 These are the body types referenced above.
 
 **`ExecRequest`** — `{ name?, command, args, cwd?, env, user?, shell,
-timeout_secs?, stdin?, rlimits, tty?, cols?, rows? }`. `shell: true` runs the
-command through a shell. `tty: true` allocates a PTY (initial size `cols`×
-`rows`) and makes `exec_stream` a bidirectional session (see §6).
+timeout_secs?, stdin?, rlimits, tty?, cols?, rows?, workload_user? }`.
+`shell: true` runs the command through a shell. `tty: true` allocates a PTY
+(initial size `cols`×`rows`) and makes `exec_stream` a bidirectional session
+(see §6).
+
+**Who it runs as.** `exec`, `exec_stream`, `exec_default`, `shell` and the
+`fs_*` verbs run as the spec `user`, with that user's home, when the spec has
+no `command` and no Docker; beside a `command`, with Docker, or without a spec
+`user` they run as root. `attach` is the workload's own console.
+`workload_user: true` (optional, for `exec` and `exec_stream`; additive, an
+older helper ignores it) asks for the spec `user` in every sandbox that has
+one. `user` is honoured by `exec` on Windows hosts only; elsewhere it is
+ignored.
 
 **`ShellRequest`** — `{ name?, script, cwd?, env, user?, timeout_secs? }`.
 

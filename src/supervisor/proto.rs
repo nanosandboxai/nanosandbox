@@ -343,6 +343,7 @@ fn handle(
         Request::Pause { .. } => pause_vm(stream, ctx),
         Request::Resume { .. } => resume_vm(stream, ctx),
         Request::Exec(spec) => {
+            let identity = exec_identity(spec.user.as_deref(), spec.workload_user);
             let (command, args) =
                 as_user(spec.user.as_deref(), spec.command, spec.args, spec.shell);
             exec_buffered(
@@ -355,6 +356,7 @@ fn handle(
                 spec.shell,
                 spec.timeout_secs,
                 spec.rlimits,
+                identity,
             )
         }
         Request::Shell(spec) => exec_buffered(
@@ -367,6 +369,7 @@ fn handle(
             true,
             spec.timeout_secs,
             Vec::new(),
+            ExecIdentity::Sandbox,
         ),
         Request::ExecDefault(spec) => exec_default(stream, ctx, *spec),
         Request::ExecStream(spec) => {
@@ -390,8 +393,8 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
-                // SDK exec runs as the exec agent's identity (unchanged).
-                workload_user: false,
+                workload_user: spec.workload_user,
+                agent_identity: false,
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -607,8 +610,10 @@ fn mount_add(
         ));
     }
     let client = exec_client(ctx).with_io_timeout(Duration::from_secs(30));
+    // Mounting takes root, whoever the sandbox's workload runs as.
+    let as_root = || ExecOptions::new().agent_identity(true);
     let run = |cmd: &str, args: &[&str]| -> std::result::Result<(), (C, String)> {
-        match client.exec(cmd, args) {
+        match client.exec_with(cmd, args, as_root()) {
             Ok(r) if r.exit_code == 0 => Ok(()),
             Ok(r) => Err((
                 C::Internal,
@@ -1105,7 +1110,32 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
     }
 }
 
-/// Windows: run an exec as `user` (the exec agent runs commands as root)
+/// The identity a buffered exec runs with in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecIdentity {
+    /// The sandbox's own: the workload user, or root beside a spec `command`
+    /// and with Docker (the guest agent decides, `workload_user.rs`).
+    Sandbox,
+    /// The workload user, asked for (`ExecRequest.workload_user`).
+    Workload,
+    /// The guest agent's: what [`as_user`]'s `su` starts from.
+    Agent,
+}
+
+/// The identity of an `exec` request. An explicit `user` is honoured on
+/// Windows only, through `su` ([`as_user`]), which needs root; elsewhere it
+/// is ignored, as it always was.
+fn exec_identity(user: Option<&str>, workload_user: bool) -> ExecIdentity {
+    if cfg!(windows) && user.is_some_and(|u| !u.is_empty()) {
+        ExecIdentity::Agent
+    } else if workload_user {
+        ExecIdentity::Workload
+    } else {
+        ExecIdentity::Sandbox
+    }
+}
+
+/// Windows: run an exec as `user` (started as root, see [`exec_identity`])
 /// by wrapping it in `su`, which keeps the environment and the working
 /// directory. Root, or no user, runs the command as is.
 #[cfg(windows)]
@@ -1158,6 +1188,7 @@ fn exec_buffered(
     shell: bool,
     timeout_secs: Option<u64>,
     rlimits: Vec<nanosb_protocol::Rlimit>,
+    identity: ExecIdentity,
 ) -> std::io::Result<()> {
     let c = exec_client(ctx);
     if !c.is_available() {
@@ -1184,6 +1215,8 @@ fn exec_buffered(
                 )
             })
             .collect(),
+        workload_user: identity == ExecIdentity::Workload,
+        agent_identity: identity == ExecIdentity::Agent,
         ..ExecOptions::default()
     };
     let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1242,6 +1275,7 @@ fn exec_default(
         false,
         spec.timeout_secs,
         spec.rlimits,
+        ExecIdentity::Sandbox,
     )
 }
 
@@ -2024,6 +2058,24 @@ mod tests {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         reader.read_line(&mut line).unwrap();
         serde_json::from_str(line.trim()).unwrap()
+    }
+
+    /// A caller's exec gets the sandbox's identity, or the workload user on
+    /// request. Only Windows acts on `user`, through `su`, which takes root.
+    #[test]
+    fn exec_identity_per_request() {
+        assert_eq!(exec_identity(None, false), ExecIdentity::Sandbox);
+        assert_eq!(exec_identity(Some(""), false), ExecIdentity::Sandbox);
+        assert_eq!(exec_identity(None, true), ExecIdentity::Workload);
+        let (plain, asked) = if cfg!(windows) {
+            (ExecIdentity::Agent, ExecIdentity::Agent)
+        } else {
+            (ExecIdentity::Sandbox, ExecIdentity::Workload)
+        };
+        for user in ["nobody", "root"] {
+            assert_eq!(exec_identity(Some(user), false), plain, "{user}");
+            assert_eq!(exec_identity(Some(user), true), asked, "{user}");
+        }
     }
 
     #[test]

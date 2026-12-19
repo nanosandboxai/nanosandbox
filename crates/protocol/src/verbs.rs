@@ -363,6 +363,12 @@ pub struct ExecRequest {
     /// Initial PTY rows when `tty` is set.
     #[serde(default)]
     pub rows: u16,
+    /// Run as the sandbox's workload user (the spec `user`) with that user's
+    /// home, also where the sandbox's exec runs as root (Docker, or a spec
+    /// `command`). Without a spec `user` it changes nothing. A helper that
+    /// predates the field ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workload_user: bool,
 }
 
 impl ExecRequest {
@@ -381,6 +387,7 @@ impl ExecRequest {
             tty: false,
             cols: 0,
             rows: 0,
+            workload_user: false,
         }
     }
 }
@@ -776,6 +783,7 @@ mod tests {
                 tty: true,
                 cols: 120,
                 rows: 40,
+                workload_user: false,
             }))
         );
         // A legacy exec frame without tty/cols/rows must decode with defaults.
@@ -787,6 +795,21 @@ mod tests {
         assert!(!spec.tty);
         assert_eq!(spec.cols, 0);
         assert_eq!(spec.rows, 0);
+        assert!(!spec.workload_user);
+    }
+
+    /// Additive: absent from the wire unless asked for, so an older helper
+    /// sees the request it always did.
+    #[test]
+    fn exec_request_workload_user_is_optional_on_the_wire() {
+        let mut e = ExecRequest::new("id");
+        let wire = serde_json::to_string(&Request::ExecStream(Box::new(e.clone()))).unwrap();
+        assert!(!wire.contains("workload_user"), "{wire}");
+        e.workload_user = true;
+        let req = Request::ExecStream(Box::new(e));
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(wire.contains(r#""workload_user":true"#), "{wire}");
+        assert_eq!(roundtrip(&req), req);
     }
 
     #[test]

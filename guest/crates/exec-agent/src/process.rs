@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use nanosb_protocol::Utf8Carry;
 
+use crate::identity::{self, FsIds};
 use crate::proto::ExecRequest;
 use crate::wire::{OutStream, Writer};
 
@@ -218,6 +219,10 @@ impl Proc {
             }
         }
 
+        let ids = identity::for_exec(req.workload_user, req.agent_identity);
+        // The PTY and the pipes belong to the user too, so the command can
+        // open them again (`/dev/stdout`, `$(tty)`). Held until the spawn.
+        let fs_ids = FsIds::enter(ids)?;
         let mut pty: Option<(OwnedFd, OwnedFd)> = None;
         if req.tty {
             let (master, slave) = openpty(req.cols.max(1), req.rows.max(1))?;
@@ -247,8 +252,8 @@ impl Proc {
                 .stderr(Stdio::piped());
         }
         // Before cwd/env: an explicit request env (e.g. HOME) still wins.
-        if req.workload_user {
-            apply_workload_user(&mut cmd);
+        if let Some(ids) = ids {
+            drop_to(&mut cmd, ids);
         }
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
@@ -261,6 +266,7 @@ impl Proc {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn {}: {}", program, e))?;
+        drop(fs_ids);
         let pid = child.id();
         let readers = Arc::new(AtomicUsize::new(0));
 
@@ -388,23 +394,13 @@ impl Proc {
     }
 }
 
-/// Run `cmd` as the sandbox's workload user when this agent is root and the
-/// host recorded one. std's `uid`/`gid` also clear supplementary groups when
-/// dropping from root. HOME/USER/LOGNAME follow the workload's (the init sets
-/// them from `KRUN_HOME`/`USER` in this agent's environment); an explicit
-/// request env still wins because it is applied afterwards.
-fn apply_workload_user(cmd: &mut std::process::Command) {
-    use exec_agent::workload_user::{parse_workload_user, WORKLOAD_USER_FILE};
+/// Run `cmd` with the workload user's `ids`. std's `uid`/`gid` also clear
+/// supplementary groups when dropping from root. HOME/USER/LOGNAME follow the
+/// workload's (the init and `boot` set `KRUN_HOME`/`USER` in this agent's
+/// environment); an explicit request env still wins because it is applied
+/// afterwards.
+fn drop_to(cmd: &mut std::process::Command, (uid, gid): identity::Ids) {
     use std::os::unix::process::CommandExt;
-    if unsafe { libc::geteuid() } != 0 {
-        return; // Already the workload user (or unprivileged): nothing to drop.
-    }
-    let Some((uid, gid)) = std::fs::read_to_string(WORKLOAD_USER_FILE)
-        .ok()
-        .and_then(|body| parse_workload_user(&body))
-    else {
-        return; // No workload user configured: run as root, like the workload.
-    };
     cmd.uid(uid).gid(gid);
     if let Ok(home) = std::env::var("KRUN_HOME") {
         cmd.env("HOME", home);

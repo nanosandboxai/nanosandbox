@@ -267,8 +267,14 @@ impl Workspace {
     }
 
     fn exec_cmd(client: &ExecClient, cmd: &str, args: &[&str], what: &str) -> Result<String> {
+        // As root, like the clone at boot (`exec-agent` workspace.rs), which
+        // then gives what it wrote to the checkout's owner.
         let r = client
-            .exec(cmd, args)
+            .exec_with(
+                cmd,
+                args,
+                crate::exec::ExecOptions::new().agent_identity(true),
+            )
             .map_err(|e| ws_error(format!("{what}: exec: {e}")))?;
         if r.exit_code != 0 {
             return Err(ws_error(format!("{what}: {}", r.stderr.trim())));

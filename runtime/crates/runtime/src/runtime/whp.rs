@@ -1090,7 +1090,11 @@ impl super::VmDriver for WhpRuntime {
         let target = format!("127.0.0.1:{port}");
         let out = crate::exec::ExecClient::new(&sock)
             .with_io_timeout(Duration::from_secs(10))
-            .exec(GUEST_RELAY_AGENT, &["relay", &listen, &target])
+            .exec_with(
+                GUEST_RELAY_AGENT,
+                &["relay", &listen, &target],
+                crate::exec::ExecOptions::new().agent_identity(true),
+            )
             .map_err(|e| format!("start the guest relay: {e}"))?;
         if out.exit_code != 0 {
             return Err(format!(

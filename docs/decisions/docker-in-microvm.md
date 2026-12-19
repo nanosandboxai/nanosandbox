@@ -186,8 +186,8 @@ half and a side-effect half in `nanosb_host::deploy`:
   `dockerd`). With no workload `command`, the workload is the agent's `idle`
   placeholder (run as the spec user). Exec sessions run as root unless the
   request sets `workload_user`, which drops that session to the workload user
-  (`/.nanosb_user.json`); the TUI's agent PTY always asks for it, so the code
-  agent still runs as `developer`. Without this a `developer` workload made
+  (`/.nanosb_user.json`); the TUI's agent PTY and the desktop's terminal always
+  ask for it, so the code agent still runs as `developer`. Without this a `developer` workload made
   the agent itself non-root, and Docker could not start at all.
 - `materialize_docker` creates/grows the sparse data disk and, when planned,
   stages the exec-agent binary. Staging writes a temp file and renames it over

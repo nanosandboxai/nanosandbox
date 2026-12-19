@@ -23,6 +23,23 @@ pub fn parse_workload_user(body: &str) -> Option<(u32, u32)> {
     Some((uid, id("gid").unwrap_or(uid)))
 }
 
+/// Whether the exec channel serves as the workload user by default.
+///
+/// With no workload command the agent itself is the sandbox's workload, so
+/// everything it does for the host (commands, terminals, file operations) is
+/// the workload user's. Beside a workload command, or with Docker (the agent
+/// runs dockerd), the agent is a root service and so are its sessions.
+pub fn serves_as_workload(has_command: bool, docker: bool) -> bool {
+    !has_command && !docker
+}
+
+/// Whether one exec request runs as the workload user. `by_default` is
+/// [`serves_as_workload`]; `workload_user` and `agent_identity` are the
+/// request's own flags. Asking for both gets the workload user.
+pub fn runs_as_workload(by_default: bool, workload_user: bool, agent_identity: bool) -> bool {
+    workload_user || (by_default && !agent_identity)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +61,28 @@ mod tests {
         assert_eq!(parse_workload_user(r#"{"uid":7,"gid":null}"#), Some((7, 7)));
         // An id beyond u32 is rejected.
         assert_eq!(parse_workload_user(r#"{"uid":4294967296}"#), None);
+    }
+
+    #[test]
+    fn the_channel_is_the_workload_users_without_a_command_or_docker() {
+        assert!(serves_as_workload(false, false));
+        assert!(!serves_as_workload(true, false));
+        assert!(!serves_as_workload(false, true));
+        assert!(!serves_as_workload(true, true));
+    }
+
+    #[test]
+    fn a_request_can_ask_for_either_identity() {
+        // (by default, workload_user, agent_identity) -> workload user?
+        for (d, w, a, want) in [
+            (true, false, false, true),
+            (true, false, true, false),
+            (true, true, true, true),
+            (false, false, false, false),
+            (false, true, false, true),
+            (false, false, true, false),
+        ] {
+            assert_eq!(runs_as_workload(d, w, a), want, "{d} {w} {a}");
+        }
     }
 }

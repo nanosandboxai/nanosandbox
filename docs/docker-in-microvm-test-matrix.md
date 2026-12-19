@@ -108,7 +108,7 @@ Path abbreviations: `rc` = `runtime/crates/runtime-config/src/lib.rs`,
 |---|---|---|
 | Exec agent stays resident as root (Docker sandbox) | `host/deploy.rs::docker_without_command_runs_the_agent_resident_as_root`, `host/deploy.rs::prepare_spawn_keeps_workload_and_runs_agent_resident`, `host/deploy.rs::wire_docker_for_local_config_adds_disk_and_resident_exec_agent` | unit |
 | Idle workload for interactive Docker sandboxes | `src/tui/tests.rs::interactive_docker_runs_agent_resident_with_idle_workload`, `src/tui/tests.rs::interactive_without_docker_keeps_agent_as_pid1` | unit |
-| PTY session runs as the workload user | `src/tui/tests.rs::pty_session_requests_workload_user`, `guest/crates/exec-agent/src/workload_user.rs::parses_numbers_and_numeric_strings`; live `src/tui/vm_test.rs::docker_interactive_session_runs_as_developer` | unit, live |
+| PTY session runs as the workload user | `src/tui/tests.rs::pty_session_requests_workload_user`, `guest/crates/exec-agent/src/workload_user.rs::{parses_numbers_and_numeric_strings,a_request_can_ask_for_either_identity}`; live `src/tui/vm_test.rs::docker_interactive_session_runs_as_developer` | unit, live |
 | Created user gets a locked shadow entry | `rt/runtime/libkrun.rs::created_user_gets_a_locked_shadow_entry_when_the_image_has_shadow` | unit |
 | Docker group / config dir for the user | `plan::docker_config_dir_is_group_writable_only_with_developer`; live `client/epic7_docker_live.rs::epic7_docker_live` (`docker info` / `run` as `developer`) | unit, live |
 

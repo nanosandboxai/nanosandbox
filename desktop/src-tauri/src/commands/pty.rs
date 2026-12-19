@@ -314,11 +314,14 @@ pub fn session_agent(cmd: &PaneCommand, agent: Option<&str>) -> Option<String> {
 
 /// The exec request for a pane: `tty` with the initial size and the terminal
 /// environment xterm.js emulates, started in `cwd` (the sandbox's `workdir`:
-/// its project's folder, where the agent's workspace trust is kept).
+/// its project's folder, where the agent's workspace trust is kept). It runs
+/// as the sandbox's workload user, never as the guest's root: the agent's data
+/// lives in that user's home, which the sandbox's `state/` is mounted into.
 pub fn pane_request(cmd: PaneCommand, cols: u16, rows: u16, cwd: String) -> ExecRequest {
     let mut req = ExecRequest::new(cmd.program);
     req.args = cmd.args;
     req.cwd = Some(cwd);
+    req.workload_user = true;
     req.tty = true;
     req.cols = cols.max(1);
     req.rows = rows.max(1);
@@ -2569,6 +2572,9 @@ mod tests {
             "/home/developer/my-app".into(),
         );
         assert!(req.tty);
+        // Never the guest's root: the agent's data is in the user's home.
+        assert!(req.workload_user);
+        assert_eq!(req.user, None);
         assert_eq!(req.cwd.as_deref(), Some("/home/developer/my-app"));
         assert_eq!((req.cols, req.rows), (1, 40));
         assert_eq!(

@@ -2,4 +2,5 @@
 
 pub mod docker_plan;
 pub mod guest_user;
+pub mod mount_dirs;
 pub mod workload_user;

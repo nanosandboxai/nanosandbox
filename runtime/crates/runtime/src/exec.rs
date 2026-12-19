@@ -58,6 +58,11 @@ pub struct ExecOptions {
     /// agent's own identity. A root exec agent (resident, as with Docker)
     /// drops to that uid/gid for this session; otherwise it is a no-op.
     pub workload_user: bool,
+    /// Run with the agent's own identity (root on a disk root) where the
+    /// channel serves as the workload user by default, i.e. a sandbox with no
+    /// workload command and no Docker. For the host's own administration of
+    /// the guest, never for a caller's command.
+    pub agent_identity: bool,
 }
 
 impl ExecOptions {
@@ -105,6 +110,12 @@ impl ExecOptions {
     /// Run the command as the sandbox's workload user (see the field).
     pub fn workload_user(mut self, workload_user: bool) -> Self {
         self.workload_user = workload_user;
+        self
+    }
+
+    /// Run the command with the agent's own identity (see the field).
+    pub fn agent_identity(mut self, agent_identity: bool) -> Self {
+        self.agent_identity = agent_identity;
         self
     }
 }
@@ -408,6 +419,8 @@ struct ExecRequestWire<'a> {
     rows: u16,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     workload_user: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    agent_identity: bool,
 }
 
 #[derive(Deserialize)]
@@ -555,6 +568,7 @@ impl ExecClient {
             cols: options.cols,
             rows: options.rows,
             workload_user: options.workload_user,
+            agent_identity: options.agent_identity,
         };
         serde_json::to_vec(&req)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))
@@ -1543,6 +1557,21 @@ mod tests {
             err
         );
         h.join().unwrap();
+    }
+
+    /// The identity flags are on the wire only when asked for: the guest's
+    /// own default (`exec-agent` `identity.rs`) applies otherwise.
+    #[test]
+    fn exec_request_carries_an_identity_only_when_asked() {
+        let json = |o: ExecOptions| {
+            String::from_utf8(ExecClient::request_json("id", &[], &o).unwrap()).unwrap()
+        };
+        let plain = json(ExecOptions::new());
+        assert!(!plain.contains("workload_user") && !plain.contains("agent_identity"));
+        let user = json(ExecOptions::new().workload_user(true));
+        assert!(user.contains(r#""workload_user":true"#) && !user.contains("agent_identity"));
+        let agent = json(ExecOptions::new().agent_identity(true));
+        assert!(agent.contains(r#""agent_identity":true"#) && !agent.contains("workload_user"));
     }
 
     #[test]

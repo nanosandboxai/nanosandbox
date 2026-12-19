@@ -48,10 +48,32 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?}` starts a command (`workload_user: true` runs it as the sandbox's workload user when the agent is root; omitted = `false`) |
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?, agent_identity?}` starts a command, with the identity described in [Identity](#identity) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
+
+### Identity
+
+Who a command, a session or a file operation runs as in the guest:
+
+| Sandbox | By default | `workload_user: true` | `agent_identity: true` |
+|---|---|---|---|
+| spec `user`, no `command`, no Docker | the user | the user | the agent: root |
+| spec `user` and a `command`, or Docker | root | the user | root |
+| no spec `user` | root | root | root |
+
+The agent of a disk root stays root, so it drops per request: a command gets
+the user's uid, gid and home (`HOME` from `KRUN_HOME`), and its PTY and pipes
+belong to that user; an `FsRequest` is carried out with the user's file-system
+ids, so what it creates is the user's and permissions are checked as for the
+user. On a directory root the init starts the agent as the user when it is the
+workload, and nothing can be asked back from it.
+
+`agent_identity` is for the host's own administration of the guest (live
+mounts, port relays and the isolated workspace's git on Windows). It never
+comes from a caller's request. Both flags are optional, omitted = `false`; a
+guest agent always matches the runtime that booted it.
 
 v1 strings are JSON, so they can't carry arbitrary bytes:
 

@@ -4,6 +4,7 @@ use std::io::Write;
 
 use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat};
 
+use crate::identity::{self, FsIds};
 use crate::wire::Writer;
 
 /// An open streamed fs write: the file handle is kept across `FsWriteChunk`
@@ -21,6 +22,8 @@ pub fn handle_fs(
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
+    // Files are the workload user's when the channel serves as that user.
+    let _ids = FsIds::enter(identity::for_fs())?;
     match req {
         FsRequest::FsRead {
             path,

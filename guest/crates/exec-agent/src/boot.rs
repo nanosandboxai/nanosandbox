@@ -19,9 +19,10 @@
 //! 5. creates and enters the working directory, applies the startup config
 //!    (`NANOSB_RLIMITS`, `NANOSB_HOSTNAME`, `NANOSB_MOUNTS`);
 //! 6. serves the exec channel on `--port` (in a forked child when there is a
-//!    workload) as root, which also bootstraps Docker (`NANOSB_DOCKER`), and
-//!    `exec`s the workload as the workload user, so the workload's exit code
-//!    is the VM's exit code.
+//!    workload) and `exec`s the workload as the workload user, so the
+//!    workload's exit code is the VM's exit code. The serving process stays
+//!    root (it bootstraps Docker, `NANOSB_DOCKER`); with no workload and no
+//!    Docker it serves every request as the workload user (see `identity`).
 //!
 //! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR] [--create-ids UID:GID]] [--port N] [-- CMD ARGS...]`
 //!
@@ -167,6 +168,23 @@ pub fn writable_share_targets(plan_json: &str) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The directories a `NANOSB_MOUNTS` plan needs: each target, or for a
+/// single-file mount its folder.
+pub fn mount_dir_targets(plan_json: &str) -> Vec<String> {
+    let plans: Vec<serde_json::Value> = serde_json::from_str(plan_json).unwrap_or_default();
+    plans
+        .iter()
+        .filter_map(|p| {
+            let target = p["target"].as_str()?;
+            if p["kind"] == "file" {
+                let dir = std::path::Path::new(target).parent()?;
+                return Some(dir.to_string_lossy().into_owned());
+            }
+            Some(target.to_string())
+        })
+        .collect()
+}
+
 /// Where cgroup2 is mounted in the guest.
 pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 /// The cgroup that carries the sandbox's process limit.
@@ -199,7 +217,9 @@ pub use linux::main;
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{BootArgs, EXIT_SETUP_FAILED};
-    use crate::diag;
+    use crate::{diag, HomeOwner};
+    use exec_agent::mount_dirs::missing_from_image;
+    use exec_agent::workload_user::serves_as_workload;
     use std::ffi::CString;
     use std::io;
     use std::os::unix::process::CommandExt;
@@ -247,7 +267,13 @@ mod linux {
     }
 
     /// Mount the base and the writable disk, stack them and switch the root.
-    fn overlay_root(lower: &str, rw: &str) -> Result<(), String> {
+    /// Returns which directories of `dirs` and of the mount plan the image
+    /// does not ship.
+    fn overlay_root(
+        lower: &str,
+        rw: &str,
+        dirs: Vec<String>,
+    ) -> Result<Vec<std::path::PathBuf>, String> {
         // The init's mounts are shared; MS_MOVE refuses to move a mount out
         // of a shared parent, so make the whole tree private first.
         step(
@@ -326,7 +352,14 @@ mod linux {
             }
         }
         apply_patches(ROOT)?;
-        switch_root()
+        // Only readable here: the base is out of reach after the switch.
+        let mut targets = dirs;
+        if let Ok(plan) = std::env::var("NANOSB_MOUNTS") {
+            targets.extend(super::mount_dir_targets(&plan));
+        }
+        let ours = missing_from_image(std::path::Path::new(LOWER), &targets);
+        switch_root()?;
+        Ok(ours)
     }
 
     /// The rootfs patches the host passed (`NANOSB_PATCHES`, staged sources
@@ -409,7 +442,7 @@ mod linux {
 
     /// Resolve `--user` in the new root: create a named user the image does
     /// not ship, record the ids for exec sessions (`/.nanosb_user.json`,
-    /// read by `process::apply_workload_user`), create the home and set the
+    /// read by `identity`), create the home and set the
     /// environment the Unix host sets for the guest (`USER`, `LOGNAME`,
     /// `KRUN_HOME`; `HOME` is the workload's own).
     fn setup_user(
@@ -462,17 +495,26 @@ mod linux {
         Ok(Some(user))
     }
 
-    fn enter_workdir(workdir: Option<&str>, user: Option<&WorkloadUser>) {
+    fn enter_workdir(
+        workdir: Option<&str>,
+        user: Option<&WorkloadUser>,
+        owner: Option<&HomeOwner>,
+    ) {
         let Some(w) = workdir.filter(|w| w.starts_with('/')) else {
             return;
         };
-        if let Err(e) = mkdir_owned(w, user).and_then(|_| std::env::set_current_dir(w)) {
+        // In the home, the folders leading to it are the user's as well.
+        let made = owner.map_or(Ok(()), |o| o.create(std::path::Path::new(w)));
+        if let Err(e) = made
+            .and_then(|_| mkdir_owned(w, user))
+            .and_then(|_| std::env::set_current_dir(w))
+        {
             diag(&format!("exec-agent: workdir {w}: {e}; staying in /"));
         }
     }
 
     /// Drop to the workload user for good (supplementary groups cleared, as
-    /// the Unix init and `process::apply_workload_user` do).
+    /// the Unix init and `process::drop_to` do).
     fn drop_to(user: &WorkloadUser) -> io::Result<()> {
         unsafe {
             if libc::setgroups(0, std::ptr::null()) != 0
@@ -571,23 +613,34 @@ mod linux {
         Ok(())
     }
 
+    /// An entry that fails (the host changed or refused it) does not keep the
+    /// rest from the user; the first failure is reported at the end.
     fn chown_tree(root: &str, u: &WorkloadUser) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let dev = std::fs::symlink_metadata(root)?.dev();
         let mut stack = vec![std::path::PathBuf::from(root)];
+        let mut failed = None;
         while let Some(p) = stack.pop() {
-            let m = std::fs::symlink_metadata(&p)?;
-            if m.dev() != dev {
-                continue;
-            }
-            chown_root_owned(&p, u)?;
-            if m.is_dir() {
-                for e in std::fs::read_dir(&p)? {
-                    stack.push(e?.path());
+            let mut visit = || -> io::Result<()> {
+                let m = std::fs::symlink_metadata(&p)?;
+                if m.dev() != dev {
+                    return Ok(());
                 }
+                if m.is_dir() {
+                    for e in std::fs::read_dir(&p)? {
+                        stack.push(e?.path());
+                    }
+                }
+                chown_root_owned(&p, u)
+            };
+            match visit() {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                    failed.get_or_insert(e);
+                }
+                _ => {}
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// `NANOSB_PIDS_MAX`: put this process (and so the workload, the exec
@@ -616,11 +669,13 @@ mod linux {
     }
 
     fn setup(a: &BootArgs) -> Result<Setup, String> {
+        let mut ours = Vec::new();
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             let sys = std::path::Path::new("/sys/block");
             let lower = super::resolve_device(lower, sys)?;
             let rw = super::resolve_device(rw, sys)?;
-            overlay_root(&lower, &rw)?;
+            let dirs = [&a.home, &a.workdir].into_iter().flatten().cloned();
+            ours = overlay_root(&lower, &rw, dirs.collect())?;
             runtime_dir();
             write_scripts()?;
         }
@@ -628,8 +683,21 @@ mod linux {
             Some(spec) => setup_user(spec, a.home.as_deref(), a.create_ids)?,
             None => None,
         };
-        enter_workdir(a.workdir.as_deref(), user.as_ref());
-        let docker = crate::apply_startup_config();
+        // `setup_user` resolved the home into KRUN_HOME.
+        let owner = user.as_ref().and_then(|u| {
+            let home = std::env::var("KRUN_HOME").ok()?;
+            Some(HomeOwner {
+                home: home.into(),
+                uid: u.uid,
+                gid: u.gid,
+                ours,
+            })
+        });
+        if let Some(Err(e)) = owner.as_ref().map(HomeOwner::take_home) {
+            diag(&format!("exec-agent: take the home: {e}"));
+        }
+        enter_workdir(a.workdir.as_deref(), user.as_ref(), owner.as_ref());
+        let docker = crate::apply_startup_config(owner.as_ref());
         if let Some(u) = &user {
             give_shares_to(u);
         }
@@ -658,6 +726,13 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
+        let docker_on = docker.as_ref().is_some_and(|d| d.enabled);
+        if let Some(u) = user
+            .as_ref()
+            .filter(|_| serves_as_workload(!a.command.is_empty(), docker_on))
+        {
+            crate::identity::serve_as((u.uid, u.gid));
+        }
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
                 crate::start_docker(docker);
@@ -677,7 +752,7 @@ mod linux {
                     0 => {
                         unsafe { libc::setsid() };
                         // The serving child stays root: it bootstraps
-                        // dockerd and runs exec sessions.
+                        // dockerd and runs exec sessions (see `identity`).
                         crate::start_docker(docker);
                         if let Err(e) = crate::serve_forever(port) {
                             diag(&format!("exec-agent: {e}"));
@@ -727,6 +802,20 @@ mod tests {
             ]
         );
         assert!(writable_share_targets("not json").is_empty());
+    }
+
+    #[test]
+    fn mount_dirs_from_the_mount_plan() {
+        let plan = r#"[
+            {"target":"/home/d/.local/share/x","kind":"virtiofs"},
+            {"target":"/home/d/.claude/CLAUDE.md","kind":"file"},
+            {"kind":"tmpfs"}
+        ]"#;
+        assert_eq!(
+            mount_dir_targets(plan),
+            vec!["/home/d/.local/share/x", "/home/d/.claude"]
+        );
+        assert!(mount_dir_targets("not json").is_empty());
     }
 
     #[test]
