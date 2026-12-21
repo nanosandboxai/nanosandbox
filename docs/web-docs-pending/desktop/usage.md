@@ -428,9 +428,9 @@ reopened after it stopped — says so (*Stopped*, or *Failed* with the reason,
 centred in the pane) and offers *Start* (starts it again; the steps show as above — only when it
 can be: a sandbox whose project clone is gone is recreated instead), *Start new
 conversation* (the same, with the agent on a new conversation), *Recreate*
-(when the sandbox can be recreated; asks first; project work is saved to its
-branch, installed packages and files outside the project are kept — for an
-empty sandbox, remove it and create a new one), *Show log* and *Close
+(when the sandbox can be recreated; asks first and says what is kept: project
+work goes to its branch, files git ignores such as `.env` do not come back,
+installed packages stay unless the sandbox's disk is damaged and replaced), *Show log* and *Close
 pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and
 lists what the stop is doing, each with its time: *Stopping the VM*,

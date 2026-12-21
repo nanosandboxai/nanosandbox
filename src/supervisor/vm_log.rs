@@ -79,23 +79,46 @@ pub fn tail() -> Vec<String> {
         .collect()
 }
 
-/// Whether the VM's `lines` say that the sandbox's writable disk is damaged:
-/// the guest kernel found an error in it, or can't mount it. A host that
-/// can't read or write the disk (it is full) is another matter.
-fn disk_damaged(lines: &[String]) -> bool {
-    let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
-    let unmountable = |l: &str| {
-        l.contains("on /.nanosb/rw:")
-            && [
-                "Structure needs cleaning",
-                "Invalid argument",
-                "Bad message",
-            ]
-            .iter()
-            .any(|e| l.contains(e))
+/// The guest's names of the disks a disk-mode VM boots from, by the order the
+/// drivers attach them in: the image's shared one and the sandbox's own.
+/// (Windows boots the guest agent from a disk before them.) Docker's data
+/// disk and mounted disk images follow.
+const IMAGE_DISK: &str = if cfg!(windows) { "vdb" } else { "vda" };
+const OWN_DISK: &str = if cfg!(windows) { "vdc" } else { "vdb" };
+
+/// The disk that `line`, one of the guest's, calls damaged: the kernel found
+/// an error in its file system, or can't mount it. Not a line that says the
+/// host could not read or write it (it is full).
+fn damaged_disk(line: &str) -> Option<&str> {
+    let name = |rest: &str, end: &str| -> Option<usize> {
+        let n = rest
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(rest.len());
+        (n > 0 && rest[n..].starts_with(end)).then_some(n)
     };
-    any(&|l| l.contains("EXT4-fs error") || unmountable(l))
-        && !any(&|l| l.contains("I/O error") || l.contains("No space left"))
+    let after = |mark: &str, end: &str| {
+        let rest = &line[line.find(mark)? + mark.len()..];
+        name(rest, end).map(|n| &rest[..n])
+    };
+    let host = ["I/O error", "IO failure", "aborted journal", "error -5"];
+    if host.iter().any(|h| line.contains(h)) {
+        return None;
+    }
+    if let Some(d) = after("EXT4-fs error (device ", ")") {
+        return Some(d);
+    }
+    if line.contains("error loading journal") {
+        return after("EXT4-fs (", ")");
+    }
+    let refused = [
+        "Structure needs cleaning",
+        "Invalid argument",
+        "Bad message",
+    ];
+    if refused.iter().any(|e| line.contains(e)) {
+        return after("mount /dev/", " on ");
+    }
+    None
 }
 
 /// Why the boot failed when the VM exited before its guest exec agent
@@ -115,10 +138,26 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
     reason
 }
 
+/// Name a damaged disk first, with the way out: the sandbox's own before any
+/// other the lines mention.
 fn say_damaged(reason: &mut String, lines: &[String]) {
-    if disk_damaged(lines) {
-        *reason = format!("{DISK_DAMAGED} ({reason})");
-    }
+    let disks: Vec<&str> = lines.iter().filter_map(|l| damaged_disk(l)).collect();
+    let what = if disks.contains(&OWN_DISK) {
+        DISK_DAMAGED.to_string()
+    } else if disks.contains(&IMAGE_DISK) {
+        "the shared disk of the sandbox's image is damaged, not its own: stop every sandbox and \
+         delete the `ext4` folder in the nanosandbox home; the disk is built again from the \
+         downloaded image"
+            .to_string()
+    } else if let Some(d) = disks.first() {
+        format!(
+            "a disk mounted in the sandbox ({d}) is damaged, not its own: Docker's data disk or a \
+             mounted disk image"
+        )
+    } else {
+        return;
+    };
+    *reason = format!("{what} ({reason})");
 }
 
 /// Why the boot failed when the VM ran but its guest exec agent did not
@@ -192,24 +231,48 @@ mod tests {
 
     #[test]
     fn a_damaged_disk_is_named_with_the_way_out() {
-        let said = |lines: &[&str]| {
-            let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-            let r = exit_reason(&lines, Some(125));
-            assert!(r.contains(&lines[0]), "{r}");
-            r.starts_with("the sandbox's disk is damaged: remove the sandbox and create it again (")
+        let said = |lines: &[String]| {
+            let r = exit_reason(lines, Some(125));
+            assert!(r.contains(lines.last().unwrap()), "{r}");
+            r
         };
-        assert!(said(&[
-            "EXT4-fs error (device vdc): ext4_lookup:1821: inode #2: deleted inode referenced"
-        ]));
-        assert!(said(&["exec-agent: boot: mount /dev/vdc on /.nanosb/rw: Structure needs cleaning (os error 117)"]));
-        assert!(!said(&[
-            "exec-agent: boot: mount /dev/vdb on /.nanosb/lower: Invalid argument (os error 22)"
-        ]));
-        // The host could not read or write it.
-        assert!(!said(&[
-            "I/O error, dev vdc, sector 8",
-            "EXT4-fs error (device vdc): bad"
-        ]));
+        let lookup = |d: &str| {
+            format!(
+                "EXT4-fs error (device {d}): ext4_lookup:1821: inode #2: deleted inode referenced"
+            )
+        };
+        let mount = |d: &str, at: &str| {
+            format!(
+                "exec-agent: boot: mount /dev/{d} on {at}: Structure needs cleaning (os error 117)"
+            )
+        };
+        let own = |r: &str| r.starts_with(DISK_DAMAGED);
+        assert!(own(&said(&[lookup(OWN_DISK)])));
+        assert!(own(&said(&[mount(OWN_DISK, "/.nanosb/rw")])));
+        // Named by its device, whatever else the lines say.
+        let full = format!("I/O error, dev {OWN_DISK}, sector 8");
+        let rest = "cp: write error: No space left on device".to_string();
+        assert!(own(&said(&[full.clone(), lookup(OWN_DISK), rest.clone()])));
+        assert!(own(&said(&[lookup("vdd"), lookup(OWN_DISK)])));
+        // Another disk is not the sandbox's own.
+        for line in [lookup(IMAGE_DISK), mount(IMAGE_DISK, "/.nanosb/lower")] {
+            let r = said(&[line]);
+            assert!(r.contains("the shared disk of the sandbox's image") && !own(&r));
+        }
+        let r = said(&[lookup("vdd")]);
+        assert!(
+            r.contains("(vdd)") && r.contains("Docker") && !own(&r),
+            "{r}"
+        );
+        // The host could not read or write it: no damage.
+        for line in [
+            full,
+            rest,
+            format!("EXT4-fs error (device {OWN_DISK}): ext4_journal_check_start:83: Detected aborted journal"),
+            format!("EXT4-fs (device {OWN_DISK}): previous I/O error to superblock detected"),
+        ] {
+            assert!(said(&[line]).starts_with("the VM exited"));
+        }
     }
 
     #[test]

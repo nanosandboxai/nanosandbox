@@ -70,7 +70,8 @@ const ENV: SandboxEnv = {
   pending: false,
   managed: true,
   changed_since_start: false,
-  recreate_blocked: null
+  recreate_blocked: null,
+  recreate_keeps: { work: "Clone", disk: "Kept", headless: false }
 };
 
 const ALL_CAPS = ["lifecycle", "exec_pty", "metrics", "snapshots", "fs", "fs_write_relay"];

@@ -394,7 +394,8 @@ nanosb attach <sandbox>        # Attach to a running sandbox
 nanosb stop <sandbox>          # Stop a running sandbox
 nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
-nanosb restart <sandbox>       # Restart a sandbox (in place when running)
+nanosb restart <sandbox>       # Restart a sandbox (in place when running);
+                               #   --new-disk replaces a damaged disk, keeping its state
 nanosb rm [-f] <sandbox>       # Remove a sandbox
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
@@ -508,8 +509,10 @@ overridable via the `NANOSB_*` environment variables above.
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing. `stop` syncs first (5 s at
   most), `kill` tries to for a second. If the guest finds its disk damaged
-  the start fails and says so: remove the sandbox and create it again (a
-  recreate keeps the disk). A snapshot or fork of a running sandbox clones
+  the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
+  Recreate in the desktop app) gives it a new one: installed packages and
+  other files on the disk are lost, its `state/` (conversations, sign-ins)
+  and its project stay. Only a damaged disk is ever replaced. A snapshot or fork of a running sandbox clones
   the disk in one step on APFS; elsewhere its VM is suspended while the disk
   is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,
   Linux) boots from an extracted directory instead.

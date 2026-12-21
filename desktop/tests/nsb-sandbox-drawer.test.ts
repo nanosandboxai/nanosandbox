@@ -43,7 +43,8 @@ const SANDBOX_ENV: SandboxEnv = {
   pending: true,
   managed: true,
   changed_since_start: false,
-  recreate_blocked: null
+  recreate_blocked: null,
+  recreate_keeps: { work: "Clone", disk: "Kept", headless: false }
 };
 
 const ipc = vi.hoisted(() => ({

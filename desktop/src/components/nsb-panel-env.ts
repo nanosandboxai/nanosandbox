@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_BODY, RECREATE_TITLE } from "../env-vars";
+import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_TITLE, recreateBody } from "../env-vars";
 import { NO_PICKS } from "../entry-picks";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
@@ -205,7 +205,7 @@ export class NsbPanelEnv extends LitElement {
         @nsb-env-file-clear=${() => void this.onFileClear()}
       ></nsb-entry-picker>
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
-        ${RECREATE_BODY}
+        ${recreateBody(env.recreate_keeps, true)}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="confirm" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Apply and recreate</nsb-button>
       </nsb-dialog>`;

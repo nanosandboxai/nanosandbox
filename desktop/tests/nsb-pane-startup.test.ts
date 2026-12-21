@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { RecreateKeeps } from "../src/ipc/bindings/RecreateKeeps";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { StartupStep } from "../src/ipc/bindings/StartupStep";
 
@@ -20,14 +21,15 @@ const ipc = vi.hoisted(() => ({
   retries: [] as number[],
   recreates: [] as string[],
   /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
-  recreateBlocked: null as string | null
+  recreateBlocked: null as string | null,
+  recreateKeeps: null as unknown
 }));
 
 vi.mock("../src/ipc/env", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/env")>();
   return {
     ...real,
-    sandboxEnvGet: async () => ({ recreate_blocked: ipc.recreateBlocked }),
+    sandboxEnvGet: async () => ({ recreate_blocked: ipc.recreateBlocked, recreate_keeps: ipc.recreateKeeps }),
     sandboxRecreate: async (name: string) => {
       ipc.recreates.push(name);
       return 7;
@@ -68,6 +70,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
+const { recreateBody } = await import("../src/env-vars");
 const { NsbPane } = await import("../src/components/nsb-pane");
 const { formatElapsed, pullPercent, showsStartup, stepTime, visibleSteps } = await import("../src/panes");
 const { noticeStore } = await import("../src/notices");
@@ -592,6 +595,24 @@ describe("a stopped sandbox", () => {
     await el.updateComplete;
     expect((el as unknown as { confirm: { label: string } | null }).confirm?.label).toBe("Recreate");
     expect(ipc.recreates).toEqual([]);
+  });
+
+  it("a_damaged_disk_offers_recreate_not_start", async () => {
+    ipc.recreateBlocked = null;
+    ipc.recreateKeeps = { work: "Clone", disk: "Replaced", headless: false };
+    const el = await mount(stopped());
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Recreate", "Show log", "Close pane"]));
+    ipc.recreateKeeps = null;
+  });
+
+  it("recreate_says_what_it_keeps_for_each_kind_of_sandbox", () => {
+    const say = (work: string, disk: string) => recreateBody({ work, disk, headless: false } as RecreateKeeps);
+    expect(say("Clone", "Kept")).toMatch(/committed to its branch first.*\.env and node_modules, are not kept.*packages.*stay/);
+    expect(say("Clones", "Kept")).toContain("loose files outside the repositories are not kept");
+    for (const work of ["Folder", "None"]) expect(say(work, "Kept")).not.toMatch(/branch|\.env/);
+    expect(say("None", "New")).toMatch(/packages and other files outside the project are lost/);
+    expect(say("Clone", "Replaced")).toMatch(/damaged disk is replaced.*are lost\. The agent's conversations and sign-ins stay/);
+    expect(recreateBody(null)).toBe("The sandbox stops and is created again from its saved settings.");
   });
 });
 

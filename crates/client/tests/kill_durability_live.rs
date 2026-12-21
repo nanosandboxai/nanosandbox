@@ -396,11 +396,23 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     tool("debugfs", &["-w", "-R", "clri <2>"], &disk);
     let said = sb.start().expect_err("a damaged disk starts").to_string();
     eprintln!("{said}");
-    let reason = "disk is damaged: remove the sandbox and create it again";
+    let reason = "disk is damaged: give it a new one";
     assert!(said.contains(reason), "{said}");
     let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
     assert!(state.contains(reason), "{state}");
     assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
+    // Deleted, as Recreate and `nanosb restart --new-disk` do
+    // (`replace_damaged_disk`): it starts on a new one, `state/` as it was.
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::write(dir.join("state/talk"), "kept").unwrap();
+    std::fs::remove_file(&disk).unwrap();
+    sb.start().expect("start on a new disk");
+    assert!(sh(&sb, "test ! -e /mine && echo x > /new").is_ok());
+    let talk = std::fs::read_to_string(dir.join("state/talk")).unwrap();
+    assert_eq!(talk, "kept");
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(!state.contains(reason), "{state}");
+    stop();
     sb.remove(true).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

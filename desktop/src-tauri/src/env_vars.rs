@@ -578,6 +578,65 @@ pub struct SandboxEnv {
     /// Why Apply and recreate would be refused (no saved request, a
     /// project that isn't a git repository, …), or `None` when it can run.
     pub recreate_blocked: Option<String>,
+    /// What a recreate keeps, for its confirm (`None` when it is blocked).
+    pub recreate_keeps: Option<RecreateKeeps>,
+}
+
+/// What a recreate of a sandbox keeps of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct RecreateKeeps {
+    pub work: RecreateWork,
+    pub disk: RecreateDisk,
+    /// It runs its saved prompt again.
+    pub headless: bool,
+}
+
+/// Where the sandbox works.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum RecreateWork {
+    /// A clone of its repository, made anew from its branch.
+    Clone,
+    /// Clones of a folder's repositories.
+    Clones,
+    /// The project folder itself.
+    Folder,
+    /// No project.
+    None,
+}
+
+/// What becomes of the sandbox's own writable disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum RecreateDisk {
+    Kept,
+    /// It has none, or one of another size than its `disk` limit: it starts
+    /// from its image again.
+    New,
+    /// Damaged, so replaced (`supervisor::replace_damaged_disk`).
+    Replaced,
+}
+
+/// What the runtime makes of the writable disk of the sandbox in `dir` at its
+/// next create. `dir_root`: `NANOSB_OCI_ROOTFS=dir`, it boots without one.
+pub fn recreate_disk(dir: &Path, dir_root: bool) -> RecreateDisk {
+    if nanosb_host::supervisor::disk_damaged(dir) {
+        return RecreateDisk::Replaced;
+    }
+    // The size a `disk` limit gives it (runtime `writable_disk_bytes`).
+    let limit = std::fs::read_to_string(dir.join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["disk_quota_mb"].as_u64())
+        .unwrap_or(0);
+    let mb = if limit == 0 { 16 * 1024 } else { limit.max(64) };
+    let kept = std::fs::metadata(dir.join("rw.ext4")).is_ok_and(|m| m.len() == mb << 20);
+    if kept && !dir_root {
+        RecreateDisk::Kept
+    } else {
+        RecreateDisk::New
+    }
 }
 
 fn epoch_ms() -> u64 {
@@ -1282,6 +1341,7 @@ impl SandboxEnvStore {
             pending: false,
             changed_since_start: false,
             recreate_blocked: None,
+            recreate_keeps: None,
         })
     }
 
@@ -1353,6 +1413,7 @@ impl SandboxEnvStore {
             pending: file.pending,
             changed_since_start,
             recreate_blocked: None,
+            recreate_keeps: None,
         })
     }
 }

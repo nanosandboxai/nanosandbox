@@ -19,7 +19,7 @@ use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use crate::commands::workspace::Workspace;
 use crate::dto::LastRun;
-use crate::error::{ApiError, ApiErrorCode};
+use crate::error::ApiError;
 use crate::store::PaneStatus;
 
 /// Log lines searched for the VM's last words.
@@ -275,19 +275,6 @@ fn was_requested(dir: &Path, state: Option<&SupervisorState>) -> bool {
 /// a failed create or a kill refuses the restart). Start is offered only then.
 pub fn startable(dir: &Path) -> bool {
     dir.join("deploy.json").is_file() && nanosb_host::agent::check_restart_mounts(dir).is_ok()
-}
-
-/// `Conflict` when the last start of the sandbox in `dir` failed on its own
-/// damaged disk, which a recreate would keep.
-pub fn refuse_damaged_disk(dir: &Path, sandbox: &str) -> Result<(), ApiError> {
-    let state = SupervisorClient::at(dir.to_path_buf()).read_state();
-    match state.and_then(|s| s.failure) {
-        Some(f) if f.disk_damaged() => Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            format!("The disk of {sandbox} is damaged and a recreate keeps it. Remove the sandbox and create it again."),
-        )),
-        _ => Ok(()),
-    }
 }
 
 /// [`status_if_stopped`] polled until the sandbox stops or `grace` ends.
@@ -1187,29 +1174,45 @@ mod tests {
         ));
     }
 
-    /// Only a start that failed on the sandbox's own disk refuses a recreate.
+    /// A damaged disk is replaced by a recreate, and only that: `state/`
+    /// (conversations, sign-ins) stays. A healthy one is kept.
     #[test]
-    fn a_damaged_disk_refuses_a_recreate() {
+    fn only_a_damaged_disk_is_replaced() {
+        use crate::env_vars::{recreate_disk, RecreateDisk};
+        use nanosb_host::supervisor::{replace_damaged_disk, DISK_DAMAGED};
         let dir = tempfile::tempdir().unwrap();
-        let after = |reason: &str| {
+        let dir = dir.path();
+        let disk = dir.join("rw.ext4");
+        let made = || {
+            std::fs::File::create(&disk)
+                .unwrap()
+                .set_len(16 << 30)
+                .unwrap()
+        };
+        made();
+        std::fs::create_dir(dir.join("state")).unwrap();
+        std::fs::write(dir.join("state/talk"), "t").unwrap();
+        let after = |reason: String| {
             let failure = StartFailure {
                 phase: "guest".into(),
-                reason: reason.into(),
+                reason,
             };
             let s = state(SandboxState::Error, Some(125), Some(failure));
-            std::fs::write(
-                dir.path().join("state.json"),
-                serde_json::to_string(&s).unwrap(),
-            )
-            .unwrap();
-            refuse_damaged_disk(dir.path(), "web")
+            std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
         };
-        assert!(refuse_damaged_disk(dir.path(), "web").is_ok());
-        assert!(after("the VM exited (code 1) before its guest agent answered").is_ok());
-        let damaged = nanosb_host::supervisor::DISK_DAMAGED;
-        let e = after(&format!("{damaged} (EXT4-fs error)")).unwrap_err();
-        assert_eq!(e.code, ApiErrorCode::Conflict);
-        assert!(e.message.contains("Remove the sandbox"), "{}", e.message);
+        after("the shared disk of the sandbox's image is damaged".into());
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::Kept);
+        assert_eq!(recreate_disk(dir, true), RecreateDisk::New);
+        assert!(!replace_damaged_disk(dir).unwrap() && disk.exists());
+        after(format!("{DISK_DAMAGED} (EXT4-fs error)"));
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::Replaced);
+        assert!(replace_damaged_disk(dir).unwrap() && !disk.exists());
+        assert!(dir.join("state/talk").exists());
+        // Another size than its limit: the runtime makes a new one.
+        made();
+        after("no".into());
+        std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();
+        assert_eq!(recreate_disk(dir, false), RecreateDisk::New);
     }
 
     #[test]

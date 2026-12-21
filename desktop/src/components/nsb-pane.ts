@@ -12,6 +12,8 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
 import { blocked, busyReason } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
+import { recreateBody } from "../env-vars";
+import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import {
   canFollowLogs,
   canOpenTerminal,
@@ -145,6 +147,8 @@ export class NsbPane extends LitElement {
    * allowed, the reason when it is refused, undefined while unknown (hidden).
    */
   recreateBlocked: string | null | undefined = undefined;
+  /** What a Recreate keeps, for its confirm. */
+  private recreateKeeps: RecreateKeeps | null = null;
   /** The Recreate confirm while it is open. */
   confirm: Confirm | null = null;
   /** Start / Recreate was clicked and its answer is not back yet. */
@@ -656,9 +660,13 @@ export class NsbPane extends LitElement {
   /** Whether Recreate (Retry) is allowed for `sandbox` (the Apply and recreate rules). */
   private async askRecreate(sandbox: string): Promise<void> {
     this.recreateBlocked = undefined;
+    this.recreateKeeps = null;
     try {
       const env = await sandboxEnvGet(sandbox);
-      if (this.recreateAsked === sandbox) this.recreateBlocked = env.recreate_blocked;
+      if (this.recreateAsked === sandbox) {
+        this.recreateBlocked = env.recreate_blocked;
+        this.recreateKeeps = env.recreate_keeps;
+      }
     } catch (err) {
       // Recreate stays hidden; the pane's other actions still work.
       if (this.recreateAsked === sandbox) this.recreateBlocked = errorText(err);
@@ -733,7 +741,7 @@ export class NsbPane extends LitElement {
     const name = this.pane?.display_name ?? this.pane?.sandbox ?? "";
     this.confirm = {
       title: `Recreate ${name}?`,
-      body: "The sandbox is created again from its saved settings, in this pane. Project work is saved to its branch first. Installed packages and files outside the project are kept.",
+      body: recreateBody(this.recreateKeeps),
       label: "Recreate",
       run: () => this.recreate()
     };
@@ -1067,7 +1075,8 @@ export class NsbPane extends LitElement {
     // Close pane is a Kill: a starting sandbox takes it.
     const noClose = this.row?.state === "starting" ? null : off;
     const failedCreate = createFailed(pane);
-    const start = stateView && canStart(pane);
+    // A damaged disk starts no more: Recreate replaces it.
+    const start = stateView && canStart(pane) && this.recreateKeeps?.disk !== "Replaced";
     const recreate = stateView && !failedCreate && this.recreateBlocked === null;
     return html`<div class="foot">
       ${start

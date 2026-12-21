@@ -179,6 +179,11 @@ mod cli {
             /// Restart even if env/secrets cannot be re-resolved (boots keyless)
             #[arg(long)]
             allow_no_env: bool,
+
+            /// Give a sandbox whose own disk is damaged a new one. Packages and
+            /// other files on the disk are lost; its state is kept
+            #[arg(long)]
+            new_disk: bool,
         },
 
         /// Show a sandbox's state, config, and mounts
@@ -734,7 +739,8 @@ mod cli {
             Some(Commands::Restart {
                 sandbox,
                 allow_no_env,
-            }) => cmd_restart(&sandbox, allow_no_env, cli.verbose).await,
+                new_disk,
+            }) => cmd_restart(&sandbox, allow_no_env, new_disk, cli.verbose).await,
             Some(Commands::Describe { sandbox }) => cmd_describe(&sandbox).await,
             Some(Commands::Pull { image }) => cmd_pull(&image, cli.format, cli.verbose).await,
             Some(Commands::Images) => cmd_images(cli.format).await,
@@ -1307,6 +1313,7 @@ mod cli {
     async fn cmd_restart(
         sandbox_id: &str,
         allow_no_env: bool,
+        new_disk: bool,
         verbose: bool,
     ) -> anyhow::Result<()> {
         if verbose {
@@ -1317,6 +1324,15 @@ mod cli {
             &nanosb_host::supervisor::sandboxes_root().join(sandbox_id),
         )
         .map_err(|why| anyhow::anyhow!(why))?;
+        if new_disk {
+            let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
+            if !nanosb_host::supervisor::replace_damaged_disk(&dir)? {
+                anyhow::bail!(
+                    "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
+                );
+            }
+            println!("Replaced the damaged disk of {sandbox_id}; its state was kept.");
+        }
         let via_engine = nanosb_client::SandboxClient::local()
             .and_then(|client| client.sandbox(sandbox_id).restart());
         if let Err(e) = via_engine {

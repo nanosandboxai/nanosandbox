@@ -103,10 +103,36 @@ pub struct SupervisorState {
 }
 
 /// What a [`StartFailure::reason`] says when the guest kernel found the
-/// sandbox's own disk damaged. Neither a start nor a recreate repairs it:
-/// both keep the disk.
-pub const DISK_DAMAGED: &str =
-    "the sandbox's disk is damaged: remove the sandbox and create it again";
+/// sandbox's own disk damaged. No start repairs it: it has to be replaced
+/// ([`replace_damaged_disk`]).
+pub const DISK_DAMAGED: &str = "the sandbox's disk is damaged: give it a new one with `nanosb restart --new-disk <sandbox>` (installed packages and other files on the disk are lost; conversations and sign-ins are kept)";
+
+/// Whether the sandbox in `dir` last failed to start because its own disk is
+/// damaged.
+pub fn disk_damaged(dir: &std::path::Path) -> bool {
+    client::SupervisorClient::at(dir.to_path_buf())
+        .read_state()
+        .and_then(|s| s.failure)
+        .is_some_and(|f| f.disk_damaged())
+}
+
+/// Delete the writable disk of the sandbox in `dir` if it is damaged
+/// ([`disk_damaged`]) and nothing runs on it: the next start makes a new one.
+/// Everything else in `dir` (`state/`: conversations, sign-ins) stays.
+/// `false`: the disk is not damaged, nothing was changed.
+pub fn replace_damaged_disk(dir: &std::path::Path) -> std::io::Result<bool> {
+    if !disk_damaged(dir) {
+        return Ok(false);
+    }
+    let client = client::SupervisorClient::at(dir.to_path_buf());
+    if !client.wait_down(std::time::Duration::from_secs(5)) {
+        return Err(std::io::Error::other("the sandbox still runs"));
+    }
+    match std::fs::remove_file(dir.join("rw.ext4")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(true),
+    }
+}
 
 /// A failed start (`state.json` `failure`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,7 +144,8 @@ pub struct StartFailure {
 }
 
 impl StartFailure {
-    /// Whether the start failed on a damaged disk ([`DISK_DAMAGED`]).
+    /// Whether the start failed on the sandbox's own damaged disk
+    /// ([`DISK_DAMAGED`]).
     pub fn disk_damaged(&self) -> bool {
         self.reason.contains(DISK_DAMAGED)
     }

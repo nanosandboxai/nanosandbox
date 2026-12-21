@@ -98,8 +98,10 @@ export function runtimeFilesSentence(message: string): string | null {
  * in plain words; null for anything else.
  */
 export function vmFailureSentence(message: string): string | null {
-  // The guest found it (vm_log.rs, `DISK_DAMAGED`); a start or a recreate keeps the disk.
-  if (/the sandbox's disk is damaged/.test(message)) return "Its disk is damaged. Remove the sandbox and create it again. Removing it saves its project work to its branch first.";
+  // The guest found it (vm_log.rs, `DISK_DAMAGED`).
+  if (/the sandbox's disk is damaged/.test(message)) return "Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost.";
+  if (/the shared disk of the sandbox's image is damaged/.test(message)) return "The disk of its image is damaged, not its own. Stop every sandbox and delete the ext4 folder in the nanosandbox home; it is built again.";
+  if (/a disk mounted in the sandbox \(\w+\) is damaged/.test(message)) return "A disk mounted in it is damaged, not its own: Docker's data disk or a mounted disk image.";
   const lib = message.match(/Couldn't find or load ([\w.+-]+)/);
   if (lib) return `The VM could not start: ${lib[1].replace(/\.$/, "")} could not be loaded.`;
   if (/the VM exited(?: \(code -?\d+\))? before its guest agent answered/.test(message)) return "The VM stopped before the sandbox was ready.";

@@ -1684,15 +1684,21 @@ version 2 sandbox files.
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
-by **Apply and recreate** (`sandbox_recreate`), after a confirm ("The sandbox
-stops and is created again with these variables. Its terminal session
-restarts; its project branch and committed work are kept. A headless sandbox
-runs its saved prompt again on that branch."). The sandbox keeps its own
-writable disk (`rw.ext4`), so installed packages and files outside the project
-stay, as the pane's and the drawer's Recreate confirms say; only Remove (or
-`fresh_rootfs`) drops it. A sandbox whose last start failed because the guest
-found that disk damaged is refused (`stopped::refuse_damaged_disk`): remove it
-and create it again. It checks the
+by **Apply and recreate** (`sandbox_recreate`), after a confirm. This one, the
+pane's and the drawer's Recreate say the same (`recreateBody`, `env-vars.ts`),
+from what the core knows of this sandbox (`SandboxEnv.recreate_keeps`):
+
+- its work: a clone is committed to its branch first and made anew, so files
+  git ignores (`.env`, `node_modules`) and, with several repositories, loose
+  files outside them are not kept; a project folder worked in directly stays;
+- its disk (`rw.ext4`): kept, with installed packages and other files; made
+  anew when the sandbox has none (`NANOSB_OCI_ROOTFS=dir`) or its `disk` limit
+  changed; replaced when its last start failed because the guest found it
+  damaged (`supervisor::replace_damaged_disk`, only then). Its `state/`
+  (conversations, sign-ins) stays in every case. The pane of a sandbox with a
+  damaged disk offers Recreate, not Start.
+
+It checks the
 saved request, credentials and variables first, then kills the sandbox, waits
 until it is down (30 s at most, else the pane and its clone stay; the same for
 a pane's Kill and `/destroy`, `agents::kill_and_teardown`) and tears its

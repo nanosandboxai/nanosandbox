@@ -19,7 +19,8 @@ use super::workspace::{emit, Workspace};
 use crate::agents::{ProtocolKiller, SandboxKiller};
 use crate::entry_store::{EntryInput, EntryPicks, StoreKind, StoreList};
 use crate::env_vars::{
-    self, EnvImportPick, EnvImportPreview, EnvImportResult, SandboxEnv, SandboxEnvStore,
+    self, recreate_disk, EnvImportPick, EnvImportPreview, EnvImportResult, RecreateKeeps,
+    RecreateWork, SandboxEnv, SandboxEnvStore,
 };
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
@@ -53,29 +54,43 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
     let pane = ws.pane_of(name);
     let clone = pane_clone(&ws, pane.as_ref());
     let repos = pane_repo_branches(&ws, pane.as_ref());
-    env.recreate_blocked = store
-        .refuse_unmoved(name)
-        .and_then(|()| refuse_damaged_disk(name))
-        .and_then(|()| {
-            check_recreate(
-                name,
-                saved.request,
-                pane.as_ref(),
-                saved.env_file,
-                clone,
-                repos.as_deref(),
-            )
-        })
-        .err()
-        .map(|e| e.message);
+    let allowed = store.refuse_unmoved(name).and_then(|()| {
+        check_recreate(
+            name,
+            saved.request,
+            pane.as_ref(),
+            saved.env_file,
+            clone,
+            repos.as_deref(),
+        )
+    });
+    match allowed {
+        Ok(req) => env.recreate_keeps = Some(recreate_keeps(name, &req, clone, repos.is_some())),
+        Err(e) => env.recreate_blocked = Some(e.message),
+    }
     Ok(env)
 }
 
-/// A recreate keeps the sandbox's disk: refused for one that no longer starts
-/// because the guest found that disk damaged.
-fn refuse_damaged_disk(sandbox: &str) -> Result<(), ApiError> {
+/// What a recreate of `sandbox` with `req` keeps; `multi`: its clone holds
+/// several repositories.
+fn recreate_keeps(
+    sandbox: &str,
+    req: &NewAgentReq,
+    clone: PaneClone,
+    multi: bool,
+) -> RecreateKeeps {
     let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
-    crate::stopped::refuse_damaged_disk(&dir, sandbox)
+    let dir_root = std::env::var("NANOSB_OCI_ROOTFS").is_ok_and(|v| v.trim() == "dir");
+    RecreateKeeps {
+        work: match (&req.project, clone) {
+            (None, _) => RecreateWork::None,
+            (Some(_), PaneClone::Git) if multi => RecreateWork::Clones,
+            (Some(_), PaneClone::Git) => RecreateWork::Clone,
+            (Some(_), _) => RecreateWork::Folder,
+        },
+        disk: recreate_disk(&dir, dir_root),
+        headless: req.headless_prompt.is_some(),
+    }
 }
 
 /// The project clone `pane` holds (see [`PaneClone`]).
@@ -407,7 +422,6 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // A multi-repo clone's branch per sub-repo, read now: the teardown
     // below clears them.
     let repos = pane_repo_branches(&ws, pane.as_ref());
-    refuse_damaged_disk(sandbox)?;
     let req = check_recreate(
         sandbox,
         saved.request.clone(),
@@ -552,6 +566,15 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             emit(app);
         }
         return Err(ApiError::new(e.code, msg));
+    }
+    // Only a damaged disk is replaced; `state/` stays in any case.
+    if let Err(e) = nanosb_host::supervisor::replace_damaged_disk(&sandbox_dir) {
+        let msg = format!("The damaged disk of {sandbox} could not be replaced: {e}");
+        if let Some(p) = &pane {
+            ws.set_status(p.id, crate::store::PaneStatus::Error { msg: msg.clone() });
+            emit(app);
+        }
+        return Err(ApiError::internal(msg));
     }
     let id = match pane {
         Some(p) => {

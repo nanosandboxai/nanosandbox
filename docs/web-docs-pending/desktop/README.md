@@ -40,6 +40,10 @@ cannot remove and exits non-zero; kept dirs are removed explicitly with
 `nanosb rm <name>`). Add
 that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
 entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
-paragraph in the root `README.md`). Source of truth for
+paragraph in the root `README.md`). A new CLI **flag**: `nanosb restart
+--new-disk <sandbox>` (`content/docs/cli/commands.md`; wording: the "Disk mode"
+paragraph in the root `README.md`). `/kill`, `/destroy` and `/quit` in the TUI
+wait for the sandbox to stop before its clone is saved
+(`content/docs/cli/tui-mode.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and
 [`docs/protocol/protocol.md`](../../protocol/protocol.md) (`images`).

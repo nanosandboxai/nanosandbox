@@ -1,3 +1,4 @@
+import type { RecreateKeeps } from "./ipc/bindings/RecreateKeeps";
 // Environment variables and store entries (the Secrets and Environment
 // pages, the New sandbox sheet, a sandbox's panel): the rules the app's Rust
 // core checks (env_vars.rs, entry_store.rs), the shared copy, and helpers.
@@ -18,7 +19,25 @@ export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox
 export const NOT_CREATED_IN_APP = "This sandbox wasn't created in the app. Its variables come from where it was started.";
 /** The Apply and recreate confirm. */
 export const RECREATE_TITLE = "Apply and recreate?";
-export const RECREATE_BODY = "The sandbox stops and is created again with these variables. Its terminal session restarts; its project branch and committed work are kept. A headless sandbox runs its saved prompt again on that branch.";
+
+/**
+ * What a Recreate confirm says: what is kept and what is lost, for where the
+ * sandbox works and what becomes of its disk (`SandboxEnv.recreate_keeps`,
+ * null while it is not known). `variables`: Apply and recreate.
+ */
+export function recreateBody(keeps: RecreateKeeps | null, variables = false): string {
+  const parts = [`The sandbox stops and is created again ${variables ? "with these variables" : "from its saved settings"}.`];
+  if (keeps?.work === "Clone") parts.push("Its project work is committed to its branch first. Files git ignores, such as .env and node_modules, are not kept.");
+  if (keeps?.work === "Clones")
+    parts.push("Its project work is committed to its branches first. Files git ignores, such as .env and node_modules, and loose files outside the repositories are not kept.");
+  if (keeps?.work === "Folder") parts.push("Its project folder stays as it is.");
+  if (keeps?.disk === "Kept") parts.push("Installed packages and other files on its disk stay.");
+  if (keeps?.disk === "New") parts.push("Installed packages and other files outside the project are lost. The agent's conversations and sign-ins stay.");
+  if (keeps?.disk === "Replaced")
+    parts.push("Its damaged disk is replaced: installed packages and files outside the project and the agent's own data are lost. The agent's conversations and sign-ins stay.");
+  if (keeps?.headless) parts.push("It runs its saved prompt again.");
+  return parts.join(" ");
+}
 
 /** How a stored secret is shown: never the value. */
 export const SECRET_MASK = "••••••••";

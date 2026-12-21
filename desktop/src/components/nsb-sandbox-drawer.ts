@@ -8,7 +8,9 @@ import { boxSizing } from "../styles/shared";
 import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
 import { modHeld } from "../keymap";
 import { blocked, busyReason } from "../sandboxes";
-import { sandboxRecreate } from "../ipc/env";
+import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
+import { recreateBody } from "../env-vars";
+import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
 import { sandboxMcpGet } from "../ipc/mcp";
 import { sandboxSkillsGet } from "../ipc/skills";
 import type { LastRun } from "../ipc/bindings/LastRun";
@@ -480,22 +482,7 @@ export class NsbSandboxDrawer extends LitElement {
         }));
         return;
       case "recreate":
-        requestConfirm(this, {
-          title: `Recreate ${name}?`,
-          body: `${name} is stopped and created again from its saved settings. Project work is saved to its branch first. Installed packages and files outside the project are kept.`,
-          label: "Recreate",
-          stay: true,
-          run: async () => {
-            // ••• shows the spinner while it runs, as the other menu actions.
-            this.menuBusy = true;
-            try {
-              await sandboxRecreate(name);
-              notify({ tone: "success", title: `Recreating ${name}`, source: SOURCE });
-            } finally {
-              if (this.row?.name === name) this.menuBusy = false;
-            }
-          }
-        });
+        void this.askRecreate(name);
         return;
       case "copy":
         void this.act("Could not copy the name", async () => {
@@ -513,6 +500,36 @@ export class NsbSandboxDrawer extends LitElement {
         this.emit("remove");
         return;
     }
+  }
+
+  /** Recreate's confirm, once it is known what a recreate keeps. */
+  private async askRecreate(name: string): Promise<void> {
+    let keeps: RecreateKeeps | null;
+    try {
+      const env = await sandboxEnvGet(name);
+      if (env.recreate_blocked !== null) throw env.recreate_blocked;
+      keeps = env.recreate_keeps;
+    } catch (err) {
+      notifyError(`Could not recreate ${name}`, err, { source: SOURCE });
+      return;
+    }
+    if (this.row?.name !== name) return;
+    requestConfirm(this, {
+      title: `Recreate ${name}?`,
+      body: recreateBody(keeps),
+      label: "Recreate",
+      stay: true,
+      run: async () => {
+        // ••• shows the spinner while it runs, as the other menu actions.
+        this.menuBusy = true;
+        try {
+          await sandboxRecreate(name);
+          notify({ tone: "success", title: `Recreating ${name}`, source: SOURCE });
+        } finally {
+          if (this.row?.name === name) this.menuBusy = false;
+        }
+      }
+    });
   }
 
   private canRecreate(): boolean {
