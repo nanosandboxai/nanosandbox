@@ -36,7 +36,9 @@ need(any(e.get("argv", [None])[0] == "/bin/echo" and "hello-from-exec" in e.get(
      "plain exec recorded with its argv")
 need(len(reqs) >= 3, f"every exec request recorded ({len(reqs)})")
 need(any(e["kind"] == "exec.exit" and e.get("code") == 3 for e in ev), "exit code 3 recorded")
-need(any(e["kind"] == "exec.started" and e.get("pid") for e in ev), "guest pid recorded")
+# The guest agent reports pid 0 (it does not disclose pids), so only the start
+# itself is asserted.
+need(any(e["kind"] == "exec.started" for e in ev), "process start recorded")
 need(any(e["kind"] == "sensor.start" and e.get("source") == "exec" for e in ev), "exec sensor started")
 need(all(e.get("decoded", True) for e in ev if e["kind"] == "exec.session.close"),
      "every connection decoded (v2 handshake followed)")

@@ -56,7 +56,7 @@ Answer:
 
 ### Spike B — audit in the libkrunfw guest kernel (gates plan 5)
 
-**Running in CI (2026-12-21):** `monitoring-linux.yml` job step "Spike B". Finding so far: the stock x86_64 libkrunfw kernel already has `CONFIG_AUDIT`/`CONFIG_AUDITSYSCALL` (and no IA32 compat); the arm64 kernel has `CONFIG_AUDIT` off and `COMPAT=y`, so plan 5 needs an overlay there.
+**Ran 2026-12-21 in CI — see the [report](../reports/2026-12-activity-monitoring-spike-b.md).** Audit works and its lock holds on x86_64 with no overlay; arm64 needs one. Worst-case overhead is far over budget (+62 % exec storm with auditd) and guest root can replace the audit daemon; questions 6, 7, 9 and 11 are still open.
 
 Add `CONFIG_AUDIT=y`, `CONFIG_AUDITSYSCALL=y` to the five
 `config-libkrunfw_*` files (copy the pattern of

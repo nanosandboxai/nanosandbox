@@ -473,7 +473,8 @@ fn output(c: &mut Conn, bytes: &[u8]) {
 
 fn started(conn: u64, v: &Value, recorder: &RecorderHandle) {
     let mut e = ev(kind::EXEC_STARTED, conn);
-    if let Some(pid) = v.get("pid").and_then(Value::as_u64) {
+    // The guest agent reports pid 0 when it does not disclose the pid.
+    if let Some(pid) = v.get("pid").and_then(Value::as_u64).filter(|p| *p > 0) {
         e = e.field("pid", pid);
     }
     recorder.record(e);
@@ -755,6 +756,18 @@ mod tests {
         let (kinds, _, _) = h.finish();
         assert!(kinds.contains(&"sensor.lost".to_string()));
         assert!(!kinds.contains(&"exec.request".to_string()));
+    }
+
+    #[test]
+    fn an_undisclosed_pid_zero_is_not_recorded() {
+        let h = Harness::new(false);
+        h.tap().open(5, None);
+        h.tap()
+            .data(5, Dir::ToHost, &v1(json!({"type":"started","pid":0})));
+        h.tap().close(5);
+        let (_, evs, _) = h.finish();
+        let started = evs.iter().find(|e| e.kind == "exec.started").unwrap();
+        assert!(!started.fields.contains_key("pid"), "{started:?}");
     }
 
     #[test]
