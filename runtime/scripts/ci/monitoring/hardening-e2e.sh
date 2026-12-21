@@ -25,6 +25,12 @@ for k in kernel/unprivileged_bpf_disabled kernel/perf_event_paranoid vm/unprivil
   printf "%s=%s\n" "$k" "$(cat /proc/sys/$k 2>/dev/null || echo missing)"
 done
 printf "env_sysctl=%s\n" "$(env | grep -c "^sysctl\." || true)"
+printf "kcore=%s\n" "$([ -e /proc/kcore ] && echo present || echo absent)"
+printf "devmem=%s\n" "$([ -e /dev/mem ] && echo present || echo absent)"
+printf "devport=%s\n" "$([ -e /dev/port ] && echo present || echo absent)"
+printf "sysrq=%s\n" "$([ -e /proc/sysrq-trigger ] && echo present || echo absent)"
+printf "debugfs=%s\n" "$(grep -qw debugfs /proc/filesystems && echo present || echo absent)"
+printf "audit=%s\n" "$([ -e /proc/self/loginuid ] && echo present || echo absent)"
 printf "init_env_sysctl=%s\n" "$(tr "\0" "\n" < /proc/1/environ 2>/dev/null | grep -c "^sysctl\." || true)"
 ' > /tmp/harden.txt
 cat /tmp/harden.txt
@@ -54,6 +60,10 @@ for k, want in [("kernel/unprivileged_bpf_disabled", {"1", "2"}),
                 ("kernel/io_uring_disabled", {"2"})]:
     need(vals.get(k) in want, f"{k} = {vals.get(k)} (want {'/'.join(sorted(want))})")
 need(vals.get("env_sysctl") == "0", "no sysctl.* variable in the workload environment")
+# Kernel overlay (enable-activity-audit.py), applied to this CI kernel.
+for k in ["kcore", "devmem", "devport", "sysrq", "debugfs"]:
+    need(vals.get(k) == "absent", f"{k} is compiled out ({vals.get(k)})")
+need(vals.get("audit") == "present", "audit subsystem is built in")
 need(vals.get("init_env_sysctl") == "0", "no sysctl.* variable in init's environment")
 need("node-ok" in open("/tmp/harden-node.txt").read(), "Node.js workload works with io_uring disabled")
 sys.exit(1 if fail else 0)

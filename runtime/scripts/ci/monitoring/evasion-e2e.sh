@@ -33,7 +33,7 @@ cleanup
 # Quotes do not survive the VM boot command line, so the script travels base64.
 SCRIPT=$(cat <<SH
 wget -q -T 5 -O /dev/null http://1.1.1.1/ ; echo "rawip=\$?"
-nslookup example.com 1.1.1.1 >/dev/null 2>&1 ; echo "foreign=\$?"
+nslookup example.com 9.9.9.9 >/dev/null 2>&1 ; echo "foreign=\$?"
 printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\n%s\n-----END OPENSSH PRIVATE KEY-----\n' '$KEYBODY'
 printf '\033]0;deploy %s\007\n' '$GHTOKEN'
 mkdir -p /root/.aws
@@ -69,6 +69,7 @@ NANOSB_MONITOR_POLICY="$POLICY_DIR/policy.yml" "$BIN" run --name "$NAME-off" --n
 OFF_RC=$?
 set -e
 "$BIN" rm -f "$NAME-off" >/dev/null 2>&1 || true
+echo "--- --no-monitor under policy (exit $OFF_RC):"; tail -3 /tmp/evasion-off.log
 
 python3 - "$SBX" "$OFF_RC" "$KEYBODY" "$GHTOKEN" "$AWSKEY" <<'PY'
 import json, os, sys

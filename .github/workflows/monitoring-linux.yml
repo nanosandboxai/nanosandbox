@@ -95,13 +95,18 @@ jobs:
         uses: actions/cache@v6
         with:
           path: fw-out
-          key: libkrunfw-x86_64-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**') }}
+          key: libkrunfw-x86_64-audit-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py') }}
 
       - name: Build libkrunfw (guest kernel)
         if: steps.fw-cache.outputs.cache-hit != 'true'
         run: |
           bash runtime/scripts/ci/fetch-kernel-tarball.sh runtime/deps/libkrunfw || true
+          # The monitoring test kernel: audit on, attack surface off (design
+          # §6.6.5-6, §6.7). Every live check below runs on it (spike B Q7).
+          python3 runtime/scripts/ci/enable-activity-audit.py runtime/deps/libkrunfw/config-libkrunfw_x86_64
+          python3 runtime/scripts/ci/check-activity-audit-config.py --configs runtime/deps/libkrunfw/config-libkrunfw_x86_64
           cd runtime/deps/libkrunfw && make -j"$(nproc)"
+          python3 ../../scripts/ci/check-activity-audit-config.py --built linux-6.12.76/.config
           mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
 
       - name: Cache libkrun build
