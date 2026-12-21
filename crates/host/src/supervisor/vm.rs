@@ -41,8 +41,14 @@ pub enum Vm {
 /// The VM of the sandbox in `dir`.
 pub fn vm_of(dir: &Path) -> Vm {
     let lock = dir.join(LOCK_FILE);
+    let state = || SupervisorClient::at(dir.to_path_buf()).read_state();
     let Ok(locked) = nanosb_platform::sys::is_locked(&lock) else {
-        return Vm::Unknown { pid: None };
+        // Where files can't be locked no VM starts; one that had is over once
+        // its supervisor says so.
+        return match state() {
+            Some(s) if !s.state.is_active() => Vm::Gone,
+            _ => Vm::Unknown { pid: None },
+        };
     };
     if locked {
         let told = std::fs::read_to_string(&lock).unwrap_or_default();
@@ -56,8 +62,7 @@ pub fn vm_of(dir: &Path) -> Vm {
     }
     // Free, but an older runtime, which takes no lock, may have started it
     // last: the pid its state names.
-    let state = SupervisorClient::at(dir.to_path_buf()).read_state();
-    match state.filter(|s| s.state.is_active()) {
+    match state().filter(|s| s.state.is_active()) {
         Some(s) => recorded(&s),
         None => Vm::Gone,
     }
@@ -176,8 +181,18 @@ pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
     let deadline = std::time::Instant::now() + END_WAIT;
     let mut ended = false;
     let mut signalled = None;
+    let run = || {
+        let state = SupervisorClient::at(dir.to_path_buf()).read_state();
+        state.map(|s| (s.started_at, s.supervisor_pid, s.supervisor_created))
+    };
+    let first = run();
     loop {
         let found = vm_of(dir);
+        // A new supervisor's VM is not ours to end. (Read after the VM was
+        // found: one of a later run has a later state.)
+        if found != Vm::Gone && run() != first {
+            return Err(format!("'{name}' was started again meanwhile"));
+        }
         match found {
             Vm::Gone => {
                 return Ok(match (record_stopped(dir), ended) {
@@ -372,6 +387,34 @@ pub(crate) mod tests {
         assert!(matches!(vm_of(vm.dir.path()), Vm::Runs { .. }));
         assert_eq!(end_orphan(vm.dir.path()), Ok(Orphan::Ended));
         assert!(!vm.alive());
+    }
+
+    /// A new supervisor starts it while its old VM is being ended: the new one
+    /// is left alone.
+    #[test]
+    fn a_new_run_is_left_alone() {
+        let mut vm = FakeVm::new(false, &["internal-boot-vm"]);
+        let dir = vm.dir.path().to_path_buf();
+        // Held by nobody known, so it is waited for.
+        let lock = nanosb_platform::sys::lock_exclusive(&dir.join(LOCK_FILE)).unwrap();
+        let state = dir.join("state.json");
+        let (pid, new) = (vm.child.id(), state.clone());
+        let started = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let text = std::fs::read_to_string(&new).unwrap();
+            let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            json["supervisor_pid"] = std::process::id().into();
+            json["started_at"] = chrono::Utc::now().to_rfc3339().into();
+            std::fs::write(&new, json.to_string()).unwrap();
+            let stamp = ProcessHandle::open(pid as i32).unwrap().creation_stamp();
+            let told = format!("{pid} {}", stamp.unwrap());
+            std::fs::write(new.with_file_name(LOCK_FILE), told).unwrap();
+        });
+        let why = end_vm(&dir).unwrap_err();
+        assert!(why.contains("started again meanwhile"), "{why}");
+        started.join().unwrap();
+        drop(lock);
+        assert!(vm.alive());
     }
 
     /// A VM that ends by itself while it is being looked at is no failure.

@@ -134,6 +134,8 @@ pub enum AppEvent {
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),
+    /// Something the user should know of a panel that is gone.
+    Notice(String),
 }
 
 /// Fold a paste that arrived as key presses into one `Paste` event.

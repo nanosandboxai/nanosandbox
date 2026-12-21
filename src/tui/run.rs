@@ -836,8 +836,15 @@ async fn handle_event_inner(
         }
     }
     match event {
+        AppEvent::Notice(content) => {
+            app.set_status_message(content.clone());
+            app.set_system_message(ChatMessage {
+                role: MessageRole::System,
+                content,
+            });
+        }
         AppEvent::PanelDown { panel_id, down } => {
-            finish_kill(app, panel_id, down);
+            finish_kill(app, panel_id, down, tx);
             // Those that ended meanwhile; one without a clone is done at once.
             while app.killing.is_none() {
                 let Some(next) = app.kill_next.pop_front() else {
@@ -1668,7 +1675,7 @@ fn start_kill(
     {
         None => {
             app.killing = Some(kill);
-            finish_kill(app, id, Ok(()));
+            finish_kill(app, id, Ok(()), tx);
         }
         Some(name) => {
             let what = match kill.keep_clone {
@@ -1694,7 +1701,12 @@ fn start_kill(
 /// The sandbox of the panel being killed is down: save its project work and
 /// remove the panel. `Err`: it is not, so both stay. They do as well when the
 /// work can't be saved, unless the user chose to leave the clone.
-fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
+fn finish_kill(
+    app: &mut App,
+    panel_id: u64,
+    down: Result<(), String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
     let Some(kill) = app.killing.take_if(|k| k.panel_id == panel_id) else {
         return;
     };
@@ -1756,7 +1768,16 @@ fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
                 spawn_sandbox_destroy(sb);
             }
             if let Some(name) = supervisor_name {
-                spawn_supervisor_stop(name);
+                // One with a clone is down already; the other is told of here if
+                // it does not stop, as its panel is gone.
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    if let Err(why) = kill_and_wait(&name, DOWN_WAIT) {
+                        let _ = tx.send(AppEvent::Notice(format!(
+                            "{why}. Its panel is closed; `nanosb stop {name}` ends it."
+                        )));
+                    }
+                });
             }
             match note {
                 Some(note) => format!("{}\n{note}", kill.said),

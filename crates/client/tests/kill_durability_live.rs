@@ -470,6 +470,35 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     assert!(ok, "{said}");
     assert!(sh(&sb, "test ! -e /new").is_ok());
     assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
+    // A restart in place that fails on it: what its message advises works at
+    // once, and so does a plain start.
+    stop();
+    let bad = d.dir.join("bad.ext4");
+    nanosb_platform::sparse::copy_sparse(&disk, &bad).unwrap();
+    tool("tune2fs", &["-f", "-O", "^has_journal"], &bad);
+    tool("debugfs", &["-w", "-R", "clri <2>"], &bad);
+    sb.start().expect("start");
+    let swap_in = || {
+        // Under the VM that runs: it has its own open.
+        std::fs::rename(&disk, d.dir.join("was.ext4")).unwrap();
+        nanosb_platform::sparse::copy_sparse(&bad, &disk).unwrap();
+    };
+    swap_in();
+    let said = sb
+        .restart()
+        .expect_err("a damaged disk restarts")
+        .to_string();
+    assert!(said.contains(reason), "{said}");
+    let t = Instant::now();
+    let (ok, said) = new_disk();
+    assert!(ok, "{said}");
+    assert!(sh(&sb, "echo runs").is_ok());
+    swap_in();
+    sb.restart().expect_err("a damaged disk restarts");
+    std::fs::rename(d.dir.join("was.ext4"), &disk).unwrap();
+    sb.start().expect("a plain start after a failed restart");
+    eprintln!("both ways out took {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(40), "{:?}", t.elapsed());
     stop();
     sb.remove(true).unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -63,15 +63,31 @@ pub fn human_size(bytes: u64) -> String {
     format!("{:.1} {}", v, UNITS[i])
 }
 
+/// What `/disk` calls the damaged disks that are kept in sandboxes' folders
+/// ([`crate::supervisor::disk_swap`]). `sandboxes` is without them.
+pub const DAMAGED_DISKS: &str = "damaged disks";
+
 /// `/disk`: `(label, bytes)` for each of [`DISK_DIRS`] that exists under
-/// `root`.
+/// `root`, and [`DAMAGED_DISKS`] when there are any.
 pub fn usage(root: &Path) -> Vec<(&'static str, u64)> {
+    let kept: Vec<PathBuf> = std::fs::read_dir(root.join("sandboxes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|e| crate::supervisor::disk_swap::kept_disks(&e.path()))
+        .collect();
+    let size = |p: &PathBuf| std::fs::symlink_metadata(p).map_or(0, |m| allocated_size(&m));
+    let damaged: u64 = kept.iter().map(size).sum();
     DISK_DIRS
         .iter()
         .filter_map(|(label, sub)| {
             let p = root.join(sub);
-            p.exists().then(|| (*label, dir_size(&p)))
+            p.exists().then(|| match *label {
+                "sandboxes" => (*label, dir_size(&p).saturating_sub(damaged)),
+                _ => (*label, dir_size(&p)),
+            })
         })
+        .chain((!kept.is_empty()).then_some((DAMAGED_DISKS, damaged)))
         .collect()
 }
 
@@ -83,6 +99,12 @@ pub fn usage_lines(usage: &[(&str, u64)]) -> Vec<String> {
             .iter()
             .map(|(label, bytes)| format!("  {:<10} {}", label, human_size(*bytes))),
     );
+    if usage.iter().any(|(label, _)| *label == DAMAGED_DISKS) {
+        lines.push(
+            "  (kept as rw-damaged*.ext4 in the folders of their sandboxes; delete them once you don't need them)"
+                .to_string(),
+        );
+    }
     lines
 }
 
@@ -507,6 +529,24 @@ mod tests {
     /// `nanosb.branch` label says (`refs/nanosb/<branch>`, which a recreate
     /// resumes) before it is removed; one whose `origin` was pointed at
     /// another repository is kept (never fetched into that repository).
+    #[test]
+    fn kept_damaged_disks_are_named() {
+        let root = tempfile::tempdir().unwrap();
+        let sandbox = root.path().join("sandboxes/web");
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::write(sandbox.join("rw.ext4"), vec![1; 100_000]).unwrap();
+        let labels = |u: &[(&'static str, u64)]| u.iter().map(|x| x.0).collect::<Vec<_>>();
+        let before = usage(root.path());
+        assert_eq!(labels(&before), ["sandboxes"]);
+        std::fs::write(sandbox.join("rw-damaged-2.ext4"), vec![1; 50_000]).unwrap();
+        let after = usage(root.path());
+        assert_eq!(labels(&after), ["sandboxes", DAMAGED_DISKS]);
+        assert_eq!(after[0], before[0]);
+        assert!(after[1].1 >= 50_000);
+        let shown = usage_lines(&after).join("\n");
+        assert!(shown.contains("rw-damaged*.ext4"), "{shown}");
+    }
+
     #[test]
     fn gc_saves_each_unreferenced_clone_before_removing_it() {
         let tmp = tempfile::tempdir().unwrap();

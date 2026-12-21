@@ -38,7 +38,7 @@ pub struct Swap {
 /// A swap that was cut short (the app or the computer stopped) may have left
 /// an [`ASIDE`]. Where the sandbox has no other disk that is still its
 /// damaged one, and is taken over. Beside another disk it is kept, and this
-/// one goes to the next free name: neither is ever deleted unseen.
+/// one gets the next number: neither is ever deleted unseen.
 pub fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
     if !disk_damaged(dir) {
         return Ok(None);
@@ -48,18 +48,15 @@ pub fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
     }
     let state = std::fs::read(dir.join("state.json"))?;
     let kept = if dir.join(DISK).exists() {
-        let aside = (1..)
-            .map(|n| dir.join(aside_name(n)))
-            .find(|p| std::fs::symlink_metadata(p).is_err())
-            .unwrap_or_else(|| dir.join(ASIDE));
+        let last = kept_disks(dir)
+            .last()
+            .and_then(|p| aside_number(&p.file_name()?.to_string_lossy()));
+        let aside = dir.join(aside_name(last.unwrap_or(0) + 1));
         std::fs::rename(dir.join(DISK), &aside)?;
         Some(aside)
     } else {
         // The latest one that was set aside.
-        (1..)
-            .map(|n| dir.join(aside_name(n)))
-            .take_while(|p| p.exists())
-            .last()
+        kept_disks(dir).pop()
     };
     Ok(Some(Swap {
         dir: dir.to_path_buf(),
@@ -77,13 +74,32 @@ fn aside_name(n: u32) -> String {
     }
 }
 
+/// The number in the name of a disk [`set_aside`] put aside.
+fn aside_number(file: &str) -> Option<u32> {
+    if file == ASIDE {
+        return Some(1);
+    }
+    file.strip_prefix("rw-damaged-")?
+        .strip_suffix(".ext4")?
+        .parse()
+        .ok()
+}
+
 /// Whether `file` is the name of a disk [`set_aside`] put aside.
 pub fn is_aside(file: &str) -> bool {
-    file == ASIDE
-        || file
-            .strip_prefix("rw-damaged-")
-            .and_then(|f| f.strip_suffix(".ext4"))
-            .is_some_and(|n| n.parse::<u32>().is_ok())
+    aside_number(file).is_some()
+}
+
+/// The damaged disks kept in the sandbox's folder `dir`, the latest last.
+pub fn kept_disks(dir: &Path) -> Vec<PathBuf> {
+    let mut kept: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((aside_number(&e.file_name().to_string_lossy())?, e.path())))
+        .collect();
+    kept.sort();
+    kept.into_iter().map(|(_, path)| path).collect()
 }
 
 impl Swap {
@@ -228,6 +244,15 @@ mod tests {
         swap.done();
         assert_eq!(disk(d), "newest");
         assert_eq!(std::fs::read_to_string(d.join(ASIDE)).unwrap(), "old");
+
+        // The latest is taken over, also when an earlier one is gone.
+        let dir = damaged(super::super::DISK_DAMAGED);
+        let d = dir.path();
+        std::fs::rename(d.join(DISK), d.join("rw-damaged-3.ext4")).unwrap();
+        std::fs::write(d.join(ASIDE), "first").unwrap();
+        assert_eq!(kept_disks(d).len(), 2);
+        set_aside(d).unwrap().unwrap().undo().unwrap();
+        assert_eq!(disk(d), "old");
 
         // No disk at all: a start makes one.
         let dir = damaged(super::super::DISK_DAMAGED);

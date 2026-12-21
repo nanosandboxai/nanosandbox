@@ -698,7 +698,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed = false;
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
-    let mut restart_failed_at = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
@@ -807,7 +806,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                                 exit_code.unwrap_or(1),
                             );
                             restart_failed = true;
-                            restart_failed_at = Instant::now();
                             Err(reason)
                         } else {
                             write_state(&sandbox_dir, &state);
@@ -825,7 +823,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             &config_hash,
                         );
                         restart_failed = true;
-                        restart_failed_at = Instant::now();
                         Err(e)
                     }
                 };
@@ -835,11 +832,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             continue;
         }
         if restart_failed {
-            if restart_failed_at.elapsed() > Duration::from_secs(60) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
+            // Nothing runs, and `state.json` says why. The next start, on a
+            // new disk perhaps, needs this one to be gone.
+            info!("Sandbox '{}' did not come back", args.sandbox_name);
+            break;
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
             info!("VM exited for sandbox '{}'", args.sandbox_name);
@@ -890,8 +886,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     resume_vm_for_stop(&sandbox);
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
-    drain_docker_if_needed(&sandbox, &sandbox_dir, force);
-    if force {
+    drain_docker_if_needed(&sandbox, &sandbox_dir, force || restart_failed);
+    if force && !restart_failed {
         sync_guest_before_kill(&sandbox_dir);
     }
     {
@@ -999,9 +995,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             notices,
             exec_ready: false,
         };
-        // A sandbox without an exec channel is not waited for at its start, nor
-        // is an in-place restart failed by it: a boot that ended on a damaged
-        // disk is told here.
+        // A sandbox without an exec channel is not waited for when it starts, or
+        // restarts: a boot that ended on a damaged disk is told here.
         let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
             .then(|| vm_log::damage(&vm_log::tail(), exit_code))
             .flatten();

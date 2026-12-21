@@ -158,16 +158,19 @@ fn damaged_disk(line: &str) -> Option<&str> {
 /// `command` is the workload's program: its boot ends with a shell's codes when
 /// that cannot be executed.
 pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> String {
-    match (exit_code, command) {
-        (Some(127), Some(c)) => return format!("{c:?} was not found in the sandbox (code 127)"),
-        (Some(126), Some(c)) => return format!("{c:?} cannot be run in the sandbox (code 126)"),
-        _ => {}
-    }
-    let mut reason = match exit_code {
+    let program = match (exit_code, command) {
+        (Some(127), Some(c)) => Some(format!("{c:?} was not found in the sandbox (code 127)")),
+        (Some(126), Some(c)) => Some(format!("{c:?} cannot be run in the sandbox (code 126)")),
+        _ => None,
+    };
+    let quoted = match program {
+        Some(_) => &[],
+        None => &lines[lines.len().saturating_sub(QUOTED)..],
+    };
+    let mut reason = program.unwrap_or_else(|| match exit_code {
         Some(code) => format!("the VM exited (code {code}) before its guest agent answered"),
         None => "the VM exited before its guest agent answered".to_string(),
-    };
-    let quoted = &lines[lines.len().saturating_sub(QUOTED)..];
+    });
     if !quoted.is_empty() {
         reason.push_str(": ");
         reason.push_str(&quoted.join("; "));
@@ -319,6 +322,11 @@ mod tests {
         let rest = "cp: write error: No space left on device".to_string();
         assert!(own(&said(&[full.clone(), lookup(OWN_DISK), rest.clone()])));
         assert!(own(&said(&[lookup("vdd"), lookup(OWN_DISK)])));
+        // A program that can't be read from it, or is gone with it.
+        for code in [126, 127] {
+            let r = exit_reason(&[lookup(OWN_DISK)], Some(code), Some("sh"));
+            assert!(own(&r) && r.contains(&format!("(code {code})")), "{r}");
+        }
         // Another disk is not the sandbox's own.
         for line in [lookup(IMAGE_DISK), mount(IMAGE_DISK, "/.nanosb/lower")] {
             let r = said(&[line]);
