@@ -657,6 +657,8 @@ fn whole_but(source: &Repository, ids: &[Oid], theirs: &[Oid]) -> Result<Found, 
 /// Whether git itself reads all of that, as it will at every fetch, push and
 /// `gc` of the user's: [`whole`] says what git makes, this what git takes.
 /// Skipped when git is not installed.
+///
+/// Nothing may depend on it: [`whole`] alone has to find what is wrong.
 fn git_reads(source: &Repository, ids: &[Oid]) -> Result<(), String> {
     let git = || {
         let mut c = Command::new("git");
@@ -679,6 +681,11 @@ fn git_reads(source: &Repository, ids: &[Oid]) -> Result<(), String> {
         c
     };
     let there = git().arg("--version").stdin(Stdio::null()).output();
+    #[cfg(test)]
+    let there = match WITHOUT_GIT.get() {
+        true => Err(std::io::ErrorKind::NotFound.into()),
+        false => there,
+    };
     if !there.is_ok_and(|o| o.status.success()) {
         return Ok(());
     }
@@ -819,6 +826,12 @@ fn good_name(name: &[u8]) -> bool {
     let plain = plain.split(':').next().unwrap_or("");
     let plain = plain.trim_end_matches([' ', '.']).to_lowercase();
     plain != ".git" && plain != "git~1"
+}
+
+#[cfg(test)]
+thread_local! {
+    /// As if git were not installed, on this thread.
+    pub(crate) static WITHOUT_GIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

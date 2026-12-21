@@ -892,7 +892,8 @@ A new clone gets the contents the project has: where the file system can share
 them (APFS, Btrfs, XFS) all of them, elsewhere up to 2 GB, and a line names the
 rest. `/apply` runs `git lfs checkout` for the files that came. On Windows,
 where a sandbox has its own copy of the repository, contents in Git LFS are not
-carried over yet.
+carried over yet: when the sandbox stops, a message names the files whose
+content is only in it.
 Merge such work, or give it a branch (`git branch <name> refs/nanosb/<id>`),
 before you run `git lfs prune`: after some days that removes content which only
 `refs/nanosb/*` points to.

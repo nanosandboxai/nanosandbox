@@ -690,6 +690,8 @@ pub fn compute_project_commits(
                 .trim_start_matches("refs/heads/")
                 .trim_start_matches("nanosb/");
             let nanosb_ref = format!("refs/nanosb/{}", short_id);
+            // Saving may take its time, and others look at the clone too.
+            drop(git);
             let fetch_ok = fetch_review(&source_path, wt_base, &branch_name).is_ok();
             if fetch_ok {
                 result.notifications.push((

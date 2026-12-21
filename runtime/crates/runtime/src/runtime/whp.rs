@@ -1206,7 +1206,11 @@ impl super::VmDriver for WhpRuntime {
     fn boot_notices(&self, id: &str) -> Vec<String> {
         lock(&self.sandboxes)
             .get(id)
-            .map(|sb| sb.boot_notices.clone())
+            .map(|sb| {
+                let mut all = sb.boot_notices.clone();
+                all.extend(sb.workspace.as_ref().and_then(|ws| ws.note()));
+                all
+            })
             .unwrap_or_default()
     }
 

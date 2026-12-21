@@ -65,15 +65,15 @@ fn run(c: Command, what: &str) -> Result<String, String> {
 
 /// Fetch `branch` from the bundle `name` in the shared folder `shared` into the
 /// repository `git` runs in, by way of `private`, a folder of the host's.
-/// Returns the ref written. Other work that was there (an earlier sandbox with
-/// that branch name, or a rewritten branch) is kept as `<ref>-moved-<n>`.
+/// Other work that was there (an earlier sandbox with that branch name, or a
+/// rewritten branch) is kept as `<ref>-moved-<n>`.
 pub(super) fn fetch_bundle(
     git: &dyn Fn() -> Command,
     shared: &Path,
     name: &str,
     private: &Path,
     branch: &str,
-) -> Result<String, String> {
+) -> Result<Fetched, String> {
     std::fs::create_dir_all(private).map_err(|e| format!("{}: {e}", private.display()))?;
     let bundle = private.join("in.bundle");
     let _ = std::fs::remove_file(&bundle);
@@ -85,7 +85,7 @@ pub(super) fn fetch_bundle(
     done
 }
 
-fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<String, String> {
+fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<Fetched, String> {
     let g = |args: &[&str]| {
         let mut c = git();
         c.args(args);
@@ -115,7 +115,58 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
         run(g(&["update-ref", &dest, &tip, &was]), "write its ref")
     })();
     let _ = run(g(&["update-ref", "-d", &incoming]), "");
-    moved.map(|_| dest)
+    moved?;
+    let pointers = pointers(&g, &dest);
+    Ok(Fetched { dest, pointers })
+}
+
+/// What came of a fetch.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Fetched {
+    /// The ref written.
+    pub dest: String,
+    /// The files in Git LFS that the branch changed: a bundle has only their
+    /// pointers.
+    pub pointers: Vec<String>,
+}
+
+impl Fetched {
+    /// What the user has to know of [`Fetched::pointers`].
+    pub fn note(&self) -> Option<String> {
+        let all = &self.pointers;
+        let more = match all.len() {
+            0 => return None,
+            n if n > 3 => format!(" and {} more", n - 3),
+            _ => String::new(),
+        };
+        Some(format!(
+            "{}{more}: only the pointer (Git LFS) came to {}, not the content, which is in the sandbox alone. Push it from there (`git lfs push`) before you remove the sandbox.",
+            all[..all.len().min(3)].join(", "),
+            self.dest
+        ))
+    }
+}
+
+/// See [`Fetched::pointers`].
+fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Vec<String> {
+    let list = |args: &[&str]| run(g(args), "").unwrap_or_default();
+    let changed = list(&[
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        &format!("HEAD...{dest}"),
+    ]);
+    let changed: std::collections::HashSet<&str> = changed.split('\0').collect();
+    let version = "version https://git-lfs.github.com/spec/v1";
+    let found = list(&["grep", "-l", "-z", "-I", "-F", version, dest, "--"]);
+    let paths = found
+        .split('\0')
+        .filter_map(|p| p.strip_prefix(dest)?.strip_prefix(':'));
+    paths
+        .filter(|p| changed.contains(p))
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]
@@ -164,7 +215,35 @@ mod tests {
             c
         };
         let private = shared.with_file_name("private");
-        fetch_bundle(&git, shared, "out.bundle", &private, "nanosb/x")
+        let done = fetch_bundle(&git, shared, "out.bundle", &private, "nanosb/x")?;
+        assert_eq!((done.pointers.len(), done.note()), (0, None));
+        Ok(done.dest)
+    }
+
+    /// The content of a file in Git LFS is not in the bundle: the user is told
+    /// of each one that the sandbox changed.
+    #[test]
+    fn files_in_git_lfs_are_named() {
+        let (_t, src, guest, shared) = case();
+        let text = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
+        std::fs::write(src.join("theirs.bin"), text).unwrap();
+        git_in(&src, &["add", "."]);
+        git_in(&src, &["commit", "-qm", "theirs"]);
+        git_in(&guest, &["pull", "-q", "origin", "main"]);
+        std::fs::create_dir(guest.join("a b")).unwrap();
+        std::fs::write(guest.join("a b/new.bin"), text).unwrap();
+        git_in(&guest, &["add", "."]);
+        bundle(&guest, &shared, "one");
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!(done.pointers, ["a b/new.bin"]);
+        let note = done.note().unwrap();
+        assert!(note.starts_with("a b/new.bin: only the pointer"), "{note}");
     }
 
     #[test]

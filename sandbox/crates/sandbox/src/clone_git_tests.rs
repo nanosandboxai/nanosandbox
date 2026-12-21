@@ -323,6 +323,18 @@ fn the_exclude_list_is_not_written_through_a_link() {
 /// can't check out, does not get there: nothing is written, the clone is kept.
 #[test]
 fn a_history_that_is_not_whole_is_refused() {
+    odd_histories();
+}
+
+/// The same where git is not installed: its own look is one more, no part of it.
+#[test]
+fn a_history_that_is_not_whole_is_refused_without_git() {
+    crate::bring::WITHOUT_GIT.set(true);
+    odd_histories();
+    crate::bring::WITHOUT_GIT.set(false);
+}
+
+fn odd_histories() {
     let commit = |c: &Case, tree: &str, parents: &[&str]| {
         let mut args = vec!["commit-tree", "-m", "x", tree];
         parents.iter().for_each(|p| args.extend(["-p", p]));
@@ -1369,4 +1381,55 @@ fn a_new_clone_has_the_contents_in_git_lfs() {
     let changed = Pointer::of(&mut &b"changed by the agent"[..], &mut std::io::sink());
     assert_eq!(saved("a.bin"), changed.unwrap());
     assert_eq!(contents(&c.source.join(".git/lfs")).len(), 3);
+}
+
+/// Histories in which a folder or a file comes again are saved with all that is
+/// in them, by our own look alone.
+#[test]
+fn a_history_with_repeats_is_saved_whole_without_git() {
+    crate::bring::WITHOUT_GIT.set(true);
+    for how in ["revert", "again", "moved", "merged"] {
+        let mut c = Case::new();
+        let write = |name: &str, text: &str| {
+            let at = c.clone.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+            git(&c.clone, &["add", "-A"]);
+            git(&c.clone, &["commit", "-qm", name]);
+        };
+        write("dir/first", "first");
+        write("dir/second", "second");
+        match how {
+            "revert" => {
+                git(&c.clone, &["revert", "--no-edit", "HEAD"]);
+            }
+            "again" => {
+                git(&c.clone, &["rm", "-rq", "dir"]);
+                git(&c.clone, &["commit", "-qm", "rm"]);
+                git(&c.clone, &["revert", "--no-edit", "HEAD"]);
+            }
+            "moved" => {
+                git(&c.clone, &["mv", "dir", "other"]);
+                git(&c.clone, &["commit", "-qm", "mv"]);
+                git(&c.clone, &["mv", "other", "dir"]);
+                git(&c.clone, &["commit", "-qm", "back"]);
+            }
+            _ => {
+                git(&c.clone, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+                write("dir/first", "first");
+                write("side", "side");
+                git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+                git(&c.clone, &["merge", "-q", "-m", "m", "side"]);
+            }
+        }
+        let all = git(&c.clone, &["rev-list", "--objects", "HEAD"]);
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(
+            git(&c.source, &["rev-list", "--objects", SAVED]),
+            all,
+            "{how}"
+        );
+        assert_eq!(git(&c.source, &["fsck", "--strict"]), "", "{how}");
+    }
+    crate::bring::WITHOUT_GIT.set(false);
 }

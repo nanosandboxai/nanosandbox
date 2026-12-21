@@ -131,6 +131,8 @@ pub(super) struct Workspace {
     /// Last guest branch head moved to the host, and last host refs moved
     /// to the guest.
     state: Mutex<(Option<String>, Option<String>)>,
+    /// What the last fetch left in the guest (contents in Git LFS).
+    lfs: Mutex<Option<String>>,
 }
 
 impl Workspace {
@@ -169,6 +171,7 @@ impl Workspace {
             branch,
             auto_sync: project.auto_sync,
             state: Mutex::new((None, None)),
+            lfs: Mutex::new(None),
         })
     }
 
@@ -331,7 +334,7 @@ impl Workspace {
         Self::exec(client, &args, "guest bundle")?;
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
-        let dest = super::super::workspace_fetch::fetch_bundle(
+        let done = super::super::workspace_fetch::fetch_bundle(
             &git,
             &self.dir,
             OUT,
@@ -342,7 +345,13 @@ impl Workspace {
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.0 = Some(head);
-        Ok(dest)
+        *self.lfs.lock().unwrap_or_else(|p| p.into_inner()) = done.note();
+        Ok(done.dest)
+    }
+
+    /// What the user has to know of the last fetch.
+    pub fn note(&self) -> Option<String> {
+        self.lfs.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// One `auto_sync` round: move whatever changed since the last round.
