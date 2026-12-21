@@ -1,0 +1,57 @@
+# =============================================================================
+# Activity monitoring — Linux/KVM verification
+# =============================================================================
+#
+# Runs the monitoring work that needs Linux + KVM (spikes B/C/D, the libkrun
+# network tap, guest-kernel audit) on GitHub-hosted runners. Standard Linux
+# runners expose /dev/kvm; it only needs a udev rule to be usable by the
+# runner user.
+#
+# Triggered by pushes to monitoring branches that touch this workflow or the
+# monitoring CI scripts, and manually.
+# =============================================================================
+
+name: Monitoring (Linux/KVM)
+
+on:
+  push:
+    branches: ["claude/microvm-agent-monitoring-*"]
+    paths:
+      - ".github/workflows/monitoring-linux.yml"
+      - "runtime/scripts/ci/monitoring/**"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kvm-probe:
+    name: KVM probe (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+      - name: Probe /dev/kvm
+        run: |
+          uname -m; nproc; ls -l /dev/kvm || true
+          python3 - <<'PY'
+          import fcntl, os
+          try:
+              fd = os.open("/dev/kvm", os.O_RDWR)
+          except OSError as e:
+              print("KVM: unavailable:", e); raise SystemExit(1)
+          KVM_GET_API_VERSION = 0xAE00
+          v = fcntl.ioctl(fd, KVM_GET_API_VERSION)
+          print("KVM API version:", v)
+          KVM_CREATE_VM = 0xAE01
+          vm = fcntl.ioctl(fd, KVM_CREATE_VM, 0)
+          print("KVM_CREATE_VM fd:", vm, "-> VM creation works")
+          PY
