@@ -160,6 +160,7 @@ impl Stub {
             head: &git(&self.clone, &["rev-parse", "HEAD"]),
             new_branch: None,
             commit: None,
+            confirmed: &[],
         };
         push(&self.target, what, tools, None).map(drop)
     }

@@ -280,6 +280,7 @@ pub async fn pane_push_branch(
             head: &head,
             new_branch: new_branch.as_deref(),
             commit: None,
+            confirmed: &[],
         };
         let (done, _) = pr::push(&t, what, &pr::Tools::find(), known.as_ref())?;
         pushed::note(&desktop(), &t.sandbox, &done, None);

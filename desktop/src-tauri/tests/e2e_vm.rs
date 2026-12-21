@@ -779,6 +779,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         head: shown.review.head,
         uncommitted_state: shown.review.uncommitted_state,
         new_branch: None,
+        confirmed: Vec::new(),
     };
     let t = Instant::now();
     pull_request::create(

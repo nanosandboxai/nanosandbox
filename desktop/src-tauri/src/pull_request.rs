@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
+use crate::folder_first::{self, Doubt, DoubtKind};
 use crate::pushed::Pushed;
 use crate::repos::{BranchTarget, Of};
 use crate::review::{self, agreed, Review};
@@ -71,6 +72,12 @@ pub struct PrInfo {
     pub on_default: bool,
     /// The name it was pushed under before.
     pub new_branch: Option<String>,
+    /// Where the contents of files in Git LFS go, when that is not the remote's own
+    /// server.
+    pub lfs_server: Option<String>,
+    /// What the user has to say yes to, each with a tick; comes back in the
+    /// request.
+    pub confirm: Vec<Doubt>,
     /// The branch changes `.lfsconfig`, which can name a server for files in Git
     /// LFS: they go to the one from before the sandbox all the same.
     pub lfsconfig: bool,
@@ -98,6 +105,8 @@ pub struct PrRequest {
     pub uncommitted_state: String,
     /// The name of the pushed branch, asked for on the default one.
     pub new_branch: Option<String>,
+    /// What of [`PrInfo::confirm`] was ticked.
+    pub confirmed: Vec<Doubt>,
 }
 
 /// What [`create`] did.
@@ -299,9 +308,13 @@ fn title_and_body(review: &Review, branch: &str) -> (String, String) {
 
 /// `address` to show: without the name and password one may have in it.
 fn shown(address: &str) -> String {
-    if let Some((owner, repo)) = github_slug(address) {
-        return format!("github.com/{owner}/{repo}");
+    match github_slug(address) {
+        Some((owner, repo)) => format!("github.com/{owner}/{repo}"),
+        None => without_secrets(address),
     }
+}
+
+fn without_secrets(address: &str) -> String {
     match address.split_once("://") {
         Some((scheme, rest)) => {
             let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -335,6 +348,8 @@ pub fn info(
         problem: problem(url.as_deref()),
         on_default: false,
         new_branch: None,
+        lfs_server: lfs_server(t).as_deref().map(shown),
+        confirm: doubts(t),
         lfsconfig: false,
         other_remote: None,
     };
@@ -371,6 +386,34 @@ pub fn info(
         || out.review.uncommitted.iter().any(|p| touched(p));
     (out.title, out.body) = title_and_body(&out.review, &out.branch);
     Ok(out)
+}
+
+fn lfs_server(t: &BranchTarget) -> Option<String> {
+    match &t.of {
+        Of::Clone { source, .. } => folder_first::lfs_server(&sandbox::lfs_in::servers_of(source)),
+        Of::Folder(f) => folder_first::lfs_server(&f.start.lfs),
+    }
+}
+
+/// What the user has to say yes to before a push, addresses as they are shown.
+fn doubts(t: &BranchTarget) -> Vec<Doubt> {
+    let mut all = match &t.of {
+        Of::Clone { .. } => Vec::new(),
+        Of::Folder(f) => f.doubts(),
+    };
+    for d in &mut all {
+        if d.kind == DoubtKind::DefaultBranch {
+            continue;
+        }
+        // The same repository by another way is written out.
+        let same = d.before.as_deref().map(shown) == d.now.as_deref().map(shown);
+        let how = if same { without_secrets } else { shown };
+        for side in [&mut d.before, &mut d.now] {
+            *side = side.as_deref().map(how);
+        }
+    }
+    all.sort();
+    all
 }
 
 /// Whose name a commit made for the branch of `t` gets, and the e-mail.
@@ -417,6 +460,8 @@ pub struct Push<'a> {
     /// Commit what is not committed first, with this message, if that is still
     /// what the second names ([`Review::uncommitted_state`]).
     pub commit: Option<(&'a str, &'a str)>,
+    /// See [`PrRequest::confirmed`].
+    pub confirmed: &'a [Doubt],
 }
 
 /// The contents of the files in Git LFS that `branch` has and `base` has not, to
@@ -444,6 +489,13 @@ pub fn push(
     let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
     let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
     let failed = |e: String| conflict(format!("Not pushed: {}.", e.trim_end_matches('.')));
+    let mut confirmed = what.confirmed.to_vec();
+    confirmed.sort();
+    if doubts(t) != confirmed {
+        return Err(conflict(
+            "Where this goes has to be confirmed first. Look at Create PR again.",
+        ));
+    }
     let agreed = agreed(what.head, what.commit.map_or("", |c| c.1));
     let commit = match what.commit {
         Some((title, _)) => {
@@ -509,6 +561,9 @@ pub fn push(
             false => e,
         }
     })?;
+    if let (Of::Folder(f), false) = (&t.of, what.confirmed.is_empty()) {
+        f.accept();
+    }
     let pushed = Pushed {
         repo: t.repo.clone(),
         on: what.shown.to_string(),
@@ -540,6 +595,7 @@ pub fn create(
         head: &req.head,
         new_branch: req.new_branch.as_deref(),
         commit,
+        confirmed: &req.confirmed,
     };
     let (done, from) = push(t, what, tools, known)?;
     pushed(&done);

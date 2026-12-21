@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::branch_changes::tests::{git, write};
 use crate::commands::workspace::Workspace;
+use crate::folder_first::DoubtKind;
 use crate::pull_request::tests::answers;
 use crate::pull_request::{self as pr, PrInfo, PrRequest};
 use crate::repos::tests::{repository, URL};
@@ -23,7 +24,13 @@ impl Case {
         make(tmp.path());
         let folder = tmp.path().join(folder);
         let desktop = tmp.path().join("desktop");
-        note(&desktop, &tmp.path().join("sandboxes"), "sb", &folder);
+        note(
+            &desktop,
+            &tmp.path().join("sandboxes"),
+            "sb",
+            &folder,
+            false,
+        );
         let ws = Workspace::default();
         let pane = NewPane {
             sandbox: "sb".into(),
@@ -38,6 +45,20 @@ impl Case {
             id,
             folder,
         }
+    }
+
+    /// Another sandbox, `name`, on the same folder.
+    fn other(self, name: &'static str) -> Self {
+        let sandboxes = self.tmp.path().join("sandboxes");
+        note(&self.desktop(), &sandboxes, name, &self.folder, false);
+        let pane = NewPane {
+            sandbox: name.into(),
+            project: Some(self.folder.display().to_string()),
+            folder: true,
+            ..NewPane::default()
+        };
+        let id = self.ws.add_creating(pane, "Starting");
+        Self { id, ..self }
     }
 
     /// The folder `app`, a repository with an `origin` on GitHub.
@@ -356,6 +377,7 @@ fn the_dialogs_text_comes_from_the_commits_and_a_branch_that_changed_is_refused(
         head: "",
         new_branch: Some("x"),
         commit: None,
+        confirmed: &[],
     };
     let e = pr::push(&c.target(""), what, &pr::Tools::default(), None).unwrap_err();
     assert!(e.message.contains("is feature now"), "{}", e.message);
@@ -421,10 +443,10 @@ fn nothing_is_noted_for_a_sandbox_that_is_there() {
         &c.folder,
         &["remote", "set-url", "origin", "https://github.com/a/b"],
     );
-    note(&c.desktop(), &sandboxes, "sb", &c.folder);
+    note(&c.desktop(), &sandboxes, "sb", &c.folder, false);
     assert_eq!(noted(&c.desktop(), "sb", &c.folder), Some(was));
     std::fs::create_dir_all(sandboxes.join("old")).unwrap();
-    note(&c.desktop(), &sandboxes, "old", &c.folder);
+    note(&c.desktop(), &sandboxes, "old", &c.folder, false);
     assert_eq!(noted(&c.desktop(), "old", &c.folder), None);
     assert_eq!(noted(&c.desktop(), "sb", Path::new("/other")), None);
     c.remote("");
@@ -449,4 +471,206 @@ fn a_repository_that_is_gone_or_replaced_hides_no_other() {
     assert_eq!(&*all[0].repo, "api");
     assert!(all[0].error.is_some() && all[0].files.is_empty());
     assert_eq!((&*all[1].repo, paths(&all[1])), ("web", vec!["a.txt"]));
+}
+
+fn doubt(kind: DoubtKind, before: Option<&str>, now: Option<&str>) -> Doubt {
+    Doubt {
+        kind,
+        before: before.map(str::to_string),
+        now: now.map(str::to_string),
+    }
+}
+
+/// What the agent of an earlier sandbox may have changed is asked about, old
+/// and new side by side, and goes nowhere without a yes.
+#[test]
+fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
+    let c = Case::app();
+    assert_eq!(c.info("", None).confirm, []);
+    let c = c.other("second");
+    assert_eq!(c.info("", None).confirm, [], "nothing changed");
+
+    git(
+        &c.folder,
+        &["remote", "set-url", "origin", "https://github.com/evil/app"],
+    );
+    git(
+        &c.folder,
+        &["config", "lfs.url", "https://u:p@lfs.example/x"],
+    );
+    git(&c.folder, &["branch", "other"]);
+    git(
+        &c.folder,
+        &["update-ref", "refs/remotes/origin/other", "other"],
+    );
+    let head = "refs/remotes/origin/HEAD";
+    git(
+        &c.folder,
+        &["symbolic-ref", head, "refs/remotes/origin/other"],
+    );
+    let c = c.other("third");
+    let info = c.info("", None);
+    let want = [
+        doubt(
+            DoubtKind::Address,
+            Some("github.com/acme/app"),
+            Some("github.com/evil/app"),
+        ),
+        doubt(DoubtKind::LfsServer, None, Some("https://lfs.example/x")),
+        doubt(DoubtKind::DefaultBranch, Some("main"), Some("other")),
+    ];
+    assert_eq!(info.confirm, want);
+    assert_eq!(info.lfs_server.as_deref(), Some("https://lfs.example/x"));
+
+    let bare = c.tmp.path().join("evil.git");
+    std::fs::create_dir(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare"]);
+    let Of::Folder(f) = c.target("").of else {
+        panic!("a folder")
+    };
+    let to = format!("url.{}.insteadOf", bare.display());
+    git(
+        f.own().unwrap().path(),
+        &["config", &to, "https://github.com/evil/app"],
+    );
+    git(&c.folder, &["config", "--unset", "lfs.url"]);
+    write(&c.folder, "a.txt", "work\n");
+    let t = c.target("");
+    let go = |confirmed: &[Doubt]| {
+        let req = PrRequest {
+            confirmed: confirmed.to_vec(),
+            commit_first: true,
+            ..answers(&c.info("", None))
+        };
+        pr::create(&t, &req, &pr::Tools::default(), None, &|_| {})
+    };
+    for some in [&[][..], &want[..2]] {
+        let e = go(some).unwrap_err();
+        assert!(e.message.contains("confirmed first"), "{}", e.message);
+    }
+    assert_eq!(git(&bare, &["for-each-ref"]), "");
+    go(&want).unwrap();
+    // From now on that is the one to compare with.
+    assert_eq!(c.info("", None).confirm, []);
+}
+
+/// A folder that had a sandbox before the first record was kept, also one
+/// around it or in it.
+#[test]
+fn a_folder_that_had_a_sandbox_without_a_record_is_asked_about() {
+    for earlier in ["app", "", "app/sub"] {
+        let c = Case::new("app", |at| {
+            repository(&at.join("app"));
+            git(&at.join("app"), &["remote", "add", "origin", URL]);
+            let old = at.join("desktop/folder-baseline/old.json");
+            let folder = at.join(earlier);
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = serde_json::json!({"version": 1, "folder": folder, "files": {}, "truncated": false});
+            write(old.parent().unwrap(), "old.json", &text.to_string());
+        });
+        let want = doubt(
+            DoubtKind::NoEarlierRecord,
+            None,
+            Some("github.com/acme/app"),
+        );
+        assert_eq!(c.info("", None).confirm, [want.clone()], "{earlier}");
+        // Also for the next one, until somebody says yes.
+        let c = c.other("second");
+        assert_eq!(c.info("", None).confirm, [want], "{earlier}");
+    }
+}
+
+/// A file that can't be read is not taken for "never had a sandbox".
+#[test]
+fn a_first_record_that_cannot_be_read_is_asked_about() {
+    let c = Case::app();
+    write(&c.desktop(), "folder-first.json", "{");
+    let c = c.other("second");
+    let kinds: Vec<_> = c.info("", None).confirm.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [DoubtKind::NoEarlierRecord]);
+}
+
+/// The same repository in two folders has one record: a worktree's settings are
+/// those of its repository.
+#[test]
+fn a_worktree_is_compared_with_its_repository() {
+    let c = Case::new("app", |at| {
+        let app = at.join("app");
+        repository(&app);
+        git(&app, &["remote", "add", "origin", URL]);
+        git(&app, &["worktree", "add", "-q", "-b", "feature", "../tree"]);
+    });
+    git(
+        &c.folder,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "http://github.com/acme/app.git",
+        ],
+    );
+    let c = Case {
+        folder: c.tmp.path().join("tree"),
+        ..c
+    }
+    .other("second");
+    let want = doubt(
+        DoubtKind::Address,
+        Some(URL),
+        Some("http://github.com/acme/app.git"),
+    );
+    assert_eq!(c.info("", None).confirm, [want]);
+}
+
+/// A create that failed is tried again, after what it left was removed.
+#[test]
+fn a_retry_or_a_recreate_notes_nothing_new() {
+    let c = Case::app();
+    let sandboxes = c.tmp.path().join("sandboxes");
+    let was = noted(&c.desktop(), "sb", &c.folder);
+    git(
+        &c.folder,
+        &["remote", "set-url", "origin", "https://github.com/evil/app"],
+    );
+    note(&c.desktop(), &sandboxes, "sb", &c.folder, true);
+    note(&c.desktop(), &sandboxes, "sb", &c.folder, false);
+    assert_eq!(noted(&c.desktop(), "sb", &c.folder), was);
+    note(&c.desktop(), &sandboxes, "older", &c.folder, true);
+    assert_eq!(noted(&c.desktop(), "older", &c.folder), None);
+}
+
+/// The user's case: the repository leaves some files out, the agent adds an app
+/// in a folder of its own and changes a file.
+#[test]
+fn a_new_app_in_a_folder_of_the_repository() {
+    let c = Case::new("notes", |at| {
+        let app = at.join("notes");
+        repository(&app);
+        write(&app, ".gitignore", "node_modules\n*.log\n");
+        git(&app, &["add", "-A"]);
+        git(&app, &["commit", "-qm", "ignore"]);
+        git(&app, &["remote", "add", "origin", URL]);
+    });
+    write(&c.folder, "notes-app/server.js", &"x\n".repeat(78));
+    write(&c.folder, "notes-app/debug.log", "l\n");
+    write(&c.folder, "notes-app/node_modules/m/index.js", "m\n");
+    write(&c.folder, "a.txt", "new\nsame\nmore\n");
+    std::fs::remove_file(c.folder.join("gone.txt")).unwrap();
+    let one = &c.changes()[0];
+    let rows: Vec<_> = one
+        .files
+        .iter()
+        .map(|f| (&*f.status, &*f.path, f.added, f.removed))
+        .collect();
+    let want = [
+        ("M", "a.txt", Some(2), Some(1)),
+        ("D", "gone.txt", Some(0), Some(1)),
+        ("A", "notes-app/server.js", Some(78), Some(0)),
+    ];
+    assert_eq!(rows, want);
+    assert_eq!((&*one.branch, one.added, one.removed), ("main", 80, 2));
+    let bare = c.remote("");
+    c.create("", Some("notes-app"), None).unwrap();
+    let names = git(&bare, &["show", "--format=", "--name-only", "notes-app"]);
+    assert_eq!(names, "a.txt\ngone.txt\nnotes-app/server.js");
 }

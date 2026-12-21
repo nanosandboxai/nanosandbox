@@ -147,7 +147,8 @@ export class NsbPrDialog extends LitElement {
         branch: info.branch,
         head: info.review.head,
         uncommitted_state: info.review.uncommitted_state,
-        new_branch: info.new_branch
+        new_branch: info.new_branch,
+        confirmed: []
       });
       notify(
         r.created

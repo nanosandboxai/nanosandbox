@@ -50,7 +50,8 @@ test("create_pr_sends_the_dialogs_answers", async ({ page }) => {
       branch: "nanosb/a3f9c1",
       head: "4f1c2d9",
       uncommitted_state: "e69de29",
-      new_branch: null
+      new_branch: null,
+      confirmed: []
     }
   ]);
   await expect(page.locator("nsb-app-toaster")).toContainText("Pull request created for nanosb/a3f9c1");

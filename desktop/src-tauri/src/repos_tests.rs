@@ -216,6 +216,7 @@ fn a_push_without_a_pull_request_takes_what_is_committed() {
         head: &t.head().unwrap(),
         new_branch: None,
         commit: None,
+        confirmed: &[],
     };
     pr::push(&t, what, &pr::Tools::default(), None).unwrap();
     assert_eq!(git(&bare, &["show", "nanosb/x:a.txt"]), "one");

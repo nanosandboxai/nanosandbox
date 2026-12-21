@@ -1448,7 +1448,14 @@ pub fn run_create(
         .as_ref()
         .filter(|_| prepared.pane.folder);
     if let (Some(folder), Some(desktop)) = (folder, env.recent_file.parent()) {
-        crate::folder_git::note(desktop, &env.sandboxes_root, &name, Path::new(folder));
+        let again = prepared.resume_branch;
+        crate::folder_git::note(
+            desktop,
+            &env.sandboxes_root,
+            &name,
+            Path::new(folder),
+            again,
+        );
     }
     // A boot phase was reported: the supervisor was spawned.
     let spawned = std::sync::atomic::AtomicBool::new(false);

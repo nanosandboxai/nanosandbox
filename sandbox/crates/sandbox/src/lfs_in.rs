@@ -65,6 +65,11 @@ fn is_pointer(repo: &Repository, id: Oid) -> Result<bool, git2::Error> {
 /// Where the user's own settings send the contents of Git LFS files: those of
 /// their repository and account, else those that go with their HEAD
 /// (`.lfsconfig`). Empty: where git sends the commits.
+pub fn servers_of(repo: &UserRepo) -> Vec<(String, String)> {
+    repo.open().map(|r| servers(&r)).unwrap_or_default()
+}
+
+/// [`servers_of`].
 pub(crate) fn servers(repo: &Repository) -> Vec<(String, String)> {
     let names = [
         "lfs.url",

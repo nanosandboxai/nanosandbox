@@ -19,8 +19,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::branch_changes as bc;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::folder_first::{self, Doubt};
 
-const DIR: &str = "folder-git";
+pub(crate) const DIR: &str = "folder-git";
 const REPOS_DIR: &str = "folder-git-repos";
 /// The most repositories looked for in a folder.
 const MAX_REPOS: usize = 100;
@@ -54,6 +55,8 @@ pub struct Record {
 pub struct FolderRepo {
     pub start: Start,
     own: PathBuf,
+    /// The app's data folder.
+    desktop: PathBuf,
 }
 
 fn file(desktop: &Path, sandbox: &str) -> PathBuf {
@@ -78,11 +81,13 @@ pub fn repositories(folder: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Note what `folder` is before `sandbox` has it. Nothing for a sandbox that is
-/// there already (`sandboxes`: where they are): its agent had the folder, so
-/// what was noted then stands, and nothing is noted later.
-pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path) {
-    if sandboxes.join(sandbox).symlink_metadata().is_ok() {
+/// Note what `folder` is before `sandbox` has it. Not for a sandbox that is
+/// there already (`sandboxes`: where they are), or is created `again` (a recreate,
+/// a retry, which may have removed what was left of it): its agent had the
+/// folder, so what was noted then stands, and nothing is noted later.
+pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path, again: bool) {
+    let there = sandboxes.join(sandbox).symlink_metadata().is_ok();
+    if again || there || noted(desktop, sandbox, folder).is_some() {
         return;
     }
     forget(desktop, sandbox);
@@ -111,6 +116,12 @@ pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path) {
         folder: folder.to_path_buf(),
         repos: repositories(folder).into_iter().map(one).collect(),
     };
+    let starts: Vec<&Start> = record
+        .repos
+        .iter()
+        .filter_map(|r| r.start.as_ref())
+        .collect();
+    crate::folder_first::note(desktop, sandbox, folder, &starts);
     let written = serde_json::to_vec(&record)
         .map_err(std::io::Error::other)
         .and_then(|b| crate::sandbox_skills::write_atomic_mode(&file(desktop, sandbox), &b, 0o600));
@@ -179,6 +190,7 @@ impl FolderRepo {
         Self {
             start,
             own: own_repository(desktop, sandbox, &n.to_string()),
+            desktop: desktop.to_path_buf(),
         }
     }
 
@@ -206,6 +218,16 @@ impl FolderRepo {
         at.branch
             .as_ref()
             .is_none_or(|b| *b == self.start.default_branch)
+    }
+
+    /// What to ask the user about before a push ([`folder_first`]).
+    pub fn doubts(&self) -> Vec<Doubt> {
+        folder_first::doubts(&self.desktop, &self.start)
+    }
+
+    /// They said yes.
+    pub fn accept(&self) {
+        folder_first::accept(&self.desktop, &self.start);
     }
 
     /// The app's repository, if it was made.

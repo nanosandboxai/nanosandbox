@@ -13,6 +13,7 @@ pub(crate) fn answers(info: &PrInfo) -> PrRequest {
         head: info.review.head.clone(),
         uncommitted_state: info.review.uncommitted_state.clone(),
         new_branch: info.new_branch.clone(),
+        confirmed: info.confirm.clone(),
     }
 }
 

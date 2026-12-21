@@ -430,6 +430,8 @@ function prInfo(): PrInfo {
     new_branch: null,
     other_remote: null,
     lfsconfig: false,
+    lfs_server: null,
+    confirm: [],
     review: { head: "4f1c2d9", commits: [], commit_count: 0, earlier_commits: 0, files: [], file_count: 0, only_in_history: [], only_in_history_count: 0, uncommitted: [], uncommitted_count: 0, uncommitted_state: "e69de29" },
     commit_first: true,
     commit_as: "Dev <dev@example.com>"
