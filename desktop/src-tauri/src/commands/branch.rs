@@ -150,7 +150,6 @@ pub async fn pane_branch_open(
 pub async fn pane_pr_info(app: AppHandle, id: u32) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id)?;
-        bc::check_clone(&t.clone)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
         let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
         Ok(pr::info(
@@ -172,7 +171,6 @@ pub async fn pane_pr_create(app: AppHandle, id: u32, req: PrRequest) -> Result<P
     let handle = app.clone();
     let result = blocking(move || {
         let t = need(&handle, id)?;
-        bc::check_clone(&t.clone)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
         let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
         pr::create(

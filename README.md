@@ -847,6 +847,14 @@ changes are never written to `refs/heads/*` — you review and apply them yourse
 (`git fetch origin refs/nanosb/<id>` or the equivalent). A non-git project
 directory is not cloned: the agent works in it directly (see above).
 
+The host ignores git settings a sandbox wrote in its clone: it reads the
+branches, the index and the objects into a git directory of its own and works
+there. A clone whose `.git` is not one git makes (links in it, another
+repository behind it) is not touched: it is kept, and the message says why. A
+repository the agent made inside the clone is saved only as a link, as git
+does, so a clone with one whose work is nowhere else is kept too. The clone has
+object files of its own, so nothing written there reaches your repository.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch

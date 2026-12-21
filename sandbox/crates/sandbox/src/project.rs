@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::warn;
 
+use crate::clone_git::CloneGit;
+
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
 ///
 /// Applied only when the source directory has no `.gitignore` already.
@@ -333,21 +335,19 @@ fn git_current_branch(repo_path: &Path) -> Result<Option<String>, String> {
 /// skips the agent-state mounts nested inside the workspace home. Idempotent;
 /// best-effort.
 fn write_agent_state_excludes(clone: &Path) {
-    let info = clone.join(".git").join("info");
-    if std::fs::create_dir_all(&info).is_err() {
-        return;
+    let done = crate::clone_git::edit_exclude(clone, Path::new(""), |mut text| {
+        if text.contains("keep git out of the agent-state") {
+            return None;
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(AGENT_STATE_EXCLUDES);
+        Some(text)
+    });
+    if let Err(e) = done {
+        warn!("excludes of {}: {e}", clone.display());
     }
-    let exclude = info.join("exclude");
-    let existing = std::fs::read_to_string(&exclude).unwrap_or_default();
-    if existing.contains("keep git out of the agent-state") {
-        return;
-    }
-    let mut content = existing;
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(AGENT_STATE_EXCLUDES);
-    let _ = std::fs::write(&exclude, content);
 }
 
 /// Keep git out of the empty files that single-file mounts need as their place
@@ -383,19 +383,22 @@ pub fn exclude_file_mounts(clone: &Path, guest_root: &str, targets: &[&str]) {
             }
             line.push(c);
         }
-        let info = repo.join(".git").join("info");
-        let exclude = info.join("exclude");
-        let mut body = std::fs::read_to_string(&exclude).unwrap_or_default();
-        if body.lines().any(|l| l == line) {
+        let Ok(at) = repo.strip_prefix(clone) else {
             continue;
-        }
-        if !body.is_empty() && !body.ends_with('\n') {
-            body.push('\n');
-        }
-        body.push_str(&line);
-        body.push('\n');
-        if std::fs::create_dir_all(&info).is_ok() {
-            let _ = std::fs::write(&exclude, body);
+        };
+        let done = crate::clone_git::edit_exclude(clone, at, |mut text| {
+            if text.lines().any(|l| l == line) {
+                return None;
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&line);
+            text.push('\n');
+            Some(text)
+        });
+        if let Err(e) = done {
+            warn!("excludes of {}: {e}", clone.display());
         }
     }
 }
@@ -452,6 +455,49 @@ fn start_commit<'r>(
         .map_err(|e| format!("git2 head commit failed: {}", e))
 }
 
+/// Give a new clone objects of its own. git makes them second names of the
+/// source repository's files, and the agent, who owns its clone, could write
+/// to those. A copy costs no space where the file system shares it (APFS,
+/// Btrfs, XFS). Objects the source keeps in another place, which the guest does
+/// not have, are copied in.
+fn own_objects(objects: &Path) -> std::io::Result<()> {
+    let list = objects.join("info").join("alternates");
+    let mut others = vec![objects.to_path_buf()];
+    let mut n = 0;
+    while let Some(from) = others.get(n).cloned() {
+        n += 1;
+        let more = std::fs::read_to_string(from.join("info").join("alternates"));
+        for line in more.unwrap_or_default().lines() {
+            let line = line.trim();
+            let dir = from.join(line);
+            if !line.is_empty() && !line.starts_with('#') && !others.contains(&dir) {
+                others.push(dir);
+            }
+        }
+        for dir in std::fs::read_dir(&from)?.flatten() {
+            let name = dir.file_name();
+            if name == "info" || !dir.path().is_dir() {
+                continue;
+            }
+            let to = objects.join(&name);
+            std::fs::create_dir_all(&to)?;
+            for file in std::fs::read_dir(dir.path())?.flatten() {
+                let to = to.join(file.file_name());
+                if !file.path().is_file() || (n > 1 && to.exists()) {
+                    continue;
+                }
+                let tmp = to.with_extension("nanosb-copy");
+                std::fs::copy(file.path(), &tmp)?;
+                std::fs::rename(&tmp, &to)?;
+            }
+        }
+    }
+    match std::fs::remove_file(&list) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Create a local clone of a repository on a new branch.
 ///
 /// 1. Clones from HEAD (no branch created in source repo)
@@ -480,6 +526,9 @@ fn git_clone_local(
             );
             msg
         })?;
+
+    own_objects(&clone_path.join(".git").join("objects"))
+        .map_err(|e| format!("copying the project's objects failed: {e}"))?;
 
     // Create and checkout a new branch in the clone (at the saved commit
     // when resuming).
@@ -543,6 +592,9 @@ fn git_clone_local_from_head(
             );
             msg
         })?;
+
+    own_objects(&clone_path.join(".git").join("objects"))
+        .map_err(|e| format!("copying the project's objects failed: {e}"))?;
 
     // Create and checkout a new branch in the clone (at the saved commit
     // when resuming).
@@ -1126,12 +1178,8 @@ pub struct CloneTarget {
 /// The branch checked out in the clone at `clone_path`, if it can be read
 /// (a detached or unreadable HEAD is `None`).
 pub fn clone_branch(clone_path: &Path) -> Option<String> {
-    let repo = git2::Repository::open(clone_path).ok()?;
-    let head = repo.head().ok()?;
-    if !head.is_branch() {
-        return None;
-    }
-    head.shorthand().ok().map(str::to_string)
+    let git = CloneGit::open(clone_path).ok()?;
+    git.branch().map(str::to_string)
 }
 
 /// The branch a new clone of the repository at `repo_path` gets when
@@ -1173,248 +1221,45 @@ fn branch_to_nanosb_ref(branch_name: &str) -> String {
     format!("refs/nanosb/{}", short_id)
 }
 
-/// True when `dir` has a real `.git` directory, or a `.git` file whose gitdir
-/// resolves inside `dir`. Rejects a symlinked `.git` (agent redirection of host
-/// git into an arbitrary repository). Mirrors the TUI's `gitcmd::has_real_git_dir`
-/// so the sandbox crate need not depend on the binary crate.
-fn has_real_git_dir(dir: &Path) -> bool {
-    let dot_git = dir.join(".git");
-    match std::fs::symlink_metadata(&dot_git) {
-        Ok(meta) if meta.file_type().is_symlink() => false,
-        Ok(meta) if meta.is_dir() => true,
-        Ok(meta) if meta.is_file() => std::fs::read_to_string(&dot_git)
-            .ok()
-            .and_then(|c| {
-                c.lines()
-                    .find_map(|l| l.strip_prefix("gitdir:"))
-                    .map(|t| dir.join(t.trim()))
-            })
-            .and_then(|target| match (dir.canonicalize(), target.canonicalize()) {
-                (Ok(root), Ok(t)) => Some(t.starts_with(&root)),
-                _ => None,
-            })
-            .unwrap_or(false),
-        _ => false,
-    }
+/// The commit that saves what the agent had not committed.
+const AUTO_SAVE: &str = "nanosb: auto-save on sandbox destroy";
+
+fn auto_save(git: &CloneGit) -> Result<(), String> {
+    git.commit_all(AUTO_SAVE, "nanosandbox", "nanosandbox@localhost")
+        .map(|_| ())
 }
 
-/// Commit every uncommitted change in the clone onto its HEAD (whatever
-/// branch, or a detached HEAD, it is on). Nothing to commit is not an error.
-fn auto_commit_clone(
-    clone_repo: &git2::Repository,
-    clone_path: &Path,
-    branch_name: &str,
-) -> Result<(), String> {
-    // Check for uncommitted changes via git2 status.
-    let statuses = clone_repo
-        .statuses(Some(
-            git2::StatusOptions::new()
-                .include_untracked(true)
-                .recurse_untracked_dirs(true),
-        ))
-        .map_err(|e| {
-            let msg = format!("git2 status failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={}, branch={})",
-                msg,
-                clone_path.display(),
-                branch_name
-            );
-            msg
-        })?;
-
-    if !statuses.is_empty() {
-        // Stage all changes.
-        let mut index = clone_repo.index().map_err(|e| {
-            let msg = format!("git2 index failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
-        index
-            .add_all(
-                ["*"],
-                git2::IndexAddOption::DEFAULT | git2::IndexAddOption::CHECK_PATHSPEC,
-                None,
-            )
-            .map_err(|e| {
-                let msg = format!("git2 add_all failed: {}", e);
-                warn!(
-                    "auto_commit_and_sync: {} (clone={})",
-                    msg,
-                    clone_path.display()
-                );
-                msg
-            })?;
-        // Also remove deleted files from index.
-        let cb_clone_path = clone_path.to_path_buf();
-        index
-            .update_all(
-                ["*"],
-                Some(&mut |path: &Path, _| {
-                    // Return 0 to accept the update (remove from index if file deleted).
-                    let full = cb_clone_path.join(path);
-                    if full.exists() {
-                        1
-                    } else {
-                        0
-                    } // 0 = accept removal, 1 = skip
-                }),
-            )
-            .map_err(|e| {
-                let msg = format!("git2 update_all failed: {}", e);
-                warn!(
-                    "auto_commit_and_sync: {} (clone={})",
-                    msg,
-                    clone_path.display()
-                );
-                msg
-            })?;
-        index.write().map_err(|e| {
-            let msg = format!("git2 index write failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
-        let tree_oid = index.write_tree().map_err(|e| {
-            let msg = format!("git2 write_tree failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
-        let tree = clone_repo.find_tree(tree_oid).map_err(|e| {
-            let msg = format!("git2 find_tree failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
-
-        let sig = git2::Signature::now("nanosandbox", "nanosandbox@localhost").map_err(|e| {
-            let msg = format!("git2 signature failed: {}", e);
-            warn!(
-                "auto_commit_and_sync: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
-        let parent = clone_repo
-            .head()
-            .and_then(|h| h.peel_to_commit())
-            .map_err(|e| {
-                let msg = format!("git2 head commit failed: {}", e);
-                warn!(
-                    "auto_commit_and_sync: {} (clone={})",
-                    msg,
-                    clone_path.display()
-                );
-                msg
-            })?;
-        clone_repo
-            .commit(
-                Some("HEAD"),
-                &sig,
-                &sig,
-                "nanosb: auto-save on sandbox destroy",
-                &tree,
-                &[&parent],
-            )
-            .map_err(|e| {
-                let msg = format!("git2 commit failed: {}", e);
-                warn!(
-                    "auto_commit_and_sync: {} (clone={})",
-                    msg,
-                    clone_path.display()
-                );
-                msg
-            })?;
-    }
-    Ok(())
-}
-
-/// Auto-commit any changes in a clone and fetch the branch back to source
-/// under a namespaced ref (`refs/nanosb/<short-id>`).
-///
-/// The clone branch is fetched to `nanosb_ref` in the source repo, keeping
-/// the source's `refs/heads/` namespace untouched.
-///
-/// This does NOT remove the clone directory. Use `auto_commit_fetch_and_remove`
-/// if you also want to delete the clone.
+/// Auto-commit any changes in a clone, whose sandbox is down, and fetch the
+/// branch back to source under a namespaced ref (`refs/nanosb/<short-id>`),
+/// keeping the source's `refs/heads/` untouched. The clone stays, and gets the
+/// commit too.
 fn auto_commit_and_sync(
     source_repo_path: &Path,
     clone_path: &Path,
     branch_name: &str,
     nanosb_ref: &str,
 ) -> Result<(), String> {
-    if !has_real_git_dir(clone_path) {
-        return Err(format!(
-            "refusing to run git on {}: .git is not a real directory",
-            clone_path.display()
-        ));
-    }
-    let clone_repo = git2::Repository::open(clone_path).map_err(|e| {
-        let msg = format!("git2 open clone failed: {}", e);
+    let run = || {
+        let git = CloneGit::open_to_save(clone_path, source_repo_path)?;
+        auto_save(&git)?;
+        let source = git2::Repository::open(source_repo_path)
+            .map_err(|e| format!("git2 open source failed: {e}"))?;
+        let src = format!("+refs/heads/{branch_name}");
+        fetch_from_clone(&source, &git, &src, nanosb_ref)
+            .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
+        // Saved all the same: the clone would commit it again.
+        if let Err(e) = git.write_back(true) {
+            warn!("auto_commit_and_sync: {}: {e}", clone_path.display());
+        }
+        Ok(())
+    };
+    run().inspect_err(|e: &String| {
         warn!(
-            "auto_commit_and_sync: {} (clone={}, branch={})",
-            msg,
-            clone_path.display(),
-            branch_name
-        );
-        msg
-    })?;
-
-    auto_commit_clone(&clone_repo, clone_path, branch_name)?;
-
-    // Fetch the branch from clone back to source repo (update the branch ref).
-    let source = git2::Repository::open(source_repo_path).map_err(|e| {
-        let msg = format!("git2 open source failed: {}", e);
-        warn!(
-            "auto_commit_and_sync: {} (source={}, clone={})",
-            msg,
-            source_repo_path.display(),
-            clone_path.display()
-        );
-        msg
-    })?;
-    let clone_url = clone_path.to_string_lossy();
-    let mut remote = source.remote_anonymous(&clone_url).map_err(|e| {
-        let msg = format!("git2 remote_anonymous failed: {}", e);
-        warn!(
-            "auto_commit_and_sync: {} (source={})",
-            msg,
-            source_repo_path.display()
-        );
-        msg
-    })?;
-    // Fetch clone branch to namespaced ref in source (no force needed —
-    // namespaced refs don't clobber user branches).
-    let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-    remote.fetch(&[&refspec], None, None).map_err(|e| {
-        let msg = format!("git2 fetch from clone failed: {}", e);
-        warn!(
-            "auto_commit_and_sync: {} (source={}, clone={}, branch={}, ref={})",
-            msg,
+            "auto_commit_and_sync: {e} (source={}, clone={}, branch={branch_name})",
             source_repo_path.display(),
             clone_path.display(),
-            branch_name,
-            nanosb_ref
-        );
-        msg
-    })?;
-
-    Ok(())
+        )
+    })
 }
 
 /// The file beside `clone` that says the user chose to keep it with work in
@@ -1520,38 +1365,6 @@ fn remove_base(base: &Path) -> Option<CloneTeardown> {
     })
 }
 
-/// Remove the lock files a git command of the sandbox left when its VM was
-/// killed: nothing runs in `clone` any more, and they would refuse the
-/// commit that saves its work. `.git` is a real directory
-/// ([`has_real_git_dir`]); links below it are not followed.
-fn remove_stale_locks(clone: &Path) {
-    let git = clone.join(".git");
-    let mut dirs = vec![git.join("refs").join("heads")];
-    let mut locks: Vec<PathBuf> = ["index.lock", "HEAD.lock", "packed-refs.lock", "config.lock"]
-        .iter()
-        .map(|n| git.join(n))
-        .collect();
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-    if !real_dir(&git.join("refs")) {
-        dirs.clear();
-    }
-    while let Some(dir) = dirs.pop().filter(|d| real_dir(d)) {
-        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let path = path.path();
-            if real_dir(&path) {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|e| e == "lock") {
-                locks.push(path);
-            }
-        }
-    }
-    for lock in locks {
-        if std::fs::remove_file(&lock).is_ok() {
-            warn!("removed the stale lock {}", lock.display());
-        }
-    }
-}
-
 /// What tearing down one clone did.
 #[derive(Debug, Default)]
 struct CloneTeardown {
@@ -1566,12 +1379,12 @@ struct CloneTeardown {
 /// `source`.
 fn fetch_from_clone(
     source: &git2::Repository,
-    clone: &Path,
+    clone: &CloneGit,
     src: &str,
     dst: &str,
 ) -> Result<(), String> {
     source
-        .remote_anonymous(&clone.to_string_lossy())
+        .remote_anonymous(&clone.git_dir().to_string_lossy())
         .and_then(|mut remote| remote.fetch(&[&format!("{src}:{dst}")], None, None))
         .map_err(|e| e.to_string())
 }
@@ -1583,7 +1396,7 @@ fn fetch_from_clone(
 /// Returns the ref's name.
 fn save_moved_head(
     source: &git2::Repository,
-    clone: &Path,
+    clone: &CloneGit,
     nanosb_ref: &str,
     head: git2::Oid,
     src: &str,
@@ -1627,12 +1440,8 @@ fn in_a_ref(source: &git2::Repository, id: git2::Oid) -> bool {
     reached().unwrap_or(false)
 }
 
-/// A ref of the clone's own for its object `id`.
-fn name_for_fetch(repo: &git2::Repository, clone: &Path, id: git2::Oid) -> Result<String, String> {
-    let refs = clone.join(".git").join("refs");
-    if !std::fs::symlink_metadata(&refs).is_ok_and(|m| m.is_dir()) {
-        return Err(".git/refs is not a real directory".into());
-    }
+/// A ref for the object `id`, in the host's git directory `repo`.
+fn name_for_fetch(repo: &git2::Repository, id: git2::Oid) -> Result<String, String> {
     let name = format!("refs/heads/nanosb-save-{id}");
     repo.reference(&name, id, true, "saved by nanosb")
         .map(|_| name)
@@ -1645,7 +1454,7 @@ fn name_for_fetch(repo: &git2::Repository, clone: &Path, id: git2::Oid) -> Resul
 fn save_other_refs(
     source: &git2::Repository,
     clone_repo: &mut git2::Repository,
-    clone: &Path,
+    clone: &CloneGit,
     nanosb_ref: &str,
     label: &str,
     problems: &mut Vec<String>,
@@ -1691,7 +1500,7 @@ fn save_other_refs(
             continue;
         }
         // A fetch takes only what a ref names.
-        let src = src.map_or_else(|| name_for_fetch(clone_repo, clone, target), Ok);
+        let src = src.map_or_else(|| name_for_fetch(clone_repo, target), Ok);
         let saved = src.and_then(|src| save_moved_head(source, clone, nanosb_ref, target, &src));
         match saved {
             Ok(saved_as) => notes.push(format!("{label}: {what} was saved as {saved_as}")),
@@ -1745,7 +1554,7 @@ fn ref_id(repo: &git2::Repository, name: &str) -> Option<git2::Oid> {
 fn save_leftover_base(
     source: &git2::Repository,
     clone_repo: &git2::Repository,
-    clone: &Path,
+    clone: &CloneGit,
     base: &str,
     tip: git2::Oid,
     nanosb_ref: &str,
@@ -1791,20 +1600,19 @@ fn teardown_clone_with(
     }
     let mut problems = Vec::new();
     (|| {
-        if !has_real_git_dir(clone) {
-            problems.push(".git is not a real directory, so git was not run on it".to_string());
-            return;
-        }
-        let mut clone_repo = match git2::Repository::open(clone) {
-            Ok(r) => r,
-            Err(e) => return problems.push(format!("the clone cannot be opened: {e}")),
+        let git = match CloneGit::open_to_save(clone, source) {
+            Ok(g) => g,
+            Err(e) => return problems.push(e),
         };
-        remove_stale_locks(clone);
-        if let Err(e) = auto_commit_clone(&clone_repo, clone, base) {
+        if let Err(e) = auto_save(&git) {
             problems.push(format!(
                 "its uncommitted changes could not be committed: {e}"
             ));
         }
+        let mut clone_repo = match git.repo() {
+            Ok(r) => r,
+            Err(e) => return problems.push(e),
+        };
         let source_repo = match git2::Repository::open(source) {
             Ok(r) => r,
             Err(e) => return problems.push(format!("the project repo cannot be opened: {e}")),
@@ -1821,12 +1629,12 @@ fn teardown_clone_with(
         match (base_oid, mode) {
             (Some(_), BaseMode::Recorded) => {
                 let src = format!("+refs/heads/{base}");
-                if let Err(e) = fetch_from_clone(&source_repo, clone, &src, &nanosb_ref) {
+                if let Err(e) = fetch_from_clone(&source_repo, &git, &src, &nanosb_ref) {
                     problems.push(format!("fetching {base} back failed: {e}"));
                 }
             }
             (Some(tip), _) => {
-                match save_leftover_base(&source_repo, &clone_repo, clone, base, tip, &nanosb_ref)
+                match save_leftover_base(&source_repo, &clone_repo, &git, base, tip, &nanosb_ref)
                 {
                     Ok(None) => {}
                     Ok(Some(saved_as)) => out.notes.push(format!(
@@ -1838,7 +1646,7 @@ fn teardown_clone_with(
             // Renamed or deleted by the agent: its HEAD is saved below.
             (None, _) => {}
         }
-        let on = clone_branch(clone);
+        let on = git.branch().map(str::to_string);
         let on_base = base_oid.is_some() && on.as_deref() == Some(base);
         let head = match clone_repo.head() {
             _ if on_base => None,
@@ -1869,7 +1677,7 @@ fn teardown_clone_with(
         let src = on
             .as_deref()
             .map_or_else(|| "HEAD".to_string(), |b| format!("refs/heads/{b}"));
-        let saved = head.map(|head| save_moved_head(&source_repo, clone, &nanosb_ref, head, &src));
+        let saved = head.map(|head| save_moved_head(&source_repo, &git, &nanosb_ref, head, &src));
         match saved {
             None => {}
             Some(Ok(saved_as)) if mode == BaseMode::LeftoverUnknown => out.notes.push(format!(
@@ -1890,7 +1698,7 @@ fn teardown_clone_with(
             let more = save_other_refs(
                 &source_repo,
                 &mut clone_repo,
-                clone,
+                &git,
                 &nanosb_ref,
                 label,
                 &mut problems,
@@ -1947,15 +1755,10 @@ pub fn save_leftover_clone(
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("{} is not a clone directory", clone_dir.display()))?;
     let auto = format!("nanosb/{id}");
-    // The clone's own branch and how to save it (git runs only on a real
-    // `.git`; `teardown_clone_with` keeps any other clone).
+    // The clone's own branch and how to save it.
     let own = |clone: &Path| -> (String, BaseMode) {
-        let has = |name: &str| {
-            has_real_git_dir(clone)
-                && git2::Repository::open(clone)
-                    .map(|r| r.find_branch(name, git2::BranchType::Local).is_ok())
-                    .unwrap_or(false)
-        };
+        let git = CloneGit::open(clone).ok();
+        let has = |name: &str| git.as_ref().is_some_and(|g| g.branch_tip(name).is_some());
         match branch {
             Some(b) if has(b) => (b.to_string(), BaseMode::Leftover),
             _ if has(&auto) => (auto.clone(), BaseMode::Leftover),
@@ -2048,17 +1851,7 @@ pub fn leftover_clone_project(clone_dir: &Path) -> Option<PathBuf> {
         gits.extend(entries.flatten().map(|e| e.path()));
     }
     for dir in gits {
-        if !has_real_git_dir(&dir) {
-            continue;
-        }
-        let Ok(repo) = git2::Repository::open(&dir) else {
-            continue;
-        };
-        let Some(url) = repo
-            .find_remote("origin")
-            .ok()
-            .and_then(|r| r.url().ok().map(str::to_string))
-        else {
+        let Some(url) = CloneGit::open(&dir).ok().and_then(|g| g.origin()) else {
             continue;
         };
         let url = url.trim_start_matches("file://");
@@ -2607,22 +2400,14 @@ impl ProjectMount {
                 .iter()
                 .filter_map(|t| {
                     let src = format!("+refs/heads/{}", t.branch);
-                    // A fetch of a branch the clone lacks succeeds with nothing.
-                    git2::Repository::open(&t.clone)
-                        .map_err(|e| e.to_string())
-                        .and_then(|c| {
-                            c.find_branch(&t.branch, git2::BranchType::Local)
-                                .map(|_| ())
-                                .map_err(|_| format!("its clone has no branch {}", t.branch))
-                        })
-                        .and_then(|()| git2::Repository::open(&t.source).map_err(|e| e.to_string()))
-                        .and_then(|source| {
-                            fetch_from_clone(
-                                &source,
-                                &t.clone,
-                                &src,
-                                &branch_to_nanosb_ref(&t.branch),
-                            )
+                    CloneGit::open_to_save(&t.clone, &t.source)
+                        .and_then(|git| {
+                            // A fetch of a branch the clone lacks succeeds with nothing.
+                            git.branch_tip(&t.branch)
+                                .ok_or_else(|| format!("its clone has no branch {}", t.branch))?;
+                            let source =
+                                git2::Repository::open(&t.source).map_err(|e| e.to_string())?;
+                            fetch_from_clone(&source, &git, &src, &branch_to_nanosb_ref(&t.branch))
                         })
                         .err()
                         .map(|e| format!("{}: {}", t.label, e))
@@ -2682,24 +2467,20 @@ impl ProjectMount {
 
                 // Fetch from clone to namespaced ref in source
                 let nanosb_ref = branch_to_nanosb_ref(&branch_name);
-                let clone_url = clone_base.to_string_lossy();
-                let mut remote = source.remote_anonymous(&clone_url).map_err(|e| {
-                    let msg = format!("git2 remote_anonymous failed: {}", e);
-                    warn!("create_source_branch_and_fetch: {}", msg);
-                    msg
-                })?;
-                let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-                remote.fetch(&[&refspec], None, None).map_err(|e| {
-                    let msg = format!("git2 fetch failed: {}", e);
-                    warn!(
-                        "create_source_branch_and_fetch: {} (repo={}, branch={}, ref={})",
-                        msg,
-                        repo_path.display(),
-                        branch_name,
-                        nanosb_ref
-                    );
-                    msg
-                })?;
+                let src = format!("+refs/heads/{branch_name}");
+                CloneGit::open_to_save(&clone_base, repo_path)
+                    .and_then(|git| fetch_from_clone(&source, &git, &src, &nanosb_ref))
+                    .map_err(|e| {
+                        let msg = format!("git2 fetch failed: {}", e);
+                        warn!(
+                            "create_source_branch_and_fetch: {} (repo={}, branch={}, ref={})",
+                            msg,
+                            repo_path.display(),
+                            branch_name,
+                            nanosb_ref
+                        );
+                        msg
+                    })?;
 
                 self.created_branches.push((repo_path.clone(), branch_name));
                 self.deferred_branch = None;
@@ -2741,14 +2522,13 @@ impl ProjectMount {
                         continue;
                     }
                     let nanosb_ref = branch_to_nanosb_ref(&base_branch);
-                    let refspec = format!("+refs/heads/{}:{}", base_branch, nanosb_ref);
-                    let fetched = git2::Repository::open(&repo.absolute_path)
-                        .and_then(|source| {
-                            source
-                                .remote_anonymous(&clone_path.to_string_lossy())?
-                                .fetch(&[&refspec], None, None)
-                        })
-                        .map_err(|e| e.to_string());
+                    let src = format!("+refs/heads/{base_branch}");
+                    let fetched = CloneGit::open_to_save(&clone_path, &repo.absolute_path)
+                        .and_then(|git| {
+                            let source = git2::Repository::open(&repo.absolute_path)
+                                .map_err(|e| e.to_string())?;
+                            fetch_from_clone(&source, &git, &src, &nanosb_ref)
+                        });
                     if let Err(e) = fetched {
                         warn!(
                             "create_source_branch_and_fetch: fetch failed: {} (repo={}, branch={}, ref={})",
@@ -3228,22 +3008,6 @@ mod tests {
                 .unwrap();
             assert!(out.status.success(), "mklink /J failed: {out:?}");
         }
-    }
-
-    #[test]
-    fn has_real_git_dir_accepts_real_dir() {
-        let tmp = TempDir::new().unwrap();
-        std::fs::create_dir(tmp.path().join(".git")).unwrap();
-        assert!(has_real_git_dir(tmp.path()));
-    }
-
-    #[test]
-    fn has_real_git_dir_rejects_symlinked_dot_git() {
-        let tmp = TempDir::new().unwrap();
-        let elsewhere = TempDir::new().unwrap();
-        std::fs::create_dir(elsewhere.path().join(".git")).unwrap();
-        link_dir(&elsewhere.path().join(".git"), &tmp.path().join(".git"));
-        assert!(!has_real_git_dir(tmp.path()));
     }
 
     /// Helper: initialize a git repo in the given directory with an initial commit.
@@ -4581,6 +4345,45 @@ mod tests {
         std::fs::remove_file(&filler).unwrap();
         pm.teardown_with_notes().unwrap();
         assert!(rev(&repo, "refs/nanosb/full0001:big").is_some() && !clone.exists());
+    }
+
+    /// The clone's object files are its own: writing to one does not reach the
+    /// project's repository. So are those the project keeps elsewhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_clones_objects_are_its_own() {
+        use std::os::unix::fs::MetadataExt;
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let first = tmp.path().join("first");
+        std::fs::create_dir(&first).unwrap();
+        git_init(&first);
+        git_in(&first, &["gc", "-q"]);
+        let from = first.display().to_string();
+        git_in(tmp.path(), &["clone", "-q", "--shared", &from, "app"]);
+        let repo = tmp.path().join("app");
+        commit_in(&repo, "more");
+        for (deferred, id) in [(false, "ownobj01"), (true, "ownobj02")] {
+            let mut pm = ProjectMount::detect(&repo).unwrap();
+            let clone = match deferred {
+                true => pm.setup_deferred(id, &BranchStrategy::Auto).unwrap(),
+                false => pm.setup(id, &BranchStrategy::Auto).unwrap(),
+            };
+            let mut files = 0;
+            for dir in std::fs::read_dir(clone.join(".git/objects")).unwrap() {
+                for f in std::fs::read_dir(dir.unwrap().path()).unwrap() {
+                    let f = f.unwrap();
+                    files += 1;
+                    assert_eq!(f.metadata().unwrap().nlink(), 1, "{:?}", f.path());
+                }
+            }
+            assert!(files >= 4, "{files}");
+            assert!(!clone.join(".git/objects/info/alternates").exists());
+            git_in(&clone, &["fsck", "--strict"]);
+            std::fs::write(clone.join("w"), "w").unwrap();
+            pm.teardown().unwrap();
+            assert!(rev(&repo, &format!("refs/nanosb/{id}:w")).is_some());
+        }
     }
 
     /// What is in the clones folder already may be the only copy of

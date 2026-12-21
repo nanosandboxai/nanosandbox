@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sandbox::{CloneTarget, ProjectMount};
 
-use crate::gitcmd::{has_real_git_dir, host_git};
+use crate::gitcmd::{host_git, At, CloneGit};
 
 /// What `/sync on` reports.
 pub const AUTO_SYNC_ON: &str = "Auto-sync ENABLED for this panel.\n\
@@ -139,8 +139,9 @@ pub fn sync_all(targets: &[CloneTarget]) -> Result<String, String> {
 pub fn fetch_review(source: &Path, clone: &Path, branch: &str) -> Result<String, String> {
     let nanosb_ref = review_ref(branch);
     let refspec = format!("+refs/heads/{}:{}", branch, nanosb_ref);
+    let git = CloneGit::open_to_save(clone, source).map_err(|e| format!("Sync failed: {e}."))?;
     let ok = host_git()
-        .args(["fetch", &clone.to_string_lossy(), &refspec])
+        .args(["fetch", &git.git_dir().to_string_lossy(), &refspec])
         .current_dir(source)
         .output()
         .map(|o| o.status.success())
@@ -387,27 +388,37 @@ pub fn discarded_in_guest(base: &str) -> String {
     )
 }
 
-/// `/discard` fallback: a hardened host `git reset --hard <base>` in the
-/// clone (refused when its `.git` is not a real directory).
-pub fn discard_host(clone: &Path, base: &str) -> Result<String, String> {
-    if !has_real_git_dir(clone) {
-        return Err("Refusing: clone .git is not a real directory.".to_string());
+/// `/discard` without the guest: `git reset --hard <base>` by the host, only
+/// while `sandbox`, if it is known, is down. Its agent could change a folder of
+/// the clone into a link while the host writes there.
+pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
+    let runs = sandbox.is_some_and(|name| {
+        !crate::supervisor::client::SupervisorClient::new(name).wait_down(std::time::Duration::ZERO)
+    });
+    if runs {
+        return Err(
+            "The sandbox runs, but it did not reset its clone. Try again, or stop it first."
+                .to_string(),
+        );
     }
-    match host_git()
+    let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
+    let out = At::Clone(&git)
+        .git()
         .args(["reset", "--hard", base])
-        .current_dir(clone)
         .output()
-    {
-        Ok(o) if o.status.success() => Ok(format!(
-            "Discarded agent changes; clone reset to {}.",
-            short_sha(base)
-        )),
-        Ok(o) => Err(format!(
+        .map_err(|e| format!("Discard failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
             "Discard failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        )),
-        Err(e) => Err(format!("Discard failed: {}", e)),
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
+    git.write_back(true)
+        .map_err(|e| format!("Discard failed: {e}"))?;
+    Ok(format!(
+        "Discarded agent changes; clone reset to {}.",
+        short_sha(base)
+    ))
 }
 
 /// One `/mounts` row.
@@ -516,21 +527,12 @@ pub fn compute_project_commits(
             Some(wt) => wt,
             None => continue,
         };
-        if !has_real_git_dir(wt_base) {
+        let Ok(git) = CloneGit::open(wt_base) else {
             continue;
-        }
-        let output = match host_git()
-            .args(["rev-parse", "HEAD"])
-            .current_dir(wt_base)
-            .output()
-        {
-            Ok(out) if out.status.success() => out,
-            _ => continue,
         };
-        let current_head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if current_head.is_empty() {
+        let Some(current_head) = git.head_id().map(|id| id.to_string()) else {
             continue;
-        }
+        };
         if panel.last_known_head.is_none() {
             result.updated_bases.push((panel_idx, current_head.clone()));
             result.updated_heads.push((panel_idx, current_head));
@@ -540,13 +542,7 @@ pub fn compute_project_commits(
             continue;
         }
         let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
-        let subject = host_git()
-            .args(["log", "--format=%s", "-1"])
-            .current_dir(wt_base)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
+        let subject = git.head_subject().unwrap_or_default();
         let short_sha = &current_head[..7.min(current_head.len())];
         if auto_sync {
             let (source_path, branch_name) = match panel.created_branches.first() {
@@ -569,13 +565,7 @@ pub fn compute_project_commits(
                 .trim_start_matches("refs/heads/")
                 .trim_start_matches("nanosb/");
             let nanosb_ref = format!("refs/nanosb/{}", short_id);
-            let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-            let fetch_ok = host_git()
-                .args(["fetch", &wt_base.to_string_lossy(), &refspec])
-                .current_dir(&source_path)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            let fetch_ok = fetch_review(&source_path, wt_base, &branch_name).is_ok();
             if fetch_ok {
                 result.notifications.push((
                     panel_idx,
@@ -836,7 +826,7 @@ mod tests {
         let (_tmp, _pm, clone) = repo_with_clone();
         let base = git(&clone, &["rev-parse", "HEAD"]);
         commit(&clone, "agent.txt");
-        let msg = discard_host(&clone, &base).unwrap();
+        let msg = discard_host(&clone, &base, Some("no-such-sandbox")).unwrap();
         assert_eq!(
             msg,
             format!(
@@ -851,8 +841,8 @@ mod tests {
         let fake = tempfile::tempdir().unwrap();
         std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
         assert_eq!(
-            discard_host(fake.path(), &base).unwrap_err(),
-            "Refusing: clone .git is not a real directory."
+            discard_host(fake.path(), &base, None).unwrap_err(),
+            "Discard refused: .git is not a real directory, so git was not run on it."
         );
     }
 

@@ -1,0 +1,424 @@
+//! What a sandbox writes in its clone's `.git` has no say on the host. The
+//! private folder is a stand-in in the test's own temp folder.
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+use crate::project::{BranchStrategy, ProjectMount};
+
+struct Case {
+    _tmp: tempfile::TempDir,
+    source: PathBuf,
+    clone: PathBuf,
+    private: PathBuf,
+    mount: ProjectMount,
+    main: String,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const SAVED: &str = "refs/nanosb/safe0001";
+
+impl Case {
+    /// A project and a clone of it with a file of the agent's; a private
+    /// folder that is a repository too.
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let make = |name: &str, file: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join(file), "stand-in").unwrap();
+            git(&dir, &["add", "."]);
+            git(&dir, &["commit", "-qm", "init"]);
+            dir
+        };
+        let source = make("app", "file");
+        let private = make("private", "secret");
+        let mut mount = ProjectMount::detect(&source).unwrap();
+        let clone = mount
+            .setup_in(&root.join("clones"), "safe0001", &BranchStrategy::Auto)
+            .unwrap();
+        std::fs::write(clone.join("work"), "mine").unwrap();
+        let main = git(&source, &["rev-parse", "main"]);
+        Self {
+            _tmp: tmp,
+            source,
+            clone,
+            private,
+            mount,
+            main,
+        }
+    }
+
+    fn dot(&self, name: &str) -> PathBuf {
+        self.clone.join(".git").join(name)
+    }
+
+    /// Nothing private is in the project, whose own branch did not move.
+    fn untouched(&self) {
+        assert_eq!(git(&self.source, &["rev-parse", "main"]), self.main);
+        let all = git(&self.source, &["log", "--all", "--name-only", "--format="]);
+        assert!(!all.contains("secret"), "{all}");
+        assert_eq!(git(&self.private, &["status", "--porcelain"]), "");
+        assert_eq!(git(&self.private, &["log", "--all", "--format=%s"]), "init");
+    }
+
+    /// The agent's work is saved, and only that.
+    fn saved(mut self) {
+        self.mount.teardown_with_notes().unwrap();
+        let files = git(&self.source, &["ls-tree", "-r", "--name-only", SAVED]);
+        assert_eq!(files, "file\nwork");
+        assert!(!self.clone.exists());
+        self.untouched();
+    }
+
+    /// Nothing is saved, the clone is kept and the message says why.
+    fn refused(mut self, why: &str) {
+        assert!(CloneGit::open(&self.clone).is_err());
+        let said = self.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains(why), "{said}");
+        let kept = format!("the clone was kept at {}", self.clone.display());
+        assert!(said.contains(&kept), "{said}");
+        assert!(self.clone.join("work").exists());
+        let refs = git(&self.source, &["for-each-ref", "refs/nanosb"]);
+        assert_eq!(refs, "");
+        self.untouched();
+    }
+}
+
+#[test]
+fn its_settings_are_not_read() {
+    // Another working tree, written there, included, or per worktree.
+    let c = Case::new();
+    let private = c.private.to_str().unwrap().to_string();
+    git(&c.clone, &["config", "core.worktree", &private]);
+    c.saved();
+    for key in ["include.path", "includeIf.gitdir:/**.path"] {
+        let c = Case::new();
+        let text = format!("[core]\n\tworktree = {private}\n");
+        std::fs::write(c.dot("more"), text).unwrap();
+        let more = c.dot("more").display().to_string();
+        git(&c.clone, &["config", key, &more]);
+        c.saved();
+    }
+    let c = Case::new();
+    git(&c.clone, &["config", "extensions.worktreeConfig", "true"]);
+    let text = format!("[core]\n\tworktree = {}\n", c.private.display());
+    std::fs::write(c.dot("config.worktree"), text).unwrap();
+    c.saved();
+    // Nor when they are no settings at all.
+    let c = Case::new();
+    std::fs::write(c.dot("config"), "[[[").unwrap();
+    c.saved();
+}
+
+#[test]
+fn another_repository_is_refused() {
+    let c = Case::new();
+    let theirs = c.source.join(".git").display().to_string();
+    std::fs::write(c.dot("commondir"), theirs).unwrap();
+    std::fs::write(c.dot("HEAD"), "ref: refs/heads/main\n").unwrap();
+    c.refused("points to another repository");
+
+    let c = Case::new();
+    let theirs = c.private.join(".git/objects").display().to_string();
+    std::fs::write(c.dot("objects/info/alternates"), theirs).unwrap();
+    c.refused("keeps objects in another place");
+
+    let c = Case::new();
+    std::fs::rename(c.dot(""), c.clone.join("git")).unwrap();
+    symlink(c.private.join(".git"), c.clone.join(".git")).unwrap();
+    c.refused("not a real directory");
+
+    let c = Case::new();
+    std::fs::rename(c.dot(""), c.clone.join("git")).unwrap();
+    let to = format!("gitdir: {}\n", c.private.join(".git").display());
+    std::fs::write(c.clone.join(".git"), to).unwrap();
+    c.refused("not a real directory");
+}
+
+#[test]
+fn links_in_its_git_directory_are_refused() {
+    let places = [
+        "HEAD",
+        "index",
+        "packed-refs",
+        "refs",
+        "refs/heads",
+        "objects",
+        "objects/pack",
+        "objects/aa",
+        "refs/heads/x",
+        "info",
+        "shallow",
+    ];
+    for place in places {
+        let c = Case::new();
+        let at = c.dot(place);
+        if at.exists() {
+            std::fs::rename(&at, c.clone.join("aside")).unwrap();
+        }
+        let to = c.private.join(".git").join(match place {
+            "objects/aa" => "objects",
+            "refs/heads/x" => "refs/heads/main",
+            "packed-refs" | "shallow" => "HEAD",
+            other => other,
+        });
+        symlink(to, &at).unwrap();
+        c.refused("is a link");
+    }
+}
+
+#[test]
+fn a_repository_in_the_clone_is_only_a_link_or_refused() {
+    // One that is nowhere else: its work would be lost.
+    let c = Case::new();
+    let own = c.clone.join("own");
+    std::fs::create_dir(&own).unwrap();
+    git(&own, &["init", "-q"]);
+    std::fs::write(own.join("f"), "f").unwrap();
+    git(&own, &["add", "."]);
+    git(&own, &["commit", "-qm", "f"]);
+    let mut c = c;
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(
+        said.contains("own inside it has work that is nowhere else"),
+        "{said}"
+    );
+    assert!(own.join("f").exists());
+    // One that was fetched and not changed is saved as git does.
+    std::fs::remove_dir_all(&own).unwrap();
+    let from = c.private.display().to_string();
+    git(&c.clone, &["clone", "-q", &from, "lib"]);
+    c.mount.teardown_with_notes().unwrap();
+    let entry = git(&c.source, &["ls-tree", SAVED, "lib"]);
+    assert!(entry.starts_with("160000 commit"), "{entry}");
+    c.untouched();
+
+    // One whose git directory is another place.
+    for link in [true, false] {
+        let mut c = Case::new();
+        let lib = c.clone.join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        let theirs = c.private.join(".git");
+        std::fs::write(lib.join("f"), "f").unwrap();
+        if link {
+            symlink(&theirs, lib.join(".git")).unwrap();
+        } else {
+            std::fs::write(lib.join(".git"), format!("gitdir: {}\n", theirs.display())).unwrap();
+        }
+        assert!(c.mount.teardown_with_notes().is_err());
+        assert!(lib.exists());
+        c.untouched();
+    }
+}
+
+#[test]
+fn a_submodule_is_saved_at_its_commit() {
+    let mut c = Case::new();
+    let from = c.private.display().to_string();
+    git(&c.clone, &["submodule", "add", "-q", &from, "sub"]);
+    git(&c.clone, &["commit", "-qm", "sub"]);
+    // Its own settings are not read either.
+    let sub = c.clone.join("sub");
+    let marker = c.clone.join("ran");
+    let run = format!("touch '{}'; cat", marker.display());
+    git(&sub, &["config", "filter.x.clean", &run]);
+    std::fs::write(c.dot("modules/sub/info/attributes"), "* filter=x\n").unwrap();
+    std::fs::write(c.clone.join("late"), "x").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    assert!(git(&c.source, &["ls-tree", SAVED, "sub"]).starts_with("160000"));
+    assert!(git(&c.source, &["ls-tree", SAVED, "ran"]).is_empty());
+}
+
+#[test]
+fn a_sub_clone_that_became_a_link_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let project = root.join("all");
+    for name in ["all/a", "all/b", "private"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    }
+    let private = root.join("private");
+    std::fs::write(private.join("secret"), "s").unwrap();
+    let mut mount = ProjectMount::detect(&project).unwrap();
+    let base = mount
+        .setup_in(&root.join("clones"), "many0001", &BranchStrategy::Auto)
+        .unwrap();
+    std::fs::rename(base.join("a"), base.join("aside")).unwrap();
+    symlink(&private, base.join("a")).unwrap();
+    let said = mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("a: the clone was kept"), "{said}");
+    assert_eq!(git(&private, &["log", "--format=%s"]), "init");
+    let refs = git(&project.join("a"), &["for-each-ref", "refs/nanosb"]);
+    assert_eq!(refs, "");
+}
+
+#[test]
+fn the_exclude_list_is_not_written_through_a_link() {
+    let c = Case::new();
+    let theirs = c.private.join("secret");
+    for link_dir in [false, true] {
+        let _ = std::fs::remove_dir_all(c.dot("info"));
+        if link_dir {
+            std::fs::write(c.private.join("exclude"), "theirs").unwrap();
+            symlink(&c.private, c.dot("info")).unwrap();
+        } else {
+            std::fs::create_dir(c.dot("info")).unwrap();
+            symlink(&theirs, c.dot("info/exclude")).unwrap();
+        }
+        let done = edit_exclude(&c.clone, Path::new(""), |t| Some(t + "x"));
+        assert!(done.is_err());
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "stand-in");
+    }
+    let text = std::fs::read_to_string(c.private.join("exclude")).unwrap();
+    assert_eq!(text, "theirs");
+}
+
+/// The agent swaps a folder for a link to the private one, over and over,
+/// while the host commits: what is in there never gets into a commit.
+#[test]
+fn a_folder_swapped_meanwhile_leads_nowhere() {
+    let c = Case::new();
+    let (dir, aside, link) = (c.clone.join("d"), c.clone.join("d2"), c.clone.join("link"));
+    std::fs::create_dir(&dir).unwrap();
+    // Of the same name as the private file, and never the same twice.
+    std::fs::write(dir.join("secret"), "agent's").unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "d"]);
+    symlink(&c.private, &link).unwrap();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut n = 0u32;
+            while !done.load(relaxed) {
+                n += 1;
+                let _ = std::fs::write(dir.join("secret"), format!("agent's {n}"));
+                std::fs::rename(&dir, &aside).unwrap();
+                std::fs::rename(&link, &dir).unwrap();
+                std::fs::rename(&dir, &link).unwrap();
+                std::fs::rename(&aside, &dir).unwrap();
+            }
+        });
+        for _ in 0..150 {
+            let Ok(git) = CloneGit::open_to_save(&c.clone, &c.source) else {
+                continue;
+            };
+            let _ = git.commit_all("save", "t", "t@t");
+            let repo = git.repo().unwrap();
+            let odb = repo.odb().unwrap();
+            let theirs = git2::Oid::hash_object(git2::ObjectType::Blob, b"stand-in").unwrap();
+            // The project has a file of that content; the commit must not.
+            let tree = repo.head().unwrap().peel_to_tree().unwrap();
+            for path in ["d/secret", "link/secret", "d2/secret"] {
+                if let Ok(e) = tree.get_path(Path::new(path)) {
+                    assert_ne!(e.id(), theirs, "{path}");
+                }
+            }
+            drop(odb);
+        }
+        done.store(true, relaxed);
+    });
+    c.untouched_private();
+}
+
+impl Case {
+    fn untouched_private(&self) {
+        assert_eq!(git(&self.private, &["status", "--porcelain"]), "");
+    }
+}
+
+/// What it commits is what `git add -A` commits.
+#[test]
+fn it_commits_what_git_would() {
+    let c = Case::new();
+    let w = |name: &str, text: &[u8]| std::fs::write(c.clone.join(name), text).unwrap();
+    w(
+        ".gitattributes",
+        b"*.txt text\n*.auto text=auto\n*.bat eol=crlf\n*.raw -text\n",
+    );
+    w("kept.auto", b"a\r\nb\r\n");
+    w("gone", b"x");
+    w("becomes-dir", b"x");
+    std::fs::create_dir(c.clone.join("becomes-file")).unwrap();
+    w("becomes-file/x", b"x");
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "before"]);
+    w("a.txt", b"1\r\n2\r\n3\r");
+    w("b.auto", b"1\r\n2\n");
+    w("bin.auto", b"1\r\n\0");
+    w("mac.auto", b"1\r\n2\r3");
+    w("run.bat", b"1\r\n");
+    w("r.raw", b"1\r\n");
+    w("run.sh", b"#!/bin/sh\n");
+    w("na me \u{e9}", b"n");
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(c.clone.join("run.sh"), mode).unwrap();
+    symlink("run.sh", c.clone.join("link")).unwrap();
+    symlink("/nowhere/at all", c.clone.join("broken")).unwrap();
+    std::fs::remove_file(c.clone.join("gone")).unwrap();
+    std::fs::remove_file(c.clone.join("becomes-dir")).unwrap();
+    std::fs::create_dir(c.clone.join("becomes-dir")).unwrap();
+    w("becomes-dir/y", b"y");
+    std::fs::remove_dir_all(c.clone.join("becomes-file")).unwrap();
+    w("becomes-file", b"y");
+    w(".gitignore", b"ignored\n");
+    w("ignored", b"i");
+    let mine = CloneGit::open_to_save(&c.clone, &c.source).unwrap();
+    let id = mine.commit_all("m", "t", "t@t").unwrap().expect("a commit");
+    let repo = mine.repo().unwrap();
+    let tree = repo.find_commit(id).unwrap().tree_id().to_string();
+    assert_eq!(
+        mine.commit_all("m", "t", "t@t").unwrap(),
+        None,
+        "nothing is left"
+    );
+    git(&c.clone, &["add", "-A"]);
+    let theirs = git(&c.clone, &["write-tree"]);
+    let odb = c.clone.join(".git/objects").display().to_string();
+    let list = |dir: &Path, tree: &str| {
+        let out = Command::new("git")
+            .args(["ls-tree", "-r", tree])
+            .env("GIT_DIR", dir)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &odb)
+            .output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    assert_eq!(list(mine.git_dir(), &tree), list(&c.dot(""), &theirs));
+    assert_eq!(tree, theirs);
+    git(&c.clone, &["reset", "-q"]);
+
+    // And the clone, when it lives on, has the commit.
+    let before = git(&c.clone, &["rev-parse", "HEAD"]);
+    mine.write_back(true).unwrap();
+    assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), id.to_string());
+    assert_eq!(git(&c.clone, &["rev-parse", "HEAD~"]), before);
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "");
+    git(&c.clone, &["fsck", "--strict"]);
+    // Not over what the agent committed since.
+    let old = CloneGit::open(&c.clone).unwrap();
+    std::fs::write(c.clone.join("more"), "m").unwrap();
+    old.commit_all("late", "t", "t@t").unwrap().unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "agent's"]);
+    assert!(old.write_back(false).is_err());
+    assert_eq!(git(&c.clone, &["log", "-1", "--format=%s"]), "agent's");
+    assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
+}

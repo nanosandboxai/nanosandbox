@@ -211,7 +211,7 @@ pub fn discard(
     ) {
         return Ok(message(clone_ops::discarded_in_guest(&base)));
     }
-    clone_ops::discard_host(&clone, &base)
+    clone_ops::discard_host(&clone, &base, Some(&sandbox))
         .map(message)
         .map_err(conflict)
 }

@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::tools::git as host_git;
+use nanosb_host::gitcmd::{At, CloneGit};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -167,15 +168,24 @@ pub fn bases(source: &Path, first: &str) -> Vec<String> {
 /// A title and description from the branch's commit subjects (oldest
 /// first): the first subject, then each as a list item; else the branch.
 pub fn title_and_body(clone: &Path, base: &str, branch: &str) -> (String, String) {
-    let subjects: Vec<String> = hgit(
-        clone,
-        &["log", "--reverse", "--format=%s", &format!("{base}..HEAD")],
-    )
-    .unwrap_or_default()
-    .lines()
-    .filter(|s| !s.trim().is_empty())
-    .map(str::to_string)
-    .collect();
+    let log = |git: CloneGit| {
+        let range = format!("{base}..HEAD");
+        At::Clone(&git)
+            .git()
+            .args(["log", "--reverse", "--format=%s", &range])
+            .output()
+            .ok()
+    };
+    let subjects: Vec<String> = CloneGit::open(clone)
+        .ok()
+        .and_then(log)
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default()
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .collect();
     let title = subjects
         .first()
         .cloned()
@@ -251,28 +261,16 @@ fn valid_branch(name: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// Commit everything uncommitted in `clone` as `message`.
-pub fn commit_all(clone: &Path, source: &Path, message: &str) -> Result<(), ApiError> {
+/// Commit everything uncommitted in the clone as `message`, by the user.
+fn commit_all(git: &CloneGit, source: &Path, message: &str) -> Result<(), ApiError> {
     let (name, email) = identity(source);
-    let git = |args: &[&str]| {
-        let mut c = host_git();
-        c.args([
-            "-c",
-            &format!("user.name={name}"),
-            "-c",
-            &format!("user.email={email}"),
-        ])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(clone);
-        c
-    };
-    run(git(&["add", "-A"]), "git add")?;
-    run(
-        git(&["commit", "--no-verify", "-q", "-m", message]),
-        "git commit",
-    )
-    .map(|_| ())
+    git.commit_all(message, &name, &email)
+        .map(|_| ())
+        .map_err(|e| {
+            conflict(format!(
+                "The uncommitted changes could not be committed: {e}"
+            ))
+        })
 }
 
 /// Steps 2–4 of the module doc; `gh` when it is there and signed in.
@@ -295,17 +293,27 @@ pub fn create(
         .ok_or_else(|| conflict("The project's repo has no origin remote to push to."))?;
     let (owner, repo) = github_slug(&url)
         .ok_or_else(|| conflict("The project's origin remote is not on GitHub."))?;
-    if req.commit_first && uncommitted > 0 {
-        commit_all(clone, source, title)?;
+    let git =
+        CloneGit::open_to_save(clone, source).map_err(|e| conflict(format!("Refused: {e}.")))?;
+    let committed = req.commit_first && uncommitted > 0;
+    if committed {
+        commit_all(&git, source, title)?;
     }
     let refspec = format!("+refs/heads/{branch}:refs/heads/{branch}");
     let mut fetch = host_git();
     fetch
         .args(["fetch", "--no-tags", "-q"])
-        .arg(clone)
+        .arg(git.git_dir())
         .arg(&refspec)
         .current_dir(source);
     run(fetch, "Moving the branch into the project's repo")?;
+    // The agent goes on from that commit. If it changed the branch meanwhile
+    // its own stands: what is pushed is in the project's repository.
+    if committed {
+        if let Err(e) = git.write_back(false) {
+            eprintln!("nanosb-desktop: the clone was not told of the commit: {e}");
+        }
+    }
     let mut push = crate::tools::command("git");
     push.args([
         "push",

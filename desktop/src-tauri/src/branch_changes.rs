@@ -15,8 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::tools::git as host_git;
-use nanosb_host::gitcmd::has_real_git_dir;
+use nanosb_host::gitcmd::{At, CloneGit, NO_SUBMODULES};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -89,11 +88,11 @@ pub struct BranchChanges {
     pub earlier: Vec<EarlierWork>,
 }
 
-fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = host_git()
+fn git_out(at: At<'_>, args: &[&str]) -> Option<String> {
+    let out = at
+        .git()
         .env("GIT_LITERAL_PATHSPECS", "1")
         .args(args)
-        .current_dir(dir)
         .output()
         .ok()?;
     out.status
@@ -105,18 +104,9 @@ fn conflict(msg: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, msg)
 }
 
-/// Refuse a clone whose `.git` is not a real directory (a planted file or link).
-pub fn check_clone(clone: &Path) -> Result<(), ApiError> {
-    if has_real_git_dir(clone) {
-        Ok(())
-    } else {
-        Err(conflict("refusing: clone .git is not a real directory"))
-    }
-}
-
 /// The project repo's current branch, else `base`'s short id.
 pub fn base_name(source: &Path, base: &str) -> String {
-    git_out(source, &["symbolic-ref", "--short", "-q", "HEAD"])
+    git_out(At::Own(source), &["symbolic-ref", "--short", "-q", "HEAD"])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| base.chars().take(7).collect())
@@ -148,18 +138,19 @@ const DIFF: &[&str] = &[
     "--no-textconv",
     "--no-color",
     "--no-renames",
+    NO_SUBMODULES,
 ];
 
 fn with_diff<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     DIFF.iter().copied().chain(extra.iter().copied()).collect()
 }
 
-/// Files changed in `dir` by `range` (one commit = against the working
+/// Files changed `at` a repository by `range` (one commit = against the working
 /// tree; `a..b` = between commits), with counts.
-fn diff_files(dir: &Path, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
-    let names = git_out(dir, &with_diff(&["--name-status", "-z", range]))
+fn diff_files(at: At<'_>, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
+    let names = git_out(at, &with_diff(&["--name-status", "-z", range]))
         .ok_or_else(|| ApiError::internal("git diff failed"))?;
-    let counts = git_out(dir, &with_diff(&["--numstat", "-z", range]))
+    let counts = git_out(at, &with_diff(&["--numstat", "-z", range]))
         .map(|o| parse_numstat_z(&o))
         .unwrap_or_default();
     Ok(parse_name_status_z(&names)
@@ -177,30 +168,34 @@ fn diff_files(dir: &Path, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
 }
 
 /// Untracked files of the clone (not ignored), each a new file with its line count.
-fn untracked(clone: &Path) -> Vec<ChangedFile> {
-    git_out(clone, &["ls-files", "--others", "--exclude-standard", "-z"])
-        .unwrap_or_default()
-        .split('\0')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let lines = read_untracked(clone, p)
-                .map(|t| u32::try_from(t.lines().count()).unwrap_or(u32::MAX));
-            ChangedFile {
-                status: "A".to_string(),
-                path: p.to_string(),
-                added: lines,
-                removed: lines.map(|_| 0),
-            }
-        })
-        .collect()
+fn untracked(git: &CloneGit) -> Vec<ChangedFile> {
+    let clone = git.work_tree();
+    git_out(
+        At::Clone(git),
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )
+    .unwrap_or_default()
+    .split('\0')
+    .filter(|p| !p.is_empty())
+    .map(|p| {
+        let lines =
+            read_untracked(clone, p).map(|t| u32::try_from(t.lines().count()).unwrap_or(u32::MAX));
+        ChangedFile {
+            status: "A".to_string(),
+            path: p.to_string(),
+            added: lines,
+            removed: lines.map(|_| 0),
+        }
+    })
+    .collect()
 }
 
 /// Every file of the clone's branch against `base`: tracked changes
 /// (committed or not) and untracked files, sorted by path.
 pub fn branch_files(clone: &Path, base: &str) -> Result<Vec<ChangedFile>, ApiError> {
-    check_clone(clone)?;
-    let mut files = diff_files(clone, base)?;
-    files.extend(untracked(clone));
+    let git = crate::commands::workspace::open_clone(clone)?;
+    let mut files = diff_files(At::Clone(&git), base)?;
+    files.extend(untracked(&git));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
@@ -227,10 +222,12 @@ pub fn summary(
     branch: &str,
     files: &[ChangedFile],
 ) -> BranchSummary {
-    let commits = git_out(clone, &["rev-list", "--count", &format!("{base}..HEAD")])
+    let git = CloneGit::open(clone).ok();
+    let in_clone = |args: &[&str]| git_out(At::Clone(git.as_ref()?), args);
+    let commits = in_clone(&["rev-list", "--count", &format!("{base}..HEAD")])
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
-    let uncommitted = git_out(clone, &["status", "--porcelain", "-z"])
+    let uncommitted = in_clone(&["status", "--porcelain", "-z", NO_SUBMODULES])
         .map(|s| crate::commands::workspace::parse_porcelain(&s).len())
         .unwrap_or(0);
     let (added, removed) = totals(files);
@@ -253,8 +250,8 @@ pub fn summary(
 /// Where an earlier branch left the project's branch: the merge base of
 /// `reference` and `base_name` (the ref's parent when there is none).
 fn fork_point(source: &Path, reference: &str, base_name: &str) -> Option<String> {
-    git_out(source, &["merge-base", base_name, reference])
-        .or_else(|| git_out(source, &["rev-parse", &format!("{reference}^")]))
+    git_out(At::Own(source), &["merge-base", base_name, reference])
+        .or_else(|| git_out(At::Own(source), &["rev-parse", &format!("{reference}^")]))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
 }
@@ -263,7 +260,7 @@ fn fork_point(source: &Path, reference: &str, base_name: &str) -> Option<String>
 /// [`MAX_EARLIER`]), but `skip` (the pane's own).
 pub fn earlier(source: &Path, base_name: &str, skip: Option<&str>) -> Vec<EarlierWork> {
     let Some(list) = git_out(
-        source,
+        At::Own(source),
         &[
             "for-each-ref",
             "--sort=-committerdate",
@@ -284,7 +281,7 @@ pub fn earlier(source: &Path, base_name: &str, skip: Option<&str>) -> Vec<Earlie
         .take(MAX_EARLIER)
         .map(|(reference, when)| {
             let files = fork_point(source, &reference, base_name)
-                .and_then(|fork| diff_files(source, &format!("{fork}..{reference}")).ok())
+                .and_then(|fork| diff_files(At::Own(source), &format!("{fork}..{reference}")).ok())
                 .unwrap_or_default();
             let (added, removed) = totals(&files);
             EarlierWork {
@@ -317,7 +314,7 @@ pub fn earlier_files(
         .ok_or_else(|| conflict(format!("{reference} has no earlier commit to compare with")))?;
     Ok((
         fork.clone(),
-        diff_files(source, &format!("{fork}..{reference}"))?,
+        diff_files(At::Own(source), &format!("{fork}..{reference}"))?,
     ))
 }
 
@@ -326,7 +323,7 @@ fn check_reference(source: &Path, reference: &str) -> Result<(), ApiError> {
     let ok = reference.starts_with("refs/nanosb/")
         && !reference.contains("..")
         && git_out(
-            source,
+            At::Own(source),
             &[
                 "rev-parse",
                 "--verify",
@@ -362,8 +359,12 @@ pub fn file_diff(
             format!("{path} is not among the changes"),
         ));
     }
+    let git = untracked_root
+        .map(crate::commands::workspace::open_clone)
+        .transpose()?;
+    let at = git.as_ref().map_or(At::Own(dir), At::Clone);
     if let Some(root) = untracked_root {
-        let tracked = git_out(root, &["ls-files", "--error-unmatch", "--", path]).is_some();
+        let tracked = git_out(at, &["ls-files", "--error-unmatch", "--", path]).is_some();
         if !tracked {
             return Ok(match read_untracked(root, path) {
                 Some(text) => {
@@ -392,11 +393,10 @@ pub fn file_diff(
             });
         }
     }
-    let mut cmd = host_git();
+    let mut cmd = at.git();
     cmd.env("GIT_LITERAL_PATHSPECS", "1")
         .args(DIFF)
-        .args([range, "--", path])
-        .current_dir(dir);
+        .args([range, "--", path]);
     crate::commands::workspace::stream_diff(cmd, DIFF_LINES)
 }
 

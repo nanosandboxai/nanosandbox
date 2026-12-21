@@ -7,9 +7,10 @@
 //! keys from that config, so running `git status` / `git diff` / `git fetch`
 //! in the clone without sanitisation is arbitrary code execution from the VM.
 //!
-//! Every function in this module is designed to eliminate those vectors.
+//! So host git never works on the clone's `.git`: [`At::Clone`] runs it on a
+//! git directory of the host's own, with settings the host wrote
+//! ([`CloneGit`]). The flags of [`host_git`] stay as a second line.
 
-use std::fs;
 use std::path::Path;
 use std::process::Command;
 
@@ -88,59 +89,40 @@ pub fn host_git() -> Command {
     c
 }
 
-/// True if `dir` has a real `.git` directory, or a `.git` file whose `gitdir:`
-/// reference resolves **inside** `dir`.
-///
-/// Returns `false` for:
-/// - A symlinked `.git` (agent redirection to an attacker-controlled repo).
-/// - A `.git` file whose `gitdir:` target points outside `dir`.
-/// - A missing `.git` entry.
-pub fn has_real_git_dir(dir: &Path) -> bool {
-    let git_path = dir.join(".git");
+/// The host's own git directory for a sandbox's clone: the only way host git
+/// works on one, see [`sandbox::clone_git`].
+pub use sandbox::clone_git::CloneGit;
 
-    let meta = match fs::symlink_metadata(&git_path) {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-
-    // Symlink → agent redirection vector.
-    if meta.file_type().is_symlink() {
-        return false;
-    }
-
-    // Real directory → legitimate bare or non-bare repo.
-    if meta.is_dir() {
-        return true;
-    }
-
-    // Regular file → "gitdir:" pointer (common with `git worktree`).
-    if meta.is_file() {
-        let content = match fs::read_to_string(&git_path) {
-            Ok(c) => c,
-            Err(_) => return false,
-        };
-        let target = content
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("gitdir: "))
-            .map(str::trim)
-            .unwrap_or("");
-
-        if target.is_empty() {
-            return false;
-        }
-
-        let resolved = dir.join(target);
-        return match resolved.canonicalize() {
-            Ok(canon) => {
-                canon.starts_with(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()))
-            }
-            Err(_) => false,
-        };
-    }
-
-    false
+/// Where a host git command works.
+#[derive(Clone, Copy)]
+pub enum At<'a> {
+    /// The user's own repository, in this folder.
+    Own(&'a Path),
+    /// A sandbox's clone.
+    Clone(&'a CloneGit),
 }
+
+impl At<'_> {
+    /// [`host_git`] there.
+    pub fn git(&self) -> Command {
+        let mut c = host_git();
+        match self {
+            At::Own(dir) => {
+                c.current_dir(dir);
+            }
+            At::Clone(clone) => {
+                c.env("GIT_DIR", clone.git_dir())
+                    .env("GIT_WORK_TREE", clone.work_tree())
+                    .current_dir(clone.work_tree());
+            }
+        }
+        c
+    }
+}
+
+/// `git status` and `git diff` with this never run git in a repository inside
+/// the clone (a submodule), whose settings the agent wrote too.
+pub const NO_SUBMODULES: &str = "--ignore-submodules=all";
 
 /// Namespaced ref that a sandbox's changes are fetched to in the source repo.
 ///
@@ -156,28 +138,7 @@ pub fn clone_namespaced_ref(sandbox_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use tempfile::TempDir;
-
-    /// Make `link` a directory link to `target`: a symlink on Unix; on
-    /// Windows a junction (`mklink /J`), the reparse point a normal user can
-    /// create without Developer Mode.
-    fn link_dir(target: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        {
-            let st = std::process::Command::new("cmd")
-                .arg("/c")
-                .arg("mklink")
-                .arg("/J")
-                .arg(link)
-                .arg(target)
-                .output()
-                .unwrap();
-            assert!(st.status.success(), "mklink /J failed: {st:?}");
-        }
-    }
 
     // ── host_git() ──────────────────────────────────────────────────────────
 
@@ -261,63 +222,6 @@ mod tests {
         assert!(envs.iter().any(|(k, _)| k == "GIT_TERMINAL_PROMPT"));
     }
 
-    // ── has_real_git_dir() ──────────────────────────────────────────────────
-
-    #[test]
-    fn has_real_git_dir_accepts_real_dir() {
-        let tmp = TempDir::new().unwrap();
-        let git_dir = tmp.path().join(".git");
-        fs::create_dir(&git_dir).unwrap();
-        assert!(has_real_git_dir(tmp.path()));
-    }
-
-    #[test]
-    fn has_real_git_dir_rejects_symlink() {
-        let real = TempDir::new().unwrap();
-        let real_git = real.path().join(".git");
-        fs::create_dir(&real_git).unwrap();
-
-        let fake = TempDir::new().unwrap();
-        let link = fake.path().join(".git");
-        link_dir(&real_git, &link);
-
-        assert!(!has_real_git_dir(fake.path()));
-    }
-
-    #[test]
-    fn has_real_git_dir_rejects_gitfile_pointing_outside() {
-        let tmp = TempDir::new().unwrap();
-        let outside = TempDir::new().unwrap();
-        let outside_git = outside.path().join(".git");
-        fs::create_dir(&outside_git).unwrap();
-
-        let gitfile = tmp.path().join(".git");
-        fs::write(&gitfile, format!("gitdir: {}\n", outside_git.display())).unwrap();
-
-        assert!(!has_real_git_dir(tmp.path()));
-    }
-
-    #[test]
-    fn has_real_git_dir_accepts_gitfile_pointing_inside() {
-        let tmp = TempDir::new().unwrap();
-        let inner = tmp.path().join("inner");
-        fs::create_dir(&inner).unwrap();
-        let inner_git = inner.join(".git");
-        fs::create_dir(&inner_git).unwrap();
-
-        // .git file at the root pointing to inner/.git
-        let gitfile = tmp.path().join(".git");
-        fs::write(&gitfile, "gitdir: inner/.git\n").unwrap();
-
-        assert!(has_real_git_dir(tmp.path()));
-    }
-
-    #[test]
-    fn has_real_git_dir_returns_false_when_missing() {
-        let tmp = TempDir::new().unwrap();
-        assert!(!has_real_git_dir(tmp.path()));
-    }
-
     // ── clone_namespaced_ref() ──────────────────────────────────────────────
 
     #[test]
@@ -378,5 +282,64 @@ mod tests {
             !marker.exists(),
             "textconv driver executed despite --no-textconv"
         );
+    }
+
+    // ── a clone's own settings ───────────────────────────────────────────────
+
+    /// A program the clone's `.git/config` names for the content of files, in
+    /// it or in a repository inside it, never runs on the host.
+    #[cfg(unix)]
+    #[test]
+    fn a_clones_settings_run_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let marker = tmp.path().join("ran");
+        let git = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "protocol.file.allow=always"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        let repo = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
+            std::fs::write(dir.join("f"), "one").unwrap();
+            git(&dir, &["add", "."]);
+            git(&dir, &["commit", "-qm", "init"]);
+            dir
+        };
+        let (clone, other) = (repo("clone"), repo("other"));
+        let from = other.display().to_string();
+        git(&clone, &["submodule", "add", "-q", &from, "sub"]);
+        git(&clone, &["commit", "-qm", "sub"]);
+        let run = format!("touch '{}'; cat", marker.display());
+        for dir in [clone.clone(), clone.join("sub")] {
+            git(&dir, &["config", "filter.x.clean", &run]);
+            // The same size: only the content tells.
+            std::fs::write(dir.join("f"), "two").unwrap();
+        }
+
+        let own = CloneGit::open(&clone).unwrap();
+        let status = At::Clone(&own)
+            .git()
+            .args(["status", "--porcelain", NO_SUBMODULES])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&status.stdout), " M f\n");
+        let diff = At::Clone(&own)
+            .git()
+            .args(["diff", "--name-only", NO_SUBMODULES, "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&diff.stdout), "f\n");
+        assert!(!marker.exists());
+        // Which it does where the clone's own settings are read.
+        let _ = At::Own(&clone).git().args(["status"]).output();
+        assert!(marker.exists(), "the test can't fail");
     }
 }

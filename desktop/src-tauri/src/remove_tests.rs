@@ -597,7 +597,7 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
     );
     let mut notes = Vec::new();
     let err = save_pane_work(&ws, &[first, second], &mut notes).unwrap_err();
-    assert!(err.contains(".git is not a real directory"), "{err}");
+    assert!(err.contains("it has no .git directory any more"), "{err}");
     assert_eq!(
         notes,
         vec!["src: the clone was on a detached HEAD, not nanosb/nts00001; its work was saved as refs/nanosb/nts00001-moved-1".to_string()]

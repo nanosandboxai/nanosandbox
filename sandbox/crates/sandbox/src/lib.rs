@@ -15,6 +15,7 @@
 #[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;
+pub mod clone_git;
 pub mod config;
 pub mod deploy;
 pub mod error;

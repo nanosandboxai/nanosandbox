@@ -12,7 +12,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use crate::tools::git as host_git;
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::has_real_git_dir;
+use nanosb_host::gitcmd::{At, CloneGit, NO_SUBMODULES};
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -1382,17 +1382,10 @@ fn keep_clone(mount: &mut ProjectMount) -> Option<String> {
 
 /// `HEAD` of a clone, if it is a real repository.
 pub(crate) fn clone_head(clone: &Path) -> Option<String> {
-    if !has_real_git_dir(clone) {
-        return None;
-    }
-    let out = host_git()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(clone)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    CloneGit::open(clone)
+        .ok()?
+        .head_id()
+        .map(|id| id.to_string())
 }
 
 /// Broadcast the workspace and schedule it to be saved.
@@ -2063,22 +2056,17 @@ fn folder_baseline(
     )))
 }
 
-fn refuse_unreal_git(clone: &Path) -> Result<(), ApiError> {
-    if has_real_git_dir(clone) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            "refusing: clone .git is not a real directory",
-        ))
-    }
+/// The host's view of a clone, or why git is not run on it.
+pub(crate) fn open_clone(clone: &Path) -> Result<CloneGit, ApiError> {
+    CloneGit::open(clone)
+        .map_err(|e| ApiError::new(ApiErrorCode::Conflict, format!("Refused: {e}.")))
 }
 
 /// `git status --porcelain` in `clone`.
-fn status_in(clone: &Path) -> Result<Vec<ChangedFile>, ApiError> {
-    let out = host_git()
-        .args(["status", "--porcelain", "-z"])
-        .current_dir(clone)
+fn status_in(clone: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
+    let out = At::Clone(clone)
+        .git()
+        .args(["status", "--porcelain", "-z", NO_SUBMODULES])
         .output()
         .map_err(|e| ApiError::internal(format!("git status: {e}")))?;
     if !out.status.success() {
@@ -2092,17 +2080,16 @@ fn status_in(clone: &Path) -> Result<Vec<ChangedFile>, ApiError> {
 
 /// A hardened `git diff` against `HEAD` in `clone` (no external diff or
 /// textconv drivers, no colour, no rename pairing, literal pathspecs).
-fn diff_head(clone: &Path) -> std::process::Command {
-    let mut cmd = host_git();
-    cmd.env("GIT_LITERAL_PATHSPECS", "1")
-        .args([
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-renames",
-        ])
-        .current_dir(clone);
+fn diff_head(clone: &CloneGit) -> std::process::Command {
+    let mut cmd = At::Clone(clone).git();
+    cmd.env("GIT_LITERAL_PATHSPECS", "1").args([
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        "--no-renames",
+        NO_SUBMODULES,
+    ]);
     cmd
 }
 
@@ -2115,9 +2102,9 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
         return Ok(crate::folder_changes::changed_files(&base));
     }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    refuse_unreal_git(&clone)?;
-    let mut files = status_in(&clone)?;
-    let counts = diff_head(&clone)
+    let git = open_clone(&clone)?;
+    let mut files = status_in(&git)?;
+    let counts = diff_head(&git)
         .args(["--numstat", "-z", "HEAD"])
         .output()
         .ok()
@@ -2146,8 +2133,8 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
         return crate::folder_changes::file_diff(&base, path);
     }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    refuse_unreal_git(&clone)?;
-    let files = status_in(&clone)?;
+    let git = open_clone(&clone)?;
+    let files = status_in(&git)?;
     let file = files.iter().find(|f| f.path == path).ok_or_else(|| {
         ApiError::new(
             ApiErrorCode::NotFound,
@@ -2170,7 +2157,7 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
             None => none(true, false),
         });
     }
-    let mut cmd = diff_head(&clone);
+    let mut cmd = diff_head(&git);
     cmd.args(["HEAD", "--"]).arg(path);
     stream_diff(cmd, PREVIEW_LINES)
 }
@@ -2228,26 +2215,26 @@ pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
         base,
         review,
     } = clone_of(ws, id)?;
-    refuse_unreal_git(&clone)?;
+    let git = open_clone(&clone)?;
     let base = base.ok_or_else(|| {
         ApiError::new(
             ApiErrorCode::Conflict,
             "no base commit recorded for this pane",
         )
     })?;
-    let run = |repo: &Path, range: &str| -> Option<String> {
-        let mut cmd = host_git();
-        cmd.args(["diff", "--no-ext-diff", "--no-textconv"]);
+    let run = |repo: At<'_>, range: &str| -> Option<String> {
+        let mut cmd = repo.git();
+        cmd.args(["diff", "--no-ext-diff", "--no-textconv", NO_SUBMODULES]);
         cmd.arg(if stat { "--stat" } else { "--name-status" });
-        let out = cmd.arg(range).current_dir(repo).output().ok()?;
+        let out = cmd.arg(range).output().ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let text = review
         .as_ref()
-        .and_then(|(src, r)| run(src, &format!("{base}..{r}")))
-        .or_else(|| run(&clone, &format!("{base}..HEAD")))
+        .and_then(|(src, r)| run(At::Own(src), &format!("{base}..{r}")))
+        .or_else(|| run(At::Clone(&git), &format!("{base}..HEAD")))
         .ok_or_else(|| ApiError::internal("git diff failed"))?;
     Ok(if text.trim().is_empty() {
         "No changes since base.".to_string()

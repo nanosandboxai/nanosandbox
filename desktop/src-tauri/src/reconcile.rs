@@ -37,10 +37,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(test)]
-use crate::tools::git as host_git;
-#[cfg(test)]
-use nanosb_host::gitcmd::has_real_git_dir;
-#[cfg(test)]
 use sandbox::ProjectLayout;
 use sandbox::ProjectMount;
 
@@ -184,23 +180,11 @@ pub(crate) fn save_leftover(
     sandbox::project::save_leftover_clone(&ProjectMount::detect(source)?, clone, branch)
 }
 
-/// `git rev-parse --abbrev-ref HEAD` in a clone.
+/// The branch a clone is on.
 #[cfg(test)]
 fn clone_branch(clone: &Path) -> Result<String, String> {
-    if !has_real_git_dir(clone) {
-        return Err(format!("{} is not a git clone", clone.display()));
-    }
-    let out = host_git()
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(clone)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() && !branch.is_empty() && branch != "HEAD" {
-        Ok(branch)
-    } else {
-        Err(format!("cannot read the branch of {}", clone.display()))
-    }
+    sandbox::project::clone_branch(clone)
+        .ok_or_else(|| format!("cannot read the branch of {}", clone.display()))
 }
 
 /// A mount that can tear down the clone at `clone` of the project `source`.

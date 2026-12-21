@@ -25,6 +25,8 @@ use sandbox::{AgentSandboxConfig, SandboxConfig};
 
 use crate::agent_env::resolve_goose_env;
 
+use crate::gitcmd::{At, CloneGit, NO_SUBMODULES};
+
 use super::app::{
     AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
     SidebarFilesTab, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
@@ -3636,10 +3638,13 @@ fn handle_diff(app: &mut App, stat: bool) {
         app.set_status_message("No project clone for this panel.");
         return;
     };
-    if !crate::gitcmd::has_real_git_dir(&wt) {
-        app.set_status_message("Refusing: clone .git is not a real directory.");
-        return;
-    }
+    let git = match CloneGit::open(&wt) {
+        Ok(git) => git,
+        Err(why) => {
+            app.set_status_message(format!("Refusing: {why}."));
+            return;
+        }
+    };
     let base = match base {
         Some(b) => b,
         None => {
@@ -3649,20 +3654,11 @@ fn handle_diff(app: &mut App, stat: bool) {
     };
     // Never let the agent-writable clone run an external diff or `textconv`
     // driver (`diff.<driver>.textconv` executes an agent-controlled command).
-    let run_diff = |repo: &std::path::Path, range: &str| -> Option<String> {
-        let mut cmd = crate::gitcmd::host_git();
-        if stat {
-            cmd.args(["diff", "--no-ext-diff", "--no-textconv", "--stat", range]);
-        } else {
-            cmd.args([
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-status",
-                range,
-            ]);
-        }
-        let out = cmd.current_dir(repo).output().ok()?;
+    let run_diff = |repo: At<'_>, range: &str| -> Option<String> {
+        let mut cmd = repo.git();
+        cmd.args(["diff", "--no-ext-diff", "--no-textconv", NO_SUBMODULES]);
+        cmd.args([if stat { "--stat" } else { "--name-status" }, range]);
+        let out = cmd.output().ok()?;
         out.status
             .success()
             .then(|| String::from_utf8_lossy(&out.stdout).to_string())
@@ -3677,8 +3673,8 @@ fn handle_diff(app: &mut App, stat: bool) {
         .and_then(|pm| pm.review_target());
     let content = review
         .as_ref()
-        .and_then(|(src, ref_name)| run_diff(src, &format!("{}..{}", base, ref_name)))
-        .or_else(|| run_diff(&wt, &format!("{}..HEAD", base)))
+        .and_then(|(src, ref_name)| run_diff(At::Own(src), &format!("{}..{}", base, ref_name)))
+        .or_else(|| run_diff(At::Clone(&git), &format!("{}..HEAD", base)))
         .map(|s| {
             if s.trim().is_empty() {
                 "No changes since base.".to_string()
@@ -3696,21 +3692,17 @@ fn handle_git_status(app: &mut App) {
         app.set_status_message("No project clone for this panel.");
         return;
     };
-    if !crate::gitcmd::has_real_git_dir(&wt) {
-        app.set_status_message("Refusing: clone .git is not a real directory.");
-        return;
-    }
-    let branch = crate::gitcmd::host_git()
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(&wt)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_else(|| "?".to_string());
-    let dirty = crate::gitcmd::host_git()
-        .args(["status", "--porcelain"])
-        .current_dir(&wt)
+    let git = match CloneGit::open(&wt) {
+        Ok(git) => git,
+        Err(why) => {
+            app.set_status_message(format!("Refusing: {why}."));
+            return;
+        }
+    };
+    let branch = git.branch().unwrap_or("HEAD").to_string();
+    let dirty = At::Clone(&git)
+        .git()
+        .args(["status", "--porcelain", NO_SUBMODULES])
         .output()
         .ok()
         .map(|o| {
@@ -3769,7 +3761,11 @@ fn handle_discard(app: &mut App) {
         }
     }
 
-    match nanosb_host::clone_ops::discard_host(&wt, &base) {
+    let sandbox = app
+        .panels
+        .get(app.focused_panel)
+        .and_then(|p| p.supervisor_name());
+    match nanosb_host::clone_ops::discard_host(&wt, &base, sandbox) {
         Ok(msg) => push_panel_message(app, msg),
         Err(msg) => app.set_status_message(msg),
     }

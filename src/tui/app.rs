@@ -1,5 +1,6 @@
 //! Application state for the TUI.
 
+use crate::gitcmd::{At, CloneGit, NO_SUBMODULES};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -639,23 +640,19 @@ pub use nanosb_host::clone_ops::{compute_project_commits, CommitSyncInput, Commi
 
 /// Compute the modified files list for a worktree without touching `App`.
 /// Returns (files, refusal message) where the refusal message is set when
-/// the clone's `.git` is not a real directory.
+/// host git was not run on the clone.
 pub fn compute_sidebar_modified_files(
     worktree_path: Option<&std::path::Path>,
 ) -> (Vec<String>, Option<String>) {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return (
-                Vec::new(),
-                Some("Refusing: clone .git is not a real directory".to_string()),
-            );
-        }
-    }
-    let files = match worktree_path {
-        Some(wt) => {
-            let output = crate::gitcmd::host_git()
-                .args(["status", "--porcelain"])
-                .current_dir(wt)
+    let git = match worktree_path.map(CloneGit::open).transpose() {
+        Ok(git) => git,
+        Err(why) => return (Vec::new(), Some(format!("Refusing: {why}"))),
+    };
+    let files = match &git {
+        Some(git) => {
+            let output = At::Clone(git)
+                .git()
+                .args(["status", "--porcelain", NO_SUBMODULES])
                 .output();
             match output {
                 Ok(out) => String::from_utf8_lossy(&out.stdout)
@@ -677,17 +674,13 @@ pub fn compute_sidebar_committed_files(
     worktree_path: Option<&std::path::Path>,
     base: Option<&str>,
 ) -> Vec<String> {
-    if let Some(wt) = worktree_path {
-        if !crate::gitcmd::has_real_git_dir(wt) {
-            return Vec::new();
-        }
-    }
-    match (worktree_path, base) {
-        (Some(wt), Some(base_sha)) => {
+    let git = worktree_path.and_then(|wt| CloneGit::open(wt).ok());
+    match (&git, base) {
+        (Some(git), Some(base_sha)) => {
             let range = format!("{}..HEAD", base_sha);
-            let output = crate::gitcmd::host_git()
-                .args(["diff", "--name-only", &range])
-                .current_dir(wt)
+            let output = At::Clone(git)
+                .git()
+                .args(["diff", "--name-only", NO_SUBMODULES, &range])
                 .output();
             match output {
                 Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)

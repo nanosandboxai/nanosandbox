@@ -1,0 +1,826 @@
+//! The host's own view of a sandbox's project clone.
+//!
+//! The agent writes everything in its clone, `.git` included, so the host
+//! never lets git open it: git obeys what it finds there (its settings, links
+//! to other places), and what the host commits from a clone goes to the user's
+//! repository and from there into the next sandbox. [`CloneGit`] reads the
+//! few files that say what the agent did (HEAD, refs, index, exclude list) by
+//! handle ([`nanosb_platform::beneath`]), checks them, and puts them in a git
+//! directory of the host's own with settings the host wrote. Every host git,
+//! libgit2 or the command, works on that one.
+//!
+//! Content that is saved is read by handle too, so a folder swapped for a
+//! link while the agent runs leads nowhere. What git itself reads by path
+//! (status, diff) is only shown to the user.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use git2::Oid;
+use nanosb_platform::beneath::{is_refusal, Dir, Kind};
+
+/// Limits for what is read from the agent's `.git`.
+const SMALL: u64 = 1 << 20;
+const REFS_MAX: u64 = 256 << 20;
+const INDEX_MAX: u64 = 1 << 30;
+/// The largest file whose line ends are converted.
+const TEXT_MAX: u64 = 100 << 20;
+
+/// Git's file modes.
+const FILE: u32 = 0o100_644;
+const EXEC: u32 = 0o100_755;
+const LINK: u32 = 0o120_000;
+const GITLINK: u32 = 0o160_000;
+
+/// See the module docs.
+#[derive(Debug)]
+pub struct CloneGit {
+    /// The host's git directory.
+    dir: tempfile::TempDir,
+    /// The clone's working tree and its `.git`.
+    tree: Dir,
+    git: Dir,
+    clone: PathBuf,
+    /// The clone's `HEAD`, as `ref: …` or an id.
+    head: String,
+    /// What each of the clone's refs holds.
+    refs: BTreeMap<String, Oid>,
+    /// Refs whose name or content git would not write.
+    odd_refs: Vec<String>,
+    /// Loose objects that came from the clone (`xx/yyy…`).
+    taken: HashSet<String>,
+}
+
+fn why(what: &str, e: &std::io::Error) -> String {
+    if is_refusal(e) {
+        format!(
+            "{what} in its .git is a link or not what git makes there, so git was not run on it"
+        )
+    } else {
+        format!("{what} in its .git could not be read: {e}")
+    }
+}
+
+/// `Ok(None)` when there is none.
+fn optional<T>(what: &str, r: std::io::Result<T>) -> Result<Option<T>, String> {
+    match r {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(why(what, &e)),
+    }
+}
+
+fn is_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn slashes(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
+}
+
+impl CloneGit {
+    /// The clone at `clone`, to look at it: its objects are read where they
+    /// are, so this may show the user what a running agent swaps in, and
+    /// nothing of it may be kept. See [`CloneGit::open_to_save`].
+    pub fn open(clone: &Path) -> Result<Self, String> {
+        let (tree, git) = Self::real_git(clone)?;
+        Self::build(tree, git, clone, &clone.join(".git"), None)
+    }
+
+    /// The clone at `clone` of the repository at `source`, to fetch from it
+    /// into `source`: the objects `source` lacks are taken over by handle, all
+    /// others are `source`'s own.
+    pub fn open_to_save(clone: &Path, source: &Path) -> Result<Self, String> {
+        let (tree, git) = Self::real_git(clone)?;
+        let source = git2::Repository::open(source)
+            .map_err(|e| format!("the project repo cannot be opened: {e}"))?;
+        let objects = source.commondir().join("objects");
+        Self::build(tree, git, clone, &clone.join(".git"), Some(&objects))
+    }
+
+    fn real_git(clone: &Path) -> Result<(Dir, Dir), String> {
+        let tree = Dir::open(clone)
+            .map_err(|e| format!("{} could not be opened: {e}", clone.display()))?;
+        let git = tree.dir(".git").map_err(|e| {
+            if is_refusal(&e) {
+                ".git is not a real directory, so git was not run on it".to_string()
+            } else if e.kind() == std::io::ErrorKind::NotFound {
+                "it has no .git directory any more".to_string()
+            } else {
+                format!("its .git could not be opened: {e}")
+            }
+        })?;
+        Ok((tree, git))
+    }
+
+    fn build(
+        tree: Dir,
+        git: Dir,
+        clone: &Path,
+        git_path: &Path,
+        source_objects: Option<&Path>,
+    ) -> Result<Self, String> {
+        // Its refs and objects would be another repository's.
+        if optional("commondir", git.kind("commondir"))?.is_some() {
+            return Err(
+                "its .git points to another repository, so git was not run on it".to_string(),
+            );
+        }
+        let made = |e: std::io::Error| format!("the host's copy of its .git: {e}");
+        let dir = tempfile::Builder::new()
+            .prefix("nanosb-git-")
+            .tempdir()
+            .map_err(made)?;
+        let at = dir.path().to_path_buf();
+        for d in [
+            "objects/info",
+            "objects/pack",
+            "refs/heads",
+            "info",
+            "logs/refs",
+        ] {
+            std::fs::create_dir_all(at.join(d)).map_err(made)?;
+        }
+
+        let head = git.read("HEAD", SMALL).map_err(|e| why("HEAD", &e))?;
+        let head = String::from_utf8_lossy(&head).trim().to_string();
+        let named = head
+            .strip_prefix("ref:")
+            .map(str::trim)
+            .filter(|n| n.starts_with("refs/") && git2::Reference::is_valid_name(n));
+        let head = match named {
+            Some(name) => format!("ref: {name}"),
+            None if is_hex(&head, 40) => head,
+            None => return Err("its HEAD is not one git writes".to_string()),
+        };
+        std::fs::write(at.join("HEAD"), format!("{head}\n")).map_err(made)?;
+
+        let (refs, odd_refs) = read_refs(&git)?;
+        let mut packed = String::new();
+        for (name, id) in &refs {
+            packed.push_str(&format!("{id} {name}\n"));
+        }
+        std::fs::write(at.join("packed-refs"), packed).map_err(made)?;
+
+        // Older stashes are only in the log.
+        let log = git
+            .walk(Path::new("logs/refs"))
+            .and_then(|d| d.read("stash", REFS_MAX));
+        if let Ok(log) = log {
+            std::fs::write(at.join("logs/refs/stash"), log).map_err(made)?;
+        }
+        if let Some(index) = optional("index", git.read("index", INDEX_MAX))? {
+            std::fs::write(at.join("index"), index).map_err(made)?;
+        }
+        if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
+            let shallow = String::from_utf8_lossy(&shallow).into_owned();
+            if !shallow.lines().all(|l| is_hex(l, 40)) {
+                return Err("its .git/shallow is not one git writes".to_string());
+            }
+            std::fs::write(at.join("shallow"), shallow).map_err(made)?;
+        }
+        if let Some(info) = optional("info", git.dir("info"))? {
+            if let Some(text) = optional("info/exclude", info.read("exclude", SMALL))? {
+                std::fs::write(at.join("info/exclude"), text).map_err(made)?;
+            }
+        }
+
+        let taken = take_objects(&git, git_path, &at, source_objects)?;
+        std::fs::write(at.join("config"), config(&git, clone)?).map_err(made)?;
+        Ok(Self {
+            dir,
+            tree,
+            git,
+            clone: clone.to_path_buf(),
+            head,
+            refs,
+            odd_refs,
+            taken,
+        })
+    }
+
+    /// The host's git directory (`--git-dir`; also what to fetch from).
+    pub fn git_dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The clone's working tree (`--work-tree`).
+    pub fn work_tree(&self) -> &Path {
+        &self.clone
+    }
+
+    /// libgit2 on the host's git directory.
+    pub fn repo(&self) -> Result<git2::Repository, String> {
+        git2::Repository::open(self.dir.path())
+            .map_err(|e| format!("the clone cannot be opened: {e}"))
+    }
+
+    /// The branch it is on; `None` for a detached HEAD.
+    pub fn branch(&self) -> Option<&str> {
+        self.head.strip_prefix("ref: refs/heads/")
+    }
+
+    /// The commit it is on.
+    pub fn head_id(&self) -> Option<Oid> {
+        match self.head.strip_prefix("ref: ") {
+            Some(name) => self.refs.get(name).copied(),
+            None => Oid::from_str(&self.head).ok(),
+        }
+    }
+
+    /// The first line of that commit's message.
+    pub fn head_subject(&self) -> Option<String> {
+        let repo = self.repo().ok()?;
+        let commit = repo.find_commit(self.head_id()?).ok()?;
+        commit
+            .summary_bytes()
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+    }
+
+    /// The commit its branch `name` is at.
+    pub fn branch_tip(&self, name: &str) -> Option<Oid> {
+        self.refs.get(&format!("refs/heads/{name}")).copied()
+    }
+
+    /// Refs that name nothing git could read.
+    pub fn odd_refs(&self) -> &[String] {
+        &self.odd_refs
+    }
+
+    /// The URL of its remote `origin`, as the agent may have changed it.
+    pub fn origin(&self) -> Option<String> {
+        let text = self.git.read("config", SMALL).ok()?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let mut inside = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                inside = line == "[remote \"origin\"]";
+            } else if let (true, Some((key, value))) = (inside, line.split_once('=')) {
+                if key.trim().eq_ignore_ascii_case("url") {
+                    let value = value.trim().trim_matches('"');
+                    return Some(value.replace("\\\\", "\\"));
+                }
+            }
+        }
+        None
+    }
+
+    /// Commit every uncommitted change of the working tree onto its HEAD, in
+    /// the host's git directory ([`CloneGit::write_back`] tells the clone).
+    /// `None`: there was nothing to commit.
+    pub fn commit_all(
+        &self,
+        message: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<Option<Oid>, String> {
+        let by = &git2::Signature::now(name, email).map_err(|e| e.to_string())?;
+        let repo = self.repo()?;
+        let e = |what: &str| {
+            let what = what.to_string();
+            move |e: git2::Error| format!("{what}: {e}")
+        };
+        let mut index = repo.index().map_err(e("its index"))?;
+        let mut paths: Vec<Vec<u8>> = {
+            let statuses = repo
+                .statuses(Some(
+                    git2::StatusOptions::new()
+                        .include_untracked(true)
+                        .recurse_untracked_dirs(true)
+                        .exclude_submodules(true),
+                ))
+                .map_err(e("its status"))?;
+            statuses.iter().map(|s| s.path_bytes().to_vec()).collect()
+        };
+        // Those are left out above: git would open them as repositories.
+        let links = index.iter().filter(|i| i.mode == GITLINK);
+        paths.extend(links.map(|i| i.path).collect::<Vec<_>>());
+        paths.sort();
+        paths.dedup();
+        for path in &paths {
+            self.stage(&repo, &mut index, path)?;
+        }
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let tree = index.write_tree().map_err(e("writing its tree"))?;
+        index.write().map_err(e("writing its index"))?;
+        let parent = match repo.head() {
+            Ok(h) => Some(h.peel_to_commit().map_err(e("its HEAD commit"))?),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(x) => return Err(e("its HEAD")(x)),
+        };
+        if parent.as_ref().is_some_and(|p| p.tree_id() == tree) {
+            return Ok(None);
+        }
+        let tree = repo.find_tree(tree).map_err(e("its tree"))?;
+        let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        repo.commit(Some("HEAD"), by, by, message, &tree, &parents)
+            .map(Some)
+            .map_err(e("the commit"))
+    }
+
+    /// Put `path` of the working tree, as it is now, in `index`.
+    fn stage(
+        &self,
+        repo: &git2::Repository,
+        index: &mut git2::Index,
+        path: &[u8],
+    ) -> Result<(), String> {
+        let shown = String::from_utf8_lossy(path).into_owned();
+        let rel = path_of(path.strip_suffix(b"/").unwrap_or(path))
+            .ok_or_else(|| format!("{shown} is not a name this computer can read"))?;
+        let failed = |e: &dyn std::fmt::Display| format!("{shown} could not be read: {e}");
+        let gone = |index: &mut git2::Index| {
+            index
+                .remove_path(&rel)
+                .map_err(|e| format!("removing {shown}: {e}"))
+        };
+        let (dir, name) = match self.tree.parent(&rel) {
+            Ok(at) => at,
+            // Its folder is gone, or a file or a link now.
+            Err(e) if is_refusal(&e) || e.kind() == std::io::ErrorKind::NotFound => {
+                return gone(index)
+            }
+            Err(e) => return Err(failed(&e)),
+        };
+        let was = index.get_path(&rel, 0).map(|e| (e.mode, e.id));
+        let (mode, id) = match dir.kind(name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return match was {
+                    // A submodule that was never checked out.
+                    Some((GITLINK, _)) => Ok(()),
+                    _ => gone(index),
+                };
+            }
+            Err(e) => return Err(failed(&e)),
+            Ok(Kind::Link) => {
+                let to = dir.read_link(name).map_err(|e| failed(&e))?;
+                (LINK, repo.blob(&to).map_err(|e| failed(&e))?)
+            }
+            Ok(Kind::File { exec }) => {
+                let mode = match (cfg!(windows), was) {
+                    // No such bit there: as it was.
+                    (true, Some((EXEC, _))) => EXEC,
+                    _ if exec => EXEC,
+                    _ => FILE,
+                };
+                let file = dir.file(name).map_err(|e| failed(&e))?;
+                let id = self
+                    .blob(repo, &rel, file, was.map(|w| w.1))
+                    .map_err(|e| failed(&e))?;
+                (mode, id)
+            }
+            Ok(Kind::Dir) => {
+                let inside = dir.dir(name).map_err(|e| failed(&e))?;
+                match self.nested(inside, &rel)? {
+                    Some(id) => (GITLINK, id),
+                    None if matches!(was, Some((GITLINK, _))) => return Ok(()),
+                    // Its files are listed themselves.
+                    None => return gone(index),
+                }
+            }
+            Ok(Kind::Other) => return gone(index),
+        };
+        let entry = git2::IndexEntry {
+            ctime: git2::IndexTime::new(0, 0),
+            mtime: git2::IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id,
+            flags: 0,
+            flags_extended: 0,
+            path: path.strip_suffix(b"/").unwrap_or(path).to_vec(),
+        };
+        index
+            .add(&entry)
+            .map_err(|e| format!("adding {shown}: {e}"))
+    }
+
+    /// `file` as a blob, its line ends as `.gitattributes` asks for.
+    fn blob(
+        &self,
+        repo: &git2::Repository,
+        rel: &Path,
+        mut file: std::fs::File,
+        was: Option<Oid>,
+    ) -> Result<Oid, String> {
+        use git2::{AttrCheckFlags, AttrValue};
+        let attr = |name: &str| {
+            let value = repo.get_attr_bytes(rel, name, AttrCheckFlags::FILE_THEN_INDEX);
+            value.ok().flatten()
+        };
+        let text = attr("text");
+        // (Told apart by where they point to, so not to be copied first.)
+        let always = match AttrValue::always_bytes(text) {
+            AttrValue::True => true,
+            AttrValue::Unspecified => {
+                matches!(AttrValue::always_bytes(attr("eol")), AttrValue::Bytes(_))
+            }
+            _ => false,
+        };
+        let auto = text == Some(b"auto");
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        if (always || auto) && size <= TEXT_MAX {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| e.to_string())?;
+            let crlf = |b: &[u8]| b.windows(2).any(|w| w == b"\r\n");
+            // As git: `auto` leaves binary files, and those saved with CRLF.
+            let leave = auto
+                && !always
+                && (bytes.contains(&0)
+                    || bytes
+                        .iter()
+                        .enumerate()
+                        .any(|(i, b)| *b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+                    || was
+                        .and_then(|id| repo.find_blob(id).ok())
+                        .is_some_and(|b| crlf(b.content())));
+            if !leave && crlf(&bytes) {
+                let mut out = Vec::with_capacity(bytes.len());
+                for (i, b) in bytes.iter().enumerate() {
+                    if *b != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
+                        out.push(*b);
+                    }
+                }
+                bytes = out;
+            }
+            return repo.blob(&bytes).map_err(|e| e.to_string());
+        }
+        let mut to = repo.blob_writer(None).map_err(|e| e.to_string())?;
+        std::io::copy(&mut file, &mut to).map_err(|e| e.to_string())?;
+        to.commit().map_err(|e| e.to_string())
+    }
+
+    /// The commit a repository in the clone (`dir`, at `rel`) is at, which is
+    /// all that can be saved of it. `None`: it is none. `Err`: it has work that
+    /// is nowhere else.
+    fn nested(&self, dir: Dir, rel: &Path) -> Result<Option<Oid>, String> {
+        let shown = rel.display();
+        let mut git_path = self.clone.join(rel).join(".git");
+        let git = match dir.kind(".git") {
+            Err(_) => return Ok(None),
+            Ok(Kind::Dir) => dir.dir(".git").map_err(|e| why(&format!("{shown}"), &e))?,
+            // A submodule's git directory, in the clone's.
+            Ok(Kind::File { .. }) => {
+                let text = dir.read(".git", SMALL).map_err(|e| e.to_string())?;
+                let text = String::from_utf8_lossy(&text).into_owned();
+                let to = text.strip_prefix("gitdir:").map(str::trim).unwrap_or("");
+                let (module, at) = self.module(rel, to).ok_or_else(|| {
+                    format!("the repository {shown} inside it points to another place")
+                })?;
+                git_path = self.clone.join(".git").join(at);
+                module
+            }
+            Ok(_) => return Err(format!("the repository {shown} inside it is a link")),
+        };
+        let its = Self::build(dir, git, &self.clone.join(rel), &git_path, None)
+            .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
+        let repo = its.repo()?;
+        let clean = repo
+            .statuses(Some(
+                git2::StatusOptions::new()
+                    .include_untracked(true)
+                    .exclude_submodules(true),
+            ))
+            .is_ok_and(|s| s.is_empty());
+        let head = repo.head().ok().and_then(|h| h.target());
+        if clean && head.is_none() && its.refs.is_empty() {
+            return Ok(None);
+        }
+        let own = || format!("the repository {shown} inside it has work that is nowhere else");
+        // What this project's own submodule entry names, if it is one.
+        let known = self
+            .repo()?
+            .head()
+            .and_then(|h| h.peel_to_tree())
+            .and_then(|t| t.get_path(rel).map(|e| e.id()))
+            .ok();
+        let published = || -> Result<bool, git2::Error> {
+            let mut walk = repo.revwalk()?;
+            if let Some(known) = known.filter(|k| repo.find_commit(*k).is_ok()) {
+                walk.hide(known)?;
+            }
+            for (name, id) in &its.refs {
+                match name.starts_with("refs/remotes/") {
+                    true => walk.hide(*id)?,
+                    false => walk.push(repo.find_object(*id, None)?.peel_to_commit()?.id())?,
+                }
+            }
+            if let Some(head) = head {
+                walk.push(head)?;
+            }
+            Ok(walk.next().is_none())
+        };
+        match head {
+            Some(h) if clean && published().unwrap_or(false) => Ok(Some(h)),
+            _ => Err(own()),
+        }
+    }
+
+    /// The git directory `to` (as the `.git` file in `rel` names it) in this
+    /// clone's `.git/modules`, and its path in `.git`.
+    fn module(&self, rel: &Path, to: &str) -> Option<(Dir, PathBuf)> {
+        use std::path::Component;
+        if Path::new(to).is_absolute() {
+            return None;
+        }
+        let mut at: Vec<&OsStr> = Vec::new();
+        for part in rel.components().chain(Path::new(to).components()) {
+            match part {
+                Component::Normal(n) => at.push(n),
+                Component::ParentDir => {
+                    at.pop()?;
+                }
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        if at.len() < 3 || at[0] != ".git" || at[1] != "modules" {
+            return None;
+        }
+        let at: PathBuf = at[1..].iter().collect();
+        Some((self.git.walk(&at).ok()?, at))
+    }
+
+    /// Tell the clone, which lives on, what was committed here: the new
+    /// objects, its branch (or detached HEAD) and its index. Only over what
+    /// was read, so nothing the agent did since is lost. `down`: its VM is
+    /// gone, so a lock file that is there is stale.
+    pub fn write_back(&self, down: bool) -> Result<(), String> {
+        let e = |e: std::io::Error| format!("writing to its .git: {e}");
+        let repo = self.repo()?;
+        let Some(new) = repo.head().ok().and_then(|h| h.target()) else {
+            return Ok(());
+        };
+        let objects = self.git.dir("objects").map_err(e)?;
+        let ours = Dir::open(&self.dir.path().join("objects")).map_err(e)?;
+        for two in ours.names().map_err(e)? {
+            if !is_hex(&two.to_string_lossy(), 2) {
+                continue;
+            }
+            let from = ours.dir(&two).map_err(e)?;
+            for rest in from.names().map_err(e)? {
+                let id = format!("{}/{}", two.to_string_lossy(), rest.to_string_lossy());
+                if self.taken.contains(&id) {
+                    continue;
+                }
+                let to = objects.make_dir(&two).map_err(e)?;
+                if to.kind(&rest).is_ok() {
+                    continue;
+                }
+                let bytes = from.read(&rest, u64::MAX - 1).map_err(e)?;
+                let tmp = format!("tmp_obj_nanosb{}", std::process::id());
+                let _ = to.remove(&tmp);
+                to.create(&tmp, &bytes).map_err(e)?;
+                to.rename(&tmp, &rest).map_err(e)?;
+            }
+        }
+        let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
+            let lock = format!("{name}.lock");
+            if down {
+                let _ = dir.remove(&lock);
+            }
+            dir.create(&lock, bytes).map_err(e)?;
+            if !same() {
+                let _ = dir.remove(&lock);
+                return Err("the agent changed it meanwhile".to_string());
+            }
+            dir.rename(&lock, name).map_err(e)
+        };
+        let head_same = || {
+            let now = self.git.read("HEAD", SMALL).unwrap_or_default();
+            let now = String::from_utf8_lossy(&now).trim().to_string();
+            now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
+        };
+        let line = format!("{new}\n");
+        match self.head.strip_prefix("ref: ") {
+            None => locked(&self.git, "HEAD", line.as_bytes(), &head_same)?,
+            Some(name) => {
+                let mut dir = self.git.walk(Path::new("")).map_err(e)?;
+                let parts: Vec<&str> = name.split('/').collect();
+                let (last, folders) = parts.split_last().ok_or("its HEAD names no branch")?;
+                for f in folders {
+                    dir = dir.make_dir(f).map_err(e)?;
+                }
+                let same = || {
+                    head_same()
+                        && read_refs(&self.git)
+                            .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
+                };
+                locked(&dir, last, line.as_bytes(), &same)?;
+            }
+        }
+        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
+        locked(&self.git, "index", &index, &|| true)
+    }
+}
+
+#[cfg(unix)]
+fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(PathBuf::from(OsStr::from_bytes(bytes)))
+}
+
+#[cfg(windows)]
+fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// The settings of the host's git directory.
+fn config(git: &Dir, clone: &Path) -> Result<String, String> {
+    let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
+    let clone = slashes(&clone);
+    if clone.contains('\n') {
+        return Err("its folder has a line break in its name".to_string());
+    }
+    let clone = clone.replace('\\', "\\\\").replace('"', "\\\"");
+    // As git finds out for itself in a new repository.
+    let ignore_case = git.kind("hEaD").is_ok();
+    Ok(format!(
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
+         \tworktree = \"{clone}\"\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
+         \tautocrlf = false\n\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
+         [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
+         [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
+        !cfg!(windows),
+        cfg!(target_os = "macos"),
+    ))
+}
+
+/// The refs in `git`, but links to other refs, and those git would not write.
+/// `refs/replace` makes git show other content than was committed: left out.
+fn read_refs(git: &Dir) -> Result<(BTreeMap<String, Oid>, Vec<String>), String> {
+    let mut refs = BTreeMap::new();
+    let mut odd = Vec::new();
+    let mut take = |name: String, id: &str| {
+        if name.starts_with("refs/replace/") {
+            return;
+        }
+        let valid = name.starts_with("refs/") && git2::Reference::is_valid_name(&name);
+        match Oid::from_str(id) {
+            Ok(oid) if valid && is_hex(id, 40) => {
+                refs.insert(name, oid);
+            }
+            _ => odd.push(name),
+        }
+    };
+    let packed = optional("packed-refs", git.read("packed-refs", REFS_MAX))?.unwrap_or_default();
+    for line in String::from_utf8_lossy(&packed).lines() {
+        if line.starts_with(['#', '^']) || line.is_empty() {
+            continue;
+        }
+        let (id, name) = line.split_once(' ').unwrap_or(("", line));
+        take(name.trim().to_string(), id);
+    }
+    if optional("reftable", git.kind("reftable"))?.is_some() {
+        return Err("it keeps its branches in a format the host can't read".to_string());
+    }
+    let Some(root) = optional("refs", git.dir("refs"))? else {
+        return Ok((refs, odd));
+    };
+    let mut todo = vec![("refs".to_string(), root)];
+    while let Some((at, dir)) = todo.pop() {
+        if at.len() > 4096 {
+            return Err("its branches are nested too deep".to_string());
+        }
+        for file in dir.names().map_err(|e| why(&at, &e))? {
+            let name = format!("{at}/{}", file.to_string_lossy());
+            match dir.kind(&file) {
+                Ok(Kind::Dir) => {
+                    let inner = dir.dir(&file).map_err(|e| why(&name, &e))?;
+                    todo.push((name, inner));
+                }
+                Ok(_) if name.ends_with(".lock") => {}
+                Ok(_) => {
+                    let id = dir.read(&file, SMALL).map_err(|e| why(&name, &e))?;
+                    let id = String::from_utf8_lossy(&id).trim().to_string();
+                    if !id.starts_with("ref:") {
+                        take(name, &id);
+                    }
+                }
+                // Removed since it was listed.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(why(&name, &e)),
+            }
+        }
+    }
+    Ok((refs, odd))
+}
+
+/// Make the clone's objects readable in the host's git directory `at`: with
+/// `source` (the objects of the project's repository) by taking over those it
+/// lacks, else by reading them where they are. Refused when any of them is
+/// kept elsewhere. Returns the loose ones taken over.
+fn take_objects(
+    git: &Dir,
+    git_path: &Path,
+    at: &Path,
+    source: Option<&Path>,
+) -> Result<HashSet<String>, String> {
+    let made = |e: std::io::Error| format!("the host's copy of its .git: {e}");
+    let mut taken = HashSet::new();
+    let objects = git.dir("objects").map_err(|e| why("objects", &e))?;
+    if let Some(info) = optional("objects/info", objects.dir("info"))? {
+        let file = optional("objects/info/alternates", info.read("alternates", SMALL))?;
+        let theirs = source.and_then(|s| std::fs::read(s.join("info/alternates")).ok());
+        // Those of the project's own repository are read there.
+        if file.is_some_and(|f| !f.trim_ascii().is_empty() && Some(f) != theirs) {
+            return Err(
+                "its .git keeps objects in another place, so git was not run on it".to_string(),
+            );
+        }
+    }
+    for name in objects.names().map_err(|e| why("objects", &e))? {
+        let shown = name.to_string_lossy().into_owned();
+        let pack = shown == "pack";
+        if !pack && !is_hex(&shown, 2) {
+            continue;
+        }
+        let what = format!("objects/{shown}");
+        let dir = objects.dir(&name).map_err(|e| why(&what, &e))?;
+        for file in dir.names().map_err(|e| why(&what, &e))? {
+            let f = file.to_string_lossy().into_owned();
+            let ours = match pack {
+                true => f.starts_with("pack-") && (f.ends_with(".pack") || f.ends_with(".idx")),
+                false => is_hex(&f, 38),
+            };
+            if !ours {
+                continue;
+            }
+            match dir.kind(&file) {
+                Ok(Kind::File { .. }) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(why(&what, &e)),
+                Ok(_) => return Err(why(&what, &std::io::ErrorKind::InvalidInput.into())),
+            }
+            let Some(source) = source else { continue };
+            // Named after their content: the project's own is the same one.
+            if source.join(&shown).join(&f).is_file() {
+                continue;
+            }
+            let to = at.join("objects").join(&shown);
+            std::fs::create_dir_all(&to).map_err(made)?;
+            match dir.link_or_copy(&file, &to.join(&f)) {
+                Ok(()) => {
+                    if !pack {
+                        taken.insert(format!("{shown}/{f}"));
+                    }
+                }
+                // Packed since it was listed: it is in a pack that is not. The
+                // fetch says so, and the next one has it.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(why(&what, &e)),
+            }
+        }
+    }
+    let from = match source {
+        Some(s) => s.to_path_buf(),
+        None => std::path::absolute(git_path).map_err(made)?.join("objects"),
+    };
+    std::fs::write(
+        at.join("objects/info/alternates"),
+        format!("{}\n", slashes(&from)),
+    )
+    .map_err(made)?;
+    Ok(taken)
+}
+
+/// Add to the clone's `.git/info/exclude`, in the repository at `rel` in it,
+/// what `add` makes of it (`None`: nothing). By handle: the agent may have made
+/// a link of it.
+pub fn edit_exclude(
+    clone: &Path,
+    rel: &Path,
+    add: impl FnOnce(String) -> Option<String>,
+) -> std::io::Result<()> {
+    let git = Dir::open(clone)?.walk(rel)?.dir(".git")?;
+    let info = git.make_dir("info")?;
+    let was = match info.read("exclude", SMALL) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let Some(text) = add(was) else {
+        return Ok(());
+    };
+    let tmp = format!("exclude.nanosb{}", std::process::id());
+    let _ = info.remove(&tmp);
+    info.create(&tmp, text.as_bytes())?;
+    info.rename(&tmp, "exclude")
+}
+
+#[cfg(all(test, unix))]
+#[path = "clone_git_tests.rs"]
+mod tests;
