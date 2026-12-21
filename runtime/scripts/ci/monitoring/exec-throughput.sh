@@ -29,9 +29,9 @@ done
 # One run: seconds to stream $BYTES of text out of the guest; checks the count.
 run_once() {
   local name="$1" start end got
-  start=$(date +%s%N)
+  start=$(python3 -c "import time; print(time.time_ns())")
   got=$("$BIN" exec "$name" --shell -- "yes 0123456789abcdef | head -c $BYTES" | wc -c)
-  end=$(date +%s%N)
+  end=$(python3 -c "import time; print(time.time_ns())")
   [ "$got" -eq "$BYTES" ] || { echo "FAIL: $name returned $got of $BYTES bytes" >&2; exit 1; }
   echo $(( (end - start) / 1000 ))   # microseconds
 }

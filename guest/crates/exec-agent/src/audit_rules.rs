@@ -353,6 +353,9 @@ impl Status {
     }
 }
 
+/// First audit record type: records use a payload-only `nlmsg_len`.
+pub const AUDIT_FIRST_RECORD: u16 = 1100;
+
 /// `NLM_F_REQUEST | NLM_F_ACK`.
 pub const NLM_F_REQUEST_ACK: u16 = 0x1 | 0x4;
 /// `NLMSG_ERROR`.
@@ -378,6 +381,14 @@ pub fn parse_nlmsgs(mut b: &[u8]) -> Vec<(u16, &[u8])> {
     while b.len() >= 16 {
         let len = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) as usize;
         let t = u16::from_ne_bytes([b[4], b[5]]);
+        // Audit *records* (type >= 1100) break the netlink convention: the
+        // kernel sets `nlmsg_len` to the payload length only, without the
+        // header (`audit_log_end`: "audit length doesn't include header").
+        // Each comes in its own datagram, so take the payload and stop.
+        if t >= AUDIT_FIRST_RECORD {
+            out.push((t, &b[16..(16 + len).min(b.len())]));
+            break;
+        }
         if len < 16 || len > b.len() {
             break;
         }
@@ -503,5 +514,17 @@ mod tests {
         assert_eq!(nlmsg_errno(&ack), Some(0));
         assert_eq!(nlmsg_ack_seq(&[0; 8]), None);
         assert!(parse_nlmsgs(&[1, 2, 3]).is_empty());
+        // A kernel audit record: nlmsg_len counts the payload only.
+        let text = b"audit(1797867575.680:39): argc=3 a0=\"/bin/ls\" a1=\"-la\" a2=\"/etc\"";
+        let mut rec = (text.len() as u32).to_ne_bytes().to_vec();
+        rec.extend_from_slice(&1309u16.to_ne_bytes());
+        rec.extend_from_slice(&[0; 10]);
+        rec.extend_from_slice(text);
+        let msgs = parse_nlmsgs(&rec);
+        assert_eq!(
+            msgs,
+            vec![(1309, &text[..])],
+            "the whole record, not 16 bytes short"
+        );
     }
 }

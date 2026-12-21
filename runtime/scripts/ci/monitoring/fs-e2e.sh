@@ -34,9 +34,9 @@ echo TOKEN=x > /agent/fse/.env
 cat /agent/fse/.env > /dev/null
 ' > /tmp/fs-shell.txt
 cat /tmp/fs-shell.txt
-START=$(date +%s%N)
+START=$(python3 -c "import time; print(time.time_ns())")
 "$BIN" exec "$NAME" --shell -- "mkdir -p /agent/many && i=0; while [ \$i -lt $N ]; do : > /agent/many/f\$i; i=\$((i+1)); done"
-END=$(date +%s%N)
+END=$(python3 -c "import time; print(time.time_ns())")
 sleep 2
 "$BIN" stop "$NAME" >/dev/null 2>&1 || true
 for _ in $(seq 1 30); do grep -q '"state": *"stopped"' "$SBX/state.json" 2>/dev/null && break; sleep 1; done

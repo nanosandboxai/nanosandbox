@@ -61,12 +61,18 @@ g = os.getgid(); t = time.time()
 for _ in range(200000):
     os.setgid(g)
 print("flood_secs=%.2f" % (time.time() - t))' || true
-# 32-bit syscalls: a 45-byte i386 ELF that only calls exit(0) via int 0x80.
+# 32-bit syscalls: a tiny 32-bit ELF that only calls exit(0): i386 (int 0x80)
+# on an x86_64 guest, ARM EABI (svc #0) on an aarch64 guest.
 "$BIN" exec "$NAME" -- python3 -c '
-import struct, os
-code = bytes([0xb8,1,0,0,0, 0x31,0xdb, 0xcd,0x80])
+import struct, os, platform
+if platform.machine() == "aarch64":
+    machine, flags = 40, 0x05000000
+    code = struct.pack("<III", 0xe3a07001, 0xe3a00000, 0xef000000)
+else:
+    machine, flags = 3, 0
+    code = bytes([0xb8,1,0,0,0, 0x31,0xdb, 0xcd,0x80])
 base = 0x08048000; hdr = 52 + 32
-eh = b"\x7fELF" + bytes([1,1,1,0]) + bytes(8) + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, base + hdr, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+eh = b"\x7fELF" + bytes([1,1,1,0]) + bytes(8) + struct.pack("<HHIIIIIHHHHHH", 2, machine, 1, base + hdr, 52, 0, flags, 52, 32, 1, 0, 0, 0)
 ph = struct.pack("<IIIIIIII", 1, 0, base, base, hdr + len(code), hdr + len(code), 5, 0x1000)
 open("/tmp/i386", "wb").write(eh + ph + code); os.chmod("/tmp/i386", 0o755)'
 set +e
@@ -123,7 +129,7 @@ need(any(e.get("source") == "host" and "proc" in (e.get("rate_limited") or {}) f
      or any(e.get("source") == "proc" for e in lost),
      f"flood is counted, not silently lost ({[{k: e.get(k) for k in ('source','rate_limited','count')} for e in lost][:3]})")
 need("sensor.health" in offline, "flood -> sensor.health finding")
-need(i386_rc != 0, f"a 32-bit (i386) binary cannot run (exit {i386_rc})")
+need(i386_rc != 0, f"a 32-bit binary (i386 / ARM EABI) cannot run (exit {i386_rc})")
 need(off_rc != 0 and "requires activity monitoring" in off_log,
      f"--no-monitor refused by the host policy floor (exit {off_rc})")
 sys.exit(1 if fail else 0)

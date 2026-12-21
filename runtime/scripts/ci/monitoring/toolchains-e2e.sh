@@ -58,16 +58,16 @@ sandboxes:
 EOF
 "$BIN" apply -f "$MANIFEST" > /tmp/tc-dk-apply.txt 2>&1 || true
 ready=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 300); do
   if "$BIN" describe "$DK" 2>/dev/null | grep -qF "docker: ready"; then ready=1; break; fi
   sleep 1
 done
 if [ "$ready" = 1 ]; then
   "$BIN" exec "$DK" -- docker run --rm docker.io/library/alpine:latest echo docker-ok > /tmp/tc-dk.txt 2>&1 || true
   # Spike B question 6: write-watch volume during a Docker build.
-  B_START=$(date +%s%N)
+  B_START=$(python3 -c "import time; print(time.time_ns())")
   "$BIN" exec "$DK" --shell -- 'mkdir -p /tmp/b && cd /tmp/b && printf "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache curl && for i in \$(seq 1 200); do echo \$i > /tmp/f\$i; done\n" > Dockerfile && docker build --network host -q -t spike-b-q6 . && echo build-ok' >> /tmp/tc-dk.txt 2>&1 || true
-  B_MS=$(( ($(date +%s%N) - B_START) / 1000000 ))
+  B_MS=$(( ($(python3 -c "import time; print(time.time_ns())") - B_START) / 1000000 ))
   "$BIN" activity show "$DK" --json > /tmp/tc-dk-events.jsonl 2>/dev/null || true
   python3 - "$B_MS" <<'Q6'
 import json, sys

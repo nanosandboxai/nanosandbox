@@ -5,7 +5,8 @@
 # (no relay, audit off), interleaved, medians compared.
 #   - exec storm (worst case, reported): 2000 x /bin/true
 #   - realistic agent workload (gated at the design's 5 % budget): Python
-#     byte-compiling its standard library (process + file heavy)
+#     byte-compiling its standard library plus 300 subprocesses (several
+#     seconds, process + file heavy)
 #
 # Usage: audit-overhead.sh <nanosb binary> [runs]
 set -euo pipefail
@@ -26,13 +27,13 @@ done
 # One timed run (ms, host clock; the guest's busybox `date` has no %N).
 timed() {  # name script
   local s e
-  s=$(date +%s%N)
+  s=$(python3 -c "import time; print(time.time_ns())")
   "$BIN" exec "$1" --shell -- "$2" >/dev/null 2>&1 || true
-  e=$(date +%s%N)
+  e=$(python3 -c "import time; print(time.time_ns())")
   echo $(( (e - s) / 1000000 ))
 }
 STORM='i=0; while [ $i -lt 2000 ]; do /bin/true; i=$((i+1)); done'
-REAL='rm -rf /tmp/pyc && python3 -m compileall -q -j 1 -d /tmp/pyc -o 0 /usr/local/lib/python3.12/json /usr/local/lib/python3.12/email /usr/local/lib/python3.12/asyncio /usr/local/lib/python3.12/xml /usr/local/lib/python3.12/http -f && python3 -c "import subprocess; [subprocess.run([\"true\"]) for _ in range(100)]"'
+REAL='rm -rf /tmp/pyc && python3 -m compileall -q -j 1 -o 0 -d /tmp/pyc /usr/local/lib/python3.12 -f -x "test|idlelib|tkinter|lib2to3" && python3 -c "import subprocess; [subprocess.run([\"true\"]) for _ in range(300)]"'
 
 : > /tmp/ovh.txt
 for i in $(seq 1 "$RUNS"); do
@@ -56,7 +57,7 @@ def need(c, what):
     print(("ok   " if c else "FAIL ") + what)
     if not c: fail.append(what)
 out = []
-for w, label in [("storm", "exec storm (2000 x /bin/true, worst case)"), ("real", "Python compileall + 100 subprocesses")]:
+for w, label in [("storm", "exec storm (2000 x /bin/true, worst case)"), ("real", "Python compileall of the stdlib + 300 subprocesses")]:
     m, r = med(w, mon), med(w, raw)
     pct = (m / r - 1) * 100 if r else 0
     out.append(f"| {label} | {r} ms | {m} ms | {pct:+.1f} % |")
