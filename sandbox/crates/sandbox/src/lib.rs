@@ -15,6 +15,7 @@
 #[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;
+mod big_blob;
 mod bring;
 pub mod clone_git;
 pub mod clone_worker;

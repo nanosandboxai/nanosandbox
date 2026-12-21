@@ -675,3 +675,128 @@ fn the_projects_path_is_the_hosts_word() {
     std::fs::write(dir.join(".source"), "x".repeat(20 << 10)).unwrap();
     assert_eq!(of(&clone), None);
 }
+
+/// Every file of the project's `.git`, with its size.
+fn all_files(source: &Path) -> std::collections::BTreeMap<PathBuf, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![source.join(".git")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let meta = e.metadata().unwrap();
+            match meta.is_dir() {
+                true => todo.push(e.path()),
+                false => {
+                    out.insert(e.path(), meta.len());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What is refused never was in the project, not even as an object that no ref
+/// holds; what is saved leaves nothing else there.
+#[test]
+fn nothing_refused_reaches_the_project() {
+    let mut c = Case::new();
+    let before = all_files(&c.source);
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "1"]);
+    let work = git(&c.clone, &["rev-parse", "HEAD:work"]);
+    let object = c.dot("objects").join(&work[..2]).join(&work[2..]);
+    std::fs::rename(&object, c._tmp.path().join("aside")).unwrap();
+    git(&c.clone, &["rm", "-q", "--cached", "work"]);
+    git(&c.clone, &["commit", "-qm", "2"]);
+    std::fs::remove_file(c.clone.join("work")).unwrap();
+    c.mount.teardown_with_notes().unwrap_err();
+    assert_eq!(all_files(&c.source), before);
+
+    // Whole again, and another branch's work with it, which a sync leaves out.
+    std::fs::rename(c._tmp.path().join("aside"), &object).unwrap();
+    let tree = git(&c.clone, &["rev-parse", "HEAD^{tree}"]);
+    let other = git(&c.clone, &["commit-tree", "-m", "other", &tree]);
+    git(&c.clone, &["branch", "other", &other]);
+    // Left by one that was killed, and by one that runs.
+    let objects = c.source.join(".git/objects");
+    let (dead, mine) = (i32::MAX - 7, std::process::id());
+    let left = |pid: String| objects.join(format!("tmp_objdir-nanosb-{pid}-x"));
+    let (dead, mine) = (left(dead.to_string()), left(mine.to_string()));
+    std::fs::create_dir_all(dead.join("objects/pack")).unwrap();
+    std::fs::create_dir(&mine).unwrap();
+    crate::project::sync_clone(&c.source, &c.clone, "nanosb/safe0001").unwrap();
+    assert!(!dead.exists() && mine.exists());
+    std::fs::remove_dir(&mine).unwrap();
+    let repo = git2::Repository::open(&c.source).unwrap();
+    assert!(repo
+        .find_commit(git2::Oid::from_str(&other).unwrap())
+        .is_err());
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}~:work")]), "mine");
+    let names = std::fs::read_dir(&objects).unwrap().flatten();
+    let mut names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+    assert!(names.all(|n| !n.starts_with("tmp_")));
+    assert_eq!(
+        git(&c.source, &["for-each-ref", "refs/nanosb-incoming"]),
+        ""
+    );
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
+
+/// An object the project has, but that none of its refs holds, may go at its
+/// next clean-up: the saved work brings its own.
+#[test]
+fn nothing_relies_on_what_the_project_may_drop() {
+    let mut c = Case::new();
+    let theirs = std::fs::write(c.source.join("loose"), "mine");
+    theirs.unwrap();
+    let blob = git(&c.source, &["hash-object", "-w", "loose"]);
+    std::fs::remove_file(c.source.join("loose")).unwrap();
+    assert_eq!(git(&c.clone, &["hash-object", "work"]), blob);
+    c.mount.teardown_with_notes().unwrap();
+    git(&c.source, &["prune", "--expire=now"]);
+    let loose = c
+        .source
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    // Its own copy is in the pack.
+    git(&c.source, &["prune-packed"]);
+    assert!(!loose.exists());
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:work")]), "mine");
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
+
+/// A branch of the user's that leads nowhere is no reason not to save.
+#[test]
+fn a_broken_ref_of_the_users_is_passed_over() {
+    let mut c = Case::new();
+    let at = c.source.join(".git/refs/heads/old");
+    std::fs::write(&at, format!("{}\n", "1".repeat(40))).unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    std::fs::remove_file(at).unwrap();
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:work")]), "mine");
+}
+
+/// Files that are copied piece by piece: not committed yet (loose), and as git
+/// puts them away itself (in a pack).
+#[test]
+fn large_files_are_saved() {
+    let mut c = Case::new();
+    let numbers = (0..9_000_000u32).map(|i| i.wrapping_mul(2_654_435_761));
+    let mut bytes: Vec<u8> = numbers.flat_map(u32::to_le_bytes).collect();
+    std::fs::write(c.clone.join("packed"), &bytes).unwrap();
+    git(
+        &c.clone,
+        &["-c", "core.bigFileThreshold=1m", "add", "packed"],
+    );
+    git(&c.clone, &["commit", "-qm", "packed"]);
+    let packs = std::fs::read_dir(c.dot("objects/pack")).unwrap().count();
+    assert!(packs > 0, "git packs it");
+    bytes.reverse();
+    std::fs::write(c.clone.join("loose"), &bytes).unwrap();
+    let ids = git(&c.clone, &["hash-object", "packed", "loose"]);
+    c.mount.teardown_with_notes().unwrap();
+    let names = [format!("{SAVED}:packed"), format!("{SAVED}:loose")];
+    let saved = git(&c.source, &["rev-parse", &names[0], &names[1]]);
+    assert_eq!(saved, ids);
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
