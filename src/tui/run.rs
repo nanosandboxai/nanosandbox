@@ -487,6 +487,37 @@ pub async fn run_tui(
     // Restore stderr so cleanup log messages are visible.
     stderr_redirect::restore_and_close(saved_stderr);
 
+    // Stop the supervisor-backed sandboxes first: their agents write to the
+    // clones until then. (/quit used to leave the supervisor, its VM and
+    // gvproxy running.) The session is saved below, so `nanosb -r` can redeploy.
+    let supervisor_names: Vec<String> = app
+        .panels
+        .iter()
+        .filter_map(|p| p.supervisor_name().map(str::to_string))
+        .collect();
+    let mut still_running = std::collections::HashSet::new();
+    if !supervisor_names.is_empty() {
+        eprintln!("Stopping {} sandbox(es)...", supervisor_names.len());
+        let handles: Vec<_> = supervisor_names
+            .into_iter()
+            .map(|name| {
+                std::thread::spawn(move || {
+                    let why = kill_and_wait(&name, DOWN_WAIT).err();
+                    (name, why)
+                })
+            })
+            .collect();
+        for (name, why) in handles.into_iter().filter_map(|h| h.join().ok()) {
+            if let Some(why) = why {
+                eprintln!("{why}");
+                still_running.insert(name);
+            }
+        }
+        if still_running.is_empty() {
+            eprintln!("All sandboxes stopped.");
+        }
+    }
+
     // Determine whether to suspend (preserve session) or fully teardown.
     // Suspend when: project is mounted AND /quit (not /destroy).
     let should_suspend = app.project_path.is_some() && !app.destroy_on_quit;
@@ -526,7 +557,20 @@ pub async fn run_tui(
     } else {
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
+            let runs = panel
+                .supervisor_name()
+                .is_some_and(|n| still_running.contains(n));
             if let Some(mut pm) = panel.project_mount.take() {
+                if runs {
+                    if let Some(clone) = &pm.worktree_base {
+                        eprintln!(
+                            "{}: its clone was kept at {} because the sandbox still runs. Run `nanosb cleanup` once it stopped.",
+                            panel.agent_name,
+                            clone.display()
+                        );
+                    }
+                    continue;
+                }
                 if let Some(note) = teardown_note(&mut pm) {
                     eprintln!("{}: {}", panel.agent_name, note);
                 }
@@ -572,30 +616,6 @@ pub async fn run_tui(
             let _ = tokio::time::timeout(remaining, handle).await;
         }
 
-        eprintln!("All sandboxes stopped.");
-    }
-
-    // Stop supervisor-backed sandboxes too: /quit used to leave the supervisor
-    // (and its VM + gvproxy) running, so `ps` still showed a live sandbox. The
-    // session is saved above, so `nanosb -r` can redeploy.
-    let supervisor_names: Vec<String> = app
-        .panels
-        .iter()
-        .filter_map(|p| p.supervisor_name().map(str::to_string))
-        .collect();
-    if !supervisor_names.is_empty() {
-        eprintln!("Stopping {} sandbox(es)...", supervisor_names.len());
-        let mut handles = Vec::new();
-        for name in supervisor_names {
-            handles.push(tokio::task::spawn_blocking(move || {
-                let _ = crate::supervisor::client::SupervisorClient::new(&name).stop(true);
-            }));
-        }
-        let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
-        for handle in handles {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let _ = tokio::time::timeout(remaining, handle).await;
-        }
         eprintln!("All sandboxes stopped.");
     }
 
@@ -1126,9 +1146,15 @@ async fn handle_event_inner(
                     let (name, supervisor_name, sandbox_arc, note) =
                         match app.panels.get_mut(panel_idx) {
                             Some(panel) => {
+                                // Its supervisor is gone; its VM may take a
+                                // moment more. A clone it still writes to
+                                // stays with the panel (/kill saves it).
+                                let down = panel
+                                    .supervisor_name()
+                                    .is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
                                 let note = panel
                                     .project_mount
-                                    .take()
+                                    .take_if(|_| down)
                                     .and_then(|mut pm| teardown_note(&mut pm));
                                 let sname = panel.supervisor_name().map(str::to_string);
                                 let arc = panel.take_sandbox();
@@ -1215,9 +1241,11 @@ async fn handle_event_inner(
                 });
 
                 if !alive || attempts_exhausted {
-                    if let Some((name, sandbox_arc, supervisor_name, note)) =
-                        kill_panel_at(app, panel_idx)
-                    {
+                    let killed = kill_panel_at(app, panel_idx);
+                    if let Some(Err(why)) = &killed {
+                        app.set_status_message(why.clone());
+                    }
+                    if let Some(Ok((name, sandbox_arc, supervisor_name, note))) = killed {
                         if let Some(sb) = sandbox_arc {
                             spawn_sandbox_destroy(sb);
                         }
@@ -1546,14 +1574,46 @@ type KilledPanel = (
     Option<String>,
 );
 
-/// Kill a panel's sandbox, teardown its project mount, and remove it from the panel list.
-fn kill_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
+/// How long a kill waits for the sandbox to stop before it leaves the panel
+/// and its clone as they are.
+const DOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Kill the supervised sandbox `name` and wait until it is down: its agent
+/// writes to the clone until then, and what it writes must be saved too.
+/// `Err` says that it still runs.
+pub(crate) fn kill_and_wait(name: &str, within: std::time::Duration) -> Result<(), String> {
+    let client = crate::supervisor::client::SupervisorClient::new(name);
+    let asked = client.stop(true);
+    if client.wait_down(within) {
+        return Ok(());
+    }
+    let why = asked.err().map(|e| format!(" ({e})")).unwrap_or_default();
+    Err(format!("'{name}' is still stopping{why}"))
+}
+
+/// Kill a panel's sandbox, wait until it stopped, teardown its project mount,
+/// and remove it from the panel list. `Some(Err)`: it did not stop in time, so
+/// the panel and its clone were kept.
+fn kill_panel_at(app: &mut App, idx: usize) -> Option<Result<KilledPanel, String>> {
     if idx >= app.panels.len() {
         return None;
     }
 
+    let panel = &mut app.panels[idx];
+    if let (Some(pm), Some(name)) = (&panel.project_mount, panel.supervisor_name()) {
+        if let Err(why) = kill_and_wait(name, DOWN_WAIT) {
+            let clone = pm
+                .worktree_base
+                .as_ref()
+                .map(|c| format!(" ({})", c.display()))
+                .unwrap_or_default();
+            return Some(Err(format!(
+                "{why}, so its project work was not saved yet. The panel and its clone{clone} were kept. Try again in a moment."
+            )));
+        }
+    }
     // Teardown project mount.
-    let note = app.panels[idx]
+    let note = panel
         .project_mount
         .take()
         .and_then(|mut pm| teardown_note(&mut pm));
@@ -1583,7 +1643,7 @@ fn kill_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
         }
     }
 
-    Some((agent_name, sandbox_arc, supervisor_name, note))
+    Some(Ok((agent_name, sandbox_arc, supervisor_name, note)))
 }
 
 /// Spawn a background task to destroy a sandbox.
@@ -2890,8 +2950,14 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 }
             };
 
-            if let Some((agent_name, sandbox_arc, supervisor_name, note)) = kill_panel_at(app, idx)
-            {
+            let killed = kill_panel_at(app, idx);
+            if let Some(Err(why)) = &killed {
+                app.set_system_message(ChatMessage {
+                    role: MessageRole::System,
+                    content: why.clone(),
+                });
+            }
+            if let Some(Ok((agent_name, sandbox_arc, supervisor_name, note))) = killed {
                 if let Some(sb) = sandbox_arc {
                     spawn_sandbox_destroy(sb);
                 }

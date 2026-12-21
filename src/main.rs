@@ -2599,49 +2599,50 @@ mod cli {
         );
         let mut cleaned = 0;
         let mut kept = 0;
-        for entries in clone_dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()) {
-            for entry in entries {
-                let entry = entry?;
-                if entry.path().is_dir() {
-                    let clone_path = entry.path();
-                    if referenced.contains(&clone_path) {
-                        println!(
-                            "Skipping clone referenced by a session: {}",
-                            entry.file_name().to_string_lossy()
-                        );
-                        continue;
-                    }
-                    if dry_run {
-                        println!("Would clean clone: {}", entry.file_name().to_string_lossy());
-                        continue;
-                    }
-                    println!(
-                        "Cleaning up stale clone: {}",
-                        entry.file_name().to_string_lossy()
-                    );
-                    // Auto-commit, fetch back and remove, as a teardown does:
-                    // each sub-clone of a multi-repo project on its own; the
-                    // ref is the sandbox's own `refs/nanosb/<id>` or a new
-                    // `refs/nanosb/<id>-moved-<n>`, never one named after the
-                    // clone's HEAD (that may be another sandbox's). A clone
-                    // whose work could not all be saved is kept.
-                    // Its sandbox's `nanosb.branch` label, when a saved config names it.
-                    let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
-                    match sandbox::project::save_leftover_clone(
-                        &layout,
-                        &clone_path,
-                        branch.as_deref(),
-                    ) {
-                        Ok(notes) => {
-                            for note in notes {
-                                println!("  {}", note);
-                            }
-                            cleaned += 1;
+        let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
+        for clones in clone_dirs
+            .iter()
+            .filter_map(|d| sandbox::project::clones_in(d).ok())
+        {
+            for clone_path in clones {
+                let name = clone_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(user) = nanosb_host::clone_ops::running_user_of(&sandboxes, &clone_path)
+                {
+                    println!("Skipping clone {name}: sandbox '{user}' runs in it");
+                    continue;
+                }
+                if referenced.contains(&clone_path) {
+                    println!("Skipping clone referenced by a session: {}", name);
+                    continue;
+                }
+                if dry_run {
+                    println!("Would clean clone: {}", name);
+                    continue;
+                }
+                println!("Cleaning up stale clone: {}", name);
+                // Auto-commit, fetch back and remove, as a teardown does:
+                // each sub-clone of a multi-repo project on its own; the
+                // ref is the sandbox's own `refs/nanosb/<id>` or a new
+                // `refs/nanosb/<id>-moved-<n>`, never one named after the
+                // clone's HEAD (that may be another sandbox's). A clone
+                // whose work could not all be saved is kept.
+                // Its sandbox's `nanosb.branch` label, when a saved config names it.
+                let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
+                match sandbox::project::save_leftover_clone(&layout, &clone_path, branch.as_deref())
+                {
+                    Ok(notes) => {
+                        for note in notes {
+                            println!("  {}", note);
                         }
-                        Err(why) => {
-                            println!("  Kept: {}", why);
-                            kept += 1;
-                        }
+                        cleaned += 1;
+                    }
+                    Err(why) => {
+                        println!("  Kept: {}", why);
+                        kept += 1;
                     }
                 }
             }

@@ -566,6 +566,9 @@ fn recreate_keeps_the_request_name_and_branch() {
 struct Killer(Result<(), ApiErrorCode>);
 
 impl crate::agents::SandboxKiller for Killer {
+    fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+        true
+    }
     fn kill(&self, _: &str) -> Result<(), ApiError> {
         self.0.map_err(|c| ApiError::new(c, "kill failed"))
     }

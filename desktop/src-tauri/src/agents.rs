@@ -3,6 +3,7 @@
 //! repo's `refs/nanosb/<id>`, remove the clone).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use nanosb_client::SandboxClient;
 use sandbox::ProjectMount;
@@ -14,7 +15,14 @@ use crate::error::{ApiError, ApiErrorCode};
 /// Stops a sandbox (a seam so the kill path is testable without a helper).
 pub trait SandboxKiller {
     fn kill(&self, sandbox: &str) -> Result<(), ApiError>;
+    /// Wait up to `within` until nothing of `sandbox` runs any more; `false`
+    /// when it still does. A kill returns as soon as it is taken, while the
+    /// guest goes on writing to its clone.
+    fn wait_down(&self, sandbox: &str, within: Duration) -> bool;
 }
+
+/// How long a save waits for its sandbox to stop.
+pub const DOWN_WAIT: Duration = Duration::from_secs(30);
 
 /// Protocol `kill` through the runtime helper. A sandbox whose own control
 /// socket refuses the kill is stopped by force
@@ -52,6 +60,10 @@ impl SandboxKiller for ProtocolKiller {
         }
         Ok(())
     }
+
+    fn wait_down(&self, sandbox: &str, within: Duration) -> bool {
+        nanosb_host::supervisor::client::SupervisorClient::new(sandbox).wait_down(within)
+    }
 }
 
 /// What happened to the pane's project clone.
@@ -63,6 +75,9 @@ pub enum Teardown {
     /// `notes` name work saved elsewhere (a clone the agent moved off its
     /// branch has its HEAD saved under `refs/nanosb/<branch>-moved-<n>`).
     Done { clone: String, notes: Vec<String> },
+    /// The project is a plain folder: the copy the sandbox worked on is the
+    /// only one with its work, so it stays at `clone`.
+    Kept { clone: String },
     /// The pane has no known clone (e.g. attached to an existing sandbox).
     NoClone,
     /// Teardown failed; the clone is left in place.
@@ -82,6 +97,9 @@ impl Teardown {
                 }
                 msg
             }
+            Teardown::Kept { clone } => format!(
+                "Killed '{sandbox}'. The project is not a git repository, so the copy the sandbox worked on was kept at {clone}."
+            ),
             Teardown::NoClone => format!(
                 "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
             ),
@@ -92,7 +110,9 @@ impl Teardown {
     }
 }
 
-/// Kill `sandbox`, then tear down its project clone (if any). A sandbox that
+/// Kill `sandbox`, wait until it is down, then tear down its project clone (if
+/// any). While anything of it still runs the clone is not touched: what its
+/// agent writes meanwhile would be lost. A sandbox that
 /// is already gone (`NotFound`) still gets its clone torn down; any other
 /// kill failure returns the error and leaves the clone alone, because the
 /// supervisor may still be using it.
@@ -110,7 +130,21 @@ pub fn kill_and_teardown(
         return Ok(Teardown::NoClone);
     };
     let clone = pm.worktree_base.clone();
+    if let Some(clone) = &clone {
+        if !killer.wait_down(sandbox, DOWN_WAIT) {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox} is still stopping, so its project work was not saved yet. Its pane and its clone ({}) were kept. Try again in a moment.",
+                    clone.display()
+                ),
+            ));
+        }
+    }
     Ok(match (pm.teardown_with_notes(), clone) {
+        (Ok(_), Some(clone)) if clone.exists() => Teardown::Kept {
+            clone: clone.display().to_string(),
+        },
         (Ok(notes), Some(clone)) => {
             for note in &notes {
                 eprintln!("nanosb-desktop: teardown of '{sandbox}': {note}");
@@ -136,6 +170,7 @@ mod tests {
     struct FakeKiller {
         killed: RefCell<Vec<String>>,
         result: fn() -> Result<(), ApiError>,
+        down: fn() -> bool,
     }
 
     impl FakeKiller {
@@ -143,6 +178,7 @@ mod tests {
             Self {
                 killed: RefCell::new(Vec::new()),
                 result: || Ok(()),
+                down: || true,
             }
         }
     }
@@ -151,6 +187,9 @@ mod tests {
         fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
             self.killed.borrow_mut().push(sandbox.to_string());
             (self.result)()
+        }
+        fn wait_down(&self, _: &str, _: Duration) -> bool {
+            (self.down)()
         }
     }
 
@@ -245,6 +284,7 @@ mod tests {
         let killer = FakeKiller {
             killed: RefCell::new(Vec::new()),
             result: || Err(ApiError::new(ApiErrorCode::NotFound, "no sandbox")),
+            down: || true,
         };
         let outcome = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
         assert!(matches!(outcome, Teardown::Done { .. }));
@@ -275,12 +315,50 @@ mod tests {
         assert!(!clone.exists());
     }
 
+    /// The agent goes on writing until its VM is gone: the clone is saved
+    /// after that, never before; not at all while it still runs.
+    #[test]
+    fn the_clone_is_saved_only_once_the_sandbox_is_down() {
+        struct Writing(std::path::PathBuf);
+        impl SandboxKiller for Writing {
+            fn kill(&self, _: &str) -> Result<(), ApiError> {
+                Ok(())
+            }
+            fn wait_down(&self, _: &str, _: Duration) -> bool {
+                std::fs::write(self.0.join("last.txt"), "last").unwrap();
+                git(&self.0, &["add", "last.txt"]);
+                git(&self.0, &["commit", "-q", "-m", "last"]);
+                // Killed in the middle of the next git command.
+                std::fs::write(self.0.join(".git/index.lock"), "").unwrap();
+                std::fs::write(self.0.join("unsaved.txt"), "u").unwrap();
+                true
+            }
+        }
+        let (src, mut pm, clone) = repo_with_clone("last0001");
+        let out = kill_and_teardown(&Writing(clone.clone()), "sb", Some(&mut pm)).unwrap();
+        assert!(matches!(out, Teardown::Done { .. }), "{out:?}");
+        for file in ["last.txt", "unsaved.txt"] {
+            let at = format!("refs/nanosb/last0001:{file}");
+            git(src.path(), &["cat-file", "-e", &at]);
+        }
+
+        let (_src, mut pm, clone) = repo_with_clone("runs0001");
+        let killer = FakeKiller {
+            down: || false,
+            ..FakeKiller::ok()
+        };
+        let err = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap_err();
+        assert!(err.message.contains("still stopping"), "{}", err.message);
+        assert!(clone.exists() && pm.worktree_base.is_some());
+    }
+
     #[test]
     fn a_failed_kill_keeps_the_clone() {
         let (_src, mut pm, clone) = repo_with_clone("keep0001");
         let killer = FakeKiller {
             killed: RefCell::new(Vec::new()),
             result: || Err(ApiError::runtime_unavailable("helper down")),
+            down: || true,
         };
         let err = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap_err();
         assert_eq!(err.code, ApiErrorCode::RuntimeUnavailable);

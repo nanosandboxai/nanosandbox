@@ -398,7 +398,7 @@ pub fn reconcile_orphans(
         if !seen_projects.insert(source.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(clones_dir(&source)) else {
+        let Ok(clones) = sandbox::project::clones_in(&clones_dir(&source)) else {
             continue;
         };
         let sessions = match (ctx.sessions)(&source) {
@@ -413,12 +413,6 @@ pub fn reconcile_orphans(
                 continue;
             }
         };
-        let mut clones: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        clones.sort();
         for clone in clones {
             if ctx.referenced.contains(&clone)
                 || session_references(&sessions, &clone)

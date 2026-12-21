@@ -91,6 +91,14 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         detail: ["Work committed and fetched back to the project; clone removed.", ...t.notes.map((n) => `${n}.`)].join(" "),
         source: "workspace"
       };
+    case "Kept":
+      return {
+        tone: "success",
+        title: "Killed",
+        subject: sandbox,
+        detail: `The project is not a git repository, so the copy the sandbox worked on was kept at ${t.clone}.`,
+        source: "workspace"
+      };
     case "NoClone":
       return {
         tone: "success",

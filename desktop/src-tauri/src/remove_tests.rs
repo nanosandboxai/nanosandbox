@@ -72,6 +72,31 @@ fn run(ops: &FakeOps, save_result: Result<(), String>) -> Result<Removed, ApiErr
     stop_and_remove(ops, "web", STOP_WAIT, &mut save)
 }
 
+/// Quitting while a clone is saved keeps the pane's link to it; a second save
+/// of the same clone is refused meanwhile, and a failed one changes nothing.
+#[test]
+fn a_pane_names_its_clone_until_it_is_saved() {
+    let ws = Workspace::default();
+    let id = ws.add(NewPane::default(), None);
+    let mut mount = sandbox::ProjectMount::detect(&std::env::temp_dir()).unwrap();
+    mount.worktree_base = Some("/clones/x".into());
+    assert!(ws.set_project(id, Some(mount)).is_ok());
+    let linked = || {
+        serde_json::to_string(&ws.persisted())
+            .unwrap()
+            .contains("/clones/x")
+    };
+    let r = ws.save_project(id, |m| {
+        assert!(linked(), "while it is saved");
+        assert!(ws.save_project(id, |_| ()).is_err());
+        assert!(m.is_some());
+    });
+    assert!(r.is_ok() && linked(), "it was not torn down");
+    ws.save_project(id, |m| m.unwrap().worktree_base = None)
+        .unwrap();
+    assert!(!linked() && !ws.has_clone(id));
+}
+
 const STOPPED_THEN_REMOVED: [&str; 6] = ["state", "stop", "wait 30s", "state", "save", "remove"];
 
 #[test]

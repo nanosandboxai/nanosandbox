@@ -430,7 +430,7 @@ impl Sandbox {
         self.inner.stop().await
     }
 
-    /// Destroy the sandbox: tear down project mount, stop gateway, then destroy the VM.
+    /// Destroy the sandbox: stop the gateway, destroy the VM, then tear down the project mount.
     pub async fn destroy(mut self) -> Result<()> {
         // Stop the gateway gracefully.
         if let Some(ref gw) = self.gateway {
@@ -439,19 +439,22 @@ impl Sandbox {
             }
         }
 
-        // Teardown project mount (auto-commit and remove clone) before VM destroy.
-        if let Some(mut pm) = self.project_mount.take() {
-            if let Err(e) = pm.teardown() {
-                tracing::warn!("Failed to teardown project mount: {}", e);
-            }
-        }
-
         // Clean up SSH keys.
         if let Some(ref key_path) = self.ssh_key_path {
             gateway::cleanup_ssh_keys(key_path);
         }
 
-        self.inner.destroy().await
+        let project = self.project_mount.take();
+        self.inner.destroy().await?;
+        // The agent writes until its VM is gone: only now is the clone saved
+        // (auto-commit, fetch back) and removed. A VM that could not be
+        // destroyed keeps it.
+        if let Some(mut pm) = project {
+            if let Err(e) = pm.teardown() {
+                tracing::warn!("Failed to teardown project mount: {}", e);
+            }
+        }
+        Ok(())
     }
 }
 

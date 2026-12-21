@@ -518,6 +518,86 @@ fn opencode_keeps_its_database_in_the_sandboxs_state() {
     eprintln!("{out}");
 }
 
+/// An agent writes and commits without a pause until its VM is gone. After
+/// the kill every commit it made, and the last file it synced, are on the
+/// project's branch: the clone is saved only once the sandbox is down.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn a_kill_saves_what_the_agent_wrote_until_the_end() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let src = state.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    for round in 0..3 {
+        let ws = Workspace::default();
+        let req = NewAgentReq {
+            agent: "opencode".into(),
+            project: Some(src.clone()),
+            cpus: Some(2),
+            memory_mb: Some(1024),
+            timeout_secs: Some(900),
+            ..NewAgentReq::default()
+        };
+        let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+        let _guard = KillOnDrop {
+            name: name.clone(),
+            socket: status.helper_socket.clone(),
+        };
+        let dir = nanosb_client::sandbox_dir(&name);
+        // What it made, told outside the clone.
+        let told = mounted_state(&dir, "/home/developer/.local/share/opencode");
+        let work = "cat > /tmp/w <<'E'\n\
+             t=~/.local/share/opencode; i=0\n\
+             while :; do i=$((i+1)); echo $i > n; git add n; git commit -qm $i && git rev-parse HEAD >> $t/commits\n\
+             echo $i > last; sync last; echo $i > $t/last; done\nE\n\
+             git config user.name a; git config user.email a@a; nohup sh /tmp/w >/tmp/log 2>&1 & \
+             sleep 3; echo loop-$((6*7))";
+        run_and_expect(&name, shell_command(), Some(work), "loop", |s| {
+            s.contains("loop-42")
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        let killer = ProtocolKiller::new(status.helper_socket.clone());
+        let t = Instant::now();
+        let snap = ws.snapshot();
+        let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        let branch = shown.branch.clone().expect("a branch");
+        let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+        let took = t.elapsed();
+        assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+        let commits = std::fs::read_to_string(told.join("commits")).unwrap();
+        let commits: Vec<&str> = commits.lines().filter(|l| l.len() == 40).collect();
+        let last: u32 = std::fs::read_to_string(told.join("last"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+        for c in &commits {
+            git(&src, &["merge-base", "--is-ancestor", c, &saved]);
+        }
+        let kept: u32 = git(&src, &["show", &format!("{saved}:last")])
+            .parse()
+            .unwrap();
+        eprintln!(
+            "round {round}: {} commits, last synced file {last}, saved {kept}, in {took:?}",
+            commits.len()
+        );
+        assert!(commits.len() > 5 && kept >= last, "{kept} < {last}");
+    }
+}
+
 /// The host folder mounted at `target` in the sandbox at `dir`.
 fn mounted_state(dir: &std::path::Path, target: &str) -> std::path::PathBuf {
     let deploy: serde_json::Value =

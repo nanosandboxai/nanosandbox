@@ -2334,6 +2334,9 @@ mod tests {
     struct FakeKiller(Mutex<Vec<String>>);
 
     impl SandboxKiller for FakeKiller {
+        fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+            true
+        }
         fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
             self.0
                 .lock()

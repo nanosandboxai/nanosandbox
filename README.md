@@ -846,7 +846,12 @@ lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. A clone whose branch the agent
 deleted, or whose work could not be fetched, is kept (the message names its
 path and why) while the other repositories of a multi-repo project are still
-saved and removed.
+saved and removed. The clone is saved only once the sandbox has stopped, so
+what its agent writes until then is on the branch; if it does not stop in time
+(15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
+message says so. The copy of a folder that is not a git repository is never
+deleted: the message names its path. `nanosb cleanup` skips a clone a running
+sandbox works in.
 
 `nanosb cleanup` and `nanosb gc` save each leftover clone the same way
 before removing it: uncommitted changes are auto-committed and the

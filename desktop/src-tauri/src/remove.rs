@@ -68,21 +68,16 @@ pub fn is_stopped(state: SandboxRowState) -> bool {
 }
 
 /// Save the project work of panes `ids` (the `/kill` teardown: auto-commit,
-/// fetch back to the source repo, remove the clone). A failed teardown gives
-/// the pane its clone back and stops there. The teardowns' notes (work
+/// fetch back to the source repo, remove the clone). A failed teardown leaves
+/// the pane its clone and stops there. The teardowns' notes (work
 /// saved under a `-moved-` ref) go to `notes`, those of the teardowns that
 /// succeeded before a failure included.
 pub fn save_pane_work(ws: &Workspace, ids: &[u32], notes: &mut Vec<String>) -> Result<(), String> {
     for &id in ids {
-        if let Some(mut mount) = ws.take_project(id) {
-            match mount.teardown_with_notes() {
-                Ok(n) => notes.extend(n),
-                Err(why) => {
-                    let _ = ws.set_project(id, Some(mount));
-                    return Err(why);
-                }
-            }
-        }
+        let saved = ws.save_project(id, |mount| {
+            mount.map_or(Ok(Vec::new()), |m| m.teardown_with_notes())
+        });
+        notes.extend(saved.map_err(|e| e.message)??);
     }
     Ok(())
 }
@@ -120,6 +115,18 @@ pub fn save_config_clones(
     )? {
         if (scan.sessions)(&source)?.contains(&clone) {
             return Err(format!("{} is open in a TUI session", clone.display()));
+        }
+        // A plain folder's copy is the only one with its work: it stays.
+        let plain = sandbox::ProjectMount::detect(&source)?.layout == sandbox::ProjectLayout::NoGit;
+        if plain {
+            let at = clone.display().to_string();
+            if !notes.iter().any(|n| n.contains(&at)) {
+                notes.push(format!(
+                    "{} is not a git repository, so the copy the sandbox worked on was kept at {at}",
+                    source.display()
+                ));
+            }
+            continue;
         }
         let config = crate::reconcile::sandbox_config_text(&scan.sandboxes_root.join(name))?;
         let branch = nanosb_host::clone_ops::leftover_branch(&[config], &clone);
@@ -239,16 +246,10 @@ pub fn clones_of_sandbox(
         if !seen.insert(source.clone()) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(clones_dir(&source)) else {
+        let Ok(clones) = sandbox::project::clones_in(&clones_dir(&source)) else {
             continue;
         };
-        let mut clones: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir() && !referenced.contains(p))
-            .collect();
-        clones.sort();
-        for clone in clones {
+        for clone in clones.into_iter().filter(|c| !referenced.contains(c)) {
             if crate::reconcile::mentions(&text, &clone) {
                 out.push((source.clone(), clone));
             }

@@ -39,6 +39,9 @@ struct FakeKiller {
 }
 
 impl SandboxKiller for FakeKiller {
+    fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+        true
+    }
     fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
         self.killed.borrow_mut().push(sandbox.to_string());
         if self.fail.contains(&sandbox) {
@@ -296,6 +299,9 @@ fn created_flag_survives_a_relaunch() {
 struct Watched<'a>(&'a App, Result<(), ApiError>);
 
 impl SandboxKiller for Watched<'_> {
+    fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+        true
+    }
     fn kill(&self, _: &str) -> Result<(), ApiError> {
         assert_eq!(self.0.shown(), Some(SandboxRowState::Stopping));
         assert_eq!(self.0.marked(), 0);
@@ -325,7 +331,9 @@ fn destroy_takes_a_running_and_a_stopped_sandbox() {
         };
         assert_eq!(title, "Destroyed 1 agent(s)", "{state:?}");
         assert!(!ws.has_pane(id) && !clone.exists(), "{state:?}");
-        assert_eq!(app.marked(), 1);
+        // One that had stopped by itself is not recorded as stopped by the app.
+        let ran = state == SandboxRowState::Running;
+        assert_eq!(app.marked(), u32::from(ran), "{state:?}");
     }
     // Refused: everything stays, nothing is recorded.
     let (_tmp, ws, [id, _, _], clone) = destroy_fixture();

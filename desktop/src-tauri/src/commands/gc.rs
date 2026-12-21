@@ -337,6 +337,9 @@ mod tests {
     struct StopKiller;
 
     impl SandboxKiller for StopKiller {
+        fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+            true
+        }
         fn kill(&self, _: &str) -> Result<(), ApiError> {
             Ok(())
         }

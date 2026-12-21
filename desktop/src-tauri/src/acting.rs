@@ -149,6 +149,8 @@ pub fn with_stop<H: Host, T>(
 pub struct StopTaken<'a, H: Host> {
     host: &'a H,
     name: &'a str,
+    /// It ran: ending it is the app's doing, not a crash it had before.
+    ran: bool,
     recorded: Cell<bool>,
 }
 
@@ -157,6 +159,7 @@ impl<'a, H: Host> StopTaken<'a, H> {
         Self {
             host,
             name,
+            ran: host.alive(name),
             recorded: Cell::new(false),
         }
     }
@@ -167,9 +170,10 @@ impl<'a, H: Host> StopTaken<'a, H> {
         self.record();
     }
 
-    /// Record the stop, unless it already is.
+    /// Record the stop, unless it already is, or the sandbox had ended before
+    /// it (a crash stays a crash).
     pub fn record(&self) {
-        if !self.recorded.replace(true) {
+        if self.ran && !self.recorded.replace(true) {
             self.host.mark_stop(self.name);
         }
     }
@@ -193,6 +197,9 @@ impl<H: Host> SandboxKiller for TellingKiller<'_, H> {
         self.killer.kill(sandbox)?;
         self.taken.taken();
         Ok(())
+    }
+    fn wait_down(&self, sandbox: &str, within: std::time::Duration) -> bool {
+        self.killer.wait_down(sandbox, within)
     }
 }
 

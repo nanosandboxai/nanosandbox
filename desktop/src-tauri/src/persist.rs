@@ -1201,6 +1201,9 @@ mod tests {
         // `/kill` stops the sandbox and closes the pane; its dir (and name) stay.
         struct Stop;
         impl crate::agents::SandboxKiller for Stop {
+            fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+                true
+            }
             fn kill(&self, _: &str) -> Result<(), ApiError> {
                 Ok(())
             }

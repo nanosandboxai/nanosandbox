@@ -36,6 +36,7 @@ pub const DESKTOP_THEMES: &[&str] = &["dark", "light", "system"];
 
 /// A pane's project clone, kept so `/kill` can tear it down and the drawer
 /// can show its changes.
+#[derive(Clone)]
 pub struct PaneProject {
     pub mount: ProjectMount,
     /// Clone `HEAD` when the pane was created (`/diff` base).
@@ -46,6 +47,8 @@ pub struct PaneProject {
 struct Inner {
     store: Store,
     projects: HashMap<u32, PaneProject>,
+    /// Panes whose clone is being saved ([`Workspace::save_project`]).
+    saving: HashSet<u32>,
     /// The title bar's selected project (`None` = all projects).
     selected: Option<String>,
     /// Panes whose agent the desktop created (New agent, `/add`), as opposed
@@ -429,6 +432,50 @@ impl Workspace {
     /// Take a pane's project clone out (for teardown).
     pub fn take_project(&self, id: u32) -> Option<ProjectMount> {
         self.lock().projects.remove(&id).map(|p| p.mount)
+    }
+
+    /// Run `f`, which saves pane `id`'s project clone, on a copy of what the
+    /// pane knows of it. The pane goes on naming its clone meanwhile (it is in
+    /// `workspace.json`), so an app that quits halfway finds it again. The
+    /// clone leaves the pane once `f` tore it down. `Conflict` while another
+    /// save of it is under way.
+    pub fn save_project<T>(
+        &self,
+        id: u32,
+        f: impl FnOnce(Option<&mut ProjectMount>) -> T,
+    ) -> Result<T, ApiError> {
+        struct Saving<'a>(&'a Workspace, u32);
+        impl Drop for Saving<'_> {
+            fn drop(&mut self) {
+                self.0.lock().saving.remove(&self.1);
+            }
+        }
+        let mut project = {
+            let mut inner = self.lock();
+            if !inner.saving.insert(id) {
+                return Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    "Its project work is already being saved. Try again in a moment.",
+                ));
+            }
+            inner.projects.get(&id).cloned()
+        };
+        let saving = Saving(self, id);
+        let out = f(project.as_mut().map(|p| &mut p.mount));
+        let mut inner = self.lock();
+        match project {
+            Some(p) if p.mount.worktree_base.is_some() => {
+                if inner.projects.contains_key(&id) {
+                    inner.projects.insert(id, p);
+                }
+            }
+            _ => {
+                inner.projects.remove(&id);
+            }
+        }
+        drop(inner);
+        drop(saving);
+        Ok(out)
     }
 
     /// Clone directories current panes reference.
@@ -976,25 +1023,18 @@ impl Workspace {
     /// `/kill` pane `id`: kill its sandbox, tear down its project clone and
     /// remove the pane. On a failed kill the pane and its clone stay. The
     /// caller closes the pane's terminal. Returns `(sandbox, teardown)`.
-    pub(crate) fn kill_pane(
+    pub fn kill_pane(
         &self,
         id: u32,
         killer: &dyn crate::agents::SandboxKiller,
     ) -> Result<(String, Teardown), ApiError> {
         let sandbox = self.sandbox_of(id)?;
-        let mut project = self.lock().projects.remove(&id);
-        match kill_and_teardown(killer, &sandbox, project.as_mut().map(|p| &mut p.mount)) {
-            Ok(t) => {
-                self.lock().forget_pane(id);
-                Ok((sandbox, t))
-            }
-            Err(e) => {
-                if let Some(p) = project {
-                    self.lock().projects.insert(id, p);
-                }
-                Err(e)
-            }
-        }
+        let t = self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))??;
+        let mut inner = self.lock();
+        inner.forget_pane(id);
+        inner.projects.remove(&id);
+        drop(inner);
+        Ok((sandbox, t))
     }
 
     /// Recreate pane `id`'s sandbox, first half: kill it and tear down its
@@ -1010,21 +1050,15 @@ impl Workspace {
         killer: &dyn crate::agents::SandboxKiller,
     ) -> Result<(String, Vec<String>), ApiError> {
         let sandbox = self.sandbox_of(id)?;
-        let mut project = self.lock().projects.remove(&id);
-        let result = kill_and_teardown(killer, &sandbox, project.as_mut().map(|p| &mut p.mount));
-        let restore = |project: Option<PaneProject>| {
-            if let Some(p) = project {
-                self.lock().projects.insert(id, p);
-            }
-        };
-        match result {
+        match self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))? {
             Ok(Teardown::Failed { error }) => {
-                let clone = project
-                    .as_ref()
+                let clone = self
+                    .lock()
+                    .projects
+                    .get(&id)
                     .and_then(|p| p.mount.worktree_base.as_ref())
                     .map(|c| c.display().to_string())
                     .unwrap_or_default();
-                restore(project);
                 Err(ApiError::internal(format!(
                     "Stopped {sandbox}, but saving its project work failed: {error}. The clone was kept at {clone}; the sandbox was not recreated."
                 )))
@@ -1039,10 +1073,7 @@ impl Workspace {
                 };
                 Ok((sandbox, notes))
             }
-            Err(e) => {
-                restore(project);
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 
@@ -1193,6 +1224,7 @@ impl Workspace {
         inner
             .projects
             .iter()
+            .filter(|(id, _)| !inner.saving.contains(id))
             .map(|(id, p)| {
                 (
                     *id,

@@ -289,6 +289,7 @@ impl BranchStrategy {
 }
 
 /// Manages project directory mounting into sandboxes via git local clones.
+#[derive(Debug, Clone)]
 pub struct ProjectMount {
     /// The original project source path.
     pub source_path: PathBuf,
@@ -1416,6 +1417,85 @@ fn auto_commit_and_sync(
     Ok(())
 }
 
+/// Prefix of the name a clone gets when it is being deleted.
+const REMOVED_PREFIX: &str = ".removed-";
+
+/// Whether `dir` is a clone that was being deleted when that was cut short
+/// ([`remove_clone`]): its work was saved, and what is left of it must never
+/// be taken for the clone (it would read as deletions).
+pub fn is_removed_clone(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|n| n.to_string_lossy().starts_with(REMOVED_PREFIX))
+}
+
+/// The clone directories in `clones`, one project's clones directory.
+/// Leftovers of a deletion that was cut short are deleted, not returned.
+pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(clones)?.flatten() {
+        let path = entry.path();
+        if is_removed_clone(&path) {
+            let _ = std::fs::remove_dir_all(&path);
+        } else if path.is_dir() {
+            out.push(path);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
+/// short (the app is closed) never leaves half of it under its own name.
+fn remove_clone(clone: &Path) {
+    let aside = clone.file_name().map(|n| {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        clone.with_file_name(format!("{REMOVED_PREFIX}{}-{stamp}", n.to_string_lossy()))
+    });
+    let dir = match aside {
+        Some(aside) if std::fs::rename(clone, &aside).is_ok() => aside,
+        _ => clone.to_path_buf(),
+    };
+    if let Err(e) = std::fs::remove_dir_all(&dir) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            warn!("could not delete the clone {}: {e}", dir.display());
+        }
+    }
+}
+
+/// Remove the lock files a git command of the sandbox left when its VM was
+/// killed: nothing runs in `clone` any more, and they would refuse the
+/// commit that saves its work. `.git` is a real directory
+/// ([`has_real_git_dir`]); links below it are not followed.
+fn remove_stale_locks(clone: &Path) {
+    let git = clone.join(".git");
+    let mut dirs = vec![git.join("refs").join("heads")];
+    let mut locks: Vec<PathBuf> = ["index.lock", "HEAD.lock", "packed-refs.lock", "config.lock"]
+        .iter()
+        .map(|n| git.join(n))
+        .collect();
+    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    if !real_dir(&git.join("refs")) {
+        dirs.clear();
+    }
+    while let Some(dir) = dirs.pop().filter(|d| real_dir(d)) {
+        for path in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = path.path();
+            if real_dir(&path) {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "lock") {
+                locks.push(path);
+            }
+        }
+    }
+    for lock in locks {
+        if std::fs::remove_file(&lock).is_ok() {
+            warn!("removed the stale lock {}", lock.display());
+        }
+    }
+}
+
 /// What tearing down one clone did.
 #[derive(Debug, Default)]
 struct CloneTeardown {
@@ -1473,6 +1553,10 @@ fn save_moved_head(
         Ok(id) => Err(format!("{name} holds {id}, not the clone's HEAD {head}")),
         Err(e) => Err(format!("{name} was not created: {e}")),
     }
+}
+
+fn is_same_dir(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Tear down the clone at `clone` of the repo at `source` (named `label` to
@@ -1567,6 +1651,7 @@ fn teardown_clone_with(
             Ok(r) => r,
             Err(e) => return problems.push(format!("the clone cannot be opened: {e}")),
         };
+        remove_stale_locks(clone);
         if let Err(e) = auto_commit_clone(&clone_repo, clone, base) {
             problems.push(format!(
                 "its uncommitted changes could not be committed: {e}"
@@ -1637,7 +1722,7 @@ fn teardown_clone_with(
         }
     })();
     if problems.is_empty() {
-        let _ = std::fs::remove_dir_all(clone);
+        remove_clone(clone);
     } else {
         warn!(
             "teardown: clone kept (source={}, clone={}, branch={}): {}",
@@ -1725,7 +1810,7 @@ pub fn save_leftover_clone(
                 ));
             }
             if !results.iter().any(|r| r.kept) {
-                let _ = std::fs::remove_dir_all(clone_dir);
+                remove_clone(clone_dir);
             }
         }
         ProjectLayout::NoGit => {
@@ -2544,6 +2629,10 @@ impl ProjectMount {
     /// that HEAD saved under a new `refs/nanosb/<branch>-moved-<n>`; each
     /// such save is a returned note for the user.
     ///
+    /// The copy of a folder that is no git repository is not deleted: a note
+    /// says where it is. Call it only once the sandbox has stopped: what its
+    /// agent still writes would be lost.
+    ///
     /// One clone that cannot be fully saved (its branch deleted, a failed
     /// fetch) never stops the others: it is kept, and the `Err` lists every
     /// note, the kept clones' paths and reasons included. The mount then
@@ -2558,6 +2647,19 @@ impl ProjectMount {
         let mut results = Vec::new();
 
         match &self.layout {
+            // A copied folder that is no git repository: the copy is the only
+            // place the work is in. Never deleted here.
+            ProjectLayout::SingleRepo { repo_path, .. } if is_same_dir(repo_path, &clone_base) => {
+                self.worktree_base = None;
+                self.created_branches.clear();
+                self.deferred_branch = None;
+                return Ok(vec![format!(
+                    "{} is not a git repository, so the copy the sandbox worked on was kept at {}",
+                    self.source_path.display(),
+                    clone_base.display()
+                )]);
+            }
+
             ProjectLayout::SingleRepo { repo_path, .. } => {
                 let label = self.source_path.file_name().map_or_else(
                     || self.source_path.display().to_string(),
@@ -2579,7 +2681,13 @@ impl ProjectMount {
                         &label,
                     ));
                 } else {
-                    let _ = std::fs::remove_dir_all(&clone_base);
+                    results.push(CloneTeardown {
+                        notes: vec![format!(
+                            "{label}: the clone was kept at {} because no branch is on record for it",
+                            clone_base.display()
+                        )],
+                        kept: true,
+                    });
                 }
             }
 
@@ -2615,7 +2723,7 @@ impl ProjectMount {
                 // to files outside the repositories are not carried back), unless
                 // a sub-clone in it was kept.
                 if !results.iter().any(|r| r.kept) {
-                    let _ = std::fs::remove_dir_all(&clone_base);
+                    remove_clone(&clone_base);
                 }
             }
 
@@ -4472,6 +4580,43 @@ mod tests {
         assert!(err.contains("several repositories"), "{err}");
     }
 
+    /// The copy of a plain folder is the only place its work is in: a
+    /// teardown leaves it and says where.
+    #[test]
+    fn teardown_keeps_the_copy_of_a_folder_without_git() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("notes");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        let mut pm = ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "plain001",
+                &BranchStrategy::Auto,
+            )
+            .unwrap();
+        std::fs::write(clone.join("work.txt"), "w").unwrap();
+        let notes = pm.teardown_with_notes().unwrap();
+        assert!(notes[0].contains(&clone.display().to_string()), "{notes:?}");
+        assert!(clone.join("work.txt").exists() && pm.worktree_base.is_none());
+    }
+
+    /// What a deletion that was cut short left is no clone: it is deleted,
+    /// never saved as one (its missing files would be committed as deletions).
+    #[test]
+    fn a_half_deleted_clone_is_never_listed() {
+        let tmp = TempDir::new().unwrap();
+        let clones = tmp.path().join("clones");
+        for d in ["abc", ".removed-old-1"] {
+            std::fs::create_dir_all(clones.join(d).join(".git")).unwrap();
+        }
+        assert_eq!(clones_in(&clones).unwrap(), [clones.join("abc")]);
+        assert!(!clones.join(".removed-old-1").exists());
+        remove_clone(&clones.join("abc"));
+        assert_eq!(std::fs::read_dir(&clones).unwrap().count(), 0);
+    }
+
     #[test]
     fn test_teardown_no_changes_no_commit() {
         let _home = TestHome::new();
@@ -4955,8 +5100,8 @@ mod tests {
 
         pm.teardown().unwrap();
         assert!(
-            !clone_path.exists(),
-            "clone should be removed after teardown"
+            clone_path.exists(),
+            "the only copy with the sandbox's work stays"
         );
     }
 

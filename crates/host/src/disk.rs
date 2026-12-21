@@ -356,10 +356,10 @@ pub fn gc_clone_candidates(
         return out;
     };
     for project in projects.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-        let Ok(clones) = std::fs::read_dir(&project) else {
+        let Ok(clones) = sandbox::project::clones_in(&project) else {
             continue;
         };
-        for clone in clones.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for clone in clones {
             if !referenced
                 .iter()
                 .any(|r| r.starts_with(&clone) || clone.starts_with(r))

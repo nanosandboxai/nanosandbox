@@ -108,6 +108,28 @@ impl SupervisorClient {
         }
     }
 
+    /// Wait up to `within` until nothing of the sandbox runs any more: its
+    /// supervisor recorded its end, or both it and its VM are gone. Only then
+    /// has its guest written its last byte to the shared folders. A stop or
+    /// kill is acknowledged long before that.
+    pub fn wait_down(&self, within: Duration) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        loop {
+            let down = match self.read_state() {
+                Some(s) if s.state.is_active() => !self.is_running() && !Self::pid_alive(s.pid),
+                // Ended, or never started.
+                _ => !self.is_running(),
+            };
+            if down {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     fn pid_alive(pid: Option<i32>) -> bool {
         let Some(pid) = pid else {
             return false;

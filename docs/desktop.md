@@ -1693,8 +1693,11 @@ stay, as the pane's and the drawer's Recreate confirms say; only Remove (or
 `fresh_rootfs`) drops it. A sandbox whose last start failed because the guest
 found that disk damaged is refused (`stopped::refuse_damaged_disk`): remove it
 and create it again. It checks the
-saved request, credentials and variables first, then kills the sandbox and
-tears its project clone down (uncommitted changes are auto-committed and the
+saved request, credentials and variables first, then kills the sandbox, waits
+until it is down (30 s at most, else the pane and its clone stay; the same for
+a pane's Kill and `/destroy`, `agents::kill_and_teardown`) and tears its
+project clone down (renamed aside first, so an app that quits meanwhile never
+leaves half a clone; the pane names it until it is saved) (uncommitted changes are auto-committed and the
 branch is fetched back to the source repo's `refs/nanosb/<branch>`), waits up
 to 15 s for the old supervisor to exit, and creates it again with the **same
 name**, agent, model, resources, project and branch in the **same pane** (a

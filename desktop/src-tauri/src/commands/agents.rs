@@ -827,6 +827,9 @@ mod tests {
     struct Killer(std::sync::Mutex<Vec<String>>, ApiErrorCode);
 
     impl crate::agents::SandboxKiller for Killer {
+        fn wait_down(&self, _: &str, _: std::time::Duration) -> bool {
+            true
+        }
         fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
             self.0
                 .lock()
