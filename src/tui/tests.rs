@@ -1490,8 +1490,24 @@ async fn a_kill_keeps_the_clone_while_the_sandbox_still_runs() {
     panel.set_supervisor("sbox-1".into());
     app.panels.push(panel);
     app.focused_panel = 0;
-    let (tx, _rx) = mpsc::unbounded_channel();
+    app.panels.push(AgentPanel::new("next"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
     handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+    // Meanwhile it says what it does, and an Enter reaches no other agent.
+    let shown = app.status_message.clone().map(|m| m.0).unwrap_or_default();
+    assert!(shown.contains("Stopping 'claude'"), "{shown}");
+    let next = app.panels[1].panel_id;
+    app.focused_panel = 1;
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    for code in [KeyCode::Char('y'), KeyCode::Enter] {
+        let key = Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        handle_event(&mut app, AppEvent::Terminal(key), &tx).await;
+    }
+    let idx = app.panel_index_by_id(next).unwrap();
+    assert!(app.panels[idx].input.text().is_empty() && app.global_input.text().is_empty());
+    let down = rx.recv().await.unwrap();
+    handle_event(&mut app, down, &tx).await;
+    assert!(app.killing.is_none() && app.panels.len() == 2);
     assert!(app.panels[0].project_mount.is_some());
     assert!(clone.path().join("work").exists());
     let said = &app.system_messages.last().unwrap().content;

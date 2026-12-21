@@ -525,6 +525,10 @@ pub struct App {
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
+    /// A panel whose sandbox is being killed, and what to say once it is
+    /// gone. Keys are dropped meanwhile: the next panel takes the focus then,
+    /// and an Enter meant for this one must not confirm something there.
+    pub killing: Option<(u64, String)>,
     /// Whether the MCP sidebar is visible.
     pub show_mcp_sidebar: bool,
     /// Whether the sandbox sidebar is visible.
@@ -693,6 +697,7 @@ impl App {
             next_panel_id: 1,
             focused_panel: 0,
             should_quit: false,
+            killing: None,
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
             zoomed: false,

@@ -15,6 +15,13 @@ pub enum AppEvent {
     Terminal(CrosstermEvent),
     /// Periodic tick for UI refresh.
     Tick,
+    /// A kill of a panel's sandbox is over: it stopped, or why it did not.
+    PanelDown {
+        /// Stable panel id (never changes when other panels are removed).
+        panel_id: u64,
+        /// `Err`: it still runs.
+        down: Result<(), String>,
+    },
     /// Sandbox creation started for a panel: index and status message.
     SandboxCreating {
         /// Stable panel id (never changes when other panels are removed).

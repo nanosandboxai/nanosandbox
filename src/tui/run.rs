@@ -827,7 +827,20 @@ async fn handle_event_inner(
     // burst of output still costs one frame: the main loop (`drive`) drains
     // all queued events before drawing and paces frames with `FramePacer`.
     app.needs_render = true;
+    if app.killing.is_some() {
+        // It says so for as long as it takes.
+        if let Some((_, ticks)) = app.status_message.as_mut() {
+            *ticks = (*ticks).max(2);
+        }
+    }
     match event {
+        AppEvent::PanelDown { panel_id, down } => finish_kill(app, panel_id, down),
+        // Typed while a panel is being killed: dropped (Ctrl+C still quits).
+        AppEvent::Terminal(CrosstermEvent::Key(key))
+            if app.killing.is_some()
+                && !(key.code == KeyCode::Char('c')
+                    && key.modifiers.contains(KeyModifiers::CONTROL)) => {}
+        AppEvent::Terminal(CrosstermEvent::Paste(_)) if app.killing.is_some() => {}
         AppEvent::Terminal(crossterm_event) => {
             match crossterm_event {
                 CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => {
@@ -1241,31 +1254,16 @@ async fn handle_event_inner(
                 });
 
                 if !alive || attempts_exhausted {
-                    let killed = kill_panel_at(app, panel_idx);
-                    if let Some(Err(why)) = &killed {
-                        app.set_status_message(why.clone());
-                    }
-                    if let Some(Ok((name, sandbox_arc, supervisor_name, note))) = killed {
-                        if let Some(sb) = sandbox_arc {
-                            spawn_sandbox_destroy(sb);
-                        }
-                        if let Some(sname) = supervisor_name {
-                            spawn_supervisor_stop(sname);
-                        }
-                        let msg = if !alive {
-                            format!("'{}' disconnected: {}", name, error)
-                        } else {
-                            format!(
-                                "'{}' dropped after {} reconnect attempts: {}",
-                                name, MAX_RECONNECT_ATTEMPTS, error
-                            )
-                        };
-                        let msg = match note {
-                            Some(note) => format!("{} \u{2014} {}", msg, note.replace('\n', "; ")),
-                            None => msg,
-                        };
-                        app.set_status_message(msg);
-                    }
+                    let name = app.panels[panel_idx].agent_name.clone();
+                    let msg = if !alive {
+                        format!("'{}' disconnected: {}", name, error)
+                    } else {
+                        format!(
+                            "'{}' dropped after {} reconnect attempts: {}",
+                            name, MAX_RECONNECT_ATTEMPTS, error
+                        )
+                    };
+                    start_kill(app, panel_idx, msg, tx);
                 } else {
                     // Transient read failure with a healthy sandbox behind it:
                     // keep the panel and reconnect after a short delay. The
@@ -1565,7 +1563,7 @@ pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
     }
 }
 
-/// What [`kill_panel_at`] returns: the agent name, the sandbox Arc for
+/// What [`remove_panel_at`] returns: the agent name, the sandbox Arc for
 /// background destruction, the supervisor name, and the teardown's note.
 type KilledPanel = (
     String,
@@ -1595,27 +1593,90 @@ pub(crate) fn kill_and_wait(name: &str, within: std::time::Duration) -> Result<(
     Err(format!("'{name}' is still stopping{why}"))
 }
 
-/// Kill a panel's sandbox, wait until it stopped, teardown its project mount,
-/// and remove it from the panel list. `Some(Err)`: it did not stop in time, so
-/// the panel and its clone were kept.
-fn kill_panel_at(app: &mut App, idx: usize) -> Option<Result<KilledPanel, String>> {
-    if idx >= app.panels.len() {
-        return None;
-    }
-
-    let panel = &mut app.panels[idx];
-    if let (Some(pm), Some(name)) = (&panel.project_mount, panel.supervisor_name()) {
-        if let Err(why) = kill_and_wait(name, DOWN_WAIT) {
-            let clone = pm
-                .worktree_base
-                .as_ref()
-                .map(|c| format!(" ({})", c.display()))
-                .unwrap_or_default();
-            return Some(Err(format!(
-                "{why}, so its project work was not saved yet. The panel and its clone{clone} were kept. Try again in a moment."
-            )));
+/// Kill panel `idx`'s sandbox; `said` is the message once it is gone. One with
+/// project work is waited for in the background (its agent writes to the clone
+/// until it is down) and finished by [`finish_kill`]; meanwhile the panel says
+/// so. `None`: there is no such panel, or one is being killed already.
+fn start_kill(
+    app: &mut App,
+    idx: usize,
+    said: String,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) -> Option<()> {
+    let panel = app.panels.get_mut(idx).filter(|_| app.killing.is_none())?;
+    let id = panel.panel_id;
+    let waits = panel.project_mount.is_some();
+    match panel
+        .supervisor_name()
+        .map(str::to_string)
+        .filter(|_| waits)
+    {
+        None => {
+            app.killing = Some((id, said));
+            finish_kill(app, id, Ok(()));
+        }
+        Some(name) => {
+            let what = format!("Stopping '{}' to save its project work", panel.agent_name);
+            app.killing = Some((id, said));
+            app.set_status_message(what);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let down = kill_and_wait(&name, DOWN_WAIT);
+                let _ = tx.send(AppEvent::PanelDown { panel_id: id, down });
+            });
         }
     }
+    Some(())
+}
+
+/// The sandbox of the panel being killed is down: save its project work and
+/// remove the panel. `Err`: it is not, so both stay.
+fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
+    let Some((_, said)) = app.killing.take_if(|(id, _)| *id == panel_id) else {
+        return;
+    };
+    let Some(idx) = app.panel_index_by_id(panel_id) else {
+        return;
+    };
+    let content = match down {
+        Err(why) => {
+            let clone = app.panels[idx]
+                .project_mount
+                .as_ref()
+                .and_then(|pm| pm.worktree_base.as_ref())
+                .map(|c| format!(" ({})", c.display()))
+                .unwrap_or_default();
+            format!(
+                "{why}, so its project work was not saved yet. The panel and its clone{clone} were kept. Try again in a moment."
+            )
+        }
+        Ok(()) => {
+            let Some((_, sandbox_arc, supervisor_name, note)) = remove_panel_at(app, idx) else {
+                return;
+            };
+            if let Some(sb) = sandbox_arc {
+                spawn_sandbox_destroy(sb);
+            }
+            if let Some(name) = supervisor_name {
+                spawn_supervisor_stop(name);
+            }
+            match note {
+                Some(note) => format!("{said}\n{note}"),
+                None => said,
+            }
+        }
+    };
+    app.set_status_message(content.lines().next().unwrap_or_default().to_string());
+    app.set_system_message(ChatMessage {
+        role: MessageRole::System,
+        content,
+    });
+}
+
+/// Teardown a panel's project mount (its sandbox is down) and remove it from
+/// the panel list.
+fn remove_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
+    let panel = app.panels.get_mut(idx)?;
     // Teardown project mount.
     let note = panel
         .project_mount
@@ -1647,7 +1708,7 @@ fn kill_panel_at(app: &mut App, idx: usize) -> Option<Result<KilledPanel, String
         }
     }
 
-    Some(Ok((agent_name, sandbox_arc, supervisor_name, note)))
+    Some((agent_name, sandbox_arc, supervisor_name, note))
 }
 
 /// Spawn a background task to destroy a sandbox.
@@ -2954,30 +3015,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 }
             };
 
-            let killed = kill_panel_at(app, idx);
-            if let Some(Err(why)) = &killed {
-                app.set_system_message(ChatMessage {
-                    role: MessageRole::System,
-                    content: why.clone(),
-                });
-            }
-            if let Some(Ok((agent_name, sandbox_arc, supervisor_name, note))) = killed {
-                if let Some(sb) = sandbox_arc {
-                    spawn_sandbox_destroy(sb);
-                }
-                if let Some(name) = supervisor_name {
-                    spawn_supervisor_stop(name);
-                }
-
-                let mut content = format!("Killed '{}'.", agent_name);
-                if let Some(note) = note {
-                    content.push('\n');
-                    content.push_str(&note);
-                }
-                app.set_system_message(ChatMessage {
-                    role: MessageRole::System,
-                    content,
-                });
+            let said = format!("Killed '{}'.", app.panels[idx].agent_name);
+            if start_kill(app, idx, said, tx).is_none() {
+                app.set_status_message("Another sandbox is being stopped. Try again in a moment.");
             }
         }
         Command::McpList => {
