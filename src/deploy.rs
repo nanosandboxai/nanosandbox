@@ -167,6 +167,57 @@ fn sandbox_resources(config_json: &str) -> (u64, u32) {
 }
 
 /// Poll until the supervisor reports `Running`, `Error`, or the timeout elapses.
+/// Why the supervisor failed to start: its last `ERROR` line in
+/// `logs/supervisor.log` (escape sequences and the log prefix removed), or a
+/// pointer to the log when there is none.
+pub fn startup_error(sandbox_dir: &std::path::Path) -> String {
+    const TAIL: u64 = 64 * 1024;
+    let path = sandbox_dir.join("logs").join("supervisor.log");
+    let fallback = format!("see {}", path.display());
+    let Ok(bytes) = std::fs::read(&path) else {
+        return fallback;
+    };
+    let start = bytes.len().saturating_sub(TAIL as usize);
+    let text = String::from_utf8_lossy(&bytes[start..]);
+    let Some(line) = text
+        .lines()
+        .rev()
+        .find(|l| strip_ansi(l).contains(" ERROR "))
+    else {
+        return fallback;
+    };
+    let line = strip_ansi(line);
+    // `<time> ERROR <target>: <message>`
+    let after = line.split_once(" ERROR ").map_or(line.as_str(), |(_, m)| m);
+    let msg = after.split_once(": ").map_or(after, |(_, m)| m).trim();
+    let msg: String = msg.chars().filter(|c| !c.is_control()).take(500).collect();
+    if msg.is_empty() {
+        fallback
+    } else {
+        format!("{msg} (details in {})", path.display())
+    }
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for d in chars.by_ref() {
+                    if d.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub async fn wait_supervisor_running(
     client: &SupervisorClient,
     timeout_secs: u64,
@@ -177,7 +228,10 @@ pub async fn wait_supervisor_running(
             match state.state {
                 crate::supervisor::SandboxState::Running => return Ok(()),
                 crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                    anyhow::bail!(
+                        "sandbox failed to start: {}",
+                        startup_error(client.sandbox_dir())
+                    )
                 }
                 _ => {}
             }
@@ -645,7 +699,10 @@ pub fn restart_sandbox(
             match state.state {
                 crate::supervisor::SandboxState::Running => return Ok(()),
                 crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                    anyhow::bail!(
+                        "sandbox failed to start: {}",
+                        startup_error(client.sandbox_dir())
+                    )
                 }
                 _ => {}
             }
@@ -659,6 +716,29 @@ pub fn restart_sandbox(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn startup_error_reports_the_last_supervisor_error() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(startup_error(d.path()).starts_with("see "));
+        std::fs::create_dir_all(d.path().join("logs")).unwrap();
+        std::fs::write(
+            d.path().join("logs/supervisor.log"),
+            "2026-12-21T10:00:00Z  INFO nanosb_cli::supervisor: booting\n\
+             \u{1b}[2m2026-12-21T10:00:01Z\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m \u{1b}[2mnanosb_cli::supervisor\u{1b}[0m: \
+             Failed to start activity monitoring: host monitor policy requires activity monitoring; \
+             the sandbox may not disable it\n",
+        )
+        .unwrap();
+        let msg = startup_error(d.path());
+        assert!(
+            msg.starts_with("Failed to start activity monitoring: host monitor policy requires activity monitoring"),
+            "{msg}"
+        );
+        assert!(!msg.contains('\u{1b}'));
+        assert!(msg.contains("supervisor.log"));
+    }
+
     use super::*;
 
     #[test]
