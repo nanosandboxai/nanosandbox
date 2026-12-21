@@ -286,6 +286,42 @@ only:
 - No new CLI flag. `nanosb activity status` (or the existing status output)
   shows which layers ran.
 
+## 6A. Windows: network and file taps (user decision 2026-12-21)
+
+Today the Windows `krun.dll` is built in `nanosanbox-win`
+(`deps/build-libkrun.ps1`) from **upstream** libkrun at a pinned commit plus
+six patches in `deps/libkrun-patches/`. None of the fork's monitoring
+commits (`be8be873` network tap, `45d236e3` `KRUN_MONITOR` relay hook,
+`4fb8691a` root-owned user file, `318bec16` file tap) reach Windows, so a
+Windows sandbox has no network layer, no file layer and no way to start the
+kernel sensor. The user chose to build the Windows taps rather than default
+those layers off on Windows.
+
+- **Windows builds from the fork.** A new fork branch `nanosandbox-windows`
+  = the `nanosandbox` branch + the six Windows patches as commits (moved
+  out of `nanosanbox-win`; AGENTS.md: libkrun changes live in the fork).
+  `build-libkrun.ps1` points at the fork and that branch's pinned commit
+  with `-NoPatches`; `deps/libkrun-patches/` is removed. Whether the two
+  branches can later merge into one is left to the builder.
+- **Transport.** The Unix taps write datagrams to a `socketpair(AF_UNIX,
+  SOCK_DGRAM)` fd. Windows has no `AF_UNIX` datagram sockets, and a Winsock
+  `SOCKET` does not fit the `c_int` fd argument. New fork entry points
+  `krun_set_net_audit_socket(ctx, u64)` and `krun_set_fs_audit_socket(ctx,
+  u64)` (Windows only) take a **connected loopback UDP socket** created by
+  the supervisor; the datagram format (KNA1 / KFA1) is unchanged, so the
+  host decoders are reused as they are. A connected UDP socket only accepts
+  datagrams from its peer address, whose port the supervisor owns.
+- **Host side.** `NetCollector` and `FsCollector` get a Windows receive
+  path (the same parsers); `nanosb-win-vmm` gains the attach calls; the
+  `cfg(unix)` gates on the taps become `cfg(any(unix, windows))`.
+- **Kernel sensor on Windows** needs the `KRUN_MONITOR` hook, which comes
+  with the fork switch, plus the eBPF firmware overlay in the Windows
+  `libkrunfw` build (§4.5).
+- **Verification:** the network-tap and file-tap live checks, ported to the
+  Windows test VM (normal user), must PASS, next to the sensor checks in §7.
+- **Outward steps** (pushing the fork branch, the `nanosanbox-win` PR, the
+  `nanosb-win-vmm` pin bump here) need the user's go-ahead when reached.
+
 ## 6. What is removed
 
 - Guest: `audit_rules.rs`, the audit-netlink code in `monitor.rs`, the

@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Definition of done (AGENTS.md): every item PASS on the target platform; anything else is `OPEN` with the failure and root cause. Never narrow a test to pass.
-- PASS platforms: Linux/KVM x86_64 (CI `monitoring-linux.yml`), macOS aarch64 (this Mac), Windows (test VM, normal user). SEV, TDX, riscv64 firmware: build + `--built` check only.
+- PASS platforms: Linux/KVM x86_64 (CI `monitoring-linux.yml`), macOS aarch64 (this Mac), Windows (test VM, normal user). Windows has all six layers, including the network and file taps (design §6A; user decision 2026-12-21). SEV, TDX, riscv64 firmware: build + `--built` check only.
 - Budgets: realistic-workload overhead ≤ 5 %, exec-throughput loss ≤ 3 %, on all three PASS platforms.
 - Full parity: every syscall in audit rule set v1 (`guest/crates/exec-agent/src/audit_rules.rs` at plan start) recorded, failures included, with `success` and `exit`. A hook that alone breaks the budget goes to the user; never drop it silently.
 - Event kinds and field names unchanged (`proc.exec`, `proc.exit`, `proc.connect`, `proc.priv`, `proc.tamper`, `fs.local.write|unlink|rename`, `sensor.*`); log format and hash chain unchanged.
@@ -203,13 +203,19 @@
 - [ ] **Step 2:** Every step PASS, including overhead and throughput gates. Fix and re-run until it does.
 - [ ] **Step 3:** Commit any fixes as `fix(monitor): …` / `ci: …`.
 
-### Task 10: Windows
+### Task 10: Windows — fork build, network and file taps, kernel sensor
 
-**Files:** In `nanosandboxai/nanosanbox-win`: copy the three overlay scripts into `deps/libkrunfw/`, add `pahole` to `build-dll.sh`'s toolchain, ship `libkrunfw.activity-ebpf` in the deps zip; in this repo nothing Windows-specific beyond what Tasks 3–7 already did.
+Spec: design §6A. Everything in `nanosanbox-win` and on the fork needs the user's go-ahead before it is pushed (both repos' AGENTS.md); ask once, with the list of branches and PRs, when this task starts.
 
-- [ ] **Step 1:** Branch and PR in `nanosanbox-win` (separate repository; link it from PR #394). Building and pushing there needs the user's OK for the PR.
-- [ ] **Step 2:** On the Windows test VM as the normal user (`windows-vm-testing` skill): `--built` check passes on the 7.3 kernel; the CO-RE object loads; `proc-e2e`, `parity-e2e`, `ksensor-tamper-e2e`, `layers-e2e`, overhead and throughput gates PASS.
-- [ ] **Step 3:** Record results in the report (Task 11).
+**10a. Fork branch `nanosandbox-windows`.** Clone the fork (scratchpad), branch from `nanosandbox` (`318bec16`), apply the six patches from `nanosanbox-win/deps/libkrun-patches/` as commits (resolve conflicts against the fork commits, keeping both sides). Build `krun.dll` on the Windows test VM with `build-libkrun.ps1 -Repo <fork> -Commit <sha> -NoPatches` → boots, exec works (existing Windows smoke checks PASS).
+
+**10b. Windows tap entry points (fork feature branch off `nanosandbox-windows`).** `krun_set_net_audit_socket(ctx_id: u32, socket: u64) -> i32` and `krun_set_fs_audit_socket(ctx_id: u32, socket: u64) -> i32`, `cfg(windows)`, sending the same KNA1/KFA1 datagrams with `send()` on the given connected socket; drop-on-full semantics identical to Unix (never block the device thread). Unit tests in the fork for the Windows send path where they can run; build on the VM.
+
+**10c. `nanosanbox-win`.** `build-libkrun.ps1` default source → fork + pinned commit + `-NoPatches`; remove `deps/libkrun-patches/`; copy the eBPF overlay scripts (Task 3) into `deps/libkrunfw/`, add `pahole`; `nanosb-win-vmm` exposes `set_net_audit_socket` / `set_fs_audit_socket`. Its own tests and the VM boot checks PASS.
+
+**10d. This repo.** `runtime/crates/libkrun-sys` (Windows decls) and the Windows driver attach the taps; `src/supervisor/activity.rs` `NetCollector` / `FsCollector` Windows receive path: create a connected loopback UDP pair, hand one end to the runtime, receive on the other with the existing decoders; gates become `cfg(any(unix, windows))`. Bump the `nanosb-win-*` git rev. Tests: `windows_tap_socket_pair_carries_a_kna1_datagram` and `..._kfa1_...` (run on Windows CI/VM), and the Unix tests unchanged.
+
+**10e. Verification on the Windows test VM as the normal user** (`windows-vm-testing` skill): Windows ports of `net-tap-e2e` and `fs-e2e`; `--built` check on the 7.3 kernel; the CO-RE sensor object loads; `proc-e2e`, `parity-e2e`, `ksensor-tamper-e2e`, `layers-e2e`, overhead and throughput gates PASS. Record results for the report (Task 11).
 
 ### Task 11: Docs, web docs, report
 
