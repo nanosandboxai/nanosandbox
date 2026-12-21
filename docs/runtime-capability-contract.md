@@ -345,13 +345,18 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   Docker's `daemon.json`) is written before the mounts. A file mounted over one
   of them is used as it is and never written. So a `daemon.json` of the user's
   replaces the pinned Docker storage settings (`data-root`, storage driver) too.
+- **A start with a workload command.** The guest agent answers only once the
+  workload's program was executed, so a sandbox that is `running` really runs it.
+  A program that cannot be executed is a failed start (or restart), and the
+  reason names it, however late its VM ends.
 - **A workload that ends at once.** It may be over before the guest agent was
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
   root that could not be set up, a program that does not exist (126, 127). On a
   disk root the guest reports that the workload ran. A directory root gives no
-  such sign, so there only exit code 0 counts.
+  such sign, so there only exit code 0 counts, and its agent may answer before
+  a program that does not exist has ended the VM.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

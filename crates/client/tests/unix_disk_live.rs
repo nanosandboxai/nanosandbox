@@ -748,7 +748,21 @@ fn a_short_workload_is_a_finished_sandbox() {
     let e = client
         .create_with(b("none", "/no/such/program", &[]))
         .expect_err("a program that does not exist");
-    assert!(e.to_string().contains("127"), "{e}");
+    let why = "\"/no/such/program\" was not found in the sandbox";
+    assert!(e.to_string().contains(why), "{e}");
+    // One that is gone when the sandbox restarts, also in place.
+    let sb = client
+        .create_with(b("gone", "/bin/busybox", &["sleep", "3600"]))
+        .expect("create");
+    let (c, _, err) = sh(
+        &sb,
+        "cp /bin/busybox /root/; rm /bin/busybox; /root/busybox sync",
+    );
+    assert_eq!(c, 0, "{err}");
+    let e = sb.restart().expect_err("its program is gone");
+    let why = "\"/bin/busybox\" was not found in the sandbox";
+    assert!(e.to_string().contains(why), "{e}");
+    sb.remove(true).unwrap();
 }
 
 /// What a disk-mode boot does for the workload user's home and for shares a

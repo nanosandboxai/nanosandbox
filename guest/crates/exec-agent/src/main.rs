@@ -535,16 +535,22 @@ fn run(port: u32) -> Result<(), String> {
     let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;
     start_docker(apply_startup_config(&tree).docker);
-    serve_forever(port)
+    serve_forever(port, || true)
 }
 
-/// Serve the exec channel on vsock `port` until the process ends.
+/// Serve the exec channel on vsock `port` until the process ends. The host takes
+/// the first answer as "the sandbox runs", so nothing is answered until
+/// `may_answer` returns, and nothing at all if it says no. A host that connects
+/// meanwhile waits in the backlog.
 #[cfg(target_os = "linux")]
-fn serve_forever(port: u32) -> Result<(), String> {
+fn serve_forever(port: u32, may_answer: impl FnOnce() -> bool) -> Result<(), String> {
     diag(&format!("exec-agent: listening on vsock port {}", port));
     // The guest SERVES a vsock listener and the host connects in (libkrun's
     // `listen=true` acceptor bridges the host's unix socket to us).
     let listener = vsock::VsockListener::bind(port)?;
+    if !may_answer() {
+        return Err("the workload does not run: the exec channel is not served".into());
+    }
     std::thread::Builder::new()
         .name("session-reaper".into())
         .spawn(|| loop {

@@ -81,7 +81,14 @@ pub fn tail() -> Vec<String> {
 /// Why the boot failed when the VM exited before its guest exec agent
 /// answered: that, the exit code when known, and the VM's last
 /// [`QUOTED`] lines.
-pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
+/// `command` is the workload's program: its boot ends with a shell's codes when
+/// that cannot be executed.
+pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> String {
+    match (exit_code, command) {
+        (Some(127), Some(c)) => return format!("{c:?} was not found in the sandbox (code 127)"),
+        (Some(126), Some(c)) => return format!("{c:?} cannot be run in the sandbox (code 126)"),
+        _ => {}
+    }
     let mut reason = match exit_code {
         Some(code) => format!("the VM exited (code {code}) before its guest agent answered"),
         None => "the VM exited before its guest agent answered".to_string(),
@@ -153,12 +160,21 @@ mod tests {
         .map(String::from)
         .to_vec();
         assert_eq!(
-            exit_reason(&lines, Some(1)),
+            exit_reason(&lines, Some(1), Some("sh")),
             "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2"
         );
         assert_eq!(
-            exit_reason(&[], None),
+            exit_reason(&[], None, None),
             "the VM exited before its guest agent answered"
+        );
+        // The program itself is the reason, not what the VM logged last.
+        assert_eq!(
+            exit_reason(&lines, Some(127), Some("/no/such")),
+            "\"/no/such\" was not found in the sandbox (code 127)"
+        );
+        assert_eq!(
+            exit_reason(&lines, Some(126), Some("/tmp")),
+            "\"/tmp\" cannot be run in the sandbox (code 126)"
         );
     }
 
