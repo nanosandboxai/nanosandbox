@@ -350,7 +350,8 @@ pub fn desktop_clones(home: &Path) -> Result<std::collections::HashSet<PathBuf>,
 
 /// The clones `nanosb gc` may collect under `clones_root`
 /// (`<clones_root>/<project hash>/<id>`): every clone dir no `referenced`
-/// path (a saved session's or a desktop pane's clone) is inside or above.
+/// path (a saved session's or a desktop pane's clone) is inside or above,
+/// without those the user chose to keep ([`sandbox::project::keep_clone`]).
 pub fn gc_clone_candidates(
     clones_root: &Path,
     referenced: &std::collections::HashSet<PathBuf>,
@@ -364,6 +365,9 @@ pub fn gc_clone_candidates(
             continue;
         };
         for clone in clones {
+            if sandbox::project::is_kept_clone(&clone) {
+                continue;
+            }
             if !referenced
                 .iter()
                 .any(|r| r.starts_with(&clone) || clone.starts_with(r))

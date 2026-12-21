@@ -497,7 +497,7 @@ depend on the runtime crate.
   `resume` is always enough. `paused` is read from the VM process itself (stopped by a signal, or every thread
   suspended on Windows), not remembered. `snapshotting` is `true` while a
   snapshot of the running sandbox is being taken (`paused` is
-  then left out), `held` while its VM is suspended for the copy,, and `pause`, `resume` and another
+  then left out), `held` while its VM is suspended for the copy, and `pause`, `resume` and another
   `snapshot_create` answer `invalid_state`; `stop`, `kill` and `restart` go
   ahead, and the snapshot fails. `config_hash` is the SHA-256
   of the sandbox's effective runtime config (boot env merged back into `env`,

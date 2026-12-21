@@ -165,13 +165,40 @@ pub fn try_lock_exclusive(path: &Path) -> io::Result<Option<std::fs::File>> {
     }
 }
 
+/// What to tell the user when `path` can't be locked because of `e`: on a
+/// file system without file locks (some network and shared drives) nothing
+/// here can work.
+pub fn no_lock(path: &Path, e: &io::Error) -> String {
+    let none = e.kind() == io::ErrorKind::Unsupported;
+    #[cfg(unix)]
+    let none = none
+        || e.raw_os_error().is_some_and(|c| {
+            [libc::ENOLCK, libc::ENOTSUP, libc::ENOSYS, libc::EINVAL].contains(&c)
+        });
+    if none {
+        return format!(
+            "the file system of {} has no file locks ({e}). Put NANOSB_HOME on a local disk",
+            path.display()
+        );
+    }
+    format!("{} could not be locked: {e}", path.display())
+}
+
 /// Whether someone holds the exclusive lock on `path` ([`lock_exclusive`],
-/// [`try_lock_exclusive`]) now. The file is not created.
-pub fn is_locked(path: &Path) -> bool {
-    let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) else {
-        return false;
+/// [`try_lock_exclusive`]) now. The file is not created: one that is missing
+/// is not locked. `Err`: it can't be told (no permission, or a file system
+/// without locks).
+pub fn is_locked(path: &Path) -> io::Result<bool> {
+    let f = match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
-    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+    match f.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// Restrict a file or directory to the current user (0600 / 0700 on Unix;
@@ -709,7 +736,7 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert!(try_lock_exclusive(&path).unwrap().is_none(), "held");
-        assert!(is_locked(&path) && !is_locked(&dir.path().join("none")));
+        assert!(is_locked(&path).unwrap() && !is_locked(&dir.path().join("none")).unwrap());
         // A shared lock waits for the exclusive holder.
         let (tx, rx) = std::sync::mpsc::channel();
         let p2 = path.clone();

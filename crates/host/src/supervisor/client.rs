@@ -50,7 +50,9 @@ pub struct SupervisorClient {
 }
 
 /// Whether the supervisor process `state` names still runs. Not one that
-/// ended and is not reaped yet, nor a later process with its pid.
+/// ended and is not reaped yet, nor a later process with its pid (known by its
+/// creation stamp, or, where an older state has none, by being younger than
+/// the run and another program).
 fn supervisor_alive(state: &SupervisorState) -> bool {
     use nanosb_platform::process::ProcessHandle;
     let Some(pid) = state.supervisor_pid.filter(|p| *p > 0) else {
@@ -59,7 +61,17 @@ fn supervisor_alive(state: &SupervisorState) -> bool {
     match ProcessHandle::open(pid) {
         Ok(p) => match (state.supervisor_created, p.creation_stamp()) {
             (Some(recorded), Ok(stamp)) => recorded == stamp,
-            _ => true,
+            _ => {
+                let started = chrono::DateTime::parse_from_rfc3339(&state.started_at)
+                    .map(std::time::SystemTime::from);
+                // A supervisor computes `started_at` after it was created, but
+                // the clock may have been set back since: alone it proves nothing.
+                let younger = match (started, p.creation_time()) {
+                    (Ok(started), Ok(created)) => created > started + Duration::from_secs(1),
+                    _ => false,
+                };
+                !younger || super::vm::may_be_ours(pid)
+            }
         },
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }

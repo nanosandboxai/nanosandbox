@@ -271,7 +271,7 @@ fn now_ms() -> u64 {
 /// In a snapshot's folder until it is complete: the sandbox it is of.
 const PARTIAL_FILE: &str = ".partial";
 
-use nanosb_host::supervisor::disk_swap::ASIDE as DAMAGED;
+use nanosb_host::supervisor::disk_swap::is_aside;
 use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
 
 /// The file in a sandbox's folder that is locked while a snapshot of it is
@@ -308,7 +308,8 @@ pub fn hold(dir: &Path) -> Result<Hold, SnapshotError> {
 
 /// Whether a snapshot of the sandbox in `dir` is being taken.
 pub fn being_taken(dir: &Path) -> bool {
-    nanosb_platform::sys::is_locked(&dir.join(HOLD_FILE))
+    // One that can't be locked could not be taken either.
+    nanosb_platform::sys::is_locked(&dir.join(HOLD_FILE)).unwrap_or(false)
 }
 
 /// What must not change while a sandbox's disks are copied.
@@ -486,7 +487,7 @@ fn copy_tree(
         if name == "agent"
             || name == HOLD_FILE
             || name == VM_LOCK
-            || name == DAMAGED
+            || is_aside(&name.to_string_lossy())
             || ENDPOINT_FILES.iter().any(|e| name == *e)
         {
             continue;

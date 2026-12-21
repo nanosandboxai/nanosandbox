@@ -3,7 +3,7 @@
 //! What says that it is damaged is the guest's output, and such a disk can
 //! often be repaired. So it is set aside, not deleted, until the sandbox runs
 //! on its new disk ([`Swap::done`]); if that start fails or is refused it is
-//! put back ([`Swap::undo`]). At most one is kept per sandbox, in its folder:
+//! put back ([`Swap::undo`]). It is kept in the sandbox's folder:
 //! `/disk` counts it and removing the sandbox removes it.
 
 use std::io;
@@ -16,13 +16,15 @@ use super::disk_damaged;
 /// The sandbox's writable disk (`runtime::disk_image`).
 const DISK: &str = "rw.ext4";
 
-/// Where a damaged one is kept meanwhile.
+/// Where a damaged one is kept meanwhile (see [`is_aside`]).
 pub const ASIDE: &str = "rw-damaged.ext4";
 
 /// A damaged disk set aside. Dropped without [`Swap::done`], it is put back.
 #[derive(Debug)]
 pub struct Swap {
     dir: PathBuf,
+    /// Where the damaged disk is. `None`: there was none any more.
+    kept: Option<PathBuf>,
     /// `state.json` as it was: it says that the disk is damaged.
     state: Vec<u8>,
     over: bool,
@@ -32,14 +34,12 @@ pub struct Swap {
 /// ([`disk_damaged`]) and nothing runs on it: the next start makes a new one.
 /// Everything else in `dir` (`state/`: conversations, sign-ins) stays.
 /// `None`: the disk is not damaged, nothing was changed.
+///
+/// A swap that was cut short (the app or the computer stopped) may have left
+/// an [`ASIDE`]. Where the sandbox has no other disk that is still its
+/// damaged one, and is taken over. Beside another disk it is kept, and this
+/// one goes to the next free name: neither is ever deleted unseen.
 pub fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
-    let aside = dir.join(ASIDE);
-    if aside.exists() {
-        return Err(io::Error::other(format!(
-            "an earlier damaged disk of this sandbox is still kept at {}. Move it away or delete it first",
-            aside.display()
-        )));
-    }
     if !disk_damaged(dir) {
         return Ok(None);
     }
@@ -47,27 +47,59 @@ pub fn set_aside(dir: &Path) -> io::Result<Option<Swap>> {
         return Err(io::Error::other("the sandbox still runs"));
     }
     let state = std::fs::read(dir.join("state.json"))?;
-    std::fs::rename(dir.join(DISK), &aside)?;
+    let kept = if dir.join(DISK).exists() {
+        let aside = (1..)
+            .map(|n| dir.join(aside_name(n)))
+            .find(|p| std::fs::symlink_metadata(p).is_err())
+            .unwrap_or_else(|| dir.join(ASIDE));
+        std::fs::rename(dir.join(DISK), &aside)?;
+        Some(aside)
+    } else {
+        // The latest one that was set aside.
+        (1..)
+            .map(|n| dir.join(aside_name(n)))
+            .take_while(|p| p.exists())
+            .last()
+    };
     Ok(Some(Swap {
         dir: dir.to_path_buf(),
+        kept,
         state,
         over: false,
     }))
 }
 
+/// `rw-damaged.ext4`, `rw-damaged-2.ext4`, …
+fn aside_name(n: u32) -> String {
+    match n {
+        1 => ASIDE.to_string(),
+        n => format!("rw-damaged-{n}.ext4"),
+    }
+}
+
+/// Whether `file` is the name of a disk [`set_aside`] put aside.
+pub fn is_aside(file: &str) -> bool {
+    file == ASIDE
+        || file
+            .strip_prefix("rw-damaged-")
+            .and_then(|f| f.strip_suffix(".ext4"))
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 impl Swap {
     /// Where the damaged disk is until the swap is over.
-    pub fn kept_at(&self) -> PathBuf {
-        self.dir.join(ASIDE)
+    pub fn kept_at(&self) -> Option<&Path> {
+        self.kept.as_deref()
     }
 
     /// The sandbox runs on its new disk: the damaged one is deleted.
     pub fn done(mut self) {
         self.over = true;
-        if let Err(e) = std::fs::remove_file(self.kept_at()) {
+        let Some(kept) = &self.kept else { return };
+        if let Err(e) = std::fs::remove_file(kept) {
             eprintln!(
                 "nanosb: could not delete the damaged disk {}: {e}",
-                self.kept_at().display()
+                kept.display()
             );
         }
     }
@@ -81,10 +113,13 @@ impl Swap {
     }
 
     fn put_back(&self) -> Result<(), String> {
+        let Some(disk) = &self.kept else {
+            return Ok(());
+        };
         let kept = |why: String| {
             Err(format!(
                 "the damaged disk was not put back ({why}); it is kept at {}",
-                self.kept_at().display()
+                disk.display()
             ))
         };
         let client = SupervisorClient::at(self.dir.clone());
@@ -95,7 +130,7 @@ impl Swap {
             return kept("the sandbox runs".into());
         }
         // Over the new, empty one.
-        if let Err(e) = std::fs::rename(self.kept_at(), self.dir.join(DISK)) {
+        if let Err(e) = std::fs::rename(disk, self.dir.join(DISK)) {
             return kept(e.to_string());
         }
         let tmp = self.dir.join("state.json.swap.tmp");
@@ -150,8 +185,7 @@ mod tests {
             std::fs::write(d.join(DISK), "new").unwrap();
         };
         let swap = set_aside(d).unwrap().unwrap();
-        assert!(!d.join(DISK).exists() && swap.kept_at().exists());
-        assert!(set_aside(d).is_err(), "one is kept at a time");
+        assert!(!d.join(DISK).exists() && swap.kept_at().unwrap().exists());
         new_disk();
         swap.undo().unwrap();
         assert!(disk(d) == "old" && disk_damaged(d) && !d.join(ASIDE).exists());
@@ -164,6 +198,43 @@ mod tests {
         swap.done();
         assert!(disk(d) == "new" && !d.join(ASIDE).exists());
         assert!(d.join("state/talk").exists());
+    }
+
+    /// A swap that was cut short is no dead end, whether the new disk was not
+    /// made yet or its first start was under way.
+    #[test]
+    fn a_swap_that_was_cut_short_can_be_done_again() {
+        // After the rename: the disk is only in the kept file.
+        let dir = damaged(super::super::DISK_DAMAGED);
+        let d = dir.path();
+        std::mem::forget(set_aside(d).unwrap().unwrap());
+        let swap = set_aside(d).unwrap().unwrap();
+        assert_eq!(swap.kept_at(), Some(d.join(ASIDE).as_path()));
+        swap.undo().unwrap();
+        assert!(disk(d) == "old" && !d.join(ASIDE).exists());
+
+        // While the new disk started: the sandbox goes on with that one.
+        let state = std::fs::read(d.join("state.json")).unwrap();
+        std::mem::forget(set_aside(d).unwrap().unwrap());
+        std::fs::remove_file(d.join("state.json")).unwrap();
+        std::fs::write(d.join(DISK), "new").unwrap();
+        assert!(set_aside(d).unwrap().is_none(), "it is not damaged");
+        // Damaged later too: the kept one does not stand in the way.
+        std::fs::write(d.join("state.json"), state).unwrap();
+        let swap = set_aside(d).unwrap().unwrap();
+        assert_eq!(swap.kept_at(), Some(d.join("rw-damaged-2.ext4").as_path()));
+        assert!(is_aside("rw-damaged-2.ext4") && !is_aside("rw.ext4"));
+        std::fs::write(d.join(DISK), "newest").unwrap();
+        swap.done();
+        assert_eq!(disk(d), "newest");
+        assert_eq!(std::fs::read_to_string(d.join(ASIDE)).unwrap(), "old");
+
+        // No disk at all: a start makes one.
+        let dir = damaged(super::super::DISK_DAMAGED);
+        std::fs::remove_file(dir.path().join(DISK)).unwrap();
+        let swap = set_aside(dir.path()).unwrap().unwrap();
+        assert_eq!(swap.kept_at(), None);
+        swap.undo().unwrap();
     }
 
     #[test]

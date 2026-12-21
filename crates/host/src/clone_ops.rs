@@ -293,6 +293,50 @@ pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
         .map(|e| e.file_name().to_string_lossy().into_owned())
 }
 
+/// Every clone of every project, in both clones roots.
+fn all_clones() -> Vec<PathBuf> {
+    sandbox::project::clones_roots()
+        .iter()
+        .filter_map(|root| std::fs::read_dir(root).ok())
+        .flat_map(|projects| projects.flatten())
+        .filter_map(|project| sandbox::project::clones_in(&project.path()).ok())
+        .flatten()
+        .collect()
+}
+
+/// The clones the user chose to keep ([`sandbox::project::keep_clone`]).
+pub fn kept_clones() -> Vec<PathBuf> {
+    let mut all = all_clones();
+    all.retain(|c| sandbox::project::is_kept_clone(c));
+    all
+}
+
+/// The clones the saved config in `sandbox_dir` names.
+pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
+    let texts: Vec<String> = ["config.json", "deploy.json"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(sandbox_dir.join(f)).ok())
+        .collect();
+    let mut all = all_clones();
+    all.retain(|c| {
+        let needle = path_key(&c.to_string_lossy());
+        texts.iter().any(|t| config_names_path(t, &needle))
+    });
+    all
+}
+
+/// `path`, given by the user, as a clone and the clones directory it is in.
+/// `Err` when it is none: anything else must never be saved and deleted.
+pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let real = |p: &Path| p.canonicalize().ok();
+    let given = real(path).ok_or_else(|| format!("{} does not exist", path.display()))?;
+    all_clones()
+        .into_iter()
+        .find(|c| real(c).as_ref() == Some(&given))
+        .and_then(|c| Some((c.parent()?.to_path_buf(), c)))
+        .ok_or_else(|| format!("{} is not a project clone of nanosandbox", path.display()))
+}
+
 /// What `/apply` merges: `(source repo, refs/nanosb/<id>)`.
 pub fn apply_target(pm: &ProjectMount) -> Option<(PathBuf, String)> {
     pm.created_branches

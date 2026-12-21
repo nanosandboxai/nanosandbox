@@ -191,6 +191,19 @@ in older files. Cloud / shim impact: additive only; the node agent and the
 shim see the same exit code 1 they see for any boot error, only sooner, and
 may read `failure` to report why.
 
+**A VM ends with its supervisor.** The process that boots the VM watches the
+supervisor that started it (`NANOSB_VM_OWNER`; on Windows a job object) and
+ends itself within a second once that is gone, however it ended. What the
+guest had not synced is lost then, as in a power cut; its disk stays sound
+(ext4 journal). While it runs it holds an exclusive lock on
+`<sandbox>/vm.lock` (its pid and creation stamp are in it), so two VMs never
+share a disk; `$NANOSB_HOME` must be on a file system with file locks
+(`flock`), and the error says so when it is not. Cloud / shim impact: `nanosb
+supervise` must live as long as its sandbox. The node agent and the shim must
+not kill it to detach, nor expect a VM to survive their restart if the
+supervisor goes with them (a service manager that kills the whole control
+group takes the sandboxes along).
+
 **A restart is a new run.** An in-place `restart` writes `starting` with a
 new `started_at` (the restart handler), and the supervisor keeps that
 `started_at` in every state it then writes for the run: `running`, the

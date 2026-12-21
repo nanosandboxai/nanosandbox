@@ -433,19 +433,80 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
     assert!(state.contains(reason), "{state}");
     assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
-    // Without it, as Recreate and `nanosb restart --new-disk` start it
-    // (`disk_swap`): it runs on a new one, `state/` as it was.
+    // `nanosb restart --new-disk`: it runs on a new one, `state/` as it was.
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::write(dir.join("state/talk"), "kept").unwrap();
-    std::fs::remove_file(&disk).unwrap();
-    sb.start().expect("start on a new disk");
+    let new_disk = || {
+        let runtime = std::env::var_os("NANOSB_RUNTIME_BIN").unwrap();
+        let cli = std::env::var_os("NANOSB_CLI")
+            .map_or_else(|| Path::new(&runtime).with_file_name("nanosb"), Into::into);
+        let args = ["restart", "--new-disk", &name];
+        let out = Command::new(cli).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        eprintln!("{said}");
+        (out.status.success(), said.into_owned())
+    };
+    let (ok, said) = new_disk();
+    assert!(ok && said.contains("on a new disk"), "{said}");
+    assert!(!dir.join("rw-damaged.ext4").exists());
     assert!(sh(&sb, "test ! -e /mine && echo x > /new").is_ok());
     let talk = std::fs::read_to_string(dir.join("state/talk")).unwrap();
     assert_eq!(talk, "kept");
     let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
     assert!(!state.contains(reason), "{state}");
+    // Refused for a disk that is fine, also with a kept one beside it.
+    stop();
+    std::fs::write(dir.join("rw-damaged.ext4"), "older").unwrap();
+    let (ok, said) = new_disk();
+    assert!(!ok && said.contains("is not damaged"), "{said}");
+    std::fs::remove_file(dir.join("rw-damaged.ext4")).unwrap();
+    // The swap was cut short right after the disk was set aside.
+    tool("debugfs", &["-w", "-R", "clri <2>"], &disk);
+    sb.start().expect_err("a damaged disk starts");
+    std::fs::rename(&disk, dir.join("rw-damaged.ext4")).unwrap();
+    let (ok, said) = new_disk();
+    assert!(ok, "{said}");
+    assert!(sh(&sb, "test ! -e /new").is_ok());
+    assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
     stop();
     sb.remove(true).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A VM ends by itself once its supervisor is killed: nothing asks for it
+/// here, nothing looks at the sandbox until it is gone.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_vm_ends_with_its_supervisor() {
+    use nanosb_platform::process::{is_alive, terminate, StopKind};
+    let d = start_daemon();
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let name = format!("kself{}", std::process::id());
+    let dir = nanosb_client::sandbox_dir(&name);
+    let sb = client
+        .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+        .expect("create");
+    sh(&sb, LOAD).unwrap();
+    let raw = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let state: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let pid = |key: &str| state[key].as_i64().unwrap() as i32;
+    let (supervisor, vm) = (pid("supervisor_pid"), pid("pid"));
+    assert!(supervisor != vm && is_alive(vm));
+    let t = Instant::now();
+    terminate(supervisor, StopKind::Force).unwrap();
+    while is_alive(vm) {
+        assert!(
+            t.elapsed() < Duration::from_secs(5),
+            "the VM {vm} still runs"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("the VM ended {:?} after its supervisor", t.elapsed());
+    sb.start().expect("start again");
+    let _ = sb.stop(true);
+    let _ = sb.wait_until_stopped(Duration::from_secs(60));
+    let _ = sb.remove(true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

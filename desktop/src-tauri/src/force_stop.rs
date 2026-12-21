@@ -519,8 +519,10 @@ pub fn force_stop(
 /// certain what runs, the sandbox is not recorded as stopped, so nothing of
 /// it is saved, deleted or started again.
 fn without_supervisor(dir: &Path, state: &SupervisorState) -> Result<Forced, ApiError> {
-    use nanosb_host::supervisor::vm::{end_orphan, Orphan};
-    match end_orphan(dir) {
+    use nanosb_host::supervisor::vm::{end_vm, Orphan};
+    // Not `end_orphan`: a process that was given the supervisor's pid would
+    // pass for it there.
+    match end_vm(dir) {
         Ok(Orphan::Ended) => Ok(Forced::Stopped),
         Ok(_) => {
             record_stopped(dir, state)?;
@@ -597,8 +599,7 @@ fn force_stop_proven(
         Ok(held) => held,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Exited since the table was read.
-            record_stopped(dir, state)?;
-            return Ok(Forced::NothingRunning);
+            return without_supervisor(dir, state);
         }
         Err(e) if is_runtime_image(&sup.command) => {
             // Alive, but not ours to open: maybe the supervisor started with
@@ -613,8 +614,7 @@ fn force_stop_proven(
         }
         Err(_) => {
             // Another program this user may not open: not the supervisor.
-            record_stopped(dir, state)?;
-            return Ok(Forced::NothingRunning);
+            return without_supervisor(dir, state);
         }
     };
     let by_pipe = proof
@@ -623,8 +623,7 @@ fn force_stop_proven(
     drop(proof);
     let reused = |held: Box<dyn Held + '_>| -> Result<Forced, ApiError> {
         drop(held);
-        record_stopped(dir, state)?;
-        Ok(Forced::NothingRunning)
+        without_supervisor(dir, state)
     };
     let by_stamp = match (state.supervisor_created, held.stamp()) {
         (Some(recorded), Some(now)) if recorded == now => true,
@@ -662,7 +661,7 @@ fn force_stop_proven(
         }
     }
     drop(held);
-    record_stopped(dir, state)?;
+    without_supervisor(dir, state)?;
     Ok(Forced::Stopped)
 }
 
@@ -913,6 +912,23 @@ mod tests {
         assert!(!vm.wait().unwrap().success());
         assert_eq!(state_of(dir.path()).state, SandboxState::Stopped);
         assert!(procs.signals.borrow().is_empty());
+
+        // The supervisor's pid was given to another program, and its state
+        // has no stamp to tell: the VM is looked for all the same.
+        let mut vm = orphan("internal-boot-vm");
+        let mut other = orphan("other");
+        state.pid = Some(vm.id() as i32);
+        state.supervisor_pid = Some(other.id() as i32);
+        state.started_at = chrono::Utc::now().to_rfc3339();
+        write(&state);
+        let reused = table(Vec::new());
+        *reused.procs.borrow_mut() = vec![p(other.id() as i32, 1, "sh -c sleep")];
+        let stopped = force_stop(dir.path(), "box", &reused, SHORT, SHORT).unwrap();
+        assert_eq!(stopped, Forced::Stopped);
+        assert!(!vm.wait().unwrap().success());
+        assert!(other.try_wait().unwrap().is_none());
+        let _ = other.kill();
+        let _ = other.wait();
 
         let lock = dir.path().join(nanosb_host::supervisor::vm::LOCK_FILE);
         let _held = nanosb_platform::sys::lock_exclusive(&lock).unwrap();

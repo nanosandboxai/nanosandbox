@@ -1671,7 +1671,7 @@ fn now_ms() -> u64 {
 
 /// Files the host-side disk check leaves out: the guest's disks in disk
 /// mode; the writable one is fixed-size, so the quota is its size (WIN-31).
-const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "rw-damaged.ext4", "boot.ext4"];
+const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
 
 /// Recursive on-disk size of a directory tree, in bytes
 /// ([`nanosb_platform::sys::file_usage_bytes`] per file).
@@ -1693,7 +1693,11 @@ fn dir_size_skipping(path: &std::path::Path, skip: &[&str]) -> u64 {
             if let Ok(meta) = entry.metadata() {
                 if meta.is_dir() {
                     total += dir_size_skipping(&p, skip);
-                } else if skip.iter().any(|s| entry.file_name() == *s) {
+                } else if skip.iter().any(|s| entry.file_name() == *s)
+                    || nanosb_host::supervisor::disk_swap::is_aside(
+                        &entry.file_name().to_string_lossy(),
+                    )
+                {
                     continue;
                 } else {
                     total += nanosb_platform::sys::file_usage_bytes(&p, &meta);

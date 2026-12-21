@@ -33,29 +33,29 @@ pub enum Vm {
     Gone,
     /// Process `pid`, proven to be it: it has the creation stamp.
     Runs { pid: i32, stamp: u64 },
-    /// Process `pid` may be it. Never signalled.
-    Unknown { pid: i32 },
+    /// Something may still run: process `pid`, where that is known. Never
+    /// signalled.
+    Unknown { pid: Option<i32> },
 }
 
 /// The VM of the sandbox in `dir`.
 pub fn vm_of(dir: &Path) -> Vm {
     let lock = dir.join(LOCK_FILE);
-    if nanosb_platform::sys::is_locked(&lock) {
+    let Ok(locked) = nanosb_platform::sys::is_locked(&lock) else {
+        return Vm::Unknown { pid: None };
+    };
+    if locked {
         let told = std::fs::read_to_string(&lock).unwrap_or_default();
         let mut words = told.split_whitespace();
         let pid = words.next().and_then(|w| w.parse().ok());
         let stamp = words.next().and_then(|w| w.parse().ok());
         return match (pid, stamp) {
             (Some(pid), Some(stamp)) => Vm::Runs { pid, stamp },
-            _ => Vm::Unknown {
-                pid: pid.unwrap_or(0),
-            },
+            _ => Vm::Unknown { pid },
         };
     }
-    if lock.exists() {
-        return Vm::Gone;
-    }
-    // A runtime from before the lock: the pid its state names.
+    // Free, but an older runtime, which takes no lock, may have started it
+    // last: the pid its state names.
     let state = SupervisorClient::at(dir.to_path_buf()).read_state();
     match state.filter(|s| s.state.is_active()) {
         Some(s) => recorded(&s),
@@ -67,21 +67,20 @@ pub fn vm_of(dir: &Path) -> Vm {
 /// created (clock ticks).
 const MARGIN: Duration = Duration::from_secs(1);
 
-/// The VM process an older runtime's `state` names: proven by being a VM boot
-/// process created since the run began; ruled out (the pid was given to
-/// another process) by being anything else.
+/// The VM process that `state` names by its pid alone: proven by being a VM
+/// boot process created since the run began, and no other live supervisor's;
+/// ruled out (the pid was given to another process) by being anything else.
+/// On Windows, where a job object ends the VM with its supervisor and no
+/// command line can be read, it is never proven: a runtime process may be it,
+/// and is waited for.
 fn recorded(state: &SupervisorState) -> Vm {
-    if cfg!(windows) {
-        // A job object ends the VM with its supervisor.
-        return Vm::Gone;
-    }
     let Some(pid) = state.pid.filter(|p| *p > 0) else {
         return Vm::Gone;
     };
     let process = match ProcessHandle::open(pid) {
         Ok(p) => p,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vm::Gone,
-        Err(_) => return Vm::Unknown { pid },
+        Err(_) => return Vm::Unknown { pid: Some(pid) },
     };
     let started = chrono::DateTime::parse_from_rfc3339(&state.started_at)
         .map(std::time::SystemTime::from)
@@ -89,20 +88,59 @@ fn recorded(state: &SupervisorState) -> Vm {
     let (Some(started), Ok(created), Ok(stamp)) =
         (started, process.creation_time(), process.creation_stamp())
     else {
-        return Vm::Unknown { pid };
+        return Vm::Unknown { pid: Some(pid) };
     };
     if created + MARGIN < started {
         return Vm::Gone;
     }
-    let command = nanosb_platform::process::list_processes()
-        .ok()
-        .and_then(|all| all.into_iter().find(|p| p.pid as i64 == i64::from(pid)))
-        .and_then(|p| p.cmdline);
-    match command {
+    let Ok(all) = nanosb_platform::process::list_processes() else {
+        return Vm::Unknown { pid: Some(pid) };
+    };
+    let find = |pid: i64| all.iter().find(|p| i64::from(p.pid) == pid);
+    let Some(it) = find(i64::from(pid)) else {
+        return Vm::Gone;
+    };
+    // Another sandbox's VM that was given the pid.
+    if find(i64::from(it.ppid)).is_some_and(|parent| {
+        is_runtime(parent) && state.supervisor_pid.map(i64::from) != Some(i64::from(parent.pid))
+    }) {
+        return Vm::Gone;
+    }
+    match &it.cmdline {
         Some(c) if c.split_whitespace().any(|w| w == "internal-boot-vm") => Vm::Runs { pid, stamp },
         Some(_) => Vm::Gone,
-        None => Vm::Unknown { pid },
+        None if is_runtime(it) => Vm::Unknown { pid: Some(pid) },
+        None => Vm::Gone,
     }
+}
+
+/// Whether process `pid` may run any program of ours (also a test of ours);
+/// `true` when that can't be told.
+pub(super) fn may_be_ours(pid: i32) -> bool {
+    let Ok(all) = nanosb_platform::process::list_processes() else {
+        return true;
+    };
+    let ours = |p: &nanosb_platform::process::ProcInfo| {
+        let shown = p.exe.file_name().unwrap_or_default().to_string_lossy();
+        shown.is_empty() || shown.starts_with("nanosb")
+    };
+    all.iter()
+        .find(|p| i64::from(p.pid) == i64::from(pid))
+        .is_some_and(ours)
+}
+
+/// Whether `p` runs one of our programs (`nanosb`, `nanosb-runtime`), as a
+/// supervisor does.
+fn is_runtime(p: &nanosb_platform::process::ProcInfo) -> bool {
+    let file = |path: &Path| {
+        path.file_stem()
+            .is_some_and(|n| n == "nanosb" || n == "nanosb-runtime")
+    };
+    file(&p.exe)
+        || p.cmdline
+            .as_deref()
+            .and_then(|c| c.split_whitespace().next())
+            .is_some_and(|program| file(Path::new(program)))
 }
 
 /// What [`end_orphan`] found.
@@ -121,47 +159,73 @@ pub enum Orphan {
 /// the sandbox as stopped. `Err`: something may still run, so nothing of the
 /// sandbox may be saved, deleted or started.
 pub fn end_orphan(dir: &Path) -> Result<Orphan, String> {
-    let client = SupervisorClient::at(dir.to_path_buf());
-    if client.is_running() {
+    if SupervisorClient::at(dir.to_path_buf()).is_running() {
         return Ok(Orphan::None);
     }
-    let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    let (pid, stamp) = match vm_of(dir) {
-        Vm::Gone => {
-            return Ok(if record_stopped(dir) {
-                Orphan::Recorded
-            } else {
-                Orphan::None
-            })
-        }
-        Vm::Runs { pid, stamp } => (pid, stamp),
-        Vm::Unknown { pid } => {
-            return Err(format!(
-                "the supervisor of '{name}' ended, and process {pid} may still be its VM, so nothing was changed. End that process if it is, or restart the computer"
-            ))
-        }
-    };
-    let process = ProcessHandle::open(pid).map_err(|e| format!("the VM of '{name}': {e}"))?;
-    if process.creation_stamp().ok() != Some(stamp) {
-        // It ended just now.
-        return end_orphan_gone(dir, &name);
-    }
-    let _ = process.terminate(StopKind::Force);
-    if !process.wait_exit(Duration::from_secs(5)).unwrap_or(false) {
-        return Err(format!(
-            "the VM of '{name}' (process {pid}) could not be ended"
-        ));
-    }
-    end_orphan_gone(dir, &name)
+    end_vm(dir)
 }
 
-/// The rest of [`end_orphan`] once its VM process ended.
-fn end_orphan_gone(dir: &Path, name: &str) -> Result<Orphan, String> {
-    if vm_of(dir) != Vm::Gone {
-        return Err(format!("another VM of '{name}' runs"));
+/// How long [`end_vm`] waits for the VM to be gone.
+const END_WAIT: Duration = Duration::from_secs(5);
+
+/// [`end_orphan`] for a caller that knows that the supervisor is gone,
+/// whatever `state.json` says. The VM ends itself then, so what is found may
+/// be gone a moment later: it is looked at again until [`END_WAIT`] is over.
+pub fn end_vm(dir: &Path) -> Result<Orphan, String> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let deadline = std::time::Instant::now() + END_WAIT;
+    let mut ended = false;
+    let mut signalled = None;
+    loop {
+        let found = vm_of(dir);
+        match found {
+            Vm::Gone => {
+                return Ok(match (record_stopped(dir), ended) {
+                    (_, true) => Orphan::Ended,
+                    (true, false) => Orphan::Recorded,
+                    (false, false) => Orphan::None,
+                })
+            }
+            Vm::Runs { pid, stamp } if signalled != Some((pid, stamp)) => {
+                match ProcessHandle::open(pid) {
+                    Ok(process) if process.creation_stamp().ok() == Some(stamp) => {
+                        let _ = process.terminate(StopKind::Force);
+                        (ended, signalled) = (true, Some((pid, stamp)));
+                    }
+                    // It ended just now: the next look says so.
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("the VM of '{name}' (process {pid}): {e}")),
+                }
+            }
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(still_there(dir, &name, found));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    record_stopped(dir);
-    Ok(Orphan::Ended)
+}
+
+/// Why [`end_vm`] gave up on `found`.
+fn still_there(dir: &Path, name: &str, found: Vm) -> String {
+    let lock = dir.join(LOCK_FILE);
+    match found {
+        Vm::Unknown { pid: Some(pid) } => format!(
+            "the supervisor of '{name}' ended, and process {pid} may still be its VM, so nothing was changed. End that process if it is, or restart the computer"
+        ),
+        Vm::Unknown { pid: None } => match nanosb_platform::sys::is_locked(&lock) {
+            Err(e) => format!(
+                "the supervisor of '{name}' ended, and it can't be told whether its VM still runs, so nothing was changed: {}",
+                nanosb_platform::sys::no_lock(&lock, &e)
+            ),
+            Ok(_) => format!(
+                "the supervisor of '{name}' ended, but its VM still runs and did not say which process it is, so nothing was changed. Try again in a moment, or restart the computer"
+            ),
+        },
+        Vm::Runs { pid, .. } => format!("the VM of '{name}' (process {pid}) could not be ended"),
+        Vm::Gone => format!("the VM of '{name}' could not be ended"),
+    }
 }
 
 /// A dead supervisor's `state.json` says that the sandbox runs: it was killed.
@@ -299,6 +363,80 @@ pub(crate) mod tests {
         assert!(vm.alive());
     }
 
+    /// An older runtime started the sandbox last: the lock file an earlier run
+    /// left says nothing about its VM.
+    #[test]
+    fn a_free_lock_file_does_not_hide_an_older_runtimes_vm() {
+        let mut vm = FakeVm::new(false, &["internal-boot-vm"]);
+        std::fs::write(vm.dir.path().join(LOCK_FILE), "1 1").unwrap();
+        assert!(matches!(vm_of(vm.dir.path()), Vm::Runs { .. }));
+        assert_eq!(end_orphan(vm.dir.path()), Ok(Orphan::Ended));
+        assert!(!vm.alive());
+    }
+
+    /// A VM that ends by itself while it is being looked at is no failure.
+    #[test]
+    fn a_vm_that_ends_meanwhile_is_waited_for() {
+        let vm = FakeVm::new(false, &["internal-boot-vm"]);
+        let dir = vm.dir.path().to_path_buf();
+        // Its lock names a process that is gone already, and is freed later.
+        let lock = nanosb_platform::sys::lock_exclusive(&dir.join(LOCK_FILE)).unwrap();
+        std::fs::write(dir.join(LOCK_FILE), format!("{} 1", i32::MAX)).unwrap();
+        let state = dir.join("state.json");
+        let text = std::fs::read_to_string(&state).unwrap();
+        let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        json["pid"] = serde_json::Value::Null;
+        std::fs::write(&state, json.to_string()).unwrap();
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(lock);
+        });
+        assert_eq!(end_orphan(&dir), Ok(Orphan::Recorded));
+        free.join().unwrap();
+    }
+
+    /// The recorded pid was given to another sandbox's VM: its parent is a
+    /// live supervisor, not the one of this state.
+    #[test]
+    fn another_sandboxes_vm_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let told = dir.path().join("pid");
+        let boot = "sh -c 'sleep 60; :' internal-boot-vm & echo $! > \"$0\"; wait";
+        let mut other = std::process::Command::new("sh");
+        std::os::unix::process::CommandExt::arg0(&mut other, "nanosb-runtime");
+        let mut other = other.args(["-c", boot]).arg(&told).spawn().unwrap();
+        let started = |supervisor: Option<u32>| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let pid: i32 = loop {
+                let text = std::fs::read_to_string(&told).unwrap_or_default();
+                match text.trim().parse() {
+                    Ok(pid) => break pid,
+                    Err(_) if std::time::Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            let state = serde_json::json!({
+                "sandbox_name": "s", "state": "running", "pid": pid, "exit_code": null,
+                "started_at": "2020-01-01T00:00:00Z", "config_hash": "",
+                "supervisor_pid": supervisor,
+            });
+            (
+                pid,
+                serde_json::from_value::<SupervisorState>(state).unwrap(),
+            )
+        };
+        let (_, theirs) = started(None);
+        let (pid, own) = started(Some(other.id()));
+        let (as_other, as_own) = (recorded(&theirs), recorded(&own));
+        let _ = ProcessHandle::open(pid).map(|p| p.terminate(StopKind::Force));
+        let _ = other.kill();
+        let _ = other.wait();
+        assert_eq!(as_other, Vm::Gone);
+        assert!(matches!(as_own, Vm::Runs { .. }), "{as_own:?}");
+    }
+
     /// The lock names the VM, also while the state names none (it was still
     /// starting). One that does not go away keeps the sandbox as it is.
     #[test]
@@ -311,6 +449,11 @@ pub(crate) mod tests {
         assert!(!vm.alive());
         assert_eq!(state(&dir), SandboxState::Running);
         std::fs::write(dir.join(LOCK_FILE), "").unwrap();
-        assert_eq!(vm_of(&dir), Vm::Unknown { pid: 0 });
+        assert_eq!(vm_of(&dir), Vm::Unknown { pid: None });
+        let why = end_orphan(&dir).unwrap_err();
+        assert!(
+            !why.contains("process 0") && why.contains("still runs"),
+            "{why}"
+        );
     }
 }

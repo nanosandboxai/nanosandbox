@@ -707,7 +707,7 @@ fn bind_to_owner() -> std::result::Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Ok(None) => return Err("another VM of this sandbox still runs".into()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Err(e) => return Err(nanosb_platform::sys::no_lock(&path, &e)),
         }
     };
     let me = std::process::id() as i32;

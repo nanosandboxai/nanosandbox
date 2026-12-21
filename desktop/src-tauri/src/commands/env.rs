@@ -615,6 +615,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                 swap.done();
                 String::new()
             }
+            (Some(swap), false) if swap.kept_at().is_none() => String::new(),
             (Some(swap), false) => match swap.undo() {
                 Ok(()) => " Its damaged disk was put back.".to_string(),
                 Err(kept) => format!(" Careful: {kept}."),

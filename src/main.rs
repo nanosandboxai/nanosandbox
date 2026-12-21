@@ -349,6 +349,10 @@ mod cli {
             /// Project directory (defaults to current directory)
             #[arg(long)]
             project: Option<String>,
+            /// Only this clone, e.g. one kept when it could not be saved.
+            /// With --project it is found even after the project was moved
+            #[arg(long, value_name = "PATH")]
+            clone: Option<String>,
             /// Show what would be cleaned without removing anything
             #[arg(long, default_value_t = false)]
             dry_run: bool,
@@ -803,9 +807,11 @@ mod cli {
             Some(Commands::Rm { sandbox, force }) => cmd_rm(&sandbox, force, cli.verbose).await,
             Some(Commands::Doctor) => cmd_doctor(cli.format).await,
             Some(Commands::Capacity) => cmd_capacity(cli.format).await,
-            Some(Commands::Cleanup { project, dry_run }) => {
-                cmd_cleanup(project.as_deref(), dry_run).await
-            }
+            Some(Commands::Cleanup {
+                project,
+                clone,
+                dry_run,
+            }) => cmd_cleanup(project.as_deref(), clone.as_deref(), dry_run).await,
             Some(Commands::Sessions { project }) => {
                 cmd_sessions(project.as_deref(), cli.format).await
             }
@@ -1335,10 +1341,13 @@ mod cli {
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
                 );
             };
-            println!(
-                "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
-                swap.kept_at().display()
-            );
+            match swap.kept_at() {
+                Some(kept) => println!(
+                    "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
+                    kept.display()
+                ),
+                None => println!("Starting {sandbox_id} on a new disk. The damaged one was gone."),
+            }
             let started = restart_now(sandbox_id, allow_no_env)
                 .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
             return match started {
@@ -1354,6 +1363,7 @@ mod cli {
                     ));
                     Ok(())
                 }
+                Err(e) if swap.kept_at().is_none() => Err(e),
                 Err(e) => match swap.undo() {
                     Ok(()) => Err(e.context("it did not start, so its damaged disk was put back")),
                     Err(kept) => Err(e.context(kept)),
@@ -2206,8 +2216,16 @@ mod cli {
                 // Never under the VM of a supervisor that was killed.
                 nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
                     .map_err(anyhow::Error::msg)?;
+                let clones = nanosb_host::clone_ops::clones_of(client.sandbox_dir());
                 std::fs::remove_dir_all(client.sandbox_dir())?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
+                for clone in clones {
+                    println!(
+                        "Its project clone stays at {}. `nanosb cleanup --clone {}`, run in the project folder, saves its work and removes it.",
+                        clone.display(),
+                        clone.display()
+                    );
+                }
                 return Ok(());
             }
         }
@@ -2650,7 +2668,11 @@ mod cli {
     }
 
     /// Clean up stale project clones and list project branches.
-    async fn cmd_cleanup(project: Option<&str>, dry_run: bool) -> anyhow::Result<()> {
+    async fn cmd_cleanup(
+        project: Option<&str>,
+        only: Option<&str>,
+        dry_run: bool,
+    ) -> anyhow::Result<()> {
         let project_path = match project {
             Some(p) => std::path::PathBuf::from(p),
             None => std::env::current_dir()?,
@@ -2660,10 +2682,20 @@ mod cli {
             .canonicalize()
             .unwrap_or_else(|_| project_path.clone());
         // `$NANOSB_HOME/clones/<hash>`, and the older `~/.nanosandbox/clones/<hash>`.
-        let clone_dirs: Vec<std::path::PathBuf> = sandbox::project::clones_dirs(&canonical_path)
-            .into_iter()
-            .filter(|d| d.exists())
-            .collect();
+        let mut clone_dirs: Vec<std::path::PathBuf> =
+            sandbox::project::clones_dirs(&canonical_path)
+                .into_iter()
+                .filter(|d| d.exists())
+                .collect();
+        let only = match only {
+            Some(path) => {
+                let (dir, clone) = nanosb_host::clone_ops::one_clone(std::path::Path::new(path))
+                    .map_err(anyhow::Error::msg)?;
+                clone_dirs = vec![dir];
+                Some(clone)
+            }
+            None => None,
+        };
         if clone_dirs.is_empty() {
             println!("No nanosb clones found for {}", project_path.display());
             return Ok(());
@@ -2696,6 +2728,9 @@ mod cli {
             .filter_map(|d| sandbox::project::clones_in(d).ok())
         {
             for clone_path in clones {
+                if only.as_ref().is_some_and(|c| *c != clone_path) {
+                    continue;
+                }
                 let name = clone_path
                     .file_name()
                     .unwrap_or_default()
@@ -2737,6 +2772,11 @@ mod cli {
                     }
                 }
             }
+        }
+        if kept > 0 && only.is_none() {
+            println!(
+                "Once what is in the way is gone, `nanosb cleanup` saves them. If the project was moved: `nanosb cleanup --project <folder> --clone <path>`."
+            );
         }
 
         // Remove empty clones dirs
@@ -2882,6 +2922,12 @@ mod cli {
                 }
             }
             // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
+            for clone in nanosb_host::clone_ops::kept_clones() {
+                println!(
+                    "Left the clone you chose to keep: {} (`nanosb cleanup` in its project saves and removes it)",
+                    clone.display()
+                );
+            }
             let candidates: Vec<std::path::PathBuf> = sandbox::project::clones_roots()
                 .iter()
                 .flat_map(|clones| nanosb_host::disk::gc_clone_candidates(clones, &referenced))
