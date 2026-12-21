@@ -81,6 +81,16 @@ fn it_saves() {
 /// A pipe where git reads a file: whoever opens it waits for ever.
 #[test]
 fn a_pipe_ends_in_time() {
+    let left = || {
+        let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
+        all.filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("nanosb-work-")
+        })
+        .map(|e| e.path())
+        .collect::<std::collections::HashSet<_>>()
+    };
+    let before = left();
     for name in [".gitignore", ".gitattributes"] {
         let mut c = case();
         let pipe = c.clone.join(name);
@@ -100,6 +110,12 @@ fn a_pipe_ends_in_time() {
             assert!(e.to_string().contains("never came"), "{e}");
         }
         c.kept("waited for something that never came");
+    }
+    // What the stopped ones had copied is gone, once the other tests' are too.
+    let until = Instant::now() + Duration::from_secs(30);
+    while !left().is_subset(&before) {
+        assert!(Instant::now() < until, "{:?}", left());
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

@@ -164,8 +164,16 @@ impl Job {
             Ok(i) => i,
             Err(e) => return failed(format!("asking for its work to be saved: {e}")),
         };
+        // Its copies go here, so that none stays when it is stopped.
+        let place = match tempfile::Builder::new().prefix("nanosb-work-").tempdir() {
+            Ok(p) => p,
+            Err(e) => return failed(format!("a folder to work in: {e}")),
+        };
         let mut cmd = std::process::Command::new(program);
         cmd.arg(ASKED);
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env(name, place.path());
+        }
         nanosb_platform::process::command_no_window(&mut cmd);
         nanosb_platform::process::no_inherited_fds(&mut cmd);
         match limited::run(cmd, input, limits) {
