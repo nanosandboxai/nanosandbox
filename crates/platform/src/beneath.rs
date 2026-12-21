@@ -139,6 +139,14 @@ impl Dir {
         copy(from, &Dir::open(dir)?, name, max)
     }
 
+    /// Have the host's file `from` also as `name`, which must not exist, without
+    /// using space for it: each keeps its own content when the other changes.
+    /// `false`: the file system can't.
+    pub fn share_in(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<bool> {
+        one(name.as_ref())?;
+        self.0.share(&File::open(from)?, name.as_ref())
+    }
+
     /// Copy the host's file `from` to `name`, which must not exist.
     pub fn copy_in(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
         one(name.as_ref())?;

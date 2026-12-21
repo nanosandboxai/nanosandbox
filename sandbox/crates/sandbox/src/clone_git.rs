@@ -1003,7 +1003,7 @@ impl CloneGit {
 
 /// Put `path` in `index`.
 /// With the size and time of the file as `seen`, if git is not to look into it.
-fn add(
+pub(crate) fn add(
     index: &mut git2::Index,
     path: &[u8],
     mode: u32,
@@ -1035,19 +1035,19 @@ fn add(
 }
 
 /// Whether `.gitattributes` gives the file at `rel` to Git LFS.
-fn is_lfs(repo: &git2::Repository, rel: &Path) -> bool {
+pub(crate) fn is_lfs(repo: &git2::Repository, rel: &Path) -> bool {
     let filter = repo.get_attr_bytes(rel, "filter", git2::AttrCheckFlags::FILE_THEN_INDEX);
     filter.ok().flatten() == Some(b"lfs")
 }
 
 #[cfg(unix)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 #[cfg(windows)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 

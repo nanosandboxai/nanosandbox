@@ -378,7 +378,8 @@ impl Side {
         }
         std::fs::write(self.dir.join("objects/info/alternates"), others)
             .map_err(|e| format!("a folder to check it in: {e}"))?;
-        Repository::open_bare(&self.dir).map_err(|e| format!("a folder to check it in: {e}"))
+        // (Not `open_bare`, which does not read where the history is cut off.)
+        Repository::open(&self.dir).map_err(|e| format!("a folder to check it in: {e}"))
     }
 
     /// Put in here what `ids` reach in `clone` and the user's refs do not.
@@ -392,7 +393,7 @@ impl Side {
     ) -> Result<(Vec<Oid>, Pointers), String> {
         let failed = |e: git2::Error| format!("it could not be copied: {e}");
         // It alone: libgit2 does not write what it sees somewhere else already.
-        let own = Repository::open_bare(&self.dir).map_err(failed)?;
+        let own = Repository::open(&self.dir).map_err(failed)?;
         let own = own.odb().map_err(failed)?;
         let repo = self.open(Some(clone))?;
         let found = whole(&repo, ids)?;

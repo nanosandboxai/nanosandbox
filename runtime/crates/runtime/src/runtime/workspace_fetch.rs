@@ -1,16 +1,16 @@
 //! Taking a sandbox's branch from the bundle its guest made (the isolated
 //! workspace) into the user's repository.
 //!
-//! The guest writes in the folder the bundle is in, and what is in it. So it is
-//! read by handle into a file of the host's (git would take a folder of that
-//! name for a repository and obey it), fetched without tags, checked whole by
-//! git, and only `refs/nanosb/*` is written: the user's branches change when
+//! The bundle is the guest's. It is read by handle into a file of the host's,
+//! fetched without tags within limits, checked whole by git, and only `refs/nanosb/*` is written: the user's branches change when
 //! they merge it, as on macOS and Linux.
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use nanosb_platform::beneath::Dir;
+use nanosb_platform::limited::{self, Limits};
 
 /// The largest bundle taken.
 const BUNDLE_MAX: u64 = 16 << 30;
@@ -45,8 +45,17 @@ pub(super) fn review_ref(branch: &str) -> String {
     format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"))
 }
 
-fn run(mut c: Command, what: &str) -> Result<String, String> {
-    let out = c.output().map_err(|e| format!("{what}: git: {e}"))?;
+/// What git may use for a guest's bundle, as for a clone elsewhere.
+const LIMITS: Limits = Limits {
+    time: Duration::from_secs(15 * 60),
+    idle: Duration::from_secs(3 * 60),
+    memory: 4 << 30,
+    output: 1 << 20,
+    cut_output: false,
+};
+
+fn run(c: Command, what: &str) -> Result<String, String> {
+    let out = limited::run(c, Vec::new(), LIMITS).map_err(|e| format!("{what}: git: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{what}: {}", why.trim()));
@@ -188,8 +197,40 @@ mod tests {
         assert!(!src.join(".git/FETCH_HEAD").exists());
     }
 
-    /// Not a repository in the bundle's place, whose settings git obeys, nor a
-    /// link, nor a history with something missing.
+    /// A project whose history is cut off (`git clone --depth`) stays as it is.
+    #[test]
+    fn a_shallow_project_stays_whole() {
+        let (tmp, full, _, shared) = case();
+        for n in ["1", "2"] {
+            git_in(&full, &["commit", "-q", "--allow-empty", "-m", n]);
+        }
+        let url = |of: &Path| format!("file://{}", of.display());
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--depth=1", &url(&full), "cut"],
+        );
+        let src = tmp.path().join("cut");
+        git_in(
+            tmp.path(),
+            &["clone", "-q", "--depth=1", &url(&src), "guest2"],
+        );
+        let guest = tmp.path().join("guest2");
+        git_in(&guest, &["checkout", "-q", "-b", "nanosb/x"]);
+        bundle(&guest, &shared, "one");
+        let out = shared.join("out.bundle").display().to_string();
+        let r = "refs/heads/nanosb/x";
+        git_in(
+            &guest,
+            &["bundle", "create", "-q", &out, r, "^refs/heads/main"],
+        );
+        let shallow = std::fs::read(src.join(".git/shallow")).unwrap();
+        fetch(&src, &shared).unwrap();
+        assert_eq!(std::fs::read(src.join(".git/shallow")).unwrap(), shallow);
+        assert_eq!(git_in(&src, &["rev-list", "--count", "refs/nanosb/x"]), "2");
+        git_in(&src, &["fsck", "--strict"]);
+    }
+
+    /// Only a bundle that is one, and whole.
     #[test]
     fn what_is_no_whole_bundle_is_refused() {
         let (_t, src, guest, shared) = case();

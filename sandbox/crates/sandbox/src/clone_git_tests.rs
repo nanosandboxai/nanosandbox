@@ -1264,3 +1264,109 @@ fn the_lfs_files_of_a_branch_are_known() {
     let got = crate::project::lfs_files(&own, "refs/heads/work", "refs/heads/main");
     assert_eq!(got, Ok(both));
 }
+
+/// A project that was cloned with `--depth 1`: its `shallow` file is what tells
+/// git where its history ends. Nothing we do to the project may touch it, and a
+/// sandbox's clone needs one too.
+#[test]
+fn a_shallow_project_stays_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let far = root.join("far");
+    std::fs::create_dir(&far).unwrap();
+    git(&far, &["init", "-q", "-b", "main"]);
+    for n in ["1", "2", "3"] {
+        std::fs::write(far.join("f"), n).unwrap();
+        git(&far, &["add", "."]);
+        git(&far, &["commit", "-qm", n]);
+    }
+    let url = format!("file://{}", far.display());
+    git(&root, &["clone", "-q", "--depth=1", &url, "app"]);
+    let source = root.join("app");
+    let shallow = std::fs::read(source.join(".git/shallow")).unwrap();
+    let good = |what: &str| {
+        let now = std::fs::read(source.join(".git/shallow"));
+        assert_eq!(now.ok().as_ref(), Some(&shallow), "{what}");
+        git(&source, &["log", "--all"]);
+        assert_eq!(git(&source, &["fsck", "--strict"]), "", "{what}");
+    };
+    for resume in [false, true] {
+        let mut mount = ProjectMount::detect(&source).unwrap();
+        let clones = root.join(format!("clones{resume}"));
+        let clone = match resume {
+            false => mount.setup_in(&clones, "safe0001", &BranchStrategy::Auto),
+            true => {
+                let branch = BranchStrategy::Resume("nanosb/safe0001".into());
+                mount.setup_in(&clones, "safe0002", &branch)
+            }
+        }
+        .unwrap();
+        good("making the clone");
+        assert_eq!(
+            git(&clone, &["log", "--format=%s"]).lines().last(),
+            Some("3")
+        );
+        assert_eq!(git(&clone, &["fsck", "--strict"]), "");
+        std::fs::write(clone.join(format!("work{resume}")), "w").unwrap();
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "-qm", "work"]);
+        mount.create_source_branch_and_fetch().unwrap();
+        good("sync");
+        let own = UserRepo::of(&source, Some(&clone)).unwrap();
+        crate::project::publish_branch(&own, &clone, "nanosb/safe0001", None).unwrap();
+        good("publish");
+        git(&source, &["branch", "-qD", "nanosb/safe0001"]);
+        std::fs::write(clone.join("late"), "l").unwrap();
+        mount.teardown_with_notes().unwrap();
+        good("save");
+        assert!(!clone.exists());
+    }
+    assert_eq!(git(&source, &["rev-list", "--count", SAVED]), "4");
+}
+
+/// The next sandbox can read what the last one left in Git LFS, without
+/// `git-lfs`, and its git sees no change.
+#[test]
+fn a_new_clone_has_the_contents_in_git_lfs() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"committed");
+    std::fs::create_dir(c.clone.join("dir")).unwrap();
+    std::fs::write(c.clone.join("dir/late.bin"), "not committed").unwrap();
+    let nobodys = Pointer::of(&mut &b"nobody has it"[..], &mut std::io::sink());
+    let nobodys = nobodys.unwrap().text();
+    std::fs::write(c.clone.join("gone.bin"), &nobodys).unwrap();
+    let run = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(c.clone.join("dir/late.bin"), run).unwrap();
+    c.mount.teardown_with_notes().unwrap();
+
+    let mut next = ProjectMount::detect(&c.source).unwrap();
+    let resume = BranchStrategy::Resume("nanosb/safe0001".into());
+    let clone = next
+        .setup_in(&c._tmp.path().join("clones"), "safe0002", &resume)
+        .unwrap();
+    let read = |name: &str| std::fs::read_to_string(clone.join(name)).unwrap();
+    assert_eq!(read("a.bin"), "committed");
+    assert_eq!(read("dir/late.bin"), "not committed");
+    assert_eq!(read("gone.bin"), nobodys);
+    let mode = clone.join("dir/late.bin").metadata().unwrap().permissions();
+    assert_eq!(mode.mode() & 0o111, 0o111);
+    assert_eq!(
+        contents(&clone.join(".git/lfs")),
+        contents(&c.source.join(".git/lfs"))
+    );
+    assert!(next.skipped_loose_items().is_empty());
+    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    git(&clone, &["add", "-A"]);
+    assert_eq!(git(&clone, &["diff", "--cached", "--name-only"]), "");
+    // They are its own: the project's stay as they are.
+    std::fs::write(clone.join("a.bin"), "changed by the agent").unwrap();
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 2);
+    let saved = |name: &str| {
+        let text = git(&c.source, &["show", &format!("{SAVED}:{name}")]);
+        Pointer::parse(format!("{text}\n").as_bytes()).unwrap()
+    };
+    next.teardown_with_notes().unwrap();
+    let changed = Pointer::of(&mut &b"changed by the agent"[..], &mut std::io::sink());
+    assert_eq!(saved("a.bin"), changed.unwrap());
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 3);
+}

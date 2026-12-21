@@ -91,7 +91,6 @@ fn a_clone_over_a_limit_is_saved_without_limits() {
 #[test]
 fn many_files_are_saved_with_few_open_at_once() {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     let c = case("many0001");
     for n in 0..1000 {
         let content = format!("content {n}");
@@ -106,19 +105,27 @@ fn many_files_are_saved_with_few_open_at_once() {
         std::fs::write(c.clone.join(format!("{n}.bin")), text).unwrap();
     }
     // A pack for each of many commits that were synced.
-    let script = c.home.join("packs");
-    std::fs::write(
-        &script,
-        "set -e\nfor n in $(seq 300); do\n\
-         id=$(echo $n | git hash-object -w --stdin)\n\
-         tree=$(printf '100644 blob %s\\tf\\n' $id | git mktree)\n\
-         last=$(git -c user.name=t -c user.email=t@t commit-tree -m $n ${last:+-p $last} $tree)\n\
-         printf '%s\\n' $id $tree $last | git pack-objects -q .git/objects/pack/pack >/dev/null\n\
-         done\ngit prune-packed\ngit update-ref refs/heads/many $last\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
-    c.run("sh", &[&script.display().to_string()]);
+    let mut import = String::new();
+    for n in 0..300 {
+        let text = n.to_string();
+        let size = text.len();
+        import.push_str(&format!(
+            "commit refs/heads/many\ncommitter t <t@t> {n} +0000\ndata 1\nx\n\
+             M 100644 inline f\ndata {size}\n{text}\ncheckpoint\n\n"
+        ));
+    }
+    let mut git = Command::new("git")
+        .args(["-c", "fastimport.unpackLimit=0", "fast-import", "--quiet"])
+        .current_dir(&c.project)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = git.stdin.take().unwrap();
+    std::io::Write::write_all(&mut to, import.as_bytes()).unwrap();
+    drop(to);
+    assert!(git.wait().unwrap().success());
+    let packs = std::fs::read_dir(c.project.join(".git/objects/pack")).unwrap();
+    assert!(packs.count() >= 600, "a pack each, and its list");
     let clone = c.clone.display().to_string();
     let few = "ulimit -n 256 && exec \"$0\" cleanup --clone \"$1\"";
     let said = c.run("sh", &["-c", few, env!("CARGO_BIN_EXE_nanosb"), &clone]);

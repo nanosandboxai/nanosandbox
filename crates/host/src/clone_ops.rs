@@ -7,6 +7,7 @@
 //! branch. Every git command here is [`host_git`] (hardened against the
 //! agent-writable clone config).
 
+use nanosb_platform::limited::{self, Limits};
 use std::path::{Path, PathBuf};
 
 use sandbox::{CloneTarget, ProjectMount};
@@ -403,7 +404,16 @@ pub fn apply_target(pm: &ProjectMount) -> Result<(UserRepo, String), String> {
 
 /// `/apply [--force]`: merge `nanosb_ref` into the source repo's current
 /// branch, fast-forward-only unless `force`.
+///
+/// The merge does not run the user's filters, so files in Git LFS arrive as
+/// pointers: `git lfs checkout` then puts their contents there, as the user.
 pub fn apply(source: &UserRepo, nanosb_ref: &str, force: bool) -> Result<String, String> {
+    let before = At::Own(source)
+        .git()
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     let mut cmd = At::Own(source).git();
     if force {
         cmd.args(["merge", nanosb_ref]);
@@ -412,8 +422,9 @@ pub fn apply(source: &UserRepo, nanosb_ref: &str, force: bool) -> Result<String,
     }
     match cmd.output() {
         Ok(o) if o.status.success() => Ok(format!(
-            "Applied {} into your branch (fast-forward).",
-            nanosb_ref
+            "Applied {} into your branch (fast-forward).{}",
+            nanosb_ref,
+            lfs_contents(source, &before)
         )),
         Ok(o) => Err(format!(
             "Apply failed (non-fast-forward?): {}\nReview with /diff, then /apply --force or rebase manually.",
@@ -421,6 +432,56 @@ pub fn apply(source: &UserRepo, nanosb_ref: &str, force: bool) -> Result<String,
         )),
         Err(e) => Err(format!("Apply failed: {}", e)),
     }
+}
+
+/// Put the contents of the files in Git LFS that changed since `before` into the
+/// user's folder. Returns what to add to a message: nothing, or what is left to
+/// do.
+fn lfs_contents(source: &UserRepo, before: &str) -> String {
+    let changed = At::Own(source)
+        .git()
+        .args(["diff", "--name-only", "-z", "--no-renames", before, "HEAD"])
+        .output();
+    let Ok(changed) = changed else {
+        return String::new();
+    };
+    let changed = String::from_utf8_lossy(&changed.stdout).into_owned();
+    let pointers = || -> Vec<&str> {
+        let all = changed.split('\0').filter(|p| !p.is_empty());
+        all.filter(|p| sandbox::project::is_lfs_pointer(&source.path().join(p)))
+            .collect()
+    };
+    let came = pointers();
+    if came.is_empty() {
+        return String::new();
+    }
+    let mut cmd = crate::gitcmd::as_the_user("git", source);
+    cmd.args(["lfs", "checkout"]);
+    // More than a command line may hold: then all that are here.
+    if came.len() <= 500 {
+        cmd.args(&came);
+    }
+    let limits = Limits {
+        time: std::time::Duration::from_secs(1800),
+        idle: std::time::Duration::from_secs(300),
+        memory: u64::MAX,
+        output: 1 << 20,
+        cut_output: false,
+    };
+    // (It ends well also when it did nothing: the files tell.)
+    let _ = limited::run(cmd, Vec::new(), limits);
+    let left = pointers();
+    if left.is_empty() {
+        return String::new();
+    }
+    let more = match left.len() {
+        n if n > 3 => format!(" and {} more", n - 3),
+        _ => String::new(),
+    };
+    format!(
+        " In your folder {}{more} still hold only a pointer (Git LFS). Run `git lfs install` once, then `git lfs pull` there.",
+        left[..left.len().min(3)].join(", ")
+    )
 }
 
 /// The in-guest `git` arguments `/discard` prefers (the clone is mounted at
@@ -943,6 +1004,46 @@ mod tests {
         let polled = compute_project_commits(&[input], true, true);
         assert!(!polled.notifications.iter().any(|n| n.1.contains("Synced")));
         assert!(!marker.exists());
+    }
+
+    /// Files in Git LFS come with their content where the user has `git-lfs`;
+    /// otherwise the message says what to do.
+    #[cfg(unix)]
+    #[test]
+    fn apply_brings_the_contents_in_git_lfs() {
+        let (_tmp, mut pm, clone) = repo_with_clone();
+        let content = "content";
+        let oid = "ed7002b439e9ac845f22357d822bac1444730fbdb6016d3ec9432297b9ec9f73";
+        let at = clone.join(".git/lfs/objects/ed/70");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(oid), content).unwrap();
+        std::fs::write(clone.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+        let pointer =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 7\n");
+        std::fs::write(clone.join("a b.bin"), &pointer).unwrap();
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "-qm", "lfs"]);
+        pm.create_source_branch_and_fetch().unwrap();
+        let (source, review) = apply_target(&pm).unwrap();
+        let file = source.path().join("a b.bin");
+        let there = Command::new("git").args(["lfs", "version"]).output();
+        let installed = there.is_ok_and(|o| o.status.success());
+        // As this computer is set up: either the content or what to do.
+        let said = apply(&source, &review, false).unwrap();
+        let has = std::fs::read_to_string(&file).unwrap();
+        assert!(has == pointer || (installed && has == content), "{has}");
+        let told = said.contains("a b.bin still hold only a pointer");
+        assert_eq!(told, has == pointer, "{said}");
+        if !installed {
+            eprintln!("SKIPPED: no git-lfs");
+            return;
+        }
+        git(source.path(), &["lfs", "install", "--local"]);
+        git(source.path(), &["reset", "-q", "--hard", "HEAD~"]);
+        let said = apply(&source, &review, false).unwrap();
+        assert!(said.ends_with("(fast-forward)."), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+        assert_eq!(git(source.path(), &["status", "--porcelain"]), "");
     }
 
     /// A clone is saved in its own project only; once that was moved, in one

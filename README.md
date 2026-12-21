@@ -888,6 +888,11 @@ clone holds what the agent made it hold: one that hits them is kept, and
 
 Files in **Git LFS** are saved with their content, which goes to the project's
 own LFS store (`lfs.storage`, else `.git/lfs`); `git-lfs` is not needed for that.
+A new clone gets the contents the project has: where the file system can share
+them (APFS, Btrfs, XFS) all of them, elsewhere up to 2 GB, and a line names the
+rest. `/apply` runs `git lfs checkout` for the files that came. On Windows,
+where a sandbox has its own copy of the repository, contents in Git LFS are not
+carried over yet.
 Merge such work, or give it a branch (`git branch <name> refs/nanosb/<id>`),
 before you run `git lfs prune`: after some days that removes content which only
 `refs/nanosb/*` points to.
