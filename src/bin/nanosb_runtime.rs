@@ -26,6 +26,7 @@ fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    sandbox::clone_worker::run_if_asked();
     let args: Vec<String> = std::env::args().collect();
 
     #[cfg(unix)]

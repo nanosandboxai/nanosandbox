@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, HostGit, UserRepo, NO_SUBMODULES};
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -2086,7 +2086,7 @@ fn status_in(clone: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
 
 /// A hardened `git diff` against `HEAD` in `clone` (no external diff or
 /// textconv drivers, no colour, no rename pairing, literal pathspecs).
-fn diff_head(clone: &CloneGit) -> std::process::Command {
+fn diff_head(clone: &CloneGit) -> HostGit {
     let mut cmd = At::Clone(clone).git();
     cmd.env("GIT_LITERAL_PATHSPECS", "1").args([
         "diff",
@@ -2169,45 +2169,17 @@ pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiErr
 }
 
 /// Run a `git diff` command and keep its hunks from the first `@@` on, at
-/// most `max` lines. The diff is streamed and git is stopped once the
-/// preview has its lines (or after [`DIFF_READ_MAX_BYTES`]): a huge diff is
-/// never buffered.
-pub(crate) fn stream_diff(
-    mut cmd: std::process::Command,
-    max: usize,
-) -> Result<FileDiff, ApiError> {
-    let mut child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+/// most `max` lines. git is stopped after [`DIFF_READ_MAX_BYTES`].
+pub(crate) fn stream_diff(mut cmd: HostGit, max: usize) -> Result<FileDiff, ApiError> {
+    let done = cmd
+        .first(DIFF_READ_MAX_BYTES)
         .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ApiError::internal("git diff: no output"))?;
-    let mut reader = std::io::BufReader::new(std::io::Read::take(stdout, DIFF_READ_MAX_BYTES));
-    let read = preview_from_diff(&mut reader, max);
-    // The cap was hit when the limited reader has nothing left to give.
-    let capped = reader.get_ref().limit() == 0;
-    let ended = matches!(read, Ok((_, true))) && !capped;
-    drop(reader);
-    if !ended {
-        // git is still writing (or blocked on the closed pipe): stop it. It
-        // may have exited on its own already, which is fine.
-        if let Err(e) = child.kill() {
-            if e.kind() != std::io::ErrorKind::InvalidInput {
-                eprintln!("nanosb-desktop: warning: could not stop git diff: {e}");
-            }
-        }
-    }
-    let status = child
-        .wait()
-        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    let (mut diff, _) = read.map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    if ended && !status.success() {
+    if !done.cut && !done.status.success() {
         return Err(ApiError::internal("git diff failed"));
     }
-    if capped && !diff.lines.is_empty() {
+    let (mut diff, _) = preview_from_diff(&mut &*done.stdout, max)
+        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
+    if done.cut && !diff.lines.is_empty() {
         diff.truncated = true;
     }
     Ok(diff)

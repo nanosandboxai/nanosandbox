@@ -11,7 +11,10 @@
 //! git directory of the host's own, with settings the host wrote
 //! ([`CloneGit`]). The flags of [`host_git`] stay as a second line.
 
-use std::process::Command;
+use std::ffi::OsStr;
+use std::process::{Command, Output};
+
+use nanosb_platform::limited::{self, Done, Limits};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -111,8 +114,15 @@ pub enum At<'a> {
 
 impl At<'_> {
     /// [`host_git`] there.
-    pub fn git(&self) -> Command {
+    pub fn git(&self) -> HostGit {
         let mut c = host_git();
+        let secs = std::time::Duration::from_secs;
+        // The user's own may take its time (a merge runs their checkout); one
+        // that looks at a clone is asked for again and again.
+        let (time, idle) = match self {
+            At::Own(_) => (secs(600), secs(60)),
+            At::Clone(_) => (secs(60), secs(10)),
+        };
         match self {
             At::Own(dir) => {
                 c.current_dir(dir.path());
@@ -123,13 +133,71 @@ impl At<'_> {
                     .current_dir(clone.work_tree());
             }
         }
-        c
+        HostGit {
+            cmd: c,
+            limits: Limits {
+                time,
+                idle,
+                memory: 2 << 30,
+                output: 64 << 20,
+                cut_output: false,
+            },
+        }
+    }
+}
+
+/// A host git command that is stopped when it takes too long, waits for ever or
+/// needs too much: the files it reads are the agent's.
+#[derive(Debug)]
+pub struct HostGit {
+    cmd: Command,
+    limits: Limits,
+}
+
+impl HostGit {
+    pub fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        self.cmd.arg(arg);
+        self
+    }
+
+    pub fn args<S: AsRef<OsStr>>(&mut self, args: impl IntoIterator<Item = S>) -> &mut Self {
+        self.cmd.args(args);
+        self
+    }
+
+    pub fn env(&mut self, name: &str, value: impl AsRef<OsStr>) -> &mut Self {
+        self.cmd.env(name, value);
+        self
+    }
+
+    /// Run it. `Err` also when it was stopped, which says why.
+    pub fn output(&mut self) -> std::io::Result<Output> {
+        self.run(self.limits).map(|done| Output {
+            status: done.status,
+            stdout: done.stdout,
+            stderr: done.stderr,
+        })
+    }
+
+    /// Run it until it printed `max` bytes: those, and whether there was more.
+    pub fn first(&mut self, max: u64) -> std::io::Result<Done> {
+        self.run(Limits {
+            output: max,
+            cut_output: true,
+            ..self.limits
+        })
+    }
+
+    fn run(&mut self, limits: Limits) -> std::io::Result<Done> {
+        let cmd = std::mem::replace(&mut self.cmd, Command::new(""));
+        limited::run(cmd, Vec::new(), limits)
+            .map_err(|why| std::io::Error::other(format!("git: {why}")))
     }
 }
 
 /// `program` in the user's repository with the user's own settings, which git
 /// obeys: their identity, their remotes' credentials (`git push`, `gh`).
-pub fn as_the_user(program: impl AsRef<std::ffi::OsStr>, repo: &UserRepo) -> Command {
+pub fn as_the_user(program: impl AsRef<OsStr>, repo: &UserRepo) -> Command {
     let mut c = Command::new(program);
     nanosb_platform::process::command_no_window(&mut c);
     nanosb_platform::process::no_inherited_fds(&mut c);

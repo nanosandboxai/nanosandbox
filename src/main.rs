@@ -3296,6 +3296,7 @@ mod escape_tests {
 }
 
 fn main() -> anyhow::Result<()> {
+    sandbox::clone_worker::run_if_asked();
     // Handle internal subprocess commands BEFORE starting the tokio runtime.
     //
     // This is critical on macOS: the TUI uses a multi-threaded tokio runtime,

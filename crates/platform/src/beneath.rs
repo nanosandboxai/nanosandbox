@@ -122,24 +122,35 @@ impl Dir {
         self.0.read_link(name.as_ref())
     }
 
-    /// Give the regular file `name` a second name `to`, a host path that does
-    /// not exist; copied where that can't be (another disk).
-    pub fn link_or_copy(&self, name: impl AsRef<OsStr>, to: &Path) -> io::Result<()> {
-        one(name.as_ref())?;
-        if self.0.link(name.as_ref(), to).is_ok() {
-            // Whatever the name had become by then.
-            if std::fs::symlink_metadata(to)?.is_file() {
-                return Ok(());
-            }
-            std::fs::remove_file(to)?;
-            return Err(refused("what is not a regular file"));
+    /// Copy the regular file `name`, at most `max` bytes, to `to`, a host path
+    /// that does not exist. No space is used where the file system can share it.
+    pub fn copy_out(&self, name: impl AsRef<OsStr>, to: &Path, max: u64) -> io::Result<()> {
+        let from = self.file(name)?;
+        let dir = to.parent().ok_or_else(|| refused("an empty path"))?;
+        let name = to.file_name().ok_or_else(|| refused("an empty path"))?;
+        copy(from, &Dir::open(dir)?, name, max)
+    }
+
+    /// Give the regular file `name` a content of its own: another name it may
+    /// have, anywhere, is then another file. It is there, whole, at any time.
+    /// `false`: it had no other name.
+    pub fn make_own(&self, name: impl AsRef<OsStr>) -> io::Result<bool> {
+        let name = name.as_ref();
+        let from = self.file(name)?;
+        if imp::names_of(&from)? < 2 {
+            return Ok(false);
         }
-        let mut from = self.file(name)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(to)?;
-        io::copy(&mut from, &mut file).map(|_| ())
+        let mode = from.metadata()?.permissions();
+        let mut tmp = OsString::from("tmp_obj_own_");
+        tmp.push(name);
+        let _ = self.remove(&tmp);
+        let done = copy(from, self, &tmp, u64::MAX - 1)
+            .and_then(|()| self.file(&tmp)?.set_permissions(mode))
+            .and_then(|()| self.rename(&tmp, name));
+        if done.is_err() {
+            let _ = self.remove(&tmp);
+        }
+        done.map(|()| true)
     }
 
     /// Make the directory `name` if there is nothing of that name, and open it.
@@ -173,6 +184,24 @@ impl Dir {
     }
 }
 
+/// Copy `from` to the new file `name` in `to`, at most `max` bytes.
+fn copy(from: File, to: &Dir, name: &OsStr, max: u64) -> io::Result<()> {
+    if from.metadata()?.len() > max {
+        return Err(io::Error::other(format!("larger than {max} bytes")));
+    }
+    if to.0.share(&from, name)? {
+        return Ok(());
+    }
+    let mut file = to.0.create(name)?;
+    let n = io::copy(&mut io::Read::take(from, max + 1), &mut file)?;
+    if n > max {
+        drop(file);
+        let _ = to.remove(name);
+        return Err(io::Error::other(format!("larger than {max} bytes")));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 mod imp {
     use super::{refused, Kind};
@@ -202,6 +231,12 @@ mod imp {
             Some(libc::ELOOP) => refused("a link"),
             _ => e,
         })
+    }
+
+    /// How many names the open file has.
+    pub fn names_of(file: &File) -> io::Result<u64> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink())
     }
 
     impl Dir {
@@ -316,20 +351,39 @@ mod imp {
             Ok(buf)
         }
 
-        pub fn link(&self, name: &OsStr, to: &Path) -> io::Result<()> {
-            let (name, to) = (c(name)?, c(to.as_os_str())?);
-            // SAFETY: an open directory and two NUL-terminated names. Without
-            // AT_SYMLINK_FOLLOW a link is not followed.
-            check(unsafe {
-                libc::linkat(
-                    self.0.as_raw_fd(),
-                    name.as_ptr(),
-                    libc::AT_FDCWD,
-                    to.as_ptr(),
-                    0,
-                )
-            })
-            .map(|_| ())
+        /// Make `name` a file that shares the content of `from`; `false`
+        /// where the file system can't.
+        #[cfg(target_os = "macos")]
+        pub fn share(&self, from: &File, name: &OsStr) -> io::Result<bool> {
+            let name = c(name)?;
+            // SAFETY: an open file, an open directory and a NUL-terminated
+            // name, which must not exist.
+            let done = unsafe {
+                libc::fclonefileat(from.as_raw_fd(), self.0.as_raw_fd(), name.as_ptr(), 0)
+            };
+            let e = io::Error::last_os_error();
+            match done {
+                0 => Ok(true),
+                _ if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+                _ => Ok(false),
+            }
+        }
+
+        /// See the macOS variant.
+        #[cfg(target_os = "linux")]
+        pub fn share(&self, from: &File, name: &OsStr) -> io::Result<bool> {
+            let to = self.create(name)?;
+            // SAFETY: two open files.
+            let done = unsafe { libc::ioctl(to.as_raw_fd(), libc::FICLONE as _, from.as_raw_fd()) };
+            if done != 0 {
+                self.remove(name)?;
+            }
+            Ok(done == 0)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        pub fn share(&self, _: &File, _: &OsStr) -> io::Result<bool> {
+            Ok(false)
         }
 
         pub fn mkdir(&self, name: &OsStr) -> io::Result<()> {
@@ -383,6 +437,21 @@ mod imp {
 
     fn is_link(m: &std::fs::Metadata) -> bool {
         m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    /// How many names the open file has.
+    pub fn names_of(file: &File) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        // SAFETY: plain data; all-zero is a valid value.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: an open file and a writable buffer.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from(info.nNumberOfLinks))
     }
 
     impl Dir {
@@ -465,17 +534,8 @@ mod imp {
             Ok(to.to_string_lossy().replace('\\', "/").into_bytes())
         }
 
-        pub fn link(&self, name: &OsStr, to: &Path) -> io::Result<()> {
-            // Held against a change of what it is until the link is made.
-            let held = OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(self.path.join(name))?;
-            if is_link(&held.metadata()?) {
-                return Err(refused("a link"));
-            }
-            std::fs::hard_link(self.path.join(name), to)
+        pub fn share(&self, _: &File, _: &OsStr) -> io::Result<bool> {
+            Ok(false)
         }
 
         pub fn mkdir(&self, name: &OsStr) -> io::Result<()> {
@@ -513,8 +573,17 @@ mod tests {
         assert!(b.create("g", b"again").is_err());
         b.rename("g", "f").unwrap();
         assert_eq!(std::fs::read(t.path().join("a/b/f")).unwrap(), b"new");
-        b.link_or_copy("f", &t.path().join("copy")).unwrap();
+        let copy = t.path().join("copy");
+        assert!(b.copy_out("f", &copy, 2).is_err() && !copy.exists());
+        b.copy_out("f", &copy, 3).unwrap();
+        assert!(b.copy_out("f", &copy, 3).is_err(), "it exists");
         assert_eq!(std::fs::read(t.path().join("copy")).unwrap(), b"new");
+        // A file with two names becomes two files.
+        std::fs::hard_link(t.path().join("a/b/f"), t.path().join("other")).unwrap();
+        assert!(b.make_own("f").unwrap() && !b.make_own("f").unwrap());
+        std::fs::write(t.path().join("a/b/f"), "changed").unwrap();
+        assert_eq!(std::fs::read(t.path().join("other")).unwrap(), b"new");
+        assert_eq!(b.names().unwrap(), ["f"]);
         b.remove("f").unwrap();
         assert_eq!(
             b.kind("f").unwrap_err().kind(),
@@ -545,7 +614,7 @@ mod tests {
         assert!(is_refusal(&root.walk(Path::new("d")).unwrap_err()));
         assert!(is_refusal(&root.file("f").unwrap_err()));
         assert_eq!(root.kind("f").unwrap(), Kind::Link);
-        assert!(root.link_or_copy("f", &t.path().join("copy")).is_err());
+        assert!(root.copy_out("f", &t.path().join("copy"), 100).is_err());
         assert!(!t.path().join("copy").exists());
         // Replaced and removed themselves, never what they lead to.
         root.create("new", b"mine").unwrap();

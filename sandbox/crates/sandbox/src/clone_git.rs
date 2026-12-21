@@ -24,10 +24,13 @@ use crate::user_repo::UserRepo;
 
 /// Limits for what is read from the agent's `.git`.
 const SMALL: u64 = 1 << 20;
-const REFS_MAX: u64 = 256 << 20;
+const REFS_MAX: u64 = 64 << 20;
 const INDEX_MAX: u64 = 1 << 30;
 /// The largest file whose line ends are converted.
 const TEXT_MAX: u64 = 100 << 20;
+/// The largest file that is committed, and the largest pack that is taken over.
+const FILE_MAX: u64 = 4 << 30;
+const PACK_MAX: u64 = 64 << 30;
 
 /// Git's file modes.
 const FILE: u32 = 0o100_644;
@@ -185,9 +188,7 @@ impl CloneGit {
         if let Ok(log) = log {
             std::fs::write(at.join("logs/refs/stash"), log).map_err(made)?;
         }
-        if let Some(index) = optional("index", own.read("index", INDEX_MAX))? {
-            std::fs::write(at.join("index"), index).map_err(made)?;
-        }
+        optional("index", own.copy_out("index", &at.join("index"), INDEX_MAX))?;
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
@@ -257,15 +258,6 @@ impl CloneGit {
             Some(name) => self.refs.get(name).copied(),
             None => Oid::from_str(&self.head).ok(),
         }
-    }
-
-    /// The first line of that commit's message.
-    pub fn head_subject(&self) -> Option<String> {
-        let repo = self.repo().ok()?;
-        let commit = repo.find_commit(self.head_id()?).ok()?;
-        commit
-            .summary_bytes()
-            .map(|s| String::from_utf8_lossy(s).into_owned())
     }
 
     /// The commit its branch `name` is at.
@@ -429,6 +421,13 @@ impl CloneGit {
                     _ => FILE,
                 };
                 let file = dir.file(name).map_err(|e| failed(&e))?;
+                let size = file.metadata().map_err(|e| failed(&e))?.len();
+                if size > FILE_MAX {
+                    return Err(format!(
+                        "{shown} is too large to commit ({} GB)",
+                        size >> 30
+                    ));
+                }
                 let id = self
                     .blob(repo, &rel, file, was.map(|w| w.1))
                     .map_err(|e| failed(&e))?;
@@ -596,14 +595,28 @@ impl CloneGit {
         Some((self.git.walk(at).ok()?, at.to_path_buf()))
     }
 
+    /// The commit the host's git directory is on: what git, not the agent, wrote
+    /// there last.
+    fn host_head(&self) -> Option<Oid> {
+        let read = |name: &str| std::fs::read_to_string(self.dir.path().join(name)).ok();
+        let head = read("HEAD")?;
+        let head = head.trim();
+        let Some(name) = head.strip_prefix("ref: ") else {
+            return Oid::from_str(head).ok();
+        };
+        match read(name) {
+            Some(id) => Oid::from_str(id.trim()).ok(),
+            None => self.refs.get(name).copied(),
+        }
+    }
+
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
     /// was read, so nothing the agent did since is lost. `down`: its VM is
     /// gone, so a lock file that is there is stale.
     pub fn write_back(&self, down: bool) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
-        let repo = self.repo()?;
-        let Some(new) = repo.head().ok().and_then(|h| h.target()) else {
+        let Some(new) = self.host_head() else {
             return Ok(());
         };
         let objects = self.git.dir("objects").map_err(e)?;
@@ -885,7 +898,7 @@ fn take_objects(
             }
             let to = at.join("objects").join(&shown);
             std::fs::create_dir_all(&to).map_err(made)?;
-            match dir.link_or_copy(&file, &to.join(&f)) {
+            match dir.copy_out(&file, &to.join(&f), PACK_MAX) {
                 Ok(()) => {
                     if !pack {
                         taken.insert(format!("{shown}/{f}"));

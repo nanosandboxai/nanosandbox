@@ -2,6 +2,7 @@
 
 pub mod beneath;
 pub mod fs;
+pub mod limited;
 pub mod local;
 pub mod path;
 pub mod pipe;

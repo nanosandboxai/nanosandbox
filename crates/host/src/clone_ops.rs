@@ -554,7 +554,12 @@ pub fn compute_project_commits(
             continue;
         }
         let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
-        let subject = git.head_subject().unwrap_or_default();
+        let subject = At::Clone(&git)
+            .git()
+            .args(["log", "--format=%s", "-1"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
         let short_sha = &current_head[..7.min(current_head.len())];
         if auto_sync {
             let (source_path, branch_name) = match panel.created_branches.first() {

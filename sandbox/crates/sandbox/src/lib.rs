@@ -17,6 +17,7 @@ pub mod agent_sandbox;
 pub mod agents_registry;
 mod bring;
 pub mod clone_git;
+pub mod clone_worker;
 pub mod config;
 pub mod deploy;
 pub mod error;

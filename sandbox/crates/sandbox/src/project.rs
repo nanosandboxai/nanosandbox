@@ -18,6 +18,7 @@ use tracing::warn;
 
 use crate::bring::bring;
 use crate::clone_git::CloneGit;
+use crate::clone_worker::{Answer, Job};
 use crate::user_repo::UserRepo;
 
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
@@ -1241,6 +1242,22 @@ fn auto_commit_and_sync(
     branch_name: &str,
     nanosb_ref: &str,
 ) -> Result<(), String> {
+    let job = Job::Suspend {
+        source: source_repo_path.to_path_buf(),
+        clone: clone_path.to_path_buf(),
+        branch: branch_name.to_string(),
+        nanosb_ref: nanosb_ref.to_string(),
+    };
+    job.done().into_result().map(|_| ())
+}
+
+/// [`auto_commit_and_sync`], in this process.
+pub(crate) fn commit_and_sync(
+    source_repo_path: &Path,
+    clone_path: &Path,
+    branch_name: &str,
+    nanosb_ref: &str,
+) -> Result<(), String> {
     let run = || {
         let own = UserRepo::of(source_repo_path, Some(clone_path))?;
         let git = CloneGit::open_to_save(clone_path, &own)?;
@@ -1719,8 +1736,8 @@ fn teardown_clone(source: &Path, clone: &Path, base: &str, label: &str) -> Clone
 }
 
 /// How [`teardown_clone_with`] treats the clone's branch `base`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BaseMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BaseMode {
     /// On record (a teardown): `base` is fetched to `refs/nanosb/<base>`.
     Recorded,
     /// A leftover clone's own branch, found in the clone: `refs/nanosb/<base>`
@@ -1820,6 +1837,22 @@ pub fn publish_branch(
     branch: &str,
     commit: Option<(&str, &str, &str)>,
 ) -> Result<(), String> {
+    let job = Job::Publish {
+        source: source.path().to_path_buf(),
+        clone: clone.to_path_buf(),
+        branch: branch.to_string(),
+        commit: commit.map(|(m, n, e)| (m.to_string(), n.to_string(), e.to_string())),
+    };
+    job.done().into_result().map(|_| ())
+}
+
+/// [`publish_branch`], in this process.
+pub(crate) fn publish_here(
+    source: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    commit: Option<(&str, &str, &str)>,
+) -> Result<(), String> {
     let git = CloneGit::open_to_save(clone, source)?;
     if let Some((message, name, email)) = commit {
         git.commit_all(message, name, email)
@@ -1894,6 +1927,16 @@ fn kept_earlier(nanosb_ref: &str, kept: &str) -> String {
 /// `source` (`/sync`). Only what is committed; nothing is written in the
 /// clone, so its sandbox may run. Returns what else to tell the user.
 pub fn sync_clone(source: &Path, clone: &Path, branch: &str) -> Result<Vec<String>, String> {
+    let job = Job::Sync {
+        source: source.to_path_buf(),
+        clone: clone.to_path_buf(),
+        branch: branch.to_string(),
+    };
+    job.done().into_result()
+}
+
+/// [`sync_clone`], in this process.
+pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec<String>, String> {
     let source = UserRepo::of(source, Some(clone))?;
     let git = CloneGit::open_to_save(clone, &source)?;
     let tip = git
@@ -1913,10 +1956,51 @@ fn teardown_clone_with(
     label: &str,
     mode: BaseMode,
 ) -> CloneTeardown {
-    let mut out = CloneTeardown::default();
     if !clone.exists() {
-        return out;
+        return CloneTeardown::default();
     }
+    let job = Job::Save {
+        source: source.to_path_buf(),
+        clone: clone.to_path_buf(),
+        base: base.to_string(),
+        label: label.to_string(),
+        mode,
+    };
+    let Answer {
+        notes,
+        mut problems,
+    } = job.done();
+    let mut out = CloneTeardown { notes, kept: false };
+    if problems.is_empty() {
+        problems.extend(remove_clone(clone).err());
+    }
+    if !problems.is_empty() {
+        warn!(
+            "teardown: clone kept (source={}, clone={}, branch={}): {}",
+            source.display(),
+            clone.display(),
+            base,
+            problems.join("; ")
+        );
+        out.kept = true;
+        out.notes.push(format!(
+            "{label}: the clone was kept at {} because {}",
+            clone.display(),
+            problems.join("; ")
+        ));
+    }
+    out
+}
+
+/// Save everything the clone holds in `source`, in this process.
+pub(crate) fn save_clone(
+    source: &Path,
+    clone: &Path,
+    base: &str,
+    label: &str,
+    mode: BaseMode,
+) -> Answer {
+    let mut out = Answer::default();
     let mut problems = Vec::new();
     (|| {
         let own = match UserRepo::of(source, Some(clone)) {
@@ -2033,24 +2117,7 @@ fn teardown_clone_with(
             out.notes.extend(more);
         }
     })();
-    if problems.is_empty() {
-        problems.extend(remove_clone(clone).err());
-    }
-    if !problems.is_empty() {
-        warn!(
-            "teardown: clone kept (source={}, clone={}, branch={}): {}",
-            source.display(),
-            clone.display(),
-            base,
-            problems.join("; ")
-        );
-        out.kept = true;
-        out.notes.push(format!(
-            "{label}: the clone was kept at {} because {}",
-            clone.display(),
-            problems.join("; ")
-        ));
-    }
+    out.problems = problems;
     out
 }
 
