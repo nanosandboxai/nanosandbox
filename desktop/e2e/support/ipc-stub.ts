@@ -1061,7 +1061,7 @@ class StubBackend {
       await this.setRow(p.sandbox, { state: "stopped", exit_code: 137 });
       if (!keepClone) throw { code: "SaveFailed", message: `${p.sandbox} is stopped, but its project work could not be saved: ${window.__NSB_UNSAVED__}` } satisfies ApiError;
       await this.update((s) => ({ ...s, panes: s.panes.filter((x) => x.id !== id), focused: s.focused === id ? nextVisible(s, id) : s.focused }));
-      return { teardown: { kind: "Left", clone: "/c/5f1c/a3f9c1e0" }, message: "" } satisfies PaneKilled;
+      return { teardown: { kind: "Left", clone: "/c/5f1c/a3f9c1e0", cleanup: "nanosb cleanup --clone /c/5f1c/a3f9c1e0" }, message: "" } satisfies PaneKilled;
     }
     if (p) await this.setRow(p.sandbox, { state: "stopping" });
     if (p) {

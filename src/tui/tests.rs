@@ -2372,7 +2372,7 @@ async fn sync_now_fetches_every_sub_repo_and_reports_each() {
     assert_eq!(
         last,
         &format!(
-            "2 of 3 synced.\nrepo-a: {synced}\nrepo-b: {synced}\nrepo-c: Sync failed. Check clone state."
+            "2 of 3 synced.\nrepo-a: {synced}\nrepo-b: {synced}\nrepo-c: Sync failed: its clone has no branch nanosb/tuisync1."
         )
     );
     for r in ["repo-a", "repo-b"] {

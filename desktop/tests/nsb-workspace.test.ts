@@ -54,7 +54,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneHide: record("paneHide"),
     paneKill: async (id: number, keepClone = false) => {
       ipc.calls.push(keepClone ? `paneKill(${id}, keep)` : `paneKill(${id})`);
-      if (keepClone) return { teardown: { kind: "Left", clone: "/c/web" }, message: "" };
+      if (keepClone) return { teardown: { kind: "Left", clone: "/c/web", cleanup: "nanosb cleanup --clone /c/web" }, message: "" };
       if (ipc.unsaved !== null) throw { code: "SaveFailed", message: ipc.unsaved };
       return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` };
     },

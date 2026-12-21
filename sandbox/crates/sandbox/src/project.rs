@@ -1244,8 +1244,11 @@ fn auto_commit_and_sync(
         auto_save(&git)?;
         let source = git2::Repository::open(source_repo_path)
             .map_err(|e| format!("git2 open source failed: {e}"))?;
-        let src = format!("+refs/heads/{branch_name}");
-        fetch_from_clone(&source, &git, &src, nanosb_ref)
+        let repo = git.repo()?;
+        let tip = repo
+            .refname_to_id(&format!("refs/heads/{branch_name}"))
+            .map_err(|_| format!("its clone has no branch {branch_name}"))?;
+        save_base(&source, &repo, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
         if let Err(e) = git.write_back(true) {
@@ -1375,6 +1378,36 @@ struct CloneTeardown {
     kept: bool,
 }
 
+/// How long the refs besides the clone's own branch may take to fetch.
+const OTHERS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How many of them are saved at once.
+const OTHERS_MAX: usize = 1000;
+
+/// Fetch `specs` (`<ref in the clone>:<ref in source>`) from `clone` into
+/// `source`, and nothing else: git adds the clone's tags by itself unless told
+/// not to.
+fn fetch_specs(
+    source: &git2::Repository,
+    clone: &CloneGit,
+    specs: &[String],
+    until: Option<std::time::Instant>,
+) -> Result<(), String> {
+    let mut callbacks = git2::RemoteCallbacks::new();
+    callbacks.transfer_progress(move |_| until.is_none_or(|t| std::time::Instant::now() < t));
+    let mut options = git2::FetchOptions::new();
+    options
+        .download_tags(git2::AutotagOption::None)
+        .remote_callbacks(callbacks);
+    source
+        .remote_anonymous(&clone.git_dir().to_string_lossy())
+        .and_then(|mut remote| remote.fetch(specs, Some(&mut options), None))
+        .map_err(|e| match until {
+            Some(t) if std::time::Instant::now() >= t => "it took too long".to_string(),
+            _ => e.to_string(),
+        })
+}
+
 /// Fetch `src` (a ref in the clone, or `HEAD`) from `clone` into `dst` in
 /// `source`.
 fn fetch_from_clone(
@@ -1383,10 +1416,7 @@ fn fetch_from_clone(
     src: &str,
     dst: &str,
 ) -> Result<(), String> {
-    source
-        .remote_anonymous(&clone.git_dir().to_string_lossy())
-        .and_then(|mut remote| remote.fetch(&[&format!("{src}:{dst}")], None, None))
-        .map_err(|e| e.to_string())
+    fetch_specs(source, clone, &[format!("{src}:{dst}")], None)
 }
 
 /// Save the clone's commit `head`, which `src` names there (`HEAD`, a ref or
@@ -1411,10 +1441,7 @@ fn save_moved_head(
             return r.name().map(str::to_string).map_err(|e| e.to_string());
         }
     }
-    let name = (1..1000)
-        .map(|n| format!("{prefix}{n}"))
-        .find(|name| source.find_reference(name).is_err())
-        .ok_or_else(|| format!("no free {prefix}<n> ref"))?;
+    let name = free_moved_ref(source, nanosb_ref)?;
     fetch_from_clone(source, clone, src, &name)?;
     match source.refname_to_id(&name) {
         Ok(id) if id == head => Ok(name),
@@ -1423,6 +1450,14 @@ fn save_moved_head(
         )),
         Err(e) => Err(format!("{name} was not created: {e}")),
     }
+}
+
+/// The first `<nanosb_ref>-moved-<n>` that does not exist.
+fn free_moved_ref(source: &git2::Repository, nanosb_ref: &str) -> Result<String, String> {
+    (1..100_000)
+        .map(|n| format!("{nanosb_ref}-moved-{n}"))
+        .find(|name| source.find_reference(name).is_err())
+        .ok_or_else(|| format!("no free {nanosb_ref}-moved-<n> ref"))
 }
 
 /// Whether a ref of `source` has commit `id` in its history. Anything
@@ -1448,9 +1483,21 @@ fn name_for_fetch(repo: &git2::Repository, id: git2::Oid) -> Result<String, Stri
         .map_err(|e| e.to_string())
 }
 
+/// A ref or stash of the clone that may need saving.
+struct Other {
+    /// For the user.
+    what: String,
+    /// The ref; `None` for an older stash, which none names.
+    src: Option<String>,
+    target: git2::Oid,
+    commit: git2::Oid,
+}
+
 /// Save what only the clone's other branches, tags and stashes hold (commits
-/// no ref of `source` reaches), each under a new `<nanosb_ref>-moved-<n>`.
-/// Returns a note per saved one; what failed goes to `problems`.
+/// no ref of `source` reaches), each under a new `<nanosb_ref>-moved-<n>`, the
+/// newest first; one that another one holds needs none. At most
+/// [`OTHERS_MAX`] at once: the rest is a problem, and trying again goes on
+/// there. Returns a note per saved one; what failed goes to `problems`.
 fn save_other_refs(
     source: &git2::Repository,
     clone_repo: &mut git2::Repository,
@@ -1459,8 +1506,9 @@ fn save_other_refs(
     label: &str,
     problems: &mut Vec<String>,
 ) -> Vec<String> {
-    // What it is called, its ref if it has one, the object, its commit.
-    let mut found: Vec<(String, Option<String>, git2::Oid, git2::Oid)> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut found: Vec<Other> = Vec::new();
+    let mut lost: Vec<String> = clone.odd_refs().to_vec();
     match clone_repo.references() {
         Err(e) => problems.push(format!("its branches could not be read: {e}")),
         Ok(refs) => {
@@ -1476,35 +1524,201 @@ fn save_other_refs(
                 if shown.starts_with("refs/remotes/") || shown == "refs/stash" {
                     continue;
                 }
-                let (Some(target), Ok(commit)) = (r.target(), r.peel_to_commit()) else {
+                let Some(target) = r.target() else {
                     continue;
                 };
-                let what = match shown.strip_prefix("refs/heads/") {
-                    Some(branch) => format!("its branch {branch}"),
-                    None => format!("its {}", shown.trim_start_matches("refs/")),
+                let Ok(commit) = r.peel_to_commit() else {
+                    // Not one of the project's own (a tag of a file, say).
+                    if source.find_object(target, None).is_err() {
+                        lost.push(shown);
+                    }
+                    continue;
                 };
-                let src = std::str::from_utf8(r.name_bytes()).ok().map(str::to_string);
-                found.push((what, src, target, commit.id()));
+                found.push(Other {
+                    what: match shown.strip_prefix("refs/heads/") {
+                        Some(branch) => format!("its branch {branch}"),
+                        None => format!("its {}", shown.trim_start_matches("refs/")),
+                    },
+                    src: Some(shown),
+                    target,
+                    commit: commit.id(),
+                });
             }
         }
     }
     if let Err(e) = clone_repo.stash_foreach(|n, _, id| {
-        found.push((format!("its stash {n}"), None, *id, *id));
+        found.push(Other {
+            what: format!("its stash {n}"),
+            src: None,
+            target: *id,
+            commit: *id,
+        });
         true
     }) {
         problems.push(format!("its stashes could not be read: {e}"));
     }
-    let mut notes = Vec::new();
-    for (what, src, target, commit) in found {
-        if in_a_ref(source, commit) {
-            continue;
+    if !lost.is_empty() {
+        let more = match lost.len() {
+            n if n > 5 => format!(" and {} more", n - 5),
+            _ => String::new(),
+        };
+        notes.push(format!(
+            "{label}: {}{more} led to no commit git can read, so nothing of it was saved",
+            lost[..lost.len().min(5)].join(", ")
+        ));
+    }
+    let unsaved = match only_in_clone(source, clone_repo, found) {
+        Ok(u) => u,
+        Err(e) => {
+            problems.push(format!("its other branches could not be compared: {e}"));
+            return notes;
         }
+    };
+    let left = unsaved.len().saturating_sub(OTHERS_MAX);
+    match save_all(
+        source,
+        clone_repo,
+        clone,
+        nanosb_ref,
+        &unsaved[..unsaved.len() - left],
+    ) {
+        Ok(names) => notes.extend(
+            unsaved
+                .iter()
+                .zip(names)
+                .map(|(o, saved_as)| format!("{label}: {} was saved as {saved_as}", o.what)),
+        ),
+        Err(e) => problems.push(format!("saving its other branches failed: {e}")),
+    }
+    if left > 0 {
+        problems.push(format!(
+            "{left} more of its branches, tags or stashes have work of their own; trying again saves the next {OTHERS_MAX}"
+        ));
+    }
+    notes
+}
+
+/// Those of `found` with commits that no ref of `source` reaches, newest
+/// first, without those another one of them reaches.
+fn only_in_clone(
+    source: &git2::Repository,
+    clone_repo: &git2::Repository,
+    found: Vec<Other>,
+) -> Result<Vec<Other>, git2::Error> {
+    use std::collections::{HashMap, HashSet};
+    let mut theirs = HashSet::new();
+    for r in source.references()?.flatten() {
+        theirs.extend(r.target());
+        theirs.extend(r.peel_to_commit().ok().map(|c| c.id()));
+    }
+    let mut by_commit: HashMap<git2::Oid, Other> = HashMap::new();
+    for o in found {
+        if !theirs.contains(&o.target) && !theirs.contains(&o.commit) {
+            by_commit.entry(o.commit).or_insert(o);
+        }
+    }
+    if by_commit.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut walk = clone_repo.revwalk()?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME)?;
+    for id in by_commit.keys() {
+        walk.push(*id)?;
+    }
+    for id in theirs {
+        if clone_repo.find_commit(id).is_ok() {
+            walk.hide(id)?;
+        }
+    }
+    let mut held: HashSet<git2::Oid> = HashSet::new();
+    let mut out = Vec::new();
+    for id in walk {
+        let id = id?;
+        let mut covered = held.remove(&id);
+        if let Some(o) = by_commit.remove(&id) {
+            if !covered {
+                out.push(o);
+            }
+            covered = true;
+        }
+        if covered {
+            held.extend(clone_repo.find_commit(id)?.parent_ids());
+        }
+    }
+    Ok(out)
+}
+
+/// Fetch `unsaved` in one go, each to a `<nanosb_ref>-moved-<n>`. Returns the
+/// refs, each proven to hold what it should.
+fn save_all(
+    source: &git2::Repository,
+    clone_repo: &git2::Repository,
+    clone: &CloneGit,
+    nanosb_ref: &str,
+    unsaved: &[Other],
+) -> Result<Vec<String>, String> {
+    if unsaved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    let mut specs = Vec::new();
+    let mut n = 0u32;
+    for o in unsaved {
+        let name = loop {
+            n += 1;
+            let name = format!("{nanosb_ref}-moved-{n}");
+            if source.find_reference(&name).is_err() {
+                break name;
+            }
+        };
         // A fetch takes only what a ref names.
-        let src = src.map_or_else(|| name_for_fetch(clone_repo, target), Ok);
-        let saved = src.and_then(|src| save_moved_head(source, clone, nanosb_ref, target, &src));
-        match saved {
-            Ok(saved_as) => notes.push(format!("{label}: {what} was saved as {saved_as}")),
-            Err(e) => problems.push(format!("saving {what} failed: {e}")),
+        let src = match &o.src {
+            Some(src) => src.clone(),
+            None => name_for_fetch(clone_repo, o.target)?,
+        };
+        specs.push(format!("{src}:{name}"));
+        names.push(name);
+    }
+    let until = std::time::Instant::now() + OTHERS_WAIT;
+    fetch_specs(source, clone, &specs, Some(until))?;
+    for (o, name) in unsaved.iter().zip(&names) {
+        if ref_id(source, name) != Some(o.target) {
+            return Err(format!("{name} does not hold {}", o.what));
+        }
+    }
+    Ok(names)
+}
+
+/// Save the agent's extra git worktrees: their uncommitted changes and
+/// detached HEADs. (Their branches are among the clone's.)
+fn save_worktrees(
+    source: &git2::Repository,
+    clone: &CloneGit,
+    nanosb_ref: &str,
+    label: &str,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (name, git) in clone.worktrees() {
+        let saved = git.and_then(|git| {
+            let Some(git) = git else {
+                notes.push(format!(
+                    "{label}: the git worktree {name} is not in the clone, so only what was committed in it was saved"
+                ));
+                return Ok(());
+            };
+            auto_save(&git)?;
+            let head = git.repo()?.head().ok().and_then(|h| h.target());
+            if let Some(head) = head.filter(|h| !in_a_ref(source, *h)) {
+                let saved_as = save_moved_head(source, &git, nanosb_ref, head, "HEAD")?;
+                notes.push(format!(
+                    "{label}: its git worktree {name} was saved as {saved_as}"
+                ));
+            }
+            Ok(())
+        });
+        if let Err(e) = saved {
+            problems.push(format!("saving its git worktree {name} failed: {e}"));
         }
     }
     notes
@@ -1586,6 +1800,77 @@ fn save_leftover_base(
     save_moved_head(source, clone, nanosb_ref, tip, &src).map(Some)
 }
 
+/// Bring the clone's `base` (at `tip`) to `nanosb_ref`, where a recreate goes
+/// on from it. Work that is there and not in `tip` (an earlier sandbox had a
+/// branch of that name, or the agent rewrote its own) is kept under a new
+/// `<nanosb_ref>-moved-<n>` first, whose name is returned, unless another ref
+/// has it.
+fn save_base(
+    source: &git2::Repository,
+    clone_repo: &git2::Repository,
+    clone: &CloneGit,
+    base: &str,
+    tip: git2::Oid,
+    nanosb_ref: &str,
+) -> Result<Option<String>, String> {
+    let mut kept = None;
+    match ref_id(source, nanosb_ref) {
+        Some(old) if old == tip => return Ok(None),
+        Some(old)
+            if !clone_repo.graph_descendant_of(tip, old).unwrap_or(false)
+                && !elsewhere(source, old, nanosb_ref) =>
+        {
+            let name = free_moved_ref(source, nanosb_ref)?;
+            source
+                .reference(&name, old, false, "nanosb: kept earlier work")
+                .map_err(|e| format!("keeping the earlier work in {nanosb_ref}: {e}"))?;
+            kept = Some(name);
+        }
+        _ => {}
+    }
+    fetch_from_clone(source, clone, &format!("+refs/heads/{base}"), nanosb_ref)?;
+    match ref_id(source, nanosb_ref) {
+        Some(id) if id == tip => Ok(kept),
+        _ => Err(format!("{nanosb_ref} was not updated to {tip}")),
+    }
+}
+
+/// Whether a ref of `source` other than `but` has commit `id` in its history.
+fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
+    let reached = || -> Result<bool, git2::Error> {
+        let mut walk = source.revwalk()?;
+        walk.push(id)?;
+        for r in source.references()?.flatten() {
+            if r.name_bytes() != but.as_bytes() {
+                if let Ok(c) = r.peel_to_commit() {
+                    walk.hide(c.id())?;
+                }
+            }
+        }
+        Ok(walk.next().is_none())
+    };
+    reached().unwrap_or(false)
+}
+
+/// What the user is told when [`save_base`] kept earlier work.
+fn kept_earlier(nanosb_ref: &str, kept: &str) -> String {
+    format!("{nanosb_ref} held other work, which is kept as {kept}")
+}
+
+/// Fetch the clone's `branch` to `refs/nanosb/<id>` of the repository at
+/// `source` (`/sync`). Only what is committed; nothing is written in the
+/// clone, so its sandbox may run. Returns what else to tell the user.
+pub fn sync_clone(source: &Path, clone: &Path, branch: &str) -> Result<Vec<String>, String> {
+    let git = CloneGit::open_to_save(clone, source)?;
+    let tip = git
+        .branch_tip(branch)
+        .ok_or_else(|| format!("its clone has no branch {branch}"))?;
+    let nanosb_ref = branch_to_nanosb_ref(branch);
+    let source = git2::Repository::open(source).map_err(|e| e.to_string())?;
+    let kept = save_base(&source, &git.repo()?, &git, branch, tip, &nanosb_ref)?;
+    Ok(kept.iter().map(|k| kept_earlier(&nanosb_ref, k)).collect())
+}
+
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
 fn teardown_clone_with(
     source: &Path,
@@ -1627,10 +1912,12 @@ fn teardown_clone_with(
                 .and_then(|b| b.get().target())
         };
         match (base_oid, mode) {
-            (Some(_), BaseMode::Recorded) => {
-                let src = format!("+refs/heads/{base}");
-                if let Err(e) = fetch_from_clone(&source_repo, &git, &src, &nanosb_ref) {
-                    problems.push(format!("fetching {base} back failed: {e}"));
+            (Some(tip), BaseMode::Recorded) => {
+                match save_base(&source_repo, &clone_repo, &git, base, tip, &nanosb_ref) {
+                    Ok(kept) => out.notes.extend(
+                        kept.map(|k| format!("{label}: {}", kept_earlier(&nanosb_ref, &k))),
+                    ),
+                    Err(e) => problems.push(format!("fetching {base} back failed: {e}")),
                 }
             }
             (Some(tip), _) => {
@@ -1695,6 +1982,8 @@ fn teardown_clone_with(
         }
         // Nothing more can be written where that already failed.
         if problems.is_empty() {
+            let more = save_worktrees(&source_repo, &git, &nanosb_ref, label, &mut problems);
+            out.notes.extend(more);
             let more = save_other_refs(
                 &source_repo,
                 &mut clone_repo,
@@ -2399,16 +2688,7 @@ impl ProjectMount {
                 .clone_targets()
                 .iter()
                 .filter_map(|t| {
-                    let src = format!("+refs/heads/{}", t.branch);
-                    CloneGit::open_to_save(&t.clone, &t.source)
-                        .and_then(|git| {
-                            // A fetch of a branch the clone lacks succeeds with nothing.
-                            git.branch_tip(&t.branch)
-                                .ok_or_else(|| format!("its clone has no branch {}", t.branch))?;
-                            let source =
-                                git2::Repository::open(&t.source).map_err(|e| e.to_string())?;
-                            fetch_from_clone(&source, &git, &src, &branch_to_nanosb_ref(&t.branch))
-                        })
+                    sync_clone(&t.source, &t.clone, &t.branch)
                         .err()
                         .map(|e| format!("{}: {}", t.label, e))
                 })
@@ -2455,32 +2735,19 @@ impl ProjectMount {
 
                 // Never create a branch in the user's source repo (read-only to
                 // nanosb). Fetch the clone's commits straight to refs/nanosb/<id>.
-                let source = git2::Repository::open(repo_path).map_err(|e| {
-                    let msg = format!("git2 open failed: {}", e);
+                // Fetch from clone to namespaced ref in source
+                let nanosb_ref = branch_to_nanosb_ref(&branch_name);
+                sync_clone(repo_path, &clone_base, &branch_name).map_err(|e| {
+                    let msg = format!("git2 fetch failed: {}", e);
                     warn!(
-                        "create_source_branch_and_fetch: {} (repo={})",
+                        "create_source_branch_and_fetch: {} (repo={}, branch={}, ref={})",
                         msg,
-                        repo_path.display()
+                        repo_path.display(),
+                        branch_name,
+                        nanosb_ref
                     );
                     msg
                 })?;
-
-                // Fetch from clone to namespaced ref in source
-                let nanosb_ref = branch_to_nanosb_ref(&branch_name);
-                let src = format!("+refs/heads/{branch_name}");
-                CloneGit::open_to_save(&clone_base, repo_path)
-                    .and_then(|git| fetch_from_clone(&source, &git, &src, &nanosb_ref))
-                    .map_err(|e| {
-                        let msg = format!("git2 fetch failed: {}", e);
-                        warn!(
-                            "create_source_branch_and_fetch: {} (repo={}, branch={}, ref={})",
-                            msg,
-                            repo_path.display(),
-                            branch_name,
-                            nanosb_ref
-                        );
-                        msg
-                    })?;
 
                 self.created_branches.push((repo_path.clone(), branch_name));
                 self.deferred_branch = None;
@@ -2522,13 +2789,7 @@ impl ProjectMount {
                         continue;
                     }
                     let nanosb_ref = branch_to_nanosb_ref(&base_branch);
-                    let src = format!("+refs/heads/{base_branch}");
-                    let fetched = CloneGit::open_to_save(&clone_path, &repo.absolute_path)
-                        .and_then(|git| {
-                            let source = git2::Repository::open(&repo.absolute_path)
-                                .map_err(|e| e.to_string())?;
-                            fetch_from_clone(&source, &git, &src, &nanosb_ref)
-                        });
+                    let fetched = sync_clone(&repo.absolute_path, &clone_path, &base_branch);
                     if let Err(e) = fetched {
                         warn!(
                             "create_source_branch_and_fetch: fetch failed: {} (repo={}, branch={}, ref={})",
@@ -4217,18 +4478,6 @@ mod tests {
 
         let notes = pm.teardown_with_notes().unwrap();
 
-        let what = [
-            "its branch idea/a",
-            "its branch idea/b",
-            "its stash 0",
-            "its stash 1",
-        ];
-        let expected: Vec<String> = what
-            .iter()
-            .enumerate()
-            .map(|(i, w)| format!("app: {w} was saved as refs/nanosb/more0001-moved-{}", i + 1))
-            .collect();
-        assert_eq!(notes, expected);
         let shown = |r: &str| {
             let out = Command::new("git")
                 .args(["show", r])
@@ -4236,11 +4485,201 @@ mod tests {
                 .output();
             String::from_utf8(out.unwrap().stdout).unwrap()
         };
-        assert_eq!(shown("refs/nanosb/more0001-moved-1:a.txt"), "a.txt");
-        assert_eq!(shown("refs/nanosb/more0001-moved-2:b.txt"), "b.txt");
-        assert_eq!(shown("refs/nanosb/more0001-moved-3:work.txt"), "two");
-        assert_eq!(shown("refs/nanosb/more0001-moved-4:work.txt"), "one");
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        for (what, file, text) in [
+            ("its branch idea/a", "a.txt", "a.txt"),
+            ("its branch idea/b", "b.txt", "b.txt"),
+            ("its stash 0", "work.txt", "two"),
+            ("its stash 1", "work.txt", "one"),
+        ] {
+            let start = format!("app: {what} was saved as ");
+            let saved = notes.iter().find_map(|n| n.strip_prefix(&start)).unwrap();
+            assert!(saved.starts_with("refs/nanosb/more0001-moved-"));
+            assert_eq!(shown(&format!("{saved}:{file}")), text);
+        }
         assert!(rev(&repo, "refs/nanosb/more0001:work.txt").is_some());
+        assert!(!clone.exists());
+    }
+
+    /// The ref an earlier sandbox saved its work to is not lost when its
+    /// branch name is used again, nor when the agent rewrites its own branch
+    /// or goes back; the ref itself is always what the last one had.
+    #[test]
+    fn earlier_saved_work_is_never_written_over() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("again001");
+        pm.teardown().unwrap();
+        assert!(!clone.exists());
+        let theirs = rev(&repo, "refs/nanosb/again001").unwrap();
+
+        let mut pm = ProjectMount::detect(&repo).unwrap();
+        let clone = pm.setup("again001", &BranchStrategy::Auto).unwrap();
+        let start = rev(&clone, "HEAD").unwrap();
+        commit_in(&clone, "second.txt");
+        pm.create_source_branch_and_fetch().unwrap();
+        assert_eq!(rev(&repo, "refs/nanosb/again001-moved-1").unwrap(), theirs);
+        assert!(rev(&repo, "refs/nanosb/again001:second.txt").is_some());
+        // Moved forward: nothing to keep.
+        let second = rev(&clone, "HEAD").unwrap();
+        commit_in(&clone, "third.txt");
+        pm.create_source_branch_and_fetch().unwrap();
+        assert!(rev(&repo, "refs/nanosb/again001-moved-2").is_none());
+        // Rewritten, then thrown away.
+        let third = rev(&clone, "HEAD").unwrap();
+        git_in(&clone, &["reset", "-q", "--hard", &second]);
+        commit_in(&clone, "other.txt");
+        let other = rev(&clone, "HEAD").unwrap();
+        pm.create_source_branch_and_fetch().unwrap();
+        assert_eq!(rev(&repo, "refs/nanosb/again001-moved-2").unwrap(), third);
+        git_in(&clone, &["reset", "-q", "--hard", &start]);
+        let notes = pm.teardown_with_notes().unwrap();
+        assert_eq!(rev(&repo, "refs/nanosb/again001-moved-3").unwrap(), other);
+        assert_eq!(rev(&repo, "refs/nanosb/again001").unwrap(), start);
+        assert_eq!(
+            notes[0],
+            "app: refs/nanosb/again001 held other work, which is kept as refs/nanosb/again001-moved-3"
+        );
+    }
+
+    /// The agent's tags do not become the user's: what only they hold is
+    /// saved under `refs/nanosb/`.
+    #[test]
+    fn tags_stay_out_of_the_projects_own() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("tags0001");
+        git_in(&clone, &["tag", "on-branch"]);
+        git_in(&clone, &["checkout", "-q", "--detach"]);
+        commit_in(&clone, "tagged.txt");
+        git_in(&clone, &["tag", "-a", "-m", "m", "own"]);
+        git_in(&clone, &["checkout", "-q", "nanosb/tags0001"]);
+        std::fs::write(clone.join(".git/refs/heads/broken"), "not an id\n").unwrap();
+        pm.create_source_branch_and_fetch().unwrap();
+        let notes = pm.teardown_with_notes().unwrap();
+        assert_eq!(
+            notes,
+            [
+                "app: refs/heads/broken led to no commit git can read, so nothing of it was saved",
+                "app: its tags/own was saved as refs/nanosb/tags0001-moved-1",
+            ]
+        );
+        assert!(rev(&repo, "refs/nanosb/tags0001-moved-1:tagged.txt").is_some());
+        let out = Command::new("git").arg("tag").current_dir(&repo).output();
+        assert!(out.unwrap().stdout.is_empty());
+    }
+
+    /// More branches than are saved at once: the clone stays, and each time
+    /// it is tried again the next ones are saved.
+    #[test]
+    fn many_branches_are_saved_in_turns() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("many0001");
+        add_commits(&clone, "refs/heads/b", OTHERS_MAX + 50);
+        let err = pm.teardown_with_notes().unwrap_err();
+        assert!(err.contains("50 more of its branches"), "{err}");
+        assert!(clone.exists());
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists());
+        let out = Command::new("git")
+            .args(["for-each-ref", "refs/nanosb/many0001-moved-*"])
+            .current_dir(&repo)
+            .output();
+        let refs = String::from_utf8(out.unwrap().stdout).unwrap();
+        assert_eq!(refs.lines().count(), OTHERS_MAX + 50);
+    }
+
+    /// `n` refs `<prefix><i>` in `repo`, each with a commit of its own.
+    fn add_commits(repo: &Path, prefix: &str, n: usize) {
+        use std::io::Write;
+        let mut git = Command::new("git")
+            .args(["fast-import", "--quiet", "--force"])
+            .current_dir(repo)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut to = std::io::BufWriter::new(git.stdin.take().unwrap());
+        for i in 0..n {
+            let text = format!("own {i}");
+            write!(
+                to,
+                "commit {prefix}{i}\ncommitter t <t@t> {} +0000\ndata 1\nx\nfrom refs/heads/main^0\nM 100644 inline f{i}\ndata {}\n{text}\n",
+                1_700_000_000 + i,
+                text.len()
+            )
+            .unwrap();
+        }
+        drop(to);
+        assert!(git.wait().unwrap().success());
+    }
+
+    /// How long a save takes in a repository with many tags.
+    #[test]
+    #[ignore = "a measurement; run it in a release build"]
+    fn measure_a_save_with_many_tags() {
+        let _home = TestHome::new();
+        for (tags, own) in [(0, 0), (1_000, 0), (10_000, 0), (0, 1_000), (0, 10_000)] {
+            let tmp = TempDir::new().unwrap();
+            let repo = tmp.path().join("app");
+            std::fs::create_dir(&repo).unwrap();
+            git_init(&repo);
+            add_commits(&repo, "refs/tags/v", tags);
+            let mut pm = ProjectMount::detect(&repo).unwrap();
+            let t = std::time::Instant::now();
+            let clone = pm.setup("meas0001", &BranchStrategy::Auto).unwrap();
+            let setup = t.elapsed();
+            commit_in(&clone, "work.txt");
+            add_commits(&clone, "refs/tags/own", own);
+            let t = std::time::Instant::now();
+            drop(CloneGit::open(&clone).unwrap());
+            let look = t.elapsed();
+            let t = std::time::Instant::now();
+            let first = pm.teardown_with_notes().is_ok();
+            println!(
+                "{tags} project tags, {own} of the agent's: setup {setup:?}, look {look:?}, save {:?} (all saved: {first})",
+                t.elapsed()
+            );
+        }
+    }
+
+    /// The agent's extra git worktrees: what is not committed in them is saved
+    /// too, wherever in the clone they are, and is not taken for files of the
+    /// branch.
+    #[test]
+    fn extra_worktrees_are_saved() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("wtre0001");
+        std::fs::write(clone.join(".gitignore"), "/hidden/\n").unwrap();
+        for dir in ["seen/a", "hidden/b"] {
+            git_in(&clone, &["worktree", "add", "-q", "--detach", dir]);
+            std::fs::write(clone.join(dir).join("late.txt"), dir).unwrap();
+        }
+        git_in(&clone, &["worktree", "add", "-q", "-b", "clean", "seen/c"]);
+        // As the guest writes them: by its own paths.
+        for (name, dir) in [("a", "seen/a"), ("b", "hidden/b"), ("c", "seen/c")] {
+            let guest = "/home/developer/app";
+            let to = format!("{guest}/{dir}/.git\n");
+            std::fs::write(clone.join(".git/worktrees").join(name).join("gitdir"), to).unwrap();
+            let back = format!("gitdir: {guest}/.git/worktrees/{name}\n");
+            std::fs::write(clone.join(dir).join(".git"), back).unwrap();
+        }
+        // One on the sandbox's own disk.
+        let far = clone.join(".git/worktrees/far");
+        std::fs::create_dir(&far).unwrap();
+        std::fs::write(far.join("gitdir"), "/tmp/far/.git\n").unwrap();
+
+        let notes = pm.teardown_with_notes().unwrap();
+
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        for (n, dir) in [(1, "seen/a"), (2, "hidden/b")] {
+            let saved = format!("refs/nanosb/wtre0001-moved-{n}");
+            let note = format!("app: its git worktree {dir} was saved as {saved}");
+            assert!(notes.contains(&note), "{note}: {notes:?}");
+            assert!(rev(&repo, &format!("{saved}:late.txt")).is_some());
+        }
+        assert!(notes
+            .iter()
+            .any(|n| n.contains("worktree far is not in the clone")));
+        assert!(rev(&repo, "refs/nanosb/wtre0001:.gitignore").is_some());
+        assert!(rev(&repo, "refs/nanosb/wtre0001:seen").is_none());
         assert!(!clone.exists());
     }
 

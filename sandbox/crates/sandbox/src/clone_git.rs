@@ -50,6 +50,12 @@ pub struct CloneGit {
     odd_refs: Vec<String>,
     /// Loose objects that came from the clone (`xx/yyy…`).
     taken: HashSet<String>,
+    /// Its `.git`, and the objects of the project's repository.
+    git_path: PathBuf,
+    source_objects: Option<PathBuf>,
+    /// The agent's extra git worktrees: their name and where they are in the
+    /// clone, if they are.
+    worktrees: Vec<(String, Option<PathBuf>)>,
 }
 
 fn why(what: &str, e: &std::io::Error) -> String {
@@ -90,7 +96,7 @@ impl CloneGit {
     /// nothing of it may be kept. See [`CloneGit::open_to_save`].
     pub fn open(clone: &Path) -> Result<Self, String> {
         let (tree, git) = Self::real_git(clone)?;
-        Self::build(tree, git, clone, &clone.join(".git"), None)
+        Self::build(tree, git, None, clone, &clone.join(".git"), None)
     }
 
     /// The clone at `clone` of the repository at `source`, to fetch from it
@@ -101,7 +107,7 @@ impl CloneGit {
         let source = git2::Repository::open(source)
             .map_err(|e| format!("the project repo cannot be opened: {e}"))?;
         let objects = source.commondir().join("objects");
-        Self::build(tree, git, clone, &clone.join(".git"), Some(&objects))
+        Self::build(tree, git, None, clone, &clone.join(".git"), Some(&objects))
     }
 
     fn real_git(clone: &Path) -> Result<(Dir, Dir), String> {
@@ -122,6 +128,7 @@ impl CloneGit {
     fn build(
         tree: Dir,
         git: Dir,
+        worktree: Option<Dir>,
         clone: &Path,
         git_path: &Path,
         source_objects: Option<&Path>,
@@ -148,7 +155,9 @@ impl CloneGit {
             std::fs::create_dir_all(at.join(d)).map_err(made)?;
         }
 
-        let head = git.read("HEAD", SMALL).map_err(|e| why("HEAD", &e))?;
+        // A worktree has a HEAD and an index of its own.
+        let own = worktree.as_ref().unwrap_or(&git);
+        let head = own.read("HEAD", SMALL).map_err(|e| why("HEAD", &e))?;
         let head = String::from_utf8_lossy(&head).trim().to_string();
         let named = head
             .strip_prefix("ref:")
@@ -175,7 +184,7 @@ impl CloneGit {
         if let Ok(log) = log {
             std::fs::write(at.join("logs/refs/stash"), log).map_err(made)?;
         }
-        if let Some(index) = optional("index", git.read("index", INDEX_MAX))? {
+        if let Some(index) = optional("index", own.read("index", INDEX_MAX))? {
             std::fs::write(at.join("index"), index).map_err(made)?;
         }
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
@@ -193,6 +202,10 @@ impl CloneGit {
 
         let taken = take_objects(&git, git_path, &at, source_objects)?;
         std::fs::write(at.join("config"), config(&git, clone)?).map_err(made)?;
+        let worktrees = match worktree {
+            Some(_) => Vec::new(),
+            None => find_worktrees(&tree, &git)?,
+        };
         Ok(Self {
             dir,
             tree,
@@ -202,6 +215,9 @@ impl CloneGit {
             refs,
             odd_refs,
             taken,
+            git_path: git_path.to_path_buf(),
+            source_objects: source_objects.map(Path::to_path_buf),
+            worktrees,
         })
     }
 
@@ -251,6 +267,33 @@ impl CloneGit {
     /// Refs that name nothing git could read.
     pub fn odd_refs(&self) -> &[String] {
         &self.odd_refs
+    }
+
+    /// The extra git worktrees the agent made (`git worktree add`): the name
+    /// of each, and the host's view of it. `None`: it is not in the clone.
+    pub fn worktrees(&self) -> Vec<(String, Result<Option<Self>, String>)> {
+        let open = |name: &str, rel: &Path| {
+            let own = self
+                .git
+                .walk(&Path::new("worktrees").join(name))
+                .map_err(|e| why("worktrees", &e))?;
+            let failed = |e: std::io::Error| format!("{} could not be opened: {e}", rel.display());
+            Self::build(
+                self.tree.walk(rel).map_err(failed)?,
+                self.git.walk(Path::new("")).map_err(failed)?,
+                Some(own),
+                &self.clone.join(rel),
+                &self.git_path,
+                self.source_objects.as_deref(),
+            )
+        };
+        self.worktrees
+            .iter()
+            .map(|(name, rel)| match rel {
+                Some(rel) => (slashes(rel), open(name, rel).map(Some)),
+                None => (name.clone(), Ok(None)),
+            })
+            .collect()
     }
 
     /// The URL of its remote `origin`, as the agent may have changed it.
@@ -303,6 +346,11 @@ impl CloneGit {
         paths.extend(links.map(|i| i.path).collect::<Vec<_>>());
         paths.sort();
         paths.dedup();
+        // A worktree in the clone is no part of this one.
+        let others = self.worktrees.iter().filter_map(|(_, rel)| rel.as_ref());
+        for other in others {
+            paths.retain(|p| path_of(p).is_none_or(|p| !p.starts_with(other)));
+        }
         for path in &paths {
             self.stage(&repo, &mut index, path)?;
         }
@@ -484,7 +532,7 @@ impl CloneGit {
             }
             Ok(_) => return Err(format!("the repository {shown} inside it is a link")),
         };
-        let its = Self::build(dir, git, &self.clone.join(rel), &git_path, None)
+        let its = Self::build(dir, git, None, &self.clone.join(rel), &git_path, None)
             .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
         let repo = its.repo()?;
         let clean = repo
@@ -531,26 +579,12 @@ impl CloneGit {
     /// The git directory `to` (as the `.git` file in `rel` names it) in this
     /// clone's `.git/modules`, and its path in `.git`.
     fn module(&self, rel: &Path, to: &str) -> Option<(Dir, PathBuf)> {
-        use std::path::Component;
-        if Path::new(to).is_absolute() {
+        let at = resolve(rel, to)?;
+        let at = at.strip_prefix(".git").ok()?;
+        if !at.starts_with("modules") || at.components().count() < 2 {
             return None;
         }
-        let mut at: Vec<&OsStr> = Vec::new();
-        for part in rel.components().chain(Path::new(to).components()) {
-            match part {
-                Component::Normal(n) => at.push(n),
-                Component::ParentDir => {
-                    at.pop()?;
-                }
-                Component::CurDir => {}
-                _ => return None,
-            }
-        }
-        if at.len() < 3 || at[0] != ".git" || at[1] != "modules" {
-            return None;
-        }
-        let at: PathBuf = at[1..].iter().collect();
-        Some((self.git.walk(&at).ok()?, at))
+        Some((self.git.walk(at).ok()?, at.to_path_buf()))
     }
 
     /// Tell the clone, which lives on, what was committed here: the new
@@ -635,6 +669,72 @@ fn path_of(bytes: &[u8]) -> Option<PathBuf> {
 #[cfg(windows)]
 fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
+}
+
+/// The relative path `to` seen from `from`, both in the clone; `None` when it
+/// is not in there.
+fn resolve(from: &Path, to: &str) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut at: Vec<&OsStr> = Vec::new();
+    for (part, first) in from
+        .components()
+        .map(|c| (c, true))
+        .chain(Path::new(to).components().map(|c| (c, false)))
+    {
+        match part {
+            Component::Normal(n) => at.push(n),
+            Component::ParentDir => {
+                at.pop()?;
+            }
+            Component::CurDir => {}
+            // An absolute `to`, which the guest wrote.
+            _ if !first => return None,
+            _ => {}
+        }
+    }
+    Some(at.iter().collect())
+}
+
+/// The agent's extra worktrees, by `.git/worktrees`. Each says where it is by
+/// its path in the guest: it is in the clone if the end of that path is, and
+/// leads back.
+fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)>, String> {
+    let Some(all) = optional("worktrees", git.dir("worktrees"))? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for name in all.names().map_err(|e| why("worktrees", &e))? {
+        let shown = name.to_string_lossy().into_owned();
+        let Ok(text) = all.dir(&name).and_then(|d| d.read("gitdir", SMALL)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&text).trim().to_string();
+        let leads_back = |rel: &Path| {
+            let back = format!("/.git/worktrees/{shown}");
+            tree.walk(rel)
+                .and_then(|d| d.read(".git", SMALL))
+                .is_ok_and(|t| String::from_utf8_lossy(&t).trim().ends_with(&back))
+        };
+        let from = Path::new(".git").join("worktrees").join(&name);
+        let place = match text.starts_with("..") {
+            true => resolve(&from, &text),
+            false => Some(PathBuf::from(&text)),
+        };
+        let parts: Vec<&OsStr> = place
+            .iter()
+            .filter_map(|p| p.parent())
+            .flat_map(|p| p.components())
+            .filter_map(|c| match c {
+                std::path::Component::Normal(n) => Some(n),
+                _ => None,
+            })
+            .collect();
+        let rel = (0..parts.len())
+            .map(|n| parts[n..].iter().collect::<PathBuf>())
+            .find(|rel| leads_back(rel));
+        out.push((shown, rel));
+    }
+    Ok(out)
 }
 
 /// The settings of the host's git directory.
@@ -750,6 +850,10 @@ fn take_objects(
         }
         let what = format!("objects/{shown}");
         let dir = objects.dir(&name).map_err(|e| why(&what, &e))?;
+        // Only looked at, where they are: a single one says nothing.
+        if source.is_none() && !pack {
+            continue;
+        }
         for file in dir.names().map_err(|e| why(&what, &e))? {
             let f = file.to_string_lossy().into_owned();
             let ours = match pack {

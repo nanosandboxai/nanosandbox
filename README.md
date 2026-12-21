@@ -861,7 +861,12 @@ left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
 an existing ref), and the kill message says so. So is the HEAD of a clone whose
 branch the agent renamed or deleted, and every other branch and stash with
-commits of its own; the message names each ref. A clone whose work could not
+commits of its own (1,000 at a time; trying again saves the next), and what is
+not committed in extra git worktrees inside the clone; the message names each
+ref. The ref `refs/nanosb/<id>` always holds the last sandbox's work: other work
+that was there, of an earlier sandbox with the same branch name or from before
+the agent rewrote its branch, is kept as `refs/nanosb/<id>-moved-<n>`. The
+agent's tags never become yours. A clone whose work could not
 be saved (its project was moved, the disk is full) is kept, with its panel, and
 the message names its path and why, while the other repositories of a
 multi-repo project are still saved and removed. `/kill` tries again;

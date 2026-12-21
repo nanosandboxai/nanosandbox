@@ -159,7 +159,14 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     let (_, left) = ws.kill_pane_keeping_clone(id, &Down).unwrap();
     let path = clone.display().to_string();
     assert!(left.message("web").contains(&path), "{left:?}");
-    assert_eq!(left, crate::agents::Teardown::Left { clone: path });
+    let cleanup = nanosb_host::clone_ops::cleanup_command(&path);
+    assert_eq!(
+        left,
+        crate::agents::Teardown::Left {
+            clone: path,
+            cleanup
+        }
+    );
     assert!(!ws.has_pane(id) && clone.join("work").exists());
     assert!(sandbox::project::is_kept_clone(&clone));
 }

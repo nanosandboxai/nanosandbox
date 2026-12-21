@@ -105,7 +105,7 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         tone: "warning",
         title: "Killed, its work is only in the clone",
         subject: sandbox,
-        detail: `The clone is at ${t.clone}. In the project folder, \`nanosb cleanup --clone ${t.clone}\` saves its work and removes it; nothing else does.`,
+        detail: `The clone is at ${t.clone}. In the project folder, \`${t.cleanup}\` saves its work and removes it; nothing else does.`,
         source: "workspace"
       };
     case "NoClone":

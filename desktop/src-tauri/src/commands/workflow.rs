@@ -577,7 +577,7 @@ mod tests {
         git(&b, &["branch", "-D", "nanosb/flowmr01"]);
         assert_eq!(
             sync(&ws, id, false, Some("now")).unwrap_err().message,
-            format!("1 of 2 synced.\nrepo-a: {synced}\nrepo-b: Sync failed. Check clone state.")
+            format!("1 of 2 synced.\nrepo-a: {synced}\nrepo-b: Sync failed: its clone has no branch nanosb/flowmr01.")
         );
     }
 

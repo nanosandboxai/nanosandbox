@@ -1102,7 +1102,10 @@ impl Workspace {
         })??;
         self.close_killed(id);
         let teardown = match clone {
-            Some(clone) => Teardown::Left { clone },
+            Some(clone) => Teardown::Left {
+                cleanup: nanosb_host::clone_ops::cleanup_command(&clone),
+                clone,
+            },
             None => Teardown::NoClone,
         };
         Ok((sandbox, teardown))

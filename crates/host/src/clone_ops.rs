@@ -138,18 +138,13 @@ pub fn sync_all(targets: &[CloneTarget]) -> Result<String, String> {
 /// `refs/nanosb/<id>` (no `--force` on the user's refs).
 pub fn fetch_review(source: &Path, clone: &Path, branch: &str) -> Result<String, String> {
     let nanosb_ref = review_ref(branch);
-    let refspec = format!("+refs/heads/{}:{}", branch, nanosb_ref);
-    let git = CloneGit::open_to_save(clone, source).map_err(|e| format!("Sync failed: {e}."))?;
-    let ok = host_git()
-        .args(["fetch", &git.git_dir().to_string_lossy(), &refspec])
-        .current_dir(source)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if ok {
-        Ok(format!("Synced to '{}'.", nanosb_ref))
-    } else {
-        Err("Sync failed. Check clone state.".to_string())
+    match sandbox::project::sync_clone(source, clone, branch) {
+        Ok(notes) => {
+            let mut said = format!("Synced to '{nanosb_ref}'.");
+            notes.iter().for_each(|n| said.push_str(&format!(" {n}.")));
+            Ok(said)
+        }
+        Err(e) => Err(format!("Sync failed: {e}.")),
     }
 }
 
@@ -324,6 +319,21 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
         texts.iter().any(|t| config_names_path(t, &needle))
     });
     all
+}
+
+/// The command that saves and removes one clone the user kept, to paste into a
+/// shell.
+pub fn cleanup_command(clone: &str) -> String {
+    let plain =
+        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
+    let path = if clone.chars().all(plain) {
+        clone.to_string()
+    } else if cfg!(windows) {
+        format!("\"{clone}\"")
+    } else {
+        format!("'{}'", clone.replace('\'', r"'\''"))
+    };
+    format!("nanosb cleanup --clone {path}")
 }
 
 /// `path`, given by the user, as a clone and the clones directory it is in.
@@ -589,6 +599,19 @@ pub fn compute_project_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_cleanup_command_can_be_pasted() {
+        for (path, shown) in [
+            ("/a/b-1", "/a/b-1"),
+            ("/My Files/b", "'/My Files/b'"),
+            ("/it's/$b", r"'/it'\''s/$b'"),
+        ] {
+            let command = format!("nanosb cleanup --clone {shown}");
+            assert_eq!(cleanup_command(path), command);
+        }
+    }
 
     #[test]
     fn a_leftover_clone_s_branch_comes_from_the_configs_naming_it() {

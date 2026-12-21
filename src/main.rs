@@ -2221,9 +2221,9 @@ mod cli {
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
-                        "Its project clone stays at {}. `nanosb cleanup --clone {}`, run in the project folder, saves its work and removes it.",
+                        "Its project clone stays at {}. `{}`, run in the project folder, saves its work and removes it.",
                         clone.display(),
-                        clone.display()
+                        nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
                     );
                 }
                 return Ok(());
