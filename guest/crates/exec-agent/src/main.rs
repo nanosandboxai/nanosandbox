@@ -50,6 +50,15 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("relay") {
         relay::main(&args[2..]);
     }
+    // `exec-agent give PATH UID GID` (`-`: the workload user's): a live mount.
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("give") {
+        if let Err(e) = give(&args[2..]) {
+            diag(&format!("exec-agent give: {e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the
     // VM's PID-1 workload alive and does nothing else.
@@ -64,6 +73,49 @@ fn main() {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
     }
+}
+
+/// Give a folder or file mounted into the running sandbox to the spec's owner,
+/// else to the workload user, by the rules of a Windows share at boot: a
+/// folder's root whoever has it, below it (and a single file) only what is
+/// root's. The folder it is mounted from (`/.nanosb/hot`) stays root's.
+#[cfg(target_os = "linux")]
+fn give(args: &[String]) -> Result<(), String> {
+    use exec_agent::tree::{give_below, give_file, open_at, open_dir, set_owner, stat};
+    use exec_agent::workload_user::{recorded_user, WORKLOAD_USER_FILE};
+    let [path, uid, gid] = args else {
+        return Err("needs PATH UID GID".into());
+    };
+    let id = |s: &str| match s {
+        "-" => Ok(None),
+        s => s.parse::<u32>().map(Some).map_err(|e| format!("{s}: {e}")),
+    };
+    let (uid, gid) = (id(uid)?, id(gid)?);
+    let user = recorded_user(std::fs::read_to_string(WORKLOAD_USER_FILE), false)?;
+    let path = std::path::Path::new(path);
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("needs a path in a folder".into());
+    };
+    let entry = open_at(&open_dir(parent).map_err(failed)?, name, 0).map_err(failed)?;
+    let kind = stat(&entry).map_err(failed)?.st_mode & libc::S_IFMT;
+    let owner = (uid.or(user.map(|u| u.0)), gid.or(user.map(|u| u.1)));
+    match kind {
+        libc::S_IFDIR => {
+            set_owner(&entry, owner.0, owner.1).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_below(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        libc::S_IFREG => {
+            set_owner(&entry, uid, gid).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_file(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// What the user should know about this boot: a mount that failed, an entry
@@ -188,15 +240,29 @@ struct MountPlan {
     /// choice: its own `state/` folders; on Windows every share).
     #[serde(default)]
     give: bool,
+    /// Whatever owner the share's root has now, make it the spec's `uid` /
+    /// `gid`, else the workload user. Only the Windows driver sends this: its
+    /// virtio-fs server reports files without a stored owner as the root's.
+    #[serde(default)]
+    give_root: bool,
 }
 
 /// What applying the startup config leaves to do.
 #[cfg(target_os = "linux")]
 struct Started {
     docker: Option<runtime_config::DockerConfig>,
-    /// The mounted shares to give to the workload user, each as what was
-    /// really mounted: its path may lead to something else, or to nothing.
-    give: Vec<std::os::fd::OwnedFd>,
+    /// The mounted shares to give to the workload user.
+    give: Vec<Given>,
+}
+
+#[cfg(target_os = "linux")]
+struct Given {
+    /// What was really mounted: its path may lead to something else, or to
+    /// nothing.
+    mounted: std::os::fd::OwnedFd,
+    /// The owner the spec asks for, instead of the user.
+    uid: Option<u32>,
+    gid: Option<u32>,
 }
 
 /// The guest device of a `disk` mount: its `source` when that is a guest
@@ -327,7 +393,24 @@ fn apply_one_mount(
             ));
         }
     }
-    if plan.uid.is_some() || plan.gid.is_some() {
+    if gives_root(plan, dir) {
+        // Here, before anything looks a file up: what has no stored owner
+        // follows the root, and the kernel keeps the first answer for a while.
+        let user = tree.user.as_ref();
+        let uid = plan.uid.or(user.map(|u| u.uid));
+        let gid = plan.gid.or(user.map(|u| u.gid));
+        if let Err(e) = exec_agent::tree::set_owner(&mounted, uid, gid) {
+            notice(&format!("the owner of {} is not changed: {e}", plan.target));
+        }
+    } else if plan.readonly && (plan.uid.is_some() || plan.gid.is_some()) {
+        let st = exec_agent::tree::stat(&mounted).map_err(|e| e.to_string())?;
+        if plan.uid.is_some_and(|u| u != st.st_uid) || plan.gid.is_some_and(|g| g != st.st_gid) {
+            notice(&format!(
+                "the uid and gid set for {} have no effect: it is mounted read-only",
+                plan.target
+            ));
+        }
+    } else if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
         let gid = plan.gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
         unsafe {
@@ -335,6 +418,39 @@ fn apply_one_mount(
         }
     }
     Ok(mounted)
+}
+
+/// Where the folders that single files are shared from are mounted.
+#[cfg(target_os = "linux")]
+const STAGING_DIR: &str = "/.nanosb/mnt";
+
+/// Close [`STAGING_DIR`] to everyone but root before anything is mounted in it.
+/// The files are bound to their targets, so nobody needs the path, and who
+/// owns a folder there could add, replace and remove files in it by path. A
+/// link in its place is refused: it would close some other folder.
+#[cfg(target_os = "linux")]
+fn close_staging(tree: &exec_agent::tree::Tree) -> std::io::Result<()> {
+    use exec_agent::tree::{InTheWay, Want};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(STAGING_DIR);
+    let found = home::make(tree, dir, Want::Dir, InTheWay::Refuse)?;
+    if found.path != dir {
+        return Err(std::io::Error::other("a link is in its place"));
+    }
+    std::fs::set_permissions(found.proc_path(), std::fs::Permissions::from_mode(0o700))
+}
+
+/// Whether the root of a mounted share gets an owner whatever it has now.
+/// `parent` is the folder it is mounted in. Of the runtime's own folders only
+/// those of single files, and only if no user can get there.
+#[cfg(target_os = "linux")]
+fn gives_root(plan: &MountPlan, parent: &std::os::fd::OwnedFd) -> bool {
+    let closed = || {
+        plan.target.starts_with(&format!("{STAGING_DIR}/"))
+            && exec_agent::tree::stat(parent)
+                .is_ok_and(|st| st.st_uid == 0 && st.st_mode & 0o077 == 0)
+    };
+    plan.give_root && !plan.readonly && (!plan.target.starts_with("/.nanosb/") || closed())
 }
 
 /// Whether a mounted share is given to the workload user. Not a read-only one,
@@ -430,6 +546,14 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
     if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
         match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
             Ok(plans) => {
+                let staging = format!("{STAGING_DIR}/");
+                // An agent that is not root cannot, and mounts nothing either.
+                let root = unsafe { libc::geteuid() } == 0;
+                if root && plans.iter().any(|p| p.target.starts_with(&staging)) {
+                    if let Err(e) = close_staging(tree) {
+                        notice(&format!("{STAGING_DIR} is not closed to the user: {e}"));
+                    }
+                }
                 for plan in &plans {
                     // The Docker bootstrap owns the data disk: it formats a
                     // blank one, mounts it and grows the file system after
@@ -438,7 +562,11 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
                         continue;
                     }
                     match apply_one_mount(plan, tree) {
-                        Ok(mounted) if to_give(plan) => give.push(mounted),
+                        Ok(mounted) if to_give(plan) => give.push(Given {
+                            mounted,
+                            uid: plan.uid,
+                            gid: plan.gid,
+                        }),
                         Ok(_) => {}
                         Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
                     }
@@ -473,16 +601,22 @@ fn run(port: u32) -> Result<(), String> {
     let tree = exec_agent::tree::Tree::open(std::path::Path::new("/"), None, None, notice)
         .map_err(|e| format!("open /: {e}"))?;
     start_docker(apply_startup_config(&tree).docker);
-    serve_forever(port)
+    serve_forever(port, || true)
 }
 
-/// Serve the exec channel on vsock `port` until the process ends.
+/// Serve the exec channel on vsock `port` until the process ends. The host takes
+/// the first answer as "the sandbox runs", so nothing is answered until
+/// `may_answer` returns, and nothing at all if it says no. A host that connects
+/// meanwhile waits in the backlog.
 #[cfg(target_os = "linux")]
-fn serve_forever(port: u32) -> Result<(), String> {
+fn serve_forever(port: u32, may_answer: impl FnOnce() -> bool) -> Result<(), String> {
     diag(&format!("exec-agent: listening on vsock port {}", port));
     // The guest SERVES a vsock listener and the host connects in (libkrun's
     // `listen=true` acceptor bridges the host's unix socket to us).
     let listener = vsock::VsockListener::bind(port)?;
+    if !may_answer() {
+        return Err("the workload does not run: the exec channel is not served".into());
+    }
     std::thread::Builder::new()
         .name("session-reaper".into())
         .spawn(|| loop {

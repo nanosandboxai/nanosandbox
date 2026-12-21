@@ -175,6 +175,8 @@ pub fn write_pids_cgroup(root: &str, max: u32) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub use linux::main;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::give_shares;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -184,7 +186,9 @@ mod linux {
     use exec_agent::tree::{open_dir, Tree, User};
     use exec_agent::workload_user::serves_as_workload;
     use std::ffi::CString;
-    use std::os::fd::OwnedFd;
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
     use std::path::{Path, PathBuf};
     use std::io;
     use std::os::unix::process::CommandExt;
@@ -503,7 +507,7 @@ mod linux {
         }
 
         fn set(&mut self, ran: bool) {
-            use std::io::{Seek, Write};
+            use std::io::Seek;
             let r = if ran {
                 self.0.write_all(b"1")
             } else {
@@ -515,28 +519,72 @@ mod linux {
         }
     }
 
-    fn exec_workload(cmd: &[String], user: Option<&WorkloadUser>, mut ran: Option<Ran>) -> ! {
+    /// Fork the process that runs `serve`, and return the workload's end of a
+    /// pipe between the two. The kernel closes that end when the workload's
+    /// program is executed; a failure is written to it. So [`program_runs`] on
+    /// the other end is certain, however long either takes.
+    fn fork_server(serve: impl FnOnce(File) -> i32) -> io::Result<File> {
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let [server, workload] = fds.map(|fd| unsafe { File::from_raw_fd(fd) });
+        match unsafe { libc::fork() } {
+            0 => {
+                drop(workload);
+                unsafe { libc::setsid() };
+                std::process::exit(serve(server))
+            }
+            pid if pid < 0 => Err(io::Error::last_os_error()),
+            _ => Ok(workload),
+        }
+    }
+
+    /// Wait until the workload's program was executed (true) or could not be.
+    fn program_runs(mut server: File) -> bool {
+        loop {
+            match server.read(&mut [0]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                r => return matches!(r, Ok(0)),
+            }
+        }
+    }
+
+    /// Become the workload. Returns only if that fails, with the exit code;
+    /// `failed` is told first.
+    fn exec_workload(
+        cmd: &[String],
+        user: Option<&WorkloadUser>,
+        mut ran: Option<Ran>,
+        mut failed: Option<File>,
+    ) -> i32 {
+        let mut fail = || {
+            if let Some(f) = &mut failed {
+                let _ = f.write_all(b"1");
+            }
+        };
         if let Some(u) = user {
             if let Err(e) = drop_to(u) {
+                fail();
                 diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
-                std::process::exit(EXIT_SETUP_FAILED);
+                return EXIT_SETUP_FAILED;
             }
         }
         if let Some(r) = &mut ran {
             r.set(true);
         }
         let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+        fail();
         if let Some(r) = &mut ran {
             r.set(false);
         }
         diag(&format!("exec-agent: exec {}: {err}", cmd[0]));
         // The codes a shell uses: not found 127, found but not runnable 126.
-        let code = if err.kind() == io::ErrorKind::NotFound {
+        if err.kind() == io::ErrorKind::NotFound {
             127
         } else {
             126
-        };
-        std::process::exit(code)
+        }
     }
 
     /// A private tmpfs at `/.nanosb` in the new root, holding a copy of this
@@ -586,37 +634,44 @@ mod linux {
     /// any write. The walk costs the boot at least one request per entry, and
     /// a second one for each entry given the first time.
     ///
+    /// With libkrun patch 0007 such a server reports files without a stored
+    /// owner as the share's root's, which `apply_one_mount` has given away
+    /// before (`give_root`). What is still 0:0 here was stored so: by a root
+    /// sandbox, a root session or Docker. Nobody else hands that over.
+    ///
     /// Entries still owned by root get the user as owner (a Windows server
-    /// keeps it as WSL metadata on the host file); entries with another owner
-    /// are left alone. Symlinks are not followed and the walk stays on each
-    /// share.
-    fn give_shares(shares: &[OwnedFd], u: &WorkloadUser) {
+    /// keeps it as WSL metadata on the host file), or the owner the spec names
+    /// for the mount; entries with another owner are left alone. Symlinks are
+    /// not followed and the walk stays on each share.
+    pub(crate) fn give_shares(shares: &[crate::Given], uid: u32, gid: u32) {
         for share in shares {
+            let uid = share.uid.unwrap_or(uid);
+            let gid = share.gid.unwrap_or(gid);
             // The `.` makes a folder of the link; a file has none.
-            let path = exec_agent::tree::proc_path(share);
+            let path = exec_agent::tree::proc_path(&share.mounted);
             let done = if path.is_dir() {
-                chown_tree(&path.join("."), u)
+                chown_tree(&path.join("."), uid, gid)
             } else {
-                exec_agent::tree::give_file(share, u.uid, u.gid)
+                exec_agent::tree::give_file(&share.mounted, uid, gid)
             };
             if let Err(e) = done {
-                diag(&format!("exec-agent: give a share to uid {}: {e}", u.uid));
+                diag(&format!("exec-agent: give a share to uid {uid}: {e}"));
             }
         }
     }
 
-    fn chown_root_owned(p: &std::path::Path, u: &WorkloadUser) -> io::Result<()> {
+    fn chown_root_owned(p: &std::path::Path, uid: u32, gid: u32) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(p)?;
         if m.uid() == 0 && m.gid() == 0 && !m.file_type().is_symlink() {
-            std::os::unix::fs::lchown(p, Some(u.uid), Some(u.gid))?;
+            std::os::unix::fs::lchown(p, Some(uid), Some(gid))?;
         }
         Ok(())
     }
 
     /// An entry that fails (the host changed or refused it) does not keep the
     /// rest from the user; the first failure is reported at the end.
-    fn chown_tree(root: &Path, u: &WorkloadUser) -> io::Result<()> {
+    fn chown_tree(root: &Path, uid: u32, gid: u32) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let dev = std::fs::symlink_metadata(root)?.dev();
         let mut stack = vec![root.to_path_buf()];
@@ -628,7 +683,7 @@ mod linux {
                     return Ok(());
                 }
                 // First, so a folder that cannot be listed is given as well.
-                let given = chown_root_owned(&p, u);
+                let given = chown_root_owned(&p, uid, gid);
                 if m.is_dir() {
                     for e in std::fs::read_dir(&p)? {
                         stack.push(e?.path());
@@ -710,7 +765,7 @@ mod linux {
             }
         }
         if let Some(u) = &user {
-            give_shares(&give, u);
+            give_shares(&give, u.uid, u.gid);
         }
         limit_pids()?;
         crate::workspace::seed_from_env(user.as_ref().map(|u| (u.uid, u.gid)))
@@ -746,7 +801,7 @@ mod linux {
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
                 crate::start_docker(docker);
-                let code = match crate::serve_forever(port) {
+                let code = match crate::serve_forever(port, || true) {
                     Ok(()) => 0,
                     Err(e) => {
                         diag(&format!("exec-agent: {e}"));
@@ -758,33 +813,88 @@ mod linux {
             (Some(port), false) => {
                 // Fork before any thread exists: the child serves the exec
                 // channel, this process becomes the workload.
-                match unsafe { libc::fork() } {
-                    0 => {
-                        unsafe { libc::setsid() };
-                        // The serving child stays root: it bootstraps
-                        // dockerd and runs exec sessions (see `identity`).
-                        crate::start_docker(docker);
-                        if let Err(e) = crate::serve_forever(port) {
-                            diag(&format!("exec-agent: {e}"));
-                        }
-                        std::process::exit(1)
+                let server = fork_server(|pipe| {
+                    // The serving child stays root: it bootstraps
+                    // dockerd and runs exec sessions (see `identity`).
+                    crate::start_docker(docker);
+                    if let Err(e) = crate::serve_forever(port, || program_runs(pipe)) {
+                        diag(&format!("exec-agent: {e}"));
                     }
-                    pid if pid < 0 => {
-                        diag(&format!(
-                            "exec-agent boot: fork: {}",
-                            io::Error::last_os_error()
-                        ));
-                        std::process::exit(EXIT_SETUP_FAILED)
+                    1
+                });
+                std::process::exit(match server {
+                    Ok(pipe) => exec_workload(&a.command, user.as_ref(), ran, Some(pipe)),
+                    Err(e) => {
+                        diag(&format!("exec-agent boot: fork: {e}"));
+                        EXIT_SETUP_FAILED
                     }
-                    _ => exec_workload(&a.command, user.as_ref(), ran),
-                }
+                })
             }
             (None, _) => {
                 if docker.is_some() {
                     diag("exec-agent boot: Docker needs the exec channel (--port); not started");
                 }
-                exec_workload(&a.command, user.as_ref(), ran)
+                std::process::exit(exec_workload(&a.command, user.as_ref(), ran, None))
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::{Duration, Instant};
+
+        /// Boot `cmd` in a process of its own as `main` does. The sleeps hold up
+        /// the exec, and the end of the VM after an exec that failed. Returns
+        /// after how long the agent began to serve, if it did, and the exit code.
+        fn boot(name: &str, cmd: &[&str], before: u64, after: u64) -> (Option<Duration>, i32) {
+            let mark = std::env::temp_dir().join(format!("nsb-exec-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_file(&mark);
+            let cmd: Vec<String> = cmd.iter().map(|s| s.to_string()).collect();
+            let start = Instant::now();
+            let vm = unsafe { libc::fork() };
+            assert!(vm >= 0);
+            if vm == 0 {
+                let pipe = fork_server(|pipe| {
+                    if program_runs(pipe) {
+                        let at = start.elapsed().as_millis().to_string();
+                        let _ = std::fs::write(&mark, at);
+                    }
+                    0
+                });
+                std::thread::sleep(Duration::from_millis(before));
+                let code = exec_workload(&cmd, None, None, Some(pipe.unwrap()));
+                std::thread::sleep(Duration::from_millis(after));
+                unsafe { libc::_exit(code) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(vm, &mut status, 0) }, vm);
+            // The server is not waited for by anyone; it is quick.
+            std::thread::sleep(Duration::from_millis(200));
+            let at = std::fs::read_to_string(&mark).ok();
+            let _ = std::fs::remove_file(&mark);
+            let at = at.map(|ms| Duration::from_millis(ms.parse().unwrap()));
+            (at, libc::WEXITSTATUS(status))
+        }
+
+        /// A program that cannot be started is never served beside, however
+        /// late its VM ends: the host would take it for a sandbox that runs.
+        #[test]
+        fn the_agent_serves_only_beside_a_program_that_runs() {
+            for (before, after) in [(0, 0), (0, 400), (400, 0)] {
+                let name = format!("none-{before}-{after}");
+                let got = boot(&name, &["/no/such/program"], before, after);
+                assert_eq!(got, (None, 127), "{name}");
+            }
+            assert_eq!(boot("dir", &["/tmp"], 0, 400), (None, 126));
+            // One that runs, also if only for a moment, and not before it does.
+            let (at, code) = boot("short", &["sh", "-c", "exit 7"], 0, 0);
+            assert!(at.is_some() && code == 7, "{at:?} {code}");
+            let (at, code) = boot("late", &["sh", "-c", "exit 0"], 400, 0);
+            assert!(at.unwrap() >= Duration::from_millis(400), "{at:?}");
+            assert_eq!(code, 0);
+            let (at, _) = boot("long", &["sleep", "1"], 0, 0);
+            assert!(at.unwrap() < Duration::from_millis(500), "{at:?}");
         }
     }
 }

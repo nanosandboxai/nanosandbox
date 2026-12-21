@@ -540,21 +540,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     // A short workload may end before the agent was asked: that sandbox ran, and
     // goes on below to its end like any other.
-    let ran = guest == GuestWait::VmExited
-        && sandbox
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|sb| sb.workload_ran());
-    if guest == GuestWait::VmExited && !ran {
+    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
-        let exit_code = sandbox
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|sb| sb.vm_exit_code());
-        let reason = vm_log::exit_reason(&vm_log::tail(), exit_code);
         error!(
             "Sandbox '{}' failed to start: {}",
             args.sandbox_name, reason
@@ -785,29 +773,48 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         );
                         let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
                         notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
-                        write_state(
-                            &sandbox_dir,
-                            &SupervisorState {
-                                sandbox_name: args.sandbox_name.clone(),
-                                state: SandboxState::Running,
-                                pid: booted.vm_pid,
-                                exit_code: None,
-                                started_at: started_at.clone(),
-                                config_hash: config_hash.clone(),
-                                exited_at_ms: None,
-                                supervisor_pid,
-                                supervisor_created: supervisor_pid
-                                    .and(crate::supervisor::own_creation_stamp()),
-                                boot: None,
-                                failure: None,
-                                workload_ended: false,
-                                notices: notices.clone(),
-                                exec_ready,
-                            },
-                        );
-                        deadline = deadline_for(args.timeout_secs);
-                        restart_failed = false;
-                        Ok(())
+                        let state = SupervisorState {
+                            sandbox_name: args.sandbox_name.clone(),
+                            state: SandboxState::Running,
+                            pid: booted.vm_pid,
+                            exit_code: None,
+                            started_at: started_at.clone(),
+                            config_hash: config_hash.clone(),
+                            exited_at_ms: None,
+                            supervisor_pid,
+                            supervisor_created: supervisor_pid
+                                .and(crate::supervisor::own_creation_stamp()),
+                            boot: None,
+                            failure: None,
+                            workload_ended: false,
+                            notices: notices.clone(),
+                            exec_ready,
+                        };
+                        if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+                            // As at the first start: it did not come back.
+                            error!(
+                                "Failed to restart sandbox '{}': {}",
+                                args.sandbox_name, reason
+                            );
+                            let failure = StartFailure {
+                                phase: boot::GUEST.to_string(),
+                                reason: reason.clone(),
+                            };
+                            write_failed_start(
+                                &sandbox_dir,
+                                &state,
+                                failure,
+                                exit_code.unwrap_or(1),
+                            );
+                            restart_failed = true;
+                            restart_failed_at = Instant::now();
+                            Err(reason)
+                        } else {
+                            write_state(&sandbox_dir, &state);
+                            deadline = deadline_for(args.timeout_secs);
+                            restart_failed = false;
+                            Ok(())
+                        }
                     }
                     Err(e) => {
                         error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
@@ -1315,6 +1322,29 @@ fn drain_docker(sandbox_dir: &Path) {
         Ok((code, said)) => warn!("docker drain exited with code {code}: {said}"),
         Err(e) => warn!("docker drain failed: {}", e),
     }
+}
+
+/// Why a start failed whose VM ended before its agent answered, and the VM's
+/// exit code; `None` when the workload ran and is simply over, or the VM still
+/// runs. The agent answers only once the workload's program was executed, so
+/// [`GuestWait::Ready`] needs no second look.
+fn never_ran(
+    guest: GuestWait,
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    config: &runtime::config::SandboxConfig,
+) -> Option<(String, Option<i32>)> {
+    if guest != GuestWait::VmExited {
+        return None;
+    }
+    let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
+    let sb = guard.as_ref();
+    if sb.is_some_and(|sb| sb.workload_ran()) {
+        return None;
+    }
+    let exit_code = sb.and_then(|sb| sb.vm_exit_code());
+    let command = config.command.as_deref();
+    let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
+    Some((reason, exit_code))
 }
 
 /// How long one [`guest_agent_answers`] probe waits for the agent's reply.
@@ -3414,6 +3444,7 @@ exit 0
         let reason = vm_log::exit_reason(
             &["Couldn't find or load libkrunfw.5.dylib".to_string()],
             Some(1),
+            None,
         );
         write_failed_start(
             &dir,

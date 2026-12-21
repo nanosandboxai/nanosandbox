@@ -341,8 +341,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
   folders, so on every platform the file gets a folder of its own
   (`<bundle>/files`, for the user only), made on every boot and removed at stop:
-  nothing beside the file is in the guest. The file there is a hard link, so
-  changes show on both sides. **A file that the host replaces while the sandbox
+  nothing beside the file is in the guest. In the guest the folder is mounted
+  below `/.nanosb/mnt`, which only root can enter (0700, on every platform); the
+  file is bound to its target from there. The host's folder holds a hard link,
+  so changes show on both sides. **A file that the host replaces while the sandbox
   runs, as most editors do when they save, is another file from then on:** the
   guest keeps the old one until the next boot, and what it writes there is lost.
   A file that cannot be hard-linked (another disk, another user's file) is
@@ -351,26 +353,65 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   is left out, with a notice, and the start goes on.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
-  the one case in which a boot does so, because the spec asks for it.
+  the one case in which a boot does so, because the spec asks for it. On a
+  read-only mount they have no effect, and a notice says so.
 - **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
   Docker's `daemon.json`) is written before the mounts. A file mounted over one
   of them is used as it is and never written. So a `daemon.json` of the user's
   replaces the pinned Docker storage settings (`data-root`, storage driver) too.
+- **A start with a workload command.** The guest agent answers only once the
+  workload's program was executed, so a sandbox that is `running` really runs it.
+  A program that cannot be executed is a failed start (or restart), and the
+  reason names it, however late its VM ends.
 - **A workload that ends at once.** It may be over before the guest agent was
   asked. That sandbox has run: `create` and `start` succeed, and it is `stopped`
   with the workload's exit code (`state.json` `workload_ended`, additive). A VM
   that ended without running the workload is still a failed start: no firmware, a
   root that could not be set up, a program that does not exist (126, 127). On a
   disk root the guest reports that the workload ran. A directory root gives no
-  such sign, so there only exit code 0 counts.
+  such sign, so there only exit code 0 counts, and its agent may answer before
+  a program that does not exist has ended the VM.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder
   is never walked or changed. On Windows every writable share is walked, because
   the host's files appear as root's in the guest: the boot costs at least one
   request to the share per file and folder. (On a Mac a project of 300,000 files
-  took 19 s; Windows is not measured.) A file added on the host while the sandbox
-  runs appears as root's until the next boot.
+  took 19 s; Windows is not measured.)
+- **Owners in shares on Windows.** NTFS has no POSIX owner. `krun.dll` with
+  libkrun patch 0007 reports a file without a stored owner as the owner of its
+  share's root. So the guest first makes the root of every writable share
+  the spec's `uid` / `gid`, or the workload user's where one is not given,
+  whoever owned it before (`give_root` in the guest plan; only the Windows
+  driver sends it, so macOS and Linux are unchanged). Files that the host adds,
+  replaces or saves while the sandbox runs are then the user's at once. The walk
+  after it still gives the user what is stored as root's (`0:0`). An entry with
+  another stored owner stays that owner's. Read-only shares are left alone, and
+  an owner that cannot be changed is a notice, not a failed start. Without a
+  workload user only the spec's `uid` / `gid` are applied. Limits:
+  - For up to 5 s after an owner changed, `ls` may show the old one, calls for
+    the owner only, such as `chmod`, can fail with `EPERM`, and access that was
+    taken away can last. Access the user has now is not refused.
+  - Of two running sandboxes with different users on one folder, each has the
+    folder and the files without a stored owner. A file that one of them creates
+    stays its own.
+  - A **single file** mounted writable stays the user's (or the spec's owner's)
+    when a program on the host saves it in place and drops the stored owner
+    (`echo x> file` in `cmd`): the folder it is shared from has that owner too.
+    A single file with another user's stored owner stays that user's.
+  - A **live mount** (`mount_add`) comes through a share that stays root's. The
+    supervisor has the guest agent give the folder (or file) and what is root's
+    in it to the spec's `uid` / `gid`, else to the workload user, when it is
+    added. What the host adds or replaces there later is root's.
+  - **The guest agent and `krun.dll` ship together.** After an update, stop and
+    start running sandboxes; a restart in place keeps the supervisor's old
+    `krun.dll` and boots the new agent. A new agent with a
+    `krun.dll` without 0007: files that the host adds or replaces are root's
+    until the next boot, as before, and a second sandbox with another user takes
+    the folder from the one that runs. An old agent with a `krun.dll` with 0007
+    is worse than before: where the folder belongs to another user than this
+    run's, or only `gid` is set, the user cannot write any file without a stored
+    owner, and a restart does not help.
 - **Sandboxes from builds between v0.3.0 and v0.4.0.** Their agents ran as root
   with `HOME=/root`. What an agent kept there (on the sandbox's own disk) is not
   moved to the user's home, and files it created in a mounted project may stay

@@ -484,8 +484,51 @@ pub fn give_file(file: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
     if st.st_uid != 0 || st.st_gid != 0 {
         return Ok(());
     }
+    set_owner(file, Some(uid), Some(gid))
+}
+
+/// Make an open entry `uid`'s and `gid`'s; what is `None` stays. Nothing is
+/// written when it has that owner.
+pub fn set_owner(entry: &OwnedFd, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+    let st = stat(entry)?;
+    let (uid, gid) = (uid.unwrap_or(st.st_uid), gid.unwrap_or(st.st_gid));
+    if (uid, gid) == (st.st_uid, st.st_gid) {
+        return Ok(());
+    }
     let flags = libc::AT_EMPTY_PATH;
-    check(unsafe { libc::fchownat(file.as_raw_fd(), c"".as_ptr(), uid, gid, flags) }).map(drop)
+    check(unsafe { libc::fchownat(entry.as_raw_fd(), c"".as_ptr(), uid, gid, flags) }).map(drop)
+}
+
+/// Give what is still root's below the folder `dir` a new owner. Each entry is
+/// opened in the folder it was listed in and never through a link, so nobody
+/// who changes the tree meanwhile leads this elsewhere. Links are left alone,
+/// and the walk stays on the file system. An entry that fails does not keep the
+/// rest; the first failure is returned at the end.
+pub fn give_below(dir: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
+    let dev = stat(dir)?.st_dev;
+    let mut failed = None;
+    for entry in std::fs::read_dir(proc_path(dir))? {
+        let give = || -> io::Result<()> {
+            let fd = open_at(dir, &entry?.file_name(), 0)?;
+            let st = stat(&fd)?;
+            let kind = st.st_mode & libc::S_IFMT;
+            if st.st_dev != dev || kind == libc::S_IFLNK {
+                return Ok(());
+            }
+            let given = give_file(&fd, uid, gid);
+            if kind == libc::S_IFDIR {
+                give_below(&fd, uid, gid)?;
+            }
+            given
+        };
+        match give() {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                failed.get_or_insert(e);
+            }
+            _ => {}
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 /// The entry `name` in `dir`, not following a link.

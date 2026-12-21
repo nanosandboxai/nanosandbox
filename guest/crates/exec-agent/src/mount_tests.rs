@@ -301,3 +301,219 @@ fn only_mounted_and_marked_shares_are_given() {
     let inside = exec_agent::tree::proc_path(&mounted).join("state");
     assert!(inside.exists() && !home.join("real/state").exists());
 }
+
+fn owner(p: &Path) -> (u32, u32) {
+    let m = std::fs::symlink_metadata(p).unwrap();
+    (m.uid(), m.gid())
+}
+
+/// A share as the Windows driver plans it (a tmpfs here), mounted, with files
+/// in it, and then walked as at the end of the boot.
+fn windows_share(
+    root: &Root,
+    tree: &Tree,
+    name: &str,
+    change: impl FnOnce(&mut MountPlan),
+) -> PathBuf {
+    let target = format!("/{name}");
+    let at = root.at(name);
+    let mut p = plan(&target, "tmpfs", None);
+    (p.give, p.give_root) = (true, true);
+    change(&mut p);
+    let mounted = apply_one_mount(&p, tree).unwrap();
+    if !p.readonly {
+        std::fs::write(at.join("roots"), "").unwrap();
+        std::fs::write(at.join("other"), "").unwrap();
+        std::os::unix::fs::chown(at.join("other"), Some(77), Some(78)).unwrap();
+    }
+    let given = crate::Given {
+        mounted,
+        uid: p.uid,
+        gid: p.gid,
+    };
+    crate::boot::give_shares(&[given], UID, UID);
+    at
+}
+
+/// The root of a Windows share gets the spec's owner, else the user, whoever
+/// had it, and the walk after it keeps that. What another owner is stored for
+/// stays as it is.
+#[test]
+fn the_root_of_a_windows_share_is_given_whoever_had_it() {
+    let Some((root, tree)) = Root::new("shareroot") else {
+        return;
+    };
+    let had = |p: &mut MountPlan, o: &str| p.options = vec![format!("uid={o},gid={o}")];
+    for (n, uid, gid, want) in [
+        (0, None, None, (UID, UID)),
+        (1, None, Some(20), (UID, 20)),
+        (2, Some(33), None, (33, UID)),
+        (3, Some(0), Some(0), (0, 0)),
+        (4, Some(0), None, (0, UID)),
+    ] {
+        for before in ["0", "1000"] {
+            let at = windows_share(&root, &tree, &format!("s{n}-{before}"), |p| {
+                had(p, before);
+                (p.uid, p.gid) = (uid, gid);
+            });
+            assert_eq!(owner(&at), want, "{uid:?} {gid:?}, was {before}");
+            assert_eq!(owner(&at.join("roots")), want, "{uid:?} {gid:?}");
+            assert_eq!(owner(&at.join("other")), (77, 78));
+        }
+    }
+    // Not asked for (macOS, Linux, an older host): only what is root's.
+    let at = windows_share(&root, &tree, "unasked", |p| {
+        had(p, "1000");
+        p.give_root = false;
+    });
+    assert_eq!(owner(&at), (1000, 1000));
+    // Read-only, and the runtime's own folders that are open to the user.
+    let at = windows_share(&root, &tree, "ro", |p| {
+        had(p, "1000");
+        p.readonly = true;
+    });
+    assert_eq!(owner(&at), (1000, 1000));
+    let mut p = plan("/.nanosb/mnt/mount0", "tmpfs", None);
+    p.give_root = true;
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at(".nanosb/mnt/mount0")), (0, 0));
+}
+
+/// The root is given by the mount itself, before the walk and before anything
+/// can look its files up; without a workload user only the spec counts.
+#[test]
+fn a_share_root_is_given_by_its_mount() {
+    let Some((root, mut tree)) = Root::new("sharefirst") else {
+        return;
+    };
+    let mut p = plan("/a", "tmpfs", None);
+    p.give_root = true;
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("a")), (UID, UID));
+    tree.user = None;
+    p.target = "/b".into();
+    p.options = vec!["uid=1000,gid=1000".into()];
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("b")), (1000, 1000));
+    p.target = "/c".into();
+    p.uid = Some(0);
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("c")), (0, 1000));
+}
+
+/// A link where the staging folder belongs is refused, and what it leads to
+/// stays as it is.
+#[test]
+fn a_link_is_not_closed_instead_of_the_staging_folder() {
+    let Some((root, tree)) = Root::new("staginglink") else {
+        return;
+    };
+    let etc = std::fs::metadata(root.at("etc")).unwrap().mode();
+    std::fs::create_dir(root.at(".nanosb")).unwrap();
+    symlink("/etc", root.at(".nanosb/mnt")).unwrap();
+    assert!(crate::close_staging(&tree).is_err());
+    assert_eq!(std::fs::metadata(root.at("etc")).unwrap().mode(), etc);
+}
+
+/// What a live mount gives away: the folder whoever has it, root's entries
+/// below it, nothing through a link and nothing beside it.
+#[test]
+fn a_live_mount_is_given_and_nothing_else() {
+    let Some((root, tree)) = Root::new("live") else {
+        return;
+    };
+    // One file system, as a share is; an overlay has a device for each layer.
+    apply_one_mount(&plan("/hot", "tmpfs", None), &tree).unwrap();
+    let hot = root.at("hot");
+    std::fs::create_dir_all(hot.join("m0/a/b")).unwrap();
+    std::fs::create_dir(hot.join("m1")).unwrap();
+    for f in ["m0/a/b/roots", "m0/other", "m1/file", "m1/beside"] {
+        std::fs::write(hot.join(f), "").unwrap();
+    }
+    let chown = std::os::unix::fs::chown;
+    chown(hot.join("m0"), Some(77), Some(77)).unwrap();
+    chown(hot.join("m0/other"), Some(77), Some(77)).unwrap();
+    symlink(hot.join("m1"), hot.join("m0/link")).unwrap();
+    let give = |p: &str, uid: &str, gid: &str| {
+        let p = hot.join(p).to_string_lossy().into_owned();
+        crate::give(&[p, uid.into(), gid.into()])
+    };
+    let id = UID.to_string();
+    give("m0", &id, &id).unwrap();
+    for p in ["m0", "m0/a", "m0/a/b", "m0/a/b/roots"] {
+        assert_eq!(owner(&hot.join(p)), (UID, UID), "{p}");
+    }
+    assert_eq!(owner(&hot.join("m0/other")), (77, 77));
+    for p in ["", "m0/link", "m1", "m1/file"] {
+        assert_eq!(owner(&hot.join(p)), (0, 0), "{p}");
+    }
+    // A single file, without its folder. A link is not followed.
+    give("m0/link", &id, &id).unwrap();
+    assert_eq!(owner(&hot.join("m1")), (0, 0));
+    give("m1/file", &id, "5").unwrap();
+    assert_eq!(owner(&hot.join("m1/file")), (UID, 5));
+    assert_eq!(owner(&hot.join("m1/beside")), (0, 0));
+    assert_eq!(owner(&hot.join("m1")), (0, 0));
+    assert!(give("gone", "-", "-").is_err() && give("m1", "x", "-").is_err());
+}
+
+/// A plan without the field, as macOS, Linux and older hosts send it.
+#[test]
+fn a_plan_without_the_field_gives_no_root() {
+    let p = plan("/data", "virtiofs", None);
+    let parent = open_dir(Path::new("/")).unwrap();
+    assert!(!p.give_root && !crate::gives_root(&p, &parent));
+}
+
+/// A single file is shared from a folder of its own that no user can reach by
+/// path. So that folder can be the user's, and the file works at its target.
+#[test]
+fn the_folder_of_a_single_file_is_closed_and_the_users() {
+    let Some((root, tree)) = Root::new("staging") else {
+        return;
+    };
+    crate::close_staging(&tree).unwrap();
+    let staging = root.at(".nanosb/mnt");
+    let mode = std::fs::metadata(&staging).unwrap().mode();
+    assert_eq!((mode & 0o7777, owner(&staging)), (0o700, (0, 0)));
+    let mut share = plan("/.nanosb/mnt/mount0", "tmpfs", None);
+    share.give_root = true;
+    apply_one_mount(&share, &tree).unwrap();
+    assert_eq!(owner(&staging.join("mount0")), (UID, UID));
+    // As the spec's owner, and not one that is read-only.
+    for (name, readonly, want) in [("mount1", false, (33, UID)), ("mount2", true, (0, 0))] {
+        share.target = format!("/.nanosb/mnt/{name}");
+        (share.uid, share.readonly) = ((!readonly).then_some(33), readonly);
+        apply_one_mount(&share, &tree).unwrap();
+        assert_eq!(owner(&staging.join(name)), want, "{name}");
+    }
+    // The other folders of the runtime stay root's.
+    share = plan("/.nanosb/hot", "tmpfs", None);
+    share.give_root = true;
+    apply_one_mount(&share, &tree).unwrap();
+    assert_eq!(owner(&root.at(".nanosb/hot")), (0, 0));
+
+    // The file: root's is given, another stored owner stays.
+    for (name, had, want) in [("roots", 0, UID), ("other", 77, 77)] {
+        let source = staging.join("mount0").join(name);
+        std::fs::write(&source, "host").unwrap();
+        std::os::unix::fs::chown(&source, Some(had), Some(had)).unwrap();
+        let mounted =
+            apply_one_mount(&plan(&format!("/{name}"), "file", Some(&source)), &tree).unwrap();
+        let given = crate::Given {
+            mounted,
+            uid: None,
+            gid: None,
+        };
+        crate::boot::give_shares(&[given], UID, UID);
+        assert_eq!(owner(&root.at(name)), (want, want), "{name}");
+    }
+    let _user = exec_agent::fs_ids::FsIds::enter(Some((UID, UID))).unwrap();
+    std::fs::write(root.at("roots"), "guest").unwrap();
+    assert_eq!(std::fs::read(root.at("roots")).unwrap(), b"guest");
+    for p in [staging.clone(), staging.join("mount0")] {
+        let e = std::fs::read_dir(&p).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{p:?}");
+    }
+    assert!(std::fs::write(staging.join("mount0/new"), "").is_err());
+}

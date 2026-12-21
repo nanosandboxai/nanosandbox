@@ -288,6 +288,15 @@ fn plan(
         // Every share: Windows has no POSIX owner for the host's files, so
         // the guest sees them as root's until they are given to the user.
         "give": matches!(kind, "virtiofs" | "file"),
+        // The share's root too, whoever owned it last: krun.dll (patch 0007)
+        // reports every file without a stored owner as the root's. Of the
+        // runtime's own folders only those that single files are staged in.
+        "give_root": kind == "virtiofs"
+            && !readonly
+            && (!target.starts_with("/.nanosb/")
+                || target
+                    .strip_prefix(FILE_SHARE_DIR)
+                    .is_some_and(|rest| rest.starts_with('/'))),
         "options": m.map(|m| m.options.clone()).unwrap_or_default(),
     });
     if let Some(t) = tag {
@@ -375,14 +384,16 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 }
             };
             let staged = format!("{FILE_SHARE_DIR}/{tag}");
-            l.plans.push(plan(
-                &staged,
-                "virtiofs",
-                Some(&tag),
-                None,
-                None,
-                m.readonly,
-            ));
+            let mut folder = plan(&staged, "virtiofs", Some(&tag), None, None, m.readonly);
+            if !m.readonly {
+                // The file's owner, for when a save on the host drops it.
+                for (key, id) in [("uid", m.uid), ("gid", m.gid)] {
+                    if let Some(id) = id {
+                        folder[key] = id.into();
+                    }
+                }
+            }
+            l.plans.push(folder);
             l.plans.push(plan(
                 target,
                 "file",
@@ -1482,6 +1493,7 @@ mod tests {
         ro.readonly = true;
         let mut f = Mount::bind(file.clone(), "/etc/app.conf");
         f.file = true;
+        f.gid = Some(20);
         let mut d = Mount::virtiofs(img.clone(), "/vol");
         d.disk_image = Some("raw".into());
         d.fstype = Some("ext4".into());
@@ -1518,8 +1530,15 @@ mod tests {
             let share = e["kind"] == "virtiofs" || e["kind"] == "file";
             assert_eq!(e["give"], share, "{e}");
         }
+        // The root of a writable share, also the one a single file is staged
+        // in: not the read-only one, the file itself, the tmpfs or the disk.
+        let roots: Vec<_> = p.iter().map(|e| e["give_root"] == true).collect();
+        assert_eq!(roots, [false, true, false, false, false, true]);
         assert_eq!(p[1]["kind"], "virtiofs");
         assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
+        // With the file's own owner.
+        assert_eq!((&p[1]["gid"], &p[2]["gid"]), (&20.into(), &20.into()));
+        assert!(p[1].get("uid").is_none());
         assert_eq!(p[2]["kind"], "file");
         assert_eq!(p[2]["source"], "/.nanosb/mnt/mount1/conf.txt");
         assert_eq!(p[2]["target"], "/etc/app.conf");
@@ -1531,6 +1550,10 @@ mod tests {
         assert_eq!(p[4]["fstype"], "ext4");
         assert_eq!(p[5]["tag"], "workspace");
         assert_eq!(p.len(), 6);
+        let hot = plan(HOT_GUEST_DIR, "virtiofs", Some(HOT_TAG), None, None, false);
+        assert_eq!(hot["give_root"], false);
+        let beside = plan("/.nanosb/mnt2", "virtiofs", None, None, None, false);
+        assert_eq!(beside["give_root"], false);
     }
 
     #[test]
