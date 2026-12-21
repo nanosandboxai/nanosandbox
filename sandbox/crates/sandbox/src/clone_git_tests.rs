@@ -426,18 +426,35 @@ impl Case {
     }
 }
 
-/// What it commits is what `git add -A` commits.
+/// What it commits is what `git add -A` commits, with the user's settings.
 #[test]
 fn it_commits_what_git_would() {
+    for settings in [
+        &[][..],
+        &[("core.autocrlf", "true")],
+        &[("core.autocrlf", "input"), ("core.fileMode", "false")],
+        &[("core.eol", "crlf")],
+    ] {
+        commits_as_git(settings);
+    }
+}
+
+fn commits_as_git(settings: &[(&str, &str)]) {
     let c = Case::new();
     let w = |name: &str, text: &[u8]| std::fs::write(c.clone.join(name), text).unwrap();
+    // The user's: in their repository, and for the comparison in the clone.
+    for (key, value) in settings {
+        git(&c.source, &["config", key, value]);
+        git(&c.clone, &["config", key, value]);
+    }
     w(
         ".gitattributes",
-        b"*.txt text\n*.auto text=auto\n*.bat eol=crlf\n*.raw -text\n",
+        b"*.txt text\n*.auto text=auto\n*.bat eol=crlf\n*.raw -text\n*.id ident\n",
     );
     w("kept.auto", b"a\r\nb\r\n");
     w("gone", b"x");
     w("becomes-dir", b"x");
+    w("lf.c", b"a\nb\n");
     std::fs::create_dir(c.clone.join("becomes-file")).unwrap();
     w("becomes-file/x", b"x");
     git(&c.clone, &["add", "-A"]);
@@ -448,6 +465,9 @@ fn it_commits_what_git_would() {
     w("mac.auto", b"1\r\n2\r3");
     w("run.bat", b"1\r\n");
     w("r.raw", b"1\r\n");
+    w("plain.c", b"1\r\n2\r\n");
+    w("lf.c", b"a\r\nb\r\nc\r\n");
+    w("x.id", b"$Id: 0123 $ $Id$ $Id: a\nb$ $Id: c$\n");
     w("run.sh", b"#!/bin/sh\n");
     w("na me \u{e9}", b"n");
     let mode = std::fs::Permissions::from_mode(0o755);
@@ -462,15 +482,12 @@ fn it_commits_what_git_would() {
     w("becomes-file", b"y");
     w(".gitignore", b"ignored\n");
     w("ignored", b"i");
+
     let mine = CloneGit::open_to_save(&c.clone, &c.own()).unwrap();
     let id = mine.commit_all("m", "t", "t@t").unwrap().expect("a commit");
     let repo = mine.repo().unwrap();
     let tree = repo.find_commit(id).unwrap().tree_id().to_string();
-    assert_eq!(
-        mine.commit_all("m", "t", "t@t").unwrap(),
-        None,
-        "nothing is left"
-    );
+    assert_eq!(mine.commit_all("m", "t", "t@t").unwrap(), None);
     git(&c.clone, &["add", "-A"]);
     let theirs = git(&c.clone, &["write-tree"]);
     let odb = c.clone.join(".git/objects").display().to_string();
@@ -482,8 +499,8 @@ fn it_commits_what_git_would() {
             .output();
         String::from_utf8(out.unwrap().stdout).unwrap()
     };
-    assert_eq!(list(mine.git_dir(), &tree), list(&c.dot(""), &theirs));
-    assert_eq!(tree, theirs);
+    let (own, gits) = (list(mine.git_dir(), &tree), list(&c.dot(""), &theirs));
+    assert_eq!(own, gits, "{settings:?}");
     git(&c.clone, &["reset", "-q"]);
 
     // And the clone, when it lives on, has the commit.

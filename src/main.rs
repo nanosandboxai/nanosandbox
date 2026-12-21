@@ -2781,12 +2781,7 @@ mod cli {
 
         // Remove empty clones dirs
         for clones in &clone_dirs {
-            if std::fs::read_dir(clones)
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(true)
-            {
-                std::fs::remove_dir_all(clones).ok();
-            }
+            sandbox::project::drop_empty_clones_dir(clones);
         }
 
         // List nanosb branches

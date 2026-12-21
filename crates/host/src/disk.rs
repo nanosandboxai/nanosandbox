@@ -397,8 +397,7 @@ pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, St
     let branch = crate::clone_ops::leftover_branch(configs, clone);
     let notes = sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())?;
     if let Some(parent) = clone.parent() {
-        // Only an empty directory is removed.
-        let _ = std::fs::remove_dir(parent);
+        sandbox::project::drop_empty_clones_dir(parent);
     }
     Ok(notes)
 }
@@ -558,6 +557,9 @@ mod tests {
                 "mounts": [format!("{}:/w", left.display())],
             })
         )];
+
+        // As an earlier version left it: only `origin` says what it is of.
+        std::fs::remove_file(project_dir.join(".source")).unwrap();
 
         let referenced = [held.clone()].into();
         let candidates = gc_clone_candidates(&clones_root, &referenced);

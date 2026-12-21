@@ -546,6 +546,20 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
     }
 }
 
+/// Before a boot: give the project clones of the sandbox in `sandbox_dir`
+/// object files of their own. Those of a clone an earlier version made are
+/// second names of the user's repository's files, and the agent, who owns its
+/// clone, could write to them.
+pub fn own_clone_files(sandbox_dir: &Path) -> Result<usize, String> {
+    let mut files = 0;
+    for clone in crate::clone_ops::clones_of(sandbox_dir) {
+        files += sandbox::clone_git::own_files(&clone).map_err(|e| {
+            format!("its project clone shares files with your repository, and could not be given its own: {e}")
+        })?;
+    }
+    Ok(files)
+}
+
 /// [`plan_exec_agent`] + [`materialize_exec_agent`], for front doors that
 /// always (re)spawn (the spec path, the TUI).
 pub fn wire_exec_agent(

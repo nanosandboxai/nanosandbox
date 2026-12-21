@@ -1600,6 +1600,10 @@ fn boot_existing(
         Err(e) => return Err(format!("guest agent: {e}")),
     }
     nanosb_host::deploy::mark_state_shares(sandbox_dir, &mut extra_mounts);
+    let own = nanosb_host::deploy::own_clone_files(sandbox_dir)?;
+    if own > 0 {
+        info!("gave the sandbox's project clone {own} object files of its own");
+    }
     let (spec, stdin_writer, stdin_read, stdout_read, stdout_write, stderr_read, stderr_write) =
         make_console().map_err(|e| e.to_string())?;
     {

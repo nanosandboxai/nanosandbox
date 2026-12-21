@@ -1306,7 +1306,13 @@ pub fn is_kept_clone(clone: &Path) -> bool {
 /// Where the clone for `short_id` goes in `clones`: `<short_id>`, or the
 /// first `<short_id>-<n>` when something is there already. That may be the
 /// only copy of a sandbox's work, so it is never written over.
-fn free_clone_dir(clones: &Path, short_id: &str) -> PathBuf {
+fn free_clone_dir(clones: &Path, short_id: &str, source: &Path) -> PathBuf {
+    // Best-effort: without it a clone is looked at with the user's global
+    // settings only.
+    let _ = std::fs::write(
+        clones.join(SOURCE_FILE),
+        source.to_string_lossy().as_bytes(),
+    );
     let first = clones.join(short_id);
     let taken = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok() || is_kept_clone(p);
     if !taken(&first) {
@@ -1316,6 +1322,47 @@ fn free_clone_dir(clones: &Path, short_id: &str) -> PathBuf {
         .map(|n| clones.join(format!("{short_id}-{n}")))
         .find(|p| !taken(p))
         .unwrap_or(first)
+}
+
+/// In a project's clones folder: the path of the project. Not in what a
+/// sandbox sees, so it is the host's word.
+const SOURCE_FILE: &str = ".source";
+
+/// Remove `dir`, a project's clones folder, when no clone is in it any more.
+pub fn drop_empty_clones_dir(dir: &Path) {
+    let only = std::fs::read_dir(dir)
+        .is_ok_and(|mut all| all.all(|e| e.is_ok_and(|e| e.file_name() == SOURCE_FILE)));
+    if only {
+        let _ = std::fs::remove_file(dir.join(SOURCE_FILE));
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// The project `clone` was made of, by its clones folder.
+pub fn project_of(clone: &Path) -> Option<PathBuf> {
+    // The folder of the project itself, or the one below for a repository of
+    // several. Only a folder that is named after what the file says counts:
+    // the agent can write in the folders below.
+    clone.ancestors().skip(1).take(3).find_map(|dir| {
+        let source = std::fs::read_to_string(dir.join(SOURCE_FILE)).ok()?;
+        let source = PathBuf::from(source);
+        let name = dir.file_name()?.to_string_lossy().into_owned();
+        (clones_hash(&source) == name).then_some(source)
+    })
+}
+
+/// The user's repository `clone` was made of.
+pub(crate) fn source_of(clone: &Path) -> Option<UserRepo> {
+    let source = project_of(clone)?;
+    let hash = clones_hash(&source);
+    let dir = clone
+        .ancestors()
+        .skip(1)
+        .find(|d| d.file_name().is_some_and(|n| *n == *hash))?;
+    // `<id>`, or `<id>/<repository>`.
+    let mut below = clone.strip_prefix(dir).ok()?.components();
+    below.next();
+    UserRepo::of(&source.join(below.as_path()), Some(clone)).ok()
 }
 
 /// Prefix of the name a clone gets when it is being deleted.
@@ -2240,6 +2287,9 @@ pub fn leftover_clone_project(clone_dir: &Path) -> Option<PathBuf> {
             .file_name()
             .is_some_and(|h| h.to_string_lossy() == hash)
     };
+    if let Some(source) = project_of(clone_dir) {
+        return Some(source);
+    }
     let mut gits = vec![clone_dir.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(clone_dir) {
         gits.extend(entries.flatten().map(|e| e.path()));
@@ -2477,7 +2527,7 @@ impl ProjectMount {
                     );
                     msg
                 })?;
-                let clone_path = free_clone_dir(&clones, short_id);
+                let clone_path = free_clone_dir(&clones, short_id, &self.source_path);
                 // Snapshot source into clone (git init + add + commit inside clone).
                 snapshot_source_to_clone(&self.source_path, &clone_path)?;
                 // The clone is now a valid git repo with an "initial snapshot" commit.
@@ -2577,7 +2627,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let clone_path = free_clone_dir(&clones, short_id);
+                let clone_path = free_clone_dir(&clones, short_id, &self.source_path);
 
                 let branch_name = if resume {
                     branch_name
@@ -2613,7 +2663,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let base_dir = free_clone_dir(&clones, short_id);
+                let base_dir = free_clone_dir(&clones, short_id, &self.source_path);
 
                 std::fs::create_dir_all(&base_dir).map_err(|e| {
                     let msg = format!("Failed to create clone base: {}", e);
@@ -2679,7 +2729,7 @@ impl ProjectMount {
                     );
                     msg
                 })?;
-                let clone_path = free_clone_dir(&clones, short_id);
+                let clone_path = free_clone_dir(&clones, short_id, &self.source_path);
                 snapshot_source_to_clone(&self.source_path, &clone_path)?;
                 // The clone is now a valid git repo. Use it as the SingleRepo.
                 self.layout = ProjectLayout::SingleRepo {
@@ -2708,7 +2758,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let clone_path = free_clone_dir(&clones, short_id);
+                let clone_path = free_clone_dir(&clones, short_id, &self.source_path);
 
                 git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
 
@@ -2737,7 +2787,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let base_dir = free_clone_dir(&clones, short_id);
+                let base_dir = free_clone_dir(&clones, short_id, &self.source_path);
 
                 std::fs::create_dir_all(&base_dir).map_err(|e| {
                     let msg = format!("Failed to create clone base: {}", e);
@@ -4930,6 +4980,61 @@ mod tests {
             pm.teardown().unwrap();
             assert!(rev(&repo, &format!("refs/nanosb/{id}:w")).is_some());
         }
+    }
+
+    /// A clone from before it had files of its own gets them, at any moment
+    /// whole, and the project's repository keeps its own. The user's settings
+    /// for line ends count where a clone is only looked at, too.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_clone_gets_files_of_its_own() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let _home = TestHome::new();
+        let (multi, a, _b, _other) = suffixed_multi_repo();
+        git_in(&a, &["config", "core.autocrlf", "true"]);
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        let base = pm.setup("older001", &BranchStrategy::Auto).unwrap();
+        let ids = |dir: &Path| {
+            let mut out = Vec::new();
+            for two in std::fs::read_dir(dir.join(".git/objects")).unwrap() {
+                for f in std::fs::read_dir(two.unwrap().path()).unwrap() {
+                    out.push(f.unwrap().path());
+                }
+            }
+            out
+        };
+        let mut linked = 0;
+        for mine in ids(&base.join("repo-a")) {
+            let theirs = a.join(mine.strip_prefix(base.join("repo-a")).unwrap());
+            if theirs.exists() {
+                std::fs::remove_file(&mine).unwrap();
+                std::fs::hard_link(&theirs, &mine).unwrap();
+                linked += 1;
+            }
+        }
+        assert!(linked > 0);
+        // A link is passed over, whatever it leads to.
+        let odd = base.join("repo-a/.git/objects/zz");
+        std::os::unix::fs::symlink(&a, &odd).unwrap();
+        assert_eq!(crate::clone_git::own_files(&base).unwrap(), linked);
+        assert_eq!(crate::clone_git::own_files(&base).unwrap(), 0);
+        std::fs::remove_file(&odd).unwrap();
+        for f in ids(&base.join("repo-a")) {
+            let m = f.metadata().unwrap();
+            assert_eq!((m.nlink(), m.permissions().mode() & 0o777), (1, 0o444));
+        }
+        git_in(&base.join("repo-a"), &["fsck", "--strict"]);
+        git_in(&a, &["fsck", "--strict"]);
+        for (repo, crlf) in [("repo-a", "true"), ("repo-b", "false")] {
+            assert_eq!(project_of(&base.join(repo)).unwrap(), pm.source_path);
+            let git = CloneGit::open(&base.join(repo)).unwrap();
+            let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
+            assert!(config.contains(&format!("autocrlf = {crlf}")), "{config}");
+        }
+        pm.teardown().unwrap();
+        let dir = clones_dir(&pm.source_path);
+        drop_empty_clones_dir(&dir);
+        assert!(!dir.exists());
     }
 
     /// What is in the clones folder already may be the only copy of

@@ -58,6 +58,7 @@ pub struct CloneGit {
     /// Its `.git`, and the objects of the project's repository.
     git_path: PathBuf,
     source_objects: Option<PathBuf>,
+    settings: Settings,
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
@@ -101,7 +102,9 @@ impl CloneGit {
     /// nothing of it may be kept. See [`CloneGit::open_to_save`].
     pub fn open(clone: &Path) -> Result<Self, String> {
         let (tree, git) = Self::real_git(clone)?;
-        Self::build(tree, git, None, clone, &clone.join(".git"), None)
+        let source = crate::project::source_of(clone);
+        let settings = Settings::of(source.as_ref());
+        Self::build(tree, git, None, clone, &clone.join(".git"), None, settings)
     }
 
     /// The clone at `clone` of the repository at `source`, to fetch from it
@@ -109,9 +112,11 @@ impl CloneGit {
     /// others are `source`'s own.
     pub fn open_to_save(clone: &Path, source: &UserRepo) -> Result<Self, String> {
         let (tree, git) = Self::real_git(clone)?;
+        let settings = Settings::of(Some(source));
         let source = source.open()?;
         let objects = source.commondir().join("objects");
-        Self::build(tree, git, None, clone, &clone.join(".git"), Some(&objects))
+        let at = clone.join(".git");
+        Self::build(tree, git, None, clone, &at, Some(&objects), settings)
     }
 
     fn real_git(clone: &Path) -> Result<(Dir, Dir), String> {
@@ -136,6 +141,7 @@ impl CloneGit {
         clone: &Path,
         git_path: &Path,
         source_objects: Option<&Path>,
+        settings: Settings,
     ) -> Result<Self, String> {
         // Its refs and objects would be another repository's.
         if optional("commondir", git.kind("commondir"))?.is_some() {
@@ -211,7 +217,7 @@ impl CloneGit {
         }
 
         let taken = take_objects(&git, git_path, &at, source_objects)?;
-        std::fs::write(at.join("config"), config(&git, clone)?).map_err(made)?;
+        std::fs::write(at.join("config"), config(&git, clone, &settings)?).map_err(made)?;
         let worktrees = match worktree {
             Some(_) => Vec::new(),
             None => find_worktrees(&tree, &git)?,
@@ -227,6 +233,7 @@ impl CloneGit {
             taken,
             git_path: git_path.to_path_buf(),
             source_objects: source_objects.map(Path::to_path_buf),
+            settings,
             worktrees,
         })
     }
@@ -286,6 +293,7 @@ impl CloneGit {
                 &self.clone.join(rel),
                 &self.git_path,
                 self.source_objects.as_deref(),
+                self.settings.clone(),
             )
         };
         self.worktrees
@@ -414,10 +422,10 @@ impl CloneGit {
                 (LINK, repo.blob(&to).map_err(|e| failed(&e))?)
             }
             Ok(Kind::File { exec }) => {
-                let mode = match (cfg!(windows), was) {
+                let mode = match (!self.settings.file_mode, was) {
                     // No such bit there: as it was.
                     (true, Some((EXEC, _))) => EXEC,
-                    _ if exec => EXEC,
+                    _ if exec && self.settings.file_mode => EXEC,
                     _ => FILE,
                 };
                 let file = dir.file(name).map_err(|e| failed(&e))?;
@@ -485,9 +493,12 @@ impl CloneGit {
             }
             _ => false,
         };
-        let auto = text == Some(b"auto");
+        let unset = matches!(AttrValue::always_bytes(text), AttrValue::Unspecified);
+        let auto = text == Some(b"auto")
+            || (unset && !always && matches!(&*self.settings.autocrlf, "true" | "input"));
+        let ident = matches!(AttrValue::always_bytes(attr("ident")), AttrValue::True);
         let size = file.metadata().map_err(|e| e.to_string())?.len();
-        if (always || auto) && size <= TEXT_MAX {
+        if (always || auto || ident) && size <= TEXT_MAX {
             let mut bytes = Vec::new();
             std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| e.to_string())?;
             let crlf = |b: &[u8]| b.windows(2).any(|w| w == b"\r\n");
@@ -502,7 +513,7 @@ impl CloneGit {
                     || was
                         .and_then(|id| repo.find_blob(id).ok())
                         .is_some_and(|b| crlf(b.content())));
-            if !leave && crlf(&bytes) {
+            if (always || auto) && !leave && crlf(&bytes) {
                 let mut out = Vec::with_capacity(bytes.len());
                 for (i, b) in bytes.iter().enumerate() {
                     if *b != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
@@ -510,6 +521,9 @@ impl CloneGit {
                     }
                 }
                 bytes = out;
+            }
+            if ident {
+                bytes = without_ident(&bytes);
             }
             return repo.blob(&bytes).map_err(|e| e.to_string());
         }
@@ -540,8 +554,16 @@ impl CloneGit {
             }
             Ok(_) => return Err(format!("the repository {shown} inside it is a link")),
         };
-        let its = Self::build(dir, git, None, &self.clone.join(rel), &git_path, None)
-            .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
+        let its = Self::build(
+            dir,
+            git,
+            None,
+            &self.clone.join(rel),
+            &git_path,
+            None,
+            self.settings.clone(),
+        )
+        .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
         let repo = its.repo()?;
         let clean = repo
             .statuses(Some(
@@ -759,25 +781,109 @@ fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)
     Ok(out)
 }
 
+/// `$Id: …$`, which git fills in when it checks a file out, as `$Id$`.
+fn without_ident(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(at) = rest.windows(4).position(|w| w == b"$Id:") {
+        let end = rest[at + 4..]
+            .iter()
+            .position(|b| matches!(b, b'$' | b'\n'))
+            .map(|n| at + 4 + n)
+            .filter(|n| rest[*n] == b'$');
+        match end {
+            Some(end) => {
+                out.extend(&rest[..at]);
+                out.extend(b"$Id$");
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.extend(&rest[..at + 4]);
+                rest = &rest[at + 4..];
+            }
+        }
+    }
+    out.extend(rest);
+    out
+}
+
+/// The user's own settings that say how files are read, from their
+/// repository and their account.
+#[derive(Debug, Clone)]
+struct Settings {
+    /// `true`, `input` or `false`.
+    autocrlf: String,
+    eol: Option<String>,
+    file_mode: bool,
+    /// Their global list of ignored files.
+    excludes: Option<String>,
+}
+
+impl Settings {
+    fn of(source: Option<&UserRepo>) -> Self {
+        let config = source
+            .and_then(|s| s.open().ok())
+            .and_then(|r| r.config().ok())
+            .or_else(|| git2::Config::open_default().ok());
+        let config = config.and_then(|mut c| c.snapshot().ok());
+        let text = |name: &str| {
+            let value = config.as_ref()?.get_string(name).ok()?;
+            Some(value.trim().to_lowercase())
+        };
+        Self {
+            autocrlf: match text("core.autocrlf").as_deref() {
+                Some("input") => "input",
+                Some("true" | "yes" | "on" | "1") => "true",
+                _ => "false",
+            }
+            .to_string(),
+            eol: text("core.eol").filter(|e| matches!(&**e, "lf" | "crlf" | "native")),
+            file_mode: !cfg!(windows)
+                && config
+                    .as_ref()
+                    .and_then(|c| c.get_bool("core.filemode").ok())
+                    .unwrap_or(true),
+            excludes: config
+                .as_ref()
+                .and_then(|c| c.get_path("core.excludesfile").ok())
+                .map(|p| slashes(&p))
+                .filter(|p| !p.contains('\n')),
+        }
+    }
+}
+
+/// `value` as a setting's.
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// The settings of the host's git directory.
-fn config(git: &Dir, clone: &Path) -> Result<String, String> {
+fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
     let clone = slashes(&clone);
     if clone.contains('\n') {
         return Err("its folder has a line break in its name".to_string());
     }
-    let clone = clone.replace('\\', "\\\\").replace('"', "\\\"");
+    let clone = quoted(&clone);
+    let mut own = String::new();
+    if let Some(eol) = &user.eol {
+        own.push_str(&format!("\teol = {eol}\n"));
+    }
+    if let Some(file) = &user.excludes {
+        own.push_str(&format!("\texcludesFile = {}\n", quoted(file)));
+    }
     // As git finds out for itself in a new repository.
     let ignore_case = git.kind("hEaD").is_ok();
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
-         \tworktree = \"{clone}\"\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tautocrlf = false\n\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
+         \tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-        !cfg!(windows),
+        user.file_mode,
         cfg!(target_os = "macos"),
+        user.autocrlf,
     ))
 }
 
@@ -921,6 +1027,39 @@ fn take_objects(
     )
     .map_err(made)?;
     Ok(taken)
+}
+
+/// Give the object files of `clone`, or of the clones in it, that have another
+/// name somewhere a content of their own ([`Dir::make_own`]). Returns how many
+/// had one. What is not as git makes it is passed over: it is no file of the
+/// user's.
+pub fn own_files(clone: &Path) -> std::io::Result<usize> {
+    let root = Dir::open(clone)?;
+    let mut gits: Vec<Dir> = root.dir(".git").into_iter().collect();
+    for name in root.names()? {
+        if name != ".git" {
+            gits.extend(root.dir(&name).and_then(|d| d.dir(".git")));
+        }
+    }
+    let mut n = 0;
+    for git in gits {
+        let Ok(objects) = git.dir("objects") else {
+            continue;
+        };
+        for two in objects.names()? {
+            let Ok(dir) = objects.dir(&two) else {
+                continue;
+            };
+            for file in dir.names()? {
+                match dir.make_own(&file) {
+                    Ok(own) => n += usize::from(own),
+                    Err(e) if is_refusal(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// Add to the clone's `.git/info/exclude`, in the repository at `rel` in it,
