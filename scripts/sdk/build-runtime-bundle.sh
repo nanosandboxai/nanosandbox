@@ -11,6 +11,7 @@
 #   bin/gvproxy            user-mode networking sidecar
 #   libs/libkrunfw*.dylib  kernel firmware (macOS) / libkrunfw*.so* (Linux)
 #   libs/libkrunfw.docker-netfilter
+#   libs/libkrunfw.activity-audit
 #                          marker: firmware has Docker bridge netfilter
 #                          (optional; copied when present next to libkrunfw)
 #   guest-bin/exec-agent   in-guest exec agent
@@ -121,6 +122,9 @@ cp "${libkrunfw[@]}" "$staging/libs/"
 # with the firmware it describes.
 netfilter_marker="$src_home/libs/libkrunfw.docker-netfilter"
 [ -f "$netfilter_marker" ] && cp "$netfilter_marker" "$staging/libs/"
+# Likewise the activity-audit marker (gates the kernel sensor).
+audit_marker="$src_home/libs/libkrunfw.activity-audit"
+[ -f "$audit_marker" ] && cp "$audit_marker" "$staging/libs/"
 cp "$exec_agent" "$staging/guest-bin/exec-agent"
 cp "$entitlements" "$staging/entitlements.plist"
 chmod +x "$staging/bin/nanosb-runtime" "$staging/bin/gvproxy" "$staging/guest-bin/exec-agent"

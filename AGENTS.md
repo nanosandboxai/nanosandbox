@@ -368,6 +368,15 @@ config overlay instead of a fork:
   `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
   bridge create-time check, and the guest pre-check on it. Keep the marker name
   in sync across the script, workflows, installer and `firmware.rs`.
+- The activity-monitoring overlay works the same way:
+  `runtime/scripts/ci/enable-activity-audit.py` (audit on; `DEVMEM`, `DEVPORT`,
+  `PROC_KCORE`, `MAGIC_SYSRQ`, `DEBUG_FS` off; aarch64 `COMPAT` off),
+  `check-activity-audit-config.py` (`--configs` / `--built`), and the
+  `libkrunfw.activity-audit` marker (written by `write-netfilter-marker.sh`
+  after `--built` passes). It runs next to the netfilter overlay in
+  `build-all.sh` and the kernel-bundle steps of both workflows. The installers
+  and the runtime bundle ship the marker, and `runtime::firmware::activity_audit_supported()`
+  gates the kernel sensor on it.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
   script change invalidates cached kernels.
 - Windows: `libkrunfw.dll` is built in `nanosanbox-win` (`deps/libkrunfw/build-dll.sh`)
@@ -464,7 +473,9 @@ provisioner to download, verify, and install it. Rules:
    attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
    `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
-   netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.
+   netfilter overlay), `libs/libkrunfw.activity-audit` (when it carries the
+   activity-monitoring audit overlay), `guest-bin/exec-agent`, and
+   `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the
    `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so

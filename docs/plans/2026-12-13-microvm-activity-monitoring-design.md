@@ -379,8 +379,10 @@ which rules cannot be changed until reboot — even by root.
   the CI cache key exactly like the netfilter overlay. **Status (2026-12-21):** the overlay, its check
   script, the marker and `runtime::firmware::activity_audit_supported()` are
   implemented; the monitoring workflow builds its test kernel with them.
-  Wiring into `build-all.sh` and the release/deps workflows is **OPEN**
-  until spike B question 7 passes (nothing supported breaks with the trims).
+  Wired into `build-all.sh`, the release and deps workflows, the installers
+  and the runtime bundle. Spike B question 7 passed on x86_64: every live
+  check, Docker included, runs on the trimmed kernel. **OPEN:** the aarch64
+  kernel (`COMPAT` off) still needs a boot check on Apple Silicon.
 - **Relay:** new subcommand `exec-agent monitor <port>` (same binary, already
   cross-compiled and staged). Spawned as root by init **before** the workload
   via a new init hook `KRUN_MONITOR=<path>:<port>`. Init does **not** respawn

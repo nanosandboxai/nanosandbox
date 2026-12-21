@@ -2,7 +2,7 @@
 """
 Prove the activity-monitoring overlay (enable-activity-audit.py) took effect.
 
-  --configs <file> [...]   source configs, before `make`
+  --configs <file|dir> [...]  source configs (or the libkrunfw directory), before `make`
   --built <.config>        the resolved kernel config, after `make`
                            (olddefconfig may re-select an option)
 
@@ -45,7 +45,15 @@ def main():
         print(__doc__, file=sys.stderr)
         sys.exit(2)
     failed = False
-    for path in args[1:]:
+    paths = []
+    for a in args[1:]:
+        # A directory means the libkrunfw checkout: check its known configs.
+        if os.path.isdir(a):
+            ov = load_overlay()
+            paths += [os.path.join(a, c) for c in ov.CONFIGS if os.path.exists(os.path.join(a, c))]
+        else:
+            paths.append(a)
+    for path in paths:
         # A built .config carries no arch in its name: read it from the header.
         hint = os.path.basename(path)
         if args[0] == "--built":
