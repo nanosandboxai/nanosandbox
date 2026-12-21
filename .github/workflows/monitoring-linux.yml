@@ -159,8 +159,8 @@ jobs:
             target
           key: monitoring-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: Build nanosb (net-audit)
-        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli --features net-audit
+      - name: Build nanosb (default features: the network tap is on for Unix)
+        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli
 
       - name: Network tap live check
         run: |

@@ -352,10 +352,8 @@ starting rather than being ignored.
 
 ### Archiving activity to cloud storage
 
-> **Status:** the archive works, but sandboxes do not record activity yet;
-> capture arrives with the host-capture release. To try a destination, write a
-> sample log with
-> `cargo run -p nanosb-monitor-export --example sample_log -- <dir>`.
+To try a destination without a sandbox, write a sample log with
+`cargo run -p nanosb-monitor-export --example sample_log -- <dir>`.
 
 Workload output persisted under a sandbox's `logs/` (`console.log`,
 `console.jsonl`, `stdout.log`, `stderr.log`) is redacted with the same
@@ -471,11 +469,11 @@ sandboxes:
       data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
       network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
       socket: /var/run/docker.sock  # must be under /run or /var/run
-    monitor:           # status: accepted and validated in this release; capture arrives with the host-capture release
+    monitor:           # activity monitoring: console, exec channel, network (Unix), processes (firmware with the audit overlay)
       enabled: true       # activity monitoring (default on)
       pty: true           # record redacted terminal output (default: on locally, off via node agent / shim)
       require: []         # sources that must be available: net | fs | proc
-      keep: false         # keep the activity log after the sandbox is removed
+      keep: false         # on removal, move the activity log to ~/.nanosandbox/monitor/kept/<name>-<ms>/
       max_size_bytes: 268435456  # minimum 16777216 (16 MiB)
       redact:
         extra_patterns: []  # extra regexes, applied to terminal output only; overly broad ones are rejected

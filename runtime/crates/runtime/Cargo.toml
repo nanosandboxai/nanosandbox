@@ -15,7 +15,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
-net-audit = ["libkrun-sys/net-audit"]  # libkrun with krun_set_net_audit_fd
+net-audit = ["libkrun-sys/net-audit"]  # no-op: the tap is on for every Unix build
 integration-tests = []  # Enable integration/e2e test compilation (requires runtime + KVM/HVF)
 
 [dependencies]

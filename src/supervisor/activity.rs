@@ -228,7 +228,7 @@ impl Capture {
                 "networking is disabled; egress is not proven off",
             );
             None
-        } else if cfg!(feature = "net-audit") {
+        } else if cfg!(unix) {
             match NetCollector::start(sandbox_dir, resolvers(config), handle.clone()) {
                 Ok(n) => Some(n),
                 Err(e) => {

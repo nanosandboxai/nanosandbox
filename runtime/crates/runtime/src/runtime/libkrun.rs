@@ -640,12 +640,12 @@ fn resolve_guest_user(
     Ok((uid, gid, home))
 }
 
-#[cfg(feature = "net-audit")]
+#[cfg(unix)]
 static NET_AUDIT: std::sync::Mutex<Option<std::os::fd::OwnedFd>> = std::sync::Mutex::new(None);
 
 /// Opens the supervisor's network activity socket, when there is one. Failing to
 /// record must not stop the VM.
-#[cfg(feature = "net-audit")]
+#[cfg(unix)]
 fn connect_net_audit() {
     let Some(path) = std::env::var_os(crate::NET_AUDIT_SOCKET_ENV) else {
         return;
@@ -659,7 +659,7 @@ fn connect_net_audit() {
 }
 
 /// Hands the socket to libkrun, after the network device was added.
-#[cfg(feature = "net-audit")]
+#[cfg(unix)]
 fn attach_net_audit(ctx: u32) {
     if let Some(fd) = NET_AUDIT.lock().unwrap().take() {
         if let Err(e) = libkrun_sys::safe_set_net_audit_fd(ctx, fd) {
@@ -695,7 +695,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
     };
 
     // Connected before confinement, which would deny it.
-    #[cfg(feature = "net-audit")]
+    #[cfg(unix)]
     connect_net_audit();
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
@@ -1286,7 +1286,7 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
-            #[cfg(feature = "net-audit")]
+            #[cfg(unix)]
             attach_net_audit(ctx);
         }
         // When no net device is added, libkrun uses TSI networking (fallback).
@@ -1439,7 +1439,7 @@ impl LibkrunRuntime {
                 ffi::COMPAT_NET_FEATURES,
                 ffi::NET_FLAG_VFKIT,
             )?;
-            #[cfg(feature = "net-audit")]
+            #[cfg(unix)]
             attach_net_audit(ctx);
         }
         if gvproxy_socket.is_none() && !port_mappings.is_empty() {

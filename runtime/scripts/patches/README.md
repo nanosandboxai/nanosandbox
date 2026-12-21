@@ -125,4 +125,5 @@ Not a build-time patch — it lives on the fork, like every other libkrun change
   CI (`.github/workflows/monitoring-linux.yml`: network tap, exec, evasion,
   hardening live checks); `LIBKRUN_SHA` points at it. Without an audit fd set,
   libkrun behaves as before.
-- The host side gates on the CLI `net-audit` feature, off by default.
+- The host side records network activity on every Unix build; the `net-audit`
+  feature is a no-op kept for existing build commands.

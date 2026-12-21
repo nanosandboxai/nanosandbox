@@ -69,8 +69,8 @@ default = ["tui", "monitor-export"]
 # `nanosb monitor`: archive activity logs to S3, Google Cloud Storage or Azure.
 # Off in the slim helper, so cloud clients are not linked into it.
 monitor-export = ["dep:nanosb-monitor-export", "dep:reqwest"]
-# Record network activity. Needs a libkrun with `krun_set_net_audit_fd`, which the
-# pinned revision does not have yet; on by default once it does.
+# No-op, kept so existing build commands work: network activity is recorded
+# on every Unix build (the pinned libkrun has `krun_set_net_audit_fd`).
 net-audit = ["runtime/net-audit"]
 # Full CLI + interactive TUI (ratatui/tui-term/arboard/png).
 tui = ["dep:ratatui", "dep:vt100", "dep:tui-term", "dep:arboard", "dep:png"]

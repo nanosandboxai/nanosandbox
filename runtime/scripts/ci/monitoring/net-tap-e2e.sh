@@ -6,7 +6,7 @@
 # it, that the hash chain verifies, and that detection (offline and live in the
 # supervisor, findings.jsonl) flags the metadata probe.
 #
-# Needs: a nanosb built with `--features net-audit` against a libkrun that has
+# Needs: a nanosb (any Unix build) against a libkrun that has
 # `krun_set_net_audit_fd`, plus libkrunfw, gvproxy and a usable /dev/kvm.
 #
 # Usage: net-tap-e2e.sh <nanosb binary>
