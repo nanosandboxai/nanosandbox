@@ -165,7 +165,16 @@ pub fn bases(source: &UserRepo, first: &str) -> Vec<String> {
 
 /// A title and description from the branch's commit subjects (oldest
 /// first): the first subject, then each as a list item; else the branch.
-pub fn title_and_body(clone: &Path, base: &str, branch: &str) -> (String, String) {
+///
+/// The title may become the message of a commit the clone gets, so the
+/// commits are read from what is taken over from the clone, not in it: nothing
+/// the agent swaps meanwhile comes back to it.
+pub fn title_and_body(
+    clone: &Path,
+    source: &UserRepo,
+    base: &str,
+    branch: &str,
+) -> (String, String) {
     let log = |git: CloneGit| {
         let range = format!("{base}..HEAD");
         At::Clone(&git)
@@ -174,7 +183,7 @@ pub fn title_and_body(clone: &Path, base: &str, branch: &str) -> (String, String
             .output()
             .ok()
     };
-    let subjects: Vec<String> = CloneGit::open(clone)
+    let subjects: Vec<String> = CloneGit::open_to_save(clone, source)
         .ok()
         .and_then(log)
         .filter(|out| out.status.success())
@@ -213,7 +222,7 @@ pub fn info(
         (Some(_), None) => Some("The project's origin remote is not on GitHub.".to_string()),
         _ => None,
     };
-    let (title, body) = title_and_body(clone, base, branch);
+    let (title, body) = title_and_body(clone, source, base, branch);
     PrInfo {
         branch: branch.to_string(),
         bases: bases(source, &base_name),

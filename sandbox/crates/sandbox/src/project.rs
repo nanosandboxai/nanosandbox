@@ -4793,35 +4793,6 @@ mod tests {
         assert!(git.wait().unwrap().success());
     }
 
-    /// How long a save takes in a repository with many tags.
-    #[test]
-    #[ignore = "a measurement; run it in a release build"]
-    fn measure_a_save_with_many_tags() {
-        let _home = TestHome::new();
-        for (tags, own) in [(0, 0), (1_000, 0), (10_000, 0), (0, 1_000), (0, 10_000)] {
-            let tmp = TempDir::new().unwrap();
-            let repo = tmp.path().join("app");
-            std::fs::create_dir(&repo).unwrap();
-            git_init(&repo);
-            add_commits(&repo, "refs/tags/v", tags);
-            let mut pm = ProjectMount::detect(&repo).unwrap();
-            let t = std::time::Instant::now();
-            let clone = pm.setup("meas0001", &BranchStrategy::Auto).unwrap();
-            let setup = t.elapsed();
-            commit_in(&clone, "work.txt");
-            add_commits(&clone, "refs/tags/own", own);
-            let t = std::time::Instant::now();
-            drop(CloneGit::open(&clone).unwrap());
-            let look = t.elapsed();
-            let t = std::time::Instant::now();
-            let first = pm.teardown_with_notes().is_ok();
-            println!(
-                "{tags} project tags, {own} of the agent's: setup {setup:?}, look {look:?}, save {:?} (all saved: {first})",
-                t.elapsed()
-            );
-        }
-    }
-
     /// The agent's extra git worktrees: what is not committed in them is saved
     /// too, wherever in the clone they are, and is not taken for files of the
     /// branch.

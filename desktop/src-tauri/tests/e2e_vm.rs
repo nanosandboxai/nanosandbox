@@ -616,7 +616,8 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     let git = |dir: &std::path::Path, args: &[&str]| {
         let out = std::process::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(["-c", "protocol.file.allow=always"])
+            .args(["-c", "protocol.file.allow=always", "-c", "gc.auto=0"])
+            .args(["-c", "maintenance.auto=false"])
             .args(args)
             .current_dir(dir)
             .output()
@@ -742,10 +743,13 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
         std::fs::hard_link(&theirs, &mine).unwrap();
         let before = std::fs::read(&theirs).unwrap();
-        ask(
+        let shown = ask(
             &name,
-            &format!("chmod u+w {rel}; echo changed > {rel}; sync"),
+            &format!(
+                "id -u; ls -ln {rel}; chmod u+w {rel}; echo changed > {rel}; ls -ln {rel}; sync"
+            ),
         );
+        eprintln!("{shown}");
         let reached = std::fs::read(&theirs).unwrap() != before;
         eprintln!("the guest changed the project's object through a shared file: {reached}");
         client.sandbox(name.clone()).stop(false).unwrap();
@@ -757,7 +761,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         assert_eq!(mine.metadata().unwrap().nlink(), 1);
         std::fs::remove_file(&theirs).unwrap();
         std::fs::write(&theirs, &before).unwrap();
-        ask(&name, &format!("echo again > {rel}; rm {rel}; sync"));
+        ask(&name, &format!("echo again > {rel}; rm -f {rel}; sync"));
         assert_eq!(std::fs::read(&theirs).unwrap(), before);
     }
 
@@ -805,21 +809,17 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     let t = Instant::now();
     let (_, teardown) = ws.kill_pane(pane, &killer).unwrap();
     eprintln!("kill and save, {files} files: {:?}", t.elapsed());
-    let Teardown::Done { notes, .. } = &teardown else {
-        panic!("{teardown:?}");
-    };
-    // Discarded, but it had been synced.
+    // What was synced and then discarded is on the branch the PR made, so it
+    // needs no other ref.
     assert!(
-        notes.iter().any(|n| n.contains("held other work")),
-        "{notes:?}"
+        matches!(&teardown, Teardown::Done { notes, .. } if notes.is_empty()),
+        "{teardown:?}"
     );
+    let kept = format!("refs/heads/{branch}:d1/new.txt");
+    assert_eq!(git(&src, &["show", &kept]), "one");
     assert_eq!(
         git(&src, &["show", &format!("{review}:d4/three.txt")]),
         "three"
-    );
-    assert_eq!(
-        git(&src, &["show", &format!("{review}-moved-1:d1/new.txt")]),
-        "one"
     );
     assert!(!clone.exists());
     assert_eq!(git(&src, &["rev-parse", "main"]), main);
