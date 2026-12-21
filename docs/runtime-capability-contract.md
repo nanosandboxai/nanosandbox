@@ -353,6 +353,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   mounted without the journal (`noload`) then, with a notice: files or folders can
   be damaged, and the last writes missing. Mounted writable, once no other sandbox
   uses it, it is repaired.
+- **What the host changes in a share.** The guest can go by what it knows for up
+  to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
+  a shell can say "File exists". For a single mounted file (`file: true`),
+  `fstat`, `SEEK_END` and `sendfile` can give the old size too.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
   the one case in which a boot does so, because the spec asks for it. On a

@@ -19,10 +19,15 @@ use nanosb_client::{Sandbox, SandboxBuilder, SandboxClient};
 struct Daemon {
     child: Child,
     dir: PathBuf,
+    /// The sandbox, removed also when a test fails.
+    name: String,
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if let Ok(client) = SandboxClient::connect(self.dir.join("helper.sock")) {
+            let _ = client.sandbox(&self.name).remove(true);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -36,6 +41,10 @@ fn start(tag: &str) -> (Daemon, Sandbox, PathBuf) {
 }
 
 fn start_image(tag: &str, image: &str) -> (Daemon, Sandbox, PathBuf) {
+    start_with(tag, image, 1)
+}
+
+fn start_with(tag: &str, image: &str, cpus: u32) -> (Daemon, Sandbox, PathBuf) {
     let bin = std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN");
     // Short: the helper socket path must fit a sockaddr_un.
     let dir = PathBuf::from("/tmp").join(format!("nsbw-{tag}-{}", std::process::id()));
@@ -50,7 +59,8 @@ fn start_image(tag: &str, image: &str) -> (Daemon, Sandbox, PathBuf) {
         .arg(&socket)
         .spawn()
         .expect("spawn nanosb-runtime");
-    let d = Daemon { child, dir };
+    let name = format!("hostw-{tag}-{}", std::process::id());
+    let d = Daemon { child, dir, name };
     let deadline = Instant::now() + Duration::from_secs(15);
     while SandboxClient::connect(&socket).is_err() {
         assert!(Instant::now() < deadline, "helper never answered");
@@ -61,7 +71,8 @@ fn start_image(tag: &str, image: &str) -> (Daemon, Sandbox, PathBuf) {
         .create_with(
             SandboxBuilder::new(image)
                 .memory_mb(512)
-                .name(format!("hostw-{tag}-{}", std::process::id()))
+                .cpus(cpus)
+                .name(&d.name)
                 .mount(project.to_string_lossy(), "/p")
                 .mount_file(one.to_string_lossy(), "/etc/one.conf"),
         )
@@ -486,10 +497,502 @@ fn a_file_the_host_moved_aside_is_not_the_one_of_its_name() {
     assert!(ok, "see the RESULT lines");
 }
 
+/// The host deletes a file the guest knows, or its whole folder and makes that anew.
+/// The guest's kernel still believes in the name and sends a plain open, also where
+/// the program wants to create the file. Needs the fork's change, as above.
+#[test]
+#[ignore = "boots microVMs; needs the libkrun fork's fix/virtiofs-append"]
+fn a_guest_creates_a_file_the_host_deleted() {
+    let node = "require('fs').writeFileSync(process.argv[1],'x\\n'";
+    let images = [
+        (
+            "node:22-alpine",
+            vec![
+                ("over", "echo x > @F".to_string()),
+                ("append", "echo x >> @F".into()),
+                ("node", format!("node -e \"{node})\" @F")),
+                // Creates with O_EXCL.
+                ("node-excl", format!("node -e \"{node},{{flag:'wx'}})\" @F")),
+            ],
+        ),
+        (
+            "python:3.13-alpine",
+            vec![
+                (
+                    "python",
+                    "python3 -c \"open('@F','w').write('x\\n')\"".into(),
+                ),
+                (
+                    "python-excl",
+                    "python3 -c \"open('@F','x').write('x\\n')\"".into(),
+                ),
+            ],
+        ),
+    ];
+    let mut ok = true;
+    for (image, cases) in images {
+        let (_d, sb, p) = start_image("n", image);
+        for (name, script) in cases {
+            for folder in [false, true] {
+                for wait in [0, 900] {
+                    let what = if folder { "folder" } else { "file" };
+                    ok &= rounds(&format!("deleted-{what}-{name}-{wait}ms"), |f| {
+                        let dir = p.join(format!("del-{f}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        std::fs::write(dir.join("f"), LONG).unwrap();
+                        let guest = format!("/p/del-{f}/f");
+                        sh(&sb, &format!("cat {guest} && stat {guest}"));
+                        if folder {
+                            std::fs::remove_dir_all(&dir).unwrap();
+                            std::fs::create_dir(&dir).unwrap();
+                        } else {
+                            std::fs::remove_file(dir.join("f")).unwrap();
+                        }
+                        std::thread::sleep(Duration::from_millis(wait));
+                        let said = sh(&sb, &script.replace("@F", &guest));
+                        let got = std::fs::read_to_string(dir.join("f"));
+                        let error = said
+                            .lines()
+                            .find(|l| l.contains("rror") || l.contains("sh:"));
+                        (
+                            got.unwrap_or("not there".into())
+                                + &error.unwrap_or_default().replace(f, "F"),
+                            "x\n".into(),
+                        )
+                    });
+                }
+            }
+        }
+        sb.stop(true).unwrap();
+        sb.remove(true).unwrap();
+    }
+    assert!(ok, "see the RESULT lines");
+}
+
+/// The known limit of `stat`, with and without the fork's change: for up to 5 s it can say
+/// that a file is there which the host deleted, but no longer. `set -C` of busybox asks it
+/// first, and then does not even try to create the file.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_deleted_file_can_seem_to_be_there_for_five_seconds() {
+    let (_d, sb, p) = start("x");
+    let mut early = 0;
+    for (n, wait) in [0, 900, 6000, 0, 900, 6000].into_iter().enumerate() {
+        let f = p.join(format!("f{n}"));
+        std::fs::write(&f, LONG).unwrap();
+        sh(&sb, &format!("cat /p/f{n} && stat /p/f{n}"));
+        std::fs::remove_file(&f).unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        let said = sh(&sb, &format!("set -C; echo x > /p/f{n}"));
+        let made = std::fs::read_to_string(&f).ok();
+        println!("RESULT set -C after {wait} ms: {made:?} {said:?}");
+        if wait < 5000 {
+            assert!(made.is_some() || said.contains("File exists"), "{said}");
+            early += usize::from(made.is_none());
+        } else {
+            assert_eq!(made.as_deref(), Some("x\n"), "{said}");
+        }
+    }
+    println!("RESULT set -C: {early} of 4 too early");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
+
+/// Calls on a file whose name is gone. By descriptor they work, whoever removed the
+/// file. By path the guest's kernel repeats them after a fresh lookup, so they reach the
+/// file that has the name now. Needs the fork's change, as above.
+#[test]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
+fn calls_on_a_file_whose_name_is_gone() {
+    let (_d, sb, p) = start_image("g", "python:3.13-alpine");
+    std::fs::write(
+        p.join("t.py"),
+        r#"
+import os, sys, time
+def tell(what, f):
+    try: f(); r = "ok"
+    except OSError as e: r = os.strerror(e.errno)
+    print(what, r, flush=True)
+def wait(name):
+    while not os.path.lexists(name): time.sleep(0.005)
+by_fd = [
+    ("fstat", lambda fd: os.fstat(fd)),
+    ("fchmod", lambda fd: os.fchmod(fd, 0o640)),
+    ("fchown", lambda fd: os.fchown(fd, os.getuid(), os.getgid())),
+    ("futimens", lambda fd: os.utime(fd)),
+    ("fsetxattr", lambda fd: os.setxattr(fd, "user.x", b"v")),
+    ("fgetxattr", lambda fd: os.getxattr(fd, "user.x")),
+    ("ftruncate", lambda fd: os.ftruncate(fd, 2)),
+    ("write", lambda fd: os.write(fd, b"more")),
+    ("fsync", lambda fd: os.fsync(fd)),
+    ("fstat again", lambda fd: os.fstat(fd)),
+    ("read", lambda fd: os.pread(fd, 9, 0)),
+]
+for who in ["guest-unlink", "guest-rename", "host-unlink", "host-rename"]:
+    n = "/p/" + who
+    fd = os.open(n, os.O_RDWR)
+    os.fstat(fd)
+    if who == "guest-unlink": os.unlink(n)
+    elif who == "guest-rename":
+        open(n + ".new", "w").close()
+        os.rename(n + ".new", n)
+    else:
+        open(n + ".ready", "w").close()
+        wait(n + ".done")
+    for name, f in by_fd: tell(who + " " + name, lambda: f(fd))
+by_path = [
+    ("stat", os.stat), ("access", lambda n: os.access(n, os.R_OK) or os.stat(n)),
+    ("chmod", lambda n: os.chmod(n, 0o640)), ("utime", os.utime),
+    ("chown", lambda n: os.chown(n, os.getuid(), os.getgid())),
+    ("truncate", lambda n: os.truncate(n, 1)), ("statvfs", os.statvfs),
+    ("setxattr", lambda n: os.setxattr(n, "user.x", b"v")), ("listxattr", os.listxattr),
+    ("open", lambda n: open(n).close()), ("exec", lambda n: os.spawnv(os.P_WAIT, n, [n])),
+    ("link", lambda n: os.link(n, n + ".l")), ("rename", lambda n: os.rename(n, n + ".r")),
+    ("unlink", os.unlink),
+]
+for name, f in by_path:
+    n = "/p/path-" + name
+    open(n).read(); os.stat(n)
+    open(n + ".ready", "w").close()
+    wait(n + ".done")
+    tell("path " + name, lambda: f(n))
+"#,
+    )
+    .unwrap();
+    let paths = [
+        "stat",
+        "access",
+        "chmod",
+        "utime",
+        "chown",
+        "truncate",
+        "statvfs",
+        "setxattr",
+        "listxattr",
+        "open",
+        "exec",
+        "link",
+        "rename",
+        "unlink",
+    ];
+    let names: Vec<String> = ["guest-unlink", "guest-rename", "host-unlink", "host-rename"]
+        .into_iter()
+        .map(String::from)
+        .chain(paths.map(|n| format!("path-{n}")))
+        .collect();
+    for n in &names {
+        std::fs::write(p.join(n), SHORT).unwrap();
+    }
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            for n in names.iter().filter(|n| !n.starts_with("guest")) {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !p.join(format!("{n}.ready")).exists() {
+                    assert!(Instant::now() < deadline, "{n}: the guest is not there");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if n == "host-unlink" {
+                    std::fs::remove_file(p.join(n)).unwrap();
+                } else {
+                    std::fs::write(p.join("next"), LONG).unwrap();
+                    std::fs::rename(p.join("next"), p.join(n)).unwrap();
+                }
+                std::fs::write(p.join(format!("{n}.done")), "").unwrap();
+            }
+        });
+        sh(&sb, "python3 /p/t.py 2>&1")
+    });
+    println!("RESULT calls:\n{out}");
+    let bad: Vec<_> = out
+        .lines()
+        // Not executable, and no permission to be: any answer but ESTALE will do.
+        .filter(|l| !l.ends_with(" ok") && !(l.starts_with("path exec") && !l.contains("tale")))
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
+    assert_eq!(out.lines().count(), 4 * 11 + paths.len(), "{out}");
+    // The calls by descriptor changed the old file, not the one of its name.
+    let new = std::fs::read_to_string(p.join("host-rename")).unwrap();
+    assert_eq!(new, LONG);
+    // `stat` opens nothing, so wait until the guest asks again.
+    std::thread::sleep(Duration::from_secs(6));
+    let mode = sh(&sb, "stat -c %a /p/host-rename /p/path-chmod");
+    assert_eq!(mode.split_whitespace().last(), Some("640"), "{mode}");
+    assert_ne!(mode.split_whitespace().next(), Some("640"), "{mode}");
+    // Those by path reached the new file.
+    let new = std::fs::read_to_string(p.join("path-truncate")).unwrap();
+    assert_eq!(new, "o");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
+
+/// Real programs that keep files or folders whose name is gone. None may see "Stale
+/// file handle", and none lose what it wrote. Needs the fork's change, as above.
+#[test]
+#[ignore = "boots microVMs; needs the libkrun fork's fix/virtiofs-append"]
+fn programs_that_keep_files_without_a_name() {
+    let python = r#"
+import os, sqlite3, tempfile
+with tempfile.TemporaryFile(dir='/p') as f:
+    f.write(b'x' * 100000); f.flush(); os.fchmod(f.fileno(), 0o600); f.seek(0)
+    print('TemporaryFile', len(f.read()), os.fstat(f.fileno()).st_size)
+with tempfile.NamedTemporaryFile(dir='/p') as f:
+    os.unlink(f.name); f.write(b'y' * 10); f.flush(); os.truncate(f.fileno(), 5)
+    print('unlinked', os.fstat(f.fileno()).st_size)
+    open(f.name, 'w').close()
+fd, n = tempfile.mkstemp(dir='/p'); os.write(fd, b'new'); os.fchmod(fd, 0o644)
+os.replace(n, '/p/t.txt'); print('mkstemp', os.fstat(fd).st_size, open('/p/t.txt').read())
+for mode in ['delete', 'wal', 'truncate']:
+    n = '/p/' + mode + '.db'
+    c = sqlite3.connect(n); c.execute('pragma journal_mode=' + mode)
+    c.execute('create table t(a)')
+    for i in range(20):
+        with c: c.executemany('insert into t values(?)', [(j,) for j in range(50)])
+    d = sqlite3.connect(n)
+    print('sqlite', mode, d.execute('select count(*), sum(a) from t').fetchone(),
+          d.execute('pragma integrity_check').fetchone()[0])
+    c.close(); d.close()
+"#;
+    let git = r#"
+cd /p; git config --global user.name a; git config --global user.email a@b.c
+git config --global --add safe.directory '*'; git init -q g; cd g
+for i in $(seq 60); do echo $i > f$i; git add f$i; git commit -qm $i; done
+git checkout -q -b b HEAD~20; echo b > b; git add b; git commit -qm b; git rebase -q -
+echo c >> f1; git stash -q; git stash pop -q; git add .; git commit -qm c
+git gc -q --prune=now; git fsck --full; git repack -adq; git status --short | wc -l
+git clone -q . ../g2; cd ../g2; git log --oneline | wc -l; cat f1
+"#;
+    let node = r#"
+const fs = require('fs'), f = '/p/n.txt', big = 'z'.repeat(200000);
+fs.writeFileSync(f + '.tmp', big); fs.renameSync(f + '.tmp', f);
+const fd = fs.openSync(f, 'r+'); fs.unlinkSync(f);
+fs.fchmodSync(fd, 0o600); fs.futimesSync(fd, 1, 2); fs.ftruncateSync(fd, 7);
+console.log('unlinked', fs.fstatSync(fd).size, fs.readFileSync(fd, 'utf8')); fs.closeSync(fd);
+fs.mkdtempSync('/p/tmp-'); fs.cpSync('/p/tree', '/p/tree2', {recursive: true});
+fs.rmSync('/p/tree', {recursive: true}); console.log(fs.readdirSync('/p/tree2').length);
+"#;
+    // In a folder that is deleted: `ls` finds nothing, a new file has no place.
+    let shell = "mkdir -p /p/d1 /p/d2; cd /p/d1; rmdir /p/d1; ls; stat -c %F .; echo x > f; \
+                 cd /p/d2; touch /p/d2.ready; until [ -e /p/d2.done ]; do sleep 0.01; done; \
+                 ls; stat -c %F .; cat f; echo x > f; cd /p; echo end";
+    let mut ok = true;
+    let mut check = |what: &str, out: String, want: &[&str]| {
+        let good = want.iter().all(|w| out.contains(w)) && !out.contains("tale file");
+        println!(
+            "RESULT {what}: {}\n{out}",
+            if good { "good" } else { "WRONG" }
+        );
+        ok &= good;
+    };
+    let run = |sb: &Sandbox, program: &str, p: &Path, text: &str| {
+        std::fs::write(p.join("script"), text).unwrap();
+        sh(sb, &format!("{program} /p/script 2>&1"))
+    };
+    {
+        let (_d, sb, p) = start_image("p", "python:3.13-alpine");
+        let want = [
+            "TemporaryFile 100000 100000",
+            "unlinked 5",
+            "mkstemp 3 new",
+            "sqlite delete (1000, 24500) ok",
+            "sqlite wal (1000, 24500) ok",
+            "sqlite truncate (1000, 24500) ok",
+        ];
+        check("python", run(&sb, "python3", &p, python), &want);
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !p.join("d2.ready").exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = std::fs::remove_dir(p.join("d2"));
+                std::fs::write(p.join("d2.done"), "").unwrap();
+            });
+            sh(&sb, shell)
+        });
+        check("shell in a deleted folder", out, &["end"]);
+    }
+    {
+        let (_d, sb, p) = start_image("p", "node:22-alpine");
+        std::fs::create_dir(p.join("tree")).unwrap();
+        for i in 0..50 {
+            std::fs::write(p.join("tree").join(i.to_string()), "x").unwrap();
+        }
+        let want = ["unlinked 7 zzzzzzz", "\n50\n"];
+        check("node", run(&sb, "node", &p, node), &want);
+    }
+    {
+        let (_d, sb, p) = start_image("p", "docker.io/alpine/git:latest");
+        let out = run(&sb, "sh", &p, git);
+        let good = !["error", "fatal", "missing", "dangling"]
+            .iter()
+            .any(|w| out.contains(w));
+        check("git", out, &["0\n62\n1\nc\n"]);
+        assert!(good, "git complains");
+    }
+    assert!(ok, "see the RESULT lines");
+}
+
+/// Many processes read one file at the same moment, right after the host has saved a longer
+/// version. Each must get all of it; some only `stat`, whose size may be up to 5 s old.
+#[test]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
+fn many_processes_read_a_file_right_after_a_save() {
+    let (_d, sb, p) = start_with("c", "python:3.13-alpine", 4);
+    std::fs::write(
+        p.join("c.py"),
+        r#"
+import multiprocessing as mp, os, sys, time
+mode, n, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+hot = '/p/hot-' + mode
+def text(r): return b'%d:' % r + b'x' * (100 + r * 37) + b'end\n'
+def read():
+    with open(hot, 'rb', buffering=0) as f:
+        size = os.fstat(f.fileno()).st_size
+        data = b''
+        while part := f.read(65536): data += part
+        return size, data
+def work(i, barrier, out):
+    for r in range(1, rounds + 1):
+        read(); os.stat(hot)
+        barrier.wait()
+        # Requests are under way when the VM is paused.
+        while mode.startswith('pause') and not os.path.exists(f'/p/go-{mode}-{r}'): read()
+        barrier.wait()
+        if i % 8 == 7:
+            os.stat(hot); got = None
+        else:
+            size, data = read()
+            got = None
+            if data != text(r): got = f'{len(data)} of {len(text(r))} bytes, fstat {size}'
+            elif size != len(data): got = 'fstat only'
+        out.put((r, i, got)); barrier.wait()
+ctx = mp.get_context('fork')
+barrier, out = ctx.Barrier(n + 1), ctx.SimpleQueue()
+ps = [ctx.Process(target=work, args=(i, barrier, out)) for i in range(n)]
+for p in ps: p.start()
+bad = {}
+for r in range(1, rounds + 1):
+    barrier.wait()
+    open(f'/p/ready-{mode}-{r}', 'w').close()
+    while not os.path.exists(f'/p/go-{mode}-{r}'): pass
+    barrier.wait()
+    for _ in range(n):
+        _, i, got = out.get()
+        if got:
+            kind = 'fstat' if got == 'fstat only' else 'short'
+            if kind == 'fstat': print('OLDSIZE round', r, 'process', i, flush=True)
+            bad.setdefault(kind, set()).add(r)
+            if kind == 'short': print('SHORT round', r, 'process', i, got, flush=True)
+    barrier.wait()
+for p in ps: p.join()
+print(mode, n, {k: len(v) for k, v in bad.items()}, 'of', rounds)
+"#,
+    )
+    .unwrap();
+    let rounds: usize = std::env::var("NANOSB_ROUNDS").map_or(200, |v| v.parse().unwrap());
+    let text = |r: usize| format!("{r}:{}end\n", "x".repeat(100 + r * 37));
+    let mut short = false;
+    for (how, n) in [
+        ("place", 32),
+        ("rename", 32),
+        ("place", 64),
+        ("rename", 64),
+        ("pause", 32),
+    ] {
+        let rounds = if how == "pause" { 8 } else { rounds };
+        let mode = format!("{how}{n}");
+        let hot = p.join(format!("hot-{mode}"));
+        std::fs::write(&hot, text(0)).unwrap();
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                for r in 1..=rounds {
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !p.join(format!("ready-{mode}-{r}")).exists() {
+                        assert!(Instant::now() < deadline, "{mode} {r}: no guest");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if how == "pause" {
+                        sb.pause().unwrap();
+                        std::fs::write(&hot, text(r)).unwrap();
+                        std::thread::sleep(Duration::from_secs(if r % 2 == 0 { 7 } else { 2 }));
+                        sb.resume().unwrap();
+                    } else if how == "place" {
+                        std::fs::write(&hot, text(r)).unwrap();
+                    } else {
+                        std::fs::write(p.join("next"), text(r)).unwrap();
+                        std::fs::rename(p.join("next"), &hot).unwrap();
+                    }
+                    std::fs::write(p.join(format!("go-{mode}-{r}")), "").unwrap();
+                }
+            });
+            // In the background: an exec does not wait through a pause.
+            let run = format!("python3 /p/c.py {mode} {n} {rounds} >/p/out-{mode} 2>&1 &");
+            sh(&sb, &run);
+            let deadline = Instant::now() + Duration::from_secs(300);
+            loop {
+                let out = std::fs::read_to_string(p.join(format!("out-{mode}"))).unwrap();
+                if out.contains(&format!("of {rounds}")) || Instant::now() > deadline {
+                    break out;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        println!("RESULT concurrent {out}");
+        short |= out.contains("SHORT")
+            || out.contains("OLDSIZE")
+            || !out.contains(&format!("of {rounds}"));
+    }
+    assert!(!short, "a process got part of the file, or its old size");
+}
+
+/// A file that is served past the guest's cache can still be mapped, shared and private.
+#[test]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
+fn a_file_the_host_just_saved_can_be_mapped() {
+    let (d, sb, p) = start_image("t", "python:3.13-alpine");
+    let script = r#"
+import mmap, os, sys, time
+n = sys.argv[1]
+def read(): return open(n, 'rb').read()
+read(); os.stat(n)
+open('/p/ready' + sys.argv[2], 'w').close()
+while not os.path.exists('/p/go' + sys.argv[2]): pass
+for flags, prot in [(mmap.MAP_SHARED, mmap.PROT_READ), (mmap.MAP_PRIVATE, mmap.PROT_READ),
+                    (mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)]:
+    fd = os.open(n, os.O_RDWR)
+    try: print(flags, prot, mmap.mmap(fd, 3, flags, prot)[:].decode())
+    except OSError as e: print(flags, prot, e)
+    os.close(fd)
+"#;
+    std::fs::write(p.join("t.py"), script).unwrap();
+    std::fs::write(p.join("hot"), "one\n").unwrap();
+    // By a mount of its own, which has no name to look up; and by its name.
+    for (guest, host) in [
+        ("/etc/one.conf", d.dir.join("one.conf")),
+        ("/p/hot", p.join("hot")),
+    ] {
+        // The guest remembers names for a while, so another for each round.
+        let n = guest.len();
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !p.join(format!("ready{n}")).exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                std::fs::write(&host, "new and longer\n").unwrap();
+                std::fs::write(p.join(format!("go{n}")), "").unwrap();
+            });
+            sh(&sb, &format!("python3 /p/t.py {guest} {n} 2>&1"))
+        });
+        println!("RESULT mapped {guest}: {out:?}");
+        assert_eq!(out, "1 1 new\n2 1 new\n1 3 new\n");
+    }
+}
+
 /// What must go on working beside it: a file the guest deleted and still holds, a
 /// file with two names, a single-file mount, and opens while the host renames.
 #[test]
-#[ignore = "boots a microVM"]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
 fn files_the_guest_holds_and_files_in_motion() {
     let (d, sb, p) = start("h");
     std::fs::write(p.join("held"), SHORT).unwrap();
@@ -512,17 +1015,19 @@ fn files_the_guest_holds_and_files_in_motion() {
     assert_eq!(out, format!("gone\n{LONG}"));
     let b = std::fs::read_to_string(p.join("b")).unwrap();
     assert_eq!(b, format!("{LONG}x\n"));
-    // A single file is a mount of its own, whose name the kernel does not look up:
-    // it opens, but its size can be up to 5 s old, as before.
+    // A single file is a mount of its own, whose name the kernel does not look up. read(2)
+    // gets all of it at once; sendfile(2), as busybox's cat, and stat go by a size that
+    // can be up to 5 s old.
     let one = d.dir.join("one.conf");
-    assert_eq!(
-        sh(&sb, "cat /etc/one.conf; stat /etc/one.conf >/dev/null"),
-        SHORT
-    );
+    let known = sh(&sb, "cat /etc/one.conf; stat /etc/one.conf >/dev/null");
+    assert_eq!(known, SHORT);
     std::fs::write(&one, LONG).unwrap();
-    let now = sh(&sb, "cat /etc/one.conf");
-    println!("RESULT single file at once: {now:?}");
-    assert!(now == SHORT || now == LONG, "{now:?}");
+    let now = sh(&sb, "dd if=/etc/one.conf bs=4k 2>/dev/null");
+    println!(
+        "RESULT single file at once: {now:?}, {:?} by cat",
+        sh(&sb, "cat /etc/one.conf")
+    );
+    assert_eq!(now, LONG);
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(sh(&sb, "cat /etc/one.conf"), LONG);
     sh(&sb, "echo guest >> /etc/one.conf");
