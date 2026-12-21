@@ -28,10 +28,13 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenEventW, OpenProcess,
@@ -52,7 +55,64 @@ extern "system" {
 /// the child, so dropping it (or the owner dying) kills the child tree.
 #[derive(Debug)]
 pub struct OwnedChildGuard {
-    _job: OwnedHandle,
+    job: OwnedHandle,
+}
+
+impl OwnedChildGuard {
+    /// The CPU time all processes of the job used so far (100 ns), and the
+    /// memory committed by those that run.
+    pub fn usage(&self) -> io::Result<(u64, u64)> {
+        let query = |class, to: *mut core::ffi::c_void, size: usize| {
+            // SAFETY: the job is held; the buffer is of the size given.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    raw(&self.job),
+                    class,
+                    to,
+                    size as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            match ok {
+                0 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        };
+        // SAFETY: plain data; all-zero is a valid value.
+        let mut times: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        query(
+            JobObjectBasicAccountingInformation,
+            (&mut times as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&times),
+        )?;
+        // SAFETY: as above.
+        let mut ids: JobPids = unsafe { std::mem::zeroed() };
+        query(
+            JobObjectBasicProcessIdList,
+            (&mut ids as *mut JobPids).cast(),
+            std::mem::size_of_val(&ids),
+        )?;
+        let n = (ids.listed as usize).min(ids.pids.len());
+        let memory = ids.pids[..n].iter().filter_map(|pid| {
+            let handle = open_process(*pid as i32, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+            // SAFETY: plain data; all-zero is a valid value.
+            let mut memory: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            // SAFETY: the handle is held; the buffer is of the size given.
+            let ok = unsafe { K32GetProcessMemoryInfo(raw(&handle), &mut memory, size) };
+            (ok != 0).then_some(memory.PagefileUsage as u64)
+        });
+        let cpu = times.TotalUserTime.wrapping_add(times.TotalKernelTime) as u64;
+        Ok((cpu, memory.sum()))
+    }
+}
+
+/// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for more than one.
+#[repr(C)]
+struct JobPids {
+    assigned: u32,
+    listed: u32,
+    pids: [usize; 256],
 }
 
 fn own(h: HANDLE) -> io::Result<OwnedHandle> {
@@ -542,7 +602,7 @@ pub fn own_child(child: &std::process::Child) -> io::Result<OwnedChildGuard> {
         if AssignProcessToJobObject(raw(&job), child.as_raw_handle() as HANDLE) == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(OwnedChildGuard { _job: job })
+        Ok(OwnedChildGuard { job })
     }
 }
 

@@ -375,6 +375,7 @@ fn a_history_that_is_not_whole_is_refused() {
     }
     // An entry that is not what its mode says, or has a mode git does not write.
     for (mode, of) in [
+        ("+100644", "HEAD:file"),
         ("100644", "HEAD^{tree}"),
         ("100644", "HEAD"),
         ("120000", "HEAD^{tree}"),

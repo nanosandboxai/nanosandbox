@@ -26,6 +26,11 @@ const PLACES: &[(&str, usize, &str)] = &[
         "Windows: the user's project, a bundle's branch",
     ),
     (
+        "sandbox/crates/sandbox/src/bring.rs",
+        1,
+        "the user's repository: git checks what came, and runs nothing of it",
+    ),
+    (
         "sandbox/crates/sandbox/src/clone_git.rs",
         1,
         "the host's own git directory",
