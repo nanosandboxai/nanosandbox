@@ -356,8 +356,36 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   is never walked or changed. On Windows every writable share is walked, because
   the host's files appear as root's in the guest: the boot costs at least one
   request to the share per file and folder. (On a Mac a project of 300,000 files
-  took 19 s; Windows is not measured.) A file added on the host while the sandbox
-  runs appears as root's until the next boot.
+  took 19 s; Windows is not measured.)
+- **Owners in shares on Windows.** NTFS has no POSIX owner. `krun.dll` with
+  libkrun patch 0007 reports a file without a stored owner as the owner of its
+  share's root. So the guest first makes the root of every writable share
+  the spec's `uid` / `gid`, or the workload user's where one is not given,
+  whoever owned it before (`give_root` in the guest plan; only the Windows
+  driver sends it, so macOS and Linux are unchanged). Files that the host adds,
+  replaces or saves while the sandbox runs are then the user's at once. The walk
+  after it still gives the user what is stored as root's (`0:0`). An entry with
+  another stored owner stays that owner's. Read-only shares are left alone, and
+  an owner that cannot be changed is a notice, not a failed start. Without a
+  workload user only the spec's `uid` / `gid` are applied. Limits:
+  - For up to 5 s after an owner changed, `ls` may show the old one, calls for
+    the owner only, such as `chmod`, can fail with `EPERM`, and access that was
+    taken away can last. Access the user has now is not refused.
+  - Of two running sandboxes with different users on one folder, each has the
+    folder and the files without a stored owner. A file that one of them creates
+    stays its own.
+  - A **single file** mounted writable is root's again after a program on the
+    host saves it in place and drops the stored owner (`echo x> file` in `cmd`),
+    until the next boot. Its folder in the guest (`/.nanosb/mnt/mount<n>`) is not
+    given away, because the user can reach it by path. A single file with
+    another user's stored owner also stays that user's.
+  - **The guest agent and `krun.dll` ship together.** A new agent with a
+    `krun.dll` without 0007: files that the host adds or replaces are root's
+    until the next boot, as before, and a second sandbox with another user takes
+    the folder from the one that runs. An old agent with a `krun.dll` with 0007
+    is worse than before: where the folder belongs to another user than this
+    run's, or only `gid` is set, the user cannot write any file without a stored
+    owner, and a restart does not help.
 - **Sandboxes from builds between v0.3.0 and v0.4.0.** Their agents ran as root
   with `HOME=/root`. What an agent kept there (on the sandbox's own disk) is not
   moved to the user's home, and files it created in a mounted project may stay

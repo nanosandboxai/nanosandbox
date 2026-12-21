@@ -217,6 +217,22 @@ check that the pipe's server is the same user before sending anything; see
   inotify watchers do not see host edits (use polling), and trees with many
   small files are slow.
 
+Windows stores no Linux owner for its files. In a writable shared folder they
+belong to the sandbox's user (or to the `uid` / `gid` set for the mount), also
+those that an editor or git on Windows adds or replaces while the sandbox runs.
+Limits:
+
+- For up to 5 s after an owner changed, `ls` may show the old one, `chmod` and
+  other calls for the owner only can fail with "Operation not permitted", and
+  access that was taken away can last. Reading and writing are not refused.
+- Files that a sandbox creates are stored as its user's. Another sandbox with a
+  different user on the same folder cannot change them.
+- A single file mounted writable can become root's when a program on Windows
+  saves it (`echo x> file` in `cmd` does this). Restart the sandbox to get it
+  back, or mount its folder.
+- This needs the `krun.dll` and the guest agent of the same release. Don't mix
+  them: with only one of the two updated, files can stay read-only for the user.
+
 Details and the measured behaviour: [`plans/windows-workspaces.md`](plans/windows-workspaces.md).
 
 ### Networking
