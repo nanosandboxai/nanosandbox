@@ -41,6 +41,8 @@ mod workspace;
 use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
+/// How long a stop waits in all for the isolated workspace's last sync.
+const WORKSPACE_SYNC: Duration = Duration::from_secs(20);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
@@ -1031,18 +1033,20 @@ impl WhpRuntime {
             return Ok(());
         }
         if let Some(sock) = sock {
+            // Each limited in all: the guest decides how long it takes to
+            // answer, and a stop must not wait for ever.
             if let Some(ws) = ws {
                 // auto_sync: the guest's last commits reach the project.
-                let client =
-                    crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(60));
-                if let Err(e) = ws.sync_changes(&client) {
-                    warn!("workspace sync at stop: {e}");
+                let synced = crate::exec::ExecClient::new(&sock)
+                    .within(WORKSPACE_SYNC, move |client| Ok(ws.sync_changes(client)));
+                match synced {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn!("workspace sync at stop: {e}"),
+                    Err(e) => warn!("workspace sync at stop: {e}"),
                 }
             }
-            let client =
-                crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
-            match client.exec("sync", &[]) {
-                Ok(_) => debug!("guest file systems synced before stop"),
+            match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {
+                Ok(()) => debug!("guest file systems synced before stop"),
                 Err(e) => debug!("guest sync before stop skipped: {e}"),
             }
         }

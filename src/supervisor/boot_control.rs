@@ -308,6 +308,77 @@ pub fn serve(stream: LocalStream, ctl: &BootControl) {
     }
 }
 
+/// How long a client that connects while the sandbox stops may take to say
+/// what it wants.
+const STOPPING_READ: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Serve one connection while the sandbox stops: a Kill (or a forced stop)
+/// sets `force_stop`, which cuts the graceful stop short, a Stop is
+/// acknowledged, as it is under way, and the status is told. Anything else
+/// ends the connection.
+pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_stop: &AtomicBool) {
+    if !stream.peer_is_same_user().unwrap_or(false) {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(STOPPING_READ));
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let mut versioned = false;
+    loop {
+        line.clear();
+        let max = super::transport::MAX_CONTROL_LINE;
+        if !matches!(super::transport::read_line_bounded(&mut reader, &mut line, max), Ok(n) if n > 0)
+        {
+            return;
+        }
+        let force = match serde_json::from_str::<Request>(line.trim()) {
+            Ok(Request::Hello(hello)) if hello.accepts(nanosb_protocol::PROTOCOL_VERSION) => {
+                versioned = true;
+                if write_line(&mut out, &hello_ok()).is_err() {
+                    return;
+                }
+                continue;
+            }
+            Ok(Request::Status { .. }) if versioned => {
+                if write_line(&mut out, &status(sandbox_dir)).is_err() {
+                    return;
+                }
+                continue;
+            }
+            Ok(Request::Stop { force, .. }) => force,
+            Ok(Request::Kill { signal, .. }) => match signal {
+                None | Some(SIGKILL) => true,
+                Some(SIGTERM) => false,
+                Some(_) => return,
+            },
+            // The legacy framing's forced stop has an optional `force`.
+            _ => match serde_json::from_str::<ControlRequest>(line.trim()) {
+                Ok(ControlRequest::Stop { force }) => force.unwrap_or(false),
+                _ => return,
+            },
+        };
+        if force {
+            force_stop.store(true, Ordering::SeqCst);
+        }
+        let sent = if versioned {
+            write_line(&mut out, &ok())
+        } else {
+            write_line(
+                &mut out,
+                &ControlResponse::Ok {
+                    version: PROTOCOL_VERSION.to_string(),
+                },
+            )
+        };
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
 /// The versioned protocol's answer to `req` while the sandbox starts.
 pub fn answer(ctl: &BootControl, req: Request) -> Response {
     match req {
@@ -323,27 +394,12 @@ pub fn answer(ctl: &BootControl, req: Request) -> Response {
                     ),
                 ));
             }
-            Response::HelloOk(HelloResponse {
-                protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
-                helper_version: HELPER_VERSION.to_string(),
-                capabilities: vec![Capability::Lifecycle],
-            })
+            hello_ok()
         }
         Request::Ping => Response::Pong {
             version: HELPER_VERSION.to_string(),
         },
-        Request::Status { .. } => {
-            let state = read_current_state(&ctl.sandbox_dir);
-            Response::Status {
-                state: super::proto::map_state(state.state),
-                pid: state.pid,
-                exit_code: state.exit_code,
-                started_at: Some(state.started_at),
-                config_hash: Some(state.config_hash),
-                // dockerd starts after the guest does: none while starting.
-                docker: None,
-            }
-        }
+        Request::Status { .. } => status(&ctl.sandbox_dir),
         Request::Stop { force, .. } | Request::Remove { force, .. } => {
             ctl.request_stop(force);
             ok()
@@ -404,6 +460,28 @@ pub fn answer_legacy(ctl: &BootControl, req: ControlRequest) -> ControlResponse 
             message: ctl.starting("exposing a port"),
         },
     }
+}
+
+/// The recorded state. No Docker: dockerd starts after the guest does, and
+/// ends before it.
+fn status(sandbox_dir: &std::path::Path) -> Response {
+    let state = read_current_state(sandbox_dir);
+    Response::Status {
+        state: super::proto::map_state(state.state),
+        pid: state.pid,
+        exit_code: state.exit_code,
+        started_at: Some(state.started_at),
+        config_hash: Some(state.config_hash),
+        docker: None,
+    }
+}
+
+fn hello_ok() -> Response {
+    Response::HelloOk(HelloResponse {
+        protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+        helper_version: HELPER_VERSION.to_string(),
+        capabilities: vec![Capability::Lifecycle],
+    })
 }
 
 fn ok() -> Response {

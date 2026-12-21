@@ -323,9 +323,10 @@ fn a_killed_vm_leaves_a_disk_that_starts() {
     assert_eq!(bad, 0, "see above");
 }
 
-/// The guest does not decide how long a Kill takes: with its exec agent
-/// frozen, and with a `sync` that prints for ever, the sandbox has stopped
-/// within 3 s.
+/// The guest does not decide how long the end of its sandbox takes: with its
+/// exec agent frozen, and with a `sync` that prints for ever, a Kill is done
+/// within 3 s, also one asked for during a graceful Stop; a Stop ends within
+/// its sync's 5 s, and a restart comes back.
 #[test]
 #[ignore = "boots microVMs"]
 fn a_kill_does_not_wait_for_the_guest() {
@@ -335,30 +336,60 @@ fn a_kill_does_not_wait_for_the_guest() {
     let hang = "nohup sh -c 'sleep 1; kill -STOP $(pidof exec-agent)' >/dev/null 2>&1 &";
     let talk = "rm -f /bin/sync; printf '#!/bin/sh\\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n' > /bin/sync; chmod +x /bin/sync";
     for (what, script) in [("hangs", hang), ("talks", talk)] {
-        let name = format!("kfast{}-{what}", std::process::id());
-        let dir = nanosb_client::sandbox_dir(&name);
-        let sb = client
-            .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
-            .expect("create");
-        sh(&sb, script).unwrap();
-        std::thread::sleep(Duration::from_secs(2));
-        if what == "hangs" {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let other = client.sandbox(&name);
-            std::thread::spawn(move || tx.send(other.exec("true", &[]).is_ok()));
+        for how in ["kill", "stop", "kill after stop", "restart"] {
+            let name = format!("kfast{}-{what}-{}", std::process::id(), how.len());
+            let dir = nanosb_client::sandbox_dir(&name);
+            let sb = client
+                .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+                .expect("create");
+            sh(&sb, script).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            if what == "hangs" {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let other = client.sandbox(&name);
+                std::thread::spawn(move || tx.send(other.exec("true", &[]).is_ok()));
+                assert!(
+                    rx.recv_timeout(Duration::from_millis(500)) != Ok(true),
+                    "the agent still answers"
+                );
+            }
+            let mut t = Instant::now();
+            let within = match how {
+                "kill" => {
+                    sb.kill().unwrap();
+                    3
+                }
+                "stop" => {
+                    sb.stop(false).unwrap();
+                    8
+                }
+                "kill after stop" => {
+                    sb.stop(false).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                    t = Instant::now();
+                    sb.kill().expect("a kill while it stops");
+                    3
+                }
+                _ => {
+                    sb.restart().expect("restart");
+                    assert!(sh(&sb, "echo back").is_ok());
+                    15
+                }
+            };
+            if how != "restart" {
+                sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+            }
+            let took = t.elapsed();
+            eprintln!("guest {what}: {how} took {took:?}");
+            let _ = sb.stop(true);
+            let _ = sb.wait_until_stopped(Duration::from_secs(60));
+            let _ = sb.remove(true);
+            let _ = std::fs::remove_dir_all(&dir);
             assert!(
-                rx.recv_timeout(Duration::from_millis(500)) != Ok(true),
-                "the agent still answers"
+                took < Duration::from_secs(within),
+                "{what}, {how}: {took:?}"
             );
         }
-        let t = Instant::now();
-        sb.kill().unwrap();
-        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
-        let took = t.elapsed();
-        eprintln!("guest {what}: stopped {took:?} after the kill");
-        sb.remove(true).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(took < Duration::from_secs(3), "{what}: {took:?}");
     }
 }
 

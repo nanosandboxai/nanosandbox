@@ -1095,6 +1095,17 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
             break;
         }
     }
+    if first {
+        // It is stopping: say so, or the client would wait for an answer that
+        // never comes.
+        return send(
+            writer,
+            &Response::Error(ProtocolError::new(
+                ErrorCode::Transport,
+                format!("transport: sandbox '{name}' closed the connection without an answer"),
+            )),
+        );
+    }
     Ok(())
 }
 

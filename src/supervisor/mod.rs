@@ -699,6 +699,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
             resume_vm_for_stop(&sandbox);
+            // A Kill asked for meanwhile ends the VM at once.
+            let cut = KillWatch::start(&sandbox, &force_stop);
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
@@ -715,6 +717,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             for t in vm_threads.drain(..) {
                 let _ = t.join();
+            }
+            drop(cut);
+            if stop_requested.load(Ordering::SeqCst) {
+                // Stopped or killed instead: nothing boots again.
+                continue;
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
@@ -849,6 +856,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
     let force = force_stop.load(Ordering::SeqCst);
+    // A Kill asked for during a graceful stop ends the VM at once, and with it
+    // everything below that waits for the guest.
+    let cut = (!force).then(|| KillWatch::start(&sandbox, &force_stop));
     // A paused VM can neither answer the drain exec nor act on SIGTERM.
     resume_vm_for_stop(&sandbox);
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
@@ -873,6 +883,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     for t in vm_threads {
         let _ = t.join();
     }
+    drop(cut);
 
     // Give the boot thread a moment to record the VM exit code, then read it.
     let mut vm_exit_code = None;
@@ -1150,6 +1161,46 @@ fn resume_vm_for_stop(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) {
     }
 }
 
+/// While it lives, a Kill (`force_stop`) ends the sandbox's VM at once. What a
+/// graceful stop waits for (dockerd's drain, the guest's sync, the VM's own
+/// exit) ends with it.
+struct KillWatch(Arc<AtomicBool>);
+
+impl KillWatch {
+    fn start(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>, force_stop: &Arc<AtomicBool>) -> Self {
+        let pid = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.runtime_ref()?.vm_pid(sb.id()));
+        Self::of(pid, force_stop.clone())
+    }
+
+    fn of(pid: Option<i32>, force_stop: Arc<AtomicBool>) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let over = done.clone();
+        std::thread::spawn(move || {
+            while !over.load(Ordering::SeqCst) {
+                if force_stop.load(Ordering::SeqCst) {
+                    info!("killed during a graceful stop");
+                    if let Some(pid) = pid.filter(|p| *p > 0) {
+                        let _ = nanosb_platform::process::terminate(pid, StopKind::Force);
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Self(done)
+    }
+}
+
+impl Drop for KillWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 /// How long a kill waits for the guest to write its disk.
 const KILL_SYNC: Duration = Duration::from_secs(1);
 
@@ -1173,6 +1224,9 @@ fn drain_docker_if_needed(
     sandbox_dir: &Path,
     force: bool,
 ) {
+    if force {
+        return;
+    }
     let exec_available = ExecClient::new(sandbox_dir.join("exec.sock")).is_available();
     let drain = sandbox
         .lock()
@@ -1186,9 +1240,8 @@ fn drain_docker_if_needed(
 
 /// Best-effort dockerd drain; failures are logged and never block the stop.
 fn drain_docker(sandbox_dir: &Path) {
-    let client =
-        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_DRAIN_IO_TIMEOUT);
-    let drained = runtime::exec::bounded(DOCKER_DRAIN_IO_TIMEOUT, move || {
+    let client = ExecClient::new(sandbox_dir.join("exec.sock"));
+    let drained = client.within(DOCKER_DRAIN_IO_TIMEOUT, |client| {
         let mut said = String::new();
         let code = client.exec_stream(
             "/bin/sh",
@@ -1888,6 +1941,8 @@ fn accept_connections(
     let config_hash = config_hash.to_string();
     let sandbox_name = sandbox_name.to_string();
     let sandbox_dir = sandbox_dir.to_path_buf();
+    let force = force_stop.clone();
+    let dir = sandbox_dir.clone();
 
     let mut on_connection = |stream: LocalStream| {
         debug!("Control connection accepted");
@@ -1934,24 +1989,30 @@ fn accept_connections(
             );
         });
     };
-    serve_control_endpoint(&conns, &running, &mut on_connection);
+    serve_control_endpoint(&conns, &running, &dir, &force, &mut on_connection);
 }
 
 /// Serve control connections for the life of the process. They come from
 /// the endpoint's only accept loop (`boot_control::spawn`, after
 /// `BootServer::finish`); a connection that arrives once `running` is false
-/// (shutdown in progress) is closed unanswered, so a late client gets EOF
-/// instead of hanging. The listener stays open (the accept loop holds it),
+/// (shutdown in progress) may only stop or kill the sandbox or ask its status
+/// ([`boot_control::serve_stopping`]); any other request, or none, is closed
+/// unanswered, so a late client gets EOF instead of hanging. The listener stays open (the accept loop holds it),
 /// and the endpoint stays on disk, until the supervisor removes it after
 /// teardown.
 fn serve_control_endpoint(
     conns: &std::sync::mpsc::Receiver<LocalStream>,
     running: &AtomicBool,
+    sandbox_dir: &Path,
+    force_stop: &Arc<AtomicBool>,
     mut on_connection: impl FnMut(LocalStream),
 ) {
     for stream in conns.iter() {
         if running.load(Ordering::SeqCst) {
             on_connection(stream);
+        } else {
+            let (dir, force_stop) = (sandbox_dir.to_path_buf(), force_stop.clone());
+            std::thread::spawn(move || boot_control::serve_stopping(stream, &dir, &force_stop));
         }
     }
 }
@@ -2869,9 +2930,15 @@ exit 0
         let s = served.clone();
         // Never returns, as in production.
         std::thread::spawn(move || {
-            serve_control_endpoint(&conns, &running, |_stream| {
-                s.fetch_add(1, Ordering::SeqCst);
-            })
+            serve_control_endpoint(
+                &conns,
+                &running,
+                Path::new("/"),
+                &Arc::default(),
+                |_stream| {
+                    s.fetch_add(1, Ordering::SeqCst);
+                },
+            )
         });
         (dir, listener, path, served)
     }
@@ -2927,6 +2994,87 @@ exit 0
         drop(listener);
         let _ = std::fs::remove_file(&path);
         assert!(!path.exists());
+    }
+
+    /// While the sandbox stops, a Kill still gets through, in either framing;
+    /// nothing else is answered.
+    #[test]
+    fn a_kill_is_taken_while_the_sandbox_stops() {
+        let ask = |lines: &[&str]| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("c.sock");
+            let listener = LocalListener::bind(&path).unwrap();
+            let force = Arc::new(AtomicBool::new(false));
+            let flag = force.clone();
+            let t = std::thread::spawn(move || {
+                boot_control::serve_stopping(listener.accept().unwrap(), dir.path(), &flag)
+            });
+            let mut c = LocalStream::connect(&path).unwrap();
+            for l in lines {
+                let _ = c.write_all(format!("{l}\n").as_bytes());
+            }
+            let mut out = String::new();
+            for _ in lines {
+                let mut line = String::new();
+                let mut byte = [0u8; 1];
+                while matches!(c.read(&mut byte), Ok(1)) && byte[0] != b'\n' {
+                    line.push(byte[0] as char);
+                }
+                out.push_str(&line);
+            }
+            drop(c);
+            t.join().unwrap();
+            (force.load(Ordering::SeqCst), out)
+        };
+        let hello = serde_json::to_string(&nanosb_protocol::Request::Hello(
+            nanosb_protocol::HelloRequest::current("test"),
+        ))
+        .unwrap();
+        let req = |r: nanosb_protocol::Request| serde_json::to_string(&r).unwrap();
+        let kill = |signal| req(nanosb_protocol::Request::Kill { name: None, signal });
+        let (forced, out) = ask(&[&hello, &kill(None)]);
+        assert!(
+            forced && out.contains("hello_ok") && out.contains("\"ok\""),
+            "{out}"
+        );
+        let (forced, out) = ask(&[&hello, &kill(Some(15))]);
+        assert!(!forced && out.contains("\"ok\""), "{out}");
+        let stop = serde_json::to_string(&ControlRequest::Stop { force: Some(true) }).unwrap();
+        assert!(ask(&[&stop]).0);
+        let (forced, out) = ask(&[&hello, &req(nanosb_protocol::Request::Pause { name: None })]);
+        assert!(!forced && !out.contains("\"ok\""), "{out}");
+    }
+
+    /// A Kill during a graceful stop ends the VM at once; without one the
+    /// watch leaves it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_kill_cuts_a_graceful_stop_short() {
+        use std::os::unix::process::ExitStatusExt;
+        let vm = || {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap()
+        };
+        let force = Arc::new(AtomicBool::new(false));
+        let mut child = vm();
+        let watch = KillWatch::of(Some(child.id() as i32), force.clone());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none());
+        force.store(true, Ordering::SeqCst);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        drop(watch);
+
+        let mut child = vm();
+        let force = Arc::new(AtomicBool::new(false));
+        drop(KillWatch::of(Some(child.id() as i32), force.clone()));
+        std::thread::sleep(Duration::from_millis(50));
+        force.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(child.try_wait().unwrap().is_none(), "its stop was over");
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[cfg(unix)]

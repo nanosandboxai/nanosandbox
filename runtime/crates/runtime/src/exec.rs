@@ -451,6 +451,8 @@ pub struct ExecClient {
     io_timeout: Option<Duration>,
     /// Make directories and streamed files as the sandbox's workload user.
     files_as_user: bool,
+    /// Set by [`Self::within`]: its connections are cut when time is up.
+    cut: Option<std::sync::Arc<Cut>>,
 }
 
 impl ExecClient {
@@ -466,6 +468,7 @@ impl ExecClient {
             protocol,
             io_timeout: None,
             files_as_user: false,
+            cut: None,
         }
     }
 
@@ -660,7 +663,9 @@ impl ExecClient {
 
     fn open_with_retry(&self, open: &Open<'_>) -> ExecResultT<ExecHandle> {
         // No socket means the VM is not up: fail fast. Retry only when the
-        // socket exists but the resident agent is not listening yet.
+        // socket exists but the resident agent is not listening yet; within a
+        // time limit the agent is known to be up, so a connection that ends
+        // means that the VM went away.
         if !self.socket.exists() {
             return Err(ExecError::NotAvailable(format!(
                 "no exec socket at {}",
@@ -673,7 +678,11 @@ impl ExecClient {
             attempt += 1;
             match self.try_open(open) {
                 Ok(handle) => return Ok(handle),
-                Err(e) if e.is_transient() && Instant::now() < deadline => {
+                Err(e)
+                    if e.is_transient()
+                        && Instant::now() < deadline
+                        && (self.cut.is_none() || matches!(e, ExecError::Busy(_))) =>
+                {
                     std::thread::sleep(retry_backoff(attempt));
                 }
                 Err(e) => return Err(e),
@@ -757,6 +766,9 @@ impl ExecClient {
                 .and_then(|_| stream.set_write_timeout(Some(timeout)))
                 .map_err(|e| ExecError::NotAvailable(format!("set socket timeout: {e}")))?;
         }
+        if let Some(cut) = &self.cut {
+            cut.track(&stream)?;
+        }
         Ok(stream)
     }
 }
@@ -785,33 +797,67 @@ impl ExecClient {
     }
 }
 
-/// Run `f` on a thread of its own and wait for it at most `within` in all.
-/// The guest decides how long an exec takes and how much it says (a socket
-/// timeout only bounds each read): what must go on without it calls this. A
-/// late `f` is left behind; it ends with its connection, when the VM goes.
-pub fn bounded<T: Send + 'static>(
-    within: Duration,
-    f: impl FnOnce() -> ExecResultT<T> + Send + 'static,
-) -> ExecResultT<T> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("guest-exec".into())
-        .spawn(move || {
-            let _ = tx.send(f());
-        })?;
-    rx.recv_timeout(within).unwrap_or_else(|_| {
-        Err(ExecError::NotAvailable(format!(
-            "no answer within {} ms",
-            within.as_millis()
-        )))
-    })
+/// Cuts an exec short: its connections, and none after.
+#[derive(Default)]
+struct Cut {
+    done: std::sync::atomic::AtomicBool,
+    streams: std::sync::Mutex<Vec<LocalStream>>,
+}
+
+impl Cut {
+    fn cut(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+        for s in streams.drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// Keep a copy of `stream` to cut; `Err` once cut.
+    fn track(&self, stream: &LocalStream) -> ExecResultT<()> {
+        let mut streams = self.streams.lock().unwrap_or_else(|p| p.into_inner());
+        if self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ExecError::NotAvailable("out of time".into()));
+        }
+        streams.push(stream.try_clone()?);
+        Ok(())
+    }
+}
+
+impl ExecClient {
+    /// Run `f` with this client on a thread of its own and wait for it at most
+    /// `within` in all, then close its connections. The guest decides how long
+    /// an exec takes and how much it says (a socket timeout only bounds each
+    /// read): what must go on without it calls this.
+    pub fn within<T: Send + 'static>(
+        mut self,
+        within: Duration,
+        f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
+    ) -> ExecResultT<T> {
+        let cut = std::sync::Arc::new(Cut::default());
+        self.cut = Some(cut.clone());
+        self.io_timeout = Some(self.io_timeout.map_or(within, |t| t.min(within)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("guest-exec".into())
+            .spawn(move || {
+                let _ = tx.send(f(&self));
+            })?;
+        let out = rx.recv_timeout(within).unwrap_or_else(|_| {
+            Err(ExecError::NotAvailable(format!(
+                "no answer within {} ms",
+                within.as_millis()
+            )))
+        });
+        cut.cut();
+        out
+    }
 }
 
 /// Ask the guest behind `sock` to write its page cache to its disks, for
 /// `within` in all. Its output is dropped.
 pub fn sync_guest(sock: &std::path::Path, within: Duration) -> ExecResultT<()> {
-    let client = ExecClient::new(sock).with_io_timeout(within);
-    bounded(within, move || {
+    ExecClient::new(sock).within(within, |client| {
         client
             .exec_stream("sync", &[], ExecOptions::default(), |_| {})
             .map(|_| ())
@@ -1514,7 +1560,9 @@ mod tests {
         let t = Instant::now();
         assert!(sync_guest(&sock, Duration::from_millis(300)).is_err());
         assert!(t.elapsed() < done, "{:?}", t.elapsed());
+        // Its connection was closed: the guest can't go on talking.
         talking.join().unwrap();
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
     }
 
     /// If the next frame is the v2 hello, consume it and answer exactly like a
