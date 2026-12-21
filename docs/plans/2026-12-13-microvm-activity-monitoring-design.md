@@ -619,6 +619,15 @@ The host tracing log must never receive raw events or exec arguments.
 
 ## 9. Detection
 
+> **Status (2026-12-21):** the single-event **signature** rules and the
+> **consistency / capture-health** rules below are implemented in
+> `crates/monitor/src/detect.rs`, run offline over the stored log via
+> `nanosb activity detect`, and are unit-tested per rule. The **sequence**
+> rules (§9.2) and the **baseline** (§9.4) are not yet built — they need the
+> process-subtree correlation from the kernel sensor (plan 5) and the `learn`
+> command. Live in-supervisor detection and `findings.jsonl` emission also
+> remain for the capture plans.
+
 Runs in `crates/monitor`, over the stored log (`nanosb activity detect`) and
 live inside the supervisor on the same event stream. Output: `findings.jsonl`
 plus a `detect.finding` event (rule id, severity, summary, evidence `seq`s).

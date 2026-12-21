@@ -4,6 +4,7 @@
 
 pub use nanosb_cli::supervisor;
 
+mod activity_cmd;
 #[cfg(feature = "monitor-export")]
 mod monitor_cmd;
 
@@ -365,6 +366,12 @@ mod cli {
         Monitor {
             #[command(subcommand)]
             action: crate::monitor_cmd::MonitorAction,
+        },
+
+        /// Inspect a sandbox's local activity log (show/verify/scan/detect)
+        Activity {
+            #[command(subcommand)]
+            action: crate::activity_cmd::ActivityAction,
         },
 
         /// List registered projects
@@ -808,6 +815,7 @@ mod cli {
             Some(Commands::Cache { action }) => match action {
                 CacheAction::Prune { all } => cmd_cache_prune(all, cli.format).await,
             },
+            Some(Commands::Activity { action }) => crate::activity_cmd::run(action),
             Some(Commands::Projects) => cmd_projects(cli.format).await,
             Some(Commands::ProjectsForget { path }) => cmd_projects_forget(&path, cli.format).await,
             Some(Commands::HostSupervise {

@@ -19,6 +19,7 @@
 //! - Truncation of an over-long string happens in input coordinates, so a secret
 //!   that straddles the limit is never emitted partially.
 
+pub mod detect;
 pub mod event;
 mod hmac;
 pub mod net;
@@ -29,6 +30,7 @@ pub mod redact;
 pub mod scan;
 pub mod writer;
 
+pub use detect::{detect, max_severity, Finding, Severity};
 pub use event::*;
 pub use pty::{PtyLogWriter, DEFAULT_PTY_SESSION_BYTES};
 pub use reader::{

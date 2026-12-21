@@ -254,6 +254,10 @@ nanosb monitor serve           # Keep archiving finished log segments
 nanosb monitor status [--json] # What is archived and what is waiting
 nanosb monitor verify-archive <sandbox>  # Check an archive for changes or missing parts
 nanosb monitor features [sandbox]         # One feature row per run (analysis / ML training)
+nanosb activity show <sandbox>            # Print recorded events (control chars escaped; --raw, --json)
+nanosb activity verify <sandbox>          # Check the log's hash chain and head anchor
+nanosb activity scan <sandbox>            # Report any secret-shaped value stored unredacted
+nanosb activity detect <sandbox>          # Run detection rules and report findings (--json)
 nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```

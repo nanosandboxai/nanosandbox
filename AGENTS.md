@@ -381,6 +381,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
 | Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
+| Activity detection rules (signature + consistency) | `crates/monitor/src/detect.rs` + design §9; CLI `nanosb activity detect` (`src/activity_cmd.rs`) |
 | Activity export (`export.yml`, OCSF mapping, archive layout) | `crates/monitor-export/src/{config,ocsf,segment}.rs` + design §10A |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |

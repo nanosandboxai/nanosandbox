@@ -157,7 +157,7 @@ impl CleanEvent {
 }
 
 /// One line read back from the log.
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoredEvent {
     pub v: u32,
     pub seq: u64,
