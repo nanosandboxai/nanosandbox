@@ -591,6 +591,7 @@ fn handle(
 /// `/.nanosb/hot` from boot. A live bind mount links the host path into it
 /// with a directory junction (no privilege needed; virtio-fs follows it) and
 /// bind-mounts the link at the target in the guest over the exec channel.
+/// What is mounted is given to the workload user there, the share itself is not.
 /// A tmpfs mount is made in the guest directly. Disk images cannot be added
 /// live (no block-device hotplug).
 #[cfg(windows)]
@@ -689,8 +690,28 @@ fn mount_add(
         }
         None => run("mkdir", &["-p", target])?,
     }
+    // The hot share is root's, and so is all in it without an owner of its own.
+    // A folder with many files takes a while, and says nothing meanwhile.
+    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
+    let given = exec_client(ctx)
+        .with_io_timeout(Duration::from_secs(600))
+        .exec_with(
+            GUEST_AGENT,
+            &["give", &source, &id(m.uid), &id(m.gid)],
+            as_root(),
+        );
+    match given {
+        Ok(r) if r.exit_code == 0 => {}
+        // As at boot, that does not fail the mount.
+        Ok(r) => tracing::warn!("owner of the live mount {target}: {}", r.stderr.trim()),
+        Err(e) => tracing::warn!("owner of the live mount {target}: {e}"),
+    }
     run("mount", &["-o", "bind", &source, target])
 }
+
+/// The agent's copy in the guest's tmpfs.
+#[cfg(windows)]
+const GUEST_AGENT: &str = "/.nanosb/exec-agent";
 
 fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {
     send(

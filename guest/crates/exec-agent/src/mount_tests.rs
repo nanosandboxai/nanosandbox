@@ -401,6 +401,62 @@ fn a_share_root_is_given_by_its_mount() {
     assert_eq!(owner(&root.at("c")), (0, 1000));
 }
 
+/// A link where the staging folder belongs is refused, and what it leads to
+/// stays as it is.
+#[test]
+fn a_link_is_not_closed_instead_of_the_staging_folder() {
+    let Some((root, tree)) = Root::new("staginglink") else {
+        return;
+    };
+    let etc = std::fs::metadata(root.at("etc")).unwrap().mode();
+    std::fs::create_dir(root.at(".nanosb")).unwrap();
+    symlink("/etc", root.at(".nanosb/mnt")).unwrap();
+    assert!(crate::close_staging(&tree).is_err());
+    assert_eq!(std::fs::metadata(root.at("etc")).unwrap().mode(), etc);
+}
+
+/// What a live mount gives away: the folder whoever has it, root's entries
+/// below it, nothing through a link and nothing beside it.
+#[test]
+fn a_live_mount_is_given_and_nothing_else() {
+    let Some((root, tree)) = Root::new("live") else {
+        return;
+    };
+    // One file system, as a share is; an overlay has a device for each layer.
+    apply_one_mount(&plan("/hot", "tmpfs", None), &tree).unwrap();
+    let hot = root.at("hot");
+    std::fs::create_dir_all(hot.join("m0/a/b")).unwrap();
+    std::fs::create_dir(hot.join("m1")).unwrap();
+    for f in ["m0/a/b/roots", "m0/other", "m1/file", "m1/beside"] {
+        std::fs::write(hot.join(f), "").unwrap();
+    }
+    let chown = std::os::unix::fs::chown;
+    chown(hot.join("m0"), Some(77), Some(77)).unwrap();
+    chown(hot.join("m0/other"), Some(77), Some(77)).unwrap();
+    symlink(hot.join("m1"), hot.join("m0/link")).unwrap();
+    let give = |p: &str, uid: &str, gid: &str| {
+        let p = hot.join(p).to_string_lossy().into_owned();
+        crate::give(&[p, uid.into(), gid.into()])
+    };
+    let id = UID.to_string();
+    give("m0", &id, &id).unwrap();
+    for p in ["m0", "m0/a", "m0/a/b", "m0/a/b/roots"] {
+        assert_eq!(owner(&hot.join(p)), (UID, UID), "{p}");
+    }
+    assert_eq!(owner(&hot.join("m0/other")), (77, 77));
+    for p in ["", "m0/link", "m1", "m1/file"] {
+        assert_eq!(owner(&hot.join(p)), (0, 0), "{p}");
+    }
+    // A single file, without its folder. A link is not followed.
+    give("m0/link", &id, &id).unwrap();
+    assert_eq!(owner(&hot.join("m1")), (0, 0));
+    give("m1/file", &id, "5").unwrap();
+    assert_eq!(owner(&hot.join("m1/file")), (UID, 5));
+    assert_eq!(owner(&hot.join("m1/beside")), (0, 0));
+    assert_eq!(owner(&hot.join("m1")), (0, 0));
+    assert!(give("gone", "-", "-").is_err() && give("m1", "x", "-").is_err());
+}
+
 /// A plan without the field, as macOS, Linux and older hosts send it.
 #[test]
 fn a_plan_without_the_field_gives_no_root() {

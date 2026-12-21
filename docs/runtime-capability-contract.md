@@ -340,7 +340,8 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   is left out, with a notice, and the start goes on.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
-  the one case in which a boot does so, because the spec asks for it.
+  the one case in which a boot does so, because the spec asks for it. On a
+  read-only mount they have no effect, and a notice says so.
 - **What root writes to `/etc`** (`hostname`, `resolv.conf`, `passwd`, `group`,
   Docker's `daemon.json`) is written before the mounts. A file mounted over one
   of them is used as it is and never written. So a `daemon.json` of the user's
@@ -385,7 +386,13 @@ PID-1 workload**, so exec works for a normal container that supplies a command
     when a program on the host saves it in place and drops the stored owner
     (`echo x> file` in `cmd`): the folder it is shared from has that owner too.
     A single file with another user's stored owner stays that user's.
-  - **The guest agent and `krun.dll` ship together.** A new agent with a
+  - A **live mount** (`mount_add`) comes through a share that stays root's. The
+    supervisor has the guest agent give the folder (or file) and what is root's
+    in it to the spec's `uid` / `gid`, else to the workload user, when it is
+    added. What the host adds or replaces there later is root's.
+  - **The guest agent and `krun.dll` ship together.** After an update, stop and
+    start running sandboxes; a restart in place keeps the supervisor's old
+    `krun.dll` and boots the new agent. A new agent with a
     `krun.dll` without 0007: files that the host adds or replaces are root's
     until the next boot, as before, and a second sandbox with another user takes
     the folder from the one that runs. An old agent with a `krun.dll` with 0007

@@ -291,7 +291,10 @@ fn plan(
         // runtime's own folders only those that single files are staged in.
         "give_root": kind == "virtiofs"
             && !readonly
-            && (!target.starts_with("/.nanosb/") || target.starts_with(FILE_SHARE_DIR)),
+            && (!target.starts_with("/.nanosb/")
+                || target
+                    .strip_prefix(FILE_SHARE_DIR)
+                    .is_some_and(|rest| rest.starts_with('/'))),
         "options": m.map(|m| m.options.clone()).unwrap_or_default(),
     });
     if let Some(t) = tag {
@@ -1536,6 +1539,8 @@ mod tests {
         assert_eq!(p.len(), 6);
         let hot = plan(HOT_GUEST_DIR, "virtiofs", Some(HOT_TAG), None, None, false);
         assert_eq!(hot["give_root"], false);
+        let beside = plan("/.nanosb/mnt2", "virtiofs", None, None, None, false);
+        assert_eq!(beside["give_root"], false);
     }
 
     #[test]

@@ -50,6 +50,15 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("relay") {
         relay::main(&args[2..]);
     }
+    // `exec-agent give PATH UID GID` (`-`: the workload user's): a live mount.
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("give") {
+        if let Err(e) = give(&args[2..]) {
+            diag(&format!("exec-agent give: {e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the
     // VM's PID-1 workload alive and does nothing else.
@@ -64,6 +73,49 @@ fn main() {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
     }
+}
+
+/// Give a folder or file mounted into the running sandbox to the spec's owner,
+/// else to the workload user, by the rules of a Windows share at boot: a
+/// folder's root whoever has it, below it (and a single file) only what is
+/// root's. The folder it is mounted from (`/.nanosb/hot`) stays root's.
+#[cfg(target_os = "linux")]
+fn give(args: &[String]) -> Result<(), String> {
+    use exec_agent::tree::{give_below, give_file, open_at, open_dir, set_owner, stat};
+    use exec_agent::workload_user::{recorded_user, WORKLOAD_USER_FILE};
+    let [path, uid, gid] = args else {
+        return Err("needs PATH UID GID".into());
+    };
+    let id = |s: &str| match s {
+        "-" => Ok(None),
+        s => s.parse::<u32>().map(Some).map_err(|e| format!("{s}: {e}")),
+    };
+    let (uid, gid) = (id(uid)?, id(gid)?);
+    let user = recorded_user(std::fs::read_to_string(WORKLOAD_USER_FILE), false)?;
+    let path = std::path::Path::new(path);
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("needs a path in a folder".into());
+    };
+    let entry = open_at(&open_dir(parent).map_err(failed)?, name, 0).map_err(failed)?;
+    let kind = stat(&entry).map_err(failed)?.st_mode & libc::S_IFMT;
+    let owner = (uid.or(user.map(|u| u.0)), gid.or(user.map(|u| u.1)));
+    match kind {
+        libc::S_IFDIR => {
+            set_owner(&entry, owner.0, owner.1).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_below(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        libc::S_IFREG => {
+            set_owner(&entry, uid, gid).map_err(failed)?;
+            if let (Some(uid), Some(gid)) = owner {
+                give_file(&entry, uid, gid).map_err(failed)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// What the user should know about this boot: a mount that failed, an entry
@@ -350,6 +402,14 @@ fn apply_one_mount(
         if let Err(e) = exec_agent::tree::set_owner(&mounted, uid, gid) {
             notice(&format!("the owner of {} is not changed: {e}", plan.target));
         }
+    } else if plan.readonly && (plan.uid.is_some() || plan.gid.is_some()) {
+        let st = exec_agent::tree::stat(&mounted).map_err(|e| e.to_string())?;
+        if plan.uid.is_some_and(|u| u != st.st_uid) || plan.gid.is_some_and(|g| g != st.st_gid) {
+            notice(&format!(
+                "the uid and gid set for {} have no effect: it is mounted read-only",
+                plan.target
+            ));
+        }
     } else if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
         let gid = plan.gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
@@ -366,13 +426,17 @@ const STAGING_DIR: &str = "/.nanosb/mnt";
 
 /// Close [`STAGING_DIR`] to everyone but root before anything is mounted in it.
 /// The files are bound to their targets, so nobody needs the path, and who
-/// owns a folder there could add, replace and remove files in it by path.
+/// owns a folder there could add, replace and remove files in it by path. A
+/// link in its place is refused: it would close some other folder.
 #[cfg(target_os = "linux")]
 fn close_staging(tree: &exec_agent::tree::Tree) -> std::io::Result<()> {
     use exec_agent::tree::{InTheWay, Want};
     use std::os::unix::fs::PermissionsExt;
     let dir = std::path::Path::new(STAGING_DIR);
-    let found = home::make(tree, dir, Want::Dir, InTheWay::MoveAside)?;
+    let found = home::make(tree, dir, Want::Dir, InTheWay::Refuse)?;
+    if found.path != dir {
+        return Err(std::io::Error::other("a link is in its place"));
+    }
     std::fs::set_permissions(found.proc_path(), std::fs::Permissions::from_mode(0o700))
 }
 
@@ -483,7 +547,9 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
         match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
             Ok(plans) => {
                 let staging = format!("{STAGING_DIR}/");
-                if plans.iter().any(|p| p.target.starts_with(&staging)) {
+                // An agent that is not root cannot, and mounts nothing either.
+                let root = unsafe { libc::geteuid() } == 0;
+                if root && plans.iter().any(|p| p.target.starts_with(&staging)) {
                     if let Err(e) = close_staging(tree) {
                         notice(&format!("{STAGING_DIR} is not closed to the user: {e}"));
                     }
