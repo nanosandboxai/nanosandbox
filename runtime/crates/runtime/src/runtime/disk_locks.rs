@@ -1,0 +1,382 @@
+//! Locks on the user's disk images (`Mount.disk_image`, a `disk_image` root)
+//! for the life of the VM that has them.
+//!
+//! A disk image holds a file system for one machine. Two VMs that write to one
+//! image destroy it, and one that only reads while another writes sees garbage.
+//! So a writable image is locked for its VM alone, a read-only one together
+//! with other readers, and a start that finds it locked otherwise is refused.
+//!
+//! On macOS and Linux the lock (`flock`) is on the image file itself: it is
+//! advisory, so nothing else is kept from the file, and it holds for every
+//! path, hard link and nanosandbox home. The VM process inherits it, so it lasts
+//! exactly as long as the VM, also when its supervisor is killed. On Windows a
+//! lock keeps others from reading the file, the VM too, so it is on a file of its
+//! own under the nanosandbox home (`locks/disks`), named after the image's path.
+
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a start waits for the VM of a sandbox that is just stopping.
+const WAIT: Duration = Duration::from_secs(3);
+
+/// How deep backing files are followed.
+const MAX_CHAIN: usize = 16;
+
+/// An image a VM gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub path: PathBuf,
+    pub format: String,
+    pub readonly: bool,
+}
+
+/// The locks of one VM.
+#[derive(Debug, Default)]
+pub struct DiskLocks {
+    pub files: Vec<File>,
+    /// Images that could not be locked, for the user.
+    pub notices: Vec<String>,
+}
+
+/// Lock the images of the sandbox whose directory is `own_dir`, or say which one
+/// is in use, and by whom.
+pub fn acquire(images: &[Image], own_dir: Option<&Path>) -> Result<DiskLocks, String> {
+    acquire_within(images, own_dir, WAIT)
+}
+
+fn acquire_within(
+    images: &[Image],
+    own_dir: Option<&Path>,
+    wait: Duration,
+) -> Result<DiskLocks, String> {
+    let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
+    for image in images {
+        for (n, path) in chain(&image.path, &image.format).into_iter().enumerate() {
+            // Only the image itself is written, not what it is based on.
+            let exclusive = n == 0 && !image.readonly;
+            let path = path.canonicalize().unwrap_or(path);
+            match wanted.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, true)) => return Err(twice(&path)),
+                Some((_, false)) if exclusive => return Err(twice(&path)),
+                Some(_) => {}
+                None => wanted.push((path, exclusive)),
+            }
+        }
+    }
+    let mut locks = DiskLocks::default();
+    let deadline = Instant::now() + wait;
+    for (path, exclusive) in wanted {
+        loop {
+            match try_lock(&path, exclusive) {
+                Ok(file) => locks.files.push(file),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+                Err(TryLockError::WouldBlock) => return Err(in_use(&path, exclusive, own_dir)),
+                Err(TryLockError::Error(e)) => locks.notices.push(format!(
+                    "the disk image {} cannot be locked ({e}): make sure that no other sandbox \
+                     uses it at the same time, or it can be damaged",
+                    path.display()
+                )),
+            }
+            break;
+        }
+    }
+    Ok(locks)
+}
+
+fn twice(path: &Path) -> String {
+    format!(
+        "the disk image {} is used twice in this sandbox, at least once writable",
+        path.display()
+    )
+}
+
+fn in_use(path: &Path, exclusive: bool, own_dir: Option<&Path>) -> String {
+    let home = nanosb_platform::sys::nanosb_home();
+    let who = match users_of(&home.join("sandboxes"), path, own_dir).as_slice() {
+        [] => "another sandbox".to_string(),
+        names => format!("the sandbox {}", names.join(", ")),
+    };
+    let how = if exclusive {
+        "Only one sandbox can write to it"
+    } else {
+        "That one writes to it"
+    };
+    format!(
+        "the disk image {} is in use by {who}. {how}: stop the other one first, or use a copy",
+        path.display()
+    )
+}
+
+/// The active sandboxes that have the image, from their files.
+fn users_of(sandboxes: &Path, image: &Path, own_dir: Option<&Path>) -> Vec<String> {
+    let json = |p: PathBuf| -> Option<serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
+    };
+    let mut names: Vec<String> = std::fs::read_dir(sandboxes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|dir| Some(dir.as_path()) != own_dir)
+        .filter(|dir| {
+            let state = json(dir.join("state.json"));
+            let state = state.as_ref().and_then(|s| s["state"].as_str());
+            matches!(state, Some("running" | "starting"))
+        })
+        .filter(|dir| {
+            let Some(config) = json(dir.join("config.json")) else {
+                return false;
+            };
+            let mounts = config["mounts"].as_array().cloned().unwrap_or_default();
+            mounts.iter().any(|m| {
+                let Some(format) = m["disk_image"].as_str() else {
+                    return false;
+                };
+                let path = m["host_path"].as_str().unwrap_or_default();
+                chain(Path::new(path), format)
+                    .into_iter()
+                    .any(|p| p.canonicalize().is_ok_and(|p| p == image))
+            })
+        })
+        .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
+    // For writing where it can be: some network file systems grant an exclusive
+    // lock only then.
+    let file = match File::options().read(true).write(exclusive).open(path) {
+        Err(_) if exclusive => File::open(path),
+        r => r,
+    }
+    .map_err(TryLockError::Error)?;
+    lock(file, exclusive)
+}
+
+#[cfg(windows)]
+fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
+    use sha2::Digest;
+    let dir = nanosb_platform::sys::nanosb_home()
+        .join("locks")
+        .join("disks");
+    std::fs::create_dir_all(&dir).map_err(TryLockError::Error)?;
+    let name = path.to_string_lossy().to_lowercase();
+    let id: String = sha2::Sha256::digest(name.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(id))
+        .map_err(TryLockError::Error)?;
+    lock(file, exclusive)
+}
+
+fn lock(file: File, exclusive: bool) -> Result<File, TryLockError> {
+    if exclusive {
+        file.try_lock()?;
+    } else {
+        file.try_lock_shared()?;
+    }
+    Ok(file)
+}
+
+/// The image and the files it takes data from: the extents of a VMDK, the backing
+/// file of a qcow2, and so on. What cannot be read is left to the VM to report.
+fn chain(path: &Path, format: &str) -> Vec<PathBuf> {
+    let mut files = vec![path.to_path_buf()];
+    let mut next = 0;
+    while next < files.len() && files.len() < MAX_CHAIN {
+        let file = files[next].clone();
+        // A file further down says itself what it is.
+        for f in references(&file, if next == 0 { format } else { "" }) {
+            // A guest may have written the name: nothing that an open waits for.
+            if f.is_file() && !files.contains(&f) {
+                files.push(f);
+            }
+        }
+        next += 1;
+    }
+    files
+}
+
+fn references(path: &Path, format: &str) -> Vec<PathBuf> {
+    use std::io::{Read, Seek, SeekFrom};
+    if format == "raw" {
+        return Vec::new();
+    }
+    let head = |file: &mut File, at: u64, len: usize| {
+        let mut buf = Vec::new();
+        file.seek(SeekFrom::Start(at)).ok()?;
+        file.take(len as u64).read_to_end(&mut buf).ok()?;
+        Some(buf)
+    };
+    let Some((mut file, start)) = File::open(path)
+        .ok()
+        .and_then(|mut f| head(&mut f, 0, 64 * 1024).map(|h| (f, h)))
+    else {
+        return Vec::new();
+    };
+    let dir = path.parent().unwrap_or(Path::new(""));
+    if start.starts_with(b"QFI\xfb") && start.len() >= 20 {
+        // Offset (u64) and length (u32) of the backing file's name, big-endian.
+        let at = u64::from_be_bytes(start[8..16].try_into().unwrap_or_default());
+        let len = u32::from_be_bytes(start[16..20].try_into().unwrap_or_default());
+        if at == 0 || len == 0 || len > 1023 {
+            return Vec::new();
+        }
+        let name = head(&mut file, at, len as usize).unwrap_or_default();
+        return vec![dir.join(String::from_utf8_lossy(&name).as_ref())];
+    }
+    if !start.starts_with(b"# Disk DescriptorFile") {
+        return Vec::new();
+    }
+    // `RW 65536 FLAT "vol.raw" 0`
+    String::from_utf8_lossy(&start)
+        .lines()
+        .filter(|l| ["RW ", "RDONLY "].iter().any(|k| l.starts_with(k)))
+        .filter_map(|l| Some(dir.join(l.split('"').nth(1)?)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(path: &Path, format: &str, readonly: bool) -> Image {
+        Image {
+            path: path.to_path_buf(),
+            format: format.into(),
+            readonly,
+        }
+    }
+
+    fn get(images: &[Image]) -> Result<DiskLocks, String> {
+        acquire_within(images, None, Duration::ZERO)
+    }
+
+    #[test]
+    fn one_writer_or_many_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("vol.raw");
+        std::fs::write(&raw, [0; 4096]).unwrap();
+        let (rw, ro) = (image(&raw, "raw", false), image(&raw, "raw", true));
+        let writer = get(std::slice::from_ref(&rw)).unwrap();
+        assert_eq!((writer.files.len(), writer.notices.len()), (1, 0));
+        // The image stays usable for the VM, which opens it by itself.
+        assert_eq!(std::fs::read(&raw).unwrap().len(), 4096);
+        std::fs::write(&raw, [1; 4096]).unwrap();
+        for i in [&rw, &ro] {
+            let e = get(std::slice::from_ref(i)).unwrap_err();
+            assert!(e.contains("vol.raw is in use by another sandbox"), "{e}");
+        }
+        drop(writer);
+        let readers = [&ro, &ro].map(|i| get(std::slice::from_ref(i)).unwrap());
+        assert!(get(std::slice::from_ref(&rw)).is_err());
+        drop(readers);
+        get(std::slice::from_ref(&rw)).unwrap();
+        // Within one sandbox: only if nobody writes.
+        get(&[ro.clone(), ro.clone()]).unwrap();
+        for pair in [
+            [ro.clone(), rw.clone()],
+            [rw.clone(), ro],
+            [rw.clone(), rw.clone()],
+        ] {
+            assert!(get(&pair).unwrap_err().contains("twice"));
+        }
+    }
+
+    #[test]
+    fn a_start_waits_for_a_vm_that_is_just_ending() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("vol.raw");
+        std::fs::write(&raw, "").unwrap();
+        let rw = [image(&raw, "raw", false)];
+        let held = get(&rw).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        acquire(&rw, None).unwrap();
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn files_behind_an_image_are_locked_as_well() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        std::fs::write(at("vol.raw"), [0; 1024]).unwrap();
+        std::fs::write(
+            at("vol.vmdk"),
+            "# Disk DescriptorFile\nversion=1\n\nRW 2 FLAT \"vol.raw\" 0\n",
+        )
+        .unwrap();
+        // A qcow2 header that names the VMDK as its backing file.
+        let mut q = b"QFI\xfb\0\0\0\x03".to_vec();
+        q.extend(104u64.to_be_bytes());
+        q.extend(8u32.to_be_bytes());
+        q.resize(104, 0);
+        q.extend(b"vol.vmdk");
+        std::fs::write(at("top.qcow2"), q).unwrap();
+        let names = [at("top.qcow2"), at("vol.vmdk"), at("vol.raw")];
+        assert_eq!(chain(&names[0], "qcow2"), names);
+        // Raw is raw, whatever is in it: a guest writes that.
+        assert_eq!(chain(&at("top.qcow2"), "raw").len(), 1);
+
+        let writer = get(&[image(&at("vol.raw"), "raw", false)]).unwrap();
+        assert!(get(&[image(&at("top.qcow2"), "qcow2", false)]).is_err());
+        assert!(get(&[image(&at("vol.vmdk"), "vmdk", true)]).is_err());
+        drop(writer);
+        // Two that write on top of the same base are fine.
+        std::fs::copy(at("top.qcow2"), at("other.qcow2")).unwrap();
+        let one = get(&[image(&at("top.qcow2"), "qcow2", false)]).unwrap();
+        let two = get(&[image(&at("other.qcow2"), "qcow2", false)]).unwrap();
+        assert_eq!((one.files.len(), two.files.len()), (3, 3));
+    }
+
+    #[test]
+    fn the_other_sandbox_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("vol.raw");
+        std::fs::write(&raw, "").unwrap();
+        let raw = raw.canonicalize().unwrap();
+        let boxes = dir.path().join("sandboxes");
+        for (name, state, disk) in [
+            ("db", "running", true),
+            ("old", "stopped", true),
+            ("web", "running", false),
+            ("me", "starting", true),
+        ] {
+            let d = boxes.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let format = disk.then_some("raw");
+            let mounts = serde_json::json!([{ "host_path": raw, "disk_image": format }]);
+            let config = serde_json::json!({ "mounts": mounts });
+            std::fs::write(d.join("config.json"), config.to_string()).unwrap();
+            let state = serde_json::json!({ "state": state });
+            std::fs::write(d.join("state.json"), state.to_string()).unwrap();
+        }
+        let me = boxes.join("me");
+        assert_eq!(users_of(&boxes, &raw, Some(&me)), ["db"]);
+    }
+
+    /// No such file, or a file system without locks: the VM may still start.
+    #[test]
+    fn what_cannot_be_locked_is_a_notice() {
+        let gone = image(Path::new("/no/such/vol.raw"), "raw", false);
+        let locks = get(&[gone]).unwrap();
+        if cfg!(unix) {
+            assert!(locks.files.is_empty());
+            assert!(locks.notices[0].contains("cannot be locked"));
+        }
+    }
+}

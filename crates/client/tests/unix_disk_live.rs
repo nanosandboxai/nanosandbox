@@ -1079,6 +1079,55 @@ fn a_volume_of_a_killed_sandbox_mounts_read_only() {
     sb.remove(true).unwrap();
 }
 
+/// A disk image that one sandbox writes to is refused to any other, by name, for as
+/// long as the VM lives; readers share it.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_has_one_writer() {
+    use nanosb_client::protocol::MountSpec;
+    let d = start_daemon("l");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let vol = d.dir.join("vol.raw");
+    std::fs::File::create(&vol)
+        .unwrap()
+        .set_len(8 << 20)
+        .unwrap();
+    // Another name for the same file.
+    let link = d.dir.join("link.raw");
+    std::fs::hard_link(&vol, &link).unwrap();
+    let start = |tag: &str, path: &std::path::Path, ro: bool| {
+        let mut m = MountSpec::bind(path.to_string_lossy(), "/vol");
+        m.disk_image = Some("raw".into());
+        // Not formatted, so the guest cannot mount it; it has the device.
+        m.fstype = Some("ext4".into());
+        m.readonly = ro;
+        let b = SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-l{tag}-{pid}"))
+            .mount_spec(m);
+        client.create_with(b)
+    };
+    let a = start("a", &vol, false).expect("the first writer");
+    for (path, ro) in [(&vol, false), (&vol, true), (&link, false)] {
+        let e = start("b", path, ro).expect_err("a second one").to_string();
+        assert!(e.contains("is in use by "), "{e}");
+        // By the hard link the other's name is not known, only that there is one.
+        assert!(path == &link || e.contains(a.name()), "{e}");
+        let _ = client.sandbox(format!("udisk-lb-{pid}")).remove(true);
+    }
+    // In place, and stopped by force: the next one gets it at once.
+    a.restart().expect("the same sandbox again");
+    a.stop(true).unwrap();
+    let r1 = start("r1", &vol, true).expect("a reader");
+    let r2 = start("r2", &vol, true).expect("another reader");
+    assert!(a.start().is_err(), "a writer beside readers");
+    r1.remove(true).unwrap();
+    r2.remove(true).unwrap();
+    a.start().expect("alone again");
+    a.remove(true).unwrap();
+}
+
 /// What the sandbox's last boot said to the user (`state.json`).
 fn notices(dir: &std::path::Path) -> Vec<String> {
     let state = std::fs::read_to_string(dir.join("state.json")).unwrap();

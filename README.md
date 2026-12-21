@@ -101,7 +101,8 @@ curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download
 
 - **macOS Apple Silicon (arm64)** — stable.
 - **Linux x86_64 (KVM)** — live-verified (see [`docs/live-verification-linux.md`](docs/live-verification-linux.md));
-  aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
+  aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`
+  and Linux 4.16 or later on the host.
 - **Windows 11 x64** — native Windows Hypervisor Platform (WHP) microVMs through libkrun, run as the
   normal user; needs virtualization enabled in firmware and the Windows Hypervisor Platform feature
   (turned on once, as admin). See [`docs/windows.md`](docs/windows.md); live verification of a

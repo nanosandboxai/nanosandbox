@@ -400,12 +400,14 @@ fn apply_one_mount(
     match mount(&data) {
         // ext4's answer to a journal that needs recovery on a device that cannot
         // be written: the last sandbox with this disk was stopped by force. The
-        // disk itself is sound but for what the journal holds.
+        // host lets no other one write to it meanwhile. What the journal holds is
+        // missing, so parts of the file system may not fit together.
         Err(e) if skips_journal(plan, &e) => {
             mount("noload").map_err(|e| e.to_string())?;
             notice(&format!(
-                "{} was not closed cleanly, and it is read-only: the last writes before a \
-                 forced stop may be missing. Mount it writable once to recover them",
+                "{} was not closed cleanly, and it is mounted read-only without a repair: \
+                 files or folders can be damaged, and the last writes missing. To repair it, \
+                 stop every sandbox that uses it, then mount it writable in one",
                 plan.target
             ));
         }

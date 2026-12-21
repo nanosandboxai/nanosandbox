@@ -702,12 +702,14 @@ fn mount_add(
 #[cfg(windows)]
 fn give_live_mount(ctx: &Ctx, target: &str, source: &str, owner: (Option<u32>, Option<u32>)) {
     let dir = ctx.sandbox_dir.to_path_buf();
+    let boot = super::current_boot();
     let what = format!("the owner of the live mount {target} is not changed");
     // An agent kept from an earlier version takes the verb for a start.
     let agent = std::fs::read(dir.join("agent").join("exec-agent")).unwrap_or_default();
     if !knows_give(&agent) {
         super::add_notice(
             &dir,
+            boot,
             &format!("{what}: this sandbox's guest agent is older"),
         );
         return;
@@ -730,7 +732,7 @@ fn give_live_mount(ctx: &Ctx, target: &str, source: &str, owner: (Option<u32>, O
             Err(e) => Some(e.to_string()),
         };
         if let Some(why) = failed {
-            super::add_notice(&dir, &format!("{what}: {why}"));
+            super::add_notice(&dir, boot, &format!("{what}: {why}"));
         }
         let _ = done.send(());
     });
