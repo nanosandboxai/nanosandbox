@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 120
     env:
       # The tap lives on a fork branch until it is merged into `nanosandbox`.
-      LIBKRUN_TAG: feat/net-audit-tap
+      LIBKRUN_TAG: nanosandbox
       LIBKRUN_SHA: be8be8738527cddffae10e9192104d4989acb6a2
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:

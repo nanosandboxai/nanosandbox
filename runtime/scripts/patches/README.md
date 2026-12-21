@@ -14,9 +14,12 @@
   on failure) and unset the `KRUN_SCRUB_ENV` names (plus `NANOSB_ENV_FILE` /
   `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
   first, keeps them
+- `be8be873` — virtio-net activity tap, `krun_set_net_audit_fd` (see "Network
+  activity tap" below)
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+(`be8be873`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`
+and `9fbc8426`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
@@ -114,12 +117,12 @@ Set these in the VM's kernel cmdline (via `krun_set_exec` → `KRUN_INIT` env):
 
 Not a build-time patch — it lives on the fork, like every other libkrun change.
 
-- Fork branch: `nanosandboxai/libkrun@feat/net-audit-tap`, commit `be8be87`,
-  based on the pinned `nanosandbox` tip `9fbc842`.
+- Commit `be8be87`, developed on `feat/net-audit-tap` from the `nanosandbox`
+  tip `9fbc842` and fast-forwarded into `nanosandbox` on 2026-12-21.
 - Adds `krun_set_net_audit_fd(ctx, fd)` and an off-path virtio-net frame tap
   (`src/devices/src/virtio/net/audit.rs`); see the commit message.
-- **Status: prototype, macOS-verified only.** It is NOT merged into
-  `nanosandbox` and `LIBKRUN_SHA` is NOT bumped to it. Before adopting: verify
-  boot/exec on Linux/KVM, review, merge to `nanosandbox`, then bump
-  `LIBKRUN_SHA` here (host-capture plan, `docs/plans/2026-12-19-activity-monitoring-plan-2-host-capture.md`).
+- **Status: merged and pinned.** Verified on macOS and on Linux/KVM x86_64 in
+  CI (`.github/workflows/monitoring-linux.yml`: network tap, exec, evasion,
+  hardening live checks); `LIBKRUN_SHA` points at it. Without an audit fd set,
+  libkrun behaves as before.
 - The host side gates on the CLI `net-audit` feature, off by default.
