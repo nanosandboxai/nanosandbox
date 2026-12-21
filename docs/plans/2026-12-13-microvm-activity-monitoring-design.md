@@ -141,6 +141,18 @@ can depend on the schema without the supervisor.
 
 ### 6.2 S1 — exec-channel tap (host, supervisor exec proxy)
 
+> **Status (2026-12-21):** implemented for unix hosts —
+> `src/supervisor/exec_proxy.rs` (forwarding, tap-before-forward with a
+> non-blocking send) and `src/supervisor/exec_tap.rs` (v1/v2 decoder that
+> follows the in-band `hello`/`hello_ack` switch; `exec.request` with
+> argv/cwd/env names, `exec.started`, `exec.exit`, `exec.fs`,
+> `exec.session.*`, redacted PTY output, stdin counted only; exec env values
+> seed the redactor). A dropped chunk stops decoding that connection and is
+> reported as `sensor.lost{source: exec}`; forwarding continues. The latency
+> gate is measured by `exec_proxy::tests::latency_gate` (release build):
+> on macOS arm64 the proxy adds 13.5 µs at p99 (direct 10.4 µs, proxied
+> 24.0 µs; gate 100 µs). The throughput gate (≤ 3 % loss) is not measured yet.
+
 Because clients reach `exec.sock` directly today, the tap needs a new choke
 point. **The supervisor becomes the owner of `exec.sock`**: libkrun's listener
 moves to a private `exec-raw.sock` (0600, same directory), and the supervisor

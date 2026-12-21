@@ -420,7 +420,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
-| Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
+| Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` + recording proxy `src/supervisor/{exec_proxy,exec_tap}.rs` |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh`, `crates/monitor/src/policy.rs` (`NANOSB_MONITOR_POLICY`), `crates/monitor-export/src/config.rs` (`NANOSB_MONITOR_EXPORT`) |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |

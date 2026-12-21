@@ -46,8 +46,8 @@ pub use recorder::{
 pub use redact::{
     b64_inner_forms_for_tests, is_sensitive_name, validate_monitor, validate_spec_pattern,
     MonitorConfigError, PatternError, PatternScope, RedactKind, RedactStats, Redacted, Redactor,
-    SecretAdded, MAX_EVENT_BYTES, MAX_STRING_FIELD, MIN_MAX_SIZE_BYTES, MIN_SECRET_LEN,
-    REDACT_LOOKAHEAD,
+    SecretAdded, StreamRedactor, MAX_EVENT_BYTES, MAX_STRING_FIELD, MIN_MAX_SIZE_BYTES,
+    MIN_SECRET_LEN, REDACT_LOOKAHEAD,
 };
 pub use scan::{scan_dir, ScanHit};
 pub use seed::{seed_from_dir, SeedStats};

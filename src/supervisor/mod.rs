@@ -37,6 +37,10 @@
 //! See the plan §5 for verb definitions.
 
 pub mod activity;
+#[cfg(unix)]
+pub mod exec_proxy;
+#[cfg(unix)]
+pub mod exec_tap;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -344,7 +348,31 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             std::process::exit(1);
         }
     };
+    #[allow(unused_mut)]
+    let mut capture = capture;
     let console_tap = capture.as_ref().and_then(|c| c.console());
+    // With monitoring on, the supervisor owns exec.sock and libkrun listens on
+    // a private socket next to it (design §6.2); clients see no difference.
+    #[allow(unused_mut)]
+    let mut boot_config = config.clone();
+    #[cfg(unix)]
+    let exec_proxy = match (capture.as_mut(), config.vsock_socket.as_deref()) {
+        (Some(c), Some(public)) => {
+            let public = PathBuf::from(public);
+            let raw = exec_proxy::raw_path(&public);
+            match c.start_exec_proxy(&public, &raw) {
+                Ok(p) => {
+                    boot_config.vsock_socket = Some(raw.to_string_lossy().into_owned());
+                    Some(p)
+                }
+                Err(e) => {
+                    warn!("exec channel will not be recorded: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
     // Redacts every persisted copy of workload output, monitored or not.
     let log_redactor = match &capture {
         Some(c) => c.redactor(),
@@ -359,7 +387,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `Option` lets the owner `take()` the sandbox out for the consuming
     // `destroy()` while the handle stays shared.
     let sandbox: Arc<Mutex<Option<RuntimeSandbox>>> = Arc::new(Mutex::new(None));
-    let booted = match first_boot(&rt, &sandbox, config.clone(), extra_mounts.clone()) {
+    let booted = match first_boot(&rt, &sandbox, boot_config, extra_mounts.clone()) {
         Ok(booted) => booted,
         Err(e) => {
             error!("Failed to start sandbox (next mode): {}", e);
@@ -719,6 +747,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         );
     }
 
+    #[cfg(unix)]
+    if let Some(p) = exec_proxy {
+        p.stop();
+    }
     drop(console_tap);
     if let Some(c) = capture {
         c.finish(exit_code);

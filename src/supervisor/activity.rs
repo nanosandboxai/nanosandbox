@@ -33,6 +33,11 @@ pub struct Capture {
     handle: RecorderHandle,
     console: Option<(ConsoleTap, JoinHandle<()>)>,
     net: Option<NetCollector>,
+    /// Activity directory, and whether terminal output is recorded there.
+    dir: PathBuf,
+    pty: bool,
+    #[cfg(unix)]
+    exec: Option<(super::exec_tap::ExecTap, JoinHandle<()>)>,
 }
 
 /// Feeds console bytes to the recorder without ever waiting for it.
@@ -208,6 +213,10 @@ impl Capture {
             handle,
             console,
             net,
+            dir: dir.clone(),
+            pty: monitor.pty,
+            #[cfg(unix)]
+            exec: None,
         };
         for source in &require {
             let available = match source.as_str() {
@@ -219,6 +228,31 @@ impl Capture {
             }
         }
         Ok(Some(capture))
+    }
+
+    /// Takes over `public` (the exec socket clients use) and forwards it to
+    /// `raw`, where libkrun must listen instead. Records the exec channel.
+    #[cfg(unix)]
+    pub fn start_exec_proxy(
+        &mut self,
+        public: &Path,
+        raw: &Path,
+    ) -> std::io::Result<super::exec_proxy::ExecProxy> {
+        let (tap, thread) =
+            super::exec_tap::start(self.handle.clone(), self.pty.then(|| self.dir.clone()));
+        match super::exec_proxy::ExecProxy::start(public, raw, Some(tap.clone())) {
+            Ok(proxy) => {
+                started(&self.handle, "exec");
+                self.exec = Some((tap, thread));
+                Ok(proxy)
+            }
+            Err(e) => {
+                missing(&self.handle, "exec", "exec proxy failed to start");
+                drop(tap);
+                let _ = thread.join();
+                Err(e)
+            }
+        }
     }
 
     /// The redactor seeded for this sandbox; shared with the raw-log writers.
@@ -249,12 +283,28 @@ impl Capture {
     }
 
     /// Call after the console readers ended.
-    pub fn finish(self, exit_code: i32) {
+    pub fn finish(#[allow(unused_mut)] mut self, exit_code: i32) {
+        #[cfg(unix)]
+        if let Some((tap, thread)) = self.exec.take() {
+            // The proxy is stopped and the VM gone, so the pumps end and drop
+            // their tap clones; bound the wait anyway.
+            drop(tap);
+            let start = Instant::now();
+            while !thread.is_finished() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            } else {
+                warn!("exec channel recorder did not stop in time");
+            }
+        }
         let Self {
             recorder,
             handle,
             console,
             net,
+            ..
         } = self;
         if let Some((tap, thread)) = console {
             drop(tap);
@@ -644,6 +694,65 @@ mod tests {
         let log = std::fs::read_to_string(d.path().join("activity/pty-console.log")).unwrap();
         assert!(!log.contains("or-KKKK0000LLLL1111"), "{log}");
         assert!(log.contains("[REDACTED:"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_channel_through_the_proxy_is_recorded_and_finish_returns() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        let mut c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+            .unwrap()
+            .unwrap();
+        let (public, raw) = (d.path().join("exec.sock"), d.path().join("exec-raw.sock"));
+        // Guest stand-in: answer one v1 request with started + exit.
+        let l = UnixListener::bind(&raw).unwrap();
+        let agent = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).unwrap();
+            let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+            s.read_exact(&mut body).unwrap();
+            for f in [
+                r#"{"type":"started","pid":5}"#,
+                r#"{"type":"exit","code":0}"#,
+            ] {
+                s.write_all(&(f.len() as u32).to_le_bytes()).unwrap();
+                s.write_all(f.as_bytes()).unwrap();
+            }
+        });
+        let proxy = c.start_exec_proxy(&public, &raw).unwrap();
+        let mut client = UnixStream::connect(&public).unwrap();
+        let req = br#"{"command":"curl","args":["https://example.com"]}"#;
+        client.write_all(&(req.len() as u32).to_le_bytes()).unwrap();
+        client.write_all(req).unwrap();
+        let mut sink = Vec::new();
+        let _ = client.read_to_end(&mut sink);
+        agent.join().unwrap();
+        proxy.stop();
+        let t = std::time::Instant::now();
+        c.finish(0);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(6),
+            "finish hung"
+        );
+        let kinds: Vec<String> = ActivityReader::open(&d.path().join("activity"))
+            .unwrap()
+            .iter_from(0)
+            .map(|e| e.unwrap().kind)
+            .collect();
+        for k in [
+            "exec.request",
+            "exec.started",
+            "exec.exit",
+            "exec.session.close",
+        ] {
+            assert!(kinds.iter().any(|x| x == k), "{k} missing in {kinds:?}");
+        }
+        assert!(kinds.iter().any(|x| x == "sensor.start"));
     }
 
     #[test]
