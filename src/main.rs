@@ -3397,7 +3397,7 @@ mod cli_parse_tests {
 
     #[test]
     fn activity_commands_parse() {
-        for sub in ["show", "verify", "scan", "detect"] {
+        for sub in ["show", "verify", "scan", "detect", "learn"] {
             let cli = Cli::try_parse_from(["nanosb", "activity", sub, "box"]).unwrap();
             assert!(
                 matches!(cli.command, Some(Commands::Activity { .. })),

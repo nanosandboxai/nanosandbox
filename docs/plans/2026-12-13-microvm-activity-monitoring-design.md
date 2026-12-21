@@ -653,10 +653,13 @@ The host tracing log must never receive raw events or exec arguments.
 > **consistency / capture-health** rules below are implemented in
 > `crates/monitor/src/detect.rs`, run offline over the stored log via
 > `nanosb activity detect`, and are unit-tested per rule. The **sequence**
-> rules (§9.2) and the **baseline** (§9.4) are not yet built — they need the
-> process-subtree correlation from the kernel sensor (plan 5) and the `learn`
-> command. Live in-supervisor detection and `findings.jsonl` emission also
-> remain for the capture plans.
+> rules (§9.2: credential read then send, encode then send to a new
+> destination, upload-heavy flow to a new destination) and the **baseline**
+> (§9.4: `nanosb activity learn`, profiles in `~/.nanosandbox/monitor/profiles/`,
+> `baseline.first_seen` findings) are implemented too. Until the kernel sensor
+> (plan 5) provides process lineage, sequences correlate by a 120 s time window
+> within the run, and each such finding says so. Live in-supervisor detection
+> and `findings.jsonl` emission remain open.
 
 Runs in `crates/monitor`, over the stored log (`nanosb activity detect`) and
 live inside the supervisor on the same event stream. Output: `findings.jsonl`

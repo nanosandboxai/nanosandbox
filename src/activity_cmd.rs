@@ -2,9 +2,10 @@
 //! local activity log. Read-only; no network and no configuration.
 
 use clap::Subcommand;
-use nanosb_host::supervisor::sandboxes_root;
+use nanosb_host::supervisor::{nanosb_home, sandboxes_root};
 use nanosb_monitor::{
-    detect, max_severity, sanitize_for_display, scan_dir, verify, ActivityReader,
+    detect_with, max_severity, sanitize_for_display, scan_dir, verify, ActivityReader, Profile,
+    StoredEvent,
 };
 use std::path::PathBuf;
 
@@ -42,6 +43,11 @@ pub enum ActivityAction {
         #[arg(long)]
         json: bool,
     },
+    /// Add this sandbox's runs to its agent's behaviour baseline
+    Learn {
+        /// Sandbox name
+        sandbox: String,
+    },
 }
 
 fn activity_dir(sandbox: &str) -> anyhow::Result<PathBuf> {
@@ -66,7 +72,61 @@ pub fn run(action: ActivityAction) -> anyhow::Result<()> {
         ActivityAction::Verify { sandbox } => verify_cmd(&sandbox),
         ActivityAction::Scan { sandbox } => scan_cmd(&sandbox),
         ActivityAction::Detect { sandbox, json } => detect_cmd(&sandbox, json),
+        ActivityAction::Learn { sandbox } => learn_cmd(&sandbox),
     }
+}
+
+fn read_events(sandbox: &str) -> anyhow::Result<Vec<StoredEvent>> {
+    let dir = activity_dir(sandbox)?;
+    let reader = ActivityReader::open(&dir)?;
+    Ok(reader.iter_from(0).collect::<Result<_, _>>()?)
+}
+
+/// The agent recorded in the run header (`monitor.config`), if any.
+fn agent_of(events: &[StoredEvent]) -> Option<String> {
+    events
+        .iter()
+        .find(|e| e.kind == "monitor.config")
+        .and_then(|e| e.fields.get("agent")?.as_str().map(str::to_owned))
+}
+
+fn profile_path(agent: &str) -> anyhow::Result<PathBuf> {
+    Profile::path(&nanosb_home().join("monitor"), agent)
+        .ok_or_else(|| anyhow::anyhow!("agent name '{agent}' cannot name a profile"))
+}
+
+fn learn_cmd(sandbox: &str) -> anyhow::Result<()> {
+    let events = read_events(sandbox)?;
+    let Some(agent) = agent_of(&events) else {
+        anyhow::bail!("the log of '{sandbox}' has no run header naming its agent");
+    };
+    let path = profile_path(&agent)?;
+    let mut profile = Profile::load(&path)?.unwrap_or_else(|| Profile::new(&agent));
+    let before = (
+        profile.executables.len(),
+        profile.domains.len(),
+        profile.write_prefixes.len(),
+        profile.listen_ports.len(),
+    );
+    profile.learn(&events);
+    let epochs: std::collections::BTreeSet<&str> = events.iter().map(|e| e.ep.as_str()).collect();
+    for ep in epochs {
+        profile.learned_from.insert(format!("{sandbox}:{ep}"));
+    }
+    profile.save(&path)?;
+    println!(
+        "{agent} baseline: {} executables (+{}), {} domains (+{}), {} write paths (+{}), {} listening ports (+{}) -> {}",
+        profile.executables.len(),
+        profile.executables.len() - before.0,
+        profile.domains.len(),
+        profile.domains.len() - before.1,
+        profile.write_prefixes.len(),
+        profile.write_prefixes.len() - before.2,
+        profile.listen_ports.len(),
+        profile.listen_ports.len() - before.3,
+        path.display()
+    );
+    Ok(())
 }
 
 fn show(sandbox: &str, since: u64, raw: bool, json: bool) -> anyhow::Result<()> {
@@ -131,10 +191,12 @@ fn scan_cmd(sandbox: &str) -> anyhow::Result<()> {
 }
 
 fn detect_cmd(sandbox: &str, json: bool) -> anyhow::Result<()> {
-    let dir = activity_dir(sandbox)?;
-    let reader = ActivityReader::open(&dir)?;
-    let events: Vec<_> = reader.iter_from(0).collect::<Result<_, _>>()?;
-    let findings = detect(&events);
+    let events = read_events(sandbox)?;
+    let baseline = match agent_of(&events) {
+        Some(agent) => Profile::load(&profile_path(&agent)?)?,
+        None => None,
+    };
+    let findings = detect_with(&events, baseline.as_ref());
     if json {
         println!("{}", serde_json::to_string_pretty(&findings)?);
         return Ok(());

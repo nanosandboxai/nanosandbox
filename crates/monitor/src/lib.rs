@@ -24,6 +24,7 @@ pub mod event;
 mod hmac;
 pub mod net;
 pub mod policy;
+pub mod profile;
 pub mod pty;
 pub mod reader;
 pub mod recorder;
@@ -32,9 +33,10 @@ pub mod scan;
 pub mod seed;
 pub mod writer;
 
-pub use detect::{detect, max_severity, Finding, Severity};
+pub use detect::{detect, detect_with, max_severity, Finding, Severity};
 pub use event::*;
 pub use policy::{FloorViolation, MonitorPolicy, PolicyError, Requested};
+pub use profile::{Novelty, Profile};
 pub use pty::{PtyLogWriter, DEFAULT_PTY_SESSION_BYTES};
 pub use reader::{
     sanitize_for_display, verify, ActivityReader, AnchorCheck, ChainBreak, VerifyReport,

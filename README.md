@@ -277,6 +277,7 @@ nanosb activity show <sandbox>            # Print recorded events (control chars
 nanosb activity verify <sandbox>          # Check the log's hash chain and head anchor
 nanosb activity scan <sandbox>            # Report any secret-shaped value stored unredacted
 nanosb activity detect <sandbox>          # Run detection rules and report findings (--json)
+nanosb activity learn <sandbox>           # Add the run to its agent's behaviour baseline (~/.nanosandbox/monitor/profiles/)
 nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
