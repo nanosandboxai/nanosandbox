@@ -93,8 +93,8 @@ use nanosb_desktop::{sandbox_mcp, sandbox_skills, skill_store};
 use nanosb_mcp_broker::{ClientCreds, Grant, TokenSet};
 use nanosb_protocol::SandboxState;
 use vm_common::{
-    create, create_shell, helper, listed, run_and_expect, shell_command, type_and_expect, wait_for,
-    KillOnDrop,
+    create, create_shell, helper, listed, recreate, run_and_expect, shell_command, type_and_expect,
+    wait_for, KillOnDrop,
 };
 
 const MARKER: &str = "nanosb-e2e-42";
@@ -596,6 +596,131 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
         );
         assert!(commits.len() > 5 && kept >= last, "{kept} < {last}");
     }
+}
+
+/// Recreate of a sandbox whose own disk is damaged, by the core's steps: its
+/// work goes to its branch, the disk is replaced and the damaged one is gone
+/// once it runs, `state/` stays, and the new clone has the work. Then the F1
+/// case: with its supervisor killed, nothing is saved while its VM may run.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, network and NANOSB_E2FSCK"]
+fn a_recreate_replaces_a_damaged_disk_and_keeps_the_rest() {
+    use nanosb_host::supervisor::{disk_damaged, disk_swap};
+    let fsck = std::path::PathBuf::from(std::env::var_os("NANOSB_E2FSCK").expect("NANOSB_E2FSCK"));
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let src = state.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let ws = Workspace::default();
+    let mut req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        image: Some("alpine:latest".into()),
+        cpus: Some(1),
+        memory_mb: Some(512),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let dir = nanosb_client::sandbox_dir(&name);
+    let talk = mounted_state(&dir, "/home/developer/.local/share/opencode").join("talk");
+    let ask = |line: &str, end: &str| {
+        run_and_expect(&name, shell_command(), Some(line), "shell", |s| {
+            s.contains(end)
+        })
+    };
+    ask(
+        "echo w > work.txt; echo t > ~/.local/share/opencode/talk; echo p > /tmp/pkg; sync; echo did-$((6*7))",
+        "did-42",
+    );
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let down = |name: &str| {
+        nanosb_host::supervisor::client::SupervisorClient::new(name)
+            .wait_down(Duration::from_secs(30))
+    };
+    nanosb_client::SandboxClient::connect(&status.helper_socket)
+        .unwrap()
+        .sandbox(name.clone())
+        .stop(false)
+        .unwrap();
+    assert!(down(&name));
+
+    // Its disk's root directory is gone.
+    let disk = dir.join("rw.ext4");
+    let tool = |bin: &str, args: &[&str]| {
+        let run = std::process::Command::new(fsck.with_file_name(bin))
+            .args(args)
+            .arg(&disk)
+            .output();
+        run.unwrap();
+    };
+    tool("e2fsck", &["-fy"]);
+    tool("debugfs", &["-w", "-R", "clri <2>"]);
+    let start = nanosb_client::SandboxClient::connect(&status.helper_socket)
+        .unwrap()
+        .sandbox(name.clone())
+        .start();
+    eprintln!("{}", start.expect_err("a damaged disk starts"));
+    assert!(disk_damaged(&dir));
+
+    // Recreate, as `commands::env::start_recreate` does it.
+    let branch = {
+        let snap = ws.snapshot();
+        let shown = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        shown.branch.clone().expect("a branch")
+    };
+    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    let saved = format!(
+        "refs/nanosb/{}:work.txt",
+        branch.trim_start_matches("nanosb/")
+    );
+    assert_eq!(git(&src, &["show", &saved]), "w");
+    let swap = disk_swap::set_aside(&dir).unwrap().expect("damaged");
+    let kept = swap.kept_at();
+    assert!(kept.exists() && !disk.exists());
+    req.name = Some(name.clone());
+    req.branch = Some(branch);
+    let (again, _) = recreate(&status, &ws, state.path(), &req);
+    assert_eq!(again, name);
+    swap.done();
+    assert!(disk.exists() && !kept.exists());
+    assert_eq!(std::fs::read_to_string(&talk).unwrap().trim(), "t");
+    let out = ask("cat work.txt; ls /tmp/pkg; echo end-$((6*7))", "end-42");
+    assert!(out.contains("No such file"), "a new disk: {out:?}");
+
+    // Its supervisor is killed: the VM ends too, before anything is saved.
+    let raw = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    let sup = json["supervisor_pid"].as_i64().unwrap() as i32;
+    let vm = json["pid"].as_i64().unwrap() as i32;
+    nanosb_platform::process::terminate(sup, nanosb_platform::process::StopKind::Force).unwrap();
+    let forced = force_stop::force_stop(
+        &dir,
+        &name,
+        &force_stop::SystemProcesses,
+        force_stop::TERM_GRACE,
+        force_stop::KILL_GRACE,
+    )
+    .expect("force stop");
+    eprintln!("supervisor {sup} killed: {forced:?}");
+    let gone = nanosb_platform::process::ProcessHandle::open(vm).is_err();
+    assert!(gone && down(&name), "its VM {vm} still runs");
 }
 
 /// The host folder mounted at `target` in the sandbox at `dir`.

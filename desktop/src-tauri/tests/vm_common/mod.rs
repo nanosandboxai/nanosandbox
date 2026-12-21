@@ -80,8 +80,31 @@ pub fn create(
     seen: &std::sync::Mutex<Vec<String>>,
     req: &NewAgentReq,
 ) -> (String, u32) {
-    let prepared = new_agent::prepare(req, &|_| None, &[], false, &new_agent::EnvLayers::default())
-        .expect("prepare");
+    create_as(status, ws, state, seen, req, false)
+}
+
+/// The create half of a Recreate: on the saved work of the request's branch.
+pub fn recreate(
+    status: &RuntimeStatus,
+    ws: &Workspace,
+    state: &Path,
+    req: &NewAgentReq,
+) -> (String, u32) {
+    create_as(status, ws, state, &Default::default(), req, true)
+}
+
+fn create_as(
+    status: &RuntimeStatus,
+    ws: &Workspace,
+    state: &Path,
+    seen: &std::sync::Mutex<Vec<String>>,
+    req: &NewAgentReq,
+    resume: bool,
+) -> (String, u32) {
+    let mut prepared =
+        new_agent::prepare(req, &|_| None, &[], false, &new_agent::EnvLayers::default())
+            .expect("prepare");
+    prepared.resume_branch = resume;
     let name = prepared.name.clone();
     let pane = ws.add_creating(prepared.pane.clone(), new_agent::first_step(&prepared));
     let killer = nanosb_desktop::agents::ProtocolKiller::new(status.helper_socket.clone());

@@ -1092,7 +1092,7 @@ impl Workspace {
     /// is (nothing is recreated). The caller closes the terminal and creates
     /// the sandbox again in the same pane. Returns the sandbox and the
     /// teardown's notes (work saved under a `-moved-` ref).
-    pub(crate) fn stop_for_recreate(
+    pub fn stop_for_recreate(
         &self,
         id: u32,
         killer: &dyn crate::agents::SandboxKiller,
