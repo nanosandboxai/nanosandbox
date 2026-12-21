@@ -2,6 +2,7 @@
 
 pub mod boot;
 pub mod client;
+pub mod vm;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

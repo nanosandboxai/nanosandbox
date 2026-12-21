@@ -659,6 +659,69 @@ fn resolve_guest_user(
     Ok((uid, gid, home))
 }
 
+/// The pid of the process that boots the VM, for its boot process.
+const VM_OWNER_ENV: &str = "NANOSB_VM_OWNER";
+
+/// The lock file this VM holds for its whole life, with its pid and creation
+/// stamp in it (`nanosb_host::supervisor::vm`). Set by the supervisor.
+const VM_LOCK_ENV: &str = "NANOSB_VM_LOCK";
+
+/// How long a new VM waits for the sandbox's previous one to be gone.
+const VM_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// End this VM once the process that booted it is gone: a supervisor that is
+/// killed can't end it, and it would go on writing to the sandbox's disk and
+/// folders, beside the VM of the next start. (On Windows a job object does
+/// this.) Also takes the sandbox's VM lock, so that never two of them run.
+fn bind_to_owner() -> std::result::Result<(), String> {
+    let owner = std::env::var(VM_OWNER_ENV)
+        .ok()
+        .and_then(|p| p.parse::<i32>().ok());
+    if let Some(owner) = owner {
+        // The parent changes when the owner died; it may have already. (On
+        // macOS also to a debugger that attaches: only launchd counts there.)
+        let gone = move || {
+            // SAFETY: no arguments, never fails.
+            let parent = unsafe { libc::getppid() };
+            parent != owner && (parent == 1 || cfg!(target_os = "linux"))
+        };
+        std::thread::Builder::new()
+            .name("vm-owner".into())
+            .spawn(move || loop {
+                if gone() {
+                    // SAFETY: as above; nothing of the VM is worth a cleanup.
+                    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            })
+            .map_err(|e| format!("watch the supervisor: {e}"))?;
+    }
+    let Some(path) = std::env::var_os(VM_LOCK_ENV).map(PathBuf::from) else {
+        return Ok(());
+    };
+    let deadline = std::time::Instant::now() + VM_LOCK_WAIT;
+    let mut lock = loop {
+        match nanosb_platform::sys::try_lock_exclusive(&path) {
+            Ok(Some(f)) => break f,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => return Err("another VM of this sandbox still runs".into()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    };
+    let me = std::process::id() as i32;
+    let stamp = nanosb_platform::process::ProcessHandle::open(me)
+        .and_then(|p| p.creation_stamp())
+        .map_err(|e| format!("creation stamp: {e}"))?;
+    lock.set_len(0)
+        .and_then(|()| std::io::Write::write_all(&mut lock, format!("{me} {stamp}").as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    // Held until this process ends.
+    std::mem::forget(lock);
+    Ok(())
+}
+
 /// Entry point for the `internal-boot-vm` subprocess.
 ///
 /// Called by the nanosb binary when invoked with the hidden `internal-boot-vm`
@@ -684,6 +747,11 @@ pub fn handle_boot_vm_subprocess() -> ! {
             std::process::exit(1);
         }
     };
+
+    if let Err(e) = bind_to_owner() {
+        eprintln!("internal-boot-vm: {e}");
+        std::process::exit(1);
+    }
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
     // untrusted and libkrun's virtiofs has no path confinement of its own.
@@ -2527,6 +2595,7 @@ impl LibkrunRuntime {
 
         let mut cmd = std::process::Command::new(&exe_path);
         cmd.arg("internal-boot-vm")
+            .env(VM_OWNER_ENV, std::process::id().to_string())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -2706,6 +2775,7 @@ impl LibkrunRuntime {
         // Spawn the VM in a clean subprocess via posix_spawn (not fork)
         let mut cmd = std::process::Command::new(&exe_path);
         cmd.arg("internal-boot-vm")
+            .env(VM_OWNER_ENV, std::process::id().to_string())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());

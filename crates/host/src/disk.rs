@@ -239,6 +239,10 @@ pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -
     if nanosb_platform::local::LocalStream::connect(&sock).is_ok() {
         return true;
     }
+    // A VM may outlive a supervisor that was killed.
+    if crate::supervisor::vm::vm_of(dir) != crate::supervisor::vm::Vm::Gone {
+        return true;
+    }
     // `symlink_metadata`: a socket file exists whatever it points at. Only
     // `NotFound` means there is none; any other error may hide a live one.
     let sock_meta = match socket_file(std::fs::symlink_metadata(&sock)) {

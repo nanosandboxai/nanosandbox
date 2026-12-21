@@ -49,6 +49,22 @@ pub struct SupervisorClient {
     sandbox_dir: PathBuf,
 }
 
+/// Whether the supervisor process `state` names still runs. Not one that
+/// ended and is not reaped yet, nor a later process with its pid.
+fn supervisor_alive(state: &SupervisorState) -> bool {
+    use nanosb_platform::process::ProcessHandle;
+    let Some(pid) = state.supervisor_pid.filter(|p| *p > 0) else {
+        return false;
+    };
+    match ProcessHandle::open(pid) {
+        Ok(p) => match (state.supervisor_created, p.creation_stamp()) {
+            (Some(recorded), Ok(stamp)) => recorded == stamp,
+            _ => true,
+        },
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 impl SupervisorClient {
     /// Create a new client for the given sandbox name.
     pub fn new(sandbox_name: &str) -> Self {
@@ -103,24 +119,19 @@ impl SupervisorClient {
         // never report it running even if its reaped PID was reused by an
         // unrelated process (which would make `kill(pid, 0)` falsely succeed).
         match self.read_state() {
-            Some(state) if state.state.is_active() => Self::pid_alive(state.supervisor_pid),
+            Some(state) if state.state.is_active() => supervisor_alive(&state),
             _ => false,
         }
     }
 
-    /// Wait up to `within` until nothing of the sandbox runs any more: its
-    /// supervisor recorded its end, or both it and its VM are gone. Only then
+    /// Wait up to `within` until nothing of the sandbox runs any more: both
+    /// its supervisor and its VM ([`super::vm`]) are gone. Only then
     /// has its guest written its last byte to the shared folders. A stop or
     /// kill is acknowledged long before that.
     pub fn wait_down(&self, within: Duration) -> bool {
         let deadline = std::time::Instant::now() + within;
         loop {
-            let down = match self.read_state() {
-                Some(s) if s.state.is_active() => !self.is_running() && !Self::pid_alive(s.pid),
-                // Ended, or never started.
-                _ => !self.is_running(),
-            };
-            if down {
+            if !self.is_running() && super::vm::vm_of(&self.sandbox_dir) == super::vm::Vm::Gone {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -128,13 +139,6 @@ impl SupervisorClient {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-
-    fn pid_alive(pid: Option<i32>) -> bool {
-        let Some(pid) = pid else {
-            return false;
-        };
-        nanosb_platform::process::is_alive(pid)
     }
 
     /// Read the current state from state.json (works even when supervisor is stopped).
@@ -210,9 +214,12 @@ impl SupervisorClient {
 
     /// Stop the sandbox. Idempotent: a sandbox that already reached a terminal
     /// state is reported as successfully stopped instead of "not running".
+    /// A VM whose supervisor died is ended here ([`super::vm::end_orphan`]).
     pub fn stop(&self, force: bool) -> ClientResult<()> {
         if !self.is_running() {
-            return Ok(());
+            return super::vm::end_orphan(&self.sandbox_dir)
+                .map(|_| ())
+                .map_err(ClientError::RequestFailed);
         }
         match self.send_request(&ControlRequest::Stop { force: Some(force) }) {
             Ok(ControlResponse::Ok { .. }) => Ok(()),

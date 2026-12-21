@@ -306,6 +306,8 @@ pub fn restart_sandbox(
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
+    // Before the state that names it goes: the VM a killed supervisor left.
+    nanosb_host::supervisor::vm::end_orphan(&dir).map_err(anyhow::Error::msg)?;
     let _ = std::fs::remove_file(dir.join("state.json"));
     let _ = std::fs::remove_file(dir.join("config.json"));
     let _ = std::fs::remove_dir_all(dir.join("logs"));

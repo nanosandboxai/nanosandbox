@@ -323,6 +323,24 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // supervisor never drives a boot process from a new set.
     #[cfg(windows)]
     let support_files = runtime::runtime::hold_support_files();
+    // A supervisor that was killed may have left its VM, which writes to the
+    // same disk: it ends before anything of the sandbox is touched, or nothing
+    // starts. (A live supervisor is told by `bind`.)
+    match nanosb_host::supervisor::vm::end_orphan(&sandbox_dir) {
+        Ok(nanosb_host::supervisor::vm::Orphan::Ended) => {
+            warn!("ended the VM a killed supervisor had left")
+        }
+        Ok(_) => {}
+        Err(e) => {
+            error!("sandbox '{}': {e}", args.sandbox_name);
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        }
+    }
+    std::env::set_var(
+        nanosb_host::supervisor::vm::LOCK_ENV,
+        sandbox_dir.join(nanosb_host::supervisor::vm::LOCK_FILE),
+    );
     let bound = match boot_control::bind(&sandbox_dir) {
         Ok(b) => Some(b),
         Err(boot_control::BindError::AlreadySupervised) => {

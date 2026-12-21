@@ -59,8 +59,21 @@ impl SupervisorStopper for ControlStopper {
             eprintln!("nanosb-host: stop request for '{name}' failed: {e}");
         }
         crate::capacity::release_reservation(name);
-        result
+        result?;
+        // The supervisor's exit is not its VM's: that one may still write to
+        // the clone.
+        vm_gone(&SupervisorClient::new(name), self.exit_grace)
     }
+}
+
+/// Once the supervisor exited: its VM too, ended here if it was left. `Err`
+/// while it may still run.
+fn vm_gone(client: &SupervisorClient, within: Duration) -> anyhow::Result<()> {
+    crate::supervisor::vm::end_orphan(client.sandbox_dir()).map_err(anyhow::Error::msg)?;
+    if !client.wait_down(within) {
+        anyhow::bail!("its VM did not exit");
+    }
+    Ok(())
 }
 
 /// `SIGTERM` / `SIGKILL` on Unix; the stop event / `TerminateProcess` on
@@ -208,6 +221,22 @@ mod tests {
         assert_eq!(*stopper.stopped.borrow(), vec![("sb".to_string(), 42)]);
         assert!(what.contains("clone removed"), "{what}");
         assert!(!clone.exists(), "clone torn down");
+    }
+
+    /// The supervisor exited and its VM did not: it is ended before anything
+    /// is torn down; one that stays means that the clone does too.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_create_waits_for_the_vm() {
+        use crate::supervisor::vm::tests::FakeVm;
+        let mut vm = FakeVm::new(false, &["internal-boot-vm"]);
+        let client = SupervisorClient::at(vm.dir.path().to_path_buf());
+        vm_gone(&client, Duration::ZERO).unwrap();
+        assert!(!vm.alive());
+        // Its lock stays held here, as by a VM that does not go away.
+        let vm = FakeVm::new(true, &[]);
+        let client = SupervisorClient::at(vm.dir.path().to_path_buf());
+        assert!(vm_gone(&client, Duration::ZERO).is_err());
     }
 
     #[test]

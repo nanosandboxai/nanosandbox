@@ -270,6 +270,8 @@ fn now_ms() -> u64 {
 /// In a snapshot's folder until it is complete: the sandbox it is of.
 const PARTIAL_FILE: &str = ".partial";
 
+use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
+
 /// The file in a sandbox's folder that is locked while a snapshot of it is
 /// taken. The lock ends with its holder, however that ends.
 const HOLD_FILE: &str = "snapshot.lock";
@@ -479,7 +481,11 @@ fn copy_tree(
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == "agent" || name == HOLD_FILE || ENDPOINT_FILES.iter().any(|e| name == *e) {
+        if name == "agent"
+            || name == HOLD_FILE
+            || name == VM_LOCK
+            || ENDPOINT_FILES.iter().any(|e| name == *e)
+        {
             continue;
         }
         let path = entry.path();

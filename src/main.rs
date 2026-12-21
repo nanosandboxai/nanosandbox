@@ -1270,7 +1270,11 @@ mod cli {
                         continue;
                     }
                 }
-                match std::fs::remove_dir_all(&dir) {
+                // Never under the VM of a supervisor that was killed.
+                let removed = nanosb_host::supervisor::vm::end_orphan(&dir)
+                    .map_err(std::io::Error::other)
+                    .and_then(|_| std::fs::remove_dir_all(&dir));
+                match removed {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
                     Err(e) => {
                         any_error = true;
@@ -2031,6 +2035,13 @@ mod cli {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
+            // A VM whose supervisor was killed.
+            let orphan = nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
+                .map_err(anyhow::Error::msg)?;
+            if orphan != nanosb_host::supervisor::vm::Orphan::None {
+                println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                return Ok(());
+            }
             if client.sandbox_dir().exists() && client.is_running() {
                 if verbose {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
@@ -2136,6 +2147,9 @@ mod cli {
                         );
                     }
                 }
+                // Never under the VM of a supervisor that was killed.
+                nanosb_host::supervisor::vm::end_orphan(client.sandbox_dir())
+                    .map_err(anyhow::Error::msg)?;
                 std::fs::remove_dir_all(client.sandbox_dir())?;
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 return Ok(());

@@ -43,6 +43,9 @@
 //! supervisor, same start) is then recorded `stopped` (exit code 137), the
 //! way the runtime's own reconcile records a dead VM, and the socket
 //! removed if nothing answers on it.
+//! A supervisor that is gone may have left its VM: that one is ended first
+//! (`nanosb_host::supervisor::vm`), and when it is not certain what runs the
+//! stop is refused and nothing is recorded.
 //! When no live process is this sandbox's, nothing is signalled: the state
 //! is recorded `stopped` and the caller goes on as for a stopped sandbox.
 
@@ -466,15 +469,13 @@ pub fn force_stop(
         .and_then(|pid| live.iter().find(|p| p.pid == pid))
         .cloned()
     else {
-        record_stopped(dir, &state)?;
-        return Ok(Forced::NothingRunning);
+        return without_supervisor(dir, &state);
     };
     if sup.exe_only {
         return force_stop_proven(dir, name, &state, &sup, procs, term_grace, kill_grace);
     }
     if !is_supervisor_of(&sup.command, name) {
-        record_stopped(dir, &state)?;
-        return Ok(Forced::NothingRunning);
+        return without_supervisor(dir, &state);
     }
     // Its children now: once it is gone they are re-parented.
     let children: Vec<Proc> = live
@@ -508,8 +509,25 @@ pub fn force_stop(
             ));
         }
     }
-    record_stopped(dir, &state)?;
+    // A VM the process table did not show under it.
+    without_supervisor(dir, &state)?;
     Ok(Forced::Stopped)
+}
+
+/// The supervisor is gone. Its VM may not be: that one is ended first
+/// (`nanosb_host::supervisor::vm`), and while it can't be, or it is not
+/// certain what runs, the sandbox is not recorded as stopped, so nothing of
+/// it is saved, deleted or started again.
+fn without_supervisor(dir: &Path, state: &SupervisorState) -> Result<Forced, ApiError> {
+    use nanosb_host::supervisor::vm::{end_orphan, Orphan};
+    match end_orphan(dir) {
+        Ok(Orphan::Ended) => Ok(Forced::Stopped),
+        Ok(_) => {
+            record_stopped(dir, state)?;
+            Ok(Forced::NothingRunning)
+        }
+        Err(why) => Err(ApiError::new(ApiErrorCode::Conflict, why)),
+    }
 }
 
 /// How much later than `state.json` `started_at` a process must have been
@@ -866,6 +884,43 @@ mod tests {
     }
 
     const SHORT: Duration = Duration::from_millis(200);
+
+    /// The supervisor was killed and its VM still runs: it is ended before
+    /// the sandbox is recorded as stopped. While it can't be told what runs,
+    /// nothing is recorded, so nothing is saved or deleted.
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_supervisors_vm_is_ended_first() {
+        let orphan = |arg: &str| {
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 60; :", arg])
+                .spawn()
+                .unwrap()
+        };
+        let mut vm = orphan("internal-boot-vm");
+        let dir = sandbox("running", 999_999);
+        let mut state = state_of(dir.path());
+        state.pid = Some(vm.id() as i32);
+        state.started_at = chrono::Utc::now().to_rfc3339();
+        let write = |state: &SupervisorState| {
+            let json = serde_json::to_string(state).unwrap();
+            std::fs::write(dir.path().join("state.json"), json).unwrap();
+        };
+        write(&state);
+        let procs = table(Vec::new());
+        let stop = || force_stop(dir.path(), "box", &procs, SHORT, SHORT);
+        assert_eq!(stop().unwrap(), Forced::Stopped);
+        assert!(!vm.wait().unwrap().success());
+        assert_eq!(state_of(dir.path()).state, SandboxState::Stopped);
+        assert!(procs.signals.borrow().is_empty());
+
+        let lock = dir.path().join(nanosb_host::supervisor::vm::LOCK_FILE);
+        let _held = nanosb_platform::sys::lock_exclusive(&lock).unwrap();
+        write(&state);
+        let e = stop().unwrap_err();
+        assert!(e.message.contains("nothing was changed"), "{}", e.message);
+        assert_eq!(state_of(dir.path()).state, SandboxState::Running);
+    }
 
     fn state_of(dir: &Path) -> SupervisorState {
         read_state(dir).unwrap()

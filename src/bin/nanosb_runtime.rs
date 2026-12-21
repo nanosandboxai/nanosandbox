@@ -444,16 +444,20 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
                 }
             }
         }
-        Request::Stop { name, force } => proxy(
-            writer,
-            require_name(name)?,
-            Request::Stop { name: None, force },
-        ),
-        Request::Kill { name, signal } => proxy(
-            writer,
-            require_name(name)?,
-            Request::Kill { name: None, signal },
-        ),
+        Request::Stop { name, force } => {
+            let name = require_name(name)?;
+            match end_orphan(&name) {
+                Some(done) => send(writer, &done),
+                None => proxy(writer, name, Request::Stop { name: None, force }),
+            }
+        }
+        Request::Kill { name, signal } => {
+            let name = require_name(name)?;
+            match end_orphan(&name) {
+                Some(done) => send(writer, &done),
+                None => proxy(writer, name, Request::Kill { name: None, signal }),
+            }
+        }
         Request::Drain { name } => {
             proxy(writer, require_name(name)?, Request::Drain { name: None })
         }
@@ -734,6 +738,9 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             );
         }
         stop_sandbox(&name);
+        if let Some(refused @ Response::Error(_)) = end_orphan(&name) {
+            return send(writer, &refused);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
     nanosb_cli::helper::create_sandbox(&spec)?;
@@ -1321,11 +1328,27 @@ fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
     })
 }
 
+/// The answer to a stop of `name` whose supervisor died and left its VM: it
+/// is ended here. `None`: there is no such VM, ask the supervisor.
+fn end_orphan(name: &str) -> Option<Response> {
+    match nanosb_host::supervisor::vm::end_orphan(&sandboxes_dir().join(name)) {
+        Ok(nanosb_host::supervisor::vm::Orphan::None) => None,
+        Ok(_) => Some(Response::Ok {
+            version: HELPER_VERSION.to_string(),
+        }),
+        Err(e) => Some(Response::Error(ProtocolError::invalid_state(e))),
+    }
+}
+
 fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::Result<()> {
     if force {
         stop_sandbox(name);
     }
     let dir = sandboxes_dir().join(name);
+    // Never under a VM that still writes to it.
+    if let Some(refused @ Response::Error(_)) = end_orphan(name) {
+        return send(writer, &refused);
+    }
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
         send(

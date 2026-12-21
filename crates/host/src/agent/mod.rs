@@ -231,6 +231,8 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     if client.is_running() {
         anyhow::bail!("sandbox '{}' is already running", name);
     }
+    // Before the state that names it goes: the VM a killed supervisor left.
+    crate::supervisor::vm::end_orphan(&sandbox_dir).map_err(anyhow::Error::msg)?;
     match std::fs::remove_file(sandbox_dir.join("state.json")) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
