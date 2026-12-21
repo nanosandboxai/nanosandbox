@@ -799,16 +799,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                                 phase: boot::GUEST.to_string(),
                                 reason: reason.clone(),
                             };
+                            let live = live_notices();
                             write_failed_start(
                                 &sandbox_dir,
                                 &state,
                                 failure,
                                 exit_code.unwrap_or(1),
                             );
+                            drop(live);
                             restart_failed = true;
                             Err(reason)
                         } else {
+                            let live = live_notices();
                             write_state(&sandbox_dir, &state);
+                            drop(live);
                             deadline = deadline_for(args.timeout_secs);
                             restart_failed = false;
                             Ok(())
@@ -816,6 +820,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     }
                     Err(e) => {
                         error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
+                        let _live = live_notices();
                         write_error_state(
                             &sandbox_dir,
                             &args.sandbox_name,
@@ -978,6 +983,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
     if owned && !restart_failed {
+        let live = live_notices();
+        notices.extend(live.texts.iter().cloned());
+        let notices = guest_text::clean_all(notices);
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Stopped,
@@ -1337,7 +1345,10 @@ fn never_ran(
         return None;
     }
     let exit_code = sb.and_then(|sb| sb.vm_exit_code());
-    let command = config.command.as_deref();
+    // Without a disk root the guest does not say whether the program ran, and
+    // 127 may be its own exit code.
+    let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
+    let command = config.command.as_deref().filter(|_| disk_root);
     let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
     Some((reason, exit_code))
 }
@@ -1425,6 +1436,57 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
+/// Notices since the boot (a live mount), and which boot that is. Who writes a
+/// `state.json` that ends or replaces a running one holds the lock meanwhile, and
+/// [`add_notice`] holds it from reading the state to writing it: so a late notice
+/// never brings back an older state.
+static LIVE_NOTICES: Mutex<LiveNotices> = Mutex::new(LiveNotices {
+    boot: 0,
+    texts: Vec::new(),
+});
+
+struct LiveNotices {
+    boot: u64,
+    texts: Vec<String>,
+}
+
+fn live_notices() -> std::sync::MutexGuard<'static, LiveNotices> {
+    LIVE_NOTICES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// This boot, for [`add_notice`].
+#[cfg_attr(not(windows), allow(dead_code))]
+fn current_boot() -> u64 {
+    live_notices().boot
+}
+
+/// The VM restarts in place: its live mounts, and what was said of them, are gone. In
+/// one step with the state that says so, or a late notice could bring back the old one.
+fn next_boot(sandbox_dir: &Path, starting: &SupervisorState) {
+    let mut live = live_notices();
+    live.boot += 1;
+    live.texts.clear();
+    write_state(sandbox_dir, starting);
+}
+
+/// Add a notice about `boot` to the running sandbox's state, unless that boot is
+/// over by now.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn add_notice(sandbox_dir: &Path, boot: u64, text: &str) {
+    warn!("{text}");
+    let mut live = live_notices();
+    if live.boot != boot {
+        return;
+    }
+    live.texts.push(text.to_string());
+    let mut state = read_current_state(sandbox_dir);
+    if state.state == SandboxState::Running {
+        state.notices.push(text.to_string());
+        state.notices = guest_text::clean_all(state.notices);
+        write_state(sandbox_dir, &state);
+    }
+}
+
 /// What this boot wants the user to know ([`SupervisorState::notices`]), from
 /// the host's side and, once the agent answers, the guest's. Cleaned, as guest
 /// text is (the host's names paths the spec chose), and logged.
@@ -1439,6 +1501,9 @@ fn boot_notices(
         .as_ref()
         .map(|sb| sb.boot_notices())
         .unwrap_or_default();
+    // The VM process has the limit of this one.
+    let files = nanosb_platform::open_files::most();
+    notices.extend(files.and_then(nanosb_platform::open_files::too_few));
     if agent_answers {
         let client =
             ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(AGENT_PROBE_TIMEOUT);
@@ -3464,6 +3529,41 @@ exit 0
         let f = read.failure.unwrap();
         assert_eq!(f.phase, "guest");
         assert_eq!(f.reason, reason);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_later_notice_joins_a_running_state_only() {
+        let dir = guest_dir("notice");
+        let mut state = read_current_state(&dir);
+        state.state = SandboxState::Running;
+        state.notices = vec!["boot".into()];
+        write_state(&dir, &state);
+        let boot = current_boot();
+        add_notice(
+            &dir,
+            boot,
+            "the owner of /live is not changed: \u{1b}[31mno",
+        );
+        let notices = read_current_state(&dir).notices;
+        assert_eq!(notices.len(), 2);
+        assert!(notices[1].starts_with("the owner of /live is not changed: "));
+        assert!(!notices[1].contains('\u{1b}'));
+        state.state = SandboxState::Stopped;
+        write_state(&dir, &state);
+        add_notice(&dir, boot, "late");
+        assert_eq!(read_current_state(&dir).state, SandboxState::Stopped);
+        assert_eq!(read_current_state(&dir).notices, ["boot"]);
+        // Nor one of the boot before a restart in place.
+        state.state = SandboxState::Starting;
+        next_boot(&dir, &state);
+        add_notice(&dir, boot, "of the boot before");
+        assert_eq!(read_current_state(&dir).state, SandboxState::Starting);
+        state.state = SandboxState::Running;
+        write_state(&dir, &state);
+        add_notice(&dir, boot, "of the boot before");
+        assert_eq!(read_current_state(&dir).notices, ["boot"]);
+        assert!(live_notices().texts.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

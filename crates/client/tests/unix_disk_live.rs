@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
+mod disk_formats;
+
 struct Daemon {
     child: Child,
     socket: PathBuf,
@@ -748,9 +750,17 @@ fn a_short_workload_is_a_finished_sandbox() {
     let e = client
         .create_with(b("none", "/no/such/program", &[]))
         .expect_err("a program that does not exist");
-    let why = "\"/no/such/program\" was not found in the sandbox";
+    let why = "\"/no/such/program\" was not found in the sandbox, or its interpreter";
     assert!(e.to_string().contains(why), "{e}");
-    // One that is gone when the sandbox restarts, also in place.
+    // The guest's own rules, set at each boot.
+    let sb = client.create_with(b("rules", "sleep", &["3600"])).unwrap();
+    let (_, out, _) = sh(
+        &sb,
+        "cat /proc/sys/fs/protected_hardlinks; /.nanosb/exec-agent nope; echo $?",
+    );
+    assert_eq!(out, "1\n2\n");
+    sb.remove(true).unwrap();
+    // A program that is gone when the sandbox restarts, also in place.
     let sb = client
         .create_with(b("gone", "/bin/busybox", &["sleep", "3600"]))
         .expect("create");
@@ -987,6 +997,147 @@ fn tree_of(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> 
         }
     }
     out
+}
+
+/// A volume whose VM was stopped by force has a journal to recover, which ext4
+/// refuses on a read-only device. It is mounted without that then, in every
+/// disk format, and the user is told. Mounted writable, it recovers.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_volume_of_a_killed_sandbox_mounts_read_only() {
+    use nanosb_client::protocol::MountSpec;
+    let d = start_daemon("j");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let b = |tag: &str| {
+        SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-j{tag}-{pid}"))
+    };
+    let mount = |path: &std::path::Path, format: &str, guest: &str, ro: bool| {
+        let mut m = MountSpec::bind(path.to_string_lossy(), guest);
+        m.disk_image = Some(format.into());
+        m.fstype = Some("ext4".into());
+        m.readonly = ro;
+        m
+    };
+    // Any ext4 image with a journal will do, and the runtime makes one for each
+    // sandbox. Its files are in the overlay's upper folder.
+    let sb = client.create_with(b("a")).expect("create");
+    let (c, _, err) = sh(&sb, "echo seeded > /root/seed && sync");
+    assert_eq!(c, 0, "{err}");
+    let raw = d.dir.join("vol.raw");
+    let disk = nanosb_client::sandbox_dir(sb.name()).join("rw.ext4");
+    sb.stop(true).unwrap();
+    std::fs::copy(&disk, &raw).unwrap();
+    sb.remove(true).unwrap();
+    // `needs_recovery`: incompat feature 0x4 in the superblock at 1024.
+    let dirty = || std::fs::read(&raw).unwrap()[1024 + 0x60] & 0x4 != 0;
+    assert!(dirty(), "the image has nothing to recover");
+    let (qcow, vmdk) = (d.dir.join("vol.qcow2"), d.dir.join("vol.vmdk"));
+    disk_formats::raw_to_qcow2(&raw, &qcow);
+    disk_formats::raw_to_vmdk(&raw, &vmdk);
+    let find = "cat $(find /r /q /v -name seed -type f 2>/dev/null | sort) < /dev/null";
+
+    let ro = |tag: &str| {
+        let mut b = b(tag);
+        for (path, format, at) in [
+            (&raw, "raw", "/r"),
+            (&qcow, "qcow2", "/q"),
+            (&vmdk, "vmdk", "/v"),
+        ] {
+            b = b.mount_spec(mount(path, format, at, true));
+        }
+        client.create_with(b).expect("create")
+    };
+    let sb = ro("ro");
+    let said = notices(&nanosb_client::sandbox_dir(sb.name()));
+    let (_, out, err) = sh(&sb, find);
+    assert_eq!(out, "seeded\nseeded\nseeded\n", "{err} {said:?}");
+    let (c, _, _) = sh(&sb, "echo x > /r/new");
+    assert_ne!(c, 0, "a read-only volume was written");
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (n, at) in said.iter().zip(["/r", "/q", "/v"]) {
+        assert!(n.starts_with(&format!("{at} was not closed")), "{n}");
+    }
+    sb.remove(true).unwrap();
+    assert!(dirty(), "a read-only mount changed the image");
+
+    // Writable: recovered, with nothing to say, and clean after a normal stop.
+    let sb = client
+        .create_with(b("rw").mount_spec(mount(&raw, "raw", "/r", false)))
+        .expect("create");
+    let (_, out, err) = sh(&sb, &format!("{find}; echo more > /r/more; umount /r"));
+    assert_eq!(out, "seeded\n", "{err}");
+    let said = notices(&nanosb_client::sandbox_dir(sb.name()));
+    assert!(said.is_empty(), "{said:?}");
+    sb.remove(true).unwrap();
+    assert!(!dirty(), "the journal was not recovered");
+    disk_formats::raw_to_qcow2(&raw, &qcow);
+    let sb = ro("clean");
+    assert!(notices(&nanosb_client::sandbox_dir(sb.name())).is_empty());
+    sb.remove(true).unwrap();
+}
+
+/// A disk image that one sandbox writes to is refused to any other, by name, for as
+/// long as the VM lives; readers share it.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_disk_image_has_one_writer() {
+    use nanosb_client::protocol::MountSpec;
+    let d = start_daemon("l");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let vol = d.dir.join("vol.raw");
+    std::fs::File::create(&vol)
+        .unwrap()
+        .set_len(8 << 20)
+        .unwrap();
+    // Another name for the same file.
+    let link = d.dir.join("link.raw");
+    std::fs::hard_link(&vol, &link).unwrap();
+    let start = |tag: &str, path: &std::path::Path, ro: bool| {
+        let mut m = MountSpec::bind(path.to_string_lossy(), "/vol");
+        m.disk_image = Some("raw".into());
+        // Not formatted, so the guest cannot mount it; it has the device.
+        m.fstype = Some("ext4".into());
+        m.readonly = ro;
+        let b = SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-l{tag}-{pid}"))
+            .mount_spec(m);
+        client.create_with(b)
+    };
+    // The sandboxes go also when the test fails.
+    struct Remove<'a>(&'a SandboxClient, u32);
+    impl Drop for Remove<'_> {
+        fn drop(&mut self) {
+            for tag in ["a", "b", "r1", "r2"] {
+                let name = format!("udisk-l{tag}-{}", self.1);
+                let _ = self.0.sandbox(&name).remove(true);
+            }
+        }
+    }
+    let _remove = Remove(&client, pid);
+    let a = start("a", &vol, false).expect("the first writer");
+    for (path, ro) in [(&vol, false), (&vol, true), (&link, false)] {
+        let e = start("b", path, ro).expect_err("a second one").to_string();
+        assert!(e.contains("is in use by "), "{e}");
+        // Also by the hard link.
+        assert!(e.contains(a.name()), "{e}");
+        let _ = client.sandbox(format!("udisk-lb-{pid}")).remove(true);
+    }
+    // In place, and stopped by force: the next one gets it at once.
+    a.restart().expect("the same sandbox again");
+    a.stop(true).unwrap();
+    let r1 = start("r1", &vol, true).expect("a reader");
+    let r2 = start("r2", &vol, true).expect("another reader");
+    let e = a.start().expect_err("a writer beside readers").to_string();
+    assert!(e.contains("is in use by "), "{e}");
+    r1.remove(true).unwrap();
+    r2.remove(true).unwrap();
+    a.start().expect("alone again");
+    a.remove(true).unwrap();
 }
 
 /// What the sandbox's last boot said to the user (`state.json`).

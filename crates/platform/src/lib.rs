@@ -4,6 +4,7 @@ pub mod beneath;
 pub mod fs;
 pub mod limited;
 pub mod local;
+pub mod open_files;
 pub mod path;
 pub mod pipe;
 pub mod process;

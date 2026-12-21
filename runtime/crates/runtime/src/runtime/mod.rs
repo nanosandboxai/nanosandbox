@@ -11,6 +11,7 @@
 //! orchestration logic belong in the sandbox layer.
 
 mod disk_boot;
+mod disk_locks;
 pub mod driver;
 mod file_mounts;
 pub mod sandbox;
