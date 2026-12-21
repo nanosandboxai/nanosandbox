@@ -670,7 +670,7 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
             );
         }
         stop_sandbox(&name);
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = nanosb_host::supervisor::remove_sandbox_dir(&dir);
     }
     nanosb_cli::helper::create_sandbox(&spec)?;
     send(
@@ -1036,7 +1036,7 @@ fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::
     }
     let dir = sandboxes_dir().join(name);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+        nanosb_host::supervisor::remove_sandbox_dir(&dir)?;
         send(
             writer,
             &Response::Ok {

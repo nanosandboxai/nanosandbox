@@ -1368,8 +1368,13 @@ mod cli {
                         continue;
                     }
                 }
-                match std::fs::remove_dir_all(&dir) {
-                    Ok(()) => results.push((name, "deleted".to_string(), String::new())),
+                match nanosb_host::supervisor::remove_sandbox_dir(&dir) {
+                    Ok(kept) => results.push((
+                        name,
+                        "deleted".to_string(),
+                        kept.map(|k| format!("activity kept in {}", k.display()))
+                            .unwrap_or_default(),
+                    )),
                     Err(e) => {
                         any_error = true;
                         results.push((name, "error".to_string(), e.to_string()));
@@ -2209,7 +2214,10 @@ mod cli {
                         );
                     }
                 }
-                std::fs::remove_dir_all(client.sandbox_dir())?;
+                if let Some(k) = nanosb_host::supervisor::remove_sandbox_dir(client.sandbox_dir())?
+                {
+                    println!("  activity log kept in {}", k.display());
+                }
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 return Ok(());
             }
@@ -2938,7 +2946,7 @@ mod cli {
                 if dry_run {
                     println!("Would remove dead supervisor dir: {}", name);
                 } else {
-                    let _ = std::fs::remove_dir_all(&dir);
+                    let _ = nanosb_host::supervisor::remove_sandbox_dir(&dir);
                     println!("Removed dead supervisor dir: {}", name);
                 }
             }
