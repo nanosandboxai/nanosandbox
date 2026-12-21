@@ -22,9 +22,9 @@ guessing.
 | 6 | Detection: rule engine, default rules, consistency rules, host-level baseline, **evasion suite as acceptance** (§9.5) | §9 | plan 2 (grows with 3, 5) | to write |
 | 7 | Surfaces: `Activity`/`ActivityStream` verbs, TUI view, web docs | §7 (protocol), §10 (TUI) | plans 2, 6 | to write |
 | 8a | Cloud storage archive (S3, Google, Azure), OCSF mapping, run attribution + `nanosb monitor features` (per-run ML rows, §10B), `nanosb monitor serve/upload/status/verify-archive/features` | §10A.7–8 | plan 1 | [written](2026-12-19-activity-monitoring-plan-8a-cloud-archive.md) |
-| 8b | Rest of portable export: Prometheus, OTLP, OCSF file sink | §10A.4–6 | plan 2 (mapping grows with 3–6) | to write |
+| 8b | Rest of portable export: Prometheus, OTLP, OCSF file sink | §10A.4–6 | plan 2 (mapping grows with 3–6) | implemented (`monitor metrics/export-file/otlp`, `crates/monitor-export/src/sinks.rs`) |
 
-Plans 3, 4, 6 and 8b are independent of each other once plan 2 is in.
+Plans 3, 4 and 6 are independent of each other once plan 2 is in.
 Plan 5 is the only one that needs both the fork and the kernel build.
 
 ## Plan 0 — spikes

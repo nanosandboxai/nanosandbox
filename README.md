@@ -253,6 +253,9 @@ nanosb monitor upload [sandbox] [--include-active]  # Archive activity logs to c
 nanosb monitor serve           # Keep archiving finished log segments
 nanosb monitor status [--json] # What is archived and what is waiting
 nanosb monitor verify-archive <sandbox>  # Check an archive for changes or missing parts
+nanosb monitor metrics [sandbox]          # Prometheus/OpenMetrics text for recorded activity
+nanosb monitor export-file <dir> [sandbox]# Write OCSF JSON lines (one file per run)
+nanosb monitor otlp <endpoint> [sandbox]  # Push OCSF logs to an OTLP/HTTP collector (SIEM)
 nanosb monitor features [sandbox]         # One feature row per run (analysis / ML training)
 nanosb activity show <sandbox>            # Print recorded events (control chars escaped; --raw, --json)
 nanosb activity verify <sandbox>          # Check the log's hash chain and head anchor

@@ -62,7 +62,7 @@ path = "src/bin/nanosb_runtime.rs"
 default = ["tui", "monitor-export"]
 # `nanosb monitor`: archive activity logs to S3, Google Cloud Storage or Azure.
 # Off in the slim helper, so cloud clients are not linked into it.
-monitor-export = ["dep:nanosb-monitor-export"]
+monitor-export = ["dep:nanosb-monitor-export", "dep:reqwest"]
 # Record network activity. Needs a libkrun with `krun_set_net_audit_fd`, which the
 # pinned revision does not have yet; on by default once it does.
 net-audit = ["runtime/net-audit"]
@@ -79,6 +79,8 @@ nanosb-client = { path = "crates/client" }
 nanosb-host = { path = "crates/host" }
 nanosb-monitor = { path = "crates/monitor" }
 nanosb-monitor-export = { path = "crates/monitor-export", optional = true }
+# OTLP push for `nanosb monitor otlp` (gated with monitor-export).
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

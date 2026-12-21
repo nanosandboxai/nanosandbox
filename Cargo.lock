@@ -2259,6 +2259,7 @@ dependencies = [
  "png",
  "predicates",
  "ratatui",
+ "reqwest",
  "runtime",
  "rusqlite",
  "sandbox",

@@ -16,6 +16,7 @@ pub mod cursor;
 pub mod features;
 pub mod ocsf;
 pub mod segment;
+pub mod sinks;
 pub mod store;
 pub mod verify;
 
@@ -24,6 +25,7 @@ pub use config::{ConfigError, ExportConfig, ObjectStoreConfig};
 pub use cursor::{Cursor, MonitorHome};
 pub use features::{extract as extract_features, RunFeatures};
 pub use ocsf::{to_ocsf, OcsfContext, OCSF_VERSION};
+pub use sinks::{ocsf_file, otlp_for_sandbox, prometheus, run_metrics_rows};
 pub use verify::{verify_archive, ArchiveProblem, ArchiveReport};
 
 use sha2::{Digest, Sha256};

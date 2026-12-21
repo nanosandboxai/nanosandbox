@@ -383,6 +383,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Activity monitoring (event schema, redaction, log) | `crates/monitor` + `docs/plans/2026-12-13-microvm-activity-monitoring-design.md` |
 | Activity detection rules (signature + consistency) | `crates/monitor/src/detect.rs` + design §9; CLI `nanosb activity detect` (`src/activity_cmd.rs`) |
 | Activity export (`export.yml`, OCSF mapping, archive layout) | `crates/monitor-export/src/{config,ocsf,segment}.rs` + design §10A |
+| Activity export sinks (Prometheus, OCSF file, OTLP) | `crates/monitor-export/src/sinks.rs` + design §10A.4–6 |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |

@@ -827,6 +827,11 @@ visible to any guest. All sinks are off until configured.
 
 ### 10A.4 Sink 1 — Prometheus / Grafana
 
+> **Status (2026-12-21):** implemented as one-shot renderers/senders in
+> `crates/monitor-export/src/sinks.rs` (`nanosb monitor metrics`, `export-file`,
+> `otlp`). A long-running `monitor serve` /metrics HTTP listener and the OTLP
+> metrics signal are not yet wired; `serve` currently runs the archive sink.
+
 - `GET /metrics` in OpenMetrics text format, loopback by default; a bearer
   token is required for non-loopback binds. The endpoint checks the `Host`
   header (a web page must not be able to read it through DNS rebinding).

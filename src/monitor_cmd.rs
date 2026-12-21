@@ -40,6 +40,25 @@ pub enum MonitorAction {
         #[arg(long)]
         json: bool,
     },
+    /// Print Prometheus/OpenMetrics text for recorded activity
+    Metrics {
+        /// Only this sandbox (default: all with a log)
+        sandbox: Option<String>,
+    },
+    /// Write OCSF JSON lines to a directory (one file per run)
+    ExportFile {
+        /// Output directory
+        dir: String,
+        /// Only this sandbox (default: all with a log)
+        sandbox: Option<String>,
+    },
+    /// Send recorded activity to an OTLP/HTTP logs endpoint
+    Otlp {
+        /// Collector logs endpoint, e.g. https://otel.example:4318/v1/logs
+        endpoint: String,
+        /// Only this sandbox (default: all with a log)
+        sandbox: Option<String>,
+    },
 }
 
 fn monitor_dir() -> PathBuf {
@@ -97,6 +116,100 @@ pub async fn run(action: MonitorAction) -> anyhow::Result<()> {
         MonitorAction::Status { json } => status(json),
         MonitorAction::VerifyArchive { sandbox } => verify(&sandbox).await,
         MonitorAction::Features { sandbox, json } => features(sandbox, json),
+        MonitorAction::Metrics { sandbox } => metrics(sandbox),
+        MonitorAction::ExportFile { dir, sandbox } => export_file(&dir, sandbox),
+        MonitorAction::Otlp { endpoint, sandbox } => otlp(&endpoint, sandbox).await,
+    }
+}
+
+/// Sandboxes that have an activity log, or just the one named.
+fn log_sandboxes(sandbox: Option<String>) -> Vec<String> {
+    match sandbox {
+        Some(s) => vec![s],
+        None => {
+            let mut v = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(sandboxes_root()) {
+                for e in entries.flatten() {
+                    if e.path().join("activity").is_dir() {
+                        if let Ok(n) = e.file_name().into_string() {
+                            v.push(n);
+                        }
+                    }
+                }
+            }
+            v.sort();
+            v
+        }
+    }
+}
+
+fn activity_dir(sandbox: &str) -> PathBuf {
+    sandboxes_root().join(sandbox).join("activity")
+}
+
+fn metrics(sandbox: Option<String>) -> anyhow::Result<()> {
+    use nanosb_monitor_export::{prometheus, run_metrics_rows};
+    let mut rows = Vec::new();
+    for name in log_sandboxes(sandbox) {
+        let dir = activity_dir(&name);
+        if dir.is_dir() {
+            rows.extend(run_metrics_rows(&name, &dir)?);
+        }
+    }
+    print!("{}", prometheus(&rows));
+    Ok(())
+}
+
+fn export_file(dir: &str, sandbox: Option<String>) -> anyhow::Result<()> {
+    use nanosb_monitor_export::ocsf_file;
+    let out = PathBuf::from(dir);
+    let labels = export_labels()?;
+    let mut total = 0u64;
+    for name in log_sandboxes(sandbox) {
+        let adir = activity_dir(&name);
+        if adir.is_dir() {
+            total += ocsf_file(&name, &adir, &out, &labels)?;
+        }
+    }
+    println!("Wrote {total} OCSF event(s) to {dir}");
+    Ok(())
+}
+
+async fn otlp(endpoint: &str, sandbox: Option<String>) -> anyhow::Result<()> {
+    use nanosb_monitor_export::otlp_for_sandbox;
+    let labels = export_labels()?;
+    let client = reqwest::Client::new();
+    let mut sent = 0u64;
+    for name in log_sandboxes(sandbox) {
+        let adir = activity_dir(&name);
+        if !adir.is_dir() {
+            continue;
+        }
+        for (run_id, payload) in otlp_for_sandbox(&name, &adir, &labels)? {
+            let resp = client
+                .post(endpoint)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("OTLP post failed for {run_id}: {e}"))?;
+            if !resp.status().is_success() {
+                anyhow::bail!("OTLP endpoint returned {} for {run_id}", resp.status());
+            }
+            sent += 1;
+        }
+    }
+    println!("Sent {sent} run payload(s) to {endpoint}");
+    Ok(())
+}
+
+/// Labels from export.yml when present, else none (metrics/file/OTLP work
+/// without a configured destination).
+fn export_labels() -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let path = ExportConfig::path(&monitor_dir());
+    match ExportConfig::load(&path) {
+        Ok(cfg) => Ok(cfg.labels),
+        Err(nanosb_monitor_export::ConfigError::Missing(_)) => Ok(Default::default()),
+        Err(e) => Err(e.into()),
     }
 }
 
