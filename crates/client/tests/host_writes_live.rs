@@ -1,9 +1,9 @@
 //! Files in a share that the host changes while the guest works with them.
 //!
-//! The guest keeps a file's size for up to 5 s (virtio-fs attribute timeout).
-//! Its kernel turns an append into a write at the size it remembers, and the
-//! server on macOS and Windows writes there, also when the file was opened with
-//! `O_APPEND`: the host's new content is overwritten, or a hole is left.
+//! The guest keeps a file's attributes for up to 5 s (virtio-fs). With the libkrun
+//! fork's branch `fix/virtiofs-append` its server appends at the host's end of the
+//! file, and an open sees the file as it is on the host now. Without it, the tests
+//! that name the branch fail: the host's new content is overwritten or cut off.
 //!
 //!   cargo test -p nanosb-client --test host_writes_live -- --ignored --nocapture
 //!
@@ -31,11 +31,18 @@ impl Drop for Daemon {
 
 /// A sandbox with a shared folder at `/p`, and that folder on the host.
 fn start(tag: &str) -> (Daemon, Sandbox, PathBuf) {
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    start_image(tag, &image)
+}
+
+fn start_image(tag: &str, image: &str) -> (Daemon, Sandbox, PathBuf) {
     let bin = std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN");
     // Short: the helper socket path must fit a sockaddr_un.
     let dir = PathBuf::from("/tmp").join(format!("nsbw-{tag}-{}", std::process::id()));
     let project = dir.join("p");
     std::fs::create_dir_all(&project).unwrap();
+    let one = dir.join("one.conf");
+    std::fs::write(&one, SHORT).unwrap();
     let socket = dir.join("helper.sock");
     let child = Command::new(bin)
         .arg("serve")
@@ -49,14 +56,14 @@ fn start(tag: &str) -> (Daemon, Sandbox, PathBuf) {
         assert!(Instant::now() < deadline, "helper never answered");
         std::thread::sleep(Duration::from_millis(100));
     }
-    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
     let sb = SandboxClient::connect(&socket)
         .unwrap()
         .create_with(
             SandboxBuilder::new(image)
                 .memory_mb(512)
                 .name(format!("hostw-{tag}-{}", std::process::id()))
-                .mount(project.to_string_lossy(), "/p"),
+                .mount(project.to_string_lossy(), "/p")
+                .mount_file(one.to_string_lossy(), "/etc/one.conf"),
         )
         .expect("create");
     (d, sb, project)
@@ -99,13 +106,12 @@ fn save(sb: &Sandbox, p: &Path, f: &str, before: &str, after: &str, rename: bool
     }
 }
 
-/// OPEN, fails on macOS until the libkrun pin moves. The guest appends within 5 s
-/// of a save on the host. Two causes: the server writes an append at the guest's
-/// offset (upstream libkrun c65ef3e1 fixes that), and a file the host replaced by
-/// rename is "not there" for the guest, because an open of its old inode answers
-/// ENOENT instead of ESTALE, which would make the guest look the name up again.
+/// The guest appends within 5 s of a save on the host. Needs two changes of our
+/// libkrun fork (branch `fix/virtiofs-append`): the server appends at the host's
+/// end of the file, not at the guest's offset, and a file the host replaced by
+/// rename is looked up again (ESTALE) instead of being "not there".
 #[test]
-#[ignore = "boots a microVM; fails until libkrun has upstream c65ef3e1 and answers ESTALE"]
+#[ignore = "boots a microVM; needs the libkrun fork\'s fix/virtiofs-append"]
 fn a_guest_appends_to_what_the_host_just_saved() {
     let (_d, sb, p) = start("a");
     let host = |f: &str| std::fs::read_to_string(p.join(f)).unwrap();
@@ -259,12 +265,13 @@ fn a_guest_appends_and_saves_when_its_size_is_right() {
     assert!(ok, "see the RESULT lines");
 }
 
-/// What the guest reads right after a save on the host. Old content for up to
-/// 5 s is the cost of the cache; it only reports.
+/// What the guest reads right after a save on the host, and its size. Needs the
+/// fork's change, as above.
 #[test]
-#[ignore = "boots a microVM"]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
 fn a_guest_reads_what_the_host_just_saved() {
     let (_d, sb, p) = start("r");
+    let mut ok = true;
     let same = LONG.replace("two", "TWO");
     for (name, before, after, rename) in [
         ("read-longer", SHORT, LONG, false),
@@ -272,14 +279,14 @@ fn a_guest_reads_what_the_host_just_saved() {
         ("read-same-size", LONG, same.as_str(), false),
         ("read-replaced", SHORT, LONG, true),
     ] {
-        rounds(name, |f| {
+        ok &= rounds(name, |f| {
             save(&sb, &p, f, before, after, rename);
             (
                 sh(&sb, &format!("cat /p/{f}")).replace(f, "F"),
                 after.into(),
             )
         });
-        rounds(&format!("{name}-dd"), |f| {
+        ok &= rounds(&format!("{name}-dd"), |f| {
             save(&sb, &p, f, before, after, rename);
             let dd = sh(
                 &sb,
@@ -287,7 +294,7 @@ fn a_guest_reads_what_the_host_just_saved() {
             );
             (dd, after.into())
         });
-        rounds(&format!("{name}-size"), |f| {
+        ok &= rounds(&format!("{name}-size"), |f| {
             save(&sb, &p, f, before, after, rename);
             let size = sh(&sb, &format!("stat -c %s /p/{f}"));
             (size.replace(f, "F"), format!("{}\n", after.len()))
@@ -295,6 +302,152 @@ fn a_guest_reads_what_the_host_just_saved() {
     }
     let (kernel, mount) = (sh(&sb, "uname -r"), sh(&sb, "grep ' /p ' /proc/mounts"));
     println!("RESULT kernel {kernel}RESULT mount {mount}");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+    assert!(ok, "see the RESULT lines");
+}
+
+/// How agents edit. The guest knows a file, the user saves
+/// a longer version on the host, and at once the guest reads the whole file,
+/// changes a word and writes it back, in place or as a new file renamed over it.
+/// Without the fork's change an open does not refresh the guest's attributes: the
+/// read ends at the size the guest remembers, and the user's new lines are written
+/// away.
+#[test]
+#[ignore = "boots microVMs; needs the libkrun fork\'s fix/virtiofs-append"]
+fn an_agent_edits_what_the_host_just_saved() {
+    let node = "const fs=require('fs');const f=process.argv[1];\
+                const t=fs.readFileSync(f,'utf8').replace('one','ONE');";
+    let py = "import sys,os;f=sys.argv[1];t=open(f).read().replace('one','ONE');";
+    let edits = [
+        (
+            "node:22-alpine",
+            vec![
+                (
+                    "node-in-place",
+                    format!("node -e \"{node}fs.writeFileSync(f,t)\" @F"),
+                ),
+                (
+                    "node-rename",
+                    format!(
+                        "node -e \"{node}fs.writeFileSync(f+'.t',t);fs.renameSync(f+'.t',f)\" @F"
+                    ),
+                ),
+                ("sed-i", "sed -i s/one/ONE/ @F".to_string()),
+            ],
+        ),
+        (
+            "python:3.13-alpine",
+            vec![
+                (
+                    "python-in-place",
+                    format!("python3 -c \"{py}open(f,'w').write(t)\" @F"),
+                ),
+                (
+                    "python-rename",
+                    format!("python3 -c \"{py}open(f+'.t','w').write(t);os.rename(f+'.t',f)\" @F"),
+                ),
+            ],
+        ),
+    ];
+    let mut ok = true;
+    for (image, cases) in edits {
+        let (_d, sb, p) = start_image("e", image);
+        for (name, script) in cases {
+            for (how, rename) in [("saved", false), ("replaced", true)] {
+                ok &= rounds(&format!("{name}-{how}"), |f| {
+                    // Read and looked at before, as by an agent and its git.
+                    std::fs::write(p.join(f), SHORT).unwrap();
+                    sh(&sb, &format!("cat /p/{f} && stat /p/{f}"));
+                    if rename {
+                        std::fs::write(p.join("new"), LONG).unwrap();
+                        std::fs::rename(p.join("new"), p.join(f)).unwrap();
+                    } else {
+                        std::fs::write(p.join(f), LONG).unwrap();
+                    }
+                    let said = sh(&sb, &script.replace("@F", &format!("/p/{f}")));
+                    let host = std::fs::read_to_string(p.join(f)).unwrap();
+                    let said = said
+                        .lines()
+                        .find(|l| l.contains("rror") || l.contains("No such"));
+                    (
+                        host + &said.unwrap_or_default().replace(f, "F"),
+                        LONG.replace("one", "ONE"),
+                    )
+                });
+            }
+        }
+        sb.stop(true).unwrap();
+        sb.remove(true).unwrap();
+    }
+    assert!(ok, "see the RESULT lines");
+}
+
+/// What must go on working beside it: a file the guest deleted and still holds, a
+/// file with two names, a single-file mount, and opens while the host renames.
+#[test]
+#[ignore = "boots a microVM"]
+fn files_the_guest_holds_and_files_in_motion() {
+    let (d, sb, p) = start("h");
+    std::fs::write(p.join("held"), SHORT).unwrap();
+    let out = sh(
+        &sb,
+        "exec 3</p/held 4>>/p/held; rm /p/held; echo more >&4; cat /proc/self/fd/3; \
+         stat -Lc %h /proc/self/fd/3; ls /p/held 2>/dev/null || echo gone",
+    );
+    assert_eq!(out, format!("{SHORT}more\n0\ngone\n"));
+    // Two names: one goes, the other stays the same file, also when it changes.
+    std::fs::write(p.join("a"), SHORT).unwrap();
+    std::fs::hard_link(p.join("a"), p.join("b")).unwrap();
+    assert_eq!(sh(&sb, "cat /p/a /p/b"), format!("{SHORT}{SHORT}"));
+    std::fs::remove_file(p.join("a")).unwrap();
+    std::fs::write(p.join("b"), LONG).unwrap();
+    let out = sh(
+        &sb,
+        "cat /p/a 2>/dev/null || echo gone; cat /p/b; echo x >> /p/b",
+    );
+    assert_eq!(out, format!("gone\n{LONG}"));
+    let b = std::fs::read_to_string(p.join("b")).unwrap();
+    assert_eq!(b, format!("{LONG}x\n"));
+    // A single file is a mount of its own, whose name the kernel does not look up:
+    // it opens, but its size can be up to 5 s old, as before.
+    let one = d.dir.join("one.conf");
+    assert_eq!(
+        sh(&sb, "cat /etc/one.conf; stat /etc/one.conf >/dev/null"),
+        SHORT
+    );
+    std::fs::write(&one, LONG).unwrap();
+    let now = sh(&sb, "cat /etc/one.conf");
+    println!("RESULT single file at once: {now:?}");
+    assert!(now == SHORT || now == LONG, "{now:?}");
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(sh(&sb, "cat /etc/one.conf"), LONG);
+    sh(&sb, "echo guest >> /etc/one.conf");
+    assert_eq!(
+        std::fs::read_to_string(&one).unwrap(),
+        format!("{LONG}guest\n")
+    );
+
+    // The host saves by rename every 10 ms while the guest opens all the time.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::fs::write(p.join("hot"), LONG).unwrap();
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::fs::write(p.join("hot.new"), LONG).unwrap();
+                std::fs::rename(p.join("hot.new"), p.join("hot")).unwrap();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let out = sh(
+            &sb,
+            "i=0; while [ $i -lt 5000 ]; do read x < /p/hot; [ \"$x\" = one ] || echo bad; \
+             i=$((i+1)); done 2>&1 | sort | uniq -c",
+        );
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    });
+    println!("RESULT 5000 opens while the host renames: {out:?}");
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
 }
