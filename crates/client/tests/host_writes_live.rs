@@ -53,7 +53,10 @@ fn start_with(tag: &str, image: &str, cpus: u32) -> (Daemon, Sandbox, PathBuf) {
     let one = dir.join("one.conf");
     std::fs::write(&one, SHORT).unwrap();
     let socket = dir.join("helper.sock");
-    let child = Command::new(bin)
+    // As an app that macOS starts: 256 open files, unless the runtime sees to it.
+    let child = Command::new("sh")
+        .args(["-c", "ulimit -Sn 256; exec \"$0\" \"$@\""])
+        .arg(bin)
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
@@ -567,6 +570,29 @@ fn a_guest_creates_a_file_the_host_deleted() {
         sb.remove(true).unwrap();
     }
     assert!(ok, "see the RESULT lines");
+}
+
+/// Each file that a program of the guest has open is one of the VM process, too.
+#[test]
+#[ignore = "boots a microVM"]
+fn a_program_opens_thousands_of_files() {
+    let (_d, sb, p) = start_image("o", "node:22-alpine");
+    std::fs::create_dir(p.join("many")).unwrap();
+    let script = "const fs = require('fs'); let n = 0; const open = [];\n\
+         try { for (; n < 3000; n++) open.push(fs.openSync('/p/many/f' + n, 'w+')); }\n\
+         catch (e) { console.log(e.code); }\n\
+         open.forEach((fd, i) => fs.writeSync(fd, String(i)));\n\
+         console.log('opened ' + n);";
+    std::fs::write(p.join("open.js"), script).unwrap();
+    let out = sh(&sb, "node /p/open.js 2>&1");
+    println!("RESULT open files: {out:?}");
+    assert_eq!(out, "opened 3000\n");
+    assert_eq!(
+        std::fs::read_to_string(p.join("many/f2999")).unwrap(),
+        "2999"
+    );
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
 }
 
 /// The known limit of `stat`, with and without the fork's change: for up to 5 s it can say

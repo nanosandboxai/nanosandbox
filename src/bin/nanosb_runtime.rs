@@ -27,6 +27,8 @@ fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // The helper, a supervisor or the VM itself.
+    nanosb_platform::open_files::raise();
 
     #[cfg(unix)]
     if args.get(1).map(String::as_str) == Some("internal-boot-vm") {

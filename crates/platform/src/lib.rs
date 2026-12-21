@@ -2,6 +2,7 @@
 
 pub mod fs;
 pub mod local;
+pub mod open_files;
 pub mod path;
 pub mod pipe;
 pub mod process;

@@ -353,6 +353,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   mounted without the journal (`noload`) then, with a notice: files or folders can
   be damaged, and the last writes missing. Mounted writable, once no other sandbox
   uses it, it is repaired.
+- **Open files.** Each file that a program has open in a share is an open file of
+  the VM process, on Linux each file that the guest knows. The helper, the
+  supervisor and the VM process raise their soft limit (`ulimit -n`; 256 for an app
+  that macOS starts) to the hard one, on macOS at most `kern.maxfilesperproc`. A
+  low hard limit gives a notice with the number, also in `nanosb doctor`.
 - **What the host changes in a share.** The guest can go by what it knows for up
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
   a shell can say "File exists". For a single mounted file (`file: true`),

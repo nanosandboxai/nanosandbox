@@ -151,7 +151,9 @@ opens; a failed check stops it) and the desktop app's startup screen run the
 same checks (`nanosb_host::doctor`: platform and
 virtualization — Hypervisor.framework, or `/dev/kvm` readable and writable —
 the VM firmware, `gvproxy`, the guest exec agent and the hypervisor
-entitlement); `--format json` lists each one under `checks` (`id`, `name`,
+entitlement); `nanosb doctor` and the TUI also warn when the runtime can open
+too few files at once (`open_files`: under 65,536 on Linux, 10,240 on macOS).
+`--format json` lists each one under `checks` (`id`, `name`,
 `status`, `message`, `fix`, `command`) next to the earlier `errors` and
 `warnings`. Uninstalling the CLI with its data
 purge keeps the desktop app's files in `~/.nanosandbox/desktop`.
