@@ -22,9 +22,14 @@ pub const NETFILTER_MARKER: &str = "libkrunfw.docker-netfilter";
 pub const EBPF_MARKER: &str = "libkrunfw.activity-ebpf";
 
 /// True for a libkrunfw library file (`libkrunfw.5.dylib`, `libkrunfw.so.5`,
-/// ...) but not for the markers, which share the `libkrunfw.` prefix.
+/// `libkrunfw.dll`, ...). Only library names count: no marker (current or
+/// stale, e.g. the old `libkrunfw.activity-audit`) shares a library suffix.
 fn is_firmware_file(name: &str) -> bool {
-    name.starts_with("libkrunfw") && name != NETFILTER_MARKER && name != EBPF_MARKER
+    name.starts_with("libkrunfw")
+        && (name.ends_with(".dylib")
+            || name.ends_with(".dll")
+            || name.ends_with(".so")
+            || name.contains(".so."))
 }
 
 fn dir_has_firmware(dir: &Path) -> bool {
@@ -329,6 +334,45 @@ mod tests {
         touch(a.path(), "libkrunfw.so.5");
         touch(a.path(), "libkrunfw.activity-audit");
         assert!(!kernel_sensor_supported_in(&[a.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn only_library_names_are_firmware() {
+        for lib in [
+            "libkrunfw.5.dylib",
+            "libkrunfw.dylib",
+            "libkrunfw.so",
+            "libkrunfw.so.5",
+            "libkrunfw.so.5.1.0",
+            "libkrunfw.dll",
+        ] {
+            assert!(is_firmware_file(lib), "{lib}");
+        }
+        for marker in [
+            NETFILTER_MARKER,
+            EBPF_MARKER,
+            "libkrunfw.activity-audit",
+            "libkrunfw.some-future-marker",
+            "other.so",
+        ] {
+            assert!(!is_firmware_file(marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn a_dir_holding_only_stale_markers_is_not_the_firmware_dir() {
+        let stale = tempfile::tempdir().unwrap();
+        touch(stale.path(), "libkrunfw.activity-audit");
+        touch(stale.path(), NETFILTER_MARKER);
+        touch(stale.path(), EBPF_MARKER);
+        let fw = tempfile::tempdir().unwrap();
+        touch(fw.path(), "libkrunfw.so.5");
+        let dirs = vec![stale.path().to_path_buf(), fw.path().to_path_buf()];
+        // The firmware dir is `fw`, which has no markers.
+        assert!(!kernel_sensor_supported_in(&dirs));
+        assert!(!docker_netfilter_supported_in(&dirs));
+        touch(fw.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
     }
 
     #[test]

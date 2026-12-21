@@ -373,11 +373,13 @@ config overlay instead of a fork:
   `bpf` appended to `CONFIG_LSM`, `BPF_JIT` + `BPF_JIT_ALWAYS_ON`, uprobe/BPF
   events, tracepoints, ftrace with direct calls (arm64 via call ops), DWARF
   `DEBUG_INFO` + `DEBUG_INFO_BTF`; off: `AUDIT`, `AUDITSYSCALL`; kept off:
-  `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
+  `MODULES`, `KEXEC` + `KEXEC_FILE`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
   `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`), `check-activity-ebpf-config.py`
   (`--configs` / `--built`; `--built` catches an option `olddefconfig` dropped
   for a missing dependency), its tests `test_activity_ebpf.py`
-  (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`),
+  (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`;
+  run by the `rust` job of `ci.yml`; they fail without the libkrunfw submodule
+  unless `NANOSB_ALLOW_NO_SUBMODULE=1`),
   and the `libkrunfw.activity-ebpf` marker (written by `write-netfilter-marker.sh`
   after `--built` passes). BTF needs `pahole` (the `dwarves` package) in every
   kernel build: the `install-deps-*.sh` scripts, both workflows and the macOS

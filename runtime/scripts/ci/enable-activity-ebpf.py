@@ -9,7 +9,8 @@ tracepoints and BPF events (through uprobe events, because `KPROBES` stays
 off), ftrace with direct calls for fentry/fexit, and BTF
 (`DEBUG_INFO` + `DEBUG_INFO_BTF`, exposed as /sys/kernel/btf/vmlinux).
 Turns OFF audit (no longer the collector) and keeps OFF kernel attack
-surface a workload could use to blind the sensor: modules, kexec, /dev/mem,
+surface a workload could use to blind the sensor: modules, kexec (both
+kexec_load and kexec_file_load), /dev/mem,
 /dev/port, /proc/kcore, magic SysRq, debugfs, kprobes, and on aarch64 the
 32-bit COMPAT syscall layer.
 
@@ -66,7 +67,9 @@ OFF = [
     "CONFIG_DEBUG_INFO_NONE",
     # Kept off: attack surface a workload could use to blind the sensor.
     "CONFIG_MODULES",
+    # Every kexec path: kexec_load and kexec_file_load (on in SEV/TDX upstream).
     "CONFIG_KEXEC",
+    "CONFIG_KEXEC_FILE",
     "CONFIG_DEVMEM",
     "CONFIG_DEVPORT",
     "CONFIG_PROC_KCORE",

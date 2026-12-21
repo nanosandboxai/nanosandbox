@@ -20,6 +20,10 @@ on:
       - ".github/workflows/monitoring-linux.yml"
       - "runtime/scripts/ci/monitoring/**"
       - "runtime/crates/runtime/src/runtime/libkrun.rs"
+      - "runtime/scripts/ci/enable-activity-ebpf.py"
+      - "runtime/scripts/ci/check-activity-ebpf-config.py"
+      - "runtime/scripts/ci/test_activity_ebpf.py"
+      - "runtime/scripts/ci/write-netfilter-marker.sh"
   workflow_dispatch:
 
 env:

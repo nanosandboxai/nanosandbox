@@ -199,7 +199,7 @@ not `DEBUG_INFO_REDUCED`) and `DEBUG_INFO_BTF` with `SYSFS` so
 build: CI images, `build-all.sh`, the macOS builder, and the Windows build
 in `nanosanbox-win`.
 Turned off: `AUDIT`, `AUDITSYSCALL` (no longer needed).
-Kept off: `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`,
+Kept off: `MODULES`, `KEXEC` (every kexec path: `KEXEC` and `KEXEC_FILE`), `DEVMEM`, `DEVPORT`, `PROC_KCORE`,
 `MAGIC_SYSRQ`, `DEBUG_FS`, aarch64 `COMPAT`, `KPROBES` (not needed).
 The `--built` check fails if any of these is wrong. The firmware size growth
 from BTF is measured and recorded in the report.

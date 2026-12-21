@@ -52,6 +52,12 @@ jobs:
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
 
+      # The guest-kernel eBPF overlay (enable/check-activity-ebpf) against the
+      # five libkrunfw configs of the checked-out submodule. The tests fail,
+      # rather than skip, when the submodule is missing.
+      - name: Test the eBPF firmware overlay scripts
+        run: python3 -m unittest discover -v -s runtime/scripts/ci -p 'test_activity_ebpf.py'
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 

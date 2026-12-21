@@ -53,12 +53,17 @@ def replace_line(path, opt, new):
         f.writelines(out)
 
 
-@unittest.skipUnless(
-    os.path.exists(os.path.join(LIBKRUNFW, "config-libkrunfw_aarch64")),
-    "libkrunfw submodule not checked out",
-)
+HAVE_CONFIGS = os.path.exists(os.path.join(LIBKRUNFW, "config-libkrunfw_aarch64"))
+
+
 class OverlayTest(unittest.TestCase):
     def setUp(self):
+        # Without the submodule the tests fail, so CI cannot pass by skipping
+        # them; skipping needs an explicit opt-in.
+        if not HAVE_CONFIGS:
+            if os.environ.get("NANOSB_ALLOW_NO_SUBMODULE") == "1":
+                self.skipTest("libkrunfw submodule not checked out")
+            self.fail(f"libkrunfw configs missing under {LIBKRUNFW}: git submodule update --init runtime/deps/libkrunfw")
         self.ov = load(ENABLE, "ebpf_overlay")
         self.tmp = tempfile.mkdtemp()
         for c in self.ov.CONFIGS:
@@ -127,6 +132,35 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("CONFIG_KPROBES", out)
         self.assertIn("CONFIG_COMPAT", out)
+
+    def test_kexec_file_on_fails_and_the_overlay_turns_it_off(self):
+        # SEV and TDX ship CONFIG_KEXEC_FILE=y upstream.
+        for c in ("config-libkrunfw-sev_x86_64", "config-libkrunfw-tdx_x86_64"):
+            p = self.path(c)
+            replace_line(p, "CONFIG_KEXEC_FILE", "CONFIG_KEXEC_FILE=y")
+            rc, out = check("--configs", p)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("CONFIG_KEXEC_FILE", out)
+            self.ov.apply_config(p)
+            with open(p) as f:
+                self.assertIn("# CONFIG_KEXEC_FILE is not set", f.read())
+            rc, out = check("--configs", p)
+            self.assertEqual(rc, 0, out)
+
+    def test_built_config_with_kexec_file_fails(self):
+        self.overlay_all()
+        built = self.path("built.config")
+        with open(self.path("config-libkrunfw-tdx_x86_64")) as f:
+            body = f.read()
+        with open(built, "w") as f:
+            f.write("# Linux/x86_64 6.12.76 Kernel Configuration\n")
+            f.write(body)
+        rc, out = check("--built", built)
+        self.assertEqual(rc, 0, out)
+        replace_line(built, "CONFIG_KEXEC_FILE", "CONFIG_KEXEC_FILE=y")
+        rc, out = check("--built", built)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("CONFIG_KEXEC_FILE", out)
 
     def test_built_config_where_olddefconfig_dropped_bpf_lsm_fails_naming_both(self):
         self.overlay_all()
