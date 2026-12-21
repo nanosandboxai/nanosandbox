@@ -2687,11 +2687,19 @@ mod cli {
                 .into_iter()
                 .filter(|d| d.exists())
                 .collect();
+        let mut canonical_path = canonical_path;
+        let mut project_path = project_path;
+        let mut former = None;
         let only = match only {
             Some(path) => {
                 let (dir, clone) = nanosb_host::clone_ops::one_clone(std::path::Path::new(path))
                     .map_err(anyhow::Error::msg)?;
                 clone_dirs = vec![dir];
+                let given = project.is_some().then_some(canonical_path.as_path());
+                let of = nanosb_host::clone_ops::project_for(&clone, given, &canonical_path)
+                    .map_err(anyhow::Error::msg)?;
+                (canonical_path, former) = (of.path, of.former);
+                project_path = canonical_path.clone();
                 Some(clone)
             }
             None => None,
@@ -2703,12 +2711,16 @@ mod cli {
 
         // Reference-aware: never remove a clone that a saved session still points
         // at (that would break resume). Collect the clone paths sessions reference.
-        let referenced: std::collections::HashSet<std::path::PathBuf> =
-            sandbox::session::Session::list(&canonical_path)
-                .iter()
-                .flat_map(|entry| entry.session.panels.iter())
-                .filter_map(|p| p.clone_path.clone())
-                .collect();
+        // Also those of the place the project was moved from.
+        let mut sessions = sandbox::session::Session::list(&canonical_path);
+        for old in former.iter() {
+            sessions.extend(sandbox::session::Session::list(old));
+        }
+        let referenced: std::collections::HashSet<std::path::PathBuf> = sessions
+            .iter()
+            .flat_map(|entry| entry.session.panels.iter())
+            .filter_map(|p| p.clone_path.clone())
+            .collect();
 
         let layout = sandbox::ProjectMount::detect(&canonical_path)
             .map_err(|e| anyhow::anyhow!("cannot read {}: {}", project_path.display(), e))?;

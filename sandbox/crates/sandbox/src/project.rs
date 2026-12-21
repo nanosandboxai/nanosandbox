@@ -2270,6 +2270,31 @@ pub fn save_leftover_clone(
     }
 }
 
+/// Whether `project` has the history that `clone` was made from: what the
+/// clone's remote had then. For a project of several repositories, of each one
+/// that is in the clone.
+pub fn shares_history(project: &ProjectMount, clone: &Path) -> bool {
+    let shares = |source: &Path, clone: &Path| {
+        let source = UserRepo::of(source, Some(clone)).and_then(|s| s.open());
+        match (source, CloneGit::open(clone)) {
+            (Ok(source), Ok(git)) => git.remote_tips().any(|id| source.find_commit(id).is_ok()),
+            _ => false,
+        }
+    };
+    match &project.layout {
+        ProjectLayout::SingleRepo { repo_path, .. } => shares(repo_path, clone),
+        ProjectLayout::MultiRepo { repos, .. } => {
+            let mut there = repos
+                .iter()
+                .map(|r| (&r.absolute_path, clone.join(&r.relative_path)))
+                .filter(|(_, c)| c.exists())
+                .peekable();
+            there.peek().is_some() && there.all(|(source, c)| shares(source, &c))
+        }
+        ProjectLayout::NoGit => false,
+    }
+}
+
 /// The source repository of `clone_dir`, a leftover clone (or multi-repo
 /// base) in a project's clones directory (`<clones>/<project hash>/<id>`),
 /// for `nanosb gc`, which has no project path: a path the clone's `origin`

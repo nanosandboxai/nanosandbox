@@ -348,6 +348,55 @@ pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
         .ok_or_else(|| format!("{} is not a project clone of nanosandbox", path.display()))
 }
 
+/// The project [`project_for`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CloneProject {
+    pub path: PathBuf,
+    /// Where it was when the clone was made, if it was moved since.
+    pub former: Option<PathBuf>,
+}
+
+/// The project to save `clone` in: its own, wherever the user is (`here`),
+/// and no other they name (`given`). When its own is not there any more, the
+/// one they name or are in, if that has the history the clone was made from.
+pub fn project_for(
+    clone: &Path,
+    given: Option<&Path>,
+    here: &Path,
+) -> Result<CloneProject, String> {
+    let own = sandbox::project::leftover_clone_project(clone);
+    let real = |p: &Path| p.canonicalize().ok();
+    if let Some(own) = own.as_ref().and_then(|p| real(p)) {
+        if given.is_some_and(|g| real(g).as_ref() != Some(&own)) {
+            return Err(format!(
+                "{} is a clone of {}, not of that project",
+                clone.display(),
+                own.display()
+            ));
+        }
+        return Ok(CloneProject {
+            path: own,
+            former: None,
+        });
+    }
+    let path = given.unwrap_or(here);
+    let project = ProjectMount::detect(path)?;
+    if !sandbox::project::shares_history(&project, clone) {
+        let of = own.as_ref().map_or_else(
+            || "The project of this clone is not known".to_string(),
+            |p| format!("The project of this clone was {}", p.display()),
+        );
+        return Err(format!(
+            "{of}, and {} has none of the history it was made from. Name the project's folder with --project",
+            path.display()
+        ));
+    }
+    Ok(CloneProject {
+        path: path.to_path_buf(),
+        former: own,
+    })
+}
+
 /// What `/apply` merges: `(source repo, refs/nanosb/<id>)`. `Err` says why
 /// there is nothing.
 pub fn apply_target(pm: &ProjectMount) -> Result<(UserRepo, String), String> {
@@ -899,6 +948,47 @@ mod tests {
         let polled = compute_project_commits(&[input], true, true);
         assert!(!polled.notifications.iter().any(|n| n.1.contains("Synced")));
         assert!(!marker.exists());
+    }
+
+    /// A clone is saved in its own project only; once that was moved, in one
+    /// that has the history it was made from.
+    #[test]
+    fn a_clone_is_saved_in_its_own_project_only() {
+        let (tmp, pm, clone) = repo_with_clone();
+        let own = pm.source_path.canonicalize().unwrap();
+        // As it was made in the real clones folder: by its remote.
+        let hash = sandbox::project::clones_dir(&pm.source_path);
+        let dir = tmp.path().join(hash.file_name().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.join("one");
+        std::fs::rename(&clone, &at).unwrap();
+        let (other, empty) = (tmp.path().join("other"), tmp.path().join("empty"));
+        for d in [&other, &empty] {
+            std::fs::create_dir(d).unwrap();
+            git(d, &["init", "-q", "-b", "main"]);
+        }
+        std::fs::write(other.join("o"), "o").unwrap();
+        git(&other, &["add", "o"]);
+        git(&other, &["commit", "-q", "-m", "other"]);
+
+        let found = project_for(&at, None, &other).unwrap();
+        assert_eq!((&found.path, &found.former), (&own, &None));
+        assert_eq!(project_for(&at, Some(&own), &other).unwrap(), found);
+        for wrong in [&other, &empty] {
+            let why = project_for(&at, Some(wrong), &own).unwrap_err();
+            assert!(why.contains("is a clone of"), "{why}");
+        }
+        let moved = tmp.path().join("moved");
+        std::fs::rename(&own, &moved).unwrap();
+        for wrong in [&other, &empty] {
+            for given in [Some(wrong.as_path()), None] {
+                let why = project_for(&at, given, wrong).unwrap_err();
+                assert!(why.contains("none of the history"), "{why}");
+            }
+        }
+        let found = project_for(&at, None, &moved).unwrap();
+        assert_eq!(found.path, moved);
+        assert_eq!(found.former.as_deref(), Some(pm.source_path.as_path()));
     }
 
     #[test]

@@ -267,6 +267,13 @@ impl CloneGit {
         }
     }
 
+    /// The commits its remote's branches were at.
+    pub fn remote_tips(&self) -> impl Iterator<Item = Oid> + '_ {
+        let refs = self.refs.iter();
+        refs.filter(|(name, _)| name.starts_with("refs/remotes/"))
+            .map(|(_, id)| *id)
+    }
+
     /// The commit its branch `name` is at.
     pub fn branch_tip(&self, name: &str) -> Option<Oid> {
         self.refs.get(&format!("refs/heads/{name}")).copied()
