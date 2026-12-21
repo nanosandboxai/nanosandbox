@@ -153,7 +153,7 @@ describe("palette groups", () => {
     resumable: false
   });
   const items: PaletteItem[] = [
-    { group: "Command", insert: "/kill", label: "/kill [n|name]", detail: "Kill sandbox & remove panel", command: null, pane_id: null },
+    { group: "Command", insert: "/kill", label: "/kill [n|name] [--keep-clone]", detail: "Kill sandbox & remove panel", command: null, pane_id: null },
     { group: "Argument", insert: "/kill claude-1", label: "claude-1", detail: "panel 0", command: "/kill", pane_id: 1 },
     { group: "Argument", insert: "/kill goose-2", label: "goose-2", detail: "panel 1", command: "/kill", pane_id: 2 }
   ];
@@ -164,7 +164,7 @@ describe("palette groups", () => {
   it("groups_commands_arguments_and_go_to", () => {
     const groups = paletteGroups("/k", items, panes, rows, [{ key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" }], now);
     expect(groups.map((g) => g.title)).toEqual(["Commands", "Arguments for /kill"]);
-    expect(groups[0].rows[0]).toEqual({ label: "/kill [n|name]", detail: "Kill sandbox & remove panel", action: { kind: "run", line: "/kill" } });
+    expect(groups[0].rows[0]).toEqual({ label: "/kill [n|name] [--keep-clone]", detail: "Kill sandbox & remove panel", action: { kind: "run", line: "/kill" } });
     expect(groups[1].rows.map((r) => [r.label, r.detail])).toEqual([
       ["claude · a3f9c1", "panel 0 · running 14m"],
       ["goose · c41d08", "panel 1 · starting"]

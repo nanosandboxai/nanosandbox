@@ -461,6 +461,7 @@ test.describe("parity", () => {
     ["panel-skills-restart", "panel-skills-restart-sketch.png"],
     ["panel-sessions", "panel-sessions-sketch.png"],
     ["pal", "pal-sketch.png"],
+    ["save-failed", "save-failed-sketch.png"],
     ["first", "first-sketch.png"]
   ];
   for (const [id, file] of SKETCHES) {
@@ -468,6 +469,19 @@ test.describe("parity", () => {
       await sketch(page, id, file);
     });
   }
+
+  // Kill whose project work can't be saved (2c⁗).
+  test("parity_save_failed_app", async ({ page }) => {
+    await openScreen(page, "ws");
+    await page.evaluate(() => (window.__NSB_UNSAVED__ = "web: the clone was kept at ~/.nanosandbox/clones/5f1c/a3f9c1e0 because the project repo cannot be opened. Its pane and its clone were kept. Kill it again to try once more, or close the pane and keep the clone."));
+    const ws = page.locator("nsb-workspace");
+    await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+    await page.getByRole("menuitem", { name: "Kill" }).click();
+    await ws.locator("nsb-dialog.confirm").getByRole("button", { name: "Kill" }).click();
+    await page.getByRole("alertdialog", { name: "Close claude without saving its work?" }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/save-failed-app.png" });
+  });
 
   // New sandbox with the Model suggestions open (the kit combobox; the
   // native datalist this replaced was narrow, unthemed and cut the names).

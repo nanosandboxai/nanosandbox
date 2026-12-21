@@ -314,6 +314,19 @@ describe("sandbox states", () => {
     expect(el.confirm?.body).toMatch(/The snapshot being taken of it is discarded\.$/);
     el.requestAction("b", "kill");
     expect((el.confirm as { body?: string } | null)?.body).not.toContain("snapshot");
+    // Restart and Stop ask only then.
+    for (const [action, title] of [["restart", "Restart web?"], ["stop", "Stop web?"]] as const) {
+      el.confirm = null;
+      el.requestAction("web", action);
+      expect(el.confirm).toMatchObject({ title, body: expect.stringMatching(/The snapshot being taken of it is discarded\.$/) });
+      el.confirm = null;
+      el.requestAction("b", action);
+      expect(el.confirm).toBeNull();
+    }
+    // A bulk delete names them.
+    el.picked = ["web", "b"];
+    await el.requestBulkDelete();
+    expect((el.confirm as { body?: string } | null)?.body).toContain("The snapshot being taken of web is discarded.");
   });
 
   it("counts_and_the_running_filter_agree", () => {

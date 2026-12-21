@@ -105,6 +105,8 @@ declare global {
     __NSB_SLOW_OPEN_ANSWER__?: number;
     /** Each step of a stub stop takes this many ms (default 300). */
     __NSB_SLOW_STOP__?: number;
+    /** Why the project work of a killed pane can't be saved. */
+    __NSB_UNSAVED__?: string;
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
     __NSB_OVERDUE__?: number;
     /** The app was relaunched while claude-a3f9c1 stops: the core goes on showing it (activity.rs `seed`); it stops after this many ms. */
@@ -526,7 +528,7 @@ function addCommand(r: NewAgentReq): string {
 /** A few `/help` entries, enough for the sketch's `/k`. */
 const HELP: [string, string][] = [
   ["/add <agent>", "Add an agent panel"],
-  ["/kill [n|name]", "Kill sandbox & remove panel"],
+  ["/kill [n|name] [--keep-clone]", "Kill sandbox & remove panel"],
   ["/close [n|name]", "Hide a panel"],
   ["/open [n|name]", "Show a hidden panel"],
   ["/zoom", "Zoom the focused panel"],
@@ -1053,8 +1055,14 @@ class StubBackend {
   }
 
   /** `pane_kill`, in the core's order: Stopping with its steps (stopping.rs), then the pane goes. */
-  private async killPane(id: number): Promise<PaneKilled> {
+  private async killPane(id: number, keepClone: boolean): Promise<PaneKilled> {
     const p = this.snap.panes.find((x) => x.id === id);
+    if (window.__NSB_UNSAVED__ && p) {
+      await this.setRow(p.sandbox, { state: "stopped", exit_code: 137 });
+      if (!keepClone) throw { code: "SaveFailed", message: `${p.sandbox} is stopped, but its project work could not be saved: ${window.__NSB_UNSAVED__}` } satisfies ApiError;
+      await this.update((s) => ({ ...s, panes: s.panes.filter((x) => x.id !== id), focused: s.focused === id ? nextVisible(s, id) : s.focused }));
+      return { teardown: { kind: "Left", clone: "/c/5f1c/a3f9c1e0" }, message: "" } satisfies PaneKilled;
+    }
     if (p) await this.setRow(p.sandbox, { state: "stopping" });
     if (p) {
       // As the core: only a git clone is saved (a project, not folder mode).
@@ -1301,7 +1309,7 @@ class StubBackend {
       case "pane_kill":
         // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane shows
         // its stop's steps (with Saving project work for a clone), then goes away.
-        return this.killPane(id);
+        return this.killPane(id, args.keepClone === true);
       case "pane_show":
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":

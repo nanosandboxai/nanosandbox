@@ -100,6 +100,14 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         detail: `The project is not a git repository, so the copy the sandbox worked on was kept at ${t.clone}.`,
         source: "workspace"
       };
+    case "Left":
+      return {
+        tone: "warning",
+        title: "Killed, its work is only in the clone",
+        subject: sandbox,
+        detail: `The clone is at ${t.clone}. In the project folder, \`nanosb cleanup --clone ${t.clone}\` saves its work and removes it; nothing else does.`,
+        source: "workspace"
+      };
     case "NoClone":
       return {
         tone: "success",
@@ -185,7 +193,8 @@ export class NsbWorkspace extends LitElement {
   /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
   wsWidth = 0;
   output: CmdResult | null = null;
-  confirmKill: { id: number; label: string } | null = null;
+  /** `unsaved`: its work is not saved, and it asks whether to close the pane and keep the clone. */
+  confirmKill: { id: number; label: string; unsaved?: string } | null = null;
   /** A destructive command (`/discard`, `/apply --force`, `/destroy`, `/gc`) awaiting its confirm. */
   confirmCmd: CmdConfirm | null = null;
   /** The connected runtime, for the empty state's capability check. */
@@ -429,15 +438,17 @@ export class NsbWorkspace extends LitElement {
     this.confirmKill = { id, label: label ?? pane?.display_name ?? pane?.agent ?? pane?.sandbox ?? String(id) };
   }
 
-  private async kill(id: number): Promise<void> {
+  private async kill(id: number, label: string, keepClone = false): Promise<void> {
     this.confirmKill = null;
     try {
       const sandbox = this.snapshot.panes.find((p) => p.id === id)?.sandbox;
-      const res = await paneKill(id);
+      const res = await paneKill(id, keepClone);
       if (sandbox) notify(killedNotice(sandbox, res));
       else notifyText(res.message, res.teardown.kind === "Failed" ? "error" : "success");
     } catch (err) {
-      this.report("Could not kill the pane", err);
+      const e = toApiError(err);
+      if (e.code === "SaveFailed") this.confirmKill = { id, label, unsaved: e.message };
+      else this.report("Could not kill the pane", err);
     }
   }
 
@@ -465,6 +476,7 @@ export class NsbWorkspace extends LitElement {
         return;
       case "ConfirmKill":
         this.askKill(o.pane_id, o.label);
+        if (o.keep_clone && this.confirmKill) this.confirmKill = { ...this.confirmKill, unsaved: "The sandbox is stopped and its pane removed. Its work is not saved to the project: it stays in its clone only." };
         return;
       case "Copy":
         try {
@@ -679,12 +691,19 @@ export class NsbWorkspace extends LitElement {
 
   private renderConfirm() {
     const c = this.confirmKill;
-    const ask: Confirm | null = c
+    const ask: Confirm | null = c?.unsaved
+      ? {
+          title: `Close ${c.label} without saving its work?`,
+          body: c.unsaved,
+          label: "Close pane, keep the clone",
+          run: () => this.kill(c.id, c.label, true)
+        }
+      : c
       ? {
           title: `Kill ${c.label}?`,
           body: `The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the project before the clone is deleted.${snapshotLost(this.rowOf(c.id))}`,
           label: "Kill",
-          run: () => this.kill(c.id)
+          run: () => this.kill(c.id, c.label)
         }
       : null;
     return renderConfirmDialog(this, ask, (ok) => (ok && ask ? void ask.run() : (this.confirmKill = null)));

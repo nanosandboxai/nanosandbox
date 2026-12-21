@@ -1695,7 +1695,8 @@ from what the core knows of this sandbox (`SandboxEnv.recreate_keeps`):
   anew when the sandbox has none (`NANOSB_OCI_ROOTFS=dir`) or its `disk` limit
   changed; replaced when its last start failed because the guest found it
   damaged (`supervisor::disk_swap`, only then: the damaged one is kept as
-  `rw-damaged.ext4` until the sandbox runs, and put back if it does not). Its `state/`
+  `rw-damaged.ext4` until the sandbox runs, and put back if it does not; one a swap that was cut short
+  left is taken over, or left beside a healthy disk). Its `state/`
   (conversations, sign-ins) stays in every case. The pane of a sandbox with a
   damaged disk offers Recreate, not Start.
 
@@ -1795,9 +1796,18 @@ before the sandbox is removed), else `nanosb/<id>`, to `refs/nanosb/<branch>`
 under a new `refs/nanosb/<branch>-moved-<n>` with a note; a moved HEAD under a
 new `-moved-<n>` ref; never a ref named after the clone's HEAD; each sub-clone
 of a multi-repo clone on its own. A remove's notes include those of the panes
-saved before one failed. A clone whose branch the agent deleted, or whose
-fetch failed, is kept (its path and the reason are in the error) and the mount
-keeps its state for a retry; the other sub-repos of a multi-repo project are
+saved before one failed. A branch the agent renamed or deleted is saved by the
+clone's HEAD the same way, and so are its other branches, tags and stashes
+with commits no ref of the project reaches. A clone whose
+save failed is kept (its path and the reason are in the error, `SaveFailed`)
+and the mount keeps its state for a retry. The app then asks in the same
+confirm dialog (sketch 2c⁗): *Close pane, keep the clone* (`pane_kill`
+`keepClone`, `Teardown::Left`; also `/kill --keep-clone`) and *Remove, keep
+the clone* (`sandbox_stop_and_remove` `keepClones`) go on without saving and
+mark the clone (`sandbox::project::keep_clone`, a `.kept-<id>` file beside
+it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
+`nanosb cleanup` (`--clone <path>` for one) saves and removes it. A new clone
+never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
 still saved and removed. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
 name the clone lacked and fail); a clone moved off that name is not synced

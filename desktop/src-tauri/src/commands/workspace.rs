@@ -1071,18 +1071,51 @@ impl Workspace {
         let t = self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))??;
         if let Teardown::Failed { error } = &t {
             return Err(ApiError::new(
-                ApiErrorCode::Conflict,
+                ApiErrorCode::SaveFailed,
                 format!(
-                    "{sandbox} is stopped, but its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more.",
+                    "{sandbox} is stopped, but its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more, or close the pane and keep the clone.",
                     self.clone_path(id)
                 ),
             ));
         }
+        self.close_killed(id);
+        Ok((sandbox, t))
+    }
+
+    fn close_killed(&self, id: u32) {
         let mut inner = self.lock();
         inner.forget_pane(id);
         inner.projects.remove(&id);
-        drop(inner);
-        Ok((sandbox, t))
+    }
+
+    /// [`Workspace::kill_pane`] without saving: the user chose to close the
+    /// pane and keep its clone, whose work can't be saved.
+    pub fn kill_pane_keeping_clone(
+        &self,
+        id: u32,
+        killer: &dyn crate::agents::SandboxKiller,
+    ) -> Result<(String, Teardown), ApiError> {
+        let sandbox = self.sandbox_of(id)?;
+        let clone = self.save_project(id, |mount| match killer.kill(&sandbox) {
+            Err(e) if e.code != ApiErrorCode::NotFound => Err(e),
+            _ => Ok(mount.and_then(keep_clone)),
+        })??;
+        self.close_killed(id);
+        let teardown = match clone {
+            Some(clone) => Teardown::Left { clone },
+            None => Teardown::NoClone,
+        };
+        Ok((sandbox, teardown))
+    }
+
+    /// Mark the clones of panes `ids` as kept by the user (a Remove that
+    /// leaves them). Returns where they are.
+    pub fn keep_clones(&self, ids: &[u32]) -> Result<Vec<String>, ApiError> {
+        let mut kept = Vec::new();
+        for &id in ids {
+            kept.extend(self.save_project(id, |mount| mount.and_then(keep_clone))?);
+        }
+        Ok(kept)
     }
 
     /// Recreate pane `id`'s sandbox, first half: kill it and tear down its
@@ -1340,6 +1373,13 @@ impl Inner {
     }
 }
 
+/// Mark `mount`'s clone, if it has one, as kept by the user. Returns its path.
+fn keep_clone(mount: &mut ProjectMount) -> Option<String> {
+    let clone = mount.worktree_base.as_ref().filter(|c| c.exists())?;
+    crate::remove::mark_kept(clone);
+    Some(clone.display().to_string())
+}
+
 /// `HEAD` of a clone, if it is a real repository.
 pub(crate) fn clone_head(clone: &Path) -> Option<String> {
     if !has_real_git_dir(clone) {
@@ -1403,7 +1443,10 @@ pub enum Plan {
     Hide(Option<String>),
     Show(Option<String>),
     Zoom,
-    Kill(Option<String>),
+    Kill {
+        pane: Option<String>,
+        keep_clone: bool,
+    },
     Copy,
     Reconnect,
     Theme(Option<String>),
@@ -1470,7 +1513,10 @@ pub fn plan(cmd: Command) -> Plan {
         Command::McpToggle | Command::Sandboxes => Plan::ToggleDrawer,
         Command::McpList => Plan::McpList,
         Command::Env { assignment } => Plan::Env(assignment),
-        Command::Kill { panel } => Plan::Kill(panel),
+        Command::Kill { panel, keep_clone } => Plan::Kill {
+            pane: panel,
+            keep_clone,
+        },
         Command::Reconnect => Plan::Reconnect,
         Command::Copy => Plan::Copy,
         Command::Zoom => Plan::Zoom,
@@ -1515,7 +1561,11 @@ pub enum CommandOutcome {
     /// The layout changed; a snapshot was broadcast.
     Workspace,
     /// `/kill`: ask the user, then call `pane_kill`.
-    ConfirmKill { pane_id: u32, label: String },
+    ConfirmKill {
+        pane_id: u32,
+        label: String,
+        keep_clone: bool,
+    },
     /// `/copy`: copy the pane's terminal buffer (WebView-side).
     Copy { pane_id: u32 },
     /// `/reconnect`: reopen the pane's terminal.
@@ -2404,10 +2454,11 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             ws.lock().store.zoom(id)?;
             CommandOutcome::Workspace
         }
-        Plan::Kill(t) => {
-            let pane_id = target(ws, t.as_deref())?;
+        Plan::Kill { pane, keep_clone } => {
+            let pane_id = target(ws, pane.as_deref())?;
             CommandOutcome::ConfirmKill {
                 pane_id,
+                keep_clone,
                 label: pane_label(ws, pane_id),
             }
         }
@@ -2720,9 +2771,11 @@ pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
 
 /// `/kill`: protocol `kill` → project teardown (auto-commit, fetch back,
 /// remove the clone) → close the terminal and remove the pane. On a failed
-/// kill the pane and its clone stay.
+/// kill the pane and its clone stay, and so they do when the clone can't be
+/// saved (`SaveFailed`); `keep_clone` closes the pane then and leaves the
+/// clone where it is.
 #[tauri::command]
-pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> {
+pub async fn pane_kill(app: AppHandle, id: u32, keep_clone: bool) -> Result<PaneKilled, ApiError> {
     blocking(move || {
         let status = super::sandboxes::current_status(&app)?;
         let killer = ProtocolKiller::new(status.helper_socket);
@@ -2732,9 +2785,12 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
         let ((sandbox, teardown), mut others) = super::sandboxes::requested_stop(
             &app,
             &name,
-            ws.has_clone(id),
+            ws.has_clone(id) && !keep_clone,
             crate::activity::Activity::Stop,
-            |taken| ws.kill_pane(id, &taken.killer(&killer)),
+            |taken| match keep_clone {
+                true => ws.kill_pane_keeping_clone(id, &taken.killer(&killer)),
+                false => ws.kill_pane(id, &taken.killer(&killer)),
+            },
         )?;
         others.retain(|(pane, _)| *pane != id);
         super::sandboxes::settle_in_background(&app, &sandbox, others);
@@ -3055,7 +3111,13 @@ mod tests {
         assert_eq!(p("/focus 2"), Plan::Focus(2));
         assert_eq!(p("/close 1"), Plan::Hide(Some("1".into())));
         assert_eq!(p("/open"), Plan::Show(None));
-        assert_eq!(p("/kill codex"), Plan::Kill(Some("codex".into())));
+        assert_eq!(
+            p("/kill codex"),
+            Plan::Kill {
+                pane: Some("codex".into()),
+                keep_clone: false
+            }
+        );
         assert_eq!(p("/zoom"), Plan::Zoom);
         assert_eq!(p("/diff --stat"), Plan::Diff { stat: true });
         assert_eq!(

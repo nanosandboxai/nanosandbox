@@ -133,18 +133,63 @@ fn a_kill_that_could_not_save_can_be_repeated() {
     let ws = Workspace::default();
     let id = ws.add(NewPane::default(), None);
     assert!(ws.set_project(id, Some(pm)).is_ok());
-    // The agent deleted its branch.
-    git(&clone, &["checkout", "-q", "-b", "other"]);
-    git(&clone, &["branch", "-D", "nanosb/again001"]);
+    // The project was moved.
+    let away = tmp.path().join("away");
+    std::fs::rename(&src, &away).unwrap();
     let e = ws.kill_pane(id, &Down).unwrap_err();
     let path = clone.display().to_string();
-    for part in ["was deleted", path.as_str(), "Kill it again"] {
+    assert_eq!(e.code, ApiErrorCode::SaveFailed);
+    for part in ["cannot be opened", path.as_str(), "Kill it again"] {
         assert!(e.message.contains(part), "{part}: {}", e.message);
     }
     assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
-    git(&clone, &["branch", "nanosb/again001"]);
+    std::fs::rename(&away, &src).unwrap();
     ws.kill_pane(id, &Down).unwrap();
     assert!(!ws.has_pane(id) && !clone.exists());
+
+    // Or the pane is closed and the clone stays, for `nanosb cleanup` only.
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let clones = tmp.path().join("clones");
+    let clone = pm.setup_in(&clones, "again002", &auto).unwrap();
+    std::fs::write(clone.join("work"), "w").unwrap();
+    let id = ws.add(NewPane::default(), None);
+    assert!(ws.set_project(id, Some(pm)).is_ok());
+    std::fs::rename(&src, &away).unwrap();
+    assert!(ws.kill_pane(id, &Down).is_err());
+    let (_, left) = ws.kill_pane_keeping_clone(id, &Down).unwrap();
+    let path = clone.display().to_string();
+    assert!(left.message("web").contains(&path), "{left:?}");
+    assert_eq!(left, crate::agents::Teardown::Left { clone: path });
+    assert!(!ws.has_pane(id) && clone.join("work").exists());
+    assert!(sandbox::project::is_kept_clone(&clone));
+}
+
+/// The clone the user chose to keep: a later Remove of the sandbox, and the
+/// orphan clean-up at launch, leave it alone.
+#[test]
+fn a_kept_clone_is_left_by_a_remove() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, _pm, clone) = project_with_work(tmp.path(), "keep0001");
+    let root = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(
+        root.join("web/config.json"),
+        serde_json::json!({ "mount": clone }).to_string(),
+    )
+    .unwrap();
+    let clones = tmp.path().join("clones");
+    let scan = CloneScan {
+        sandboxes_root: &root,
+        projects: &[src],
+        referenced: &HashSet::new(),
+        clones_dir: &|_: &Path| clones.clone(),
+        sessions: &|_: &Path| Ok(Default::default()),
+    };
+    let kept = keep_config_clones(&scan, "web").unwrap();
+    assert_eq!(kept, [clone.display().to_string()]);
+    let mut notes = Vec::new();
+    save_config_clones(&scan, "web", &mut notes).unwrap();
+    assert!(notes.is_empty() && clone.exists());
 }
 
 /// A Recreate that failed once the old sandbox was gone is retried as one, and
@@ -264,10 +309,11 @@ fn a_failed_stop_or_save_removes_nothing() {
     let err = run(&ops, Err("fetch failed".into())).unwrap_err();
     assert!(
         err.message
-            .contains("saving its project work failed: fetch failed"),
+            .contains("project work could not be saved: fetch failed"),
         "{}",
         err.message
     );
+    assert_eq!(err.code, ApiErrorCode::SaveFailed);
     assert!(err.message.contains("The sandbox and its clone were kept."));
     assert_eq!(*ops.calls.borrow(), ["state", "save"]);
 }
@@ -532,8 +578,8 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
             &sandbox::BranchStrategy::Auto,
         )
         .unwrap();
-    git(&other, &["checkout", "-q", "--detach"]);
-    git(&other, &["branch", "-D", "nanosb/nts00002"]);
+    // Not a repository any more.
+    std::fs::rename(other.join(".git"), other.join("git")).unwrap();
     let ws = Workspace::default();
     let first = ws.add(
         NewPane {
@@ -551,7 +597,7 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
     );
     let mut notes = Vec::new();
     let err = save_pane_work(&ws, &[first, second], &mut notes).unwrap_err();
-    assert!(err.contains("nanosb/nts00002 was deleted"), "{err}");
+    assert!(err.contains(".git is not a real directory"), "{err}");
     assert_eq!(
         notes,
         vec!["src: the clone was on a detached HEAD, not nanosb/nts00001; its work was saved as refs/nanosb/nts00001-moved-1".to_string()]

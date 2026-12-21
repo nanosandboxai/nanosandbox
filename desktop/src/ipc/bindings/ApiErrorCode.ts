@@ -3,4 +3,4 @@
 /**
  * Stable, UI-facing error classes.
  */
-export type ApiErrorCode = "RuntimeUnavailable" | "RuntimeIncompatible" | "NotFound" | "Conflict" | "Unsupported" | "Internal";
+export type ApiErrorCode = "RuntimeUnavailable" | "RuntimeIncompatible" | "NotFound" | "Conflict" | "SaveFailed" | "Unsupported" | "Internal";

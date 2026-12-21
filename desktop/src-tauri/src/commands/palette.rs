@@ -24,7 +24,7 @@ pub struct PaletteItem {
     pub group: PaletteGroup,
     /// The input line choosing this item produces (`/kill claude-a3f9c1`).
     pub insert: String,
-    /// Command pattern (`/kill [n|name]`) or argument (`claude-a3f9c1`).
+    /// Command pattern (`/close [n|name]`) or argument (`claude-a3f9c1`).
     pub label: String,
     pub detail: String,
     /// For an argument: the command it belongs to (`/kill`).
@@ -33,7 +33,7 @@ pub struct PaletteItem {
     pub pane_id: Option<u32>,
 }
 
-/// The `/help` pattern of command `name` (`/kill` → `/kill [n|name]`).
+/// The `/help` pattern of command `name` (`/close` → `/close [n|name]`).
 fn pattern_of(name: &str) -> String {
     HELP_ENTRIES
         .iter()
@@ -134,7 +134,7 @@ mod tests {
         let kill = &items[0];
         assert_eq!(kill.group, PaletteGroup::Command);
         assert_eq!(kill.insert, "/kill");
-        assert_eq!(kill.label, "/kill [n|name]");
+        assert_eq!(kill.label, "/kill [n|name] [--keep-clone]");
         assert!(!kill.detail.is_empty());
         let args: Vec<&PaletteItem> = items
             .iter()

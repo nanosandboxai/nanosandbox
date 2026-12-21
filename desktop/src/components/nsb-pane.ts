@@ -10,7 +10,7 @@ import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
-import { blocked, busyReason } from "../sandboxes";
+import { blocked, busyReason, snapshotLost } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import { recreateBody } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
@@ -752,7 +752,7 @@ export class NsbPane extends LitElement {
     const name = this.pane?.display_name ?? this.pane?.sandbox ?? "";
     this.confirm = {
       title: `Recreate ${name}?`,
-      body: recreateBody(this.recreateKeeps),
+      body: `${recreateBody(this.recreateKeeps)}${snapshotLost(this.row)}`,
       label: "Recreate",
       run: () => this.recreate()
     };

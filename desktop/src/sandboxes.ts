@@ -1,4 +1,5 @@
 // Pure helpers for the Sandboxes view (no DOM, no IPC).
+import type { Confirm } from "./components/confirm-dialog";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import type { SandboxList } from "./ipc/bindings/SandboxList";
 import type { SandboxesPatch } from "./ipc/bindings/SandboxesPatch";
@@ -122,13 +123,26 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
 }
 
 /** Whether a snapshot of it is being taken. */
-export function snapshotted(row: Pick<SandboxRow, "state"> | null | undefined): boolean {
+export function snapshotted(row: { state: string } | null | undefined): boolean {
   return row?.state === "snapshotting" || row?.state === "held";
 }
 
 /** What a confirm that stops `row` adds while a snapshot of it is taken. */
-export function snapshotLost(row: Pick<SandboxRow, "state"> | null | undefined): string {
+export function snapshotLost(row: { state: string } | null | undefined): string {
   return snapshotted(row) ? " The snapshot being taken of it is discarded." : "";
+}
+
+/** The confirm of a Restart, asked only while a snapshot of `row` is taken: any other restart just runs. */
+export function restartConfirm(name: string, row: { state: string } | null | undefined, run: Confirm["run"]): Confirm | null {
+  const lost = snapshotLost(row);
+  return lost === "" ? null : { title: `Restart ${name}?`, body: `The sandbox stops and starts again.${lost}`, label: "Restart", run };
+}
+
+/** {@link snapshotLost} for several rows: it names them. */
+export function snapshotsLost(rows: readonly Pick<SandboxRow, "state" | "name">[]): string {
+  const names = rows.filter(snapshotted).map((r) => r.name);
+  if (names.length === 0) return "";
+  return names.length === 1 ? ` The snapshot being taken of ${names[0]} is discarded.` : ` The snapshots being taken of ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are discarded.`;
 }
 
 export function runningCount(rows: readonly SandboxRow[]): number {

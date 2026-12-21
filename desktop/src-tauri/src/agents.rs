@@ -80,8 +80,17 @@ pub enum Teardown {
     Kept { clone: String },
     /// The pane has no known clone (e.g. attached to an existing sandbox).
     NoClone,
+    /// Not saved: the user chose to keep the clone, at `clone`.
+    Left { clone: String },
     /// Teardown failed; the clone is left in place.
     Failed { error: String },
+}
+
+/// What a clone the user chose to keep needs, for a message.
+pub fn left_clone(clone: &str) -> String {
+    format!(
+        "Its work was not saved to the project: it is only in the clone at {clone}. `nanosb cleanup --clone {clone}`, run in the project folder, saves it and removes the clone; nothing else does."
+    )
 }
 
 impl Teardown {
@@ -100,6 +109,7 @@ impl Teardown {
             Teardown::Kept { clone } => format!(
                 "Killed '{sandbox}'. The project is not a git repository, so the copy the sandbox worked on was kept at {clone}."
             ),
+            Teardown::Left { clone } => format!("Killed '{sandbox}'. {}", left_clone(clone)),
             Teardown::NoClone => format!(
                 "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
             ),

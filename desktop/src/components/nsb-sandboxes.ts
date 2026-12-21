@@ -13,7 +13,8 @@ import {
   sandboxesDrawerWidthGet,
   sandboxesDrawerWidthSet,
   sandboxesProjectWork,
-  sandboxesPruneStopped
+  sandboxesPruneStopped,
+  toApiError
 } from "../ipc/client";
 import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
@@ -30,7 +31,7 @@ import {
   filterRows,
   isStopped,
   runningCount,
-  type SandboxFilter, snapshotLost, snapshotted } from "../sandboxes";
+  type SandboxFilter, restartConfirm, snapshotLost, snapshotsLost, snapshotted } from "../sandboxes";
 import {
   ACTION_DOING,
   ACTION_ICON,
@@ -631,6 +632,17 @@ export class NsbSandboxes extends LitElement {
   /** Ask for confirmation when the action is destructive, else run it (`drawer`: asked for in the drawer). */
   requestAction(name: string, action: SandboxAction, drawer = false): void {
     if (this.inflight[name]) return;
+    const row = this.rows.find((r) => r.name === name);
+    if (action === "restart" || action === "stop") {
+      const ask = restartConfirm(name, row, () => {
+        this.focusAfterConfirm(name, drawer);
+        return this.track(name, action, () => sandboxAction(name, action));
+      });
+      if (ask) {
+        this.confirm = action === "restart" ? ask : { ...ask, title: `Stop ${name}?`, body: `The sandbox shuts down.${snapshotLost(row)}`, label: "Stop" };
+        return;
+      }
+    }
     if (!needsConfirm(action)) {
       void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => this.track(name, action, () => sandboxAction(name, action)));
       return;
@@ -641,7 +653,7 @@ export class NsbSandboxes extends LitElement {
     }
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
-      body: `The sandbox is stopped immediately without a graceful shutdown.${snapshotLost(this.rows.find((r) => r.name === name))}`,
+      body: `The sandbox is stopped immediately without a graceful shutdown.${snapshotLost(row)}`,
       label: ACTION_LABEL[action],
       run: () => {
         this.focusAfterConfirm(name, drawer);
@@ -678,9 +690,29 @@ export class NsbSandboxes extends LitElement {
         const at = this.visibleRows.findIndex((r) => r.name === name);
         try {
           await this.track(name, "remove", () => sandboxStopAndRemove(name));
+        } catch (err) {
+          const e = toApiError(err);
+          if (e.code !== "SaveFailed") throw err;
+          this.confirm = this.keepClone(name, drawer, e.message);
         } finally {
           this.focusAfterConfirm(name, drawer, at);
         }
+      }
+    };
+  }
+
+  /** Its project work can't be saved (`why`): go on, and leave the clone where it is? */
+  private keepClone(name: string, drawer: boolean, why: string): Confirm {
+    return {
+      title: `Could not save ${name}'s work`,
+      body: why,
+      label: "Remove, keep the clone",
+      stay: true,
+      run: async (progress) => {
+        progress?.("Removing…");
+        const at = this.visibleRows.findIndex((r) => r.name === name);
+        await this.track(name, "remove", () => sandboxStopAndRemove(name, true));
+        this.focusAfterConfirm(name, drawer, at);
       }
     };
   }
@@ -720,7 +752,7 @@ export class NsbSandboxes extends LitElement {
     const stops =
       running.length === 0
         ? ""
-        : ` ${shortList(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
+        : ` ${shortList(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.${snapshotsLost(rows)}`;
     // A pane's clone or one the sandbox's config names is committed and
     // fetched back before removal. If the core cannot tell, say so anyway
     // (the save runs whenever there is a clone).
@@ -764,7 +796,8 @@ export class NsbSandboxes extends LitElement {
     if (!c) return;
     if (c.stay) {
       if (this.confirmRun.busy !== null) return;
-      if (await runStaying(c, (s) => (this.confirmRun = s))) this.confirm = null;
+      // The run may have asked something else ({@link keepClone}).
+      if ((await runStaying(c, (s) => (this.confirmRun = s))) && this.confirm === c) this.confirm = null;
       return;
     }
     this.confirm = null;

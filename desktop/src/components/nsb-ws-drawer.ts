@@ -27,7 +27,7 @@ import { bytes, duration } from "../format";
 import { deltaParts, fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
-import { blocked, busyReason, isStopped, type Control, snapshotLost, snapshotted } from "../sandboxes";
+import { blocked, busyReason, isStopped, type Control, restartConfirm, snapshotLost, snapshotted } from "../sandboxes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
@@ -533,12 +533,7 @@ export class NsbWsDrawer extends LitElement {
     const name = pane.sandbox;
     switch (value) {
       case "restart":
-        try {
-          await sandboxAction(name, "restart");
-          notify({ tone: "info", title: `Restarting ${name}`, source: "workspace-drawer" });
-        } catch (err) {
-          notifyError(`Could not restart ${name}`, err, { source: "workspace-drawer" });
-        }
+        await this.askRestart(name);
         return;
       case "resume":
         try {
@@ -669,6 +664,14 @@ export class NsbWsDrawer extends LitElement {
     } catch (err) {
       notifyError(`Could not restart ${sandbox}`, err, { source: "workspace-drawer" });
     }
+  }
+
+  /** Restart `sandbox`; a snapshot being taken of it is lost, so that is asked first. */
+  private async askRestart(sandbox: string): Promise<void> {
+    const run = () => this.restartFor(sandbox);
+    const ask = restartConfirm(sandbox, this.row, run);
+    if (ask) this.confirm = ask;
+    else await run();
   }
 
   private restartClosed(value: string): void {
@@ -848,6 +851,7 @@ export class NsbWsDrawer extends LitElement {
                 .env=${this.env}
                 .store=${this.store}
                 .acting=${acting}
+                .row=${this.row}
                 @nsb-env-changed=${(e: CustomEvent<EnvChangedDetail>) => (this.env = e.detail)}
               ></nsb-panel-env>`
             : html`<p class="note">This sandbox's environment could not be read.</p>`
@@ -875,7 +879,7 @@ export class NsbWsDrawer extends LitElement {
     if (b.state === "restart") {
       return html`<div class="changes restart-line" role="status">
         ${barIcon("dot")}<span class="msg">${RESTART_TO_LOAD}</span>
-        <nsb-button size="sm" variant="tonal" ?disabled=${b.busy || this.applying || this.acting() !== null} title=${this.acting() ?? nothing} @click=${() => void this.restartFor(pane.sandbox)}>Restart</nsb-button>
+        <nsb-button size="sm" variant="tonal" ?disabled=${b.busy || this.applying || this.acting() !== null} title=${this.acting() ?? nothing} @click=${() => void this.askRestart(pane.sandbox)}>Restart</nsb-button>
       </div>`;
     }
     return html`<div class="changes unapplied" role="status">
@@ -893,7 +897,7 @@ export class NsbWsDrawer extends LitElement {
       .open=${ask !== null}
       @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
     >
-      ${RESTART_BODY}
+      ${RESTART_BODY}${snapshotLost(this.row)}
       <nsb-button slot="actions" data-close="later">Later</nsb-button>
       <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting() !== null} title=${this.acting() ?? nothing}>Restart now</nsb-button>
     </nsb-dialog>`;

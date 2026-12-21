@@ -337,10 +337,8 @@ pub fn destroy_with(
             }
             Err(e) => {
                 failed += 1;
-                format!(
-                    "Kill failed: {}. The pane and its clone were kept.",
-                    e.message
-                )
+                // It says what was kept.
+                format!("Kill failed: {}", e.message)
             }
         };
         rows.push(vec![label, sandbox, result]);

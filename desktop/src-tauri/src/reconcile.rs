@@ -325,7 +325,8 @@ pub fn teardown_dropped(
         let Some(clone) = saved.worktree_base.clone() else {
             continue;
         };
-        if referenced.contains(&clone) || !clone.exists() {
+        if referenced.contains(&clone) || !clone.exists() || sandbox::project::is_kept_clone(&clone)
+        {
             continue;
         }
         let mut projects = vec![saved.source_path.clone()];
@@ -416,6 +417,8 @@ pub fn reconcile_orphans(
         };
         for clone in clones {
             if ctx.referenced.contains(&clone)
+                // The user chose to keep it: only `nanosb cleanup` takes it.
+                || sandbox::project::is_kept_clone(&clone)
                 || session_references(&sessions, &clone)
                 // An unreadable age is not "old": fail safe.
                 || age_of(&clone).is_none_or(|a| a < ctx.min_age)

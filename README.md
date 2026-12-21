@@ -401,7 +401,7 @@ nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `d
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
-nanosb cleanup [--dry-run]     # Clean up stale project clones
+nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one)
 nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
@@ -507,14 +507,17 @@ overridable via the `NANOSB_*` environment variables above.
   `disk` quota recreates its writable disk. It has an ext4 journal (up to
   64 MiB of the disk), so a sandbox that is killed, or whose VM process
   crashes, starts again with a sound disk; what the guest wrote in the last
-  seconds and had not synced may be missing. `stop` syncs first (5 s at
+  seconds and had not synced may be missing, as after a power cut. A VM never
+  outlives its supervisor: if that is killed, the VM ends within a second, in
+  the same way. `stop` syncs first (5 s at
   most), `kill` tries to for a second. If the guest finds its disk damaged
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)
   and its project stay. Only a damaged disk is ever replaced, and it is kept
   as `rw-damaged.ext4` in the sandbox's folder until the sandbox runs on the
-  new one; if it does not start, the old one is put back. A snapshot or fork of a running sandbox clones
+  new one; if it does not start, the old one is put back. If that is cut short
+  the same command goes on with the kept disk. A snapshot or fork of a running sandbox clones
   the disk in one step on APFS; elsewhere its VM is suspended while the disk
   is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,
   Linux) boots from an extracted directory instead.
@@ -848,10 +851,18 @@ At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
-an existing ref), and the kill message says so. A clone whose branch the agent
-deleted, or whose work could not be fetched, is kept (the message names its
-path and why) while the other repositories of a multi-repo project are still
-saved and removed. The clone is saved only once the sandbox has stopped, so
+an existing ref), and the kill message says so. So is the HEAD of a clone whose
+branch the agent renamed or deleted, and every other branch and stash with
+commits of its own; the message names each ref. A clone whose work could not
+be saved (its project was moved, the disk is full) is kept, with its panel, and
+the message names its path and why, while the other repositories of a
+multi-repo project are still saved and removed. `/kill` tries again;
+`/kill --keep-clone` (in the desktop app *Close pane, keep the clone* and
+*Remove, keep the clone*) goes on without saving. Nothing removes such a clone
+any more but `nanosb cleanup`, which saves it first;
+`nanosb cleanup --clone <path>`, run in the project folder (or with
+`--project`), does that for one clone, also after the project was moved. The
+clone is saved only once the sandbox has stopped, so
 what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never
@@ -875,7 +886,9 @@ folder holding it. `nanosb gc` also leaves alone every clone a saved session
 or a desktop pane (`$NANOSB_HOME/desktop/workspace.json`) holds (it skips
 clone collection when that file cannot be read), and finds each clone's
 project from its `origin` only when the clone sits in that project's own
-clones folder.
+clones folder. It leaves a clone you chose to keep, and says so.
+A new sandbox never writes over a clone that is there: its own takes the next
+free name (`<id>-2`).
 
 Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
 `~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read. Clones

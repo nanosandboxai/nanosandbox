@@ -82,6 +82,36 @@ pub fn save_pane_work(ws: &Workspace, ids: &[u32], notes: &mut Vec<String>) -> R
     Ok(())
 }
 
+/// Mark `clone` as one the user chose to keep. If even that can't be written
+/// (a full disk) it goes on: what may take the clone later saves it first.
+pub fn mark_kept(clone: &Path) {
+    if let Err(e) = sandbox::project::keep_clone(clone) {
+        eprintln!(
+            "nanosb-desktop: could not mark {} as kept: {e}",
+            clone.display()
+        );
+    }
+}
+
+/// [`save_config_clones`] for a user who chose to keep the clones: nothing is
+/// saved, each is marked. Returns where they are.
+pub fn keep_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<Vec<String>, String> {
+    let clones = clones_of_sandbox(
+        scan.sandboxes_root,
+        name,
+        scan.projects,
+        scan.referenced,
+        scan.clones_dir,
+    )?;
+    Ok(clones
+        .into_iter()
+        .map(|(_, clone)| {
+            mark_kept(&clone);
+            clone.display().to_string()
+        })
+        .collect())
+}
+
 /// Where [`save_config_clones`] looks.
 pub struct CloneScan<'a> {
     pub sandboxes_root: &'a Path,
@@ -163,9 +193,12 @@ pub fn stop_and_remove(
         Err(e) => return Err(e),
     };
     save().map_err(|why| {
-        ApiError::internal(format!(
-            "{name} was stopped, but saving its project work failed: {why}. The sandbox and its clone were kept."
-        ))
+        ApiError::new(
+            ApiErrorCode::SaveFailed,
+            format!(
+                "{name} is stopped, but its project work could not be saved: {why}. The sandbox and its clone were kept. Remove it again to try once more, or remove it and keep the clone."
+            ),
+        )
     })?;
     if gone {
         return Ok(Removed::AlreadyGone);
@@ -228,7 +261,8 @@ impl RemoveOps for ProtocolOps<'_> {
 
 /// The clone directories of `projects` that sandbox `name`'s saved config
 /// mentions (as `(source, clone)`), skipping clones in `referenced` (held by
-/// a pane). The lookup the orphan scan uses, for one sandbox.
+/// a pane) and those the user chose to keep. The lookup the orphan scan uses,
+/// for one sandbox.
 pub fn clones_of_sandbox(
     sandboxes_root: &Path,
     name: &str,
@@ -249,7 +283,8 @@ pub fn clones_of_sandbox(
         let Ok(clones) = sandbox::project::clones_in(&clones_dir(&source)) else {
             continue;
         };
-        for clone in clones.into_iter().filter(|c| !referenced.contains(c)) {
+        let open = |c: &PathBuf| !referenced.contains(c) && !sandbox::project::is_kept_clone(c);
+        for clone in clones.into_iter().filter(open) {
             if crate::reconcile::mentions(&text, &clone) {
                 out.push((source.clone(), clone));
             }

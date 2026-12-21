@@ -24,8 +24,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (ipc.hold) await ipc.hold;
       if (`${name}:${action}` === ipc.fail) throw { code: "Conflict", message: `invalid_state: sandbox '${name}' is busy` };
     },
-    sandboxStopAndRemove: async (name: string) => {
-      ipc.actions.push([name, "stop-and-remove"]);
+    sandboxStopAndRemove: async (name: string, keepClones = false) => {
+      ipc.actions.push([name, keepClones ? "remove-keeping-clones" : "stop-and-remove"]);
+      if (`${name}:save` === ipc.fail && !keepClones) throw { code: "SaveFailed", message: `${name} is stopped, but its project work could not be saved: disk full.` };
       if (`${name}:stop-and-remove` === ipc.fail) throw { code: "Conflict", message: `${name} is still stopping, so it was not removed. Try again in a moment.` };
     },
     // The core's answer: only `web` has a clone to save.
@@ -499,6 +500,24 @@ describe("nsb-sandboxes", () => {
     expect(confirmDialog(el2)?.textContent).toContain("It is removed with its state. This cannot be undone.");
     expect([...(confirmDialog(el2)?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toContain("Remove");
     el2.remove();
+  });
+
+  it("remove_offers_to_keep_a_clone_it_cannot_save", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "web:save";
+    const el = await mount([row("web", "running")]);
+    const go = () => confirmDialog(el)?.querySelector<HTMLElement>('nsb-button[solid]')?.click();
+    el.requestAction("web", "remove");
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove web?"));
+    go();
+    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Could not save web's work"));
+    await el.updateComplete;
+    expect([confirmDialog(el)?.open, confirmDialog(el)?.textContent?.includes("disk full")]).toEqual([true, true]);
+    go();
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["web", "stop-and-remove"], ["web", "remove-keeping-clones"]]));
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    ipc.fail = "";
+    el.remove();
   });
 
   it("width_drag_is_saved", async () => {

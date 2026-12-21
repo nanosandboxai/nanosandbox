@@ -2,6 +2,8 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import { snapshotLost } from "../sandboxes";
 import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_TITLE, recreateBody } from "../env-vars";
 import { NO_PICKS } from "../entry-picks";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
@@ -47,6 +49,7 @@ export class NsbPanelEnv extends LitElement {
     store: {},
     acting: { attribute: false },
     picks: { state: true },
+    row: { attribute: false },
     askingRecreate: { state: true }
   };
 
@@ -56,6 +59,8 @@ export class NsbPanelEnv extends LitElement {
   store = "encrypted secret store";
   /** Why the sandbox can't be recreated now (the app acts on it), if it can't. */
   acting: string | null = null;
+  /** The sandbox's row, once listed. */
+  row: SandboxRow | null = null;
   /** The picks shown: the sandbox's, or a change still being saved. */
   picks: EntryPicks = { picked: [], excluded: [] };
   askingRecreate = false;
@@ -205,7 +210,7 @@ export class NsbPanelEnv extends LitElement {
         @nsb-env-file-clear=${() => void this.onFileClear()}
       ></nsb-entry-picker>
       <nsb-dialog class="recreate" heading=${RECREATE_TITLE} .open=${this.askingRecreate} @close=${(e: CustomEvent<{ value: string }>) => void this.recreateClosed(e.detail.value)}>
-        ${recreateBody(env.recreate_keeps, true)}
+        ${recreateBody(env.recreate_keeps, true)}${snapshotLost(this.row)}
         <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="confirm" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Apply and recreate</nsb-button>
       </nsb-dialog>`;

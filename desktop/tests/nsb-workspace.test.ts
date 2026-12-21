@@ -6,6 +6,7 @@ import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
 import wsUploadRs from "../src-tauri/src/commands/ws_upload.rs?raw";
 
 const ipc = vi.hoisted(() => ({
+unsaved: null as string | null,
   calls: [] as string[],
   outcome: { kind: "Workspace" } as CommandOutcome,
   confirmed: { kind: "Message", text: "done" } as CommandOutcome,
@@ -51,8 +52,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneFocus: record("paneFocus"),
     paneZoom: record("paneZoom"),
     paneHide: record("paneHide"),
-    paneKill: async (id: number) => {
-      ipc.calls.push(`paneKill(${id})`);
+    paneKill: async (id: number, keepClone = false) => {
+      ipc.calls.push(keepClone ? `paneKill(${id}, keep)` : `paneKill(${id})`);
+      if (keepClone) return { teardown: { kind: "Left", clone: "/c/web" }, message: "" };
+      if (ipc.unsaved !== null) throw { code: "SaveFailed", message: ipc.unsaved };
       return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` };
     },
     commandRun: async (input: string) => {
@@ -332,6 +335,32 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
+  it("offers_to_keep_the_clone_when_its_work_cannot_be_saved", async () => {
+    ipc.calls = [];
+    ipc.unsaved = "sb-1 is stopped, but its project work could not be saved: disk full. Its clone (/c/web) was kept.";
+    const el = await mount(snap(2));
+    const confirm = async () => {
+      await el.updateComplete;
+      killDialog(el)?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    };
+    key({ key: "K", metaKey: true, shiftKey: true });
+    await confirm();
+    await vi.waitFor(() => expect(killDialog(el)?.heading).toBe("Close claude without saving its work?"));
+    expect(killDialog(el)?.open).toBe(true);
+    expect(killDialog(el)?.textContent).toContain("disk full. Its clone (/c/web) was kept.");
+    expect(killDialog(el)?.querySelector('[data-close="confirm"]')?.textContent?.trim()).toBe("Close pane, keep the clone");
+    await confirm();
+    await vi.waitFor(() => expect(ipc.calls).toEqual(["paneKill(1)", "paneKill(1, keep)"]));
+    await vi.waitFor(() => expect(noticeStore.items[0]?.detail).toContain("nanosb cleanup --clone /c/web"));
+    // `/kill --keep-clone` asks that at once.
+    ipc.outcome = { kind: "ConfirmKill", pane_id: 2, label: "codex", keep_clone: true };
+    await el.run("/kill 2 --keep-clone");
+    await el.updateComplete;
+    expect(killDialog(el)?.heading).toBe("Close codex without saving its work?");
+    ipc.unsaved = null;
+    el.remove();
+  });
+
   // The palette runs slash commands through `run` (the Workspace has no command line).
   it("runs_palette_commands_and_acts_on_the_outcome", async () => {
     ipc.calls = [];
@@ -348,7 +377,7 @@ describe("nsb-workspace", () => {
     expect(text(el)).toContain("Available commands:");
     await run("/exec ls", { kind: "Unsupported", reason: "type the command in the pane's terminal instead" });
     expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Not available in the desktop app", detail: "type the command in the pane's terminal instead" });
-    await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex" });
+    await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex", keep_clone: false });
     expect([killDialog(el)?.open, killDialog(el)?.heading]).toEqual([true, "Kill codex?"]);
     await run("hello", { kind: "Input", pane_id: 2, text: "hello" });
     expect(fake.sent).toEqual(["hello"]);

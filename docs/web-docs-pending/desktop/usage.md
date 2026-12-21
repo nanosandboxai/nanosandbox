@@ -83,8 +83,13 @@ project clone: the agent's work is committed and fetched back into your
 project as `refs/nanosb/<id>`, then the clone is removed. If the agent left
 the clone on another branch or a detached HEAD with new commits, those are
 saved too, as `refs/nanosb/<id>-moved-<n>`, and the kill message says so (a
-recreate, a remove and the launch clean-up show it as a notification); a
-clone whose branch the agent deleted is kept, and the message says where.
+recreate, a remove and the launch clean-up show it as a notification). So is
+the work of a branch the agent renamed or deleted, and other branches and
+stashes with commits of their own. If the work can't be saved (the project was
+moved, the disk is full) the pane and its clone stay, and the app asks whether
+to **Close pane, keep the clone**, which shows where the clone is; **Remove**
+asks the same. Such a clone stays until you run
+`nanosb cleanup --clone <path>` in the project folder, which saves it first.
 **Closing** the app does neither — sandboxes keep running and their panes come
 back on the next launch.
 

@@ -10,7 +10,7 @@ export type PaletteItem = { group: PaletteGroup,
  */
 insert: string, 
 /**
- * Command pattern (`/kill [n|name]`) or argument (`claude-a3f9c1`).
+ * Command pattern (`/close [n|name]`) or argument (`claude-a3f9c1`).
  */
 label: string, detail: string, 
 /**

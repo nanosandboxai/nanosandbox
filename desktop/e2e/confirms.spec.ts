@@ -99,6 +99,26 @@ test("workspace_kill_confirms_in_the_kit_dialog", async ({ page }) => {
   await expect(toast).toContainText("claude-a3f9c1");
 });
 
+test("a_kill_that_cannot_save_offers_to_keep_the_clone", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.evaluate(() => (window.__NSB_UNSAVED__ = "the project repo cannot be opened. Its pane and its clone (/c/5f1c/a3f9c1e0) were kept."));
+  const ws = page.locator("nsb-workspace");
+  const panes = ws.locator("nsb-pane");
+  await expect(panes.first()).toBeVisible();
+  const before = await panes.count();
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Kill" }).click();
+  await ws.locator("nsb-dialog.confirm").getByRole("button", { name: "Kill" }).click();
+  const keep = confirm(page, ws, "Close claude without saving its work?");
+  await expect(keep.dialog).toBeVisible();
+  await expect(keep.host).toContainText("/c/5f1c/a3f9c1e0");
+  await expect(panes).toHaveCount(before);
+  await keep.host.getByRole("button", { name: "Close pane, keep the clone" }).click();
+  await expect(keep.dialog).toBeHidden();
+  await expect(panes).toHaveCount(before - 1);
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("nanosb cleanup --clone /c/5f1c/a3f9c1e0");
+});
+
 // The user's case: Start pressed on a stopped row; the core's Restart answers
 // only once the sandbox runs, so while it boots the row reads Starting with
 // the action still in flight. The state decides, not the click: Open terminal

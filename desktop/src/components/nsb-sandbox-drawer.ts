@@ -7,7 +7,7 @@ import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
 import { modHeld } from "../keymap";
-import { blocked, busyReason, snapshotted } from "../sandboxes";
+import { blocked, busyReason, snapshotLost, snapshotted } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import { recreateBody } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
@@ -521,7 +521,7 @@ export class NsbSandboxDrawer extends LitElement {
     if (this.row?.name !== name) return;
     requestConfirm(this, {
       title: `Recreate ${name}?`,
-      body: recreateBody(keeps),
+      body: `${recreateBody(keeps)}${snapshotLost(this.row)}`,
       label: "Recreate",
       stay: true,
       run: async () => {

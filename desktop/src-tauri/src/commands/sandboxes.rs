@@ -461,7 +461,7 @@ pub(crate) fn run_action(
         }
         // Never a bare `remove`: a sandbox that is not stopped is stopped
         // and waited for first, and its project work saved (crate::remove).
-        SandboxAction::Remove => remove_sandbox(app, &client, name)?,
+        SandboxAction::Remove => remove_sandbox(app, &client, name, false)?,
     }
     app.state::<Watchers>().nudge();
     Ok(())
@@ -695,10 +695,12 @@ pub(crate) fn remove_sandbox(
     app: &AppHandle,
     client: &SandboxClient,
     name: &str,
+    keep_clones: bool,
 ) -> Result<(), ApiError> {
     use crate::commands::workspace::Workspace;
     use crate::remove::{
-        save_config_clones, save_pane_work, stop_and_remove, CloneScan, ProtocolOps, STOP_WAIT,
+        keep_config_clones, save_config_clones, save_pane_work, stop_and_remove, CloneScan,
+        ProtocolOps, STOP_WAIT,
     };
     let ws = app.state::<Workspace>();
     let pane_ids: Vec<u32> = ws
@@ -717,7 +719,20 @@ pub(crate) fn remove_sandbox(
     // notice per remove.
     let mut notes = Vec::new();
     let mut save = || -> Result<(), String> {
-        save_pane_work(&ws, &pane_ids, &mut notes)?;
+        let keep = |clones: Vec<String>, notes: &mut Vec<String>| {
+            notes.extend(clones.iter().map(|c| {
+                let left = crate::agents::left_clone(c);
+                left.trim_end_matches('.').to_string()
+            }));
+        };
+        if keep_clones {
+            keep(
+                ws.keep_clones(&pane_ids).map_err(|e| e.message)?,
+                &mut notes,
+            );
+        } else {
+            save_pane_work(&ws, &pane_ids, &mut notes)?;
+        }
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
         let referenced = ws.referenced_clones();
@@ -733,7 +748,11 @@ pub(crate) fn remove_sandbox(
                 clones_dir: &clones_dir,
                 sessions: &crate::reconcile::tui_session_clones,
             };
-            save_config_clones(&scan, name, &mut notes)?;
+            if keep_clones {
+                keep(keep_config_clones(&scan, name)?, &mut notes);
+            } else {
+                save_config_clones(&scan, name, &mut notes)?;
+            }
         }
         Ok(())
     };
@@ -835,11 +854,17 @@ fn has_project_work(
 }
 
 /// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].
+/// `keep_clones`: its project work could not be saved (`SaveFailed`), and the
+/// user chose to go on and keep the clones.
 #[tauri::command]
-pub async fn sandbox_stop_and_remove(app: AppHandle, name: String) -> Result<(), ApiError> {
+pub async fn sandbox_stop_and_remove(
+    app: AppHandle,
+    name: String,
+    keep_clones: bool,
+) -> Result<(), ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
-        remove_sandbox(&app, &client, &name)?;
+        remove_sandbox(&app, &client, &name, keep_clones)?;
         app.state::<Watchers>().nudge();
         Ok(())
     })
@@ -858,7 +883,7 @@ pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiE
         // As the page shows them: not one being removed or started already.
         let rows = rows_from_infos(&client.list(true)?);
         let names = prune_candidates(&app.state::<Watchers>().overlay(&rows));
-        let report = prune_with(names, |n| remove_sandbox(&app, &client, n));
+        let report = prune_with(names, |n| remove_sandbox(&app, &client, n, false));
         app.state::<Watchers>().nudge();
         Ok(report)
     })

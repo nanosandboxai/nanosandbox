@@ -14,6 +14,9 @@ pub enum ApiErrorCode {
     RuntimeIncompatible,
     NotFound,
     Conflict,
+    /// The sandbox is stopped, but its project work could not be saved, so
+    /// nothing was removed. The app offers to go on and keep the clone.
+    SaveFailed,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
     Internal,

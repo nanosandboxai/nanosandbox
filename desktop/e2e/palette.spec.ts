@@ -12,7 +12,7 @@ test("slash_k_lists_kill", async ({ page }) => {
   await expect(palette).toBeVisible();
   await palette.getByRole("textbox").fill("/k");
   const options = palette.getByRole("option");
-  await expect(options.first()).toContainText("/kill [n|name]");
+  await expect(options.first()).toContainText("/kill [n|name] [--keep-clone]");
   await expect(options.first()).toContainText("Kill sandbox & remove panel");
   await expect(palette).toContainText("Arguments for /kill");
   await expect(palette.getByRole("option", { name: /claude · a3f9c1/ })).toContainText("panel 0 · running");

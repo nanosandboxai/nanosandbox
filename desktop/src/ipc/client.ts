@@ -70,6 +70,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "RuntimeIncompatible",
   "NotFound",
   "Conflict",
+  "SaveFailed",
   "Unsupported",
   "Internal"
 ];
@@ -218,8 +219,8 @@ export function sandboxAction(name: string, action: SandboxAction): Promise<void
  * for (refused with "still stopping" after a bounded wait), its project work
  * is saved to its branch, then it is removed (bulk delete).
  */
-export function sandboxStopAndRemove(name: string): Promise<void> {
-  return call<void>("sandbox_stop_and_remove", { name });
+export function sandboxStopAndRemove(name: string, keepClones = false): Promise<void> {
+  return call<void>("sandbox_stop_and_remove", { name, keepClones });
 }
 
 /** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
@@ -421,8 +422,8 @@ export function paneRetry(id: number): Promise<void> {
   return call<void>("pane_retry", { id });
 }
 
-export function paneKill(id: number): Promise<PaneKilled> {
-  return call<PaneKilled>("pane_kill", { id });
+export function paneKill(id: number, keepClone = false): Promise<PaneKilled> {
+  return call<PaneKilled>("pane_kill", { id, keepClone });
 }
 
 export function commandRun(input: string): Promise<CommandOutcome> {

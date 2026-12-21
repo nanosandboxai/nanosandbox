@@ -4592,7 +4592,10 @@ mod tests {
         let (_tmp, repo, mut pm, clone) = worked_clone("same0001");
         keep_clone(&clone).unwrap();
         assert!(is_kept_clone(&clone));
-        assert_eq!(clones_in(clone.parent().unwrap()).unwrap(), [clone.clone()]);
+        assert_eq!(
+            clones_in(clone.parent().unwrap()).unwrap(),
+            std::slice::from_ref(&clone)
+        );
 
         let mut other = ProjectMount::detect(&repo).unwrap();
         let second = other.setup("same0001", &BranchStrategy::Auto).unwrap();

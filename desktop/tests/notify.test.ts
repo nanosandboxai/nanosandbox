@@ -469,6 +469,8 @@ const RAW_MESSAGE_ALLOWED: Record<string, string> = {
   "nsb-new-agent.ts|e.message : `Preview": "a Conflict here is the app's own sentence (Can't be expressed as a single /add line)",
   "nsb-new-agent.ts|e.code === \"Conflict\" ? e.message": "project_status's Conflict is the Project field's own message (home folder, a sandbox's clone, unreadable), shown under the field",
   "nsb-workspace.ts|notifyText(res.message": "the kill teardown report is the core's human text, not an error code",
+  "nsb-workspace.ts|this.confirmKill = { id, label, unsaved: e.message }": "SaveFailed is the core's own sentence: why the work was not saved and where the clone is",
+  "nsb-sandboxes.ts|this.keepClone(name, drawer, e.message)": "as above, for Remove",
   "nsb-workspace.ts|notifyText(o.message": "an Invalid command's message is the shared parser's human text (usage), not an error code"
 };
 

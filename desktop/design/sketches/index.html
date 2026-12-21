@@ -465,6 +465,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="sb-dr-run">2c′ · Drawer: running</button>
   <button data-s="sb-dr-menu">2c″ · Drawer: ••• menu</button>
   <button data-s="sb-dr-states">2c‴ · Drawer: header and log states</button>
+  <button data-s="save-failed">2c⁗ · Work that can't be saved</button>
   <button data-s="new">3 · New sandbox</button>
   <button data-s="new-res">3e · New sandbox: resources, credentials</button>
   <button data-s="new-invalid">3b · Invalid field</button>
@@ -1244,6 +1245,19 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 <!-- 3 NEW AGENT -->
+<section class="screen" id="save-failed" data-note="2c⁗ · The project work of a sandbox that was killed or removed can't be saved (its project was moved, the disk is full). The core answers SaveFailed; the confirm that asked for the Kill or Remove is followed by this one (the kit danger dialog, Cancel focused): the core's sentence, with why and the clone's path. Kill (pane, palette, ⌘⇧K; also /kill --keep-clone): “Close claude without saving its work?”, Close pane, keep the clone. Remove (table, drawer): “Could not save claude-a3f9c1's work”, Remove, keep the clone. Cancel keeps the pane or the sandbox, and Kill or Remove tries to save again.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"></div></div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Close claude without saving its work?</h3></header>
+    <div class="bd">claude-a3f9c1 is stopped, but its project work could not be saved: web: the clone was kept at ~/.nanosandbox/clones/5f1c/a3f9c1e0 because the project repo cannot be opened. Its pane and its clone were kept. Kill it again to try once more, or close the pane and keep the clone.</div>
+    <footer><span class="btn">Cancel</span><span class="btn dsolid">Close pane, keep the clone</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <section class="screen" id="new" data-note="“New sandbox” = /add with a form, in titled groups from top to bottom: Agent (the cards, Model) · Project (the folder with Choose folder, Project as, Branch) · Run (Mode, the Prompt in Headless, an optional Name, Permissions) · Resources (vCPUs, Memory, Timeout) · Credentials · Secrets &amp; variables. The groups scroll inside the sheet; the /add line, the error box and the buttons stay in view. Name: blank = automatic (“automatic (claude-…)”), a name in use says so under it. Branch placeholder: “new branch, named automatically”. Mode → Headless says under it: it needs a provider key (no sign-in) and its output shows in the pane as a read-only log. Permissions are plain words with one line of help for the one picked: Ask first · Accept edits · Allow everything; in Headless the select is off, shows Allow everything (no --permissions is sent; the Interactive choice comes back with Interactive) and says “Headless runs always allow everything: no one is there to answer.” Resources start as one line (“2 vCPU · 4 GB · no timeout”) with Edit; they open by themselves when a value is invalid, has a note, or differs from the defaults (3e). Each of vCPUs, Memory and Timeout has its own label; Timeout is a number with a unit (seconds / minutes / hours; blank = No timeout; the request sends seconds; another unit keeps the same time when it converts exactly, else the number). Once open, Resources stay open for this sheet. Credentials: what the core resolved for the agent, its model and the mode: each key found and where from (“Uses ANTHROPIC_API_KEY saved in the app (Settings → Provider keys)”, “from this computer's environment”, “from your login shell”, “from this sandbox's variables or env file”); “Checking…” right after the agent, model or mode changes (Create waits); “This agent needs no provider key with this model.”; an unreadable secret store says so, or “No key set. You sign in, or set a key, inside the terminal.” for an agent that signs in, or, when Create would refuse (headless, or an agent with no sign-in), an error box “Needs one of: …” with Open Provider keys at its right end, on the message's line and centred on it (the message wraps beside it; Create stays off with Create's own words). Secrets &amp; variables: the sandbox picker (3c): Secrets, Environment, the Env file row. The sheet has no field for --use-env names; a request prefilled with them (the palette's /add --use-env, Retry of a failed create) keeps them: they show in the /add line, and a name the app can't find blocks Create with a plain line above the buttons. Project as (shown once a project is set): Git repo = an isolated clone on its own branch; Folder = the folder itself (no clone, no branch; Branch hidden; help “The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.”); Git repo is disabled with the tooltip “Not a git repository” for a folder that is not one. Folder has no /add line: the command line shows that note instead. The exact /add command line is shown so CLI and GUI stay teachable from each other; what it has no flag for (vCPUs, memory, picks) is named under it, and Copy still works. Project setup: once a project is chosen, the Skills, MCP servers and Secrets &amp; variables groups start ticked as the last sandbox of that project had them (saved when it was created and on every Apply, kept after Kill), with a line under Project saying so; a project with no earlier sandbox starts from the store defaults.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
@@ -1827,7 +1841,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <div class="scrim"><div class="palette">
     <div class="q"><span class="caret">›</span>/k<span class="cursor"></span></div>
     <div class="grp"><div class="gl">Commands</div>
-      <div class="it on"><code>/kill [n|name]</code><span class="d">Kill sandbox &amp; remove panel</span><span class="k kbd">↵</span></div>
+      <div class="it on"><code>/kill [n|name] [--keep-clone]</code><span class="d">Kill sandbox &amp; remove panel</span><span class="k kbd">↵</span></div>
       <div class="it"><code>/keys</code><span class="d">Show key bindings</span></div>
     </div>
     <div class="grp"><div class="gl">Arguments for /kill</div>

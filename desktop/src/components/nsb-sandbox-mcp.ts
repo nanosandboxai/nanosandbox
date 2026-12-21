@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { restartConfirm, snapshotLost } from "../sandboxes";
+import { requestConfirm } from "./confirm-dialog";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
@@ -336,6 +338,14 @@ export class NsbSandboxMcp extends LitElement {
     }
   }
 
+  /** The bar's Restart; a snapshot being taken is lost, so that is asked first. */
+  private askRestart(): void {
+    const sandbox = this.sandbox;
+    const ask = restartConfirm(sandbox, { state: this.status }, () => this.restart(sandbox));
+    if (ask) requestConfirm(this, ask);
+    else void this.restart(sandbox);
+  }
+
   private restartClosed(value: string): void {
     const asking = this.asking;
     this.asking = null;
@@ -374,7 +384,7 @@ export class NsbSandboxMcp extends LitElement {
         .open=${this.asking !== null}
         @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.restartClosed(e.detail.value)}
       >
-        ${RESTART_BODY}
+        ${RESTART_BODY}${snapshotLost({ state: this.status })}
         <nsb-button slot="actions" data-close="later">Later</nsb-button>
         <nsb-button slot="actions" variant="filled" data-close="restart" ?disabled=${this.acting !== null} title=${this.acting ?? nothing}>Restart now</nsb-button>
       </nsb-dialog>`;
@@ -428,7 +438,7 @@ export class NsbSandboxMcp extends LitElement {
     return html`${view.restart_pending
         ? html`<div class="bar restart-line" role="status">
             ${barIcon("dot")}<span>${RESTART_TO_LOAD}</span>
-            <nsb-button size="sm" variant="tonal" ?disabled=${this.busy || this.acting !== null} title=${this.acting ?? nothing} @click=${() => void this.restart()}>Restart</nsb-button>
+            <nsb-button size="sm" variant="tonal" ?disabled=${this.busy || this.acting !== null} title=${this.acting ?? nothing} @click=${() => this.askRestart()}>Restart</nsb-button>
           </div>`
         : nothing}
       ${bar.show && view.supported

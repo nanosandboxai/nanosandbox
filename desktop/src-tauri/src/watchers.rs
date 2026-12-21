@@ -176,12 +176,23 @@ impl State {
             .collect()
     }
 
+    /// Whether a snapshot of a listed sandbox is being taken, whoever asked.
+    fn shows_snapshot(&self) -> bool {
+        self.listed.iter().any(|r| {
+            matches!(
+                r.state,
+                SandboxRowState::Snapshotting | SandboxRowState::Held
+            )
+        })
+    }
+
     fn interval(&self) -> Duration {
         let usual = poll_interval(self.sandboxes_visible, self.focused);
         if self.activities.awaited(Instant::now()) {
             usual.min(BUSY_INTERVAL)
-        } else if self.activities.snapshotting() {
-            // It can take minutes; whether its VM is on hold shows soon.
+        } else if self.activities.snapshotting() || self.shows_snapshot() {
+            // It can take minutes; whether its VM is on hold shows soon, on
+            // any page: a held pane takes no input.
             usual.min(FAST_INTERVAL)
         } else {
             usual
@@ -286,8 +297,7 @@ impl Watchers {
 
     /// The current interval (what the thread will wait next).
     pub fn interval(&self) -> Duration {
-        let s = self.lock();
-        poll_interval(s.sandboxes_visible, s.focused)
+        self.lock().interval()
     }
 
     /// Replace the metrics subscription set; names dropped stop being sampled.
@@ -875,6 +885,20 @@ mod tests {
             serde_json::from_str(r#"{"name":"a","state":"running","image":"i","labels":{}}"#)
                 .unwrap();
         assert_eq!(row_from_info(&old).state, SandboxRowState::Running);
+    }
+
+    /// A snapshot nobody asked this app for (the CLI's) is followed as
+    /// closely, on whatever page: a held sandbox takes no input.
+    #[test]
+    fn a_held_row_is_followed_closely_on_any_page() {
+        let w = Watchers::default();
+        w.set_visibility(false, true);
+        let mut listed = rows(&[("a", SandboxState::Running)]);
+        w.set_baseline(listed.clone(), w.begin_list());
+        assert!(w.interval() > FAST_INTERVAL);
+        listed[0].state = SandboxRowState::Held;
+        w.set_baseline(listed, w.begin_list());
+        assert_eq!(w.interval(), FAST_INTERVAL);
     }
 
     /// An action shows at once, without a list; lists come faster until its
