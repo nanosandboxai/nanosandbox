@@ -367,13 +367,19 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             let public = PathBuf::from(public);
             let raw = exec_proxy::raw_path(&public);
             match c.start_exec_proxy(&public, &raw) {
-                Ok(p) => {
+                Ok(Some(p)) => {
                     boot_config.vsock_socket = Some(raw.to_string_lossy().into_owned());
                     Some(p)
                 }
+                Ok(None) => None,
                 Err(e) => {
-                    warn!("exec channel will not be recorded: {e}");
-                    None
+                    // A layer that is on and cannot run refuses the start.
+                    error!("Failed to start activity monitoring: {e:#}");
+                    if let Some(c) = capture.take() {
+                        c.abort();
+                    }
+                    write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+                    std::process::exit(1);
                 }
             }
         }

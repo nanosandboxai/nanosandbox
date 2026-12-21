@@ -337,7 +337,10 @@ impl Capture {
     ) -> Result<(), StartError> {
         let handle = self.handle.clone();
         if on(MonitorSource::Console) {
-            self.console = Some(start_console(&self.dir, handle.clone())?);
+            self.console = Some(
+                start_console(&self.dir, handle.clone())
+                    .map_err(|e| unavailable(MonitorSource::Console, format!("{e:#}")))?,
+            );
         }
         if !on(MonitorSource::Net) {
         } else if !config.network.enabled {
@@ -396,12 +399,20 @@ impl Capture {
         &mut self,
         public: &Path,
         raw: &Path,
-    ) -> std::io::Result<super::exec_proxy::ExecProxy> {
+    ) -> Result<Option<super::exec_proxy::ExecProxy>, StartError> {
         // `exec` off: no exec.* events. `pty` still needs the decoder (terminal
         // output belongs to exec sessions), so the tap runs with exec events
         // muted. Both off: the proxy forwards without a tap.
         if !self.exec_layer && !self.pty {
-            return super::exec_proxy::ExecProxy::start(public, raw, None);
+            // Neither layer is on, so nothing is promised: a proxy that cannot
+            // start only means the exec channel is not forwarded for recording.
+            return match super::exec_proxy::ExecProxy::start(public, raw, None) {
+                Ok(p) => Ok(Some(p)),
+                Err(e) => {
+                    warn!("exec channel proxy did not start: {e}");
+                    Ok(None)
+                }
+            };
         }
         let (tap, thread) = super::exec_tap::start(
             self.handle.clone(),
@@ -414,13 +425,20 @@ impl Capture {
                     started(&self.handle, "exec");
                 }
                 self.exec = Some((tap, thread));
-                Ok(proxy)
+                Ok(Some(proxy))
             }
             Err(e) => {
-                missing(&self.handle, "exec", "exec proxy failed to start");
                 drop(tap);
                 let _ = thread.join();
-                Err(e)
+                let layer = if self.exec_layer {
+                    MonitorSource::Exec
+                } else {
+                    MonitorSource::Pty
+                };
+                Err(unavailable(
+                    layer,
+                    format!("exec proxy failed to start: {e}"),
+                ))
             }
         }
     }
@@ -428,6 +446,11 @@ impl Capture {
     /// The redactor seeded for this sandbox; shared with the raw-log writers.
     pub fn redactor(&self) -> Arc<Redactor> {
         self.handle.redactor().clone()
+    }
+
+    /// Stops everything after a failed start; records no workload exit.
+    pub fn abort(self) {
+        self.shutdown(None);
     }
 
     pub fn console(&self) -> Option<ConsoleTap> {
@@ -1720,7 +1743,7 @@ mod tests {
                 s.write_all(f.as_bytes()).unwrap();
             }
         });
-        let proxy = c.start_exec_proxy(&public, &raw).unwrap();
+        let proxy = c.start_exec_proxy(&public, &raw).unwrap().unwrap();
         let mut client = UnixStream::connect(&public).unwrap();
         let req = br#"{"command":"curl","args":["https://example.com"]}"#;
         client.write_all(&(req.len() as u32).to_le_bytes()).unwrap();
@@ -1868,6 +1891,76 @@ mod tests {
              (libkrunfw.activity-ebpf missing); update the runtime; \
              turn it off with monitor.layers.proc: false"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_proxy_failure_refuses_when_exec_or_pty_is_on() {
+        for (exec, pty, layer) in [
+            (true, false, MonitorSource::Exec),
+            (false, true, MonitorSource::Pty),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let config = with_layers(|l| {
+                l.exec = Some(exec);
+                l.pty = Some(pty);
+            });
+            let mut c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+                .unwrap()
+                .unwrap();
+            let bad = d.path().join("missing-dir/exec.sock");
+            let err = match c.start_exec_proxy(&bad, &d.path().join("raw.sock")) {
+                Ok(_) => panic!("must refuse"),
+                Err(e) => e,
+            };
+            assert!(
+                matches!(&err, StartError::LayerUnavailable { layer: l, .. } if *l == layer),
+                "{err}"
+            );
+            c.abort();
+        }
+        // Both off: nothing is promised, the start goes on without a proxy.
+        let d = tempfile::tempdir().unwrap();
+        let config = with_layers(|l| {
+            l.exec = Some(false);
+            l.pty = Some(false);
+        });
+        let mut c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+            .unwrap()
+            .unwrap();
+        let bad = d.path().join("missing-dir/exec.sock");
+        assert!(c
+            .start_exec_proxy(&bad, &d.path().join("raw.sock"))
+            .unwrap()
+            .is_none());
+        c.abort();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn console_start_failure_is_reported_as_the_console_layer() {
+        let d = tempfile::tempdir().unwrap();
+        let config = with_layers(|_| {});
+        // The log directory is a file, so the console log cannot be opened.
+        let mut c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+            .unwrap()
+            .unwrap();
+        c.dir = d.path().join("not-a-dir");
+        std::fs::write(&c.dir, b"x").unwrap();
+        let err = c
+            .start_collectors(d.path(), &config, &|s| s == MonitorSource::Console)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StartError::LayerUnavailable {
+                    layer: MonitorSource::Console,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        c.abort();
     }
 
     #[test]
