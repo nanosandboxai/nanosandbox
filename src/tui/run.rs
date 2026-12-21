@@ -3327,6 +3327,9 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
         Command::Logs { count } => {
             handle_logs(app, count);
         }
+        Command::Activity { count } => {
+            handle_activity(app, count);
+        }
         Command::Stop { target } => {
             let idx = match app.resolve_panel_target(target.as_deref()) {
                 Some(i) => i,
@@ -3875,6 +3878,26 @@ fn handle_logs(app: &mut App, count: Option<usize>) {
         }
         Err(e) => app.set_status_message(format!("Failed to read logs: {}", e)),
     }
+}
+
+/// Show the focused sandbox's recorded activity and findings (read from the
+/// sandbox directory, so a stopped sandbox works too).
+fn handle_activity(app: &mut App, count: Option<usize>) {
+    let Some(name) = app
+        .panels
+        .get(app.focused_panel)
+        .and_then(|p| p.supervisor_name())
+        .map(str::to_string)
+    else {
+        app.set_status_message("No supervised sandbox for this panel.");
+        return;
+    };
+    let text = crate::supervisor::activity::activity_summary(
+        &nanosb_host::supervisor::sandboxes_root().join(&name),
+        &nanosb_host::supervisor::nanosb_home().join("monitor"),
+        count.unwrap_or(20),
+    );
+    push_panel_message(app, text);
 }
 
 /// Copy focused panel content to the system clipboard.

@@ -496,6 +496,9 @@ Every source reports health into the log:
   `activity_host`, Rust client `activity` / `activity_follow`): additive verbs `Activity` (range read) and `ActivityStream`
   (tail) in `crates/protocol`, so the node agent and SDKs can ship the log.
   Documented in `docs/protocol/protocol.md`.
+- **TUI** (implemented 2026-12-21): `/activity [n]` shows the focused
+  sandbox's last n events (sanitised) and the detector's findings against
+  the agent's baseline. A live findings badge in the sidebar is not built yet.
 
 ## 8. Secret and sensitive-data filtering (hard requirement)
 

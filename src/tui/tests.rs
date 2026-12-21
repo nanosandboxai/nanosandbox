@@ -1400,6 +1400,37 @@ async fn handler_logs_no_supervisor_reports() {
 }
 
 #[tokio::test]
+async fn handler_activity_no_supervisor_reports() {
+    let mut app = App::new();
+    app.panels.push(AgentPanel::new("claude"));
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Activity { count: Some(5) }, &tx).await;
+    assert!(
+        app.status_message.is_some(),
+        "/activity should report with no sandbox"
+    );
+}
+
+#[test]
+fn parse_activity_command() {
+    assert_eq!(
+        commands::parse_command("/activity"),
+        Some(Command::Activity { count: None })
+    );
+    assert_eq!(
+        commands::parse_command("/activity 7"),
+        Some(Command::Activity { count: Some(7) })
+    );
+    for bad in ["/activity x", "/activity 0"] {
+        assert!(
+            matches!(commands::parse_command_verbose(bad), ParseResult::Err(_)),
+            "{bad}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn handler_exec_no_channel_reports() {
     let mut app = App::new();
     app.panels.push(AgentPanel::new("claude"));
