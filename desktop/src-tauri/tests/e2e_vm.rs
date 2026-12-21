@@ -277,10 +277,10 @@ fn a_rows_state_follows_the_sandbox() {
     let watchers = Watchers::default();
     // One list, as the watcher takes it: what the runtime says, what the row shows.
     let list = || {
-        let generation = watchers.generation();
+        let start = watchers.begin_list();
         let raw = rows_from_infos(&client.list(true).expect("list"));
         let real = raw.iter().find(|r| r.name == name).cloned();
-        watchers.advance(raw, generation);
+        watchers.advance(raw, start);
         (
             real.as_ref().map(|r| r.state),
             watchers.shown(&name).map(|r| r.state),
