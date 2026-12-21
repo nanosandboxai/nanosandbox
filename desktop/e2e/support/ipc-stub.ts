@@ -425,7 +425,10 @@ function prInfo(): PrInfo {
     title: "Retry the supervisor connect",
     body: "- Retry the supervisor connect\n- Add retry tests\n- Drop the old retry helper",
     uncommitted: 3,
-    problem: null
+    problem: null,
+    on_default: false,
+    new_branch: null,
+    other_remote: null
   };
 }
 

@@ -494,6 +494,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
 | `watchers` | Sandbox list poll (1 s while visible, 5 s hidden, 300 ms while an action is under way), per-row metrics (none while a sandbox is paused or stopping) |
 | `activity` | What the app is doing to each sandbox, laid over that list: the one place a row's state is decided (*Sandbox states*) |
+| `repos`, `folder_git`, `pushed`, `commands::branch` | A pane's changes as one group for each Git repository (`pane_repos`; the other files of a project with several come last, compared with `folder-baseline`), Create PR and *Push branch only* for each; a Folder pane's repositories as noted before its sandbox started; the branches the app pushed (`desktop/pushed/<sandbox>.json`) and their open pull request, asked from `gh` at most once a minute |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
 | `vault`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`) — paths, counts and names only cross IPC |
@@ -3384,6 +3385,25 @@ in the folder."; `/mounts` lists the folder's `RW` mount. *Apply and
 recreate* is allowed (`check_recreate` accepts Folder with no pane clone or
 branch: the work is the folder itself) while the Git cases keep their
 refusals. The folder is recorded as a recent project like a clone's source.
+
+**Git in a Folder pane** (`folder_git.rs`, `sandbox::folder_repo`). The agent can
+write the folder's own `.git`, so it is read like a clone's (`CloneGit`: none of
+its settings, hooks or filters run on the host). Before the sandbox first starts
+the app notes, for each repository in the folder (itself, or its direct
+subfolders), its `origin`, its default branch, the checked-out branch and the
+commit where that left the default one, and for a git worktree where its git
+directory is: `$NANOSB_HOME/desktop/folder-git/<sandbox>.json` (0600). It is kept
+over a recreate and removed with the sandbox. A sandbox without it (from an
+earlier version, a fork) lists its files without Create PR. A push takes the
+commits to a bare repository of the app's own first
+(`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made
+when Create PR is first opened) and goes from there with your own git and
+credentials to the noted address, also when the folder's `origin` is another one
+by then. On the default branch the pushed branch needs a name that GitHub does
+not have yet; the folder stays on its branch. With *Commit … first* the commit is
+made in the folder too, unless it is in the middle of a merge or a rebase, git is
+at work there, or a file goes through a git filter. A shallow clone needs
+`git fetch --unshallow` first.
 
 ### Start-up progress
 

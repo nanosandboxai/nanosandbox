@@ -1441,6 +1441,15 @@ pub fn run_create(
     }
     let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
     let name = prepared.name.clone();
+    // What a folder it works in is, before its agent can change that.
+    let folder = prepared
+        .pane
+        .project
+        .as_ref()
+        .filter(|_| prepared.pane.folder);
+    if let (Some(folder), Some(desktop)) = (folder, env.recent_file.parent()) {
+        crate::folder_git::note(desktop, &env.sandboxes_root, &name, Path::new(folder));
+    }
     // A boot phase was reported: the supervisor was spawned.
     let spawned = std::sync::atomic::AtomicBool::new(false);
     let req = CreateAgent {
@@ -2607,6 +2616,39 @@ mod tests {
         let err =
             check_recreate("claude-1", Some(old), None, None, PaneClone::Copied, None).unwrap_err();
         assert_eq!(err.message, RECREATE_NOT_GIT);
+    }
+
+    /// What the folder's repository is, is noted before the sandbox runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_folders_repository_is_noted_before_its_sandbox_starts() {
+        use crate::branch_changes::tests::git;
+        let h = Harness::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("app");
+        crate::repos::tests::repository(&folder);
+        let url = crate::repos::tests::URL;
+        git(&folder, &["remote", "add", "origin", url]);
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let r = NewAgentReq {
+            project: Some(folder.clone()),
+            project_mode: ProjectMode::Folder,
+            name: Some("claude-folder02".into()),
+            ..req("claude")
+        };
+        let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("/x"), &|r| {
+                git(&folder, &["remote", "set-url", "origin", "elsewhere"]);
+                Ok(created(&r.name, None))
+            })
+            .unwrap();
+        });
+        let desktop = h.root.path().join("desktop");
+        let noted = crate::folder_git::noted(&desktop, "claude-folder02", &folder).unwrap();
+        let start = noted.repos[0].start.as_ref().unwrap();
+        assert_eq!(start.origin.as_deref(), Some(url));
     }
 
     /// A folder-mode create holds no clone: `/kill` stops the sandbox and

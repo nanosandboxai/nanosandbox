@@ -922,12 +922,21 @@ impl CloneGit {
                 to.rename(&tmp, &rest).map_err(e)?;
             }
         }
+        let hold = |dir: &Dir, lock: &str, bytes: &[u8]| {
+            if down {
+                let _ = dir.remove(lock);
+            }
+            dir.create(lock, bytes).map_err(|x| {
+                // (A full disk: what is left of ours would hold git up.)
+                if x.kind() != std::io::ErrorKind::AlreadyExists {
+                    let _ = dir.remove(lock);
+                }
+                e(x)
+            })
+        };
         let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
             let lock = format!("{name}.lock");
-            if down {
-                let _ = dir.remove(&lock);
-            }
-            dir.create(&lock, bytes).map_err(e)?;
+            hold(dir, &lock, bytes)?;
             if !same() {
                 let _ = dir.remove(&lock);
                 return Err("the agent changed it meanwhile".to_string());
@@ -944,13 +953,10 @@ impl CloneGit {
         // show the commit's files as changed back.
         let own = self.own.as_ref().unwrap_or(&self.git);
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        if down {
-            let _ = own.remove("index.lock");
-        }
-        own.create("index.lock", &index).map_err(e)?;
+        hold(own, "index.lock", &index)?;
         let line = format!("{new}\n");
         let moved = || match self.head.strip_prefix("ref: ") {
-            _ if !self.index_is_as_read(own) => {
+            _ if !down && !self.index_is_as_read(own) => {
                 Err("what is staged in it was changed meanwhile".to_string())
             }
             None => locked(own, "HEAD", line.as_bytes(), &head_same),

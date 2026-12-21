@@ -14,6 +14,9 @@ const info = (over: Partial<PrInfo> = {}): PrInfo => ({
   body: "",
   uncommitted: 0,
   problem: null,
+  on_default: false,
+  new_branch: null,
+  other_remote: null,
   ...over
 });
 

@@ -63,6 +63,7 @@ fn the_pull_request_is_asked_for_in_the_background_and_not_again_at_once() {
     let pr = OpenPr::at(url).unwrap();
     assert_eq!(pr.number, 42);
     assert_eq!(look(), Some(pr));
+    assert!(!known()[&what].asking, "nobody asks now");
     let calls = std::fs::read_to_string(t.path().join("calls")).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
     assert!(calls.contains("--repo acme/app --head asked"), "{calls}");

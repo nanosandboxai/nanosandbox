@@ -4,7 +4,9 @@
 //! project folder with several, whose other top-level files are a group of
 //! their own ([`OTHER_FILES`]). A group is named by its path in the project, `""`
 //! for a project that is one repository. [`changes`] reads them all: one that
-//! can't be read says why, and hides no other.
+//! can't be read says why, and hides no other. A folder the sandbox works in
+//! directly has the repositories that were noted before it started
+//! ([`folder_git`]).
 
 use std::path::{Path, PathBuf};
 
@@ -17,18 +19,22 @@ use crate::branch_changes::{self as bc, BranchSummary};
 use crate::commands::workspace::{ChangedFile, FileDiff, PaneProject, Workspace};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::folder_changes as fc;
+use crate::folder_git::{self, FolderRepo};
 use crate::pull_request as pr;
 use crate::pushed::OpenPr;
 
 /// The group of the files beside the repositories (no repository's folder has
 /// this name: one that starts with a dot is not looked at).
 pub const OTHER_FILES: &str = ".";
+const OTHER_NAME: &str = "Other files";
 
 /// What a group of changed files is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum RepoKind {
     Repository,
+    /// An extra git worktree the sandbox works in directly.
+    Worktree,
     /// Files with no branch: no pull request, compared with the start.
     Files,
 }
@@ -45,6 +51,9 @@ pub struct RepoChanges {
     pub name: String,
     /// `""` for files with no branch.
     pub branch: String,
+    /// It is the default branch of a folder the sandbox works in directly (or
+    /// no branch at all): what is pushed gets a name of its own.
+    pub on_default: bool,
     /// What it is compared with, as shown.
     pub base_name: String,
     pub commits: u32,
@@ -74,14 +83,25 @@ pub struct BranchTarget {
     pub name: String,
     /// Where the agent works.
     pub place: Place,
-    /// The commit it started from.
-    pub base: String,
-    /// The user's repository.
-    pub source: UserRepo,
-    /// The clone's branch.
-    pub branch: String,
-    /// The user's repository's ref the clone's work is fetched to.
-    pub review_ref: Option<String>,
+    pub of: Of,
+}
+
+/// Whose repository it is.
+#[derive(Debug, Clone)]
+pub enum Of {
+    /// The sandbox's clone.
+    Clone {
+        /// The commit it started from.
+        base: String,
+        /// The user's repository.
+        source: UserRepo,
+        /// The clone's branch.
+        branch: String,
+        /// The user's repository's ref the clone's work is fetched to.
+        review_ref: Option<String>,
+    },
+    /// The user's own, which the sandbox works in directly.
+    Folder(FolderRepo),
 }
 
 /// Files with no repository.
@@ -92,7 +112,12 @@ pub struct FilesTarget {
     pub folder: PathBuf,
     /// Top-level folders that are not part of it.
     pub skip: Vec<String>,
-    base: fc::Baseline,
+    /// Why there is no Create PR, where one could be expected.
+    pub off: Option<String>,
+    sandbox: String,
+    desktop: PathBuf,
+    /// The baseline is of the whole folder, `skip` too: the panel has that one.
+    whole: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -127,10 +152,69 @@ pub fn key_of(rel: &Path) -> String {
 /// clone's start is not known yet. `desktop`: the app's data folder.
 pub fn groups(ws: &Workspace, desktop: &Path, id: u32) -> Result<Vec<Group>, ApiError> {
     let work = ws.work_of(id)?;
-    let Some(project) = &work.project else {
-        return Ok(Vec::new());
-    };
-    Ok(of_clones(&work.sandbox, project, desktop))
+    Ok(match (&work.folder, &work.project) {
+        (Some(folder), _) => of_folder(&work.sandbox, folder, desktop),
+        (None, Some(project)) => of_clones(&work.sandbox, project, desktop),
+        (None, None) => Vec::new(),
+    })
+}
+
+/// The repositories noted in a folder the sandbox works in, and the files that
+/// are in none.
+fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
+    let record = folder_git::noted(desktop, sandbox, folder);
+    let mut out = Vec::new();
+    let mut skip = Vec::new();
+    let mut off = None;
+    match record {
+        None => {
+            off = (!folder_git::repositories(folder).is_empty())
+                .then(|| folder_git::NOT_NOTED.to_string());
+        }
+        Some(record) => {
+            for (n, r) in record.repos.into_iter().enumerate() {
+                let Some(start) = r.start else {
+                    // Its files are among the others.
+                    let at = match r.repo.as_str() {
+                        "" => "here".to_string(),
+                        repo => format!("in {repo}"),
+                    };
+                    off = r.problem.map(|why| format!("Git is not used {at}: {why}"));
+                    continue;
+                };
+                let name = match r.repo.as_str() {
+                    "" => name_of(folder),
+                    repo => repo.to_string(),
+                };
+                skip.push(r.repo.clone());
+                out.push(Group::Repo(Box::new(BranchTarget {
+                    sandbox: sandbox.to_string(),
+                    repo: r.repo,
+                    name,
+                    place: start.place.clone(),
+                    of: Of::Folder(FolderRepo::new(desktop, sandbox, n, start)),
+                })));
+            }
+        }
+    }
+    let one = skip.iter().any(String::is_empty);
+    if !one {
+        let alone = out.is_empty();
+        out.push(Group::Files(FilesTarget {
+            repo: if alone { "" } else { OTHER_FILES }.to_string(),
+            name: match alone {
+                true => name_of(folder),
+                false => OTHER_NAME.to_string(),
+            },
+            folder: folder.to_path_buf(),
+            skip,
+            off,
+            sandbox: sandbox.to_string(),
+            desktop: desktop.to_path_buf(),
+            whole: true,
+        }));
+    }
+    out
 }
 
 fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group> {
@@ -167,10 +251,12 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
             repo,
             name: name_of(source.path()),
             place: t.clone.as_path().into(),
-            base,
-            source,
-            review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
-            branch: t.branch,
+            of: Of::Clone {
+                base,
+                source,
+                review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
+                branch: t.branch,
+            },
         })));
     }
     if let (Some(_), Some(folder), false) = (several, &mount.worktree_base, out.is_empty()) {
@@ -183,10 +269,13 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
 fn other_files(sandbox: &str, folder: &Path, skip: Vec<String>, desktop: &Path) -> FilesTarget {
     FilesTarget {
         repo: OTHER_FILES.to_string(),
-        name: "Other files".to_string(),
-        base: fc::baseline(desktop, sandbox, folder, &run_of(sandbox), &skip),
+        name: OTHER_NAME.to_string(),
         folder: folder.to_path_buf(),
         skip,
+        off: None,
+        sandbox: sandbox.to_string(),
+        desktop: desktop.to_path_buf(),
+        whole: false,
     }
 }
 
@@ -197,7 +286,7 @@ pub fn note_other_files(project: &sandbox::ProjectMount, sandbox: &str, desktop:
         (&project.layout, &project.worktree_base)
     {
         let skip = repos.iter().map(|r| key_of(&r.relative_path)).collect();
-        other_files(sandbox, folder, skip, desktop);
+        other_files(sandbox, folder, skip, desktop).baseline();
     }
 }
 
@@ -246,40 +335,76 @@ pub fn target(
 }
 
 impl BranchTarget {
-    /// The branch it is on, as shown, and what that is compared with.
-    pub fn read(&self) -> Result<(BranchSummary, Vec<ChangedFile>), ApiError> {
-        let files = bc::branch_files(&self.place, &self.base)?;
-        let summary = bc::summary(
-            &self.place,
-            &self.name,
-            &self.base_name(),
-            &self.base,
-            &self.branch,
-            &files,
-        )?;
-        Ok((summary, files))
+    /// The changes, and whether what is pushed needs a name of its own.
+    pub fn read(&self) -> Result<(BranchSummary, Vec<ChangedFile>, bool), ApiError> {
+        let (branch, base, needs_a_name) = match &self.of {
+            Of::Clone { branch, base, .. } => (branch.clone(), base.clone(), false),
+            Of::Folder(f) => {
+                let at = f.checked_out()?;
+                let needs_a_name = f.needs_a_name(&at);
+                (at.shown, at.base, needs_a_name)
+            }
+        };
+        let files = bc::branch_files(&self.place, &base)?;
+        let base_name = self.base_name();
+        let summary = bc::summary(&self.place, &self.name, &base_name, &base, &branch, &files)?;
+        Ok((summary, files, needs_a_name))
     }
 
     /// The branch it started from, as shown.
     pub fn base_name(&self) -> String {
-        bc::base_name(&self.source, &self.base)
+        match &self.of {
+            Of::Clone { source, base, .. } => bc::base_name(source, base),
+            Of::Folder(f) => f.start.default_branch.clone(),
+        }
     }
 
     /// The address its branch is pushed to.
     pub fn address(&self) -> Option<String> {
-        pr::origin(&self.source)
+        match &self.of {
+            Of::Clone { source, .. } => pr::origin(source),
+            Of::Folder(f) => f.start.origin.clone(),
+        }
+    }
+
+    /// The project's repository, with the earlier work in it: none for a folder.
+    pub fn source(&self) -> Result<&UserRepo, ApiError> {
+        match &self.of {
+            Of::Clone { source, .. } => Ok(source),
+            Of::Folder(_) => Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                "a folder has no earlier work",
+            )),
+        }
+    }
+
+    /// The repository the app pushes from.
+    pub fn pushes_from(&self) -> Option<UserRepo> {
+        match &self.of {
+            Of::Clone { source, .. } => Some(source.clone()),
+            Of::Folder(f) => f.made(),
+        }
     }
 
     pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
-        let files = bc::branch_files(&self.place, &self.base)?;
-        bc::file_diff(bc::DiffOf::Clone(&self.place), &self.base, &files, path)
+        let base = match &self.of {
+            Of::Clone { base, .. } => base.clone(),
+            Of::Folder(f) => f.checked_out()?.base,
+        };
+        let files = bc::branch_files(&self.place, &base)?;
+        bc::file_diff(bc::DiffOf::Clone(&self.place), &base, &files, path)
     }
 
     fn changes(&self, open_pr: &OpenPrOf<'_>) -> RepoChanges {
-        let mut out = RepoChanges::empty(RepoKind::Repository, &self.repo, &self.name);
+        let kind = match &self.of {
+            Of::Folder(f) if f.start.worktree => RepoKind::Worktree,
+            _ => RepoKind::Repository,
+        };
+        let mut out = RepoChanges::empty(kind, &self.repo, &self.name);
         out.pr_off = pr::problem(self.address().as_deref());
         match self.read() {
-            Ok((s, files)) => {
+            Ok((s, files, on_default)) => {
+                out.on_default = on_default;
                 out.pr = open_pr(self, &s.branch);
                 out.branch = s.branch;
                 out.base_name = s.base_name;
@@ -294,12 +419,19 @@ impl BranchTarget {
 
 impl FilesTarget {
     pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
-        fc::file_diff(&self.base, path, &self.skip)
+        fc::file_diff(&self.baseline(), path, &self.skip)
+    }
+
+    fn baseline(&self) -> fc::Baseline {
+        let skip = if self.whole { &[] } else { &self.skip[..] };
+        let run = run_of(&self.sandbox);
+        fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
     }
 
     fn changes(&self) -> RepoChanges {
         let mut out = RepoChanges::empty(RepoKind::Files, &self.repo, &self.name);
-        out.list(fc::changed_files(&self.base, &self.skip));
+        out.pr_off = self.off.clone();
+        out.list(fc::changed_files(&self.baseline(), &self.skip));
         out
     }
 }
@@ -311,6 +443,7 @@ impl RepoChanges {
             repo: repo.to_string(),
             name: name.to_string(),
             branch: String::new(),
+            on_default: false,
             base_name: String::new(),
             commits: 0,
             uncommitted: 0,

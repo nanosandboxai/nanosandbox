@@ -46,7 +46,9 @@ test("create_pr_sends_the_dialogs_answers", async ({ page }) => {
       body: "- Retry the supervisor connect\n- Add retry tests\n- Drop the old retry helper",
       base: "main",
       draft: true,
-      commit_first: true
+      commit_first: true,
+      branch: "nanosb/a3f9c1",
+      new_branch: null
     }
   ]);
   await expect(page.locator("nsb-app-toaster")).toContainText("Pull request created for nanosb/a3f9c1");

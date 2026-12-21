@@ -16,6 +16,12 @@
 //!    project repo; without `gh` (or not signed in) it answers the remote's
 //!    compare page instead, which the caller opens in the browser.
 //!
+//! For a folder the sandbox works in directly ([`crate::folder_git`]) the commit
+//! of step 1 is made in the folder too, step 2 takes the branch to a repository
+//! of the app's own, and 3 and 4 go from there to the `origin` that was noted
+//! before the sandbox started. On the default branch the pushed one gets a name
+//! of its own, which must be new.
+//!
 //! Errors carry git's or gh's own words.
 
 use std::path::{Path, PathBuf};
@@ -27,7 +33,7 @@ use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pushed::Pushed;
-use crate::repos::BranchTarget;
+use crate::repos::{BranchTarget, Of};
 
 /// What the Create PR dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -49,6 +55,14 @@ pub struct PrInfo {
     pub uncommitted: u32,
     /// Why a pull request can't be made (no `origin`, not on GitHub).
     pub problem: Option<String>,
+    /// The dialog asks for a branch name: `branch` is the default one, in a
+    /// folder the sandbox works in directly.
+    pub on_default: bool,
+    /// The name it was pushed under before.
+    pub new_branch: Option<String>,
+    /// The folder's `origin` is this one now. The pull request goes to `remote`,
+    /// which it was when the sandbox was created.
+    pub other_remote: Option<String>,
 }
 
 /// The dialog's answers.
@@ -64,6 +78,8 @@ pub struct PrRequest {
     /// The branch the dialog showed ([`PrInfo::branch`]): another one is not
     /// pushed in its place.
     pub branch: String,
+    /// The name of the pushed branch, asked for on the default one.
+    pub new_branch: Option<String>,
 }
 
 /// What [`create`] did.
@@ -215,6 +231,10 @@ pub fn title_and_body(
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .collect();
+    title_of(&subjects, branch)
+}
+
+fn title_of(subjects: &[String], branch: &str) -> (String, String) {
     let title = subjects
         .first()
         .cloned()
@@ -227,27 +247,78 @@ pub fn title_and_body(
     (title, body)
 }
 
-/// The dialog's contents for the branch of `t`.
-pub fn info(t: &BranchTarget, uncommitted: u32, gh: Option<&Path>) -> PrInfo {
+/// `address` to show: without the name and password one may have in it.
+fn shown(address: &str) -> String {
+    if let Some((owner, repo)) = github_slug(address) {
+        return format!("github.com/{owner}/{repo}");
+    }
+    match address.split_once("://") {
+        Some((scheme, rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = host.rsplit('@').next().unwrap_or(host);
+            format!("{scheme}://{host}{path}")
+        }
+        None => address.to_string(),
+    }
+}
+
+/// The dialog's contents for the branch of `t`; `known`: what was pushed from it.
+pub fn info(
+    t: &BranchTarget,
+    uncommitted: u32,
+    gh: Option<&Path>,
+    known: impl FnOnce(&str) -> Option<Pushed>,
+) -> Result<PrInfo, ApiError> {
     let base_name = t.base_name();
     let url = t.address();
-    let slug = url.as_deref().and_then(github_slug);
-    let problem = problem(url.as_deref());
-    let (title, body) = title_and_body(&t.place.tree, &t.source, &t.base, &t.branch);
-    PrInfo {
-        branch: t.branch.clone(),
-        bases: bases(&t.source, &base_name),
+    let github = url.as_deref().and_then(github_slug).is_some();
+    let mut out = PrInfo {
+        branch: String::new(),
+        bases: Vec::new(),
         base_name,
-        remote: slug
-            .as_ref()
-            .map(|(o, r)| format!("github.com/{o}/{r}"))
-            .or(url),
-        gh: slug.is_some() && gh.is_some_and(gh_ready),
-        title,
-        body,
+        remote: url.as_deref().map(shown),
+        gh: github && gh.is_some_and(gh_ready),
+        title: String::new(),
+        body: String::new(),
         uncommitted,
-        problem,
+        problem: problem(url.as_deref()),
+        on_default: false,
+        new_branch: None,
+        other_remote: None,
+    };
+    match &t.of {
+        Of::Clone {
+            base,
+            source,
+            branch,
+            ..
+        } => {
+            out.branch = branch.clone();
+            out.bases = bases(source, &out.base_name);
+            (out.title, out.body) = title_and_body(&t.place.tree, source, base, branch);
+        }
+        Of::Folder(f) => {
+            let at = f.checked_out()?;
+            out.on_default = f.needs_a_name(&at);
+            out.new_branch = match out.on_default {
+                true => known(&at.shown).map(|p| p.branch),
+                false => None,
+            };
+            out.bases = f.bases();
+            out.other_remote = f.other_origin().as_deref().map(shown);
+            let mut subjects = Vec::new();
+            // Without a place to push to nothing has to be taken over.
+            if out.problem.is_none() {
+                match f.subjects(&at) {
+                    Ok(s) => subjects = s,
+                    Err(e) => out.problem = Some(format!("Its commits can't be pushed: {e}.")),
+                }
+            }
+            (out.title, out.body) = title_of(&subjects, &at.shown);
+            out.branch = at.shown;
+        }
     }
+    Ok(out)
 }
 
 /// The project repo's `user.name` / `user.email` (the user's own git
@@ -268,40 +339,94 @@ fn identity(source: &UserRepo) -> (String, String) {
     )
 }
 
-/// Steps 1–3 of the module doc for the branch `shown`: `title`, when what is
-/// not committed is to be, is that commit's message.
-pub fn push(t: &BranchTarget, shown: &str, title: Option<&str>) -> Result<Pushed, ApiError> {
-    if shown != t.branch {
-        return Err(conflict(format!(
-            "The sandbox's branch is {} now",
-            t.branch
-        )));
-    }
-    if !is_branch_name(shown) {
-        return Err(conflict("Not a valid branch name"));
-    }
+/// What is to be pushed.
+#[derive(Debug, Clone, Copy)]
+pub struct Push<'a> {
+    /// The branch the user was shown.
+    pub shown: &'a str,
+    /// See [`PrRequest::new_branch`].
+    pub new_branch: Option<&'a str>,
+    /// Commit what is not committed first, with this message.
+    pub commit: Option<&'a str>,
+}
+
+/// Steps 1–3 of the module doc. `known`: what was pushed from that branch before.
+pub fn push(
+    t: &BranchTarget,
+    what: Push<'_>,
+    known: Option<&Pushed>,
+) -> Result<(Pushed, UserRepo), ApiError> {
+    let moved = |now: &str| conflict(format!("The sandbox's branch is {now} now"));
     let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
     let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
-    let (name, email) = identity(&t.source);
-    let commit = title.map(|title| (title, &*name, &*email));
-    sandbox::project::publish_branch(&t.source, &t.place.tree, shown, commit)
-        .map_err(|e| conflict(format!("Not pushed: {e}.")))?;
-    let mut push = as_the_user("git", &t.source);
-    push.args([
-        "push",
-        "-q",
-        "--set-upstream",
-        "origin",
-        &format!("refs/heads/{shown}:refs/heads/{shown}"),
-    ])
-    .env("GIT_TERMINAL_PROMPT", "0");
-    run(push, "git push")?;
-    Ok(Pushed {
+    let failed = |e: String| conflict(format!("Not pushed: {e}."));
+    let mut options = vec!["push", "-q"];
+    let mut lease = None;
+    let (name, from) = match &t.of {
+        Of::Clone { source, branch, .. } => {
+            if what.shown != branch {
+                return Err(moved(branch));
+            }
+            if !is_branch_name(branch) {
+                return Err(conflict("Not a valid branch name"));
+            }
+            let (name, email) = identity(source);
+            let commit = what.commit.map(|title| (title, &*name, &*email));
+            sandbox::project::publish_branch(source, &t.place.tree, branch, commit)
+                .map_err(failed)?;
+            options.push("--set-upstream");
+            (branch.clone(), source.clone())
+        }
+        Of::Folder(f) => {
+            let at = f.checked_out()?;
+            if what.shown != at.shown {
+                return Err(moved(&at.shown));
+            }
+            let known = known.map(|p| &*p.branch);
+            let name = f.name_for(&at, what.new_branch, known)?;
+            // A new name takes no branch that is there already.
+            if f.needs_a_name(&at) && known != Some(&*name) {
+                lease = Some(format!("--force-with-lease=refs/heads/{name}:"));
+            }
+            let commit = match what.commit {
+                None => None,
+                Some(title) => {
+                    let (n, e) = identity(&f.own().map_err(failed)?);
+                    Some((
+                        title.to_string(),
+                        f.start.name.clone().unwrap_or(n),
+                        f.start.email.clone().unwrap_or(e),
+                    ))
+                }
+            };
+            let own = f
+                .take(&at, format!("refs/heads/{name}"), commit)
+                .map_err(failed)?;
+            options.extend(["--no-follow-tags", "--recurse-submodules=no"]);
+            (name, own)
+        }
+    };
+    let spec = format!("refs/heads/{name}:refs/heads/{name}");
+    let mut cmd = as_the_user("git", &from);
+    cmd.args(options)
+        .args(&lease)
+        .args(["origin", &spec])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    run(cmd, "git push").map_err(|e| {
+        match lease.is_some() && e.message.contains("stale info") {
+            true => conflict(format!(
+                "{name} is on GitHub already. Choose another branch name"
+            )),
+            false => e,
+        }
+    })?;
+    let pushed = Pushed {
         repo: t.repo.clone(),
-        on: shown.to_string(),
-        branch: shown.to_string(),
+        on: what.shown.to_string(),
+        branch: name,
         slug: format!("{owner}/{repo}"),
-    })
+    };
+    Ok((pushed, from))
 }
 
 /// [`push`], then step 4 of the module doc; `gh` when it is there and signed in.
@@ -311,6 +436,7 @@ pub fn create(
     uncommitted: u32,
     req: &PrRequest,
     gh: Option<&Path>,
+    known: Option<&Pushed>,
     pushed: &dyn Fn(&Pushed),
 ) -> Result<PrResult, ApiError> {
     let title = req.title.trim();
@@ -321,10 +447,15 @@ pub fn create(
         return Err(conflict("Not a valid branch name"));
     }
     let commit = (req.commit_first && uncommitted > 0).then_some(title);
-    let done = push(t, &req.branch, commit)?;
+    let what = Push {
+        shown: &req.branch,
+        new_branch: req.new_branch.as_deref(),
+        commit,
+    };
+    let (done, from) = push(t, what, known)?;
     pushed(&done);
     if let Some(gh) = gh.filter(|g| gh_ready(g)) {
-        let mut cmd = as_the_user(gh, &t.source);
+        let mut cmd = as_the_user(gh, &from);
         cmd.args(["pr", "create", "--base", &req.base])
             .args([
                 "--head",
@@ -335,6 +466,10 @@ pub fn create(
                 &req.body,
             ])
             .env("GH_PROMPT_DISABLED", "1");
+        // The app's own repository says nothing of where its commits belong.
+        if matches!(t.of, Of::Folder(_)) {
+            cmd.args(["--repo", &done.slug]);
+        }
         if req.draft {
             cmd.arg("--draft");
         }

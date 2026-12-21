@@ -21,6 +21,11 @@ name: string,
  */
 branch: string, 
 /**
+ * It is the default branch of a folder the sandbox works in directly (or
+ * no branch at all): what is pushed gets a name of its own.
+ */
+on_default: boolean, 
+/**
  * What it is compared with, as shown.
  */
 base_name: string, commits: number, uncommitted: number, added: number, removed: number, large: boolean, 

@@ -10,12 +10,14 @@ use crate::error::ApiError;
 
 type Answer<T> = Arc<OnceCell<Result<T, ApiError>>>;
 
+/// By pane, and what of it is read.
+type Next<T> = HashMap<(u32, String), Answer<T>>;
+
 /// One kind of read. Those who ask while one runs share the next one, which
 /// sees what changed since.
 #[derive(Debug)]
 pub struct Looks<T> {
-    /// By pane and what of it is read.
-    next: LazyLock<Mutex<HashMap<(u32, String), Answer<T>>>>,
+    next: LazyLock<Mutex<Next<T>>>,
 }
 
 /// All kinds take turns on a pane.

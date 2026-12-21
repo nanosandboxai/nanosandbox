@@ -12,4 +12,8 @@ commit_first: boolean,
  * The branch the dialog showed ([`PrInfo::branch`]): another one is not
  * pushed in its place.
  */
-branch: string, };
+branch: string, 
+/**
+ * The name of the pushed branch, asked for on the default one.
+ */
+new_branch: string | null, };

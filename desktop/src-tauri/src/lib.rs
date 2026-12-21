@@ -17,6 +17,7 @@ pub mod env_vars;
 pub mod error;
 pub mod files_watch;
 pub mod folder_changes;
+pub mod folder_git;
 pub mod force_stop;
 pub mod fsio;
 pub mod helper_diag;

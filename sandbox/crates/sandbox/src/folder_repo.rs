@@ -107,6 +107,19 @@ impl Start {
                     let own = git
                         .strip_prefix(&common)
                         .map_err(|_| "its git directory is in two places".to_string())?;
+                    // It says so itself: a `.git` file alone could name any.
+                    let back = match own.as_os_str().is_empty() {
+                        true => config.get_string("core.worktree").ok(),
+                        false => std::fs::read_to_string(git.join("gitdir")).ok(),
+                    };
+                    let back = back.and_then(|b| real(&git.join(b.trim())).ok());
+                    let leads_back = match own.as_os_str().is_empty() {
+                        true => back.as_ref() == Some(&tree),
+                        false => back.as_ref() == Some(&plain),
+                    };
+                    if !leads_back {
+                        return Err("its git directory belongs to another folder".to_string());
+                    }
                     // What is in the sandbox's folder is reached from there, step
                     // by step.
                     let folder = real(folder)?;

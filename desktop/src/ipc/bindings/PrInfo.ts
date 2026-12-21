@@ -28,4 +28,18 @@ uncommitted: number,
 /**
  * Why a pull request can't be made (no `origin`, not on GitHub).
  */
-problem: string | null, };
+problem: string | null, 
+/**
+ * The dialog asks for a branch name: `branch` is the default one, in a
+ * folder the sandbox works in directly.
+ */
+on_default: boolean, 
+/**
+ * The name it was pushed under before.
+ */
+new_branch: string | null, 
+/**
+ * The folder's `origin` is this one now. The pull request goes to `remote`,
+ * which it was when the sandbox was created.
+ */
+other_remote: string | null, };

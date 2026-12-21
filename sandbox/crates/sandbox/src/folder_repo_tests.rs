@@ -144,6 +144,33 @@ fn a_worktree_is_read_where_it_was_at_the_start() {
     assert_eq!(git(&f.app, &["status", "--porcelain"]), "");
 }
 
+/// Only a git directory that names the folder itself is taken for its own.
+#[test]
+fn a_git_file_that_names_another_repository_is_refused() {
+    let f = folder();
+    let tree = f.root.join("tree");
+    let at = tree.to_str().unwrap();
+    git(&f.app, &["worktree", "add", "-q", "-b", "feature", at]);
+    let other = f.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    for to in ["app/.git", "app/.git/worktrees/tree"] {
+        let to = f.root.join(to);
+        std::fs::write(other.join(".git"), format!("gitdir: {}\n", to.display())).unwrap();
+        let why = Start::of(&other, &other).unwrap_err();
+        assert!(why.contains("another folder"), "{why}");
+    }
+    // A submodule's names its folder.
+    let from = f.app.display().to_string();
+    let top = f.root.join("top");
+    std::fs::create_dir(&top).unwrap();
+    git(&top, &["init", "-q"]);
+    git(&top, &["submodule", "add", "-q", &from, "sub"]);
+    let sub = top.join("sub");
+    let start = Start::of(&sub, &sub).unwrap();
+    assert!(!start.worktree);
+    CloneGit::look_at(&start.place).unwrap();
+}
+
 /// A git directory that is in the sandbox's folder is reached step by step
 /// from there, never through a link.
 #[test]

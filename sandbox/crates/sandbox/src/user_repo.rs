@@ -53,7 +53,10 @@ impl UserRepo {
         let failed = |e: &dyn std::fmt::Display| format!("a repository to push from: {e}");
         let repo = git2::Repository::init_bare(path).map_err(|e| failed(&e))?;
         repo.config()
-            .and_then(|mut c| c.set_str("remote.origin.url", origin))
+            .and_then(|mut c| match c.get_string("remote.origin.url") {
+                Ok(is) if is == origin => Ok(()),
+                _ => c.set_str("remote.origin.url", origin),
+            })
             .map_err(|e| failed(&e))?;
         Self::of(path, None)
     }

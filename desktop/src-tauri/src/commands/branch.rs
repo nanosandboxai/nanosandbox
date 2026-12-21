@@ -12,9 +12,9 @@ use super::workspace::{ChangedFile, FileDiff, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::looks::Looks;
-use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult};
+use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
-use crate::repos::{self, BranchTarget, Group, RepoChanges};
+use crate::repos::{self, BranchTarget, Group, Of, RepoChanges};
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -58,7 +58,7 @@ pub async fn pane_repos(
             Ok(repos::changes(&groups, &|t, on| {
                 let pushed = pushed::from(&desktop, &t.sandbox, &t.repo, on)?;
                 let app = app.clone();
-                pushed::open_pr(&pushed, &t.source, gh.clone(), move || {
+                pushed::open_pr(&pushed, &t.pushes_from()?, gh.clone(), move || {
                     let _ = app.emit(crate::files_watch::FILES_EVENT, id);
                 })
             }))
@@ -70,7 +70,10 @@ pub async fn pane_repos(
 /// repositories, or no clone or start commit).
 pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
     match need(app, id, "") {
-        Ok(t) => t.read().map(|(s, _)| Some(s)),
+        Ok(BranchTarget {
+            of: Of::Folder(_), ..
+        }) => Ok(None),
+        Ok(t) => t.read().map(|(s, _, _)| Some(s)),
         Err(e) if e.code == ApiErrorCode::NotFound => {
             app.state::<Workspace>().sandbox_of(id).map(|_| None)
         }
@@ -81,8 +84,13 @@ pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiErro
 /// The Changes screen of the branch of `repo`.
 pub fn changes(app: &AppHandle, id: u32, repo: &str) -> Result<BranchChanges, ApiError> {
     let t = need(app, id, repo)?;
-    let (summary, files) = t.read()?;
-    let earlier = bc::earlier(&t.source, &summary.base_name, t.review_ref.as_deref());
+    let (summary, files, _) = t.read()?;
+    let earlier = match &t.of {
+        Of::Clone {
+            source, review_ref, ..
+        } => bc::earlier(source, &summary.base_name, review_ref.as_deref()),
+        Of::Folder(_) => Vec::new(),
+    };
     let (files, truncated) = bc::capped(files);
     Ok(BranchChanges {
         summary,
@@ -120,7 +128,7 @@ pub async fn pane_earlier_files(
     blocking(move || {
         let t = need(&app, id, &repo)?;
         let name = t.base_name();
-        let (_, files) = bc::earlier_files(&t.source, &reference, &name)?;
+        let (_, files) = bc::earlier_files(t.source()?, &reference, &name)?;
         Ok(bc::capped(files).0)
     })
     .await
@@ -149,9 +157,9 @@ pub async fn pane_branch_file_diff(
             )),
             (Group::Repo(t), Some(reference)) => {
                 let name = t.base_name();
-                let (fork, files) = bc::earlier_files(&t.source, &reference, &name)?;
+                let (fork, files) = bc::earlier_files(t.source()?, &reference, &name)?;
                 bc::file_diff(
-                    bc::DiffOf::Earlier(&t.source),
+                    bc::DiffOf::Earlier(t.source()?),
                     &format!("{fork}..{reference}"),
                     &files,
                     &path,
@@ -203,8 +211,9 @@ pub async fn pane_branch_open(
 pub async fn pane_pr_info(app: AppHandle, id: u32, repo: String) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id, &repo)?;
-        let (s, _) = t.read()?;
-        Ok(pr::info(&t, s.uncommitted, pr::find_gh().as_deref()))
+        let (s, _, _) = t.read()?;
+        let known = |on: &str| pushed::from(&desktop(), &t.sandbox, &t.repo, on);
+        pr::info(&t, s.uncommitted, pr::find_gh().as_deref(), known)
     })
     .await
 }
@@ -221,14 +230,22 @@ pub async fn pane_pr_create(
     let handle = app.clone();
     let result = blocking(move || {
         let t = need(&handle, id, &repo)?;
-        let (s, _) = t.read()?;
+        let (s, _, _) = t.read()?;
+        let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &req.branch);
         let note = |what: &Pushed, pr| pushed::note(&desktop(), &t.sandbox, what, pr);
         let last = std::cell::RefCell::new(None);
         let gh = pr::find_gh();
-        let result = pr::create(&t, s.uncommitted, &req, gh.as_deref(), &|what| {
-            note(what, None);
-            last.replace(Some(what.clone()));
-        })?;
+        let result = pr::create(
+            &t,
+            s.uncommitted,
+            &req,
+            gh.as_deref(),
+            known.as_ref(),
+            &|what| {
+                note(what, None);
+                last.replace(Some(what.clone()));
+            },
+        )?;
         if let (Some(what), Some(open)) = (last.take(), OpenPr::at(&result.url)) {
             note(&what, Some(open));
         }
@@ -244,12 +261,28 @@ pub async fn pane_pr_create(
 }
 
 /// The push of Create PR without the pull request: what is committed on the
-/// branch of `repo`. Returns the name of the branch on GitHub.
+/// branch of `repo`. `new_branch`: see [`PrRequest::new_branch`]; none is needed
+/// for one that was pushed before. Returns the name of the branch on GitHub.
 #[tauri::command]
-pub async fn pane_push_branch(app: AppHandle, id: u32, repo: String) -> Result<String, ApiError> {
+pub async fn pane_push_branch(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    new_branch: Option<String>,
+) -> Result<String, ApiError> {
     blocking(move || {
         let t = need(&app, id, &repo)?;
-        let done = pr::push(&t, &t.branch, None)?;
+        let on = match &t.of {
+            Of::Clone { branch, .. } => branch.clone(),
+            Of::Folder(f) => f.checked_out()?.shown,
+        };
+        let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &on);
+        let what = Push {
+            shown: &on,
+            new_branch: new_branch.as_deref(),
+            commit: None,
+        };
+        let (done, _) = pr::push(&t, what, known.as_ref())?;
         pushed::note(&desktop(), &t.sandbox, &done, None);
         let _ = app.emit(crate::files_watch::FILES_EVENT, id);
         Ok(done.branch)

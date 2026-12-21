@@ -88,7 +88,7 @@ pub struct BranchChanges {
     pub earlier: Vec<EarlierWork>,
 }
 
-fn git_out(at: At<'_>, args: &[&str]) -> Option<String> {
+pub fn git_out(at: At<'_>, args: &[&str]) -> Option<String> {
     let out = at
         .git()
         .env("GIT_LITERAL_PATHSPECS", "1")

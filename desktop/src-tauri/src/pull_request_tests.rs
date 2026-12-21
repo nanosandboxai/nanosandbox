@@ -7,10 +7,12 @@ fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
         repo: String::new(),
         name: "app".into(),
         place: clone.into(),
-        base: base.into(),
-        source: own(source),
-        branch: "nanosb/x".into(),
-        review_ref: None,
+        of: Of::Clone {
+            base: base.into(),
+            source: own(source),
+            branch: "nanosb/x".into(),
+            review_ref: None,
+        },
     }
 }
 
@@ -46,7 +48,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
     git(&clone, &["commit", "-qam", "Retry the connect"]);
     write(&clone, "a.txt", "newer\n");
     git(&clone, &["commit", "-qam", "Add retry tests"]);
-    let i = info(&target(&source, &clone, &base), 0, None);
+    let i = info(&target(&source, &clone, &base), 0, None, |_| None).unwrap();
     assert_eq!(i.title, "Retry the connect");
     assert_eq!(i.body, "- Retry the connect\n- Add retry tests");
     assert_eq!(i.bases, vec!["main", "release"]);
@@ -60,7 +62,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
         &source,
         &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
     );
-    let i = info(&target(&source, &clone, &base), 0, None);
+    let i = info(&target(&source, &clone, &base), 0, None, |_| None).unwrap();
     assert_eq!(
         i.problem.as_deref(),
         Some("The project's origin remote is not on GitHub.")
@@ -95,8 +97,9 @@ fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare
         draft: false,
         commit_first: true,
         branch: "nanosb/x".into(),
+        new_branch: None,
     };
-    let r = create(&target(&source, &clone, ""), 1, &req, None, &|_| {}).unwrap();
+    let r = create(&target(&source, &clone, ""), 1, &req, None, None, &|_| {}).unwrap();
     assert!(!r.created);
     assert_eq!(
         r.url,
@@ -144,8 +147,9 @@ fn the_users_own_branch_is_only_moved_forward() {
         draft: false,
         commit_first: true,
         branch: "nanosb/x".into(),
+        new_branch: None,
     };
-    let go = || create(&target(&source, &clone, ""), 1, &req, None, &|_| {});
+    let go = || create(&target(&source, &clone, ""), 1, &req, None, None, &|_| {});
     let e = go().unwrap_err();
     assert!(
         e.message.contains("is checked out in the project"),
@@ -179,12 +183,15 @@ fn a_blank_title_or_bad_base_is_refused_before_anything_runs() {
         draft: false,
         commit_first: false,
         branch: "nanosb/x".into(),
+        new_branch: None,
     };
-    assert!(create(&target(&source, &clone, ""), 0, &req, None, &|_| {})
-        .unwrap_err()
-        .message
-        .contains("Title"));
+    assert!(
+        create(&target(&source, &clone, ""), 0, &req, None, None, &|_| {})
+            .unwrap_err()
+            .message
+            .contains("Title")
+    );
     req.title = "x".into();
     req.base = "-bad".into();
-    assert!(create(&target(&source, &clone, ""), 0, &req, None, &|_| {}).is_err());
+    assert!(create(&target(&source, &clone, ""), 0, &req, None, None, &|_| {}).is_err());
 }

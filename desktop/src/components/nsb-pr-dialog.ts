@@ -144,7 +144,8 @@ export class NsbPrDialog extends LitElement {
         base: f.base,
         draft: f.draft,
         commit_first: f.commitFirst,
-        branch: info.branch
+        branch: info.branch,
+        new_branch: info.new_branch
       });
       notify(
         r.created

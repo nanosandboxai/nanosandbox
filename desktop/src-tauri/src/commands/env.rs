@@ -163,6 +163,7 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
     // The record of what its folder held at the start, and what it pushed.
     let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
     crate::folder_changes::forget(&desktop, sandbox);
+    crate::folder_git::forget(&desktop, sandbox);
     crate::pushed::forget(&desktop, sandbox);
 }
 
