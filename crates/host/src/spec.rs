@@ -359,7 +359,7 @@ mod tests {
         sp.monitor = Some(nanosb_protocol::MonitorConfig {
             layers: nanosb_protocol::MonitorLayers {
                 pty: Some(false),
-                proc: false,
+                proc: Some(false),
                 ..Default::default()
             },
             require: vec![nanosb_protocol::MonitorSource::Net],
@@ -370,7 +370,7 @@ mod tests {
         });
         let m = spec_to_config(&sp).unwrap().monitor.unwrap();
         assert_eq!(m.layers.pty, Some(false));
-        assert!(!m.layers.proc && m.layers.net && m.layers.exec);
+        assert!(m.layers.proc == Some(false) && m.layers.net.is_none() && m.layers.exec.is_none());
         assert!(m.enabled && m.keep);
         assert_eq!(m.require, vec![runtime_config::MonitorSource::Net]);
         assert_eq!(m.max_size_bytes, Some(33_554_432));

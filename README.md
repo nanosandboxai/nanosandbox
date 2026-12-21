@@ -338,13 +338,13 @@ point `NANOSB_MONITOR_POLICY` at their own) only supplies defaults; it never
 refuses a sandbox.
 
 ```yaml
-layers: {proc: false}         # default layer settings, applied where the sandbox leaves a layer at its default
-max_size_bytes: 67108864      # default log size cap, used when the sandbox sets none
+layers: {proc: false}         # default layer settings, applied only to layers the sandbox does not set
+max_size_bytes: 67108864      # default log size cap, used only when the sandbox sets none
 redact_patterns: []           # host redaction patterns, applied everywhere (additive)
 ```
 
 The old floor fields `enabled`, `pty`, `require` and `min_max_size_bytes` still
-load, are read as defaults, and log a deprecation warning once. A policy file
+load, are ignored, and log a deprecation warning once. A policy file
 that cannot be read, parsed or trusted stops the sandbox from starting rather
 than being ignored.
 

@@ -198,17 +198,17 @@
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean", "default": true },
-        "pty": { "type": "boolean", "description": "Deprecated input-only alias of layers.pty; a conflict with layers.pty is rejected. Never emitted." },
+        "pty": { "type": "boolean", "description": "Deprecated alias of layers.pty, also emitted equal to it; a conflict with layers.pty is rejected." },
         "layers": {
-          "description": "Which monitoring layers run. Every layer defaults to on; pty absent = decided by the front door (on for the local CLI/TUI, off for node agent / shim).",
+          "description": "Which monitoring layers run. Unset layers are on unless a host policy default says otherwise; pty absent = decided by the front door (on for the local CLI/TUI, off for node agent / shim).",
           "type": "object",
           "properties": {
-            "net": { "type": "boolean", "default": true },
-            "fs": { "type": "boolean", "default": true },
-            "proc": { "type": "boolean", "default": true },
-            "exec": { "type": "boolean", "default": true },
+            "net": { "type": "boolean" },
+            "fs": { "type": "boolean" },
+            "proc": { "type": "boolean" },
+            "exec": { "type": "boolean" },
             "pty": { "type": "boolean" },
-            "console": { "type": "boolean", "default": true }
+            "console": { "type": "boolean" }
           },
           "additionalProperties": false
         },

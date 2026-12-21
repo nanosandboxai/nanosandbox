@@ -178,8 +178,8 @@ pub struct MonitorDef {
     pub redact: Option<MonitorRedactDef>,
 }
 
-/// `monitor.layers` in YAML. Every field is optional so an unset layer stays
-/// on.
+/// `monitor.layers` in YAML. Every field is optional: an unset layer stays
+/// unset (on unless a host policy default says otherwise).
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MonitorLayersDef {
@@ -537,14 +537,13 @@ pub fn resolve_sandbox_configs(
                 monitor.enabled = enabled;
             }
             if let Some(l) = &md.layers {
-                let on = |v: Option<bool>| v.unwrap_or(true);
                 monitor.layers = runtime::config::MonitorLayers {
-                    net: on(l.net),
-                    fs: on(l.fs),
-                    proc: on(l.proc),
-                    exec: on(l.exec),
+                    net: l.net,
+                    fs: l.fs,
+                    proc: l.proc,
+                    exec: l.exec,
                     pty: l.pty,
-                    console: on(l.console),
+                    console: l.console,
                 };
             }
             match (md.pty, monitor.layers.pty) {
@@ -1902,7 +1901,19 @@ sandboxes:
         )
         .unwrap();
         let l = cfg.monitor.unwrap().layers;
-        assert!(!l.proc && l.net && l.fs && l.exec && l.console && l.pty.is_none());
+        assert_eq!(l.proc, Some(false));
+        assert!(l.net.is_none() && l.fs.is_none() && l.exec.is_none() && l.console.is_none());
+        assert!(l.pty.is_none());
+    }
+
+    #[test]
+    fn yaml_explicit_true_stays_distinct_from_unset() {
+        let cfg = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {layers: {proc: true}}\n",
+        )
+        .unwrap();
+        let l = cfg.monitor.unwrap().layers;
+        assert_eq!((l.proc, l.fs), (Some(true), None));
     }
 
     #[test]
@@ -1932,7 +1943,7 @@ sandboxes:
     }
 
     #[test]
-    fn yaml_require_is_accepted_and_ignored() {
+    fn yaml_require_still_parses() {
         let cfg = resolve_monitor_yaml(
             "sandboxes:\n  a:\n    image: alpine\n    monitor: {require: [net, proc]}\n",
         )

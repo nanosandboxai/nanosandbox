@@ -3,10 +3,10 @@
 //! Whoever launches the sandbox decides what is monitored, through the
 //! sandbox's own settings. The host operator (or the node agent / shim) may
 //! write `~/.nanosandbox/monitor/policy.yml` to set defaults that apply only
-//! where the sandbox leaves a value at its default, and extra redaction
+//! only where the sandbox does not set a value, and extra redaction
 //! patterns. A policy never refuses a sandbox. The old floor fields
-//! (`enabled`, `pty`, `require`, `min_max_size_bytes`) still load, are read as
-//! defaults, and are reported by [`MonitorPolicy::deprecated_fields`].
+//! (`enabled`, `pty`, `require`, `min_max_size_bytes`) still load, are ignored,
+//! and are reported by [`MonitorPolicy::deprecated_fields`].
 
 use crate::MIN_MAX_SIZE_BYTES;
 use runtime_config::MonitorConfig;
@@ -20,7 +20,7 @@ pub const POLICY_ENV: &str = "NANOSB_MONITOR_POLICY";
 pub const SOURCES: [&str; 6] = ["net", "fs", "proc", "exec", "pty", "console"];
 
 /// Default layer settings (`layers:` in the policy file). A layer is only
-/// applied where the sandbox's value is still the built-in default.
+/// applied where the sandbox did not set it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyLayers {
@@ -45,16 +45,16 @@ pub struct MonitorPolicy {
     /// Additive: they only remove secrets from the log.
     #[serde(default)]
     pub redact_patterns: Vec<String>,
-    /// Deprecated floor field, read as the default for `enabled`.
+    /// Deprecated floor field: parsed, ignored.
     #[serde(default)]
     pub enabled: Option<bool>,
-    /// Deprecated floor field, read as the default for `layers.pty`.
+    /// Deprecated floor field: parsed, ignored.
     #[serde(default)]
     pub pty: Option<bool>,
     /// Deprecated and ignored.
     #[serde(default)]
     pub require: Vec<String>,
-    /// Deprecated floor field, read as the default for `max_size_bytes`.
+    /// Deprecated floor field: parsed, ignored.
     #[serde(default)]
     pub min_max_size_bytes: Option<u64>,
 }
@@ -160,31 +160,26 @@ impl MonitorPolicy {
         out
     }
 
-    /// Fills the sandbox's values that are still at their default from the
-    /// policy. Never refuses: the sandbox's own explicit settings win. A
-    /// boolean the sandbox set to its default value (`true`) cannot be told
-    /// from an unset one, so a policy default of `false` applies to it.
+    /// Fills only what the sandbox left unset (`None`) from the policy's
+    /// `layers` and `max_size_bytes`. Never refuses, and never overrides a
+    /// value the sandbox set, `true` included. The deprecated floor fields are
+    /// ignored: as floors they only ever meant "stay on", the built-in default.
     pub fn apply_defaults(&self, sandbox: &mut MonitorConfig) {
-        if self.enabled == Some(false) && sandbox.enabled {
-            sandbox.enabled = false;
-        }
         let l = &mut sandbox.layers;
         for (dst, src) in [
             (&mut l.net, self.layers.net),
             (&mut l.fs, self.layers.fs),
             (&mut l.proc, self.layers.proc),
             (&mut l.exec, self.layers.exec),
+            (&mut l.pty, self.layers.pty),
             (&mut l.console, self.layers.console),
         ] {
-            if src == Some(false) && *dst {
-                *dst = false;
+            if dst.is_none() {
+                *dst = src;
             }
         }
-        if l.pty.is_none() {
-            l.pty = self.layers.pty.or(self.pty);
-        }
         if sandbox.max_size_bytes.is_none() {
-            sandbox.max_size_bytes = self.max_size_bytes.or(self.min_max_size_bytes);
+            sandbox.max_size_bytes = self.max_size_bytes;
         }
     }
 }
@@ -210,9 +205,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn policy_floor_fields_become_defaults() {
+    fn policy_floor_fields_are_ignored_but_listed() {
         let p = MonitorPolicy::parse(
-            "enabled: true\npty: true\nmin_max_size_bytes: 67108864\nrequire: [proc]\n",
+            "enabled: false\npty: true\nmin_max_size_bytes: 67108864\nrequire: [proc]\n",
         )
         .unwrap();
         assert_eq!(
@@ -220,21 +215,9 @@ mod tests {
             ["enabled", "pty", "require", "min_max_size_bytes"]
         );
         let mut c = MonitorConfig::default();
-        c.layers.proc = false;
-        c.layers.pty = Some(false);
-        c.max_size_bytes = Some(1 << 30);
-        c.enabled = false;
-        let before = c.clone();
         p.apply_defaults(&mut c);
-        // Nothing is refused or forced: the sandbox's own values stay.
-        assert_eq!(c, before);
-        assert!(!c.layers.proc && !c.enabled);
-        // Unset values take the old floors as defaults.
-        let mut d = MonitorConfig::default();
-        p.apply_defaults(&mut d);
-        assert_eq!(d.layers.pty, Some(true));
-        assert_eq!(d.max_size_bytes, Some(67_108_864));
-        assert!(d.layers.proc);
+        assert_eq!(c, MonitorConfig::default(), "floor fields change nothing");
+        assert!(c.enabled);
     }
 
     #[test]
@@ -244,17 +227,24 @@ mod tests {
         )
         .unwrap();
         assert!(p.deprecated_fields().is_empty());
+        // Unset: the policy fills it.
         let mut c = MonitorConfig::default();
         p.apply_defaults(&mut c);
-        assert!(!c.layers.proc && !c.layers.console && c.layers.net);
+        assert_eq!(c.layers.proc, Some(false));
+        assert_eq!(c.layers.console, Some(false));
+        assert_eq!(c.layers.net, None);
         assert_eq!(c.layers.pty, Some(true));
         assert_eq!(c.max_size_bytes, Some(33_554_432));
+        // Set by the sandbox, `true` included: the sandbox wins.
         let mut c = MonitorConfig::default();
+        c.layers.proc = Some(true);
         c.layers.pty = Some(false);
         c.max_size_bytes = Some(1 << 30);
         p.apply_defaults(&mut c);
+        assert_eq!(c.layers.proc, Some(true));
         assert_eq!(c.layers.pty, Some(false));
         assert_eq!(c.max_size_bytes, Some(1 << 30));
+        assert_eq!(c.layers.console, Some(false));
     }
 
     #[test]

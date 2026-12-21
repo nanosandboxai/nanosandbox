@@ -253,7 +253,8 @@ into `redact_extra_patterns`).
 
 The person who launches the sandbox decides which layers run. Nothing a host
 policy file says can refuse a sandbox; its `layers` and `max_size_bytes` are
-defaults that apply only where the sandbox leaves a value at its default.
+defaults that apply only to values the sandbox does not set (an explicit
+`true` is the sandbox's choice and wins).
 
 > **Status:** the block is validated identically for `sandbox.yml` and for a
 > `SandboxSpec` passed to `nanosb supervise` (an invalid block, or a `pty` that
@@ -264,8 +265,8 @@ defaults that apply only where the sandbox leaves a value at its default.
 | Field | Rust type | JSON key | Default | Required | Unit | Notes |
 |---|---|---|---|---|---|---|
 | `enabled` | `bool` | `enabled` | `true` | no | — | Master switch: turn monitoring off for this sandbox. |
-| `layers` | `MonitorLayers` | `layers` | all on | no | — | Which layers run; see [`MonitorLayers`](#monitorlayers). |
-| `pty` | `Option<bool>` | `pty` | — | no | — | **Deprecated** input-only alias of `layers.pty` (never emitted). Both set to different values is an error. |
+| `layers` | `MonitorLayers` | `layers` | all unset (on) | no | — | Which layers run; see [`MonitorLayers`](#monitorlayers). |
+| `pty` | `Option<bool>` | `pty` | — | no | — | **Deprecated** alias of `layers.pty`, also emitted (equal to `layers.pty`) so older supervisors keep honouring it. Both set to different values is an error. |
 | `require` | `Vec<MonitorSource>` | `require` | `[]` (skip) | no | — | **Deprecated and ignored.** Still accepted so old specs load. A layer that is on must run, so a separate "required" list has no purpose. |
 | `keep` | `bool` | `keep` | `false` | no | — | Keep the activity log after the sandbox is removed. |
 | `max_size_bytes` | `Option<u64>` | `max_size_bytes` | `None` (skip; effective `268435456`, 256 MiB) | no | bytes | Per-sandbox log cap. Minimum `16777216` (one 16 MiB segment); smaller values are rejected. |
@@ -273,14 +274,17 @@ defaults that apply only where the sandbox leaves a value at its default.
 
 ### `MonitorLayers`
 
-| Field | Rust type | JSON key | Default | Notes |
-|---|---|---|---|---|
-| `net` | `bool` | `net` | `true` | Network flows. |
-| `fs` | `bool` | `fs` | `true` | Shared-folder file activity. |
-| `proc` | `bool` | `proc` | `true` | Processes, connections, privilege, tamper (guest kernel sensor). |
-| `exec` | `bool` | `exec` | `true` | Exec requests and results through the exec channel. |
-| `pty` | `Option<bool>` | `pty` | `None` (skip) | Terminal input/output (redacted). Absent: decided by the front door (on for the local CLI/TUI, off for the node agent / shim). |
-| `console` | `bool` | `console` | `true` | Guest console output (redacted). |
+Every field is `Option<bool>`, default `None` (skip): unset means "the sandbox
+did not choose", which is on unless a host policy default says otherwise.
+
+| Field | JSON key | Notes |
+|---|---|---|
+| `net` | `net` | Network flows. |
+| `fs` | `fs` | Shared-folder file activity. |
+| `proc` | `proc` | Processes, connections, privilege, tamper (guest kernel sensor). |
+| `exec` | `exec` | Exec requests and results through the exec channel. |
+| `pty` | `pty` | Terminal input/output (redacted). Unset: decided by the front door (on for the local CLI/TUI, off for the node agent / shim). |
+| `console` | `console` | Guest console output (redacted). |
 
 A layer that is off is not collected at all. `MonitorSource` is `net` \| `fs`
 \| `proc` \| `exec` \| `pty` \| `console` (lowercase). There is no export

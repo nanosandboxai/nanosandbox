@@ -653,36 +653,23 @@ pub enum MonitorSource {
     Console,
 }
 
-/// Which monitoring layers run. Every layer defaults to on; `pty` absent =
-/// decided by the front door (on for the local CLI/TUI, off for the node
-/// agent / shim).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Which monitoring layers run. `None` = not set by the sandbox: a host
+/// policy default may fill it, otherwise the layer is on. `pty` `None` = decided
+/// by the front door (on for the local CLI/TUI, off for the node agent / shim).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorLayers {
-    #[serde(default = "default_true")]
-    pub net: bool,
-    #[serde(default = "default_true")]
-    pub fs: bool,
-    #[serde(default = "default_true")]
-    pub proc: bool,
-    #[serde(default = "default_true")]
-    pub exec: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pty: Option<bool>,
-    #[serde(default = "default_true")]
-    pub console: bool,
-}
-
-impl Default for MonitorLayers {
-    fn default() -> Self {
-        Self {
-            net: true,
-            fs: true,
-            proc: true,
-            exec: true,
-            pty: None,
-            console: true,
-        }
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<bool>,
 }
 
 /// Wire shape of [`MonitorConfig`]: accepts the legacy top-level `pty` as an
@@ -728,10 +715,41 @@ impl TryFrom<MonitorConfigRaw> for MonitorConfig {
     }
 }
 
+/// Serialized shape of [`MonitorConfig`]: also emits the legacy top-level
+/// `pty` (equal to `layers.pty`) so older supervisors keep honouring it.
+#[derive(Serialize)]
+struct MonitorConfigOut {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pty: Option<bool>,
+    layers: MonitorLayers,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    require: Vec<MonitorSource>,
+    keep: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    redact_extra_patterns: Vec<String>,
+}
+
+impl From<MonitorConfig> for MonitorConfigOut {
+    fn from(m: MonitorConfig) -> Self {
+        Self {
+            enabled: m.enabled,
+            pty: m.layers.pty,
+            layers: m.layers,
+            require: m.require,
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes,
+            redact_extra_patterns: m.redact_extra_patterns,
+        }
+    }
+}
+
 /// Activity-monitoring configuration. Absent on the spec means defaults
 /// (monitoring on, every layer on). See `docs/protocol/sandbox-spec.md`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "MonitorConfigRaw")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "MonitorConfigRaw", into = "MonitorConfigOut")]
 pub struct MonitorConfig {
     pub enabled: bool,
     /// Which layers run. The legacy top-level `pty` is read into `layers.pty`.
@@ -1300,7 +1318,7 @@ mod tests {
         let m = MonitorConfig {
             enabled: false,
             layers: MonitorLayers {
-                proc: false,
+                proc: Some(false),
                 pty: Some(false),
                 ..Default::default()
             },
@@ -1318,8 +1336,9 @@ mod tests {
         let mut spec = SandboxSpec::new("x");
         spec.monitor = Some(MonitorConfig {
             layers: MonitorLayers {
-                net: false,
-                console: false,
+                net: Some(false),
+                proc: Some(true),
+                console: Some(false),
                 pty: Some(true),
                 ..Default::default()
             },
@@ -1329,6 +1348,13 @@ mod tests {
         assert!(json.contains(r#""layers":{"net":false,"#), "{json}");
         let back: SandboxSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(back.monitor, spec.monitor);
+        // Unset and an explicit true stay distinct on the wire.
+        let l = back.monitor.unwrap().layers;
+        assert_eq!(l.proc, Some(true));
+        assert_eq!(l.fs, None);
+        // The legacy top-level pty is emitted too, for older supervisors.
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["monitor"]["pty"], true);
     }
 
     #[test]
@@ -1337,7 +1363,7 @@ mod tests {
             serde_json::from_str(r#"{"image":"x","monitor":{"keep":true}}"#).unwrap();
         let l = spec.monitor.unwrap().layers;
         assert_eq!(l, MonitorLayers::default());
-        assert!(l.net && l.fs && l.proc && l.exec && l.console && l.pty.is_none());
+        assert!(l.net.is_none() && l.proc.is_none() && l.pty.is_none());
     }
 
     #[test]
@@ -1369,9 +1395,7 @@ mod tests {
         };
         let json = serde_json::to_value(full).unwrap();
         let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
-        // `pty` is a deprecated input-only alias of `layers.pty`: declared in
-        // the schema, never emitted.
-        let mut declared: Vec<&String> = props.keys().filter(|k| *k != "pty").collect();
+        let mut declared: Vec<&String> = props.keys().collect();
         emitted.sort();
         declared.sort();
         assert_eq!(
@@ -1392,9 +1416,7 @@ mod tests {
             .unwrap();
         let json = serde_json::to_value(DockerConfig::default()).unwrap();
         let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
-        // `pty` is a deprecated input-only alias of `layers.pty`: declared in
-        // the schema, never emitted.
-        let mut declared: Vec<&String> = props.keys().filter(|k| *k != "pty").collect();
+        let mut declared: Vec<&String> = props.keys().collect();
         emitted.sort();
         declared.sort();
         assert_eq!(

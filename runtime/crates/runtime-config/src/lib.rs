@@ -1072,51 +1072,52 @@ fn default_true() -> bool {
     true
 }
 
-/// Which monitoring layers run. Every layer defaults to on; `pty` is
-/// `None` = decided by the front door (see [`FrontDoor`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Which monitoring layers run. `None` = not set by the sandbox: a host
+/// policy default may fill it, otherwise the layer is on. `pty` `None` = decided
+/// by the front door (on for the local CLI/TUI, off for the node agent / shim).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorLayers {
-    #[serde(default = "default_true")]
-    pub net: bool,
-    #[serde(default = "default_true")]
-    pub fs: bool,
-    #[serde(default = "default_true")]
-    pub proc: bool,
-    #[serde(default = "default_true")]
-    pub exec: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub net: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proc: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pty: Option<bool>,
-    #[serde(default = "default_true")]
-    pub console: bool,
-}
-
-impl Default for MonitorLayers {
-    fn default() -> Self {
-        Self {
-            net: true,
-            fs: true,
-            proc: true,
-            exec: true,
-            pty: None,
-            console: true,
-        }
-    }
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<bool>,
 }
 
 impl MonitorLayers {
+    /// Whether one layer is on: unset means on, except `pty`, which the front
+    /// door decides.
+    pub fn is_on(&self, source: MonitorSource, door: FrontDoor) -> bool {
+        match source {
+            MonitorSource::Net => self.net,
+            MonitorSource::Fs => self.fs,
+            MonitorSource::Proc => self.proc,
+            MonitorSource::Exec => self.exec,
+            MonitorSource::Pty => self.pty,
+            MonitorSource::Console => self.console,
+        }
+        .unwrap_or(source != MonitorSource::Pty || door == FrontDoor::Local)
+    }
+
     /// The layers that are on for this front door, in a stable order.
     pub fn enabled(&self, door: FrontDoor) -> Vec<MonitorSource> {
-        let pty = self.pty.unwrap_or(door == FrontDoor::Local);
         [
-            (MonitorSource::Net, self.net),
-            (MonitorSource::Fs, self.fs),
-            (MonitorSource::Proc, self.proc),
-            (MonitorSource::Exec, self.exec),
-            (MonitorSource::Pty, pty),
-            (MonitorSource::Console, self.console),
+            MonitorSource::Net,
+            MonitorSource::Fs,
+            MonitorSource::Proc,
+            MonitorSource::Exec,
+            MonitorSource::Pty,
+            MonitorSource::Console,
         ]
         .into_iter()
-        .filter_map(|(s, on)| on.then_some(s))
+        .filter(|s| self.is_on(*s, door))
         .collect()
     }
 }
@@ -1164,10 +1165,41 @@ impl TryFrom<MonitorConfigRaw> for MonitorConfig {
     }
 }
 
+/// Serialized shape of [`MonitorConfig`]: also emits the legacy top-level
+/// `pty` (equal to `layers.pty`) so older supervisors keep honouring it.
+#[derive(Serialize)]
+struct MonitorConfigOut {
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pty: Option<bool>,
+    layers: MonitorLayers,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    require: Vec<MonitorSource>,
+    keep: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    redact_extra_patterns: Vec<String>,
+}
+
+impl From<MonitorConfig> for MonitorConfigOut {
+    fn from(m: MonitorConfig) -> Self {
+        Self {
+            enabled: m.enabled,
+            pty: m.layers.pty,
+            layers: m.layers,
+            require: m.require,
+            keep: m.keep,
+            max_size_bytes: m.max_size_bytes,
+            redact_extra_patterns: m.redact_extra_patterns,
+        }
+    }
+}
+
 /// Activity-monitoring configuration (mirrors the protocol type of the same
 /// name; duplicated like [`DockerConfig`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "MonitorConfigRaw")]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "MonitorConfigRaw", into = "MonitorConfigOut")]
 pub struct MonitorConfig {
     pub enabled: bool,
     /// Which layers run (the old top-level `pty` is read into `layers.pty`).
@@ -1654,7 +1686,16 @@ mod tests {
     #[test]
     fn layers_default_all_on() {
         let l = MonitorConfig::default().layers;
-        assert!(l.net && l.fs && l.proc && l.exec && l.console);
+        assert_eq!(l, MonitorLayers::default());
+        for s in [
+            MonitorSource::Net,
+            MonitorSource::Fs,
+            MonitorSource::Proc,
+            MonitorSource::Exec,
+            MonitorSource::Console,
+        ] {
+            assert!(l.is_on(s, FrontDoor::Supervised), "{s:?}");
+        }
         assert_eq!(l.pty, None);
     }
 
@@ -1662,7 +1703,7 @@ mod tests {
     fn old_json_without_layers_deserializes() {
         let m: MonitorConfig = serde_json::from_str(r#"{"enabled":true,"pty":false}"#).unwrap();
         assert_eq!(m.layers.pty, Some(false));
-        assert!(m.layers.net && m.layers.proc);
+        assert!(m.layers.net.is_none() && m.layers.proc.is_none());
         assert!(
             serde_json::from_str::<MonitorConfig>(r#"{"pty":true,"layers":{"pty":false}}"#)
                 .is_err()
@@ -1689,7 +1730,7 @@ mod tests {
         assert_eq!(m.layers.enabled(FrontDoor::Supervised), all(false));
         assert!(m.effective_pty(FrontDoor::Local) && !m.effective_pty(FrontDoor::Supervised));
         m.layers.pty = Some(true);
-        m.layers.proc = false;
+        m.layers.proc = Some(false);
         let e = m.layers.enabled(FrontDoor::Supervised);
         assert!(e.contains(&MonitorSource::Pty) && !e.contains(&MonitorSource::Proc));
     }

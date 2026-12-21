@@ -924,7 +924,7 @@ mod tests {
                 enabled: false,
                 layers: runtime_config::MonitorLayers {
                     pty: Some(false),
-                    exec: false,
+                    exec: Some(false),
                     ..Default::default()
                 },
                 require: vec![runtime_config::MonitorSource::Fs],
@@ -938,7 +938,7 @@ mod tests {
         spec.monitor = monitor_spec_from_config(&cfg);
         let m = spec.monitor.clone().unwrap();
         assert_eq!(m.layers.pty, Some(false));
-        assert!(!m.layers.exec);
+        assert_eq!(m.layers.exec, Some(false));
         assert!(!m.enabled && m.keep);
         let back = crate::spec::spec_to_config(&spec).unwrap();
         assert_eq!(back.monitor, cfg.monitor);
