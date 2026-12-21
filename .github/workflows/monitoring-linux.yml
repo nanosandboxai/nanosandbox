@@ -160,6 +160,13 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-e2e.sh "$PWD/target/debug/nanosb"
 
+      - name: Exec proxy throughput gate
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/debug/nanosb"
+
       - name: "Spike B: audit in the guest kernel"
         if: success() || failure()
         run: |
