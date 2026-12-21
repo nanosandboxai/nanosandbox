@@ -262,7 +262,7 @@ mod tests {
             Arc::new(Redactor::with_random_key()),
             RecorderOptions::default(),
         );
-        let (tap, decoder) = super::super::exec_tap::start(handle, None);
+        let (tap, decoder) = super::super::exec_tap::start(handle, None, true);
         let proxy = ExecProxy::start(&public, &raw, Some(tap)).unwrap();
 
         use std::os::unix::fs::PermissionsExt;
@@ -350,7 +350,7 @@ mod tests {
             Arc::new(Redactor::with_random_key()),
             RecorderOptions::default(),
         );
-        let (tap, _decoder) = super::super::exec_tap::start(handle, None);
+        let (tap, _decoder) = super::super::exec_tap::start(handle, None, true);
         let proxy = ExecProxy::start(&public, &raw, Some(tap)).unwrap();
         let ping = v1(&json!({"type":"ping"}));
         let measure = |path: &Path| {

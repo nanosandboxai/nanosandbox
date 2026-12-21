@@ -11,6 +11,11 @@ use std::path::PathBuf;
 
 #[derive(Subcommand)]
 pub enum ActivityAction {
+    /// Show which monitoring layers ran for this sandbox
+    Status {
+        /// Sandbox name
+        sandbox: String,
+    },
     /// Print recorded events (control characters escaped unless --raw)
     Show {
         /// Sandbox name
@@ -69,6 +74,7 @@ pub fn run(action: ActivityAction) -> anyhow::Result<()> {
             raw,
             json,
         } => show(&sandbox, since, raw, json),
+        ActivityAction::Status { sandbox } => status_cmd(&sandbox),
         ActivityAction::Verify { sandbox } => verify_cmd(&sandbox),
         ActivityAction::Scan { sandbox } => scan_cmd(&sandbox),
         ActivityAction::Detect { sandbox, json } => detect_cmd(&sandbox, json),
@@ -126,6 +132,34 @@ fn learn_cmd(sandbox: &str) -> anyhow::Result<()> {
         profile.listen_ports.len() - before.3,
         path.display()
     );
+    Ok(())
+}
+
+/// One `name  on|off` line per layer, from the run header (`monitor.config`)
+/// of the latest run. A log without `layers` (older runs) says so.
+fn layers_status(events: &[StoredEvent]) -> String {
+    let Some(layers) = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "monitor.config")
+        .and_then(|e| e.fields.get("layers"))
+    else {
+        return "layers: not recorded (log from an older version)".to_owned();
+    };
+    let mut out = String::from("Monitoring layers:");
+    for name in ["net", "fs", "proc", "exec", "pty", "console"] {
+        let state = match layers.get(name).and_then(|v| v.as_bool()) {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "unknown",
+        };
+        out.push_str(&format!("\n  {name}  {state}"));
+    }
+    out
+}
+
+fn status_cmd(sandbox: &str) -> anyhow::Result<()> {
+    println!("{}", layers_status(&read_events(sandbox)?));
     Ok(())
 }
 
@@ -220,4 +254,32 @@ fn detect_cmd(sandbox: &str, json: bool) -> anyhow::Result<()> {
         max_severity(&findings).map_or("none", |s| s.as_str()),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanosb_monitor::{ActivityWriter, RawEvent, Redactor, Source, WriterOptions};
+
+    #[test]
+    fn activity_status_lists_layers() {
+        let d = tempfile::tempdir().unwrap();
+        let r = Redactor::with_random_key();
+        let mut w = ActivityWriter::open(d.path(), WriterOptions::default()).unwrap();
+        w.append(r.apply(RawEvent::new(Source::Host, "monitor.config").field(
+            "layers",
+            serde_json::json!({"net":true,"fs":true,"proc":false,"exec":true,"pty":false,"console":true}),
+        )))
+        .unwrap();
+        drop(w);
+        let events: Vec<StoredEvent> = ActivityReader::open(d.path())
+            .unwrap()
+            .iter_from(0)
+            .map(Result::unwrap)
+            .collect();
+        let out = layers_status(&events);
+        assert!(out.contains("proc  off"), "{out}");
+        assert!(out.contains("net  on"), "{out}");
+        assert!(out.contains("pty  off"), "{out}");
+    }
 }

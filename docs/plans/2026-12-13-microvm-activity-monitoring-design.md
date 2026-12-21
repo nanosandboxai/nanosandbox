@@ -473,6 +473,8 @@ which rules cannot be changed until reboot — even by root.
   and emits `coverage.missing{source: proc}`; `monitor.require: [proc]` makes
   that a create-time error.
 
+> **Superseded** by `2026-12-21-ebpf-kernel-sensor-design.md`: the audit relay is replaced by an eBPF sensor, `monitor.require` is ignored, and a layer that is on but cannot run refuses the start (turn it off with `monitor.layers.<layer>: false`). Console recording follows `layers.console`, not `pty`.
+
 ### 6.8 Sensor integrity (G3)
 
 Every source reports health into the log:

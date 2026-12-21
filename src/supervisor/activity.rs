@@ -48,7 +48,10 @@ pub struct Capture {
     fs: Option<FsCollector>,
     /// Activity directory, and whether terminal output is recorded there.
     dir: PathBuf,
+    /// Layers that were on: `pty` records terminal output, `exec` records
+    /// `exec.*` events (also the workload's own request and exit).
     pty: bool,
+    exec_layer: bool,
     #[cfg(unix)]
     exec: Option<(super::exec_tap::ExecTap, JoinHandle<()>)>,
     /// Live detection over the stored events (design §9).
@@ -68,6 +71,57 @@ impl ConsoleTap {
         if self.tx.try_send((stream, data.to_vec())).is_err() {
             self.dropped.fetch_add(data.len() as u64, Ordering::Relaxed);
         }
+    }
+}
+
+/// Why [`Capture::start_with_policy`] could not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// A layer the sandbox turned on (or left on by default) cannot run.
+    LayerUnavailable {
+        layer: MonitorSource,
+        reason: String,
+    },
+    Other(anyhow::Error),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StartError::LayerUnavailable { layer, reason } => {
+                let l = source_name(layer);
+                write!(
+                    f,
+                    "monitoring layer '{l}' is on but cannot run: {reason}; \
+                     turn it off with monitor.layers.{l}: false"
+                )
+            }
+            StartError::Other(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<anyhow::Error> for StartError {
+    fn from(e: anyhow::Error) -> Self {
+        StartError::Other(e)
+    }
+}
+
+impl From<std::io::Error> for StartError {
+    fn from(e: std::io::Error) -> Self {
+        StartError::Other(e.into())
+    }
+}
+
+const NO_EBPF_SENSOR: &str =
+    "the guest firmware has no eBPF sensor (libkrunfw.activity-ebpf missing); update the runtime";
+
+fn unavailable(layer: MonitorSource, reason: impl Into<String>) -> StartError {
+    StartError::LayerUnavailable {
+        layer,
+        reason: reason.into(),
     }
 }
 
@@ -117,7 +171,7 @@ pub fn agent_type(image: &str) -> &str {
 
 impl Capture {
     /// Call before the VM boots. `Ok(None)` when monitoring is turned off.
-    pub fn start(sandbox_dir: &Path, config: &SandboxConfig) -> anyhow::Result<Option<Self>> {
+    pub fn start(sandbox_dir: &Path, config: &SandboxConfig) -> Result<Option<Self>, StartError> {
         Self::start_with_policy(sandbox_dir, config, &policy_path())
     }
 
@@ -126,7 +180,7 @@ impl Capture {
         sandbox_dir: &Path,
         config: &SandboxConfig,
         policy_file: &Path,
-    ) -> anyhow::Result<Option<Self>> {
+    ) -> Result<Option<Self>, StartError> {
         // A policy that cannot be read or trusted is an error: ignoring it
         // would silently drop its redaction patterns.
         let policy = MonitorPolicy::load(policy_file).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -139,12 +193,24 @@ impl Capture {
             if !deprecated.is_empty() {
                 warn!(
                     fields = ?deprecated,
-                    "monitor policy floor fields are deprecated and are now read as defaults"
+                    "monitor policy floor fields are deprecated and ignored (a policy only sets defaults)"
                 );
             }
         }
         let monitor = resolved.monitor_effective(front_door());
-        let spec_require: Vec<String> = monitor.require.iter().map(source_name).collect();
+        let door = front_door();
+        let layers = resolved
+            .monitor
+            .as_ref()
+            .map(|m| m.layers)
+            .unwrap_or_default();
+        let on = |s: MonitorSource| layers.is_on(s, door);
+        if !monitor.require.is_empty() {
+            warn!(
+                sandbox = %config.name,
+                "monitor.require is deprecated and ignored: turn layers on or off with monitor.layers"
+            );
+        }
         if !monitor.enabled {
             warn!(
                 sandbox = %config.name,
@@ -152,7 +218,11 @@ impl Capture {
             );
             return Ok(None);
         }
-        let require = spec_require;
+        // Checked before anything is created: a layer that is on but cannot
+        // run refuses the start (there is no fallback).
+        if on(MonitorSource::Proc) && !kernel_sensor_available() {
+            return Err(unavailable(MonitorSource::Proc, NO_EBPF_SENSOR));
+        }
         let redactor = seeded_redactor(sandbox_dir, config);
         redactor
             .set_extra_patterns(PatternScope::SpecPty, &monitor.redact_extra_patterns)
@@ -184,10 +254,20 @@ impl Capture {
             .field("agent", agent_type(&config.image))
             .field("image", config.image.as_str())
             .field("front_door", front_door_name())
-            .field("pty", monitor.pty)
+            .field("pty", on(MonitorSource::Pty))
+            .field(
+                "layers",
+                serde_json::json!({
+                    "net": on(MonitorSource::Net),
+                    "fs": on(MonitorSource::Fs),
+                    "proc": on(MonitorSource::Proc),
+                    "exec": on(MonitorSource::Exec),
+                    "pty": on(MonitorSource::Pty),
+                    "console": on(MonitorSource::Console),
+                }),
+            )
             .field("max_size_bytes", monitor.max_size_bytes)
-            .field("policy", if policy.is_some() { "host" } else { "none" })
-            .field("require", require.clone());
+            .field("policy", if policy.is_some() { "host" } else { "none" });
         if let Some(u) = &config.user {
             cfg = cfg.field("user", u.as_str());
         }
@@ -222,12 +302,45 @@ impl Capture {
             }
         };
 
-        let console = if monitor.pty {
-            Some(start_console(&dir, handle.clone())?)
-        } else {
-            None
+        // Every collector below starts only when its layer is on. One that is
+        // on and fails refuses the start and stops what already started.
+        let mut capture = Self {
+            recorder,
+            handle: handle.clone(),
+            console: None,
+            net: None,
+            #[cfg(unix)]
+            proc: None,
+            #[cfg(unix)]
+            fs: None,
+            dir: dir.clone(),
+            pty: on(MonitorSource::Pty),
+            exec_layer: on(MonitorSource::Exec),
+            #[cfg(unix)]
+            exec: None,
+            detect,
         };
-        let net = if !config.network.enabled {
+        match capture.start_collectors(sandbox_dir, config, &on) {
+            Ok(()) => Ok(Some(capture)),
+            Err(e) => {
+                capture.shutdown(None);
+                Err(e)
+            }
+        }
+    }
+
+    fn start_collectors(
+        &mut self,
+        sandbox_dir: &Path,
+        config: &SandboxConfig,
+        on: &dyn Fn(MonitorSource) -> bool,
+    ) -> Result<(), StartError> {
+        let handle = self.handle.clone();
+        if on(MonitorSource::Console) {
+            self.console = Some(start_console(&self.dir, handle.clone())?);
+        }
+        if !on(MonitorSource::Net) {
+        } else if !config.network.enabled {
             // The VM gets neither virtio-net nor TSI (the runtime disables
             // libkrun's implicit vsock), so there is no traffic to record.
             handle.record(
@@ -235,83 +348,45 @@ impl Capture {
                     .field("source", "net")
                     .field("reason", "networking is disabled (no virtio-net, no TSI)"),
             );
-            None
         } else if cfg!(unix) {
-            match NetCollector::start(sandbox_dir, resolvers(config), handle.clone()) {
-                Ok(n) => Some(n),
-                Err(e) => {
-                    warn!("network activity is not recorded: {e}");
-                    missing(&handle, "net", "collector failed to start");
-                    None
-                }
-            }
+            self.net = Some(
+                NetCollector::start(sandbox_dir, resolvers(config), handle.clone())
+                    .map_err(|e| unavailable(MonitorSource::Net, e.to_string()))?,
+            );
         } else {
-            missing(&handle, "net", "this build has no network tap");
-            None
-        };
-        #[cfg(unix)]
-        let proc = if proc_sensor_available() {
-            let root_run = config.run_as_root || config.docker.as_ref().is_some_and(|d| d.enabled);
-            match ProcCollector::start(sandbox_dir, handle.clone(), root_run) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    warn!("process activity is not recorded: {e}");
-                    missing(&handle, "proc", "collector failed to start");
-                    None
-                }
-            }
-        } else {
-            missing(&handle, "proc", "firmware has no audit overlay");
-            None
-        };
-        #[cfg(not(unix))]
-        missing(&handle, "proc", "no kernel sensor");
-        #[cfg(unix)]
-        let fs = if cfg!(unix) {
-            match FsCollector::start(sandbox_dir, fs_mounts(config), handle.clone()) {
-                Ok(f) => Some(f),
-                Err(e) => {
-                    warn!("file activity is not recorded: {e}");
-                    missing(&handle, "fs", "collector failed to start");
-                    None
-                }
-            }
-        } else {
-            missing(&handle, "fs", "this build has no file activity tap");
-            None
-        };
-        #[cfg(not(unix))]
-        missing(&handle, "fs", "no file sensor");
-
-        let capture = Self {
-            recorder,
-            handle,
-            console,
-            net,
-            #[cfg(unix)]
-            proc,
-            #[cfg(unix)]
-            fs,
-            dir: dir.clone(),
-            pty: monitor.pty,
-            #[cfg(unix)]
-            exec: None,
-            detect,
-        };
-        for source in &require {
-            let available = match source.as_str() {
-                "net" => capture.net.is_some(),
-                #[cfg(unix)]
-                "proc" => capture.proc.is_some(),
-                #[cfg(unix)]
-                "fs" => capture.fs.is_some(),
-                _ => false, // fs and proc have no sensor yet
-            };
-            if !available {
-                anyhow::bail!("monitor.require: source {source} is not available");
-            }
+            return Err(unavailable(
+                MonitorSource::Net,
+                "this build has no network tap",
+            ));
         }
-        Ok(Some(capture))
+        if on(MonitorSource::Proc) {
+            #[cfg(unix)]
+            {
+                let root_run =
+                    config.run_as_root || config.docker.as_ref().is_some_and(|d| d.enabled);
+                self.proc = Some(
+                    ProcCollector::start(sandbox_dir, handle.clone(), root_run)
+                        .map_err(|e| unavailable(MonitorSource::Proc, e.to_string()))?,
+                );
+            }
+            #[cfg(not(unix))]
+            return Err(unavailable(MonitorSource::Proc, NO_EBPF_SENSOR));
+        }
+        if on(MonitorSource::Fs) {
+            #[cfg(unix)]
+            {
+                self.fs = Some(
+                    FsCollector::start(sandbox_dir, fs_mounts(config), handle.clone())
+                        .map_err(|e| unavailable(MonitorSource::Fs, e.to_string()))?,
+                );
+            }
+            #[cfg(not(unix))]
+            return Err(unavailable(
+                MonitorSource::Fs,
+                "this build has no file activity tap",
+            ));
+        }
+        Ok(())
     }
 
     /// Takes over `public` (the exec socket clients use) and forwards it to
@@ -322,11 +397,22 @@ impl Capture {
         public: &Path,
         raw: &Path,
     ) -> std::io::Result<super::exec_proxy::ExecProxy> {
-        let (tap, thread) =
-            super::exec_tap::start(self.handle.clone(), self.pty.then(|| self.dir.clone()));
+        // `exec` off: no exec.* events. `pty` still needs the decoder (terminal
+        // output belongs to exec sessions), so the tap runs with exec events
+        // muted. Both off: the proxy forwards without a tap.
+        if !self.exec_layer && !self.pty {
+            return super::exec_proxy::ExecProxy::start(public, raw, None);
+        }
+        let (tap, thread) = super::exec_tap::start(
+            self.handle.clone(),
+            self.pty.then(|| self.dir.clone()),
+            self.exec_layer,
+        );
         match super::exec_proxy::ExecProxy::start(public, raw, Some(tap.clone())) {
             Ok(proxy) => {
-                started(&self.handle, "exec");
+                if self.exec_layer {
+                    started(&self.handle, "exec");
+                }
                 self.exec = Some((tap, thread));
                 Ok(proxy)
             }
@@ -349,6 +435,14 @@ impl Capture {
     }
 
     pub fn workload_started(&self, config: &SandboxConfig, pid: Option<i32>) {
+        if !self.exec_layer {
+            // Keep the pid for the kernel sensor, but record nothing.
+            #[cfg(unix)]
+            if let (Some(p), Some(pid)) = (&self.proc, pid) {
+                p.vm_pid.store(pid, Ordering::Relaxed);
+            }
+            return;
+        }
         let mut argv: Vec<&str> = config.command.iter().map(String::as_str).collect();
         argv.extend(config.command_args.iter().map(String::as_str));
         let mut names: Vec<&str> = config.env.keys().map(String::as_str).collect();
@@ -371,7 +465,13 @@ impl Capture {
     }
 
     /// Call after the console readers ended.
-    pub fn finish(#[allow(unused_mut)] mut self, exit_code: i32) {
+    pub fn finish(self, exit_code: i32) {
+        self.shutdown(Some(exit_code));
+    }
+
+    /// Stops every collector and closes the log. `None`: the start failed, so
+    /// there is no workload exit to record.
+    fn shutdown(#[allow(unused_mut)] mut self, exit_code: Option<i32>) {
         #[cfg(unix)]
         if let Some((tap, thread)) = self.exec.take() {
             // The proxy is stopped and the VM gone, so the pumps end and drop
@@ -393,6 +493,7 @@ impl Capture {
             console,
             net,
             detect,
+            exec_layer,
             #[cfg(unix)]
             proc,
             #[cfg(unix)]
@@ -414,11 +515,13 @@ impl Capture {
         if let Some(n) = net {
             n.stop();
         }
-        handle.record(
-            RawEvent::new(Source::Exec, kind::EXEC_EXIT)
-                .field("channel", "workload")
-                .field("code", exit_code),
-        );
+        if let (true, Some(code)) = (exec_layer, exit_code) {
+            handle.record(
+                RawEvent::new(Source::Exec, kind::EXEC_EXIT)
+                    .field("channel", "workload")
+                    .field("code", code),
+            );
+        }
         handle.record(RawEvent::new(Source::Sensor, kind::SENSOR_STOP).field("source", "host"));
         if let Err(e) = recorder.shutdown() {
             warn!("activity log was not closed cleanly: {e}");
@@ -520,16 +623,23 @@ fn start_detector(
         })
 }
 
-/// Whether the installed firmware has the audit overlay. Tests never look at
-/// the host's firmware, so they do not depend on the machine they run on;
-/// the collector itself is tested directly.
-#[cfg(all(unix, not(test)))]
-fn proc_sensor_available() -> bool {
-    runtime::firmware::activity_audit_supported()
+/// Whether the installed firmware has the guest kernel sensor. Tests never
+/// look at the host's firmware, so they do not depend on the machine they run
+/// on; the collector itself is tested directly.
+#[cfg(not(test))]
+fn kernel_sensor_available() -> bool {
+    #[cfg(unix)]
+    {
+        runtime::firmware::activity_audit_supported()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
-#[cfg(all(unix, test))]
-fn proc_sensor_available() -> bool {
+#[cfg(test)]
+fn kernel_sensor_available() -> bool {
     false
 }
 
@@ -1201,6 +1311,14 @@ mod tests {
     use super::*;
     use nanosb_monitor::{verify, ActivityReader};
 
+    fn no_proc(config: &mut SandboxConfig) {
+        config
+            .monitor
+            .get_or_insert_with(Default::default)
+            .layers
+            .proc = Some(false);
+    }
+
     #[test]
     fn console_is_recorded_redacted_and_the_log_verifies() {
         let d = tempfile::tempdir().unwrap();
@@ -1211,6 +1329,7 @@ mod tests {
         config.command = Some("agent".into());
         config.command_args = vec!["--key".into(), "canary-0123456789".into()];
         config.network.enabled = false;
+        no_proc(&mut config);
         let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
             .unwrap()
             .unwrap();
@@ -1237,7 +1356,7 @@ mod tests {
             .collect();
         assert_eq!(kinds.first().unwrap(), "monitor.config");
         assert_eq!(kinds.last().unwrap(), "sensor.stop");
-        for k in ["exec.request", "pty.chunk", "coverage.missing", "exec.exit"] {
+        for k in ["exec.request", "pty.chunk", "exec.exit"] {
             assert!(kinds.iter().any(|x| x == k), "{k}");
         }
         assert!(verify(&dir).unwrap().breaks.is_empty());
@@ -1248,6 +1367,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
+        no_proc(&mut config);
         let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
             .unwrap()
             .unwrap();
@@ -1341,6 +1461,7 @@ mod tests {
             .image("ghcr.io/x/opencode:latest")
             .build();
         config.network.enabled = false;
+        no_proc(&mut config);
         config.labels.insert("model".into(), "deepseek".into());
         let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
             .unwrap()
@@ -1390,6 +1511,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
+        no_proc(&mut config);
         // The old policy `require` is ignored: it no longer refuses the start.
         let p = policy(d.path(), "require: [proc]\n");
         assert!(Capture::start_with_policy(d.path(), &config, &p).is_ok());
@@ -1433,6 +1555,7 @@ mod tests {
         .unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
+        no_proc(&mut config);
         let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
             .unwrap()
             .unwrap();
@@ -1576,6 +1699,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
+        no_proc(&mut config);
         let mut c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
             .unwrap()
             .unwrap();
@@ -1644,15 +1768,135 @@ mod tests {
     }
 
     #[test]
-    fn a_required_source_that_is_missing_fails_the_start() {
+    fn require_is_ignored() {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
         config.monitor = Some(runtime::config::MonitorConfig {
             require: vec![MonitorSource::Proc],
+            layers: runtime::config::MonitorLayers {
+                proc: Some(false),
+                ..Default::default()
+            },
             ..Default::default()
         });
         assert!(
-            Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml")).is_err()
+            Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml")).is_ok()
         );
+    }
+
+    fn events(dir: &Path) -> Vec<nanosb_monitor::StoredEvent> {
+        ActivityReader::open(&dir.join("activity"))
+            .unwrap()
+            .iter_from(0)
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn with_layers(f: impl FnOnce(&mut runtime::config::MonitorLayers)) -> SandboxConfig {
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        no_proc(&mut config);
+        f(&mut config.monitor.as_mut().unwrap().layers);
+        config
+    }
+
+    #[test]
+    fn layer_off_starts_no_collector() {
+        for layer in ["net", "fs", "console", "pty", "exec"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut config = with_layers(|l| match layer {
+                "net" => l.net = Some(false),
+                "fs" => l.fs = Some(false),
+                "console" => l.console = Some(false),
+                "pty" => l.pty = Some(false),
+                _ => l.exec = Some(false),
+            });
+            // Networking on, so `net` is a real layer and not "not applicable".
+            config.network.enabled = true;
+            let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+                .unwrap()
+                .unwrap();
+            c.workload_started(&config, Some(1));
+            assert_eq!(c.console().is_some(), layer != "console", "{layer}");
+            c.finish(0);
+            let evs = events(d.path());
+            let cfg = evs.iter().find(|e| e.kind == "monitor.config").unwrap();
+            assert_eq!(cfg.fields["layers"][layer], false, "{layer}");
+            assert_eq!(cfg.fields["layers"]["proc"], false);
+            let has = |src: &str| {
+                evs.iter().any(|e| {
+                    e.fields.get("source").and_then(|v| v.as_str()) == Some(src)
+                        && (e.kind == "sensor.start" || e.kind == "coverage.missing")
+                })
+            };
+            match layer {
+                "net" | "fs" => assert!(!has(layer), "{layer} collector must not start"),
+                "exec" => assert!(
+                    !evs.iter().any(|e| e.kind.starts_with("exec.")),
+                    "no exec events when exec is off"
+                ),
+                _ => {}
+            }
+            // Never reports a layer the user turned off as missing coverage.
+            assert!(!evs
+                .iter()
+                .any(|e| e.kind == "coverage.missing" && e.fields["source"] == layer));
+        }
+    }
+
+    #[test]
+    fn proc_on_without_sensor_refuses_start() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        let err = match Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml")) {
+            Ok(_) => panic!("must refuse"),
+            Err(e) => e,
+        };
+        assert!(matches!(
+            err,
+            StartError::LayerUnavailable {
+                layer: MonitorSource::Proc,
+                ..
+            }
+        ));
+        let text = err.to_string();
+        assert_eq!(
+            text,
+            "monitoring layer 'proc' is on but cannot run: the guest firmware has no eBPF sensor \
+             (libkrunfw.activity-ebpf missing); update the runtime; \
+             turn it off with monitor.layers.proc: false"
+        );
+    }
+
+    #[test]
+    fn proc_off_starts() {
+        let d = tempfile::tempdir().unwrap();
+        let config = with_layers(|_| {});
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+            .unwrap()
+            .unwrap();
+        c.finish(0);
+        assert!(!events(d.path())
+            .iter()
+            .any(|e| e.kind == "coverage.missing" && e.fields["source"] == "proc"));
+    }
+
+    #[test]
+    fn console_recorded_without_pty() {
+        let d = tempfile::tempdir().unwrap();
+        let config = with_layers(|l| l.pty = Some(false));
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
+            .unwrap()
+            .unwrap();
+        let tap = c
+            .console()
+            .expect("console follows layers.console, not pty");
+        tap.push(0, b"hello console\n");
+        drop(tap);
+        c.finish(0);
+        let log = std::fs::read_to_string(d.path().join("activity/pty-console.log")).unwrap();
+        assert!(log.contains("hello console"), "{log}");
     }
 }

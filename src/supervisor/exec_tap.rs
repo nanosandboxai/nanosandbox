@@ -82,7 +82,11 @@ impl ExecTap {
 
 /// Starts the decoder thread. `pty_dir`: where terminal recordings go, or
 /// `None` when terminal recording is off.
-pub fn start(recorder: RecorderHandle, pty_dir: Option<PathBuf>) -> (ExecTap, JoinHandle<()>) {
+pub fn start(
+    recorder: RecorderHandle,
+    pty_dir: Option<PathBuf>,
+    record_exec: bool,
+) -> (ExecTap, JoinHandle<()>) {
     let (tx, rx) = sync_channel(QUEUE);
     let dropped = Arc::new(AtomicU64::new(0));
     let tap = ExecTap {
@@ -91,9 +95,33 @@ pub fn start(recorder: RecorderHandle, pty_dir: Option<PathBuf>) -> (ExecTap, Jo
     };
     let thread = std::thread::Builder::new()
         .name("activity-exec".into())
-        .spawn(move || run(rx, recorder, pty_dir, dropped))
+        .spawn(move || run(rx, Rec::new(recorder, record_exec), pty_dir, dropped))
         .expect("spawn exec tap thread");
     (tap, thread)
+}
+
+/// The recorder as the decoder sees it. With `exec` off, `exec.*` events are
+/// dropped here, while terminal chunks (`pty.*`) and sensor events still go
+/// through: terminal recording needs the decoder even when exec events are off.
+struct Rec {
+    inner: RecorderHandle,
+    exec: bool,
+}
+
+impl Rec {
+    fn new(inner: RecorderHandle, exec: bool) -> Self {
+        Self { inner, exec }
+    }
+
+    fn record(&self, e: RawEvent) {
+        if self.exec || e.src() != Source::Exec {
+            self.inner.record(e);
+        }
+    }
+
+    fn redactor(&self) -> &Arc<nanosb_monitor::Redactor> {
+        self.inner.redactor()
+    }
 }
 
 /// One direction's framing state.
@@ -146,7 +174,7 @@ pub struct SyncConn {
 
 impl SyncConn {
     pub fn open(conn: u64, recorder: &RecorderHandle, pty_dir: Option<PathBuf>) -> Self {
-        recorder.record(ev(kind::EXEC_SESSION_OPEN, conn));
+        Rec::new(recorder.clone(), true).record(ev(kind::EXEC_SESSION_OPEN, conn));
         Self {
             c: new_conn(conn),
             conn,
@@ -155,6 +183,7 @@ impl SyncConn {
     }
 
     pub fn data(&mut self, dir: Dir, bytes: &[u8], recorder: &RecorderHandle) {
+        let recorder = &Rec::new(recorder.clone(), true);
         if !self.c.desync && !bytes.is_empty() {
             feed(
                 &mut self.c,
@@ -168,6 +197,7 @@ impl SyncConn {
     }
 
     pub fn close(self, recorder: &RecorderHandle) {
+        let recorder = &Rec::new(recorder.clone(), true);
         finish(self.c, self.conn, recorder);
     }
 }
@@ -176,12 +206,7 @@ fn ev(k: &'static str, conn: u64) -> RawEvent {
     RawEvent::new(Source::Exec, k).field("conn", conn)
 }
 
-fn run(
-    rx: Receiver<Msg>,
-    recorder: RecorderHandle,
-    pty_dir: Option<PathBuf>,
-    dropped: Arc<AtomicU64>,
-) {
+fn run(rx: Receiver<Msg>, recorder: Rec, pty_dir: Option<PathBuf>, dropped: Arc<AtomicU64>) {
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let mut last_tick = Instant::now();
     let mut reported_drops = 0u64;
@@ -246,7 +271,7 @@ fn run(
 }
 
 /// One `pty.chunk` index event per connection per tick, not one per frame.
-fn index(c: &mut Conn, conn: u64, recorder: &RecorderHandle) {
+fn index(c: &mut Conn, conn: u64, recorder: &Rec) {
     if c.pty_pending > 0 {
         recorder.record(
             RawEvent::new(Source::Pty, kind::PTY_CHUNK)
@@ -257,7 +282,7 @@ fn index(c: &mut Conn, conn: u64, recorder: &RecorderHandle) {
     }
 }
 
-fn finish(mut c: Conn, conn: u64, recorder: &RecorderHandle) {
+fn finish(mut c: Conn, conn: u64, recorder: &Rec) {
     if let Some((mut log, redactor)) = c.pty.take() {
         let _ = log.append(redactor.finish());
     }
@@ -277,7 +302,7 @@ fn feed(
     conn: u64,
     dir: Dir,
     bytes: &[u8],
-    recorder: &RecorderHandle,
+    recorder: &Rec,
     pty_dir: Option<&std::path::Path>,
 ) {
     let v2 = c.v2;
@@ -353,7 +378,7 @@ fn handle(
     conn: u64,
     dir: Dir,
     frame: Frame,
-    recorder: &RecorderHandle,
+    recorder: &Rec,
     pty_dir: Option<&std::path::Path>,
 ) {
     use exec_v2::kind as k;
@@ -449,7 +474,7 @@ fn request(
     conn: u64,
     v: &Value,
     session: Option<&str>,
-    recorder: &RecorderHandle,
+    recorder: &Rec,
     pty_dir: Option<&std::path::Path>,
 ) {
     let redactor = recorder.redactor();
@@ -508,7 +533,7 @@ fn output(c: &mut Conn, bytes: &[u8]) {
     }
 }
 
-fn started(conn: u64, v: &Value, recorder: &RecorderHandle) {
+fn started(conn: u64, v: &Value, recorder: &Rec) {
     let mut e = ev(kind::EXEC_STARTED, conn);
     // The guest agent reports pid 0 when it does not disclose the pid.
     if let Some(pid) = v.get("pid").and_then(Value::as_u64).filter(|p| *p > 0) {
@@ -517,7 +542,7 @@ fn started(conn: u64, v: &Value, recorder: &RecorderHandle) {
     recorder.record(e);
 }
 
-fn exited(conn: u64, v: &Value, recorder: &RecorderHandle) {
+fn exited(conn: u64, v: &Value, recorder: &Rec) {
     let mut e = ev(kind::EXEC_EXIT, conn).field("channel", "exec");
     if let Some(code) = v.get("code").and_then(Value::as_i64) {
         e = e.field("code", code);
@@ -525,7 +550,7 @@ fn exited(conn: u64, v: &Value, recorder: &RecorderHandle) {
     recorder.record(e);
 }
 
-fn fs(conn: u64, v: &Value, recorder: &RecorderHandle) {
+fn fs(conn: u64, v: &Value, recorder: &Rec) {
     let op = v
         .get("type")
         .and_then(Value::as_str)
@@ -618,13 +643,16 @@ mod tests {
 
     impl Harness {
         fn new(pty: bool) -> Self {
+            Self::with_exec(pty, true)
+        }
+        fn with_exec(pty: bool, exec: bool) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let (recorder, handle) = Recorder::start(
                 ActivityWriter::open(dir.path(), WriterOptions::default()).unwrap(),
                 Arc::new(Redactor::with_random_key()),
                 RecorderOptions::default(),
             );
-            let (tap, thread) = start(handle, pty.then(|| dir.path().to_path_buf()));
+            let (tap, thread) = start(handle, pty.then(|| dir.path().to_path_buf()), exec);
             Self {
                 dir,
                 recorder: Some(recorder),
@@ -755,6 +783,28 @@ mod tests {
         assert!(all.contains(" ok"), "pty output recorded");
         assert!(!all.contains("sk-ant-api03-SECRET"), "{all}");
         assert!(!all.contains("rm -rf"), "stdin must never be stored");
+    }
+
+    #[test]
+    fn exec_off_records_no_exec_events_but_pty_still_records() {
+        let h = Harness::with_exec(true, false);
+        h.tap().open(1, None);
+        let req = v1(json!({"command":"sh","shell":true,"tty":true}));
+        h.tap().data(1, Dir::ToGuest, &req);
+        h.tap()
+            .data(1, Dir::ToHost, &v1(json!({"type":"started","pid":5})));
+        h.tap()
+            .data(1, Dir::ToHost, &v1(json!({"type":"stdout","data":"hi\n"})));
+        h.tap()
+            .data(1, Dir::ToHost, &v1(json!({"type":"exit","code":0})));
+        h.tap().close(1);
+        let (kinds, _evs, all) = h.finish();
+        assert!(
+            !kinds.iter().any(|k| k.starts_with("exec.")),
+            "no exec events: {kinds:?}"
+        );
+        assert!(kinds.contains(&"pty.chunk".to_string()), "{kinds:?}");
+        assert!(all.contains("hi"), "terminal output still recorded");
     }
 
     #[test]
