@@ -1417,6 +1417,40 @@ fn auto_commit_and_sync(
     Ok(())
 }
 
+/// The file beside `clone` that says the user chose to keep it with work in
+/// it that could not be saved ([`keep_clone`]).
+fn kept_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!(".kept-{name}"))
+}
+
+/// Mark `clone` as one the user chose to keep, though its work could not be
+/// saved. From then on nothing removes it (no `nanosb gc`, no desktop launch,
+/// no Remove) but `nanosb cleanup`, which saves it first.
+pub fn keep_clone(clone: &Path) -> std::io::Result<()> {
+    std::fs::write(kept_marker(clone), b"")
+}
+
+/// Whether the user chose to keep `clone` ([`keep_clone`]).
+pub fn is_kept_clone(clone: &Path) -> bool {
+    kept_marker(clone).exists()
+}
+
+/// Where the clone for `short_id` goes in `clones`: `<short_id>`, or the
+/// first `<short_id>-<n>` when something is there already. That may be the
+/// only copy of a sandbox's work, so it is never written over.
+fn free_clone_dir(clones: &Path, short_id: &str) -> PathBuf {
+    let first = clones.join(short_id);
+    let taken = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok() || is_kept_clone(p);
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| clones.join(format!("{short_id}-{n}")))
+        .find(|p| !taken(p))
+        .unwrap_or(first)
+}
+
 /// Prefix of the name a clone gets when it is being deleted.
 const REMOVED_PREFIX: &str = ".removed-";
 
@@ -1470,6 +1504,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
     if let Err(e) = std::fs::remove_dir_all(&aside) {
         warn!("could not delete all of {}: {e}", aside.display());
     }
+    let _ = std::fs::remove_file(kept_marker(clone));
     Ok(())
 }
 
@@ -1541,8 +1576,8 @@ fn fetch_from_clone(
         .map_err(|e| e.to_string())
 }
 
-/// Save the clone's HEAD commit `head` (on branch `branch`, or detached when
-/// `None`) in `source` under `<nanosb_ref>-moved-<n>`, the first `n` with no
+/// Save the clone's commit `head`, which `src` names there (`HEAD`, a ref or
+/// an object id), in `source` under `<nanosb_ref>-moved-<n>`, the first `n` with no
 /// ref yet: an existing ref is never written. A `-moved-` ref already
 /// holding `head` (an earlier teardown that kept the clone) is reused.
 /// Returns the ref's name.
@@ -1551,7 +1586,7 @@ fn save_moved_head(
     clone: &Path,
     nanosb_ref: &str,
     head: git2::Oid,
-    branch: Option<&str>,
+    src: &str,
 ) -> Result<String, String> {
     let prefix = format!("{nanosb_ref}-moved-");
     let existing = source
@@ -1567,13 +1602,103 @@ fn save_moved_head(
         .map(|n| format!("{prefix}{n}"))
         .find(|name| source.find_reference(name).is_err())
         .ok_or_else(|| format!("no free {prefix}<n> ref"))?;
-    let src = branch.map_or_else(|| "HEAD".to_string(), |b| format!("refs/heads/{b}"));
-    fetch_from_clone(source, clone, &src, &name)?;
+    fetch_from_clone(source, clone, src, &name)?;
     match source.refname_to_id(&name) {
         Ok(id) if id == head => Ok(name),
-        Ok(id) => Err(format!("{name} holds {id}, not the clone's HEAD {head}")),
+        Ok(id) => Err(format!(
+            "{name} holds {id}, not the clone's {src} at {head}"
+        )),
         Err(e) => Err(format!("{name} was not created: {e}")),
     }
+}
+
+/// Whether a ref of `source` has commit `id` in its history. Anything
+/// unreadable counts as no.
+fn in_a_ref(source: &git2::Repository, id: git2::Oid) -> bool {
+    if source.find_commit(id).is_err() {
+        return false;
+    }
+    let reached = || -> Result<bool, git2::Error> {
+        let mut walk = source.revwalk()?;
+        walk.push(id)?;
+        walk.hide_glob("*")?;
+        Ok(walk.next().is_none())
+    };
+    reached().unwrap_or(false)
+}
+
+/// A ref of the clone's own for its object `id`.
+fn name_for_fetch(repo: &git2::Repository, clone: &Path, id: git2::Oid) -> Result<String, String> {
+    let refs = clone.join(".git").join("refs");
+    if !std::fs::symlink_metadata(&refs).is_ok_and(|m| m.is_dir()) {
+        return Err(".git/refs is not a real directory".into());
+    }
+    let name = format!("refs/heads/nanosb-save-{id}");
+    repo.reference(&name, id, true, "saved by nanosb")
+        .map(|_| name)
+        .map_err(|e| e.to_string())
+}
+
+/// Save what only the clone's other branches, tags and stashes hold (commits
+/// no ref of `source` reaches), each under a new `<nanosb_ref>-moved-<n>`.
+/// Returns a note per saved one; what failed goes to `problems`.
+fn save_other_refs(
+    source: &git2::Repository,
+    clone_repo: &mut git2::Repository,
+    clone: &Path,
+    nanosb_ref: &str,
+    label: &str,
+    problems: &mut Vec<String>,
+) -> Vec<String> {
+    // What it is called, its ref if it has one, the object, its commit.
+    let mut found: Vec<(String, Option<String>, git2::Oid, git2::Oid)> = Vec::new();
+    match clone_repo.references() {
+        Err(e) => problems.push(format!("its branches could not be read: {e}")),
+        Ok(refs) => {
+            for r in refs {
+                let r = match r {
+                    Ok(r) => r,
+                    Err(e) => {
+                        problems.push(format!("one of its branches could not be read: {e}"));
+                        continue;
+                    }
+                };
+                let shown = String::from_utf8_lossy(r.name_bytes()).into_owned();
+                if shown.starts_with("refs/remotes/") || shown == "refs/stash" {
+                    continue;
+                }
+                let (Some(target), Ok(commit)) = (r.target(), r.peel_to_commit()) else {
+                    continue;
+                };
+                let what = match shown.strip_prefix("refs/heads/") {
+                    Some(branch) => format!("its branch {branch}"),
+                    None => format!("its {}", shown.trim_start_matches("refs/")),
+                };
+                let src = std::str::from_utf8(r.name_bytes()).ok().map(str::to_string);
+                found.push((what, src, target, commit.id()));
+            }
+        }
+    }
+    if let Err(e) = clone_repo.stash_foreach(|n, _, id| {
+        found.push((format!("its stash {n}"), None, *id, *id));
+        true
+    }) {
+        problems.push(format!("its stashes could not be read: {e}"));
+    }
+    let mut notes = Vec::new();
+    for (what, src, target, commit) in found {
+        if in_a_ref(source, commit) {
+            continue;
+        }
+        // A fetch takes only what a ref names.
+        let src = src.map_or_else(|| name_for_fetch(clone_repo, clone, target), Ok);
+        let saved = src.and_then(|src| save_moved_head(source, clone, nanosb_ref, target, &src));
+        match saved {
+            Ok(saved_as) => notes.push(format!("{label}: {what} was saved as {saved_as}")),
+            Err(e) => problems.push(format!("saving {what} failed: {e}")),
+        }
+    }
+    notes
 }
 
 fn is_same_dir(a: &Path, b: &Path) -> bool {
@@ -1584,9 +1709,11 @@ fn is_same_dir(a: &Path, b: &Path) -> bool {
 /// the user), set up on branch `base`: auto-commit its changes onto its
 /// HEAD, fetch `base` back to `refs/nanosb/<base>`, and, when the agent
 /// left HEAD on another branch or detached with commits `base` lacks, save
-/// that HEAD under a new `refs/nanosb/<base>-moved-<n>` (with a note). The
-/// clone is removed only when everything in it was saved; otherwise it is
-/// kept and a note says where and why (a deleted `base` is one such case).
+/// that HEAD under a new `refs/nanosb/<base>-moved-<n>` (with a note). So it
+/// is when the agent renamed or deleted `base`: its work is in HEAD then.
+/// Other branches and stashes with commits of their own are saved the same
+/// way ([`save_other_refs`]). The clone is removed only when everything in it
+/// was saved; otherwise it is kept and a note says where and why.
 fn teardown_clone(source: &Path, clone: &Path, base: &str, label: &str) -> CloneTeardown {
     teardown_clone_with(source, clone, base, label, BaseMode::Recorded)
 }
@@ -1594,15 +1721,14 @@ fn teardown_clone(source: &Path, clone: &Path, base: &str, label: &str) -> Clone
 /// How [`teardown_clone_with`] treats the clone's branch `base`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BaseMode {
-    /// On record (a teardown): `base` is fetched to `refs/nanosb/<base>`;
-    /// a deleted `base` keeps the clone.
+    /// On record (a teardown): `base` is fetched to `refs/nanosb/<base>`.
     Recorded,
     /// A leftover clone's own branch, found in the clone: `refs/nanosb/<base>`
     /// is only created or moved forward (a ref holding other work is never
     /// written: `base` goes to a new `-moved-<n>` ref instead).
     Leftover,
-    /// A leftover clone whose own branch is not known: only its HEAD is
-    /// saved, under a new `refs/nanosb/<base>-moved-<n>`.
+    /// A leftover clone whose own branch is not known: its HEAD is saved
+    /// under a new `refs/nanosb/<base>-moved-<n>`.
     LeftoverUnknown,
 }
 
@@ -1647,7 +1773,8 @@ fn save_leftover_base(
             _ => Err(format!("{nanosb_ref} was not updated to {tip}")),
         };
     }
-    save_moved_head(source, clone, nanosb_ref, tip, Some(base)).map(Some)
+    let src = format!("refs/heads/{base}");
+    save_moved_head(source, clone, nanosb_ref, tip, &src).map(Some)
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -1668,7 +1795,7 @@ fn teardown_clone_with(
             problems.push(".git is not a real directory, so git was not run on it".to_string());
             return;
         }
-        let clone_repo = match git2::Repository::open(clone) {
+        let mut clone_repo = match git2::Repository::open(clone) {
             Ok(r) => r,
             Err(e) => return problems.push(format!("the clone cannot be opened: {e}")),
         };
@@ -1708,38 +1835,67 @@ fn teardown_clone_with(
                     Err(e) => problems.push(format!("saving {base} failed: {e}")),
                 }
             }
-            (None, BaseMode::Recorded | BaseMode::Leftover) => problems.push(format!(
-                "its branch {base} was deleted in the sandbox, so it was not fetched back"
-            )),
-            (None, BaseMode::LeftoverUnknown) => {}
+            // Renamed or deleted by the agent: its HEAD is saved below.
+            (None, _) => {}
         }
         let on = clone_branch(clone);
-        if mode != BaseMode::LeftoverUnknown && on.as_deref() == Some(base) {
-            return;
-        }
-        // An unborn HEAD has no commit to save.
-        let Some(head) = clone_repo.head().ok().and_then(|h| h.target()) else {
-            return;
+        let on_base = base_oid.is_some() && on.as_deref() == Some(base);
+        let head = match clone_repo.head() {
+            _ if on_base => None,
+            Ok(h) => h.target(),
+            // An unborn HEAD has no commit to save.
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => {
+                if base_oid.is_none() && mode != BaseMode::LeftoverUnknown {
+                    problems.push(format!(
+                        "its branch {base} is gone and it is on a branch without a commit"
+                    ));
+                }
+                None
+            }
+            Err(e) => {
+                problems.push(format!("its HEAD could not be read: {e}"));
+                None
+            }
         };
         // HEAD already inside `base` (e.g. `git checkout -b x` with no new
         // commit) is saved with it. An unreadable graph counts as not
         // inside: saving it again is the safe side.
-        let inside = base_oid
-            .is_some_and(|b| b == head || clone_repo.graph_descendant_of(b, head).unwrap_or(false));
-        if inside {
-            return;
-        }
+        let head = head.filter(|&head| {
+            !base_oid.is_some_and(|b| {
+                b == head || clone_repo.graph_descendant_of(b, head).unwrap_or(false)
+            })
+        });
         let now = on.clone().unwrap_or_else(|| "a detached HEAD".to_string());
-        match save_moved_head(&source_repo, clone, &nanosb_ref, head, on.as_deref()) {
-            Ok(saved_as) if mode == BaseMode::LeftoverUnknown => out.notes.push(format!(
+        let src = on
+            .as_deref()
+            .map_or_else(|| "HEAD".to_string(), |b| format!("refs/heads/{b}"));
+        let saved = head.map(|head| save_moved_head(&source_repo, clone, &nanosb_ref, head, &src));
+        match saved {
+            None => {}
+            Some(Ok(saved_as)) if mode == BaseMode::LeftoverUnknown => out.notes.push(format!(
                 "{label}: no record names this clone's branch; its work on {now} was saved as {saved_as}"
             )),
-            Ok(saved_as) => out.notes.push(format!(
+            Some(Ok(saved_as)) if base_oid.is_none() => out.notes.push(format!(
+                "{label}: its branch {base} was renamed or deleted in the sandbox; its work, on {now}, was saved as {saved_as}"
+            )),
+            Some(Ok(saved_as)) => out.notes.push(format!(
                 "{label}: the clone was on {now}, not {base}; its work was saved as {saved_as}"
             )),
-            Err(e) => problems.push(format!(
+            Some(Err(e)) => problems.push(format!(
                 "the clone is on {now}, not {base}, and saving its work failed: {e}"
             )),
+        }
+        // Nothing more can be written where that already failed.
+        if problems.is_empty() {
+            let more = save_other_refs(
+                &source_repo,
+                &mut clone_repo,
+                clone,
+                &nanosb_ref,
+                label,
+                &mut problems,
+            );
+            out.notes.extend(more);
         }
     })();
     if problems.is_empty() {
@@ -1830,6 +1986,25 @@ pub fn save_leftover_clone(
                     &label,
                     mode,
                 ));
+            }
+            // A repository in there that the project does not have (any more,
+            // or because it is another project's clone) was not saved.
+            let mut dirs = vec![clone_dir.to_path_buf()];
+            let inside = std::fs::read_dir(clone_dir).into_iter().flatten();
+            dirs.extend(inside.flatten().map(|e| e.path()));
+            for dir in dirs {
+                let known = repos
+                    .iter()
+                    .any(|r| clone_dir.join(&r.relative_path) == dir);
+                if !known && std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+                    results.push(CloneTeardown {
+                        notes: vec![format!(
+                            "the clone was kept at {} because the project has no such repository",
+                            dir.display()
+                        )],
+                        kept: true,
+                    });
+                }
             }
             if !results.iter().any(|r| r.kept) {
                 results.extend(remove_base(clone_dir));
@@ -2113,10 +2288,7 @@ impl ProjectMount {
                     );
                     msg
                 })?;
-                let clone_path = clones.join(short_id);
-                if clone_path.exists() {
-                    let _ = std::fs::remove_dir_all(&clone_path);
-                }
+                let clone_path = free_clone_dir(&clones, short_id);
                 // Snapshot source into clone (git init + add + commit inside clone).
                 snapshot_source_to_clone(&self.source_path, &clone_path)?;
                 // The clone is now a valid git repo with an "initial snapshot" commit.
@@ -2216,12 +2388,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let clone_path = clones.join(short_id);
-
-                // Remove stale clone directory from a previous crashed sandbox
-                if clone_path.exists() {
-                    let _ = std::fs::remove_dir_all(&clone_path);
-                }
+                let clone_path = free_clone_dir(&clones, short_id);
 
                 let branch_name = if resume {
                     branch_name
@@ -2257,12 +2424,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let base_dir = clones.join(short_id);
-
-                // Remove stale base directory from a previous crashed sandbox
-                if base_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&base_dir);
-                }
+                let base_dir = free_clone_dir(&clones, short_id);
 
                 std::fs::create_dir_all(&base_dir).map_err(|e| {
                     let msg = format!("Failed to create clone base: {}", e);
@@ -2328,10 +2490,7 @@ impl ProjectMount {
                     );
                     msg
                 })?;
-                let clone_path = clones.join(short_id);
-                if clone_path.exists() {
-                    let _ = std::fs::remove_dir_all(&clone_path);
-                }
+                let clone_path = free_clone_dir(&clones, short_id);
                 snapshot_source_to_clone(&self.source_path, &clone_path)?;
                 // The clone is now a valid git repo. Use it as the SingleRepo.
                 self.layout = ProjectLayout::SingleRepo {
@@ -2360,10 +2519,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let clone_path = clones.join(short_id);
-                if clone_path.exists() {
-                    let _ = std::fs::remove_dir_all(&clone_path);
-                }
+                let clone_path = free_clone_dir(&clones, short_id);
 
                 git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
 
@@ -2392,10 +2548,7 @@ impl ProjectMount {
                     msg
                 })?;
 
-                let base_dir = clones.join(short_id);
-                if base_dir.exists() {
-                    let _ = std::fs::remove_dir_all(&base_dir);
-                }
+                let base_dir = free_clone_dir(&clones, short_id);
 
                 std::fs::create_dir_all(&base_dir).map_err(|e| {
                     let msg = format!("Failed to create clone base: {}", e);
@@ -4219,11 +4372,253 @@ mod tests {
         assert!(!base.exists());
     }
 
-    /// A sub-clone whose branch the agent deleted is skipped with a note and
-    /// kept (with its moved HEAD saved); cleanup goes on for the other
-    /// sub-repos. A retry does not save the same HEAD twice.
+    /// A clone in a project `app` of the test home, on branch
+    /// `nanosb/<id>`, with one commit of the agent's.
+    fn worked_clone(id: &str) -> (TempDir, PathBuf, ProjectMount, PathBuf) {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git_init(&repo);
+        let mut pm = ProjectMount::detect(&repo).unwrap();
+        let clone = pm.setup(id, &BranchStrategy::Auto).unwrap();
+        commit_in(&clone, "work.txt");
+        (tmp, repo, pm, clone)
+    }
+
+    fn commit_in(dir: &Path, file: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git_in(dir, &["add", file]);
+        git_in(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// The agent renamed its branch, deleted it and went on elsewhere, or
+    /// deleted it on a detached HEAD: its HEAD is saved in the project and
+    /// the clone goes. The note names the ref and the agent's branch.
     #[test]
-    fn teardown_keeps_a_sub_clone_whose_branch_was_deleted_and_goes_on() {
+    fn a_renamed_or_deleted_branch_is_saved_by_its_head() {
+        let _home = TestHome::new();
+        let cases: [(&str, &[&[&str]], &str); 3] = [
+            ("gone0001", &[&["branch", "-m", "feature/x"]], "feature/x"),
+            (
+                "gone0002",
+                &[
+                    &["checkout", "-q", "-b", "elsewhere"],
+                    &["branch", "-D", "nanosb/gone0002"],
+                ],
+                "elsewhere",
+            ),
+            (
+                "gone0003",
+                &[
+                    &["checkout", "-q", "--detach"],
+                    &["branch", "-D", "nanosb/gone0003"],
+                ],
+                "a detached HEAD",
+            ),
+        ];
+        for (id, commands, now) in cases {
+            let (_tmp, repo, mut pm, clone) = worked_clone(id);
+            commands.iter().for_each(|c| git_in(&clone, c));
+            std::fs::write(clone.join("late.txt"), "not committed").unwrap();
+
+            let notes = pm.teardown_with_notes().unwrap();
+
+            let saved = format!("refs/nanosb/{id}-moved-1");
+            assert_eq!(
+                notes,
+                [format!("app: its branch nanosb/{id} was renamed or deleted in the sandbox; its work, on {now}, was saved as {saved}")]
+            );
+            assert!(rev(&repo, &format!("{saved}:work.txt")).is_some());
+            assert!(rev(&repo, &format!("{saved}:late.txt")).is_some());
+            assert!(!clone.exists());
+        }
+    }
+
+    /// Branches beside the sandbox's own, and stashes, are saved too when
+    /// they have commits the project lacks; the others need no ref.
+    #[test]
+    fn other_branches_and_stashes_are_saved() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("more0001");
+        git_in(&clone, &["branch", "same"]);
+        git_in(&clone, &["checkout", "-q", "-b", "idea/a"]);
+        commit_in(&clone, "a.txt");
+        git_in(&clone, &["checkout", "-q", "-b", "idea/b", "same"]);
+        commit_in(&clone, "b.txt");
+        git_in(&clone, &["checkout", "-q", "nanosb/more0001"]);
+        for text in ["one", "two"] {
+            std::fs::write(clone.join("work.txt"), text).unwrap();
+            git_in(&clone, &["stash", "-q"]);
+        }
+
+        let notes = pm.teardown_with_notes().unwrap();
+
+        let what = [
+            "its branch idea/a",
+            "its branch idea/b",
+            "its stash 0",
+            "its stash 1",
+        ];
+        let expected: Vec<String> = what
+            .iter()
+            .enumerate()
+            .map(|(i, w)| format!("app: {w} was saved as refs/nanosb/more0001-moved-{}", i + 1))
+            .collect();
+        assert_eq!(notes, expected);
+        let shown = |r: &str| {
+            let out = Command::new("git")
+                .args(["show", r])
+                .current_dir(&repo)
+                .output();
+            String::from_utf8(out.unwrap().stdout).unwrap()
+        };
+        assert_eq!(shown("refs/nanosb/more0001-moved-1:a.txt"), "a.txt");
+        assert_eq!(shown("refs/nanosb/more0001-moved-2:b.txt"), "b.txt");
+        assert_eq!(shown("refs/nanosb/more0001-moved-3:work.txt"), "two");
+        assert_eq!(shown("refs/nanosb/more0001-moved-4:work.txt"), "one");
+        assert!(rev(&repo, "refs/nanosb/more0001:work.txt").is_some());
+        assert!(!clone.exists());
+    }
+
+    /// The project was moved away: nothing can be saved, so the clone stays
+    /// and the message says where; back in its place, it is saved.
+    #[test]
+    fn a_clone_of_a_moved_project_is_kept() {
+        let _home = TestHome::new();
+        let (tmp, repo, mut pm, clone) = worked_clone("away0001");
+        let away = tmp.path().join("elsewhere");
+        std::fs::rename(&repo, &away).unwrap();
+
+        let err = pm.teardown_with_notes().unwrap_err();
+
+        assert!(err.contains("the project repo cannot be opened"), "{err}");
+        assert!(err.contains(&clone.display().to_string()), "{err}");
+        assert!(clone.join("work.txt").exists() && pm.worktree_base.is_some());
+        // `nanosb cleanup --clone`, in the project's new place.
+        let project = ProjectMount::detect(&away).unwrap();
+        save_leftover_clone(&project, &clone, None).unwrap();
+        assert!(rev(&away, "refs/nanosb/away0001:work.txt").is_some());
+        assert!(!clone.exists());
+    }
+
+    /// A disk without room: the clone stays, and it is saved once there is.
+    #[test]
+    #[ignore = "mounts a small disk image (macOS, hdiutil)"]
+    #[cfg(target_os = "macos")]
+    fn a_clone_is_kept_when_the_disk_is_full() {
+        struct Disk(PathBuf);
+        impl Drop for Disk {
+            fn drop(&mut self) {
+                let mut detach = Command::new("hdiutil");
+                let _ = detach
+                    .args(["detach", "-force", "-quiet"])
+                    .arg(&self.0)
+                    .status();
+            }
+        }
+        let tmp = TempDir::new().unwrap();
+        let (image, mount) = (tmp.path().join("small.dmg"), tmp.path().join("disk"));
+        let hdiutil = |args: &[&std::ffi::OsStr]| {
+            assert!(Command::new("hdiutil")
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        let o = std::ffi::OsStr::new;
+        hdiutil(&[
+            o("create"),
+            o("-quiet"),
+            o("-size"),
+            o("12m"),
+            o("-fs"),
+            o("HFS+"),
+            image.as_os_str(),
+        ]);
+        hdiutil(&[
+            o("attach"),
+            o("-quiet"),
+            o("-nobrowse"),
+            o("-mountpoint"),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ]);
+        let disk = Disk(mount);
+        let repo = disk.0.join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git_init(&repo);
+        let mut pm = ProjectMount::detect(&repo).unwrap();
+        // The clone is on another disk: only the project's is full.
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "full0001",
+                &BranchStrategy::Auto,
+            )
+            .unwrap();
+        // Random: it can't be packed into nothing.
+        let mut noise = vec![0u8; 2 << 20];
+        std::io::Read::read_exact(
+            &mut std::fs::File::open("/dev/urandom").unwrap(),
+            &mut noise,
+        )
+        .unwrap();
+        std::fs::write(clone.join("big"), &noise).unwrap();
+        let filler = disk.0.join("filler");
+        let mut f = std::fs::File::create(&filler).unwrap();
+        let mut size = 1 << 20;
+        while size > 0 {
+            if std::io::Write::write_all(&mut f, &vec![1u8; size]).is_err() {
+                size /= 2;
+            }
+        }
+        drop(f);
+
+        let err = pm.teardown_with_notes().unwrap_err();
+
+        assert!(err.contains(&clone.display().to_string()), "{err}");
+        assert!(clone.join("big").exists());
+        std::fs::remove_file(&filler).unwrap();
+        pm.teardown_with_notes().unwrap();
+        assert!(rev(&repo, "refs/nanosb/full0001:big").is_some() && !clone.exists());
+    }
+
+    /// What is in the clones folder already may be the only copy of
+    /// someone's work: a new clone takes another name. The mark that the
+    /// user kept a clone goes with the clone.
+    #[test]
+    fn a_kept_clone_is_never_written_over() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("same0001");
+        keep_clone(&clone).unwrap();
+        assert!(is_kept_clone(&clone));
+        assert_eq!(clones_in(clone.parent().unwrap()).unwrap(), [clone.clone()]);
+
+        let mut other = ProjectMount::detect(&repo).unwrap();
+        let second = other.setup("same0001", &BranchStrategy::Auto).unwrap();
+
+        assert_ne!(second, clone);
+        assert!(clone.join("work.txt").exists() && !is_kept_clone(&second));
+        pm.teardown_with_notes().unwrap();
+        assert!(!clone.exists() && !is_kept_clone(&clone) && second.exists());
+    }
+
+    /// A clone of a repository the project does not have is not its to save.
+    #[test]
+    fn a_clone_with_unknown_repositories_is_kept() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, _pm, clone) = worked_clone("othr0001");
+        let (multi, _a, _b, _other) = suffixed_multi_repo();
+        let project = ProjectMount::detect(multi.path()).unwrap();
+        let err = save_leftover_clone(&project, &clone, None).unwrap_err();
+        assert!(err.contains("has no such repository"), "{err}");
+        assert!(clone.join("work.txt").exists());
+    }
+
+    /// In a multi-repo project one sub-clone that can't be saved keeps the
+    /// clone; the others are saved all the same.
+    #[test]
+    fn teardown_keeps_a_sub_clone_it_cannot_save_and_goes_on() {
         let _home = TestHome::new();
         let (multi, a, b, _other) = suffixed_multi_repo();
         let mut pm = ProjectMount::detect(multi.path()).unwrap();
@@ -4231,38 +4626,24 @@ mod tests {
             .setup_deferred("del00001", &BranchStrategy::Named("nanosb/del00001".into()))
             .unwrap();
         let api = base.join("repo-a");
-        git_in(&api, &["checkout", "-q", "-b", "elsewhere"]);
         std::fs::write(api.join("a.txt"), "a").unwrap();
-        git_in(&api, &["add", "a.txt"]);
-        git_in(&api, &["commit", "-q", "-m", "a"]);
-        git_in(&api, &["branch", "-D", "nanosb/del00001"]);
         std::fs::write(base.join("repo-b/b.txt"), "b").unwrap();
+        let away = a.with_file_name("away");
+        std::fs::rename(&a, &away).unwrap();
 
         let err = pm.teardown_with_notes().unwrap_err();
 
-        assert!(
-            err.contains("repo-a: the clone was on elsewhere, not nanosb/del00001; its work was saved as refs/nanosb/del00001-moved-1"),
-            "{err}"
-        );
-        assert!(
-            err.contains(&format!(
-                "repo-a: the clone was kept at {} because its branch nanosb/del00001 was deleted in the sandbox, so it was not fetched back",
-                api.display()
-            )),
-            "{err}"
-        );
-        assert!(rev(&a, "refs/nanosb/del00001-moved-1:a.txt").is_some());
-        assert!(rev(&a, "refs/nanosb/del00001").is_none());
+        let kept = format!("repo-a: the clone was kept at {} because", api.display());
+        assert!(err.contains(&kept), "{err}");
         // repo-b was saved and its clone removed; repo-a's clone is kept.
         assert!(rev(&b, "refs/nanosb/del00001:b.txt").is_some());
         assert!(!base.join("repo-b").exists());
         assert!(api.join("a.txt").exists());
         assert!(pm.worktree_base.is_some(), "the mount keeps its state");
 
-        let again = pm.teardown_with_notes().unwrap_err();
-        assert!(again.contains("refs/nanosb/del00001-moved-1"), "{again}");
-        assert!(rev(&a, "refs/nanosb/del00001-moved-2").is_none());
-        assert!(api.exists());
+        std::fs::rename(&away, &a).unwrap();
+        pm.teardown_with_notes().unwrap();
+        assert!(rev(&a, "refs/nanosb/del00001:a.txt").is_some() && !base.exists());
     }
 
     /// A single-repo deferred `/sync` fetches and records the clone's own
