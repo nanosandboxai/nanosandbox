@@ -44,7 +44,7 @@ must check that a capability is present before calling the verbs it gates
 | `wait` | blocking `wait` verb (returns exit code) |
 | `exec_pty` | `exec_stream` with a PTY + live stdin/resize frames |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
-| `activity_host` | helper advertises host-side activity monitoring: it honours the sandbox `monitor` block (refusing a sandbox whose `monitor.require` sources are unavailable) and the host monitor policy floor. Consumers that need `monitor.require` honoured must check for it; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
+| `activity_host` | helper advertises host-side activity monitoring and the `activity` / `activity_stream` verbs: it honours the sandbox `monitor` block (refusing a sandbox whose `monitor.require` sources are unavailable) and the host monitor policy floor. Consumers that need `monitor.require` honoured must check for it; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host` (`none` is rejected). Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker (the Docker netfilter kernel overlay); `docker` is advertised regardless of the firmware. Both are advertised only on a `1.1.0` hello (see below). |
 
 Clients MUST tolerate capability strings they do not know (a newer helper) and

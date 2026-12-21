@@ -492,7 +492,8 @@ Every source reports health into the log:
   characters from event fields; terminal-log replay requires an explicit
   `--raw`. Exported strings are documented as untrusted input for downstream
   tools.
-- **Protocol:** additive verbs `Activity` (range read) and `ActivityStream`
+- **Protocol** (implemented 2026-12-21: `activity` / `activity_stream`, gated by
+  `activity_host`, Rust client `activity` / `activity_follow`): additive verbs `Activity` (range read) and `ActivityStream`
   (tail) in `crates/protocol`, so the node agent and SDKs can ship the log.
   Documented in `docs/protocol/protocol.md`.
 

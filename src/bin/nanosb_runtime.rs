@@ -432,6 +432,22 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::Logs(s))
         }
+        // Read from disk: works for a stopped sandbox too.
+        Request::Activity(s) => {
+            let n = require_name(s.name.clone())?;
+            match activity_dir(&sandboxes_dir(), &n) {
+                Ok(dir) => send(
+                    writer,
+                    &nanosb_cli::supervisor::proto::activity_page(&dir, &s),
+                ),
+                Err(e) => send(writer, &Response::Error(e)),
+            }
+        }
+        Request::ActivityStream(mut s) => {
+            let n = require_name(s.name.clone())?;
+            s.name = None;
+            proxy(writer, n, Request::ActivityStream(s))
+        }
         Request::Metrics { name } => {
             proxy(writer, require_name(name)?, Request::Metrics { name: None })
         }
@@ -662,6 +678,22 @@ fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyho
     )
 }
 
+/// The sandbox directory a name refers to, refusing anything that is not one
+/// path component (the name comes from a client).
+fn activity_dir(root: &std::path::Path, name: &str) -> Result<PathBuf, ProtocolError> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(ProtocolError::bad_request(format!(
+            "invalid sandbox name {name:?}"
+        )));
+    }
+    let dir = root.join(name);
+    if dir.is_dir() {
+        Ok(dir)
+    } else {
+        Err(not_found(name))
+    }
+}
+
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
     name.ok_or_else(|| anyhow::anyhow!("sandbox name is required for this verb"))
 }
@@ -871,6 +903,7 @@ fn request_streams(req: &Request) -> bool {
             | Request::MetricsStream { .. }
             | Request::FsWriteStream(_)
             | Request::Logs(nanosb_protocol::LogsSpec { follow: true, .. })
+            | Request::ActivityStream(_)
     )
 }
 
@@ -1041,6 +1074,20 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn activity_names_cannot_leave_the_sandboxes_dir() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("box")).unwrap();
+        assert!(super::activity_dir(d.path(), "box").is_ok());
+        for bad in ["", ".", "..", "../etc", "a/b", "a\\b"] {
+            let e = super::activity_dir(d.path(), bad).unwrap_err();
+            assert_eq!(e.code, nanosb_protocol::ErrorCode::BadRequest, "{bad}");
+        }
+        let e = super::activity_dir(d.path(), "missing").unwrap_err();
+        assert_eq!(e.code, nanosb_protocol::ErrorCode::NotFound);
+    }
+
     use super::{capabilities, driver_unavailable, hello_response, security_rejection};
     use nanosb_protocol::{
         Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,

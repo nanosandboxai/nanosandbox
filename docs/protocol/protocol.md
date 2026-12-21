@@ -248,7 +248,7 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
 | `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
-| `activity_host` | helper advertises host-side activity monitoring: it honours the sandbox `monitor` block (refusing a sandbox whose `monitor.require` sources are unavailable) and the host monitor policy floor. Consumers that need `monitor.require` honoured must check for it; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
+| `activity_host` | helper advertises host-side activity monitoring and the `activity` / `activity_stream` verbs: it honours the sandbox `monitor` block (refusing a sandbox whose `monitor.require` sources are unavailable) and the host monitor policy floor. Consumers that need `monitor.require` honoured must check for it; an older runtime ignores the unknown `monitor` field. Advertised only on a `1.1.0` hello. |
 | `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
 **Unknown capabilities.** A helper may advertise capabilities newer than the
@@ -327,6 +327,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `fs_copy_from_host` | `FsTransferSpec` | fs |
 | `fs_copy_to_host` | `FsTransferSpec` | fs |
 | `logs` | `LogsSpec` | logs |
+| `activity` | `ActivitySpec` | activity_host |
+| `activity_stream` | `ActivitySpec` | activity_host |
 | `metrics` | `{ name? }` | metrics |
 | `metrics_stream` | `{ name?, interval_ms? }` | metrics |
 | `volume_create` | `VolumeCreateSpec` | volumes |
@@ -365,6 +367,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `fs_exists` | `{ exists }` |
 | `metrics` | `Metrics` |
 | `logs` | `{ lines: [LogLine], next_cursor? }` |
+| `activity` | `{ events: [object], next_seq? }` — stored activity events (redacted; their strings are guest-chosen, so sanitise before display) |
 | `volumes` | `{ volumes: [VolumeInfo] }` |
 | `volume` | `VolumeInfo` |
 | `secrets` | `{ secrets: [SecretEntry] }` |
@@ -402,6 +405,8 @@ a streamed write; `fs_data` frames follow.
 `fs_copy_from_host` / `fs_copy_to_host`).
 
 **`LogsSpec`** — `{ name?, follow, tail?, cursor?, source? }`.
+
+**`ActivitySpec`** — `{ name?, since?, limit? }`: events with `seq >= since` (default 0), at most `limit` (default 1000, max 10000). The helper serves `activity` from disk, so it also works for a stopped sandbox; `activity_stream` needs the running supervisor.
 
 **`VolumeCreateSpec`** — `{ name?, volume: VolumeSpec }`.
 
@@ -514,7 +519,8 @@ depend on the runtime crate.
 Streaming verbs receive an opening ack, then frames until a terminal frame.
 
 The streaming verbs are: `exec_stream`, `attach`, `metrics_stream`, `logs` with
-`follow: true`, and `fs_write_stream` (+ its `fs_data` body frames).
+`follow: true`, `activity_stream`, and `fs_write_stream` (+ its `fs_data` body
+frames).
 
 The contract:
 
@@ -592,6 +598,7 @@ A generic stream event, tagged by `event`:
 |---|---|
 | `log` | `LogLine` |
 | `metrics` | `Metrics` |
+| `activity` | `{ record }` — one stored activity event (`activity_stream`) |
 | `done` | — (the stream ended cleanly) |
 
 ## 7. Error codes

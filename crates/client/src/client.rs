@@ -786,6 +786,49 @@ impl Sandbox {
         Ok(())
     }
 
+    /// Recorded activity events with `seq >= since` (at most `limit`), and the
+    /// `since` to resume from. Needs the `activity_host` capability. Event
+    /// strings are guest-chosen: sanitise them before display.
+    pub fn activity(
+        &self,
+        since: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<serde_json::Value>, Option<u64>)> {
+        let req = nanosb_protocol::ActivitySpec {
+            name: self.name_arg()?,
+            since,
+            limit,
+        };
+        match self.client.call(&Request::Activity(req))? {
+            Response::Activity { events, next_seq } => Ok((events, next_seq)),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Follow recorded activity from `since`, invoking `on_event` for each
+    /// event until the sandbox stops. Needs the `activity_host` capability.
+    pub fn activity_follow<F>(&self, since: Option<u64>, mut on_event: F) -> Result<()>
+    where
+        F: FnMut(serde_json::Value),
+    {
+        let mut conn = self.client.open()?;
+        conn.clear_read_timeout()?;
+        conn.call_stream(&Request::ActivityStream(nanosb_protocol::ActivitySpec {
+            name: self.name_arg()?,
+            since,
+            limit: None,
+        }))?;
+        while let Some(resp) = conn.next_response()? {
+            match resp {
+                Response::Event(StreamEvent::Activity { record }) => on_event(record),
+                Response::Event(StreamEvent::Done) => break,
+                Response::Error(e) => return Err(Error::Protocol(e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Read buffered log lines with `tail`/`cursor`/`source` filters.
     pub fn logs_with(
         &self,
@@ -1347,6 +1390,24 @@ mod tests {
             c.sandbox("box").resume().unwrap_err(),
             Error::Unsupported(_)
         ));
+    }
+
+    #[test]
+    fn activity_reads_a_page_and_sends_the_range() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"activity","events":[{"seq":3,"kind":"net.dns"}],"next_seq":4}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let (events, next) = c.sandbox("box").activity(Some(3), Some(10)).unwrap();
+        assert_eq!(
+            (events[0]["kind"].as_str(), next),
+            (Some("net.dns"), Some(4))
+        );
+        let reqs = h.requests();
+        assert!(
+            reqs.iter()
+                .any(|r| r.contains(r#""type":"activity""#) && r.contains(r#""since":3"#)),
+            "{reqs:?}"
+        );
     }
 
     #[test]
