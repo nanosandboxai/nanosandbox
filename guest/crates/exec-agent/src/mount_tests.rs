@@ -401,6 +401,24 @@ fn a_share_root_is_given_by_its_mount() {
     assert_eq!(owner(&root.at("c")), (0, 1000));
 }
 
+/// A share's root that cannot be given away (mounted read-only here, which the
+/// plan does not say) is a notice; the mount stands.
+#[test]
+fn a_root_that_cannot_be_given_is_only_a_notice() {
+    let Some((root, tree)) = Root::new("nochown") else {
+        return;
+    };
+    let mut p = plan("/refused", "tmpfs", None);
+    p.give_root = true;
+    p.options = vec!["ro".into()];
+    let mounted = apply_one_mount(&p, &tree).expect("the mount itself");
+    assert_eq!(exec_agent::tree::stat(&mounted).unwrap().st_uid, 0);
+    assert_ne!(dev(&root.at("refused")), dev(&root.at("")));
+    let notices = crate::NOTICES.lock().unwrap();
+    let ours = notices.iter().filter(|n| n.contains("/refused"));
+    assert_eq!(ours.count(), 1, "{notices:?}");
+}
+
 /// A link where the staging folder belongs is refused, and what it leads to
 /// stays as it is.
 #[test]

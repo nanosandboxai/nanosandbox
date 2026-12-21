@@ -748,9 +748,17 @@ fn a_short_workload_is_a_finished_sandbox() {
     let e = client
         .create_with(b("none", "/no/such/program", &[]))
         .expect_err("a program that does not exist");
-    let why = "\"/no/such/program\" was not found in the sandbox";
+    let why = "\"/no/such/program\" was not found in the sandbox, or its interpreter";
     assert!(e.to_string().contains(why), "{e}");
-    // One that is gone when the sandbox restarts, also in place.
+    // The guest's own rules, set at each boot.
+    let sb = client.create_with(b("rules", "sleep", &["3600"])).unwrap();
+    let (_, out, _) = sh(
+        &sb,
+        "cat /proc/sys/fs/protected_hardlinks; /.nanosb/exec-agent nope; echo $?",
+    );
+    assert_eq!(out, "1\n2\n");
+    sb.remove(true).unwrap();
+    // A program that is gone when the sandbox restarts, also in place.
     let sb = client
         .create_with(b("gone", "/bin/busybox", &["sleep", "3600"]))
         .expect("create");

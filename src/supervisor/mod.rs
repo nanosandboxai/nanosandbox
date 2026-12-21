@@ -783,7 +783,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             restart_failed_at = Instant::now();
                             Err(reason)
                         } else {
+                            // The live mounts, and what was said of them, are gone.
+                            let mut live = LIVE_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+                            live.clear();
                             write_state(&sandbox_dir, &state);
+                            drop(live);
                             deadline = deadline_for(args.timeout_secs);
                             restart_failed = false;
                             Ok(())
@@ -936,6 +940,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
     if owned && !restart_failed {
+        let live = LIVE_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+        notices.extend(live.iter().cloned());
+        let notices = guest_text::clean_all(notices);
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Stopped,
@@ -1222,7 +1229,10 @@ fn never_ran(
         return None;
     }
     let exit_code = sb.and_then(|sb| sb.vm_exit_code());
-    let command = config.command.as_deref();
+    // Without a disk root the guest does not say whether the program ran, and
+    // 127 may be its own exit code.
+    let disk_root = sb.is_some_and(|sb| sb.has_disk_root());
+    let command = config.command.as_deref().filter(|_| disk_root);
     let reason = vm_log::exit_reason(&vm_log::tail(), exit_code, command);
     Some((reason, exit_code))
 }
@@ -1308,6 +1318,24 @@ fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
         return true;
     };
     sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
+}
+
+/// Notices since the boot (a live mount). The lock also orders the writes of
+/// `state.json`, so a late notice never brings back an older state.
+static LIVE_NOTICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Add a notice to the running sandbox's state.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn add_notice(sandbox_dir: &Path, text: &str) {
+    warn!("{text}");
+    let mut live = LIVE_NOTICES.lock().unwrap_or_else(|e| e.into_inner());
+    live.push(text.to_string());
+    let mut state = read_current_state(sandbox_dir);
+    if state.state == SandboxState::Running {
+        state.notices.push(text.to_string());
+        state.notices = guest_text::clean_all(state.notices);
+        write_state(sandbox_dir, &state);
+    }
 }
 
 /// What this boot wants the user to know ([`SupervisorState::notices`]), from
@@ -3243,6 +3271,26 @@ exit 0
         let f = read.failure.unwrap();
         assert_eq!(f.phase, "guest");
         assert_eq!(f.reason, reason);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_later_notice_joins_a_running_state_only() {
+        let dir = guest_dir("notice");
+        let mut state = read_current_state(&dir);
+        state.state = SandboxState::Running;
+        state.notices = vec!["boot".into()];
+        write_state(&dir, &state);
+        add_notice(&dir, "the owner of /live is not changed: \u{1b}[31mno");
+        let notices = read_current_state(&dir).notices;
+        assert_eq!(notices.len(), 2);
+        assert!(notices[1].starts_with("the owner of /live is not changed: "));
+        assert!(!notices[1].contains('\u{1b}'));
+        state.state = SandboxState::Stopped;
+        write_state(&dir, &state);
+        add_notice(&dir, "late");
+        assert_eq!(read_current_state(&dir).state, SandboxState::Stopped);
+        assert_eq!(read_current_state(&dir).notices, ["boot"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

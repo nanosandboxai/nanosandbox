@@ -690,23 +690,62 @@ fn mount_add(
         }
         None => run("mkdir", &["-p", target])?,
     }
-    // The hot share is root's, and so is all in it without an owner of its own.
-    // A folder with many files takes a while, and says nothing meanwhile.
-    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
-    let given = exec_client(ctx)
-        .with_io_timeout(Duration::from_secs(600))
-        .exec_with(
-            GUEST_AGENT,
-            &["give", &source, &id(m.uid), &id(m.gid)],
-            as_root(),
+    run("mount", &["-o", "bind", &source, target])?;
+    give_live_mount(ctx, target, &source, (m.uid, m.gid));
+    Ok(())
+}
+
+/// Give what was mounted to the spec's owner, else to the workload user: the hot
+/// share is root's, and so is all in it without an owner of its own. A failure
+/// is a notice, as at boot. A folder with many files takes a while, so this goes
+/// on in the background once [`GIVE_WAIT`] is over.
+#[cfg(windows)]
+fn give_live_mount(ctx: &Ctx, target: &str, source: &str, owner: (Option<u32>, Option<u32>)) {
+    let dir = ctx.sandbox_dir.to_path_buf();
+    let what = format!("the owner of the live mount {target} is not changed");
+    // An agent kept from an earlier version takes the verb for a start.
+    let agent = std::fs::read(dir.join("agent").join("exec-agent")).unwrap_or_default();
+    if !knows_give(&agent) {
+        super::add_notice(
+            &dir,
+            &format!("{what}: this sandbox's guest agent is older"),
         );
-    match given {
-        Ok(r) if r.exit_code == 0 => {}
-        // As at boot, that does not fail the mount.
-        Ok(r) => tracing::warn!("owner of the live mount {target}: {}", r.stderr.trim()),
-        Err(e) => tracing::warn!("owner of the live mount {target}: {e}"),
+        return;
     }
-    run("mount", &["-o", "bind", &source, target])
+    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
+    let args = [
+        "give".to_string(),
+        source.to_string(),
+        id(owner.0),
+        id(owner.1),
+    ];
+    let client = exec_client(ctx).with_io_timeout(Duration::from_secs(3600));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let root = ExecOptions::new().agent_identity(true);
+        let failed = match client.exec_with(GUEST_AGENT, &args, root) {
+            Ok(r) if r.exit_code == 0 => None,
+            Ok(r) => Some(r.stderr.trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failed {
+            super::add_notice(&dir, &format!("{what}: {why}"));
+        }
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(GIVE_WAIT);
+}
+
+/// How long `mount_add` waits for the owner before it answers.
+#[cfg(windows)]
+const GIVE_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether the guest agent in `file` knows the verb `give`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn knows_give(file: &[u8]) -> bool {
+    let mark = runtime::config::AGENT_KNOWS_GIVE.as_bytes();
+    file.windows(mark.len()).any(|w| w == mark)
 }
 
 /// The agent's copy in the guest's tmpfs.
@@ -2109,6 +2148,14 @@ mod tests {
 
     /// A caller's exec gets the sandbox's identity, or the workload user on
     /// request. Only Windows acts on `user`, through `su`, which takes root.
+    #[test]
+    fn an_older_agent_is_not_asked_to_give() {
+        assert!(!knows_give(b""));
+        assert!(!knows_give(b"\x7fELF exec-agent give boot relay"));
+        let mark = runtime::config::AGENT_KNOWS_GIVE;
+        assert!(knows_give(format!("\x7fELF..{mark}..").as_bytes()));
+    }
+
     #[test]
     fn exec_identity_per_request() {
         assert_eq!(exec_identity(None, false), ExecIdentity::Sandbox);

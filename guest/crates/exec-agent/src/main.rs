@@ -54,7 +54,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.get(1).map(String::as_str) == Some("give") {
         if let Err(e) = give(&args[2..]) {
-            diag(&format!("exec-agent give: {e}"));
+            // Named by the constant the host looks for in the agent's file.
+            diag(&format!("{}: {e}", runtime_config::AGENT_KNOWS_GIVE));
             std::process::exit(1);
         }
         return;
@@ -67,11 +68,32 @@ fn main() {
             unsafe { libc::pause() };
         }
     }
-    let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
+    // Anything else is a verb of a newer host. Refused: taken for a start, it
+    // would apply the mounts of this sandbox a second time.
+    let Some(port) = port_arg(args.get(1).map(String::as_str)) else {
+        diag(&format!("exec-agent: unknown command {:?}", args[1]));
+        std::process::exit(2);
+    };
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
+    }
+}
+
+/// The vsock port to serve: 1024 unless one is given; `None` if that is no port.
+fn port_arg(arg: Option<&str>) -> Option<u32> {
+    arg.map_or(Some(1024), |a| a.parse().ok())
+}
+
+/// Make the guest kernel refuse a user a hard link to a file that is not theirs
+/// to write, as most distributions do. Not every kernel has the setting.
+#[cfg(target_os = "linux")]
+fn protect_hardlinks() {
+    if let Err(e) = std::fs::write("/proc/sys/fs/protected_hardlinks", "1") {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            diag(&format!("exec-agent: protected_hardlinks: {e}"));
+        }
     }
 }
 
@@ -490,6 +512,7 @@ fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::Owne
 /// `home::make`.
 #[cfg(target_os = "linux")]
 fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
+    protect_hardlinks();
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {

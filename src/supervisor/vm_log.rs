@@ -81,11 +81,15 @@ pub fn tail() -> Vec<String> {
 /// Why the boot failed when the VM exited before its guest exec agent
 /// answered: that, the exit code when known, and the VM's last
 /// [`QUOTED`] lines.
-/// `command` is the workload's program: its boot ends with a shell's codes when
-/// that cannot be executed.
+/// `command` is the workload's program where the guest itself ends with a shell's
+/// codes when that cannot be executed (a disk root), else `None`.
 pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&str>) -> String {
     match (exit_code, command) {
-        (Some(127), Some(c)) => return format!("{c:?} was not found in the sandbox (code 127)"),
+        (Some(127), Some(c)) => {
+            return format!(
+                "{c:?} was not found in the sandbox, or its interpreter was not (code 127)"
+            )
+        }
         (Some(126), Some(c)) => return format!("{c:?} cannot be run in the sandbox (code 126)"),
         _ => {}
     }
@@ -170,8 +174,10 @@ mod tests {
         // The program itself is the reason, not what the VM logged last.
         assert_eq!(
             exit_reason(&lines, Some(127), Some("/no/such")),
-            "\"/no/such\" was not found in the sandbox (code 127)"
+            "\"/no/such\" was not found in the sandbox, or its interpreter was not (code 127)"
         );
+        // On a directory root the program itself may have said so.
+        assert!(exit_reason(&lines, Some(127), None).starts_with("the VM exited (code 127)"));
         assert_eq!(
             exit_reason(&lines, Some(126), Some("/tmp")),
             "\"/tmp\" cannot be run in the sandbox (code 126)"
