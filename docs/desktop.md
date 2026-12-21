@@ -1687,7 +1687,10 @@ saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
 by **Apply and recreate** (`sandbox_recreate`), after a confirm ("The sandbox
 stops and is created again with these variables. Its terminal session
 restarts; its project branch and committed work are kept. A headless sandbox
-runs its saved prompt again on that branch."). It checks the
+runs its saved prompt again on that branch."). The sandbox keeps its own
+writable disk (`rw.ext4`), so installed packages and files outside the project
+stay, as the pane's and the drawer's Recreate confirms say; only Remove (or
+`fresh_rootfs`) drops it. It checks the
 saved request, credentials and variables first, then kills the sandbox and
 tears its project clone down (uncommitted changes are auto-committed and the
 branch is fetched back to the source repo's `refs/nanosb/<branch>`), waits up
@@ -4056,7 +4059,9 @@ row goes out at once, without waiting for a list:
   `RowFeed` (`sandboxes.ts`) ignores what is older than it has.
 - A pane's own status can be a moment behind its row (or ahead of it): while
   either says stopping or being removed, the pane offers no Reconnect, New
-  conversation, Start, Recreate or Close pane. Restart now and Recreate in
+  conversation, Start, Recreate or Close pane. A stopped pane whose row says
+  Starting or Restarting offers none of these either (only Close pane, while
+  it starts). Restart now and Recreate in
   the Skills, MCP servers and Env panels are off meanwhile too.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the

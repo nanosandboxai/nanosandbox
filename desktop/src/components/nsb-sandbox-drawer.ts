@@ -482,7 +482,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "recreate":
         requestConfirm(this, {
           title: `Recreate ${name}?`,
-          body: `${name} is removed and created again from its saved request. Project work is saved to its branch first.`,
+          body: `${name} is stopped and created again from its saved settings. Project work is saved to its branch first. Installed packages and files outside the project are kept.`,
           label: "Recreate",
           stay: true,
           run: async () => {

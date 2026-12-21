@@ -733,7 +733,7 @@ export class NsbPane extends LitElement {
     const name = this.pane?.display_name ?? this.pane?.sandbox ?? "";
     this.confirm = {
       title: `Recreate ${name}?`,
-      body: "The sandbox is created again from its saved settings, in this pane. Its project branch and committed work are kept; anything else inside the old sandbox is gone.",
+      body: "The sandbox is created again from its saved settings, in this pane. Project work is saved to its branch first. Installed packages and files outside the project are kept.",
       label: "Recreate",
       run: () => this.recreate()
     };
