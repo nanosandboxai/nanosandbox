@@ -10,6 +10,7 @@ pub mod process;
 pub mod sparse;
 pub mod stdio;
 pub mod sys;
+pub mod usage;
 
 #[cfg(unix)]
 mod fs_unix;

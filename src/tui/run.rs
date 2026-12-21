@@ -393,8 +393,10 @@ pub async fn run_tui(
                         samples.push((
                             name,
                             super::app::SandboxMetrics {
-                                cpu_percent: m.cpu_percent,
-                                memory_used_bytes: m.memory_used_bytes,
+                                cpu_percent: m.cpu_share(),
+                                memory_used_bytes: m
+                                    .guest_memory_used_bytes
+                                    .unwrap_or(m.memory_used_bytes),
                                 memory_limit_bytes: limit,
                                 disk_used_bytes: m.disk_used_bytes,
                             },

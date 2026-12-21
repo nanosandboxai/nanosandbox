@@ -23,7 +23,7 @@ import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SandboxesPatch } from "../ipc/bindings/SandboxesPatch";
-import { bytes, duration } from "../format";
+import { bytes, cpuTitle, duration, memTitle } from "../format";
 import {
   FILTERS,
   applyPatch,
@@ -817,7 +817,7 @@ export class NsbSandboxes extends LitElement {
   private renderCpu(row: SandboxRow, m: MetricsEvent | undefined) {
     if (row.state !== "running" || !m) return html`<td class="muted">—</td>`;
     const samples = this.cpuHistory[row.name] ?? [m.cpu_pct];
-    return html`<td>
+    return html`<td title=${cpuTitle(m)}>
       <span class="spark" aria-hidden="true">${samples.map((p) => html`<i style="height:${sparkHeight(p)}px"></i>`)}</span
       >${Math.round(m.cpu_pct)}%
     </td>`;
@@ -853,7 +853,7 @@ export class NsbSandboxes extends LitElement {
         ? html`<span class="st" role="status" title=${row.overdue ? `${spinning} is ${SLOW}` : nothing}><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
         : html`<span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span>`}</td>
       ${this.renderCpu(row, m)}
-      <td class=${live && m ? "" : "muted"}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
+      <td class=${live && m ? "" : "muted"} title=${live && m ? memTitle(m) : nothing}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
       ${row.ports.length > 0 ? html`<td><span class="mono">${row.ports.join(", ")}</span></td>` : html`<td class="muted">—</td>`}
       <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
       <td class="acts" @click=${(e: Event) => e.stopPropagation()}>

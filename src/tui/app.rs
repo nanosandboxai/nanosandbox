@@ -304,18 +304,18 @@ pub enum PanelBackend {
 
 /// Live resource sample for a single sandbox, formatted for sidebar display.
 ///
-/// `memory_used_bytes` is the supervisor/VMM process RSS (host-side), not the
-/// guest's internal usage; `disk_used_bytes` is the logical size of the sandbox
-/// state directory. `memory_limit_bytes` is the configured VM memory limit.
+/// `memory_used_bytes` is what the programs in the guest use (the VM process's
+/// memory on the host when the guest does not say); `disk_used_bytes` is what
+/// the sandbox's folder takes on the disk. `memory_limit_bytes` is the configured VM memory limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct SandboxMetrics {
-    /// Supervisor process CPU utilization (percent).
+    /// CPU use in percent of all the sandbox's vCPUs (0 to 100).
     pub cpu_percent: f64,
-    /// Supervisor process resident set size (bytes).
+    /// Memory in use (bytes).
     pub memory_used_bytes: u64,
     /// Configured VM memory limit (bytes); 0 when unknown.
     pub memory_limit_bytes: u64,
-    /// Logical size of the sandbox state directory (bytes).
+    /// Disk space the sandbox's folder takes (bytes).
     pub disk_used_bytes: u64,
 }
 

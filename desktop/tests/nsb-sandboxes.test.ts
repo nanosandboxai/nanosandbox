@@ -331,7 +331,7 @@ describe("nsb-sandboxes", () => {
 
     // Each metrics update adds a sparkline sample (at most SPARK_SAMPLES).
     for (const cpu of [7, 23, 13, 33, 12, 50]) {
-      el.metrics = { "claude-a3f9c1": { name: "claude-a3f9c1", cpu_pct: cpu, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 0, disk_bytes: 0 } };
+      el.metrics = { "claude-a3f9c1": { name: "claude-a3f9c1", cpu_pct: cpu, cpus: 2, host_mem_bytes: 0, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 0, disk_bytes: 0 } };
       await el.updateComplete;
     }
     const bars = [...(root?.querySelectorAll("tbody tr:first-child .spark i") ?? [])].map((i) => i.getAttribute("style"));
@@ -432,7 +432,7 @@ describe("nsb-sandboxes", () => {
 
   it("opens_the_overview_drawer_for_the_selected_row", async () => {
     const el = await mount([row("claude-a", "running", { agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" })]);
-    el.metrics = { "claude-a": { name: "claude-a", cpu_pct: 12.4, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 0, disk_bytes: 2 * 1024 ** 3 } };
+    el.metrics = { "claude-a": { name: "claude-a", cpu_pct: 12.4, cpus: 2, host_mem_bytes: 0, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 0, disk_bytes: 2 * 1024 ** 3 } };
     click(el, "tbody tr");
     await el.updateComplete;
     const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
@@ -546,7 +546,7 @@ describe("nsb-sandboxes", () => {
   });
 
   it("usage_samples_are_dropped_for_gone_and_restarted_sandboxes", async () => {
-    const m = (name: string, cpu: number) => ({ name, cpu_pct: cpu, mem_bytes: 1, mem_total_bytes: 0, disk_bytes: 1 });
+    const m = (name: string, cpu: number) => ({ name, cpu_pct: cpu, cpus: 2, host_mem_bytes: 0, mem_bytes: 1, mem_total_bytes: 0, disk_bytes: 1 });
     const el = await mount([row("a", "running", { started_at_ms: 1000 }), row("b", "running", { started_at_ms: 1000 })]);
     el.metrics = { a: m("a", 10), b: m("b", 20) };
     await el.updateComplete;

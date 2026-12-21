@@ -1113,7 +1113,7 @@ class StubBackend {
     for (let i = 0; i < 5; i++) {
       for (const name of wanted) {
         const m = METRICS[name];
-        await emit<MetricsEvent>(METRICS_EVENT, { name, cpu_pct: m.cpu[i], mem_bytes: m.mem, mem_total_bytes: m.total ?? 0, disk_bytes: m.disk });
+        await emit<MetricsEvent>(METRICS_EVENT, { name, cpu_pct: m.cpu[i], cpus: 2, host_mem_bytes: 0, mem_bytes: m.mem, mem_total_bytes: m.total ?? 0, disk_bytes: m.disk });
       }
       await delay(40);
     }
