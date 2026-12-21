@@ -901,7 +901,7 @@ export class NsbNewAgent extends LitElement {
     return this.req.cpus !== (d?.cpus ?? a.cpus) || this.req.memory_mb !== memory || this.req.timeout_secs !== (d?.timeout_secs ?? null);
   }
 
-  /** A titled group of the form (`aria-labelledby` its title). */
+  /** A titled group of the form (`aria-labelledby` its title). Skills and MCP servers have none: their picker's own heading, with its Add button, is the title. */
   private group(key: string, title: string, body: unknown) {
     return html`<section class="grp ${key}" aria-labelledby="sec-${key}"><h4 id="sec-${key}">${title}</h4>${body}</section>`;
   }
@@ -1102,7 +1102,8 @@ export class NsbNewAgent extends LitElement {
       "Secrets & variables",
       html`${this.renderEnv()}${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}`
     )}
-    ${this.group("skills", "Skills", this.renderSkills())} ${this.group("mcp", "MCP servers", this.renderMcp())}`;
+    <section class="grp skills">${this.renderSkills()}</section>
+    <section class="grp mcp">${this.renderMcp()}</section>`;
   }
 
   render() {
