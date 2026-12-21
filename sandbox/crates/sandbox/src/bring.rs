@@ -30,14 +30,46 @@ const GITLINK: &[u8] = b"160000";
 /// A file's or a link's; `100664` git once wrote.
 const BLOBS: [&[u8]; 4] = [b"100644", b"100755", b"100664", b"120000"];
 
+/// LFS pointers, with the names of their files.
+type Pointers = Vec<(Pointer, String)>;
+
 /// The largest folder listing taken (git's own are far below).
 const TREE_MAX: usize = 64 << 20;
 
 /// Commits that are in the user's repository, whole, until this is dropped:
 /// the refs that hold them go then.
+#[must_use]
 pub(crate) struct Incoming<'r> {
     repo: &'r Repository,
     refs: Vec<String>,
+    /// All that came.
+    objects: Vec<Oid>,
+    contents: Vec<Pointer>,
+}
+
+impl Incoming<'_> {
+    /// Once the real refs are written, and before the clone may go: whether all
+    /// that came is still there. A clean-up of the user's (`git gc`) that began
+    /// before those refs were there knows nothing of them.
+    pub fn settled(self) -> Result<(), String> {
+        let gone = |what: String| {
+            format!("{what} is gone from the project again, maybe by a clean-up that ran (git gc)")
+        };
+        // Opened anew: this one still reads packs that were deleted.
+        let failed = |e: git2::Error| format!("the project could not be read again: {e}");
+        let repo = Repository::open(self.repo.path()).map_err(failed)?;
+        let odb = repo.odb().map_err(failed)?;
+        for id in &self.objects {
+            if !odb.exists(*id) {
+                return Err(gone(format!("the object {id}")));
+            }
+        }
+        let store = Store::of(&repo);
+        match self.contents.iter().find(|p| !store.has(p)) {
+            Some(p) => Err(gone(format!("the Git LFS content {}", p.oid))),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Drop for Incoming<'_> {
@@ -71,7 +103,7 @@ pub(crate) fn bring<'r>(
     let place = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let ids: Vec<Oid> = wanted.iter().map(|(_, id)| *id).collect();
     let side = Side::new(source, &place)?;
-    let pointers = side.fill(clone, &ids, &in_time)?;
+    let (objects, pointers) = side.fill(clone, &ids, &in_time)?;
     let alone = side.open(None)?;
     whole(&alone, &ids)?;
     git_reads(&alone, &ids)?;
@@ -86,6 +118,12 @@ pub(crate) fn bring<'r>(
     let mut incoming = Incoming {
         repo: source,
         refs: Vec::new(),
+        objects,
+        contents: pointers
+            .into_iter()
+            .map(|p| p.0)
+            .filter(|p| p.size > 0)
+            .collect(),
     };
     for (n, id) in ids.iter().enumerate() {
         let name = format!("{INCOMING}{place}/{n}");
@@ -99,11 +137,7 @@ pub(crate) fn bring<'r>(
 
 /// Put the contents that the new commits point to (Git LFS) into the user's
 /// `store`, but those it has. All of them or none; returns the new ones.
-fn take_lfs(
-    store: &Store,
-    clone: &CloneGit,
-    pointers: &[(Pointer, String)],
-) -> Result<Vec<Pointer>, String> {
+fn take_lfs(store: &Store, clone: &CloneGit, pointers: &Pointers) -> Result<Vec<Pointer>, String> {
     // An empty file has none.
     let wanted = pointers.iter().filter(|p| p.0.size > 0 && !store.has(&p.0));
     let mut missing = Vec::new();
@@ -223,20 +257,22 @@ impl Side {
     }
 
     /// Put in here what `ids` reach in `clone` and the user's refs do not.
-    /// Returns the LFS pointers among it, with the names of their files.
+    /// Returns all of it, and the LFS pointers in it with the names of their
+    /// files.
     fn fill(
         &self,
         clone: &CloneGit,
         ids: &[Oid],
         in_time: &dyn Fn() -> Result<(), String>,
-    ) -> Result<Vec<(Pointer, String)>, String> {
+    ) -> Result<(Vec<Oid>, Pointers), String> {
         let failed = |e: git2::Error| format!("it could not be copied: {e}");
         // It alone: libgit2 does not write what it sees somewhere else already.
         let own = Repository::open_bare(&self.dir).map_err(failed)?;
         let own = own.odb().map_err(failed)?;
         let repo = self.open(Some(clone))?;
         let found = whole(&repo, ids)?;
-        let total = found.files.iter().map(|f| f.1 as u64).sum::<u64>();
+        let sizes = found.files.iter().map(|f| f.1 as u64);
+        let total = sizes.fold(0, u64::saturating_add);
         if total > TOTAL_MAX {
             return Err(format!("its new files are too large ({} GB)", total >> 30));
         }
@@ -248,7 +284,11 @@ impl Side {
         for (id, size, name) in &found.files {
             if *size >= BIG {
                 in_time()?;
-                if big_blob::copy(clone.git_dir(), *id, *size, &self.dir, &own)? {
+                // (The clone's view has only what the user has not.)
+                let to = self.dir.join("objects");
+                if big_blob::copy(&clone.git_dir().join("objects"), *id, *size, &to, &own)?
+                    || big_blob::copy(&self.objects, *id, *size, &to, &own)?
+                {
                     continue;
                 }
             }
@@ -260,18 +300,22 @@ impl Side {
                 .map_err(failed)?;
         }
         let odb = repo.odb().map_err(failed)?;
+        let mut objects = found.others;
         let mut pointers = Vec::new();
         for (id, size, name) in found.files {
+            objects.push(id);
             if size < POINTER_MAX {
                 let object = odb.read(id).map_err(failed)?;
                 pointers.extend(Pointer::parse(object.data()).map(|p| (p, name)));
             }
         }
-        Ok(pointers)
+        Ok((objects, pointers))
     }
 
     /// Move its objects to the user's. Each file is whole there or not there
     /// at all, and a pack's index, which makes git look at the pack, is last.
+    /// They are on the disk when this returns, and new: a clean-up of the
+    /// user's removes what no ref holds only when it is old.
     fn hand_over(&self) -> Result<(), String> {
         let failed = |e: std::io::Error| format!("it could not be put in the project: {e}");
         let from = self.dir.join("objects");
@@ -286,27 +330,88 @@ impl Side {
             }
         }
         files.sort_by_key(|f| f.extension().is_some_and(|e| e == "idx"));
+        let mode = self.mode().map_err(failed)?;
+        let mut folders = HashSet::from([self.objects.clone()]);
         for file in files {
             let (from, to) = (from.join(&file), self.objects.join(&file));
-            // Named after its content: the same one.
-            if to.exists() {
+            // Named after its content: the same one, unless it is damaged. (A
+            // loose one may be packed otherwise: then this one is as good.)
+            let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+            if size(&to).is_some_and(|n| Some(n) == size(&from)) && renew(&to).is_ok() {
                 continue;
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                // As git leaves its objects, whatever they were in the clone.
-                std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o444))
-                    .and_then(|()| std::fs::File::open(&from)?.sync_all())
-                    .map_err(failed)?;
-            }
+            settle(&from, &mode).map_err(failed)?;
             if let Some(dir) = to.parent() {
                 std::fs::create_dir_all(dir).map_err(failed)?;
+                folders.insert(dir.to_path_buf());
             }
             std::fs::rename(&from, &to).map_err(failed)?;
         }
+        for dir in folders {
+            sync_folder(&dir);
+        }
         Ok(())
     }
+
+    /// How git leaves its objects here: read only, for whom the user's umask
+    /// lets.
+    fn mode(&self) -> std::io::Result<std::fs::Permissions> {
+        let mut new = std::fs::OpenOptions::new();
+        new.write(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o444);
+        let mut mode = new.open(self.dir.join("mode"))?.metadata()?.permissions();
+        mode.set_readonly(true);
+        Ok(mode)
+    }
+}
+
+/// Make the file at `path` a new one, on the disk, with `mode`: it may be a copy
+/// that kept the time and the mode it had in the clone.
+fn settle(path: &Path, mode: &std::fs::Permissions) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let open = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    #[cfg(not(unix))]
+    let open = {
+        let mut open = mode.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        open
+    };
+    std::fs::set_permissions(path, open)?;
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    file.set_modified(std::time::SystemTime::now())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::set_permissions(path, mode.clone())
+}
+
+/// Make an object the user has a new one, as git does when it is written again.
+fn renew(path: &Path) -> std::io::Result<()> {
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(not(windows))]
+    open.read(true);
+    #[cfg(windows)]
+    {
+        // It is read only, but for this.
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, FILE_WRITE_ATTRIBUTES);
+    }
+    open.open(path)?.set_modified(std::time::SystemTime::now())
+}
+
+/// Have the names in the folder `dir` on the disk. Not every file system can.
+fn sync_folder(dir: &Path) {
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(not(windows))]
+    open.read(true);
+    #[cfg(windows)]
+    {
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        open.write(true);
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut open, FILE_FLAG_BACKUP_SEMANTICS);
+    }
+    let _ = open.open(dir).and_then(|d| d.sync_all());
 }
 
 /// Whether the process whose id `place` begins with still runs.
@@ -397,8 +502,8 @@ fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
 }
 
 /// Whether git itself reads all of that, as it will at every fetch, push and
-/// `gc` of the user's: [`whole`] says what git makes, this what git takes. It
-/// does not run where there is no git to be harmed.
+/// `gc` of the user's: [`whole`] says what git makes, this what git takes.
+/// Skipped when git is not installed.
 fn git_reads(source: &Repository, ids: &[Oid]) -> Result<(), String> {
     let git = || {
         let mut c = Command::new("git");

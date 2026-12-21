@@ -1489,9 +1489,10 @@ fn save_moved_head(
             return r.name().map(str::to_string).map_err(|e| e.to_string());
         }
     }
-    let _held = bring(source, clone, &[(src.to_string(), head)], None)?;
+    let held = bring(source, clone, &[(src.to_string(), head)], None)?;
     let name = free_moved_ref(source, nanosb_ref)?;
     write_ref(source, &name, head, None)?;
+    held.settled()?;
     Ok(name)
 }
 
@@ -1730,7 +1731,7 @@ fn save_all(
         };
         wanted.push((src, o.target));
     }
-    let _held = bring(source, clone, &wanted, Some(OTHERS_WAIT))?;
+    let held = bring(source, clone, &wanted, Some(OTHERS_WAIT))?;
     let mut names = Vec::new();
     let mut n = 0u32;
     for (_, id) in wanted {
@@ -1744,6 +1745,7 @@ fn save_all(
         write_ref(source, &name, id, None)?;
         names.push(name);
     }
+    held.settled()?;
     Ok(names)
 }
 
@@ -1850,8 +1852,9 @@ fn save_leftover_base(
     let src = format!("refs/heads/{base}");
     if forward {
         let was = ref_id(source, nanosb_ref);
-        let _held = bring(source, clone, &[(src, tip)], None)?;
+        let held = bring(source, clone, &[(src, tip)], None)?;
         write_ref(source, nanosb_ref, tip, was)?;
+        held.settled()?;
         return Ok(None);
     }
     save_moved_head(source, clone, nanosb_ref, tip, &src).map(Some)
@@ -1874,7 +1877,7 @@ fn save_base(
     if was == Some(tip) {
         return Ok(None);
     }
-    let _held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)], None)?;
+    let held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)], None)?;
     let lost = was.filter(|&old| {
         !clone_repo.graph_descendant_of(tip, old).unwrap_or(false)
             && !elsewhere(source, old, nanosb_ref)
@@ -1888,6 +1891,7 @@ fn save_base(
         None => None,
     };
     write_ref(source, nanosb_ref, tip, was)?;
+    held.settled()?;
     Ok(kept)
 }
 
@@ -1938,8 +1942,9 @@ pub(crate) fn publish_here(
                 "{branch} is checked out in the project. Switch to another branch there first"
             ));
         }
-        let _held = bring(&source, &git, &[(own.clone(), tip)], None)?;
+        let held = bring(&source, &git, &[(own.clone(), tip)], None)?;
         write_ref(&source, &own, tip, was)?;
+        held.settled()?;
     }
     // The agent goes on from that commit. If it changed the branch meanwhile
     // its own stands: what is pushed is in the project's repository.

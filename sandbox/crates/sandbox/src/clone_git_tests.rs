@@ -949,3 +949,77 @@ fn a_content_that_is_missing_or_wrong_keeps_the_clone() {
         assert_eq!(contents(&c.source.join(".git/lfs")).len(), 2);
     }
 }
+
+/// A clean-up that began before the save knows nothing of its refs and removes
+/// what is old: nothing the save brought is, whatever its files were in the
+/// clone, or in the project already.
+#[test]
+fn a_clean_up_that_runs_meanwhile_finds_nothing_old() {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86400);
+    let age = |at: &Path| {
+        let file = std::fs::File::open(at).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    let mut c = Case::new();
+    let large = |n: u8| vec![n; 40 << 20];
+    let place = |id: &str| Path::new("objects").join(&id[..2]).join(&id[2..]);
+    // One of the clone's, one that the project has too but no ref holds, and
+    // one that was cut short there.
+    let mut ids = Vec::new();
+    for (n, name) in ["one", "two", "three"].iter().enumerate() {
+        std::fs::write(c.clone.join(name), large(n as u8)).unwrap();
+        ids.push(git(&c.clone, &["hash-object", "-w", name]));
+        age(&c.dot("").join(place(&ids[n])));
+    }
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "large"]);
+    let theirs = |id: &str| c.source.join(".git").join(place(id));
+    for id in &ids[1..] {
+        std::fs::create_dir_all(theirs(id).parent().unwrap()).unwrap();
+        std::fs::copy(c.dot("").join(place(id)), theirs(id)).unwrap();
+        age(&theirs(id));
+    }
+    let mode = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(theirs(&ids[2]), mode).unwrap();
+    let cut = std::fs::OpenOptions::new()
+        .write(true)
+        .open(theirs(&ids[2]));
+    cut.unwrap().set_len(20_000).unwrap();
+    age(&theirs(&ids[2]));
+    let theirs: Vec<PathBuf> = ids.iter().map(|id| theirs(id)).collect();
+    c.mount.teardown_with_notes().unwrap();
+    // As a clean-up that does not know the new refs.
+    let refs = c.source.join(".git/refs/nanosb");
+    std::fs::rename(&refs, c._tmp.path().join("refs")).unwrap();
+    git(&c.source, &["prune", "--expire=2.weeks.ago"]);
+    std::fs::rename(c._tmp.path().join("refs"), &refs).unwrap();
+    for file in &theirs {
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o222, 0, "read only");
+        assert_eq!(mode & 0o400, 0o400);
+    }
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+    assert_eq!(
+        git(&c.source, &["rev-parse", &format!("{SAVED}:one")]),
+        ids[0]
+    );
+}
+
+/// What came is looked for once more before the clone may go.
+#[test]
+fn what_is_gone_again_keeps_the_clone() {
+    let c = Case::new();
+    let own = c.own();
+    let source = own.open().unwrap();
+    let clone = CloneGit::open_to_save(&c.clone, &own).unwrap();
+    clone.commit_all("m", "t", "t@t").unwrap();
+    let tip = clone.repo().unwrap().head().unwrap().target().unwrap();
+    let bring = || crate::bring::bring(&source, &clone, &[("HEAD".into(), tip)], None).unwrap();
+    bring().settled().unwrap();
+    let held = bring();
+    for e in std::fs::read_dir(c.source.join(".git/objects/pack")).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    let why = held.settled().unwrap_err();
+    assert!(why.contains("is gone from the project again"), "{why}");
+}

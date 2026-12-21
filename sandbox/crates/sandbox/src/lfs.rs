@@ -141,20 +141,16 @@ impl Store {
         let dir = to.parent().unwrap_or(&self.0);
         std::fs::create_dir_all(dir)?;
         // In the same folder, so that it is there whole or not at all.
-        let mut tmp = tempfile::Builder::new()
-            .prefix("tmp_nanosb_")
-            .tempfile_in(dir)?;
+        let mut new = tempfile::Builder::new();
+        new.prefix("tmp_nanosb_");
+        // For whom the user's umask lets; by default it is only its owner's.
+        #[cfg(unix)]
+        new.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let mut tmp = new.tempfile_in(dir)?;
         // One that is longer than it says is not read to its end.
         let mut from = from.take(what.size.saturating_add(1));
         if Pointer::of(&mut from, tmp.as_file_mut())? != *what {
             return Err(Refused::Other);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // As `git-lfs` leaves them; a temporary file is only its owner's.
-            let mode = std::fs::Permissions::from_mode(0o644);
-            tmp.as_file().set_permissions(mode)?;
         }
         tmp.as_file().sync_all()?;
         tmp.persist(&to).map_err(|e| e.error)?;

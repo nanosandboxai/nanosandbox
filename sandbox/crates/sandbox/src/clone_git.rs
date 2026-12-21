@@ -1224,8 +1224,11 @@ fn take_objects(
                 Ok(_) => return Err(why(&what, &std::io::ErrorKind::InvalidInput.into())),
             }
             let Some(source) = source else { continue };
-            // Named after their content: the project's own is the same one.
-            if source.join(&shown).join(&f).is_file() {
+            // Named after their content: the project's own is the same one,
+            // unless it is damaged.
+            let size = std::fs::metadata(source.join(&shown).join(&f)).map(|m| m.len());
+            let ours = dir.file(&file).and_then(|f| f.metadata()).map(|m| m.len());
+            if size.is_ok_and(|n| ours.is_ok_and(|m| m == n)) {
                 continue;
             }
             let to = at.join("objects").join(&shown);

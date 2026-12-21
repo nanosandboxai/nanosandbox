@@ -7,11 +7,11 @@ use std::path::Path;
 
 use flate2::{bufread, read::ZlibDecoder};
 use git2::{ObjectType, Odb, Oid};
-use sha1::{Digest, Sha1};
+use sha1_checked::{Digest, Sha1};
 
-/// Put the blob `id` of the git directory `from` into the one at `to`, whose
-/// objects alone are in `to_odb`, checked. `Ok(false)`: it can't be read in
-/// pieces (a delta).
+/// Put the blob `id` of the `objects` folder `from` into the one at `to`, which
+/// alone is in `to_odb`, checked. `Ok(false)`: it is not there, or can't be
+/// read in pieces (a delta).
 pub(crate) fn copy(
     from: &Path,
     id: Oid,
@@ -33,7 +33,7 @@ pub(crate) fn copy(
         Ok(true)
     };
     let name = id.to_string();
-    let loose = Path::new("objects").join(&name[..2]).join(&name[2..]);
+    let loose = Path::new(&name[..2]).join(&name[2..]);
     if from.join(&loose).is_file() {
         let to = to.join(&loose);
         if let Some(dir) = to.parent() {
@@ -52,7 +52,7 @@ pub(crate) fn copy(
             }
         };
     }
-    let names = std::fs::read_dir(from.join("objects/pack")).map_err(|e| failed(&e))?;
+    let names = std::fs::read_dir(from.join("pack")).map_err(|e| failed(&e))?;
     for name in names.flatten().map(|e| e.path()) {
         if name.extension().is_none_or(|e| e != "idx") {
             continue;
@@ -93,7 +93,10 @@ fn is_blob(at: &Path, id: Oid, size: usize) -> io::Result<bool> {
         hash.update(&buf[..n]);
     }
     let after = whole.get_mut().read(&mut [0])?;
-    Ok(left == 0 && after == 0 && hash.finalize()[..] == *id.as_bytes())
+    // (As git, which refuses one that was made to have another's name.)
+    let hash = hash.try_finalize();
+    let named = !hash.has_collision() && hash.hash()[..] == *id.as_bytes();
+    Ok(left == 0 && after == 0 && named)
 }
 
 fn number(file: &mut File, at: u64) -> io::Result<u32> {
@@ -198,8 +201,9 @@ mod tests {
             let id = Oid::from_str(id).unwrap();
             let (size, _) = from.odb().unwrap().read_header(id).unwrap();
             let to = to.odb().unwrap();
-            let from = tmp.path().join(".git");
-            let copy = |size| copy(&from, id, size, other.path(), &to);
+            let from = tmp.path().join(".git/objects");
+            let at = other.path().join("objects");
+            let copy = |size| copy(&from, id, size, &at, &to);
             // Not what its header says: nothing of it arrives.
             if let Ok(done) = copy(size - 1) {
                 assert!(!done);
