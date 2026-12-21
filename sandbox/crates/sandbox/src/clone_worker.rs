@@ -12,10 +12,12 @@
 //! thing in its `main` (an embedder, a unit test) does the work itself, without
 //! the limits: there is no program to start.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use nanosb_platform::beneath::{Dir, Kind};
 use nanosb_platform::limited::{self, Limits, Stopped};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +41,55 @@ const LIMITS: Limits = Limits {
     output: 16 << 20,
     cut_output: false,
 };
+
+/// How long a worker waits when nothing in the clone explains why: its disk may
+/// be a slow one.
+const SLOW: Duration = Duration::from_secs(3 * 60);
+
+/// A worker stops by itself so long before it would be stopped, and can say
+/// what it saved.
+const BEFORE: Duration = Duration::from_secs(60);
+
+/// Whether the user lifted the limits ([`lift_limits`]).
+static LIFTED: AtomicBool = AtomicBool::new(false);
+
+/// When a worker is to end.
+static UNTIL: OnceLock<Instant> = OnceLock::new();
+
+/// Save without limits on size, memory and time from here on: the user asked
+/// for it (`nanosb cleanup --clone <path> --no-limits`). It is still done in a
+/// process of its own, and all checks stay.
+pub fn lift_limits() {
+    LIFTED.store(true, Ordering::Relaxed);
+}
+
+/// `most`, unless the limits are lifted.
+pub(crate) fn up_to(most: u64) -> u64 {
+    match LIFTED.load(Ordering::Relaxed) {
+        true => u64::MAX / 2,
+        false => most,
+    }
+}
+
+/// `Err` once a worker has to come to its end.
+pub(crate) fn in_time() -> Result<(), String> {
+    match UNTIL.get() {
+        Some(t) if Instant::now() >= *t => Err(over_a_limit("saving it took too long")),
+        _ => Ok(()),
+    }
+}
+
+/// `what` as a problem that [`lift_limits`] solves.
+pub(crate) fn over_a_limit(what: impl std::fmt::Display) -> String {
+    format!("{what}{OVER}")
+}
+
+const OVER: &str = " (over a limit)";
+
+/// Whether [`over_a_limit`] made the problem `why`.
+pub(crate) fn is_over_a_limit(why: &str) -> bool {
+    why.contains(OVER)
+}
 
 /// What a worker is asked.
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,7 +158,35 @@ impl Answer {
     }
 }
 
+/// A [`Job`] as it is sent.
+#[derive(Debug, Serialize, Deserialize)]
+struct Request {
+    lifted: bool,
+    job: Job,
+}
+
+/// What a request begins with, whatever follows: only a program that asks and
+/// answers in the same way does it. The file of a running program may have been
+/// replaced by an update.
+#[derive(Debug, Serialize, Deserialize)]
+struct Versioned<T> {
+    version: String,
+    #[serde(flatten)]
+    rest: T,
+}
+
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/1");
+
 impl Job {
+    fn clone_dir(&self) -> &Path {
+        match self {
+            Job::Save { clone, .. }
+            | Job::Suspend { clone, .. }
+            | Job::Sync { clone, .. }
+            | Job::Publish { clone, .. } => clone,
+        }
+    }
+
     fn do_it(self) -> Answer {
         match self {
             Job::Save {
@@ -150,12 +229,30 @@ impl Job {
     /// Have it done, in a worker where there is one.
     pub fn done(self) -> Answer {
         match PROGRAM.get() {
-            Some(program) => self.sent_to(program, LIMITS),
+            Some(program) => {
+                let lifted = LIFTED.load(Ordering::Relaxed);
+                let limits = match lifted {
+                    true => Limits {
+                        time: Duration::from_secs(7 * 24 * 3600),
+                        idle: SLOW,
+                        memory: u64::MAX,
+                        ..LIMITS
+                    },
+                    false => LIMITS,
+                };
+                let request = Versioned {
+                    version: VERSION.to_string(),
+                    rest: Request { lifted, job: self },
+                };
+                request.sent_to(program, limits)
+            }
             None => self.do_it(),
         }
     }
+}
 
-    fn sent_to(&self, program: &std::path::Path, limits: Limits) -> Answer {
+impl Versioned<Request> {
+    fn sent_to(&self, program: &Path, limits: Limits) -> Answer {
         let failed = |why: String| Answer {
             notes: Vec::new(),
             problems: vec![why],
@@ -185,13 +282,76 @@ impl Job {
                 ))
             }),
             Err(why) => failed(match why {
-                Stopped::Idle => format!(
-                    "its work could not be read: {why} (something in the clone, such as a pipe, is not what git expects)"
-                ),
+                // By what is there, not by the time alone.
+                Stopped::Idle => match odd_file(self.rest.job.clone_dir()) {
+                    Some(file) => format!(
+                        "{} in it is a pipe or a device, where git reads a file: it waited for something that never came",
+                        file.display()
+                    ),
+                    None if limits.idle < SLOW => {
+                        let idle = SLOW;
+                        return self.sent_to(program, Limits { idle, ..limits });
+                    }
+                    None => format!(
+                        "its disk, or the project's, did not answer for {} s",
+                        limits.idle.as_secs()
+                    ),
+                },
+                Stopped::Time | Stopped::Memory | Stopped::Output => {
+                    over_a_limit(format!("saving it was stopped: {why}"))
+                }
                 _ => format!("its work could not be read: {why}"),
             }),
         }
     }
+}
+
+/// A file that git opens by its name, wherever it is in the clone at `clone`,
+/// and that is no file: whoever opens a pipe waits for ever.
+fn odd_file(clone: &Path) -> Option<PathBuf> {
+    let until = Instant::now() + Duration::from_secs(10);
+    let root = Dir::open(clone).ok()?;
+    let mut todo = vec![PathBuf::new()];
+    while let Some(at) = todo.pop() {
+        if Instant::now() > until {
+            return None;
+        }
+        let Ok(dir) = root.walk(&at) else { continue };
+        for name in dir.names_up_to(1_000_000).unwrap_or_default() {
+            match dir.kind(&name) {
+                Ok(Kind::Dir) if at.as_os_str().is_empty() && name == ".git" => {}
+                Ok(Kind::Dir) => todo.push(at.join(name)),
+                Ok(Kind::Other) if name == ".gitignore" || name == ".gitattributes" => {
+                    return Some(at.join(name));
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// The answer to `input`, in the worker.
+fn answer(input: &[u8]) -> Result<Answer, String> {
+    #[derive(Deserialize)]
+    struct Anything {}
+    let asked: Versioned<Anything> = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    if asked.version != VERSION {
+        let mut out = Answer::default();
+        out.problems.push(format!(
+            "the program that saves it was replaced by another version while this one ran ({} and {VERSION}): restart it, then try again",
+            asked.version
+        ));
+        return Ok(out);
+    }
+    let asked: Versioned<Request> = serde_json::from_slice(input).map_err(|e| e.to_string())?;
+    match asked.rest.lifted {
+        true => lift_limits(),
+        false => {
+            let _ = UNTIL.set(Instant::now() + (LIMITS.time - BEFORE));
+        }
+    }
+    Ok(asked.rest.job.do_it())
 }
 
 /// Call this first in `main`. In a process started as a worker it does the
@@ -200,12 +360,12 @@ impl Job {
 pub fn run_if_asked() {
     if std::env::args_os().nth(1).is_some_and(|a| a == ASKED) {
         let mut input = Vec::new();
-        let job = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
+        let done = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)
             .map_err(|e| e.to_string())
-            .and_then(|_| serde_json::from_slice::<Job>(&input).map_err(|e| e.to_string()));
-        match job {
-            Ok(job) => {
-                let answer = serde_json::to_vec(&job.do_it()).unwrap_or_default();
+            .and_then(|_| answer(&input));
+        match done {
+            Ok(done) => {
+                let answer = serde_json::to_vec(&done).unwrap_or_default();
                 let written = std::io::Write::write_all(&mut std::io::stdout(), &answer);
                 std::process::exit(i32::from(written.is_err()));
             }

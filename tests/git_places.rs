@@ -27,8 +27,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/bring.rs",
-        3,
-        "a folder of its own, made by the host: opened twice, and git checks it",
+        4,
+        "a folder of its own, made by the host: opened twice, and git checks it; the user's own, to look for what came",
     ),
     (
         "sandbox/crates/sandbox/src/clone_git.rs",

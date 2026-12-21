@@ -2,12 +2,59 @@
 //! libgit2 has a packed one in memory at once, and packs a loose one anew.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use flate2::{bufread, read::ZlibDecoder};
+use flate2::{bufread, read::ZlibDecoder, write::ZlibEncoder, Compression};
 use git2::{ObjectType, Odb, Oid};
 use sha1_checked::{Digest, Sha1};
+
+/// From this size on a file is read piece by piece.
+pub(crate) const BIG: usize = 32 << 20;
+
+/// Put the content of `file`, `size` bytes, as a blob in the `objects` folder
+/// `to`. As git does it, but with less effort to make it small, which for large
+/// files takes most of the time.
+pub(crate) fn put(mut file: File, size: u64, to: &Path) -> Result<Oid, String> {
+    let mut done = || -> io::Result<Option<Oid>> {
+        let tmp = tempfile::Builder::new()
+            .prefix("tmp_obj_")
+            .tempfile_in(to)?;
+        let mut out = ZlibEncoder::new(BufWriter::new(tmp), Compression::fast());
+        let mut hash = Sha1::new();
+        let head = format!("blob {size}\0");
+        hash.update(&head);
+        out.write_all(head.as_bytes())?;
+        let mut left = size;
+        let mut buf = vec![0; 256 << 10];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            let Some(rest) = left.checked_sub(n as u64) else {
+                return Ok(None);
+            };
+            left = rest;
+            hash.update(&buf[..n]);
+            out.write_all(&buf[..n])?;
+        }
+        if left > 0 {
+            return Ok(None);
+        }
+        let id = Oid::from_bytes(&hash.finalize()).map_err(io::Error::other)?;
+        let tmp = out.finish()?.into_inner().map_err(|e| e.into_error())?;
+        let name = id.to_string();
+        std::fs::create_dir_all(to.join(&name[..2]))?;
+        tmp.persist(to.join(&name[..2]).join(&name[2..]))?;
+        Ok(Some(id))
+    };
+    match done() {
+        Ok(Some(id)) => Ok(id),
+        Ok(None) => Err("it changed while it was read".to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 /// Put the blob `id` of the `objects` folder `from` into the one at `to`, which
 /// alone is in `to_odb`, checked. `Ok(false)`: it is not there, or can't be
@@ -164,6 +211,28 @@ fn entry(mut pack: File, at: u64) -> io::Result<Option<impl Read>> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    /// What is written is what git writes, and one that changes is not taken.
+    #[test]
+    fn a_large_file_is_put_away_as_git_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init_bare(tmp.path()).unwrap();
+        let bytes: Vec<u8> = (0..900_000u32)
+            .flat_map(|i| (i / 3).to_le_bytes())
+            .collect();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, &bytes).unwrap();
+        let objects = tmp.path().join("objects");
+        let put = |size: usize| put(File::open(&file).unwrap(), size as u64, &objects);
+        for wrong in [bytes.len() - 1, bytes.len() + 1] {
+            assert!(put(wrong).unwrap_err().contains("changed"));
+        }
+        let id = put(bytes.len()).unwrap();
+        assert_eq!(id, Oid::hash_object(ObjectType::Blob, &bytes).unwrap());
+        assert_eq!(repo.find_blob(id).unwrap().content(), bytes);
+        assert_eq!(put(bytes.len()).unwrap(), id);
+        assert_eq!(std::fs::read_dir(&objects).unwrap().count(), 3, "no rest");
+    }
 
     /// The same file loose, in a pack, and in one as a delta.
     #[test]

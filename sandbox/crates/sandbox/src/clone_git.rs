@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
+use crate::big_blob;
+use crate::clone_worker::{in_time, over_a_limit, up_to};
 use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -63,7 +65,10 @@ impl Budget {
 
     /// To save it, in a worker.
     fn save() -> Self {
-        Self::new(Duration::from_secs(600), 5_000_000)
+        Self::new(
+            Duration::from_secs(up_to(600).min(1 << 30)),
+            up_to(5_000_000) as usize,
+        )
     }
 
     fn new(time: Duration, count: usize) -> Self {
@@ -79,11 +84,11 @@ impl Budget {
         self.left.set(left.unwrap_or(0));
         if left.is_none() {
             self.hit.set(true);
-            return Err("its .git has too much in it".to_string());
+            return Err(over_a_limit("its .git has too much in it"));
         }
         if Instant::now() > self.until {
             self.hit.set(true);
-            return Err("reading its .git took too long".to_string());
+            return Err(over_a_limit("reading its .git took too long"));
         }
         Ok(())
     }
@@ -130,6 +135,8 @@ pub struct CloneGit {
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
+    /// Contents in Git LFS came from it to the project.
+    lfs_came: Cell<bool>,
     /// Of a look that comes by itself.
     _turn: Option<Turn>,
 }
@@ -140,7 +147,12 @@ fn why(what: &str, e: &std::io::Error) -> String {
             "{what} in its .git is a link or not what git makes there, so git was not run on it"
         )
     } else {
-        format!("{what} in its .git could not be read: {e}")
+        let why = format!("{what} in its .git could not be read: {e}");
+        match e.kind() {
+            // Larger, or more, than was asked for.
+            std::io::ErrorKind::Other => over_a_limit(why),
+            _ => why,
+        }
     }
 }
 
@@ -299,7 +311,7 @@ impl CloneGit {
             }
         }
         let index_max = match source_objects {
-            Some(_) => INDEX_MAX,
+            Some(_) => up_to(INDEX_MAX),
             None => INDEX_MAX / 4,
         };
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
@@ -307,14 +319,6 @@ impl CloneGit {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
                 return Err("its .git/shallow is not one git writes".to_string());
-            }
-            // Where its history ends, also in the project's repository only
-            // where that one's does.
-            let theirs = source_objects
-                .and_then(Path::parent)
-                .map(|s| std::fs::read_to_string(s.join("shallow")).unwrap_or_default());
-            if theirs.is_some_and(|t| !shallow.lines().all(|l| t.lines().any(|t| t == l))) {
-                return Err("its history was cut short in the sandbox".to_string());
             }
             std::fs::write(at.join("shallow"), shallow).map_err(made)?;
         }
@@ -344,6 +348,7 @@ impl CloneGit {
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
             worktrees,
+            lfs_came: Cell::new(false),
             _turn: None,
         })
     }
@@ -531,12 +536,13 @@ impl CloneGit {
                 let file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
                 let lfs = is_lfs(repo, &rel);
-                if size > if lfs { PACK_MAX } else { FILE_MAX } {
-                    return Err(format!(
+                if size > up_to(if lfs { PACK_MAX } else { FILE_MAX }) {
+                    return Err(over_a_limit(format!(
                         "{shown} is too large to commit ({} GB)",
                         size >> 30
-                    ));
+                    )));
                 }
+                in_time()?;
                 if lfs {
                     let id = self.lfs_blob(repo, file, size).map_err(|e| failed(&e))?;
                     return add(index, path, mode, id);
@@ -589,6 +595,15 @@ impl CloneGit {
         }
         repo.blob(pointer.text().as_bytes())
             .map_err(|e| e.to_string())
+    }
+
+    /// Whether contents in Git LFS came from it to the project.
+    pub(crate) fn lfs_came(&self) -> bool {
+        self.lfs_came.get()
+    }
+
+    pub(crate) fn set_lfs_came(&self) {
+        self.lfs_came.set(true);
     }
 
     /// Where [`CloneGit::lfs_blob`] puts contents.
@@ -665,6 +680,9 @@ impl CloneGit {
                 bytes = without_ident(&bytes);
             }
             return repo.blob(&bytes).map_err(|e| e.to_string());
+        }
+        if size >= big_blob::BIG as u64 {
+            return big_blob::put(file, size, &self.dir.path().join("objects"));
         }
         let mut to = repo.blob_writer(None).map_err(|e| e.to_string())?;
         std::io::copy(&mut file, &mut to).map_err(|e| e.to_string())?;
@@ -965,8 +983,8 @@ fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)
     };
     let mut out = Vec::new();
     let names = all
-        .names_up_to(WORKTREES)
-        .map_err(|e| format!("its git worktrees: {e}"))?;
+        .names_up_to(up_to(WORKTREES as u64) as usize)
+        .map_err(|e| over_a_limit(format!("its git worktrees: {e}")))?;
     for name in names {
         let shown = name.to_string_lossy().into_owned();
         let Ok(text) = all.dir(&name).and_then(|d| d.read("gitdir", WORKTREE_PATH)) else {
@@ -1124,7 +1142,8 @@ fn read_refs(git: &Dir, budget: &Budget) -> Result<(BTreeMap<String, Oid>, Vec<S
             _ => odd.push(name),
         }
     };
-    let packed = optional("packed-refs", git.read("packed-refs", REFS_MAX))?.unwrap_or_default();
+    let packed =
+        optional("packed-refs", git.read("packed-refs", up_to(REFS_MAX)))?.unwrap_or_default();
     for line in String::from_utf8_lossy(&packed).lines() {
         budget.spend(1)?;
         if line.starts_with(['#', '^']) || line.is_empty() {
@@ -1233,7 +1252,7 @@ fn take_objects(
             }
             let to = at.join("objects").join(&shown);
             std::fs::create_dir_all(&to).map_err(made)?;
-            match dir.copy_out(&file, &to.join(&f), PACK_MAX) {
+            match dir.copy_out(&file, &to.join(&f), up_to(PACK_MAX)) {
                 Ok(()) => {
                     if !pack {
                         taken.insert(format!("{shown}/{f}"));

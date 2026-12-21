@@ -11,12 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use git2::{ObjectType, Oid, Repository};
 
 use crate::big_blob;
 use crate::clone_git::{slashes, CloneGit};
+use crate::clone_worker::{in_time, over_a_limit, up_to};
 use crate::lfs::{Pointer, Store, POINTER_MAX};
 
 /// Where fetched commits wait.
@@ -34,7 +34,7 @@ const BLOBS: [&[u8]; 4] = [b"100644", b"100755", b"100664", b"120000"];
 type Pointers = Vec<(Pointer, String)>;
 
 /// The largest folder listing taken (git's own are far below).
-const TREE_MAX: usize = 64 << 20;
+const TREE_MAX: u64 = 64 << 20;
 
 /// Commits that are in the user's repository, whole, until this is dropped:
 /// the refs that hold them go then.
@@ -83,7 +83,7 @@ impl Drop for Incoming<'_> {
 }
 
 /// Bring what each `(ref in the clone, what it holds)` of `wanted` reaches
-/// into `source`, nothing else. `within`: how long that may take.
+/// into `source`, nothing else.
 ///
 /// It is put together and checked in a [`Side`] folder first, which sees the
 /// user's objects but not the clone's. Until all checks have passed nothing is
@@ -92,18 +92,12 @@ pub(crate) fn bring<'r>(
     source: &'r Repository,
     clone: &CloneGit,
     wanted: &[(String, Oid)],
-    within: Option<Duration>,
 ) -> Result<Incoming<'r>, String> {
     sweep(source);
-    let until = within.map(|w| Instant::now() + w);
-    let in_time = || match until {
-        Some(t) if Instant::now() >= t => Err("it took too long".to_string()),
-        _ => Ok(()),
-    };
     let place = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let ids: Vec<Oid> = wanted.iter().map(|(_, id)| *id).collect();
     let side = Side::new(source, &place)?;
-    let (objects, pointers) = side.fill(clone, &ids, &in_time)?;
+    let (objects, pointers) = side.fill(clone, &ids)?;
     let alone = side.open(None)?;
     whole(&alone, &ids)?;
     git_reads(&alone, &ids)?;
@@ -114,6 +108,9 @@ pub(crate) fn bring<'r>(
     if let Err(e) = side.hand_over() {
         taken.iter().for_each(|p| store.drop_again(p));
         return Err(e);
+    }
+    if !taken.is_empty() {
+        clone.set_lfs_came();
     }
     let mut incoming = Incoming {
         repo: source,
@@ -160,14 +157,15 @@ fn take_lfs(store: &Store, clone: &CloneGit, pointers: &Pointers) -> Result<Vec<
         ));
     }
     let total = files.iter().map(|f| f.1.size).fold(0, u64::saturating_add);
-    if total > TOTAL_MAX {
-        return Err(format!(
-            "its new files in Git LFS are too large ({} GB)",
+    if total > up_to(TOTAL_MAX) {
+        return Err(over_a_limit(format!(
+            "its new files in Git LFS are {} GB",
             total >> 30
-        ));
+        )));
     }
     let mut taken: Vec<Pointer> = Vec::new();
     for (file, pointer, name) in files {
+        in_time()?;
         if let Err(why) = store.take(file, pointer) {
             taken.iter().for_each(|p| store.drop_again(p));
             return Err(format!("the content (Git LFS) of {name} {why}"));
@@ -195,9 +193,6 @@ struct Side {
 
 /// Its name in the `objects` folder, before the process id.
 const SIDE: &str = "tmp_objdir-nanosb-";
-
-/// From this size on a file is copied piece by piece.
-const BIG: usize = 32 << 20;
 
 /// All new files together, as they are when they are checked out.
 const TOTAL_MAX: u64 = 64 << 30;
@@ -259,12 +254,7 @@ impl Side {
     /// Put in here what `ids` reach in `clone` and the user's refs do not.
     /// Returns all of it, and the LFS pointers in it with the names of their
     /// files.
-    fn fill(
-        &self,
-        clone: &CloneGit,
-        ids: &[Oid],
-        in_time: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(Vec<Oid>, Pointers), String> {
+    fn fill(&self, clone: &CloneGit, ids: &[Oid]) -> Result<(Vec<Oid>, Pointers), String> {
         let failed = |e: git2::Error| format!("it could not be copied: {e}");
         // It alone: libgit2 does not write what it sees somewhere else already.
         let own = Repository::open_bare(&self.dir).map_err(failed)?;
@@ -273,8 +263,11 @@ impl Side {
         let found = whole(&repo, ids)?;
         let sizes = found.files.iter().map(|f| f.1 as u64);
         let total = sizes.fold(0, u64::saturating_add);
-        if total > TOTAL_MAX {
-            return Err(format!("its new files are too large ({} GB)", total >> 30));
+        if total > up_to(TOTAL_MAX) {
+            return Err(over_a_limit(format!(
+                "its new files are {} GB",
+                total >> 30
+            )));
         }
         let mut pack = repo.packbuilder().map_err(failed)?;
         pack.set_threads(0);
@@ -282,7 +275,7 @@ impl Side {
             pack.insert_object(*id, None).map_err(failed)?;
         }
         for (id, size, name) in &found.files {
-            if *size >= BIG {
+            if *size >= big_blob::BIG {
                 in_time()?;
                 // (The clone's view has only what the user has not.)
                 let to = self.dir.join("objects");
@@ -480,6 +473,7 @@ fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
         files: HashMap::new(),
     };
     for id in walk {
+        in_time()?;
         let commit = source.find_commit(id.map_err(missing)?).map_err(missing)?;
         // Only what differs from its first parent, which is the user's, or is
         // looked at itself.
@@ -620,7 +614,7 @@ impl Trees<'_> {
         let missing = |e: git2::Error| format!("its history is not complete: {e}");
         let odd = || "it has a folder git did not make".to_string();
         let (size, kind) = self.odb.read_header(id).map_err(missing)?;
-        if kind != ObjectType::Tree || size > TREE_MAX {
+        if kind != ObjectType::Tree || size as u64 > up_to(TREE_MAX) {
             return Err(odd());
         }
         let object = self.odb.read(id).map_err(missing)?;

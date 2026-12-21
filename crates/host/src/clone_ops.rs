@@ -321,19 +321,14 @@ pub fn clones_of(sandbox_dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// The command that saves and removes one clone the user kept, to paste into a
-/// shell.
-pub fn cleanup_command(clone: &str) -> String {
-    let plain =
-        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
-    let path = if clone.chars().all(plain) {
-        clone.to_string()
-    } else if cfg!(windows) {
-        format!("\"{clone}\"")
-    } else {
-        format!("'{}'", clone.replace('\'', r"'\''"))
-    };
-    format!("nanosb cleanup --clone {path}")
+pub use sandbox::project::cleanup_command;
+
+/// What a clone that stays needs, for a message: how its work gets saved.
+pub fn how_to_save(clone: &str) -> String {
+    format!(
+        "`{}`, run in the project folder, saves it and removes the clone (with `--no-limits` also if it is very large)",
+        cleanup_command(clone)
+    )
 }
 
 /// `path`, given by the user, as a clone and the clones directory it is in.

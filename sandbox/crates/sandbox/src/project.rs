@@ -18,7 +18,7 @@ use tracing::warn;
 
 use crate::bring::bring;
 use crate::clone_git::{self, CloneGit};
-use crate::clone_worker::{Answer, Job};
+use crate::clone_worker::{self, Answer, Job};
 use crate::user_repo::UserRepo;
 
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
@@ -1280,7 +1280,7 @@ pub(crate) fn commit_and_sync(
         let tip = repo
             .refname_to_id(&format!("refs/heads/{branch_name}"))
             .map_err(|_| format!("its clone has no branch {branch_name}"))?;
-        save_base(&source, &repo, &git, branch_name, tip, nanosb_ref)
+        save_base(&source, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
         if let Err(e) = git.write_back(true) {
@@ -1356,10 +1356,10 @@ pub fn project_of(clone: &Path) -> Option<PathBuf> {
     // The folder of the project itself, or the one below for a repository of
     // several: a folder of clones is known by its name, and is the host's.
     clone.ancestors().skip(1).take(3).find_map(|dir| {
-        let name = dir.file_name()?.to_string_lossy().into_owned();
-        if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !is_clones_dir(dir) {
             return None;
         }
+        let name = dir.file_name()?.to_string_lossy().into_owned();
         let text = nanosb_platform::beneath::Dir::open(dir)
             .and_then(|d| d.read(SOURCE_FILE, 16 << 10))
             .ok()?;
@@ -1461,11 +1461,11 @@ struct CloneTeardown {
     kept: bool,
 }
 
-/// How long the refs besides the clone's own branch may take to fetch.
-const OTHERS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// How many of them are saved at once.
+/// How many of the refs besides the clone's own branch are saved at most, and
+/// how many of them in one go: what is saved stays saved when a later group
+/// can't be, so trying again gets further.
 const OTHERS_MAX: usize = 1000;
+const OTHERS_GROUP: usize = 100;
 
 /// Save the clone's commit `head`, which `src` names there (`HEAD`, a ref or
 /// an object id), in `source` under `<nanosb_ref>-moved-<n>`, the first `n` with no
@@ -1489,7 +1489,7 @@ fn save_moved_head(
             return r.name().map(str::to_string).map_err(|e| e.to_string());
         }
     }
-    let held = bring(source, clone, &[(src.to_string(), head)], None)?;
+    let held = bring(source, clone, &[(src.to_string(), head)])?;
     let name = free_moved_ref(source, nanosb_ref)?;
     write_ref(source, &name, head, None)?;
     held.settled()?;
@@ -1558,8 +1558,8 @@ struct Other {
 /// Save what only the clone's other branches, tags and stashes hold (commits
 /// no ref of `source` reaches), each under a new `<nanosb_ref>-moved-<n>`, the
 /// newest first; one that another one holds needs none. At most
-/// [`OTHERS_MAX`] at once: the rest is a problem, and trying again goes on
-/// there. Returns a note per saved one; what failed goes to `problems`.
+/// [`OTHERS_MAX`] at once, and as many as there is time for: the rest is a
+/// problem, and trying again goes on there. Returns a note per saved one; what failed goes to `problems`.
 fn save_other_refs(
     source: &git2::Repository,
     clone_repo: &mut git2::Repository,
@@ -1636,26 +1636,34 @@ fn save_other_refs(
             return notes;
         }
     };
-    let left = unsaved.len().saturating_sub(OTHERS_MAX);
-    match save_all(
-        source,
-        clone_repo,
-        clone,
-        nanosb_ref,
-        &unsaved[..unsaved.len() - left],
-    ) {
-        Ok(names) => notes.extend(
-            unsaved
-                .iter()
-                .zip(names)
-                .map(|(o, saved_as)| format!("{label}: {} was saved as {saved_as}", o.what)),
-        ),
-        Err(e) => problems.push(format!("saving its other branches failed: {e}")),
+    let most = clone_worker::up_to(OTHERS_MAX as u64) as usize;
+    let mut saved = 0;
+    let mut n = 0;
+    for group in unsaved[..unsaved.len().min(most)].chunks(OTHERS_GROUP) {
+        // The first one shows how it goes, whatever the time.
+        if saved > 0 && clone_worker::in_time().is_err() {
+            break;
+        }
+        match save_all(source, clone_repo, clone, nanosb_ref, group, &mut n) {
+            Ok(names) => {
+                saved += names.len();
+                notes.extend(
+                    group.iter().zip(names).map(|(o, saved_as)| {
+                        format!("{label}: {} was saved as {saved_as}", o.what)
+                    }),
+                );
+            }
+            Err(e) => {
+                problems.push(format!("saving its other branches failed: {e}"));
+                return notes;
+            }
+        }
     }
+    let left = unsaved.len() - saved;
     if left > 0 {
-        problems.push(format!(
-            "{left} more of its branches, tags or stashes have work of their own; trying again saves the next {OTHERS_MAX}"
-        ));
+        problems.push(clone_worker::over_a_limit(format!(
+            "{left} more of its branches, tags or stashes have work of their own, and trying again goes on with them"
+        )));
     }
     notes
 }
@@ -1710,18 +1718,16 @@ fn only_in_clone(
     Ok(out)
 }
 
-/// Fetch `unsaved` in one go, each to a `<nanosb_ref>-moved-<n>`. Returns the
-/// refs, each proven to hold what it should.
+/// Fetch `unsaved` in one go, each to a `<nanosb_ref>-moved-<n>`, `n` being the
+/// last one looked at. Returns the refs, each proven to hold what it should.
 fn save_all(
     source: &git2::Repository,
     clone_repo: &git2::Repository,
     clone: &CloneGit,
     nanosb_ref: &str,
     unsaved: &[Other],
+    n: &mut u32,
 ) -> Result<Vec<String>, String> {
-    if unsaved.is_empty() {
-        return Ok(Vec::new());
-    }
     let mut wanted = Vec::new();
     for o in unsaved {
         // A fetch takes only what a ref names.
@@ -1731,12 +1737,11 @@ fn save_all(
         };
         wanted.push((src, o.target));
     }
-    let held = bring(source, clone, &wanted, Some(OTHERS_WAIT))?;
+    let held = bring(source, clone, &wanted)?;
     let mut names = Vec::new();
-    let mut n = 0u32;
     for (_, id) in wanted {
         let name = loop {
-            n += 1;
+            *n += 1;
             let name = format!("{nanosb_ref}-moved-{n}");
             if source.find_reference(&name).is_err() {
                 break name;
@@ -1774,6 +1779,7 @@ fn save_worktrees(
                 notes.push(format!(
                     "{label}: its git worktree {name} was saved as {saved_as}"
                 ));
+                notes.extend(lfs_note(&git).map(|n| format!("{label}: {n}")));
             }
             Ok(())
         });
@@ -1833,26 +1839,18 @@ fn save_leftover_base(
     tip: git2::Oid,
     nanosb_ref: &str,
 ) -> Result<Option<String>, String> {
-    let forward = match ref_id(source, nanosb_ref) {
+    let was = ref_id(source, nanosb_ref);
+    let forward = match was {
         None => true,
         Some(old) if old == tip => return Ok(None),
-        // `old` is in the clone only if the clone has it in its history.
-        Some(old) => {
-            if clone_repo.graph_descendant_of(tip, old).unwrap_or(false) {
-                true
-            } else if source.find_commit(tip).is_ok()
-                && source.graph_descendant_of(old, tip).unwrap_or(false)
-            {
-                return Ok(None);
-            } else {
-                false
-            }
-        }
+        Some(old) if source.graph_descendant_of(old, tip).unwrap_or(false) => return Ok(None),
+        // `old` is in the clone only if the clone has it in its history, which
+        // may be cut short: then its work goes to a ref of its own.
+        Some(old) => clone_repo.graph_descendant_of(tip, old).unwrap_or(false),
     };
     let src = format!("refs/heads/{base}");
     if forward {
-        let was = ref_id(source, nanosb_ref);
-        let held = bring(source, clone, &[(src, tip)], None)?;
+        let held = bring(source, clone, &[(src, tip)])?;
         write_ref(source, nanosb_ref, tip, was)?;
         held.settled()?;
         return Ok(None);
@@ -1867,7 +1865,6 @@ fn save_leftover_base(
 /// has it.
 fn save_base(
     source: &git2::Repository,
-    clone_repo: &git2::Repository,
     clone: &CloneGit,
     base: &str,
     tip: git2::Oid,
@@ -1877,9 +1874,10 @@ fn save_base(
     if was == Some(tip) {
         return Ok(None);
     }
-    let held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)], None)?;
+    let held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)])?;
+    // (In the project: the clone's history may be cut short.)
     let lost = was.filter(|&old| {
-        !clone_repo.graph_descendant_of(tip, old).unwrap_or(false)
+        !source.graph_descendant_of(tip, old).unwrap_or(false)
             && !elsewhere(source, old, nanosb_ref)
     });
     let kept = match lost {
@@ -1931,18 +1929,19 @@ pub(crate) fn publish_here(
     let tip = ref_id(&repo, &own).ok_or_else(|| format!("its clone has no branch {branch}"))?;
     let source = source.open()?;
     let was = ref_id(&source, &own);
-    if was.is_some_and(|old| old != tip && !repo.graph_descendant_of(tip, old).unwrap_or(false)) {
-        return Err(format!(
-            "the project has a branch {branch} with work this sandbox does not have. Rename or delete it first"
-        ));
-    }
     if was != Some(tip) {
         if is_checked_out(&source, &own) {
             return Err(format!(
                 "{branch} is checked out in the project. Switch to another branch there first"
             ));
         }
-        let held = bring(&source, &git, &[(own.clone(), tip)], None)?;
+        let held = bring(&source, &git, &[(own.clone(), tip)])?;
+        // In the project: the clone's history may be cut short.
+        if was.is_some_and(|old| !source.graph_descendant_of(tip, old).unwrap_or(false)) {
+            return Err(format!(
+                "the project has a branch {branch} with work this sandbox does not have. Rename or delete it first"
+            ));
+        }
         write_ref(&source, &own, tip, was)?;
         held.settled()?;
     }
@@ -1987,6 +1986,14 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     reached().unwrap_or(false)
 }
 
+/// What the user is told when contents in Git LFS came: `git lfs prune` keeps
+/// those of the branches and tags only.
+fn lfs_note(git: &CloneGit) -> Option<String> {
+    git.lfs_came().then(|| {
+        "it has files in Git LFS. Merge this work before you run `git lfs prune`, which removes their content otherwise".to_string()
+    })
+}
+
 /// What the user is told when [`save_base`] kept earlier work.
 fn kept_earlier(nanosb_ref: &str, kept: &str) -> String {
     format!("{nanosb_ref} held other work, which is kept as {kept}")
@@ -2013,8 +2020,9 @@ pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec
         .ok_or_else(|| format!("its clone has no branch {branch}"))?;
     let nanosb_ref = branch_to_nanosb_ref(branch);
     let source = source.open()?;
-    let kept = save_base(&source, &git.repo()?, &git, branch, tip, &nanosb_ref)?;
-    Ok(kept.iter().map(|k| kept_earlier(&nanosb_ref, k)).collect())
+    let kept = save_base(&source, &git, branch, tip, &nanosb_ref)?;
+    let kept = kept.iter().map(|k| kept_earlier(&nanosb_ref, k));
+    Ok(kept.chain(lfs_note(&git)).collect())
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -2053,12 +2061,71 @@ fn teardown_clone_with(
         );
         out.kept = true;
         out.notes.push(format!(
-            "{label}: the clone was kept at {} because {}",
+            "{label}: the clone was kept at {} because {}. {}",
             clone.display(),
-            problems.join("; ")
+            problems.join("; "),
+            way_out(&problems, clone)
         ));
     }
     out
+}
+
+/// The command that saves and removes one clone that was kept, to paste into a
+/// shell.
+pub fn cleanup_command(clone: &str) -> String {
+    let plain =
+        |c: char| c.is_alphanumeric() || "/._-+=:,@%".contains(c) || (cfg!(windows) && c == '\\');
+    let path = if clone.chars().all(plain) {
+        clone.to_string()
+    } else if cfg!(windows) {
+        format!("\"{clone}\"")
+    } else {
+        format!("'{}'", clone.replace('\'', r"'\''"))
+    };
+    format!("nanosb cleanup --clone {path}")
+}
+
+/// What to do about `problems`, for which `clone` was kept: what helps for the
+/// first of them. (No full stop at the end, as in a note.)
+fn way_out(problems: &[String], clone: &Path) -> String {
+    let first = problems.first().map_or("", |p| p.as_str());
+    let has = |what: &[&str]| what.iter().any(|w| first.contains(w));
+    // Of a project of several repositories, the folder of all of them.
+    let whole = clone
+        .ancestors()
+        .find(|c| c.parent().is_some_and(is_clones_dir))
+        .unwrap_or(clone);
+    let again = cleanup_command(&whole.to_string_lossy());
+    if clone_worker::is_over_a_limit(first) {
+        return format!("`{again} --no-limits`, run in the project folder, saves it without limits on size, memory and time");
+    }
+    let first_do = if has(&["git was not run on it", "points to another place"]) {
+        return "Copy what you need from there by hand, then delete that folder".to_string();
+    } else if has(&["(Git LFS)"]) && has(&["try again"]) {
+        "Then"
+    } else if has(&["is a pipe or a device"]) {
+        "Delete that one, then"
+    } else if has(&["work that is nowhere else"]) {
+        "Push that work from there, or move that folder out of the clone, then"
+    } else if has(&["history is not complete", "is gone from the project"]) {
+        "If the project's remote has the missing part, `git fetch` in the project gets it (`git fetch --unshallow` if the project itself has only a part). Then"
+    } else if has(&["No space left", "not enough space"]) {
+        "Free some disk space, then"
+    } else if has(&["the project repo cannot be opened"]) {
+        return format!(
+            "If the project was moved: `nanosb cleanup --project <its folder> {}`",
+            again.trim_start_matches("nanosb cleanup ")
+        );
+    } else {
+        "Once that is solved,"
+    };
+    format!("{first_do} `{again}`, run in the project folder, saves it")
+}
+
+/// Whether `dir` is one project's clones folder, by its name.
+fn is_clones_dir(dir: &Path) -> bool {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Save everything the clone holds in `source`, in this process.
@@ -2104,7 +2171,7 @@ pub(crate) fn save_clone(
         };
         match (base_oid, mode) {
             (Some(tip), BaseMode::Recorded) => {
-                match save_base(&source_repo, &clone_repo, &git, base, tip, &nanosb_ref) {
+                match save_base(&source_repo, &git, base, tip, &nanosb_ref) {
                     Ok(kept) => out.notes.extend(
                         kept.map(|k| format!("{label}: {}", kept_earlier(&nanosb_ref, &k))),
                     ),
@@ -2185,6 +2252,8 @@ pub(crate) fn save_clone(
             );
             out.notes.extend(more);
         }
+        out.notes
+            .extend(lfs_note(&git).map(|n| format!("{label}: {n}")));
     })();
     out.problems = problems;
     out
@@ -4776,6 +4845,83 @@ mod tests {
         assert_eq!(refs.lines().count(), OTHERS_MAX + 50);
     }
 
+    /// Groups that were saved stay saved when a later one can't be, and trying
+    /// again goes on after them.
+    #[test]
+    fn a_group_of_branches_that_fails_does_not_undo_the_others() {
+        let _home = TestHome::new();
+        let (_tmp, repo, mut pm, clone) = worked_clone("group001");
+        add_commits(&clone, "refs/heads/b", OTHERS_GROUP * 2 + 10);
+        // Of the oldest one, which comes last: a file is missing.
+        let object = |of: &str| {
+            let id = rev(&clone, of).unwrap();
+            clone.join(".git/objects").join(&id[..2]).join(&id[2..])
+        };
+        unpack(&clone);
+        let file = object("refs/heads/b0:f0");
+        let aside = clone.with_file_name("aside");
+        std::fs::rename(&file, &aside).unwrap();
+        let err = pm.teardown_with_notes().unwrap_err();
+        assert!(err.contains("saving its other branches failed"), "{err}");
+        let saved = || {
+            let out = Command::new("git")
+                .args(["for-each-ref", "refs/nanosb/group001-moved-*"])
+                .current_dir(&repo)
+                .output();
+            let refs = String::from_utf8(out.unwrap().stdout).unwrap();
+            refs.lines().count()
+        };
+        assert_eq!(saved(), OTHERS_GROUP * 2);
+        std::fs::rename(&aside, &file).unwrap();
+        pm.teardown_with_notes().unwrap();
+        assert_eq!(saved(), OTHERS_GROUP * 2 + 10);
+    }
+
+    /// Have every object of `repo` in a file of its own.
+    fn unpack(repo: &Path) {
+        let packs = repo.join(".git/objects/pack");
+        let aside = repo.with_file_name("packs");
+        std::fs::rename(&packs, &aside).unwrap();
+        std::fs::create_dir(&packs).unwrap();
+        for e in std::fs::read_dir(aside).unwrap().flatten() {
+            if e.path().extension().is_some_and(|x| x == "pack") {
+                let ok = Command::new("git")
+                    .args(["unpack-objects", "-q"])
+                    .current_dir(repo)
+                    .stdin(std::fs::File::open(e.path()).unwrap())
+                    .status();
+                assert!(ok.unwrap().success());
+            }
+        }
+    }
+
+    /// Each reason to keep a clone comes with what helps against it.
+    #[test]
+    fn a_kept_clone_comes_with_the_way_out() {
+        let clone = Path::new("/h/clones/0123456789abcdef/one/api");
+        let out = |why: &str| way_out(&[why.to_string()], clone);
+        let again = "`nanosb cleanup --clone /h/clones/0123456789abcdef/one";
+        for (why, says, runs) in [
+            ("saving it was stopped: it needed too much memory (over a limit)", "without limits", true),
+            ("its uncommitted changes could not be committed: big is too large to commit (5 GB) (over a limit)", "--no-limits", true),
+            ("HEAD in its .git is a link or not what git makes there, so git was not run on it", "by hand", false),
+            ("the repository own inside it has work that is nowhere else", "Push that work", true),
+            ("its history is not complete: object not found", "`git fetch` in the project", true),
+            (".gitignore in it is a pipe or a device, where git reads a file", "Delete that one", true),
+            ("No space left on device (os error 28)", "Free some disk space", true),
+            ("something else", "Once that is solved", true),
+        ] {
+            let way = out(why);
+            assert!(way.contains(says), "{way}");
+            assert_eq!(way.contains(again), runs, "{way}");
+        }
+        let moved = out("the project repo cannot be opened: /x");
+        assert!(
+            moved.contains("--project <its folder> --clone /h/"),
+            "{moved}"
+        );
+    }
+
     /// `n` refs `<prefix><i>` in `repo`, each with a commit of its own.
     fn add_commits(repo: &Path, prefix: &str, n: usize) {
         use std::io::Write;
@@ -5390,7 +5536,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "repo-b: the clone was kept at {} because .git is not a real directory, so git was not run on it",
+                "repo-b: the clone was kept at {} because .git is not a real directory, so git was not run on it. Copy what you need from there by hand, then delete that folder",
                 web.display()
             )
         );

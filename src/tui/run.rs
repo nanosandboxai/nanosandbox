@@ -1574,9 +1574,7 @@ pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
     match pm.teardown_with_notes() {
         Ok(notes) if notes.is_empty() => None,
         Ok(notes) => Some(notes.join("\n")),
-        Err(e) => Some(format!(
-            "Project work not fully saved: {e}. Once what is in the way is gone, `nanosb cleanup` saves it."
-        )),
+        Err(e) => Some(format!("Project work not fully saved: {e}.")),
     }
 }
 
@@ -1698,10 +1696,10 @@ fn finish_kill(
                 let marked = sandbox::project::keep_clone(c).err();
                 let warn = marked.map(|e| format!(" (It could not be marked as kept: {e}.)"));
                 format!(
-                    "Its work was not saved to the project: it is only in the clone at {c}. `{run}`, run in the project folder, saves it and removes the clone; nothing else does.{}",
+                    "Its work was not saved to the project: it is only in the clone at {c}. {how}; nothing else does.{}",
                     warn.unwrap_or_default(),
                     c = c.display(),
-                    run = nanosb_host::clone_ops::cleanup_command(&c.to_string_lossy())
+                    how = nanosb_host::clone_ops::how_to_save(&c.to_string_lossy())
                 )
             }))
         }

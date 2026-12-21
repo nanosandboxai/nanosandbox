@@ -358,8 +358,10 @@ fn a_history_that_is_not_whole_is_refused() {
         git(&c.clone, &["commit", "-q", "--allow-empty", "-m", n]);
     }
     let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    let before = git(&c.clone, &["rev-parse", "HEAD~"]);
     std::fs::write(c.dot("shallow"), format!("{head}\n")).unwrap();
-    refused(c, &["history was cut short"]);
+    drop_object(&c, &before);
+    refused(c, &["not complete"]);
     for gone in ["HEAD~:late", "HEAD~:dir", "HEAD~"] {
         let c = Case::new();
         std::fs::create_dir(c.clone.join("dir")).unwrap();
@@ -615,24 +617,27 @@ fn a_look_that_hits_a_limit_is_not_repeated_at_once() {
     let many: String = (0..300_001).map(|n| format!("{line}{n}\n")).collect();
     std::fs::write(c.dot("packed-refs"), many).unwrap();
     let why = CloneGit::look(&c.clone).unwrap_err();
-    assert_eq!(why, "its .git has too much in it");
+    assert_eq!(why, "its .git has too much in it (over a limit)");
     let t = std::time::Instant::now();
     let why = CloneGit::look(&c.clone).unwrap_err();
     assert!(
-        why.ends_with("too much in it; it is looked at again in 1 min"),
+        why.ends_with("too much in it (over a limit); it is looked at again in 1 min"),
         "{why}"
     );
     assert!(t.elapsed().as_millis() < 50);
     crate::looks::no_wait(&c.clone);
     let why = CloneGit::look(&c.clone).unwrap_err();
-    assert_eq!(why, "its .git has too much in it");
+    assert_eq!(why, "its .git has too much in it (over a limit)");
     // What the user asks for is done all the same.
     let own = c.own();
     assert!(CloneGit::open_to_save(&c.clone, &own).is_ok());
     c.mount.created_branches.clear();
     c.mount.deferred_branch = Some((c.source.clone(), "nanosb/safe0001".into()));
     let said = c.mount.create_source_branch_and_fetch().unwrap_err();
-    assert_eq!(said, "not synced: its .git has too much in it");
+    assert_eq!(
+        said,
+        "not synced: its .git has too much in it (over a limit)"
+    );
 }
 
 /// More folders of refs than a program may have files open.
@@ -1014,7 +1019,7 @@ fn what_is_gone_again_keeps_the_clone() {
     let clone = CloneGit::open_to_save(&c.clone, &own).unwrap();
     clone.commit_all("m", "t", "t@t").unwrap();
     let tip = clone.repo().unwrap().head().unwrap().target().unwrap();
-    let bring = || crate::bring::bring(&source, &clone, &[("HEAD".into(), tip)], None).unwrap();
+    let bring = || crate::bring::bring(&source, &clone, &[("HEAD".into(), tip)]).unwrap();
     bring().settled().unwrap();
     let held = bring();
     for e in std::fs::read_dir(c.source.join(".git/objects/pack")).unwrap() {
@@ -1022,4 +1027,46 @@ fn what_is_gone_again_keeps_the_clone() {
     }
     let why = held.settled().unwrap_err();
     assert!(why.contains("is gone from the project again"), "{why}");
+}
+
+/// A history that was cut short in the sandbox is saved if the project has the
+/// rest: what decides is whether anything is missing in the end.
+#[test]
+fn a_shallow_history_is_saved_when_the_project_has_the_rest() {
+    // The project goes on; the agent takes only its last commit over.
+    let shallow = |rest: bool| {
+        let c = Case::new();
+        for n in ["1", "2", "3"] {
+            git(&c.source, &["commit", "-q", "--allow-empty", "-m", n]);
+        }
+        let main = c.source.display().to_string();
+        let main = format!("file://{main}");
+        git(&c.clone, &["fetch", "-q", "--depth=1", &main, "main"]);
+        git(&c.clone, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        assert_eq!(git(&c.clone, &["rev-list", "--count", "HEAD"]), "1");
+        std::fs::write(c.clone.join("work"), "mine").unwrap();
+        if !rest {
+            // Not in the project after all: say, it was only on a remote.
+            git(&c.source, &["reset", "-q", "--hard", &c.main]);
+            git(&c.source, &["reflog", "expire", "--expire=now", "--all"]);
+            git(&c.source, &["gc", "-q", "--prune=now"]);
+        }
+        c
+    };
+    let mut c = shallow(true);
+    c.mount.teardown_with_notes().unwrap();
+    assert!(!c.clone.exists());
+    assert_eq!(git(&c.source, &["rev-list", "--count", SAVED]), "5");
+    assert!(!c.source.join(".git/shallow").exists());
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+
+    let mut c = shallow(false);
+    let before = all_files(&c.source);
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("history is not complete"), "{said}");
+    assert!(
+        said.contains("`git fetch` in the project gets it"),
+        "{said}"
+    );
+    assert_eq!(all_files(&c.source), before);
 }
