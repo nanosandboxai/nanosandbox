@@ -167,27 +167,40 @@ fn diff_files(at: At<'_>, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
         .collect())
 }
 
-/// Untracked files of the clone (not ignored), each a new file with its line count.
-fn untracked(git: &CloneGit) -> Vec<ChangedFile> {
-    let clone = git.work_tree();
-    git_out(
-        At::Clone(git),
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )
-    .unwrap_or_default()
-    .split('\0')
-    .filter(|p| !p.is_empty())
-    .map(|p| {
-        let lines =
-            read_untracked(clone, p).map(|t| u32::try_from(t.lines().count()).unwrap_or(u32::MAX));
-        ChangedFile {
-            status: "A".to_string(),
-            path: p.to_string(),
-            added: lines,
-            removed: lines.map(|_| 0),
+/// What git says of the clone; why it did not when it failed or was stopped,
+/// so that nothing is taken for "no changes".
+fn ask(git: &CloneGit, args: &[&str]) -> Result<String, ApiError> {
+    let out = At::Clone(git).git().args(args).output();
+    let why = match out {
+        Ok(out) if out.status.success() => {
+            return Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         }
-    })
-    .collect()
+        Ok(out) => String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        Err(e) => e.to_string(),
+    };
+    Err(ApiError::internal(format!(
+        "The sandbox's changes could not be read: {why}"
+    )))
+}
+
+/// Untracked files of the clone (not ignored), each a new file with its line count.
+fn untracked(git: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
+    let clone = git.work_tree();
+    let list = ask(git, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    Ok(list
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let lines = read_untracked(clone, p)
+                .map(|t| u32::try_from(t.lines().count()).unwrap_or(u32::MAX));
+            ChangedFile {
+                status: "A".to_string(),
+                path: p.to_string(),
+                added: lines,
+                removed: lines.map(|_| 0),
+            }
+        })
+        .collect())
 }
 
 /// Every file of the clone's branch against `base`: tracked changes
@@ -195,7 +208,7 @@ fn untracked(git: &CloneGit) -> Vec<ChangedFile> {
 pub fn branch_files(clone: &Path, base: &str) -> Result<Vec<ChangedFile>, ApiError> {
     let git = crate::commands::workspace::open_clone(clone)?;
     let mut files = diff_files(At::Clone(&git), base)?;
-    files.extend(untracked(&git));
+    files.extend(untracked(&git)?);
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
@@ -214,24 +227,24 @@ fn is_large(files: usize, added: u64, removed: u64) -> bool {
     files > LARGE_FILES || added + removed > LARGE_LINES
 }
 
-/// The summary of the clone's branch.
+/// The summary of the clone's branch. `Err` when git can't say what is not
+/// committed: Create PR would leave it out.
 pub fn summary(
     clone: &Path,
     source: &UserRepo,
     base: &str,
     branch: &str,
     files: &[ChangedFile],
-) -> BranchSummary {
-    let git = CloneGit::open(clone).ok();
-    let in_clone = |args: &[&str]| git_out(At::Clone(git.as_ref()?), args);
-    let commits = in_clone(&["rev-list", "--count", &format!("{base}..HEAD")])
-        .and_then(|s| s.trim().parse().ok())
+) -> Result<BranchSummary, ApiError> {
+    let git = crate::commands::workspace::open_clone(clone)?;
+    let commits = ask(&git, &["rev-list", "--count", &format!("{base}..HEAD")])?
+        .trim()
+        .parse()
         .unwrap_or(0);
-    let uncommitted = in_clone(&["status", "--porcelain", "-z", NO_SUBMODULES])
-        .map(|s| crate::commands::workspace::parse_porcelain(&s).len())
-        .unwrap_or(0);
+    let status = ask(&git, &["status", "--porcelain", "-z", NO_SUBMODULES])?;
+    let uncommitted = crate::commands::workspace::parse_porcelain(&status).len();
     let (added, removed) = totals(files);
-    BranchSummary {
+    Ok(BranchSummary {
         project: source
             .path()
             .file_name()
@@ -245,7 +258,7 @@ pub fn summary(
         added,
         removed,
         large: is_large(files.len(), added, removed),
-    }
+    })
 }
 
 /// Where an earlier branch left the project's branch: the merge base of

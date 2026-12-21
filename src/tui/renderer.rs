@@ -597,8 +597,9 @@ fn render_mcp_sidebar(frame: &mut Frame, area: Rect, theme: &Theme) {
 /// Render the sandbox sidebar with a sandboxes list and files section.
 fn render_sandbox_sidebar(frame: &mut Frame, area: Rect, app: &App) {
     // Split sidebar into two sections: sandboxes (top) and files (bottom).
-    let has_files =
-        !app.sidebar_modified_files.is_empty() || !app.sidebar_committed_files.is_empty();
+    let has_files = !app.sidebar_modified_files.is_empty()
+        || !app.sidebar_committed_files.is_empty()
+        || app.sidebar_files_note.is_some();
     let chunks = if has_files {
         Layout::vertical([Constraint::Percentage(40), Constraint::Percentage(60)]).split(area)
     } else {
@@ -820,6 +821,19 @@ fn truncate_to_width(s: &str, width: usize) -> String {
 /// Render the files section of the sidebar with Modified/Committed tabs.
 fn render_files_section(frame: &mut Frame, area: Rect, app: &App) {
     let theme = app.theme;
+    if let Some(why) = &app.sidebar_files_note {
+        let note = Paragraph::new(format!("Files not read: {why}."))
+            .style(Style::new().fg(theme.warning))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::new().fg(theme.text_muted))
+                    .title(" Files "),
+            )
+            .wrap(Wrap { trim: true });
+        frame.render_widget(note, area);
+        return;
+    }
     let inner_height = area.height.saturating_sub(2) as usize; // border top + bottom
 
     // Build tab header line.

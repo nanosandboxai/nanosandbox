@@ -7,6 +7,7 @@ use tauri_plugin_opener::OpenerExt;
 use super::workspace::{branch_target, BranchTarget, ChangedFile, FileDiff, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
+use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult};
 
 async fn blocking<T: Send + 'static>(
@@ -36,16 +37,14 @@ pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiErro
         return Ok(None);
     };
     let files = bc::branch_files(&t.clone, &t.base)?;
-    Ok(Some(bc::summary(
-        &t.clone, &t.source, &t.base, &t.branch, &files,
-    )))
+    bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files).map(Some)
 }
 
 /// The Changes screen of the pane's branch.
 pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
     let t = need(app, id)?;
     let files = bc::branch_files(&t.clone, &t.base)?;
-    let summary = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+    let summary = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
     let earlier = bc::earlier(&t.source, &summary.base_name, t.review_ref.as_deref());
     let (files, truncated) = bc::capped(files);
     Ok(BranchChanges {
@@ -58,12 +57,14 @@ pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
 
 #[tauri::command]
 pub async fn pane_branch(app: AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
-    blocking(move || branch(&app, id)).await
+    static LOOKS: Looks<Option<BranchSummary>> = Looks::new();
+    LOOKS.look(id, move || branch(&app, id)).await
 }
 
 #[tauri::command]
 pub async fn pane_branch_changes(app: AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
-    blocking(move || changes(&app, id)).await
+    static LOOKS: Looks<BranchChanges> = Looks::new();
+    LOOKS.look(id, move || changes(&app, id)).await
 }
 
 /// The files of an earlier branch of the pane's project (`refs/nanosb/<id>`).
@@ -150,7 +151,7 @@ pub async fn pane_pr_info(app: AppHandle, id: u32) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
         Ok(pr::info(
             &t.clone,
             &t.source,
@@ -171,7 +172,7 @@ pub async fn pane_pr_create(app: AppHandle, id: u32, req: PrRequest) -> Result<P
     let result = blocking(move || {
         let t = need(&handle, id)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
         pr::create(
             &t.clone,
             &t.source,

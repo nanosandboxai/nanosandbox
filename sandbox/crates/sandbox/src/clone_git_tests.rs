@@ -89,6 +89,15 @@ impl Case {
         self.untouched();
     }
 
+    /// It can be looked at, but not saved.
+    fn refused_to_save(mut self, why: &str) {
+        assert!(CloneGit::open(&self.clone).is_ok());
+        let said = self.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert!(self.clone.join("work").exists());
+        self.untouched();
+    }
+
     /// Nothing is saved, the clone is kept and the message says why.
     fn refused(mut self, why: &str) {
         assert!(CloneGit::open(&self.clone).is_err());
@@ -364,6 +373,41 @@ fn a_history_that_is_not_whole_is_refused() {
         drop_object(&c, &id);
         refused(c, &["not complete", "object not found", "could not be"]);
     }
+    // An entry that is not what its mode says, or has a mode git does not write.
+    for (mode, of) in [
+        ("+100644", "HEAD:file"),
+        ("100644", "HEAD^{tree}"),
+        ("100644", "HEAD"),
+        ("120000", "HEAD^{tree}"),
+        ("40000", "HEAD:file"),
+        ("100600", "HEAD:file"),
+        ("140000", "HEAD:file"),
+    ] {
+        let c = Case::new();
+        let of = git(&c.clone, &["rev-parse", of]);
+        let id = git2::Oid::from_str(&of).unwrap();
+        let mut tree = format!("{mode} entry\0").into_bytes();
+        tree.extend(id.as_bytes());
+        let repo = git2::Repository::open(&c.clone).unwrap();
+        let odb = repo.odb().unwrap();
+        let tree = odb
+            .write(git2::ObjectType::Tree, &tree)
+            .unwrap()
+            .to_string();
+        let good = git(&c.clone, &["rev-parse", "HEAD^{tree}"]);
+        let first = commit(&c, &tree, &["HEAD"]);
+        let then = commit(&c, &good, &[&first]);
+        point(&c, &then);
+        refused(
+            c,
+            &[
+                "an entry git does not make",
+                "folder git did not make",
+                // libgit2 finds some itself (`bring` has a test of its own).
+                "type does not match",
+            ],
+        );
+    }
     for name in [".git", ".GIT", "git~1", ".g\u{200c}it", "..", "a/b"] {
         let c = Case::new();
         let blob = git(&c.clone, &["rev-parse", "HEAD:file"]);
@@ -531,4 +575,103 @@ fn commits_as_git(settings: &[(&str, &str)]) {
     assert!(old.write_back(false).is_err());
     assert_eq!(git(&c.clone, &["log", "-1", "--format=%s"]), "agent's");
     assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
+}
+
+/// Looking at a clone has an end, whatever is in it.
+#[test]
+fn looking_costs_no_more_than_its_budget() {
+    let c = Case::new();
+    let worktrees = c.dot("worktrees");
+    for n in 0..150 {
+        let dir = worktrees.join(n.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gitdir"), "/a".repeat(500_000)).unwrap();
+    }
+    let t = std::time::Instant::now();
+    assert!(CloneGit::open(&c.clone).unwrap().worktrees().is_empty());
+    assert!(t.elapsed().as_secs() < 5);
+    c.refused_to_save("its git worktrees: more than 100");
+
+    let c = Case::new();
+    let budget = Budget::new(std::time::Duration::from_secs(60), 20);
+    for n in 0..30 {
+        std::fs::create_dir(c.dot("refs").join(n.to_string())).unwrap();
+    }
+    let (_, dot) = CloneGit::real_git(&c.clone).unwrap();
+    let why = read_refs(&dot, &budget).unwrap_err();
+    assert!(why.contains("more than"), "{why}");
+    let late = Budget::new(std::time::Duration::ZERO, 1000);
+    let why = read_refs(&dot, &late).unwrap_err();
+    assert!(why.contains("took too long"), "{why}");
+}
+
+/// Looks that come by themselves leave a clone with too much in it alone, and
+/// a sync says that reason, not that the agent is on another branch.
+#[test]
+fn a_look_that_hits_a_limit_is_not_repeated_at_once() {
+    let mut c = Case::new();
+    drop(CloneGit::look(&c.clone).unwrap());
+    let line = format!("{} refs/tags/t", c.main);
+    let many: String = (0..300_001).map(|n| format!("{line}{n}\n")).collect();
+    std::fs::write(c.dot("packed-refs"), many).unwrap();
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert_eq!(why, "its .git has too much in it");
+    let t = std::time::Instant::now();
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert!(
+        why.ends_with("too much in it; it is looked at again in 1 min"),
+        "{why}"
+    );
+    assert!(t.elapsed().as_millis() < 50);
+    crate::looks::no_wait(&c.clone);
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert_eq!(why, "its .git has too much in it");
+    // What the user asks for is done all the same.
+    let own = c.own();
+    assert!(CloneGit::open_to_save(&c.clone, &own).is_ok());
+    c.mount.created_branches.clear();
+    c.mount.deferred_branch = Some((c.source.clone(), "nanosb/safe0001".into()));
+    let said = c.mount.create_source_branch_and_fetch().unwrap_err();
+    assert_eq!(said, "not synced: its .git has too much in it");
+}
+
+/// More folders of refs than a program may have files open.
+#[test]
+fn many_folders_of_refs_are_read() {
+    let c = Case::new();
+    for n in 0..5000 {
+        let dir = c.dot("refs/heads").join(n.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("x"), format!("{}\n", c.main)).unwrap();
+    }
+    let git = CloneGit::open(&c.clone).unwrap();
+    assert!(git.branch_tip("4999/x").is_some());
+}
+
+/// The project's path is read only in the folder that is named after it, and
+/// not if that is no small file.
+#[test]
+fn the_projects_path_is_the_hosts_word() {
+    let c = Case::new();
+    let hash = crate::project::clones_dir(&c.source);
+    let dir = c._tmp.path().join(hash.file_name().unwrap());
+    let base = dir.join("one");
+    let clone = base.join("sub");
+    std::fs::create_dir_all(&clone).unwrap();
+    let source = c.source.to_str().unwrap();
+    let of = |c: &Path| crate::project::project_of(c);
+    std::fs::write(base.join(".source"), source).unwrap();
+    assert_eq!(of(&clone), None);
+    let pipe = base.join(".source");
+    std::fs::remove_file(&pipe).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(of(&clone), None);
+    std::fs::write(dir.join(".source"), source).unwrap();
+    assert_eq!(of(&clone).as_deref(), Some(&*c.source));
+    std::fs::write(dir.join(".source"), "x".repeat(20 << 10)).unwrap();
+    assert_eq!(of(&clone), None);
 }

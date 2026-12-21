@@ -7,10 +7,11 @@
 //! (the supervisor's recorded failure), like a failed create.
 
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nanosb_host::agent::{CreateProgress, CreateStep};
-use nanosb_host::supervisor::{BootProgress, SandboxState, SupervisorState};
+use nanosb_host::deploy::StartWatch;
+use nanosb_host::supervisor::{SandboxState, SupervisorState};
 use tauri::{AppHandle, Manager};
 
 use super::sandboxes::blocking;
@@ -21,7 +22,7 @@ use crate::resume::Conversation;
 use crate::startup::{StartupProgress, ATTACH};
 use crate::store::PaneMode;
 
-/// How long a start may take before it is given up.
+/// How long a start may go without getting any further before it is given up.
 pub const START_TIMEOUT: Duration =
     Duration::from_secs(nanosb_host::deploy::SUPERVISOR_START_TIMEOUT_SECS);
 
@@ -107,32 +108,22 @@ fn boot(
             tx.send(request()).ok();
         })
         .map_err(|e| ApiError::internal(format!("spawn start: {e}")))?;
-    let deadline = Instant::now() + env.timeout;
-    let mut last: Option<BootProgress> = None;
+    let mut watch = StartWatch::new(env.timeout);
     let mut answered: Option<Result<(), ApiError>> = None;
     loop {
         if answered.is_none() {
             answered = rx.try_recv().ok();
         }
         let fresh = (env.state)().filter(|s| stale.as_deref() != Some(s.started_at.as_str()));
-        if let Some(s) = &fresh {
-            if let Some(b) = s.boot.as_ref().filter(|b| last.as_ref() != Some(*b)) {
-                let now = (env.clock)();
-                if env
-                    .ws
-                    .update_startup(pane_id, |sp| sp.apply(&CreateProgress::from_boot(b), now))
-                {
-                    (env.notify)();
-                }
-                last = Some(b.clone());
+        let looked = watch.look(fresh.as_ref(), &mut |b| {
+            let now = (env.clock)();
+            if env
+                .ws
+                .update_startup(pane_id, |sp| sp.apply(&CreateProgress::from_boot(b), now))
+            {
+                (env.notify)();
             }
-            if s.state == SandboxState::Running {
-                return Ok(());
-            }
-            if let Some(why) = nanosb_host::deploy::start_ended(s) {
-                return Err(ApiError::internal(why));
-            }
-        }
+        });
         // A refused request with no new supervisor: nothing started. (One
         // that timed out while the new supervisor boots is waited out.)
         if let Some(Err(e)) = &answered {
@@ -140,10 +131,8 @@ fn boot(
                 return Err(e.clone());
             }
         }
-        if Instant::now() >= deadline {
-            return Err(ApiError::internal(
-                "timed out waiting for the sandbox to start",
-            ));
+        if looked.map_err(|e| ApiError::internal(e.to_string()))? {
+            return Ok(());
         }
         std::thread::sleep(env.poll);
     }
@@ -325,7 +314,7 @@ mod tests {
     use super::*;
     use crate::startup::StartupStepState;
     use crate::store::{NewPane, PaneStatus};
-    use nanosb_host::supervisor::StartFailure;
+    use nanosb_host::supervisor::{BootProgress, StartFailure};
     use std::sync::{Arc, Mutex};
 
     fn state(

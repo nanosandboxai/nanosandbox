@@ -50,6 +50,24 @@ fn a_pane_is_reported_once_quiet_or_after_max_wait() {
     assert_eq!(p.due(t0 + MAX_WAIT), vec![2]);
 }
 
+/// While nothing looks at a pane's clone its changes are not reported; once
+/// that is over it is, also without a change.
+#[test]
+fn a_pane_whose_clone_waits_is_reported_afterwards() {
+    let t0 = Instant::now();
+    let mut p = Pending::default();
+    p.touch(1, t0);
+    p.touch(2, t0);
+    p.hold([1, 3].into(), t0);
+    assert_eq!(p.due(t0 + MAX_WAIT), vec![2]);
+    p.hold([3].into(), t0 + MAX_WAIT);
+    assert_eq!(p.due(t0 + 2 * MAX_WAIT), vec![1]);
+    let over = t0 + 3 * MAX_WAIT;
+    p.hold(HashSet::new(), over);
+    assert!(p.due(over).is_empty());
+    assert_eq!(p.due(over + DEBOUNCE), vec![3]);
+}
+
 #[test]
 fn panes_follow_their_clone_and_share_one() {
     let dir = tempfile::tempdir().unwrap();

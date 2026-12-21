@@ -435,8 +435,9 @@ export function commandConfirm(action: ConfirmAction): Promise<CommandOutcome> {
   return call<CommandOutcome>("command_confirm", { action });
 }
 
-export function paneChangedFiles(id: number): Promise<ChangedFile[]> {
-  return call<ChangedFile[]>("pane_changed_files", { id });
+/** `now`: the user asks (Refresh), also while a clone that took too long is left alone. */
+export function paneChangedFiles(id: number, now = false): Promise<ChangedFile[]> {
+  return call<ChangedFile[]>("pane_changed_files", { id, now });
 }
 
 /** The first lines of one changed file's diff (the panel's inline preview). */

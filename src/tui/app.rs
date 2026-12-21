@@ -575,6 +575,16 @@ pub struct App {
     pub sidebar_modified_files: Vec<String>,
     /// Cached list of committed files for the focused panel's project mount.
     pub sidebar_committed_files: Vec<String>,
+    /// Why there are none: git was not run on the clone, or was stopped.
+    pub sidebar_files_note: Option<String>,
+    /// The panel (its `panel_id`) those lists are of.
+    pub sidebar_files_of: Option<u64>,
+    /// They are to be read at the next tick, once no look runs.
+    pub sidebar_files_due: bool,
+    /// A look at the focused panel's files runs.
+    pub files_look: InFlight,
+    /// A look for new commits runs.
+    pub commits_look: InFlight,
     /// Active tab in the files section of the sidebar.
     pub sidebar_files_tab: SidebarFilesTab,
     /// Scroll offset for the committed files section.
@@ -638,61 +648,61 @@ impl Default for App {
 /// Moved to [`nanosb_host::clone_ops`] (shared with the desktop app).
 pub use nanosb_host::clone_ops::{compute_project_commits, CommitSyncInput, CommitSyncResult};
 
-/// Compute the modified files list for a worktree without touching `App`.
-/// Returns (files, refusal message) where the refusal message is set when
-/// host git was not run on the clone.
-pub fn compute_sidebar_modified_files(
-    worktree_path: Option<&std::path::Path>,
-) -> (Vec<String>, Option<String>) {
-    let git = match worktree_path.map(CloneGit::open).transpose() {
-        Ok(git) => git,
-        Err(why) => return (Vec::new(), Some(format!("Refusing: {why}"))),
-    };
-    let files = match &git {
-        Some(git) => {
-            let output = At::Clone(git)
-                .git()
-                .args(["status", "--porcelain", NO_SUBMODULES])
-                .output();
-            match output {
-                Ok(out) => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        }
-        None => Vec::new(),
-    };
-    (files, None)
+/// A kind of look at the clones that runs in the background: at most one.
+#[derive(Debug, Clone, Default)]
+pub struct InFlight(Arc<AtomicBool>);
+
+impl InFlight {
+    /// `None` while one runs; else this one does, until that is dropped.
+    pub fn begin(&self) -> Option<Running> {
+        let ran = self.0.swap(true, std::sync::atomic::Ordering::SeqCst);
+        (!ran).then(|| Running(self.0.clone()))
+    }
 }
 
-/// Compute the committed files list (`git diff <base>..HEAD`) for a
-/// worktree without touching `App`.
-pub fn compute_sidebar_committed_files(
+/// The look [`InFlight::begin`] let run.
+#[derive(Debug)]
+pub struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The files of a clone for the sidebar: those with uncommitted changes
+/// (`git status --porcelain`), and those its commits since `base` changed.
+/// Never on the event loop: it runs git. `Err`: why git was not run, or was
+/// stopped.
+pub fn look_at_files(
     worktree_path: Option<&std::path::Path>,
     base: Option<&str>,
-) -> Vec<String> {
-    let git = worktree_path.and_then(|wt| CloneGit::open(wt).ok());
-    match (&git, base) {
-        (Some(git), Some(base_sha)) => {
-            let range = format!("{}..HEAD", base_sha);
-            let output = At::Clone(git)
-                .git()
-                .args(["diff", "--name-only", NO_SUBMODULES, &range])
-                .output();
-            match output {
-                Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .filter(|l| !l.is_empty())
-                    .map(|l| l.to_string())
-                    .collect(),
-                _ => Vec::new(),
-            }
-        }
-        _ => Vec::new(),
-    }
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let Some(clone) = worktree_path else {
+        return Ok(Default::default());
+    };
+    let git = CloneGit::look(clone)?;
+    let lines = |args: &[&str]| -> Result<Vec<String>, String> {
+        let out = At::Clone(&git).git().args(args).output();
+        let out = out.map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines = text.lines().filter(|l| !l.is_empty());
+        Ok(match out.status.success() {
+            true => lines.map(str::to_string).collect(),
+            false => Vec::new(),
+        })
+    };
+    let modified = lines(&["status", "--porcelain", NO_SUBMODULES])?;
+    let committed = match base {
+        Some(base) => lines(&[
+            "diff",
+            "--name-only",
+            NO_SUBMODULES,
+            &format!("{base}..HEAD"),
+        ])?,
+        None => Vec::new(),
+    };
+    Ok((modified, committed))
 }
 
 impl App {
@@ -722,6 +732,11 @@ impl App {
             sidebar_files_focused: false,
             sidebar_modified_files: Vec::new(),
             sidebar_committed_files: Vec::new(),
+            sidebar_files_note: None,
+            sidebar_files_of: None,
+            sidebar_files_due: false,
+            files_look: InFlight::default(),
+            commits_look: InFlight::default(),
             sidebar_files_tab: SidebarFilesTab::Modified,
             sidebar_committed_scroll: 0,
             sidebar_tick_counter: 0,
@@ -792,39 +807,47 @@ impl App {
         self.system_message_ticks = Some(ticks);
     }
 
-    /// Refresh the cached modified files list from the focused panel's project mount.
-    pub fn refresh_sidebar_modified_files(&mut self) {
-        let worktree_path = self
-            .panels
-            .get(self.focused_panel)
-            .and_then(|p| p.project_mount.as_ref())
-            .and_then(|pm| pm.worktree_base.as_deref());
-        let (files, refusal) = compute_sidebar_modified_files(worktree_path);
-        self.sidebar_modified_files = files;
-        // Reset scroll if list shrank
-        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
-            self.sidebar_files_scroll = 0;
-        }
-        if let Some(msg) = refusal {
-            self.set_status_message(msg);
+    /// Have the sidebar's file lists read for the focused panel, at the next
+    /// tick and off the event loop. Those of another panel go at once.
+    pub fn look_at_files_soon(&mut self) {
+        self.sidebar_files_due = true;
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if self.sidebar_files_of != focused {
+            self.sidebar_modified_files.clear();
+            self.sidebar_committed_files.clear();
+            self.sidebar_files_note = None;
+            self.sidebar_files_of = focused;
         }
     }
 
-    /// Refresh the cached committed files list from the focused panel's project mount.
-    ///
-    /// Runs `git diff --name-only <base_commit>..HEAD` in the clone to find all
-    /// files changed by sandbox commits since the branch starting point.
-    pub fn refresh_sidebar_committed_files(&mut self) {
-        let (worktree_path, base) = {
-            let panel = self.panels.get(self.focused_panel);
-            let wt = panel
-                .and_then(|p| p.project_mount.as_ref())
-                .and_then(|pm| pm.worktree_base.as_deref());
-            let base = panel.and_then(|p| p.base_commit.as_deref());
-            (wt, base)
-        };
-        self.sidebar_committed_files = compute_sidebar_committed_files(worktree_path, base);
-        // Reset scroll if list shrank
+    /// Show what a look at the clone of panel `panel_id` found, if that is
+    /// still the focused one.
+    pub fn show_files(
+        &mut self,
+        panel_id: u64,
+        looked: Result<(Vec<String>, Vec<String>), String>,
+    ) {
+        let focused = self.panels.get(self.focused_panel).map(|p| p.panel_id);
+        if focused != Some(panel_id) {
+            return;
+        }
+        self.sidebar_files_of = focused;
+        match looked {
+            Ok((modified, committed)) => {
+                self.sidebar_modified_files = modified;
+                self.sidebar_committed_files = committed;
+                self.sidebar_files_note = None;
+            }
+            // What was listed is old now.
+            Err(why) => {
+                self.sidebar_modified_files.clear();
+                self.sidebar_committed_files.clear();
+                self.sidebar_files_note = Some(why);
+            }
+        }
+        if self.sidebar_files_scroll >= self.sidebar_modified_files.len() {
+            self.sidebar_files_scroll = 0;
+        }
         if self.sidebar_committed_scroll >= self.sidebar_committed_files.len() {
             self.sidebar_committed_scroll = 0;
         }
@@ -908,7 +931,7 @@ impl App {
             self.focused_panel = next;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }
@@ -919,7 +942,7 @@ impl App {
             self.focused_panel = prev;
             self.input_focus = InputFocus::Panel;
             if self.show_sandbox_sidebar {
-                self.refresh_sidebar_modified_files();
+                self.look_at_files_soon();
             }
         }
     }

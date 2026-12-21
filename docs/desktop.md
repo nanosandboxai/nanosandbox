@@ -3072,7 +3072,14 @@ splitter's 260–560 px:
   list again in place (`refreshFiles`: an open preview stays open and is
   read again, and closes when its file is gone; a failed read keeps the
   list). The watched clones follow the workspace's panes every 3 s.
-  Refresh stays for a host without a file watcher.
+  Refresh stays for a host without a file watcher. One read of a clone runs
+  at a time, and one more after it if something changed meanwhile
+  (`looks.rs`). A read that hits a limit (10 s and 300,000 names and refs for
+  the clone's `.git`, 60 s and 2 GB for each git command) is followed by none
+  for a minute, and after the next one by none for 5 minutes
+  (`sandbox::looks`, shared with the TUI's sidebar and the commit poller): the
+  list says why, and is read again by itself when that is over, or at once
+  with Refresh.
 - **Changes bar** (above the actions, only when there is something to
   say) — Skills and MCP servers stage their ticks and report them
   (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It
@@ -4643,8 +4650,8 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`
   written before the app recorded which agents it created count as attached,
   so `/destroy` keeps them (use `/kill`).
-- **An import cannot be cancelled** once Apply starts (each entry waits up
-  to 5 minutes for its sandbox to run).
+- **An import cannot be cancelled** once Apply starts (each entry waits for
+  its sandbox to run, until the start gets no further for 5 minutes).
 - **Not notarized.** The macOS build is signed with a self-signed
   certificate (ad-hoc without the secrets) and not notarized: a `.dmg`
   downloaded in a browser needs *Open Anyway* once (see [Install](#install)).

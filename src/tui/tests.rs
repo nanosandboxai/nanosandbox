@@ -2490,6 +2490,95 @@ fn panel_with_review(
     panel
 }
 
+/// The sidebar's file lists are read off the event loop, one look at a time,
+/// for the panel that is focused then; and they say why there are none.
+#[tokio::test]
+async fn sidebar_files_are_looked_at_one_at_a_time_in_the_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, clone, base) = make_review_fixture(tmp.path(), "sbx");
+    std::fs::write(clone.join("dirty.txt"), "d").unwrap();
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    app.push_panel(panel_with_review(&src, &clone, "sbx", &base));
+    app.push_panel(AgentPanel::new("claude"));
+    app.focused_panel = 1;
+    app.show_sandbox_sidebar = true;
+    let files = |rx: &mut mpsc::UnboundedReceiver<AppEvent>| {
+        let mut n = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            if matches!(e, AppEvent::SidebarFilesUpdated { .. }) {
+                n.push(e);
+            }
+        }
+        n
+    };
+
+    // A look runs: the focus change waits for it, however many ticks pass.
+    let running = app.files_look.begin().unwrap();
+    app.focus_next();
+    assert_eq!(app.focused_panel, 0);
+    assert!(app.sidebar_modified_files.is_empty(), "not read by itself");
+    for _ in 0..20 {
+        handle_event(&mut app, AppEvent::Tick, &tx).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(files(&mut rx).is_empty());
+    drop(running);
+    handle_event(&mut app, AppEvent::Tick, &tx).await;
+    let event = loop {
+        let e = rx.recv().await.unwrap();
+        if matches!(e, AppEvent::SidebarFilesUpdated { .. }) {
+            break e;
+        }
+    };
+    handle_event(&mut app, event, &tx).await;
+    assert!(app
+        .sidebar_modified_files
+        .iter()
+        .any(|f| f.ends_with("dirty.txt")));
+    assert!(!app.sidebar_files_due);
+
+    // The answer for a panel that is not focused any more is dropped.
+    let first = app.panels[0].panel_id;
+    app.focus_next();
+    assert!(app.sidebar_modified_files.is_empty());
+    let late = Ok((vec!["?? late".to_string()], Vec::new()));
+    app.show_files(first, late);
+    assert!(app.sidebar_modified_files.is_empty());
+
+    // Why git was stopped stays in the place of the list.
+    app.focus_next();
+    let why = "git: it took too long; it is looked at again in 5 min".to_string();
+    app.show_files(first, Err(why));
+    let text = render_screen(&mut app, 160, 40);
+    assert!(text.contains("Files not read:"), "{text}");
+    assert!(text.contains("again in 5 min"), "{text}");
+}
+
+/// A pass for new commits does not start while the last one runs.
+#[tokio::test]
+async fn commit_passes_do_not_pile_up() {
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    let running = app.commits_look.begin().unwrap();
+    for _ in 0..40 {
+        handle_event(&mut app, AppEvent::Tick, &tx).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    while let Ok(e) = rx.try_recv() {
+        assert!(!matches!(e, AppEvent::CommitSyncResult(_)));
+    }
+    drop(running);
+    for _ in 0..8 {
+        handle_event(&mut app, AppEvent::Tick, &tx).await;
+    }
+    loop {
+        if matches!(rx.recv().await.unwrap(), AppEvent::CommitSyncResult(_)) {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn handler_diff_reads_host_owned_review_ref() {
     let tmp = tempfile::tempdir().unwrap();

@@ -10,8 +10,9 @@ use crate::supervisor::client::SupervisorClient;
 pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
     plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
-    wait_for_running, wire_docker, wire_exec_agent, DockerWiring, Origin, SupervisorSpawn,
-    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT, SUPERVISOR_START_TIMEOUT_SECS,
+    wait_for_running, wait_for_running_at, wire_docker, wire_exec_agent, DockerWiring, Origin,
+    StartWatch, SupervisorSpawn, EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT,
+    SUPERVISOR_START_TIMEOUT_SECS,
 };
 
 pub use nanosb_host::agent::{
@@ -94,7 +95,8 @@ pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
     nanosb_platform::process::contract_exit_code(status)
 }
 
-/// Poll until the supervisor reports `Running`, `Error`, or the timeout elapses.
+/// Poll until the supervisor reports `Running`; fail when the start ends or
+/// gets no further for `timeout_secs` ([`StartWatch`]).
 pub async fn wait_supervisor_running(
     client: &SupervisorClient,
     timeout_secs: u64,
@@ -109,24 +111,10 @@ pub async fn wait_supervisor_running_progress(
     timeout_secs: u64,
     mut on_boot: impl FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    let mut last: Option<crate::supervisor::BootProgress> = None;
+    let mut watch = StartWatch::new(std::time::Duration::from_secs(timeout_secs));
     loop {
-        if let Some(state) = client.read_state() {
-            if let Some(boot) = state.boot.clone().filter(|b| last.as_ref() != Some(b)) {
-                on_boot(&boot);
-                last = Some(boot);
-            }
-            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
-                return Ok(());
-            }
-            // A failed start (its recorded reason) or a dead supervisor.
-            if let Some(why) = nanosb_host::deploy::start_ended(&state) {
-                anyhow::bail!("{why}");
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
+        if watch.look(client.read_state().as_ref(), &mut on_boot)? {
+            return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
@@ -321,21 +309,11 @@ pub fn restart_sandbox(
         boot_timeout,
     )?;
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    loop {
-        if let Some(state) = client.read_state() {
-            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
-                return Ok(());
-            }
-            if let Some(why) = nanosb_host::deploy::start_ended(&state) {
-                anyhow::bail!("{why}");
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    wait_for_running_at(
+        &client,
+        std::time::Duration::from_secs(timeout_secs),
+        &mut |_| {},
+    )
 }
 
 #[cfg(test)]

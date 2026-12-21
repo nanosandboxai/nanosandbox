@@ -86,7 +86,16 @@ fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
             ("D", "gone.txt", Some(0), Some(1)),
         ]
     );
-    let s = summary(&clone, &own(&source), &base, "nanosb/x", &files);
+    let s = summary(&clone, &own(&source), &base, "nanosb/x", &files).unwrap();
+    // What git can't read is not "nothing uncommitted".
+    let index = clone.join(".git/index");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "no index").unwrap();
+    let e = summary(&clone, &own(&source), &base, "nanosb/x", &files).unwrap_err();
+    assert!(e.message.contains("could not be read"), "{}", e.message);
+    assert!(branch_files(&clone, &base).is_err());
+    std::fs::write(&index, good).unwrap();
+
     assert_eq!(
         (s.commits, s.uncommitted, s.files, s.added, s.removed),
         (1, 1, 3, 3, 2)

@@ -125,12 +125,11 @@ pub enum AppEvent {
     },
     /// Sidebar file lists refreshed off the event loop (git subprocesses).
     SidebarFilesUpdated {
-        /// Modified files (`git status --porcelain`) for the focused panel.
-        modified: Vec<String>,
-        /// Committed files (`git diff <base>..HEAD`) for the focused panel.
-        committed: Vec<String>,
-        /// Refusal message when the clone's `.git` is not a real directory.
-        refusal: Option<String>,
+        /// The panel they are of.
+        panel_id: u64,
+        /// Modified and committed files, or why they were not read
+        /// ([`super::app::look_at_files`]).
+        looked: Result<(Vec<String>, Vec<String>), String>,
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),

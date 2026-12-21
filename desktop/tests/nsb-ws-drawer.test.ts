@@ -459,6 +459,31 @@ describe("nsb-ws-drawer", () => {
     expect(r.querySelector(".files .note")).toBeNull();
   });
 
+  it("says_why_when_the_app_leaves_the_clone_alone", async () => {
+    const asked: unknown[] = [];
+    let refuse = false;
+    const el = await mount(
+      {},
+      {
+        pane_changed_files: (a) => {
+          asked.push(a.now);
+          return refuse ? Promise.reject({ code: "Conflict", message: "Refused: its .git has too much in it; it is looked at again in 5 min." }) : FILES;
+        }
+      }
+    );
+    const r = root(el);
+    refuse = true;
+    await el.refreshFiles();
+    await el.updateComplete;
+    expect(text(r.querySelector(".files .note"))).toContain("looked at again in 5 min");
+    expect(r.querySelectorAll("button.file")).toHaveLength(0);
+    // Refresh asks at once, the app's own reads don't.
+    refuse = false;
+    r.querySelector<HTMLElement>('nsb-icon-button[label="Refresh changed files"]')?.click();
+    await vi.waitFor(() => expect(r.querySelectorAll("button.file").length).toBeGreaterThan(0));
+    expect(asked).toEqual([false, false, true]);
+  });
+
   describe("changes bar", () => {
     // Defaults: the panel lists them, and its remove button stages a change.
     const skill = { id: "s1", name: "pdf", description: "Read PDF files", source: { kind: "custom" as const, from: null }, default: true, content_hash: "h", changed_ms: 0 };

@@ -5314,6 +5314,7 @@ dependencies = [
  "env_logger",
  "filetime",
  "flate2",
+ "futures-util",
  "libc",
  "libkrun-sys",
  "log",

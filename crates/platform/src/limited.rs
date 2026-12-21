@@ -8,12 +8,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::process::OwnedChildGuard;
+
 /// What a program may use.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// All in all.
     pub time: Duration,
-    /// Without using any CPU: it waits for what never comes.
+    /// Without it or what it started using any CPU: it waits for what never
+    /// comes.
     pub idle: Duration,
     /// Memory of its own, in bytes (files it maps don't count).
     pub memory: u64,
@@ -83,7 +86,7 @@ pub fn run(mut cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Sto
     let out = read(child.stdout.take(), limits.output, Some(too_much.clone()));
     let err = read(child.stderr.take(), STDERR_MAX, None);
 
-    let ended = watch(&mut child, &limits, &too_much);
+    let ended = watch(&mut child, guard.as_ref().ok(), &limits, &too_much);
     end_group(&mut child);
     drop(guard);
     let (stdout, stderr) = (out.join(), err.join());
@@ -111,16 +114,37 @@ fn crashed(status: ExitStatus) -> bool {
     cfg!(windows) && status.code().is_some_and(|c| (c as u32) >= 0xC000_0000)
 }
 
-fn watch(child: &mut Child, limits: &Limits, too_much: &AtomicBool) -> Result<ExitStatus, Stopped> {
+/// How often all that it started is looked at, which costs more than a look at
+/// it alone.
+const GROUP_EVERY: Duration = Duration::from_millis(500);
+
+fn watch(
+    child: &mut Child,
+    guard: Option<&OwnedChildGuard>,
+    limits: &Limits,
+    too_much: &AtomicBool,
+) -> Result<ExitStatus, Stopped> {
     let start = Instant::now();
     let (mut cpu, mut worked) = (None, start);
+    let (mut group_cpu, mut group_seen) = (None, start);
     let mut nap = Duration::from_millis(2);
     loop {
         if let Some(status) = child.try_wait().map_err(Stopped::Failed)? {
             return Ok(status);
         }
         let now = Instant::now();
-        if let Some(used) = usage(child) {
+        if now.duration_since(group_seen) > GROUP_EVERY {
+            group_seen = now;
+            if let Some(used) = group_usage(child, guard) {
+                if used.memory > limits.memory {
+                    return Err(Stopped::Memory);
+                }
+                if group_cpu != Some(used.cpu) {
+                    (group_cpu, worked) = (Some(used.cpu), now);
+                }
+            }
+        }
+        if let Some(used) = usage(child.id()) {
             if used.memory > limits.memory {
                 return Err(Stopped::Memory);
             }
@@ -183,14 +207,76 @@ struct Used {
     memory: u64,
 }
 
+/// All that the child started and that still runs, itself included.
+#[cfg(unix)]
+fn group_usage(child: &Child, _: Option<&OwnedChildGuard>) -> Option<Used> {
+    let all = members(child.id())?;
+    let all = all.into_iter().filter_map(usage);
+    Some(all.fold(Used { cpu: 0, memory: 0 }, |sum, one| Used {
+        cpu: sum.cpu.wrapping_add(one.cpu),
+        memory: sum.memory.saturating_add(one.memory),
+    }))
+}
+
+/// The processes of a process group.
 #[cfg(target_os = "macos")]
-fn usage(child: &Child) -> Option<Used> {
+fn members(group: u32) -> Option<Vec<u32>> {
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = vec![0 as libc::pid_t; 1024];
+    // SAFETY: a writable buffer of the size given.
+    let got = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            group,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&*pids) as i32,
+        )
+    };
+    let n = usize::try_from(got).ok()? / std::mem::size_of::<libc::pid_t>();
+    pids.truncate(n);
+    Some(
+        pids.into_iter()
+            .filter(|p| *p > 0)
+            .map(|p| p as u32)
+            .collect(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn members(group: u32) -> Option<Vec<u32>> {
+    let all = std::fs::read_dir("/proc").ok()?.flatten();
+    let pids = all.filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok());
+    Some(
+        pids.filter(|pid| {
+            // State, parent, group.
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            let fields = stat.rsplit_once(')').map_or("", |s| s.1);
+            fields.split_whitespace().nth(2) == Some(&*group.to_string())
+        })
+        .collect(),
+    )
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn members(_: u32) -> Option<Vec<u32>> {
+    None
+}
+
+/// Those in its job, the ones that ended included.
+#[cfg(windows)]
+fn group_usage(_: &Child, guard: Option<&OwnedChildGuard>) -> Option<Used> {
+    let (cpu, memory) = guard?.usage().ok()?;
+    Some(Used { cpu, memory })
+}
+
+#[cfg(target_os = "macos")]
+fn usage(pid: u32) -> Option<Used> {
     // SAFETY: plain data; all-zero is a valid value.
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     // SAFETY: the buffer is of the flavour asked for.
     let got = unsafe {
         libc::proc_pid_rusage(
-            child.id() as i32,
+            pid as i32,
             libc::RUSAGE_INFO_V2,
             (&mut info as *mut libc::rusage_info_v2).cast(),
         )
@@ -202,8 +288,8 @@ fn usage(child: &Child) -> Option<Used> {
 }
 
 #[cfg(target_os = "linux")]
-fn usage(child: &Child) -> Option<Used> {
-    let read = |file: &str| std::fs::read_to_string(format!("/proc/{}/{file}", child.id())).ok();
+fn usage(pid: u32) -> Option<Used> {
+    let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}")).ok();
     let stat = read("stat")?;
     // After the name, which may have anything in it.
     let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
@@ -220,39 +306,13 @@ fn usage(child: &Child) -> Option<Used> {
 }
 
 #[cfg(windows)]
-fn usage(child: &Child) -> Option<Used> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
-    use windows_sys::Win32::System::Threading::GetProcessTimes;
-    let handle = child.as_raw_handle() as _;
-    // SAFETY: plain data; all-zero is a valid value.
-    let mut memory: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-    let zero = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let (mut created, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
-    // SAFETY: the child's own handle and writable buffers of the sizes given.
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(
-            handle,
-            &mut memory,
-            std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
-        ) != 0
-            && GetProcessTimes(handle, &mut created, &mut ended, &mut kernel, &mut user) != 0
-    };
-    let time = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-    ok.then(|| Used {
-        cpu: time(kernel).wrapping_add(time(user)),
-        memory: memory.PagefileUsage as u64,
-    })
+fn usage(_: u32) -> Option<Used> {
+    // Its job says it (`group_usage`).
+    None
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn usage(_: &Child) -> Option<Used> {
+fn usage(_: u32) -> Option<Used> {
     None
 }
 
@@ -313,6 +373,20 @@ mod tests {
         let r = sh(eat, |l| l.memory = 100 << 20);
         assert!(matches!(r, Err(Stopped::Memory)), "{r:?}");
         assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    }
+
+    /// It waits for what it started, which works: it is not idle.
+    #[test]
+    fn what_it_started_counts() {
+        let ms = Duration::from_millis;
+        let busy = "end=$(($(date +%s) + 4)); while [ $(date +%s) -lt $end ]; do :; done";
+        let quiet = "sleep 60";
+        let run = |inner: &str| sh(&format!("sh -c '{inner}'; true"), |l| l.idle = ms(1500));
+        assert!(run(busy).is_ok());
+        assert!(matches!(run(quiet), Err(Stopped::Idle)));
+        let eat = "a=aaaaaaaaaaaaaaaa; while :; do a=$a$a; done";
+        let r = sh(&format!("sh -c '{eat}'; true"), |l| l.memory = 100 << 20);
+        assert!(matches!(r, Err(Stopped::Memory)), "{r:?}");
     }
 
     /// What it started and left behind neither lives on nor holds its caller.

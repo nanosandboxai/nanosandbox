@@ -1360,22 +1360,8 @@ async fn handle_event_inner(
         AppEvent::HostCapacityUpdated { capacity } => {
             app.host_capacity = Some(capacity);
         }
-        AppEvent::SidebarFilesUpdated {
-            modified,
-            committed,
-            refusal,
-        } => {
-            app.sidebar_modified_files = modified;
-            app.sidebar_committed_files = committed;
-            if app.sidebar_files_scroll >= app.sidebar_modified_files.len() {
-                app.sidebar_files_scroll = 0;
-            }
-            if app.sidebar_committed_scroll >= app.sidebar_committed_files.len() {
-                app.sidebar_committed_scroll = 0;
-            }
-            if let Some(msg) = refusal {
-                app.set_status_message(msg);
-            }
+        AppEvent::SidebarFilesUpdated { panel_id, looked } => {
+            app.show_files(panel_id, looked);
         }
         AppEvent::CommitSyncResult(result) => {
             app.apply_commit_sync(result);
@@ -1454,32 +1440,13 @@ async fn handle_event_inner(
                     let _ = tx.send(AppEvent::HostCapacityUpdated { capacity });
                 });
             }
-            if app.sidebar_tick_counter.is_multiple_of(8) {
-                // Refresh file lists when sidebar is visible (~every 2s).
-                if app.show_sandbox_sidebar {
-                    let (worktree, base) = {
-                        let panel = app.panels.get(app.focused_panel);
-                        let wt = panel
-                            .and_then(|p| p.project_mount.as_ref())
-                            .and_then(|pm| pm.worktree_base.clone());
-                        let base = panel.and_then(|p| p.base_commit.clone());
-                        (wt, base)
-                    };
-                    let tx = tx.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let (modified, refusal) =
-                            super::app::compute_sidebar_modified_files(worktree.as_deref());
-                        let committed = super::app::compute_sidebar_committed_files(
-                            worktree.as_deref(),
-                            base.as_deref(),
-                        );
-                        let _ = tx.send(AppEvent::SidebarFilesUpdated {
-                            modified,
-                            committed,
-                            refusal,
-                        });
-                    });
-                }
+            // Refresh file lists when sidebar is visible (~every 2s, and when
+            // another panel is focused): one look at a time.
+            let every_2s = app.sidebar_tick_counter.is_multiple_of(8);
+            if app.show_sandbox_sidebar && (every_2s || app.sidebar_files_due) {
+                look_at_files_now(app, tx);
+            }
+            if every_2s {
                 // Update the dedicated metrics poller's target list. The
                 // poller thread is sequential, so polls never overlap.
                 let targets: Vec<(String, u64)> = if app.show_sandbox_sidebar {
@@ -1495,18 +1462,22 @@ async fn handle_event_inner(
                 };
                 *app.metrics_targets.lock().unwrap() = targets;
                 // Auto-sync commits from all panel clones to source repos.
-                let inputs = app.commit_sync_inputs();
-                let global_auto_sync = app.settings.gitsync.auto_sync;
-                let notify_on_commit = app.settings.gitsync.notify_on_commit;
-                let tx = tx.clone();
-                tokio::task::spawn_blocking(move || {
-                    let result = super::app::compute_project_commits(
-                        &inputs,
-                        global_auto_sync,
-                        notify_on_commit,
-                    );
-                    let _ = tx.send(AppEvent::CommitSyncResult(result));
-                });
+                // Not while the last pass runs, whose result is not known yet.
+                if let Some(running) = app.commits_look.begin() {
+                    let inputs = app.commit_sync_inputs();
+                    let global_auto_sync = app.settings.gitsync.auto_sync;
+                    let notify_on_commit = app.settings.gitsync.notify_on_commit;
+                    let tx = tx.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let _running = running;
+                        let result = super::app::compute_project_commits(
+                            &inputs,
+                            global_auto_sync,
+                            notify_on_commit,
+                        );
+                        let _ = tx.send(AppEvent::CommitSyncResult(result));
+                    });
+                }
             }
         }
         AppEvent::OpenTuiTool { binary, path } => {
@@ -3013,7 +2984,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             app.show_sandbox_sidebar = !app.show_sandbox_sidebar;
             if app.show_sandbox_sidebar {
                 app.show_mcp_sidebar = false;
-                app.refresh_sidebar_modified_files();
+                app.look_at_files_soon();
             }
         }
         Command::Reconnect => {
@@ -3656,6 +3627,31 @@ fn push_panel_message(app: &mut App, content: String) {
             content,
         });
     }
+}
+
+/// Read the sidebar's file lists for the focused panel in the background. If
+/// that is being done already, the next tick comes back to it.
+fn look_at_files_now(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
+    let Some(panel) = app.panels.get(app.focused_panel) else {
+        app.sidebar_files_due = false;
+        return;
+    };
+    let Some(running) = app.files_look.begin() else {
+        return;
+    };
+    let panel_id = panel.panel_id;
+    let worktree = panel
+        .project_mount
+        .as_ref()
+        .and_then(|pm| pm.worktree_base.clone());
+    let base = panel.base_commit.clone();
+    app.sidebar_files_due = false;
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let _running = running;
+        let looked = super::app::look_at_files(worktree.as_deref(), base.as_deref());
+        let _ = tx.send(AppEvent::SidebarFilesUpdated { panel_id, looked });
+    });
 }
 
 /// `/diff [--stat]` — show agent changes in the focused clone vs its base commit.

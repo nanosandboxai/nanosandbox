@@ -10,11 +10,12 @@
 //! the index, `HEAD` and refs) marks the pane, and once its changes settle
 //! ([`DEBOUNCE`], or at the latest [`MAX_WAIT`] into a burst) the WebView
 //! gets [`FILES_EVENT`] with the pane id; the panel then reads the list
-//! again (`pane_changed_files`). The watched set follows the workspace's
+//! again (`pane_changed_files`). A clone that nothing looks at for a while
+//! (`sandbox::looks`) is reported when that is over. The watched set follows the workspace's
 //! panes ([`SYNC_EVERY`]). Without a watcher (the backend failed) the
 //! panel keeps its Refresh button; nothing else depends on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -64,6 +65,8 @@ pub fn counts(root: &Path, path: &Path) -> bool {
 #[derive(Debug, Default)]
 pub struct Pending {
     panes: HashMap<u32, (Instant, Instant)>,
+    /// Those whose clone nothing looks at for now.
+    waiting: HashSet<u32>,
 }
 
 impl Pending {
@@ -75,12 +78,22 @@ impl Pending {
             .or_insert((now, now));
     }
 
+    /// Nothing looks at the clones of the panes `waiting` now: they are not
+    /// reported until that is over, and then in any case.
+    pub fn hold(&mut self, waiting: HashSet<u32>, now: Instant) {
+        for over in std::mem::take(&mut self.waiting).difference(&waiting) {
+            self.touch(*over, now);
+        }
+        self.waiting = waiting;
+    }
+
     /// The panes to report at `now` (quiet for [`DEBOUNCE`], or waiting
     /// [`MAX_WAIT`]); they are taken out.
     pub fn due(&mut self, now: Instant) -> Vec<u32> {
         let mut out: Vec<u32> = self
             .panes
             .iter()
+            .filter(|(id, _)| !self.waiting.contains(id))
             .filter(|(_, (first, last))| {
                 now.duration_since(*last) >= DEBOUNCE || now.duration_since(*first) >= MAX_WAIT
             })
@@ -112,6 +125,13 @@ impl Roots {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// The panes whose clone nothing looks at for now.
+    pub fn waiting(&self) -> HashSet<u32> {
+        let waits = |root: &Path| sandbox::looks::waiting(root).is_some();
+        let roots = self.roots.iter().filter(|(root, _)| waits(root));
+        roots.flat_map(|(_, ids)| ids.iter().copied()).collect()
     }
 
     /// Match the watched clones to `wanted` (pane id, clone root): watch the
@@ -204,6 +224,7 @@ pub fn spawn(app: AppHandle) -> std::io::Result<()> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
+                pending.hold(roots.waiting(), Instant::now());
                 for id in pending.due(Instant::now()) {
                     let _ = app.emit(FILES_EVENT, id);
                 }
