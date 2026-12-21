@@ -228,7 +228,7 @@ fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool +
             return false;
         }
         // Paused: the reset would time out here and still run once it is
-        // resumed, over newer work. The host one does it now.
+        // resumed, over newer work. What is said then: resume or stop it.
         if super::sandboxes::refuse_paused(&client, sandbox, "reset its clone").is_err() {
             return false;
         }

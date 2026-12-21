@@ -105,7 +105,6 @@ impl Case {
 
 #[test]
 fn its_settings_are_not_read() {
-    // Another working tree, written there, included, or per worktree.
     let c = Case::new();
     let private = c.private.to_str().unwrap().to_string();
     git(&c.clone, &["config", "core.worktree", &private]);
@@ -123,7 +122,6 @@ fn its_settings_are_not_read() {
     let text = format!("[core]\n\tworktree = {}\n", c.private.display());
     std::fs::write(c.dot("config.worktree"), text).unwrap();
     c.saved();
-    // Nor when they are no settings at all.
     let c = Case::new();
     std::fs::write(c.dot("config"), "[[[").unwrap();
     c.saved();
@@ -188,7 +186,6 @@ fn links_in_its_git_directory_are_refused() {
 
 #[test]
 fn a_repository_in_the_clone_is_only_a_link_or_refused() {
-    // One that is nowhere else: its work would be lost.
     let c = Case::new();
     let own = c.clone.join("own");
     std::fs::create_dir(&own).unwrap();
@@ -203,7 +200,6 @@ fn a_repository_in_the_clone_is_only_a_link_or_refused() {
         "{said}"
     );
     assert!(own.join("f").exists());
-    // One that was fetched and not changed is saved as git does.
     std::fs::remove_dir_all(&own).unwrap();
     let from = c.private.display().to_string();
     git(&c.clone, &["clone", "-q", &from, "lib"]);
@@ -212,7 +208,6 @@ fn a_repository_in_the_clone_is_only_a_link_or_refused() {
     assert!(entry.starts_with("160000 commit"), "{entry}");
     c.untouched();
 
-    // One whose git directory is another place.
     for link in [true, false] {
         let mut c = Case::new();
         let lib = c.clone.join("lib");
@@ -236,7 +231,6 @@ fn a_submodule_is_saved_at_its_commit() {
     let from = c.private.display().to_string();
     git(&c.clone, &["submodule", "add", "-q", &from, "sub"]);
     git(&c.clone, &["commit", "-qm", "sub"]);
-    // Its own settings are not read either.
     let sub = c.clone.join("sub");
     let marker = c.clone.join("ran");
     let run = format!("touch '{}'; cat", marker.display());
@@ -246,6 +240,27 @@ fn a_submodule_is_saved_at_its_commit() {
     c.mount.teardown_with_notes().unwrap();
     assert!(git(&c.source, &["ls-tree", SAVED, "sub"]).starts_with("160000"));
     assert!(git(&c.source, &["ls-tree", SAVED, "ran"]).is_empty());
+}
+
+/// A submodule of a submodule: work in it is not passed over.
+#[test]
+fn a_submodule_in_a_submodule_counts() {
+    let mut c = Case::new();
+    let from = c.private.display().to_string();
+    let (app, main) = (c.source.display().to_string(), c.main.clone());
+    git(&c.private, &["submodule", "add", "-q", &app, "inner"]);
+    git(&c.private, &["commit", "-qm", "inner"]);
+    git(&c.clone, &["submodule", "add", "-q", &from, "sub"]);
+    let sub = c.clone.join("sub");
+    git(&sub, &["submodule", "update", "-q", "--init"]);
+    let inner = sub.join("inner");
+    assert_eq!(git(&inner, &["rev-parse", "HEAD"]), main);
+    git(&inner, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("sub/inner inside it has work"), "{said}");
+    git(&inner, &["reset", "-q", "--hard", &main]);
+    c.mount.teardown_with_notes().unwrap();
+    assert!(git(&c.source, &["ls-tree", SAVED, "sub"]).starts_with("160000"));
 }
 
 #[test]
@@ -329,7 +344,6 @@ fn a_history_that_is_not_whole_is_refused() {
         git(&c.source, &["gc", "-q", "--prune=now"]);
         assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
     };
-    // Its history ends where the project's does not.
     let c = Case::new();
     for n in ["1", "2"] {
         git(&c.clone, &["commit", "-q", "--allow-empty", "-m", n]);
@@ -337,7 +351,6 @@ fn a_history_that_is_not_whole_is_refused() {
     let head = git(&c.clone, &["rev-parse", "HEAD"]);
     std::fs::write(c.dot("shallow"), format!("{head}\n")).unwrap();
     refused(c, &["history was cut short"]);
-    // A file, a folder or a commit in between is gone.
     for gone in ["HEAD~:late", "HEAD~:dir", "HEAD~"] {
         let c = Case::new();
         std::fs::create_dir(c.clone.join("dir")).unwrap();
@@ -351,7 +364,6 @@ fn a_history_that_is_not_whole_is_refused() {
         drop_object(&c, &id);
         refused(c, &["not complete", "object not found", "could not be"]);
     }
-    // A folder no git would make.
     for name in [".git", ".GIT", "git~1", ".g\u{200c}it", "..", "a/b"] {
         let c = Case::new();
         let blob = git(&c.clone, &["rev-parse", "HEAD:file"]);

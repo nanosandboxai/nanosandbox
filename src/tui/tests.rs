@@ -2701,6 +2701,7 @@ fn ensure_fake_running_supervisor() {
             "supervisor_pid": std::process::id() as i32,
         });
         let _ = std::fs::write(sbox.join("state.json"), state.to_string());
+        let _ = std::fs::write(sbox.join("config.json"), r#"{"mounts":[]}"#);
         std::env::set_var("NANOSB_HOME", home);
     });
 }

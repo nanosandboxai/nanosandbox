@@ -1787,45 +1787,9 @@ pub fn parse_numstat_z(out: &str) -> HashMap<String, (u32, u32)> {
 /// the agent's): `None` for a path leaving the clone, a non-regular file, one
 /// over [`UNTRACKED_MAX_BYTES`] or a binary (NUL byte) one.
 pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
-    use std::io::Read;
-    use std::path::Component;
-    let rel = Path::new(rel);
-    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
-        return None;
-    }
-    let mut at = clone.to_path_buf();
-    for c in rel.components() {
-        at.push(c);
-        if std::fs::symlink_metadata(&at)
-            .ok()?
-            .file_type()
-            .is_symlink()
-        {
-            return None;
-        }
-    }
-    // The guest can swap a component for a link after the check above: the
-    // open itself refuses a link (`O_NOFOLLOW`; on Windows any link,
-    // junction or other name surrogate, `open_nofollow`).
-    #[cfg(unix)]
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&at)
-            .ok()?
-    };
-    #[cfg(windows)]
-    let file = nanosb_platform::fs::open_nofollow(&at).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > UNTRACKED_MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(UNTRACKED_MAX_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let root = nanosb_platform::beneath::Dir::open(clone).ok()?;
+    let (dir, name) = root.parent(Path::new(rel)).ok()?;
+    let bytes = dir.read(name, UNTRACKED_MAX_BYTES).ok()?;
     if bytes.contains(&0) {
         return None;
     }

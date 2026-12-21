@@ -401,17 +401,20 @@ pub fn discarded_in_guest(base: &str) -> String {
 }
 
 /// `/discard` without the guest: `git reset --hard <base>` by the host, only
-/// while `sandbox`, if it is known, is down. Its agent could change a folder of
-/// the clone into a link while the host writes there.
+/// while `sandbox`, or (`None`) any whose config names the clone, is down (a
+/// paused one is not). Its agent could change a folder of the clone into a link
+/// while the host writes there.
 pub fn discard_host(clone: &Path, base: &str, sandbox: Option<&str>) -> Result<String, String> {
-    let runs = sandbox.is_some_and(|name| {
-        !crate::supervisor::client::SupervisorClient::new(name).wait_down(std::time::Duration::ZERO)
-    });
-    if runs {
-        return Err(
-            "The sandbox runs, but it did not reset its clone. Try again, or stop it first."
-                .to_string(),
-        );
+    use crate::supervisor::client::SupervisorClient;
+    let runs = |name: &str| !SupervisorClient::new(name).wait_down(std::time::Duration::ZERO);
+    let user = match sandbox {
+        Some(name) => Some(name.to_string()).filter(|name| runs(name)),
+        None => running_user_of(&crate::supervisor::sandboxes_root(), clone),
+    };
+    if let Some(name) = user {
+        return Err(format!(
+            "'{name}' did not reset its clone. Resume it if it is paused, or stop it, and try again."
+        ));
     }
     let git = CloneGit::open(clone).map_err(|e| format!("Discard refused: {e}."))?;
     let out = At::Clone(&git)

@@ -855,6 +855,12 @@ repository the agent made inside the clone is saved only as a link, as git
 does, so a clone with one whose work is nowhere else is kept too. The clone has
 object files of its own, so nothing written there reaches your repository.
 
+**This protects clones only.** Where a sandbox works in your folder itself
+(`nanosb apply`, a folder without git, `workspace.mode: shared`), its agent can
+change everything in it, the project's real `.git` included: its settings, its
+hooks, its branches. git, and any program that runs git, obeys those the next
+time you use it there. Use a clone for an agent you don't trust with that.
+
 At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch

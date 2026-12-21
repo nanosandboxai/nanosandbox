@@ -205,9 +205,10 @@ check that the pipe's server is the same user before sending anything; see
 `workspace.mode` in `sandbox.yml` picks how a `project:` reaches the sandbox:
 
 - **`isolated` (default)**: the sandbox works on its own git clone on the
-  guest's disk. Changes move by git (`refs/remotes/host/*` into the guest, the
-  sandbox branch back into your repository), every 2 s with
-  `auto_sync: true`. None of the share limits below apply. Recommended on
+  guest's disk. Changes move by git, every 2 s with `auto_sync: true`: your
+  branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
+  your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
+  that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
   Windows.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by

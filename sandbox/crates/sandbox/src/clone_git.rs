@@ -549,7 +549,7 @@ impl CloneGit {
                 let (module, at) = self.module(rel, to).ok_or_else(|| {
                     format!("the repository {shown} inside it points to another place")
                 })?;
-                git_path = self.clone.join(".git").join(at);
+                git_path = at;
                 module
             }
             Ok(_) => return Err(format!("the repository {shown} inside it is a link")),
@@ -572,6 +572,25 @@ impl CloneGit {
                     .exclude_submodules(true),
             ))
             .is_ok_and(|s| s.is_empty());
+        // Submodules of its own.
+        let index = repo
+            .index()
+            .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
+        for link in index.iter().filter(|i| i.mode == GITLINK) {
+            let Some(inner) = path_of(&link.path) else {
+                continue;
+            };
+            let at = rel.join(&inner);
+            let Ok(dir) = its.tree.walk(&inner) else {
+                continue;
+            };
+            if self.nested(dir, &at)?.is_some_and(|id| id != link.id) {
+                return Err(format!(
+                    "the repository {} inside it is at a commit {shown} does not name",
+                    at.display()
+                ));
+            }
+        }
         let head = repo.head().ok().and_then(|h| h.target());
         if clean && head.is_none() && its.refs.is_empty() {
             return Ok(None);
@@ -606,15 +625,19 @@ impl CloneGit {
         }
     }
 
-    /// The git directory `to` (as the `.git` file in `rel` names it) in this
-    /// clone's `.git/modules`, and its path in `.git`.
+    /// The git directory `to` (as the `.git` file in `rel` names it) of a
+    /// submodule, in the `.git/modules` of a repository in this clone, and its
+    /// path.
     fn module(&self, rel: &Path, to: &str) -> Option<(Dir, PathBuf)> {
         let at = resolve(rel, to)?;
-        let at = at.strip_prefix(".git").ok()?;
-        if !at.starts_with("modules") || at.components().count() < 2 {
+        let names: Vec<&OsStr> = at.iter().collect();
+        let inside = names
+            .windows(3)
+            .any(|w| w[0] == ".git" && w[1] == "modules");
+        if !inside {
             return None;
         }
-        Some((self.git.walk(at).ok()?, at.to_path_buf()))
+        Some((self.tree.walk(&at).ok()?, self.clone.join(at)))
     }
 
     /// The commit the host's git directory is on: what git, not the agent, wrote
