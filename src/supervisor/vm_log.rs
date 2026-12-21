@@ -179,7 +179,7 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>, command: Option<&st
 /// [`exit_reason`] when the lines name a damaged disk, else `None`.
 pub fn damage(lines: &[String], exit_code: i32) -> Option<String> {
     let named = lines.iter().any(|l| damaged_disk(l).is_some());
-    named.then(|| exit_reason(lines, Some(exit_code)))
+    named.then(|| exit_reason(lines, Some(exit_code), None))
 }
 
 /// Name a damaged disk first, with the way out: the sandbox's own before any
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn a_damaged_disk_is_named_with_the_way_out() {
         let said = |lines: &[String]| {
-            let r = exit_reason(lines, Some(125));
+            let r = exit_reason(lines, Some(125), None);
             assert!(r.contains(lines.last().unwrap()), "{r}");
             r
         };
