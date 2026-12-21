@@ -9,9 +9,9 @@
 //! file access. Both are reported as `coverage.missing`.
 
 use nanosb_monitor::{
-    kind, net::FlowTracker, ActivityWriter, MonitorPolicy, PatternScope, PtyLogWriter, RawEvent,
-    Recorder, RecorderHandle, RecorderOptions, Redactor, Requested, Source, WriterOptions,
-    DEFAULT_PTY_SESSION_BYTES,
+    kind, net::FlowTracker, ActivityWriter, Detector, MonitorPolicy, PatternScope, Profile,
+    PtyLogWriter, RawEvent, Recorder, RecorderHandle, RecorderOptions, Redactor, Requested, Source,
+    WriterOptions, DEFAULT_PTY_SESSION_BYTES,
 };
 use runtime::config::{FrontDoor, MonitorSource, SandboxConfig};
 use std::net::Ipv4Addr;
@@ -26,6 +26,13 @@ use tracing::warn;
 /// Set by `nanosb supervise`: the spec came from the node agent or the shim.
 pub const FRONT_DOOR_ENV: &str = "NANOSB_FRONT_DOOR";
 const CONSOLE_QUEUE: usize = 256;
+/// Stored lines waiting for the live detector.
+const DETECT_QUEUE: usize = 8192;
+/// Recent events kept so a finding can carry copies of its evidence.
+const EVIDENCE_RING: usize = 4096;
+/// Findings stored per rule; later ones are counted, so a guest repeating one
+/// trigger cannot flood the never-rotated `critical.jsonl`.
+const FINDINGS_PER_RULE: u64 = 50;
 const TICK: Duration = Duration::from_secs(1);
 
 pub struct Capture {
@@ -38,6 +45,8 @@ pub struct Capture {
     pty: bool,
     #[cfg(unix)]
     exec: Option<(super::exec_tap::ExecTap, JoinHandle<()>)>,
+    /// Live detection over the stored events (design §9).
+    detect: Option<JoinHandle<()>>,
 }
 
 /// Feeds console bytes to the recorder without ever waiting for it.
@@ -145,7 +154,7 @@ impl Capture {
         }
 
         let dir = sandbox_dir.join("activity");
-        let writer = ActivityWriter::open(
+        let mut writer = ActivityWriter::open(
             &dir,
             WriterOptions {
                 max_total_bytes: monitor.max_size_bytes,
@@ -153,6 +162,9 @@ impl Capture {
             },
         )?;
         let epoch = writer.epoch().to_owned();
+        let (detect_tx, detect_rx) = sync_channel(DETECT_QUEUE);
+        let detect_dropped = Arc::new(AtomicU64::new(0));
+        writer.set_observer(detect_tx, detect_dropped.clone());
         let (recorder, handle) =
             Recorder::start(writer, redactor.clone(), RecorderOptions::default());
 
@@ -178,6 +190,27 @@ impl Capture {
             cfg = cfg.field("labels", serde_json::to_value(labels).unwrap_or_default());
         }
         handle.record(cfg);
+
+        let baseline = Profile::path(
+            &nanosb_host::supervisor::nanosb_home().join("monitor"),
+            agent_type(&config.image),
+        )
+        .and_then(|p| match Profile::load(&p) {
+            Ok(b) => b,
+            Err(e) => {
+                warn!("agent baseline not used: {e}");
+                None
+            }
+        });
+        let detect = match start_detector(&dir, detect_rx, detect_dropped, handle.clone(), baseline)
+        {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!("live detection is off: {e}");
+                missing(&handle, "detect", "live detector failed to start");
+                None
+            }
+        };
 
         let console = if monitor.pty {
             Some(start_console(&dir, handle.clone())?)
@@ -217,6 +250,7 @@ impl Capture {
             pty: monitor.pty,
             #[cfg(unix)]
             exec: None,
+            detect,
         };
         for source in &require {
             let available = match source.as_str() {
@@ -304,6 +338,7 @@ impl Capture {
             handle,
             console,
             net,
+            detect,
             ..
         } = self;
         if let Some((tap, thread)) = console {
@@ -322,7 +357,101 @@ impl Capture {
         if let Err(e) = recorder.shutdown() {
             warn!("activity log was not closed cleanly: {e}");
         }
+        // The writer is gone, so the detector's queue ends; it finishes the
+        // events still queued (into findings.jsonl only: the log is closed).
+        if let Some(t) = detect {
+            let start = Instant::now();
+            while !t.is_finished() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if t.is_finished() {
+                let _ = t.join();
+            } else {
+                warn!("live detector did not stop in time");
+            }
+        }
     }
+}
+
+/// Runs the rule set on every stored event as it is written. Each finding
+/// goes to `findings.jsonl` with copies of its evidence events and is
+/// recorded as a `detect.finding` event (design §9).
+fn start_detector(
+    dir: &Path,
+    rx: std::sync::mpsc::Receiver<String>,
+    dropped: Arc<AtomicU64>,
+    handle: RecorderHandle,
+    baseline: Option<Profile>,
+) -> std::io::Result<JoinHandle<()>> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts.open(dir.join("findings.jsonl"))?;
+    std::thread::Builder::new()
+        .name("activity-detect".into())
+        .spawn(move || {
+            let mut detector = Detector::new(baseline);
+            let mut recent: std::collections::VecDeque<(u64, serde_json::Value)> =
+                std::collections::VecDeque::with_capacity(EVIDENCE_RING);
+            let mut per_rule: std::collections::BTreeMap<&'static str, u64> = Default::default();
+            let mut reported_lost = 0;
+            while let Ok(line) = rx.recv() {
+                let lost = dropped.load(Ordering::Relaxed);
+                if lost > reported_lost {
+                    handle.record(
+                        RawEvent::new(Source::Sensor, kind::SENSOR_LOST)
+                            .field("source", "detect")
+                            .field("reason", "queue")
+                            .field("events", lost - reported_lost),
+                    );
+                    reported_lost = lost;
+                }
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                    continue;
+                };
+                let Ok(ev) = serde_json::from_value::<nanosb_monitor::StoredEvent>(value.clone())
+                else {
+                    continue;
+                };
+                let findings = detector.feed(&ev);
+                if recent.len() == EVIDENCE_RING {
+                    recent.pop_front();
+                }
+                recent.push_back((ev.seq, value));
+                for f in findings {
+                    let n = per_rule.entry(f.rule).or_default();
+                    *n += 1;
+                    if *n > FINDINGS_PER_RULE {
+                        continue;
+                    }
+                    let events: Vec<&serde_json::Value> = recent
+                        .iter()
+                        .filter(|(s, _)| *s == f.seq || f.evidence.contains(s))
+                        .map(|(_, v)| v)
+                        .collect();
+                    let record = serde_json::json!({ "finding": &f, "events": events });
+                    let _ = writeln!(file, "{record}");
+                    handle.record(
+                        RawEvent::new(Source::Detect, kind::DETECT_FINDING)
+                            .field("rule", f.rule)
+                            .field("severity", f.severity.as_str())
+                            .field("summary", f.summary.as_str())
+                            .field("trigger_seq", f.seq)
+                            .field("evidence", f.evidence.clone()),
+                    );
+                }
+            }
+            let suppressed: std::collections::BTreeMap<&str, u64> = per_rule
+                .into_iter()
+                .filter(|(_, n)| *n > FINDINGS_PER_RULE)
+                .map(|(r, n)| (r, n - FINDINGS_PER_RULE))
+                .collect();
+            if !suppressed.is_empty() {
+                let _ = writeln!(file, "{}", serde_json::json!({ "suppressed": suppressed }));
+            }
+        })
 }
 
 /// The DNS servers the runtime gives this sandbox.
@@ -659,6 +788,85 @@ mod tests {
             assert!(kinds.iter().any(|x| x == k), "{k}");
         }
         assert!(verify(&dir).unwrap().breaks.is_empty());
+    }
+
+    #[test]
+    fn findings_are_detected_live_with_their_evidence() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+            .unwrap()
+            .unwrap();
+        // 60 probes: one rule, so storage stops at the per-rule cap.
+        for _ in 0..60 {
+            c.handle.record(
+                RawEvent::new(Source::Net, "net.flow.open")
+                    .field("dst_ip", "169.254.169.254")
+                    .field("dst_scope", "cloud_metadata")
+                    .field("name_source", "none"),
+            );
+        }
+        let dir = d.path().join("activity");
+        let logged = |dir: &Path| {
+            std::fs::read_to_string(dir.join("activity.jsonl"))
+                .unwrap_or_default()
+                .matches("\"detect.finding\"")
+                .count()
+        };
+        let start = Instant::now();
+        while logged(&dir) < 1 && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.finish(0);
+
+        let text = std::fs::read_to_string(dir.join("findings.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let metadata: Vec<&serde_json::Value> = lines
+            .iter()
+            .filter(|l| l["finding"]["rule"] == "net.cloud_metadata")
+            .collect();
+        assert_eq!(metadata.len() as u64, FINDINGS_PER_RULE, "{text}");
+        let first = metadata[0];
+        assert_eq!(first["finding"]["severity"], "high");
+        let trigger = first["finding"]["seq"].as_u64().unwrap();
+        assert_eq!(
+            first["events"][0]["seq"].as_u64(),
+            Some(trigger),
+            "evidence copied"
+        );
+        assert_eq!(first["events"][0]["kind"], "net.flow.open");
+        let tally = lines.last().unwrap();
+        assert!(
+            tally["suppressed"]["net.cloud_metadata"].as_u64().unwrap() >= 10,
+            "{tally}"
+        );
+        // The finding is in the tamper-evident log too, and detect.finding
+        // events are never re-detected.
+        let events: Vec<_> = ActivityReader::open(&dir)
+            .unwrap()
+            .iter_from(0)
+            .map(Result::unwrap)
+            .collect();
+        let found = events.iter().find(|e| e.kind == "detect.finding").unwrap();
+        assert_eq!(found.fields["rule"], "net.cloud_metadata");
+        assert_eq!(found.fields["trigger_seq"].as_u64(), Some(trigger));
+        assert!(nanosb_monitor::detect(&events)
+            .iter()
+            .all(|f| !f.rule.starts_with("detect")));
+        assert!(verify(&dir).unwrap().breaks.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("findings.jsonl"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "findings.jsonl is private");
+        }
     }
 
     #[test]

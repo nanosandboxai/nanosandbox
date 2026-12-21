@@ -32,6 +32,9 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::Arc;
 
 /// Default cap for all files of one activity directory (256 MiB).
 pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 268_435_456;
@@ -264,6 +267,8 @@ pub struct ActivityWriter {
     critical_degraded: bool,
     head_stale: bool,
     reconcile_skipped: u64,
+    /// Receives a copy of every stored line (live detection); never waited on.
+    observer: Option<(SyncSender<String>, Arc<AtomicU64>)>,
     #[cfg(test)]
     reconcile_parsed: u64,
     #[cfg(test)]
@@ -332,6 +337,7 @@ impl ActivityWriter {
             critical_degraded: false,
             head_stale: false,
             reconcile_skipped: 0,
+            observer: None,
             #[cfg(test)]
             reconcile_parsed: 0,
             #[cfg(test)]
@@ -432,6 +438,12 @@ impl ActivityWriter {
         self.write_event(ev.inner(), true)
     }
 
+    /// Send a copy of every line stored from now on to `tx`, without ever
+    /// blocking: a line that does not fit is counted in `dropped` instead.
+    pub fn set_observer(&mut self, tx: SyncSender<String>, dropped: Arc<AtomicU64>) {
+        self.observer = Some((tx, dropped));
+    }
+
     /// The per-open epoch id stamped on every event of this run (`ep`).
     pub fn epoch(&self) -> &str {
         &self.ep
@@ -521,6 +533,11 @@ impl ActivityWriter {
         let seq = self.seq;
         self.active_len += line.len() as u64;
         self.seq += 1;
+        if let Some((tx, dropped)) = &self.observer {
+            if tx.try_send(line.trim_end_matches('\n').to_owned()).is_err() {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.last = Some((seq, hash));
         if is_critical(ev.kind()) {
             if self.pending_critical.len() < MAX_PENDING_CRITICAL {
@@ -690,6 +707,28 @@ impl Drop for ActivityWriter {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn observer_gets_every_stored_line_and_counts_overflow() {
+        let d = tempfile::tempdir().unwrap();
+        let r = crate::Redactor::with_random_key();
+        let mut w = ActivityWriter::open(d.path(), WriterOptions::default()).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let dropped = Arc::new(AtomicU64::new(0));
+        w.set_observer(tx, dropped.clone());
+        for i in 0..3 {
+            w.append(r.apply(crate::RawEvent::new(Source::Exec, "exec.request").field("n", i)))
+                .unwrap();
+        }
+        let got: Vec<crate::StoredEvent> = rx
+            .try_iter()
+            .map(|l| serde_json::from_str(&l).unwrap())
+            .collect();
+        let seqs: Vec<u64> = got.iter().map(|e| e.seq).collect();
+        let first = w.next_seq() - 3;
+        assert_eq!(seqs, vec![first, first + 1], "lines arrive whole, in order");
+        assert_eq!(dropped.load(Ordering::Relaxed), 1, "the third did not fit");
+    }
     use crate::{kind, RawEvent, Redactor, Source};
 
     pub(crate) fn ev(n: u64) -> Redacted<CleanEvent> {

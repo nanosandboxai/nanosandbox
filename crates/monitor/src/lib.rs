@@ -33,7 +33,7 @@ pub mod scan;
 pub mod seed;
 pub mod writer;
 
-pub use detect::{detect, detect_with, max_severity, Finding, Severity};
+pub use detect::{detect, detect_with, max_severity, Detector, Finding, Severity};
 pub use event::*;
 pub use policy::{FloorViolation, MonitorPolicy, PolicyError, Requested};
 pub use profile::{Novelty, Profile};

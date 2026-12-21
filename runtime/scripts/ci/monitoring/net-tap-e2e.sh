@@ -3,7 +3,8 @@
 #
 # Boots a sandbox whose workload performs known network actions, then asserts
 # that the activity log recorded each of them, that nothing planted leaked into
-# it, that the hash chain verifies, and that detection flags the metadata probe.
+# it, that the hash chain verifies, and that detection (offline and live in the
+# supervisor, findings.jsonl) flags the metadata probe.
 #
 # Needs: a nanosb built with `--features net-audit` against a libkrun that has
 # `krun_set_net_audit_fd`, plus libkrunfw, gvproxy and a usable /dev/kvm.
@@ -72,6 +73,12 @@ raw = [f for f in os.listdir(logs) if secret.encode() in open(os.path.join(logs,
 need(not raw, f"planted secret absent from the raw supervisor logs {raw}")
 f = json.load(open("/tmp/findings.json"))
 need(any(x["rule"]=="net.cloud_metadata" for x in f), "detection flags the metadata probe")
+need(any(e["kind"]=="detect.finding" and e.get("rule")=="net.cloud_metadata" for e in ev),
+     "live detector recorded the metadata probe in the log")
+live = [json.loads(l) for l in open(os.path.join(act, "findings.jsonl")) if l.strip()]
+hit = [x for x in live if x.get("finding", {}).get("rule")=="net.cloud_metadata"]
+need(bool(hit) and any(e.get("dst_scope")=="cloud_metadata" for e in hit[0]["events"]),
+     "findings.jsonl holds the finding with its evidence event")
 lost = sum(e.get("count",0) for e in ev if e["kind"]=="sensor.lost" and e.get("source")=="net")
 need(lost == 0, f"no tap records lost (lost={lost})")
 print(f"{len(ev)} events, {len(f)} findings")

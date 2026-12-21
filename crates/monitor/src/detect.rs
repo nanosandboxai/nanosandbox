@@ -462,15 +462,43 @@ pub fn detect_with<'a>(
     events: impl IntoIterator<Item = &'a StoredEvent>,
     baseline: Option<&crate::profile::Profile>,
 ) -> Vec<Finding> {
-    let mut ctx = Context::default();
+    let mut d = Detector::new(baseline.cloned());
     let mut out = Vec::new();
-    let mut novel = crate::profile::Novelty::default();
     for ev in events {
-        ctx.observe(ev);
-        rules(ev, &ctx, &mut out);
-        sequences(ev, &mut ctx, &mut out);
-        if let Some(b) = baseline {
-            for (what, item) in novel.check(b, ev) {
+        out.extend(d.feed(ev));
+    }
+    out
+}
+
+/// The rule set as a stream: feed events in `seq` order, get each event's
+/// findings back. [`detect_with`] is this over a whole log; the supervisor
+/// runs it live on the events it stores. Its own `detect.*` events are
+/// skipped, so feeding the log back in never re-reports a finding.
+pub struct Detector {
+    ctx: Context,
+    baseline: Option<crate::profile::Profile>,
+    novel: crate::profile::Novelty,
+}
+
+impl Detector {
+    pub fn new(baseline: Option<crate::profile::Profile>) -> Self {
+        Self {
+            ctx: Context::default(),
+            baseline,
+            novel: crate::profile::Novelty::default(),
+        }
+    }
+
+    pub fn feed(&mut self, ev: &StoredEvent) -> Vec<Finding> {
+        let mut out = Vec::new();
+        if ev.kind.starts_with("detect.") {
+            return out;
+        }
+        self.ctx.observe(ev);
+        rules(ev, &self.ctx, &mut out);
+        sequences(ev, &mut self.ctx, &mut out);
+        if let Some(b) = &self.baseline {
+            for (what, item) in self.novel.check(b, ev) {
                 out.push(Finding {
                     rule: "baseline.first_seen",
                     severity: Severity::Low,
@@ -481,8 +509,8 @@ pub fn detect_with<'a>(
                 });
             }
         }
+        out
     }
-    out
 }
 
 /// Highest severity in a set of findings, if any.

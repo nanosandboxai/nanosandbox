@@ -663,7 +663,14 @@ The host tracing log must never receive raw events or exec arguments.
 > `baseline.first_seen` findings) are implemented too. Until the kernel sensor
 > (plan 5) provides process lineage, sequences correlate by a 120 s time window
 > within the run, and each such finding says so. Live in-supervisor detection
-> and `findings.jsonl` emission remain open.
+> runs too (2026-12-21): the activity writer hands every stored line to a
+> detector thread without blocking (overflow is reported as
+> `sensor.lost{source: "detect"}`); each finding is appended to
+> `findings.jsonl` (0600) with copies of its evidence events and recorded as a
+> `detect.finding` event. At most 50 findings per rule are stored per run; the
+> rest are counted in a final `{"suppressed": {...}}` line, so one repeated
+> trigger cannot flood `critical.jsonl`. Events still queued when the log closes
+> reach `findings.jsonl` only.
 
 Runs in `crates/monitor`, over the stored log (`nanosb activity detect`) and
 live inside the supervisor on the same event stream. Output: `findings.jsonl`
