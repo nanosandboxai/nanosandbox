@@ -222,7 +222,7 @@ pub fn summary(
     branch: &str,
     files: &[ChangedFile],
 ) -> BranchSummary {
-    let git = CloneGit::open(clone).ok();
+    let git = CloneGit::look(clone).ok();
     let in_clone = |args: &[&str]| git_out(At::Clone(git.as_ref()?), args);
     let commits = in_clone(&["rev-list", "--count", &format!("{base}..HEAD")])
         .and_then(|s| s.trim().parse().ok())

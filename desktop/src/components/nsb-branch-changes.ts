@@ -184,11 +184,14 @@ export class NsbBranchChanges extends LitElement {
     `
   ];
 
+  private following = false;
+  private followDue = false;
+
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey);
     void onPaneFiles((id) => {
-      if (id === this.paneId && this.viewing === null) void this.load(true);
+      if (id === this.paneId && this.viewing === null) void this.follow();
     })
       .then((un) => {
         if (this.isConnected) this.unlisten = un;
@@ -209,6 +212,21 @@ export class NsbBranchChanges extends LitElement {
       this.viewing = null;
       this.earlierFiles = null;
       void this.load(false);
+    }
+  }
+
+  /** The clone changed: read it again, one read at a time; changes meanwhile are one more read. */
+  private async follow(): Promise<void> {
+    this.followDue = true;
+    if (this.following) return;
+    this.following = true;
+    try {
+      while (this.followDue) {
+        this.followDue = false;
+        await this.load(true);
+      }
+    } finally {
+      this.following = false;
     }
   }
 
@@ -237,7 +255,8 @@ export class NsbBranchChanges extends LitElement {
       if (gen === this.gen && this.expanded === open) this.setPreview(open, { kind: "diff", diff });
     } catch (err) {
       if (gen !== this.gen) return;
-      if (keep) console.info(`nanosb: branch changes of pane ${id} not read again: ${toApiError(err).message}`);
+      // (Conflict: the app won't read the clone for now, and says why.)
+      if (keep && toApiError(err).code !== "Conflict") console.info(`nanosb: branch changes of pane ${id} not read again: ${toApiError(err).message}`);
       else this.error = errorText(err);
     }
   }

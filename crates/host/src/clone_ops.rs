@@ -591,7 +591,7 @@ pub fn compute_project_commits(
             Some(wt) => wt,
             None => continue,
         };
-        let Ok(git) = CloneGit::open(wt_base) else {
+        let Ok(git) = CloneGit::look(wt_base) else {
             continue;
         };
         let Some(current_head) = git.head_id().map(|id| id.to_string()) else {

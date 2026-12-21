@@ -24,6 +24,7 @@ pub mod helper_stop;
 pub mod import;
 pub mod keys;
 pub mod launch;
+pub mod looks;
 pub mod mcp_broker;
 pub mod mcp_catalog;
 pub mod mcp_store;

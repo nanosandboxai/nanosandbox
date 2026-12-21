@@ -20,6 +20,7 @@ use ts_rs::TS;
 use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use crate::dto::SandboxAction;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::looks::Looks;
 use crate::persist::{
     clamp_drawer_width, clamp_sandboxes_drawer_width, CreatedSandbox, CreationFingerprint,
     PersistedClone, PersistedPane, PersistedWorkspace, Persister, DRAWER_WIDTH_DEFAULT,
@@ -2026,9 +2027,10 @@ fn folder_baseline(
     )))
 }
 
-/// The host's view of a clone, or why git is not run on it.
+/// The host's view of a clone, or why git is not run on it (one that has too
+/// much in it is left alone for a while, [`sandbox::looks`]).
 pub(crate) fn open_clone(clone: &Path) -> Result<CloneGit, ApiError> {
-    CloneGit::open(clone)
+    CloneGit::look(clone)
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, format!("Refused: {e}.")))
 }
 
@@ -2038,7 +2040,10 @@ fn status_in(clone: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
         .git()
         .args(["status", "--porcelain", "-z", NO_SUBMODULES])
         .output()
-        .map_err(|e| ApiError::internal(format!("git status: {e}")))?;
+        .map_err(|e| match sandbox::looks::waiting(clone.work_tree()) {
+            Some(why) => ApiError::new(ApiErrorCode::Conflict, format!("Refused: {why}.")),
+            None => ApiError::internal(format!("git status: {e}")),
+        })?;
     if !out.status.success() {
         return Err(ApiError::internal(format!(
             "git status failed: {}",
@@ -2747,8 +2752,20 @@ pub async fn command_run(app: AppHandle, input: String) -> Result<CommandOutcome
 }
 
 #[tauri::command]
-pub async fn pane_changed_files(app: AppHandle, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
-    blocking(move || changed_files(&app.state::<Workspace>(), id)).await
+pub async fn pane_changed_files(
+    app: AppHandle,
+    id: u32,
+    now: Option<bool>,
+) -> Result<Vec<ChangedFile>, ApiError> {
+    static LOOKS: Looks<Vec<ChangedFile>> = Looks::new();
+    if now == Some(true) {
+        if let Ok(info) = clone_of(&app.state::<Workspace>(), id) {
+            sandbox::looks::no_wait(&info.clone);
+        }
+    }
+    LOOKS
+        .look(id, move || changed_files(&app.state::<Workspace>(), id))
+        .await
 }
 
 #[tauri::command]

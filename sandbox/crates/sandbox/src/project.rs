@@ -17,7 +17,7 @@ use std::process::Command;
 use tracing::warn;
 
 use crate::bring::bring;
-use crate::clone_git::CloneGit;
+use crate::clone_git::{self, CloneGit};
 use crate::clone_worker::{Answer, Job};
 use crate::user_repo::UserRepo;
 
@@ -1185,6 +1185,19 @@ pub fn clone_branch(clone_path: &Path) -> Option<String> {
     git.branch().map(str::to_string)
 }
 
+/// Whether the clone at `clone_path` is on `branch`; if not, why it is not
+/// synced.
+fn is_on(clone_path: &Path, branch: &str) -> Result<(), String> {
+    let git = CloneGit::open(clone_path)?;
+    match git.branch() {
+        Some(on) if on == branch => Ok(()),
+        on => {
+            let on = on.unwrap_or("a detached HEAD");
+            Err(format!("the clone is on {on} instead of {branch}"))
+        }
+    }
+}
+
 /// The branch a new clone of the repository at `repo_path` gets when
 /// `desired` is asked for: `desired`, or `desired-2`, `-3`, … when a local
 /// branch of that name exists (the resolver [`ProjectMount::setup`] uses).
@@ -2321,10 +2334,11 @@ pub fn leftover_clone_project(clone_dir: &Path) -> Option<PathBuf> {
     }
     let mut gits = vec![clone_dir.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(clone_dir) {
-        gits.extend(entries.flatten().map(|e| e.path()));
+        // More than any project has repositories.
+        gits.extend(entries.take(1000).flatten().map(|e| e.path()));
     }
     for dir in gits {
-        let Some(url) = CloneGit::open(&dir).ok().and_then(|g| g.origin()) else {
+        let Some(url) = clone_git::origin_of(&dir) else {
             continue;
         };
         let url = url.trim_start_matches("file://");
@@ -2904,19 +2918,12 @@ impl ProjectMount {
                 // so its fetch could only fail. A clone the agent moved off
                 // it is not synced (the teardown saves a moved HEAD).
                 let branch_name = branch_name.clone();
-                let on = clone_branch(&clone_base);
-                if on.as_deref() != Some(branch_name.as_str()) {
-                    let now = on.unwrap_or_else(|| "a detached HEAD".to_string());
+                if let Err(why) = is_on(&clone_base, &branch_name) {
                     warn!(
-                        "create_source_branch_and_fetch: not synced: the clone is on {} instead of {} (repo={})",
-                        now,
-                        branch_name,
+                        "create_source_branch_and_fetch: not synced: {why} (repo={})",
                         repo_path.display()
                     );
-                    return Err(format!(
-                        "not synced: the clone is on {} instead of {}",
-                        now, branch_name
-                    ));
+                    return Err(format!("not synced: {why}"));
                 }
 
                 // Never create a branch in the user's source repo (read-only to
@@ -2957,21 +2964,12 @@ impl ProjectMount {
                 let mut failed = Vec::new();
                 for repo in repos {
                     let clone_path = clone_base.join(&repo.relative_path);
-                    let on = clone_branch(&clone_path);
-                    if on.as_deref() != Some(base_branch.as_str()) {
-                        let now = on.unwrap_or_else(|| "a detached HEAD".to_string());
+                    if let Err(why) = is_on(&clone_path, &base_branch) {
                         warn!(
-                            "create_source_branch_and_fetch: not synced: the clone is on {} instead of {} (repo={})",
-                            now,
-                            base_branch,
+                            "create_source_branch_and_fetch: not synced: {why} (repo={})",
                             repo.absolute_path.display()
                         );
-                        refused.push(format!(
-                            "{} (its clone is on {} instead of {})",
-                            repo.relative_path.display(),
-                            now,
-                            base_branch
-                        ));
+                        refused.push(format!("{} ({why})", repo.relative_path.display()));
                         continue;
                     }
                     let nanosb_ref = branch_to_nanosb_ref(&base_branch);
@@ -4490,7 +4488,7 @@ mod tests {
             let now = if detach { "a detached HEAD" } else { "main" };
             assert!(
                 err.contains(&format!(
-                    "repo-b (its clone is on {now} instead of nanosb/move0001)"
+                    "repo-b (the clone is on {now} instead of nanosb/move0001)"
                 )),
                 "{err}"
             );

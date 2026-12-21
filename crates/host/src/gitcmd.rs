@@ -12,9 +12,10 @@
 //! ([`CloneGit`]). The flags of [`host_git`] stay as a second line.
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use nanosb_platform::limited::{self, Done, Limits};
+use nanosb_platform::limited::{self, Done, Limits, Stopped};
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -135,6 +136,10 @@ impl At<'_> {
         }
         HostGit {
             cmd: c,
+            clone: match self {
+                At::Own(_) => None,
+                At::Clone(clone) => Some(clone.work_tree().to_path_buf()),
+            },
             limits: Limits {
                 time,
                 idle,
@@ -151,6 +156,7 @@ impl At<'_> {
 #[derive(Debug)]
 pub struct HostGit {
     cmd: Command,
+    clone: Option<PathBuf>,
     limits: Limits,
 }
 
@@ -190,8 +196,14 @@ impl HostGit {
 
     fn run(&mut self, limits: Limits) -> std::io::Result<Done> {
         let cmd = std::mem::replace(&mut self.cmd, Command::new(""));
-        limited::run(cmd, Vec::new(), limits)
-            .map_err(|why| std::io::Error::other(format!("git: {why}")))
+        limited::run(cmd, Vec::new(), limits).map_err(|why| {
+            let limit = !matches!(why, Stopped::Failed(_) | Stopped::Crashed);
+            let why = format!("git: {why}");
+            if let (Some(clone), true) = (&self.clone, limit) {
+                sandbox::looks::hit_a_limit(clone, &why);
+            }
+            std::io::Error::other(why)
+        })
     }
 }
 

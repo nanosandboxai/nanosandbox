@@ -204,6 +204,8 @@ export class NsbWsDrawer extends LitElement {
   active = true;
   files: ChangedFile[] = [];
   filesError: string | null = null;
+  private following = false;
+  private followDue = false;
   /** The changed file whose preview shows. */
   expanded: string | null = null;
   previews: Map<string, Preview> = new Map();
@@ -262,13 +264,27 @@ export class NsbWsDrawer extends LitElement {
   private async listenFiles(): Promise<void> {
     try {
       const un = await onPaneFiles((id) => {
-        if (this.pane?.id === id) void this.refreshFiles();
-          void this.loadBranch();
+        if (this.pane?.id === id) void this.follow();
       });
       if (this.isConnected) this.unlistenFiles = un;
       else un();
     } catch (err) {
       console.warn(`nanosb: live changed files unavailable: ${toApiError(err).message}`);
+    }
+  }
+
+  /** The clone changed: read it again, one read at a time; changes meanwhile are one more read. */
+  private async follow(): Promise<void> {
+    this.followDue = true;
+    if (this.following) return;
+    this.following = true;
+    try {
+      while (this.followDue) {
+        this.followDue = false;
+        await Promise.all([this.refreshFiles(), this.loadBranch()]);
+      }
+    } finally {
+      this.following = false;
     }
   }
 
@@ -419,7 +435,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   /** (Re)load the changed files; open previews are read again when shown. */
-  async loadFiles(): Promise<void> {
+  async loadFiles(now = false): Promise<void> {
     const pane = this.pane;
     this.files = [];
     this.filesError = null;
@@ -429,7 +445,7 @@ export class NsbWsDrawer extends LitElement {
     if (!pane) return;
     const id = pane.id;
     try {
-      const files = await paneChangedFiles(id);
+      const files = await paneChangedFiles(id, now);
       if (this.still(id)) this.files = files;
     } catch (err) {
       if (this.still(id)) this.filesError = errorText(err);
@@ -453,7 +469,8 @@ export class NsbWsDrawer extends LitElement {
   /**
    * Read the changed files again in place (the clone changed): the list is
    * replaced without a reset, an open preview stays open and is read again
-   * (it closes when its file is no longer listed); a failure keeps the list.
+   * (it closes when its file is no longer listed); a failure keeps the list,
+   * unless the app says it won't read the clone for now.
    */
   async refreshFiles(): Promise<void> {
     const pane = this.pane;
@@ -478,7 +495,13 @@ export class NsbWsDrawer extends LitElement {
       const diff = await paneFileDiff(id, open);
       if (current() && this.expanded === open) this.setPreview(open, { kind: "diff", diff });
     } catch (err) {
-      console.info(`nanosb: changed files of pane ${id} not read again: ${toApiError(err).message}`);
+      const e = toApiError(err);
+      console.info(`nanosb: changed files of pane ${id} not read again: ${e.message}`);
+      // The app leaves the clone alone (too much in it, say): the list would stay old without a word.
+      if (current() && e.code === "Conflict") {
+        this.files = [];
+        this.filesError = errorText(err);
+      }
     }
   }
 
@@ -949,7 +972,7 @@ export class NsbWsDrawer extends LitElement {
               <nsb-sandbox-mcp class="mcp" variant="panel" shared-bar .acting=${this.acting()} .sandbox=${pane.sandbox} .status=${pane.status.kind} .active=${this.active}></nsb-sandbox-mcp>`}
         <section class="files" aria-label="Changed files">
           <nsb-disclosure heading="Changed files" .count=${this.files.length} persist="panel.files">
-            <nsb-icon-button slot="actions" label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>
+            <nsb-icon-button slot="actions" label="Refresh changed files" @click=${() => void this.loadFiles(true)}>${barIcon("refresh")}</nsb-icon-button>
             ${this.renderFiles()}
           </nsb-disclosure>
         </section>

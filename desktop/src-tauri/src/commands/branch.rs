@@ -7,6 +7,7 @@ use tauri_plugin_opener::OpenerExt;
 use super::workspace::{branch_target, BranchTarget, ChangedFile, FileDiff, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
+use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult};
 
 async fn blocking<T: Send + 'static>(
@@ -58,12 +59,14 @@ pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
 
 #[tauri::command]
 pub async fn pane_branch(app: AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
-    blocking(move || branch(&app, id)).await
+    static LOOKS: Looks<Option<BranchSummary>> = Looks::new();
+    LOOKS.look(id, move || branch(&app, id)).await
 }
 
 #[tauri::command]
 pub async fn pane_branch_changes(app: AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
-    blocking(move || changes(&app, id)).await
+    static LOOKS: Looks<BranchChanges> = Looks::new();
+    LOOKS.look(id, move || changes(&app, id)).await
 }
 
 /// The files of an earlier branch of the pane's project (`refs/nanosb/<id>`).

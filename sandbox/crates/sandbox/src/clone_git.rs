@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
+use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
 
 /// Limits for what is read from the agent's `.git`.
@@ -48,6 +49,8 @@ struct Budget {
     until: Instant,
     /// Names and refs.
     left: Cell<usize>,
+    /// It was not enough.
+    hit: Cell<bool>,
 }
 
 impl Budget {
@@ -65,6 +68,7 @@ impl Budget {
         Self {
             until: Instant::now() + time,
             left: Cell::new(count),
+            hit: Cell::new(false),
         }
     }
 
@@ -72,9 +76,11 @@ impl Budget {
         let left = self.left.get().checked_sub(n);
         self.left.set(left.unwrap_or(0));
         if left.is_none() {
+            self.hit.set(true);
             return Err("its .git has too much in it".to_string());
         }
         if Instant::now() > self.until {
+            self.hit.set(true);
             return Err("reading its .git took too long".to_string());
         }
         Ok(())
@@ -82,9 +88,11 @@ impl Budget {
 
     /// The names in `dir`, called `what`.
     fn names(&self, what: &str, dir: &Dir) -> Result<Vec<OsString>, String> {
-        let names = dir
-            .names_up_to(self.left.get())
-            .map_err(|e| why(what, &e))?;
+        let names = dir.names_up_to(self.left.get()).map_err(|e| {
+            // The names it says are too many.
+            self.hit.set(e.kind() == std::io::ErrorKind::Other);
+            why(what, &e)
+        })?;
         self.spend(names.len() + 1)?;
         Ok(names)
     }
@@ -120,6 +128,8 @@ pub struct CloneGit {
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
+    /// Of a look that comes by itself.
+    _turn: Option<Turn>,
 }
 
 fn why(what: &str, e: &std::io::Error) -> String {
@@ -159,10 +169,30 @@ impl CloneGit {
     /// are, so this may show the user what a running agent swaps in, and
     /// nothing of it may be kept. See [`CloneGit::open_to_save`].
     pub fn open(clone: &Path) -> Result<Self, String> {
+        Self::open_within(clone, &Budget::look())
+    }
+
+    /// [`CloneGit::open`] for a look that is repeated by itself: one at a time,
+    /// until this is dropped, and none for a while after one that hit a limit
+    /// ([`looks`]). `Err` says so.
+    pub fn look(clone: &Path) -> Result<Self, String> {
+        let turn = Turn::of(clone)?;
+        let budget = Budget::look();
+        let mut its = Self::open_within(clone, &budget).inspect_err(|why| {
+            if budget.hit.get() {
+                looks::hit_a_limit(clone, why);
+            }
+        })?;
+        its._turn = Some(turn);
+        Ok(its)
+    }
+
+    fn open_within(clone: &Path, budget: &Budget) -> Result<Self, String> {
         let (tree, git) = Self::real_git(clone)?;
         let source = crate::project::source_of(clone);
         let settings = Settings::of(source.as_ref());
-        Self::build(tree, git, None, clone, &clone.join(".git"), None, settings)
+        let at = clone.join(".git");
+        Self::build(tree, git, None, clone, &at, None, settings, budget)
     }
 
     /// The clone at `clone` of the repository at `source`, to fetch from it
@@ -174,7 +204,17 @@ impl CloneGit {
         let source = source.open()?;
         let objects = source.commondir().join("objects");
         let at = clone.join(".git");
-        Self::build(tree, git, None, clone, &at, Some(&objects), settings)
+        let budget = Budget::save();
+        Self::build(
+            tree,
+            git,
+            None,
+            clone,
+            &at,
+            Some(&objects),
+            settings,
+            &budget,
+        )
     }
 
     fn real_git(clone: &Path) -> Result<(Dir, Dir), String> {
@@ -192,6 +232,7 @@ impl CloneGit {
         Ok((tree, git))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         tree: Dir,
         git: Dir,
@@ -200,11 +241,8 @@ impl CloneGit {
         git_path: &Path,
         source_objects: Option<&Path>,
         settings: Settings,
+        budget: &Budget,
     ) -> Result<Self, String> {
-        let budget = match source_objects {
-            Some(_) => Budget::save(),
-            None => Budget::look(),
-        };
         // Its refs and objects would be another repository's.
         if optional("commondir", git.kind("commondir"))?.is_some() {
             return Err(
@@ -242,7 +280,7 @@ impl CloneGit {
         };
         std::fs::write(at.join("HEAD"), format!("{head}\n")).map_err(made)?;
 
-        let (refs, odd_refs) = read_refs(&git, &budget)?;
+        let (refs, odd_refs) = read_refs(&git, budget)?;
         let mut packed = String::new();
         for (name, id) in &refs {
             packed.push_str(&format!("{id} {name}\n"));
@@ -284,7 +322,7 @@ impl CloneGit {
             }
         }
 
-        let taken = take_objects(&git, git_path, &at, source_objects, &budget)?;
+        let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
         std::fs::write(at.join("config"), config(&git, clone, &settings)?).map_err(made)?;
         // Only a save has a use for them.
         let worktrees = match (&worktree, source_objects) {
@@ -304,6 +342,7 @@ impl CloneGit {
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
             worktrees,
+            _turn: None,
         })
     }
 
@@ -370,6 +409,7 @@ impl CloneGit {
                 &self.git_path,
                 self.source_objects.as_deref(),
                 self.settings.clone(),
+                &Budget::save(),
             )
         };
         self.worktrees
@@ -379,24 +419,6 @@ impl CloneGit {
                 None => (name.clone(), Ok(None)),
             })
             .collect()
-    }
-
-    /// The URL of its remote `origin`, as the agent may have changed it.
-    pub fn origin(&self) -> Option<String> {
-        let text = self.git.read("config", SMALL).ok()?;
-        let text = String::from_utf8_lossy(&text).into_owned();
-        let mut inside = false;
-        for line in text.lines().map(str::trim) {
-            if line.starts_with('[') {
-                inside = line == "[remote \"origin\"]";
-            } else if let (true, Some((key, value))) = (inside, line.split_once('=')) {
-                if key.trim().eq_ignore_ascii_case("url") {
-                    let value = value.trim().trim_matches('"');
-                    return Some(value.replace("\\\\", "\\"));
-                }
-            }
-        }
-        None
     }
 
     /// Commit every uncommitted change of the working tree onto its HEAD, in
@@ -638,6 +660,7 @@ impl CloneGit {
             &git_path,
             None,
             self.settings.clone(),
+            &Budget::save(),
         )
         .map_err(|e| format!("the repository {shown} inside it: {e}"))?;
         let repo = its.repo()?;
@@ -1032,6 +1055,8 @@ fn read_refs(git: &Dir, budget: &Budget) -> Result<(BTreeMap<String, Oid>, Vec<S
             None => continue,
         };
         for file in budget.names(&at, &dir)? {
+            // (Their number is spent; each is a file to open.)
+            budget.spend(0)?;
             let name = format!("{at}/{}", file.to_string_lossy());
             match dir.kind(&file) {
                 Ok(Kind::Dir) => todo.push(name),
@@ -1166,6 +1191,26 @@ pub fn own_files(clone: &Path) -> std::io::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// The URL of the remote `origin` of the clone at `clone`, as the agent may
+/// have changed it.
+pub(crate) fn origin_of(clone: &Path) -> Option<String> {
+    let (_, git) = CloneGit::real_git(clone).ok()?;
+    let text = git.read("config", SMALL).ok()?;
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == "[remote \"origin\"]";
+        } else if let (true, Some((key, value))) = (inside, line.split_once('=')) {
+            if key.trim().eq_ignore_ascii_case("url") {
+                let value = value.trim().trim_matches('"');
+                return Some(value.replace("\\\\", "\\"));
+            }
+        }
+    }
+    None
 }
 
 /// Add to the clone's `.git/info/exclude`, in the repository at `rel` in it,

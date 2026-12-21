@@ -605,6 +605,36 @@ fn looking_costs_no_more_than_its_budget() {
     assert!(why.contains("took too long"), "{why}");
 }
 
+/// Looks that come by themselves leave a clone with too much in it alone, and
+/// a sync says that reason, not that the agent is on another branch.
+#[test]
+fn a_look_that_hits_a_limit_is_not_repeated_at_once() {
+    let mut c = Case::new();
+    drop(CloneGit::look(&c.clone).unwrap());
+    let line = format!("{} refs/tags/t", c.main);
+    let many: String = (0..300_001).map(|n| format!("{line}{n}\n")).collect();
+    std::fs::write(c.dot("packed-refs"), many).unwrap();
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert_eq!(why, "its .git has too much in it");
+    let t = std::time::Instant::now();
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert!(
+        why.ends_with("too much in it; it is looked at again in 1 min"),
+        "{why}"
+    );
+    assert!(t.elapsed().as_millis() < 50);
+    crate::looks::no_wait(&c.clone);
+    let why = CloneGit::look(&c.clone).unwrap_err();
+    assert_eq!(why, "its .git has too much in it");
+    // What the user asks for is done all the same.
+    let own = c.own();
+    assert!(CloneGit::open_to_save(&c.clone, &own).is_ok());
+    c.mount.created_branches.clear();
+    c.mount.deferred_branch = Some((c.source.clone(), "nanosb/safe0001".into()));
+    let said = c.mount.create_source_branch_and_fetch().unwrap_err();
+    assert_eq!(said, "not synced: its .git has too much in it");
+}
+
 /// More folders of refs than a program may have files open.
 #[test]
 fn many_folders_of_refs_are_read() {
