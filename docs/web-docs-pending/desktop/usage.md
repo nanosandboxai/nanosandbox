@@ -468,6 +468,9 @@ row opens the drawer beside the table. Its header holds every action:
   Its pane reads *Paused* and takes no typing; **Resume** (in the pane, the
   row or the drawer) goes on from there. Files, uploads, snapshots and forks
   wait until you resume it.
+- While a snapshot is taken the sandbox reads *snapshotting*. On Linux and
+  Windows it stands still while its disk is copied: its pane says so and takes
+  no typing. A Stop, Kill or Restart goes ahead and the snapshot is discarded.
 - **•••** (⌘.): Snapshot, Fork, Recreate (sandboxes created in the app),
   Copy name, Reveal folder (with a project) and Remove. Remove asks first;
   a running sandbox is stopped first and its project work is saved to its

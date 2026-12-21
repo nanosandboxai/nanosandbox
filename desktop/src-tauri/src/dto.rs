@@ -100,7 +100,7 @@ pub mod label_keys {
 
 /// The state every view shows a sandbox in, decided here in the core: what
 /// the runtime reports (starting / running / stopped / error, and paused
-/// from `SandboxInfo.paused`), or what the app is doing to it meanwhile
+/// from `SandboxInfo.paused`, being snapshotted from `.snapshotting`), or what the app is doing to it meanwhile
 /// ([`crate::activity`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -121,6 +121,8 @@ pub enum SandboxRowState {
     Restarting,
     /// Stopped, and being removed.
     Removing,
+    /// A snapshot of it is being taken: its VM may be on hold for the copy.
+    Snapshotting,
 }
 
 /// One sandbox as the Sandboxes view renders it.

@@ -109,6 +109,9 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
       return null;
     case "starting":
       return control === "open" || control === "stop" || control === "kill" || control === "remove" ? null : `${name} is starting`;
+    case "snapshotting":
+      // Its VM may be on hold for the copy. A stop or a restart goes ahead, and the snapshot is discarded.
+      return control === "stop" || control === "kill" || control === "restart" || control === "remove" ? null : `${name} is being snapshotted`;
     case "paused":
       return control === "open" || control === "guest" ? `${name} is paused. Resume it first` : control === "pause" ? `${name} is already paused` : null;
     default:
@@ -117,8 +120,8 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
 }
 
 export function runningCount(rows: readonly SandboxRow[]): number {
-  // One being paused still runs; a paused, stopping or restarting one does not.
-  return rows.filter((r) => r.state === "running" || r.state === "pausing").length;
+  // One being paused or snapshotted still runs; a paused, stopping or restarting one does not.
+  return rows.filter((r) => r.state === "running" || r.state === "pausing" || r.state === "snapshotting").length;
 }
 
 export function startingCount(rows: readonly SandboxRow[]): number {

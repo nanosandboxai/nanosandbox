@@ -115,6 +115,11 @@ fn act<H: Host, T>(
         acting.removed();
         return result;
     }
+    if what == Activity::Snapshot {
+        // Over, however it ended.
+        acting.end(false);
+        return result;
+    }
     let stops = matches!(what, Activity::Stop | Activity::Remove);
     // A stop that failed on a sandbox that did stop: the list says so next.
     acting.end(result.is_ok() || (stops && alive && !host.alive(name)));

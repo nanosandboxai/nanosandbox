@@ -58,6 +58,7 @@ export function dotClass(state: SandboxRow["state"]): string {
     case "paused":
     case "pausing":
     case "resuming":
+    case "snapshotting":
     case "stopping":
     case "restarting":
     case "removing":
@@ -128,6 +129,8 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
       return [needsCap("pause", capabilities, "pause"), kill];
     case "starting":
       return [kill];
+    case "snapshotting":
+      return [{ ...needsCap("pause", capabilities, "pause"), disabled: blocked("pause", row) }, kill];
     case "paused":
       return [needsCap("resume", capabilities, "pause"), kill];
     case "stopped":
@@ -150,7 +153,7 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
  * for the boot and attaches once it runs), then the primary actions.
  */
 export function rowActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
-  const open = row.state === "running" || row.state === "starting" ? [OPEN] : row.state === "pausing" ? [{ ...OPEN, disabled: busyReason(row) }] : [];
+  const open = row.state === "running" || row.state === "starting" ? [OPEN] : row.state === "snapshotting" ? [{ ...OPEN, disabled: blocked("open", row) }] : row.state === "pausing" ? [{ ...OPEN, disabled: busyReason(row) }] : [];
   return [...open, ...primaryActions(row, capabilities)];
 }
 
@@ -551,7 +554,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
-        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
+        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || row.state === "snapshotting" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
       case "snapshots":
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
       case "env":

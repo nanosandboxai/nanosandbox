@@ -23,5 +23,10 @@
   {"state": "error", "control": "resume", "why": "web is not running"},
   {"state": "error", "control": "restart", "why": null},
   {"state": "error", "control": "stop", "why": "web is not running"},
-  {"state": "error", "control": "remove", "why": null}
+  {"state": "error", "control": "remove", "why": null},
+  {"state": "snapshotting", "control": "pause", "why": "web is being snapshotted"},
+  {"state": "snapshotting", "control": "resume", "why": "web is being snapshotted"},
+  {"state": "snapshotting", "control": "restart", "why": null},
+  {"state": "snapshotting", "control": "stop", "why": null},
+  {"state": "snapshotting", "control": "remove", "why": null}
 ]

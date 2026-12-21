@@ -59,6 +59,7 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
         state: match info.state {
             SandboxState::Starting => SandboxRowState::Starting,
             // Absent from an older helper: never paused, as it reports.
+            SandboxState::Running if info.snapshotting => SandboxRowState::Snapshotting,
             SandboxState::Running if info.paused => SandboxRowState::Paused,
             SandboxState::Running => SandboxRowState::Running,
             SandboxState::Stopped => SandboxRowState::Stopped,
@@ -859,6 +860,8 @@ mod tests {
         assert_eq!(row_from_info(&i).state, SandboxRowState::Running);
         i.paused = true;
         assert_eq!(row_from_info(&i).state, SandboxRowState::Paused);
+        i.snapshotting = true;
+        assert_eq!(row_from_info(&i).state, SandboxRowState::Snapshotting);
         i.state = SandboxState::Stopped;
         assert_eq!(row_from_info(&i).state, SandboxRowState::Stopped);
         let old: SandboxInfo =

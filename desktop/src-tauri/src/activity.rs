@@ -17,6 +17,7 @@
 //! | Restart, Recreate (its create) | `Restarting` | the request answered |
 //! | Start (a restart of a stopped one) | `Starting` | the request answered |
 //! | Pause / Resume | `Pausing` / `Resuming` | the list says paused / running |
+//! | Snapshot, Fork | `Snapshotting` | the request answered |
 //!
 //! A refused or failed request is forgotten at once: the real state is back.
 //! A stop (or restart) still under way after [`OVERDUE`] keeps its state
@@ -62,6 +63,8 @@ pub enum Activity {
     Start,
     Pause,
     Resume,
+    /// A snapshot (also a fork's): over when it returned.
+    Snapshot,
 }
 
 impl Activity {
@@ -116,6 +119,10 @@ pub fn blocked(what: Activity, row: &SandboxRow) -> Option<String> {
     let name = &row.name;
     let why = match (row.state, what) {
         (S::Paused, Activity::Pause) => "is already paused",
+        // Its VM is on hold for the copy; a stop or a restart goes ahead.
+        (S::Snapshotting, Activity::Pause | Activity::Resume | Activity::Snapshot) => {
+            "is being snapshotted"
+        }
         (S::Starting, Activity::Pause | Activity::Resume) => "is starting",
         (S::Starting, Activity::Restart | Activity::Start) => "is starting",
         (S::Stopped | S::Error, Activity::Pause | Activity::Resume | Activity::Stop) => {
@@ -190,6 +197,9 @@ impl Activities {
                 Activity::Pause | Activity::Resume if what.stops() && overdue => None,
                 Activity::Pause => Some("is being paused"),
                 Activity::Resume => Some("is being resumed"),
+                // It goes ahead, and the snapshot is discarded.
+                Activity::Snapshot if what.stops() || what.starts() => None,
+                Activity::Snapshot => Some("is being snapshotted"),
             });
         if let Some(why) = refused {
             let refused = conflict(format!("{name} {why}. Try again in a moment."));
@@ -314,7 +324,7 @@ impl Activities {
                                 && row.started_at_ms.is_some()
                                 && e.run != row.started_at_ms
                         }
-                        Activity::Start | Activity::Restart => true,
+                        Activity::Start | Activity::Restart | Activity::Snapshot => true,
                         Activity::Pause => row.state == SandboxRowState::Paused,
                         Activity::Resume => row.state != SandboxRowState::Paused,
                     };
@@ -353,6 +363,8 @@ impl Activities {
                 shown.started_at_ms = None;
                 shown.exit_code = None;
             }
+        } else if entries.iter().any(|e| e.what == Activity::Snapshot) && !ended {
+            shown.state = SandboxRowState::Snapshotting;
         } else if let Some(e) = find(Activity::pauses).filter(|_| !ended) {
             shown.state = if e.what == Activity::Pause {
                 SandboxRowState::Pausing

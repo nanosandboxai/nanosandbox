@@ -67,7 +67,7 @@ export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRo
   if (!pane) return `panel ${index}`;
   let state: string;
   // The core's state for its sandbox, when that is not just running.
-  if (row && (row.state === "paused" || busyReason(row))) return `panel ${index} · ${row.state}`;
+  if (row && (row.state === "paused" || row.state === "snapshotting" || busyReason(row))) return `panel ${index} · ${row.state}`;
   switch (pane.status.kind) {
     case "Loading":
       state = "starting";

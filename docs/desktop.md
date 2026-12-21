@@ -4009,6 +4009,7 @@ answer, when the pressed button shows its spinner and the others are off.
 | Pausing | Open terminal, Pause (spinner), Kill: all off | Open terminal, Restart, Stop: all off |
 | Paused | Resume, Kill | Resume, Stop |
 | Resuming | Resume (spinner), Kill: all off | Resume (spinner), Stop: all off |
+| Snapshotting (a Snapshot or Fork, also one from elsewhere) | Open terminal, Pause: off; Kill | Open terminal: off; Restart, Stop |
 | Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
 | Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
 | Stopping or Restarting for over 30 s | Kill | the same, and Kill; the status line adds "taking longer than usual" |
@@ -4074,6 +4075,15 @@ row goes out at once, without waiting for a list:
   Starting or Restarting offers none of these either (only Close pane, while
   it starts). Restart now and Recreate in
   the Skills, MCP servers and Env panels are off meanwhile too.
+
+**Snapshotting.** Where the host can't clone files the runtime suspends the VM
+while it copies the disks, and reports `SandboxInfo.snapshotting`. The app
+records its own (`Activity::Snapshot`) until it returned, which can take
+minutes (the client waits up to 30). Pause, Resume, another snapshot and what
+the guest answers are refused with that reason; Stop, Kill, Restart and Remove
+go ahead, and the runtime discards the snapshot. After half a second the pane
+says *Taking a snapshot* over its terminal, which takes no input until it is
+done.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,

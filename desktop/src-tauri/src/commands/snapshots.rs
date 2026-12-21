@@ -12,6 +12,8 @@ use tauri::{AppHandle, Manager};
 use ts_rs::TS;
 
 use super::sandboxes::{blocking, connect, refuse_paused, require_cap};
+use crate::acting::with_activity;
+use crate::activity::Activity;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::watchers::Watchers;
 
@@ -200,7 +202,9 @@ pub async fn snapshot_create(app: AppHandle, sandbox: String) -> Result<Snapshot
         let (client, status) = connect(&app)?;
         // Its guest could not write out what it holds in memory first.
         refuse_paused(&client, &sandbox, "snapshot it")?;
-        create(&client, &status.capabilities, &sandbox)
+        with_activity(&app, &sandbox, Activity::Snapshot, || {
+            create(&client, &status.capabilities, &sandbox)
+        })
     })
     .await
 }
@@ -244,7 +248,9 @@ pub async fn sandbox_fork(app: AppHandle, sandbox: String) -> Result<String, Api
     blocking(move || {
         let (client, status) = connect(&app)?;
         refuse_paused(&client, &sandbox, "fork it")?;
-        let snap = create(&client, &status.capabilities, &sandbox)?;
+        let snap = with_activity(&app, &sandbox, Activity::Snapshot, || {
+            create(&client, &status.capabilities, &sandbox)
+        })?;
         let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snap.id, &name)?;
         copy_pane_command(&nanosb_host::supervisor::sandboxes_root(), &sandbox, &name);

@@ -186,6 +186,38 @@ fn a_request_the_state_does_not_allow_never_runs() {
     with_activity(&app, "web", Activity::Start, || Ok(())).unwrap();
 }
 
+/// A snapshot shows from before it is asked for until it returned; a stop goes
+/// ahead meanwhile, a Pause and a second one do not.
+#[test]
+fn a_snapshot_shows_while_it_is_taken() {
+    let app = App::new(S::Running);
+    with_activity(&app, "web", Activity::Snapshot, || {
+        assert_eq!(app.shown(), Some(S::Snapshotting));
+        for what in [Activity::Pause, Activity::Resume, Activity::Snapshot] {
+            let e = with_activity(&app, "web", what, || Ok(())).unwrap_err();
+            assert!(
+                e.message.starts_with("web is being snapshotted"),
+                "{}",
+                e.message
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(app.sent(), ["Snapshotting", "Running"]);
+    let r = with_activity(&app, "web", Activity::Snapshot, || {
+        with_activity(&app, "web", Activity::Stop, || Ok(())).unwrap();
+        assert_eq!(app.shown(), Some(S::Stopping));
+        Err::<(), _>(busy())
+    });
+    assert!(r.is_err());
+    assert_eq!(app.shown(), Some(S::Stopping));
+    // A stopped one stays as it is.
+    let app = App::new(S::Stopped);
+    with_activity(&app, "web", Activity::Snapshot, || Ok(())).unwrap();
+    assert!(app.sent().is_empty());
+}
+
 /// A Remove ends with no row, at once: not Stopping, and an older list that
 /// still has it does not bring it back; a new sandbox of that name does.
 #[test]

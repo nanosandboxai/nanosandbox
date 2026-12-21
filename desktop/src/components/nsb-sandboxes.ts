@@ -798,7 +798,7 @@ export class NsbSandboxes extends LitElement {
     const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : row.state;
     const spinning = SPINNING[row.state];
     const asked = this.inflight[row.name]?.action;
-    const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
+    const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming" || row.state === "snapshotting") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
     const picked = this.picked.includes(row.name);
     return html`<tr
       class="pickable ${row.name === this.selected ? "sel" : ""} ${picked ? "picked" : ""}"

@@ -126,6 +126,10 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
       return { primary: open, secondary: null, icons: [restart, stop] };
     case "pausing":
       return { primary: off(open), secondary: kill, icons: [off(restart), off(stop)], busy: why ?? undefined };
+    case "snapshotting": {
+      const held = blocked("open", row);
+      return { primary: { ...open, disabled: held }, secondary: null, icons: [restart, stop], busy: held ?? undefined };
+    }
     case "resuming":
       return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: kill, icons: [off(stop)], busy: why ?? undefined };
     case "stopping":
@@ -176,6 +180,8 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
       return [{ text: "Paused" }];
     case "pausing":
       return [{ text: "Pausing" }, ...(row.overdue ? [{ text: SLOW }] : [])];
+    case "snapshotting":
+      return [{ text: "Taking a snapshot" }];
     case "resuming":
       return [{ text: "Resuming" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "stopping":
@@ -210,11 +216,12 @@ export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapsho
  * Reveal folder, a separator, Remove. An item that does not apply is left
  * out: Snapshot and Fork without `snapshots`, Recreate for a sandbox the app
  * did not create, Reveal folder with no project. Snapshot and Fork are off
- * while it is paused: its guest can't write out what it holds in memory.
+ * while it is paused: its guest can't write out what it holds in memory; and
+ * while another one is taken.
  */
 export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate: boolean): DrawerMenuEntry[] {
   const snaps = caps.includes("snapshots");
-  const held = row.state === "paused" ? { disabled: true, title: blocked("guest", row) ?? "" } : {};
+  const held = row.state === "paused" || row.state === "snapshotting" ? { disabled: true, title: blocked("guest", row) ?? "" } : {};
   return [
     ...(snaps
       ? [

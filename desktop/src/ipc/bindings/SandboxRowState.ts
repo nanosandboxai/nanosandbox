@@ -3,7 +3,7 @@
 /**
  * The state every view shows a sandbox in, decided here in the core: what
  * the runtime reports (starting / running / stopped / error, and paused
- * from `SandboxInfo.paused`), or what the app is doing to it meanwhile
+ * from `SandboxInfo.paused`, being snapshotted from `.snapshotting`), or what the app is doing to it meanwhile
  * ([`crate::activity`]).
  */
-export type SandboxRowState = "starting" | "running" | "stopped" | "error" | "paused" | "pausing" | "resuming" | "stopping" | "restarting" | "removing";
+export type SandboxRowState = "starting" | "running" | "stopped" | "error" | "paused" | "pausing" | "resuming" | "stopping" | "restarting" | "removing" | "snapshotting";

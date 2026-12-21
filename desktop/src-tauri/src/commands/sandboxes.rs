@@ -154,6 +154,10 @@ pub(crate) fn refuse_paused(
             ApiErrorCode::Conflict,
             format!("{name} is paused. Resume it to {what}."),
         )),
+        Ok(info) if info.snapshotting => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("A snapshot of {name} is being taken. Try to {what} again when it is done."),
+        )),
         // Not known to be paused: the call itself says what is wrong.
         _ => Ok(()),
     }

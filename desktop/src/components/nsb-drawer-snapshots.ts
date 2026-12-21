@@ -124,7 +124,7 @@ export class NsbDrawerSnapshots extends LitElement {
     // Its files change under a stop or restart: no snapshot of it meanwhile.
     // Nor of a paused one: its guest can't write out what it holds in memory.
     const row = { name: this.sandbox, state: this.state, overdue: false };
-    const busy = this.state === "paused" ? blocked("guest", row) : busyReason(row);
+    const busy = this.state === "paused" || this.state === "snapshotting" ? blocked("guest", row) : busyReason(row);
     return html`
       <div class="bar">
         <span>${this.rows.length} snapshot${this.rows.length === 1 ? "" : "s"}</span>

@@ -119,6 +119,7 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["pausing", { overdue: true }, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill"], ["Open terminal (off)", "Kill", "icon (off)", "icon (off)", "••• (off)"]],
   ["paused", {}, "paused", false, ["Resume", "Kill"], ["Resume", "icon", "•••"]],
   ["resuming", {}, "resuming", false, ["Resuming (busy)", "Kill (off)"], ["Resuming (busy)", "icon (off)", "••• (off)"]],
+  ["snapshotting", {}, "snapshotting", false, ["Open terminal (off)", "Pause (off)", "Kill"], ["Open terminal (off)", "icon", "icon", "•••"]],
   ["stopping", {}, "Stopping", true, [], ["Open terminal (off)", "icon (off)", "Stopping (busy)", "••• (off)"]],
   ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "icon (off)", "Stopping (busy)", "••• (off)"]],
   ["restarting", {}, "Restarting", true, [], ["Open terminal (off)", "Restarting (busy)", "icon (off)", "••• (off)"]],
@@ -138,8 +139,9 @@ describe("sandbox states", () => {
     expect(headerButtons(el)).toEqual(inHeader);
     // A button that is off says why.
     const busy = busyReason(row(state as State));
+    const off = busy ?? blocked("guest", row(state as State));
     for (const b of el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button[disabled]") ?? []) {
-      expect(b.title).toBe(b.getAttribute("aria-busy") === "true" ? b.getAttribute("aria-label") : busy);
+      expect(b.title).toBe(b.getAttribute("aria-busy") === "true" ? b.getAttribute("aria-label") : off);
     }
     const more = el.shadowRoot?.querySelector("nsb-sandbox-drawer")?.shadowRoot?.querySelector('nsb-icon-button[slot="trigger"]');
     expect(more?.getAttribute("label")).toBe(busy ?? "More actions");
@@ -278,6 +280,27 @@ describe("sandbox states", () => {
     el.row = row("stopped");
     await el.start();
     expect(ipc.starts).toBe(1);
+  });
+
+  it("a_pane_says_that_input_is_off_while_a_snapshot_is_taken", async () => {
+    const el = document.createElement("nsb-pane");
+    document.body.append(el);
+    el.pane = paneOf({ agent: "claude" });
+    el.row = row("snapshotting");
+    await el.updateComplete;
+    const head = () => el.shadowRoot!.querySelector(".loading .head")?.textContent?.trim();
+    // A clone is over in a moment: nothing flashes.
+    expect(head()).toBeUndefined();
+    await vi.waitFor(() => expect(head()).toBe("Taking a snapshot"));
+    expect(el.shadowRoot!.querySelector(".loading .msg")?.textContent).toMatch(/Input is off until then/);
+    expect((el.shadowRoot!.querySelector("nsb-terminal") as unknown as { paused: boolean }).paused).toBe(true);
+    // Text sent from the palette is not dropped silently.
+    el.sendText("hello");
+    expect(noticeStore.items[0]).toMatchObject({ title: "A snapshot of web is being taken" });
+    el.row = row("running");
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(head()).not.toBe("Taking a snapshot");
   });
 
   it("counts_and_the_running_filter_agree", () => {

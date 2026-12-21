@@ -684,7 +684,7 @@ export class NsbWsDrawer extends LitElement {
     const row = this.row;
     if (!row) return null;
     // What it is doing instead of an uptime.
-    if (row.state === "paused" || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
+    if (row.state === "paused" || row.state === "snapshotting" || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
     if (row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
     return `up ${duration((this.now || Date.now()) - row.started_at_ms)}`;
   }
