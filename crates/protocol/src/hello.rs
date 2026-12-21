@@ -53,6 +53,10 @@ pub enum Capability {
     /// the netfilter/bridge/NAT stack. Clients gate `docker.network: bridge`
     /// on this capability; without it they must use `host`.
     DockerBridge,
+    /// Host-side activity monitoring: the runtime honours the spec's `monitor`
+    /// block (including `monitor.require`, refusing a sandbox whose required
+    /// sources are unavailable) and the host policy floor. Protocol 1.1.0.
+    ActivityHost,
     /// A capability this protocol version does not know (sent by a newer
     /// helper). Deserialization maps any unrecognized string here so older
     /// clients still complete the handshake. Never advertised, not in
@@ -84,6 +88,7 @@ impl Capability {
             Capability::ExecPty,
             Capability::Docker,
             Capability::DockerBridge,
+            Capability::ActivityHost,
         ]
     }
 
@@ -108,6 +113,7 @@ impl Capability {
             Capability::ExecPty => "exec_pty",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
+            Capability::ActivityHost => "activity_host",
             Capability::Unknown => "unknown",
         }
     }
@@ -184,14 +190,14 @@ impl HelloResponse {
 
 /// The capabilities a helper advertises for a `negotiated` protocol version.
 ///
-/// Below 1.1.0 ([`PROTOCOL_VERSION_MAX`]) the `docker` / `docker_bridge` values
-/// are dropped: a 1.0.0 consumer parses `Capability` strictly and would fail
-/// the handshake on them. `Unknown` is never advertised.
+/// Below 1.1.0 ([`PROTOCOL_VERSION_MAX`]) the `docker`, `docker_bridge` and
+/// `activity_host` values are dropped: a 1.0.0 consumer parses `Capability`
+/// strictly and would fail the handshake on them. `Unknown` is never advertised.
 pub fn capabilities_for(negotiated: &str, caps: Vec<Capability>) -> Vec<Capability> {
     let docker_ok = cmp_version(negotiated, PROTOCOL_VERSION_MAX) != std::cmp::Ordering::Less;
     caps.into_iter()
         .filter(|c| match c {
-            Capability::Docker | Capability::DockerBridge => docker_ok,
+            Capability::Docker | Capability::DockerBridge | Capability::ActivityHost => docker_ok,
             Capability::Unknown => false,
             _ => true,
         })
@@ -338,6 +344,23 @@ mod tests {
     fn capability_docker_bridge_as_str() {
         assert_eq!(Capability::DockerBridge.as_str(), "docker_bridge");
         assert!(Capability::all().contains(&Capability::DockerBridge));
+    }
+
+    #[test]
+    fn activity_host_is_1_1_only_and_round_trips() {
+        let caps = vec![Capability::Lifecycle, Capability::ActivityHost];
+        assert_eq!(
+            capabilities_for("1.0.0", caps.clone()),
+            vec![Capability::Lifecycle]
+        );
+        assert_eq!(capabilities_for("1.1.0", caps.clone()), caps);
+        let json = serde_json::to_string(&Capability::ActivityHost).unwrap();
+        assert_eq!(json, "\"activity_host\"");
+        assert_eq!(
+            serde_json::from_str::<Capability>(&json).unwrap(),
+            Capability::ActivityHost
+        );
+        assert!(Capability::all().contains(&Capability::ActivityHost));
     }
 
     #[test]

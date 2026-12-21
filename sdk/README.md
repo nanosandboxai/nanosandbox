@@ -8,7 +8,8 @@ it speaks NDJSON on a Unix stream socket to the `nanosb-runtime` helper, which
 owns the microVM (boot, exec, fs, logs, metrics, volumes, secrets, snapshots,
 pause/resume). No SDK hosts a VM itself, and none depends on a native addon or
 the retired C ABI — so all eight share one wire contract and one test corpus.
-The Docker-in-VM capabilities `docker` / `docker_bridge` belong to the additive
+The Docker-in-VM capabilities `docker` / `docker_bridge` and the activity-monitoring
+capability `activity_host` belong to the additive
 revision `1.1.0`: the helper advertises them only to a client whose `hello`
 offers `protocol_max` >= `1.1.0`. The Rust SDK (via `nanosb-client`) does; the
 other SDKs currently offer `1.0.0`, so they never see these capabilities

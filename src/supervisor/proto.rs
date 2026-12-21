@@ -104,6 +104,7 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
     caps.extend(docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
     ));
+    caps.push(Capability::ActivityHost);
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);

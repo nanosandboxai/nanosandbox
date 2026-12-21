@@ -111,6 +111,7 @@ fn capabilities() -> Vec<Capability> {
     caps.extend(nanosb_cli::supervisor::proto::docker_capabilities(
         runtime::firmware::docker_netfilter_supported(),
     ));
+    caps.push(Capability::ActivityHost);
     caps
 }
 
