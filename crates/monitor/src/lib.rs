@@ -29,6 +29,7 @@ pub mod reader;
 pub mod recorder;
 pub mod redact;
 pub mod scan;
+pub mod seed;
 pub mod writer;
 
 pub use detect::{detect, max_severity, Finding, Severity};
@@ -49,6 +50,7 @@ pub use redact::{
     REDACT_LOOKAHEAD,
 };
 pub use scan::{scan_dir, ScanHit};
+pub use seed::{seed_from_dir, SeedStats};
 pub use writer::{
     is_critical, segment_file_name, ActivityWriter, WriterOptions, ACTIVE_FILE, CRITICAL_FILE,
     CRITICAL_MAX_BYTES, DEFAULT_MAX_TOTAL_BYTES, DEFAULT_SEGMENT_BYTES, GENESIS_PREV, HEAD_FILE,

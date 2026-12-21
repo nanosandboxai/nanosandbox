@@ -347,7 +347,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Redacts every persisted copy of workload output, monitored or not.
     let log_redactor = match &capture {
         Some(c) => c.redactor(),
-        None => activity::seeded_redactor(&config),
+        None => activity::seeded_redactor(&sandbox_dir, &config),
     };
 
     let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);

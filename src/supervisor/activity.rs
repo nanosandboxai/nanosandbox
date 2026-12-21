@@ -129,10 +129,7 @@ impl Capture {
             Some(p) => p.require_union(&spec_require),
             None => spec_require,
         };
-        let redactor = Arc::new(Redactor::with_random_key());
-        for (name, value) in &config.env {
-            redactor.add_env(name, value);
-        }
+        let redactor = seeded_redactor(sandbox_dir, config);
         redactor
             .set_extra_patterns(PatternScope::SpecPty, &monitor.redact_extra_patterns)
             .map_err(|e| anyhow::anyhow!("monitor.redact.extra_patterns: {e:?}"))?;
@@ -290,12 +287,16 @@ fn resolvers(config: &SandboxConfig) -> Vec<Ipv4Addr> {
     dns.filter_map(|d| d.to_string().parse().ok()).collect()
 }
 
-/// A redactor knowing this sandbox's secrets, for when monitoring is off: the
-/// raw logs are redacted either way (design §8.9).
-pub fn seeded_redactor(config: &SandboxConfig) -> Arc<Redactor> {
+/// A redactor that knows this sandbox's secrets: its environment, and the
+/// values staged for it in files (agent config, agent login state). Used for
+/// the activity log and the raw logs alike, monitored or not (design §8.9).
+pub fn seeded_redactor(sandbox_dir: &Path, config: &SandboxConfig) -> Arc<Redactor> {
     let r = Arc::new(Redactor::with_random_key());
     for (name, value) in &config.env {
         r.add_env(name, value);
+    }
+    for sub in ["config", "state"] {
+        nanosb_monitor::seed_from_dir(&r, &sandbox_dir.join(sub));
     }
     r
 }
@@ -619,6 +620,30 @@ mod tests {
         let p = policy(d.path(), "enabeld: true\n");
         let config = SandboxConfig::builder().name("t").image("i").build();
         assert!(Capture::start_with_policy(d.path(), &config, &p).is_err());
+    }
+
+    #[test]
+    fn secrets_in_staged_agent_state_are_redacted() {
+        let d = tempfile::tempdir().unwrap();
+        let state = d.path().join("state/.config/opencode");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("auth.json"),
+            r#"{"openrouter":{"type":"api","key":"or-KKKK0000LLLL1111"}}"#,
+        )
+        .unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+            .unwrap()
+            .unwrap();
+        let tap = c.console().unwrap();
+        tap.push(0, b"using key or-KKKK0000LLLL1111 now\n");
+        drop(tap);
+        c.finish(0);
+        let log = std::fs::read_to_string(d.path().join("activity/pty-console.log")).unwrap();
+        assert!(!log.contains("or-KKKK0000LLLL1111"), "{log}");
+        assert!(log.contains("[REDACTED:"), "{log}");
     }
 
     #[test]

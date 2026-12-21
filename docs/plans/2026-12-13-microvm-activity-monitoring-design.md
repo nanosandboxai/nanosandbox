@@ -548,6 +548,15 @@ supervisor memory. The same secret gets the same tag (so detection can tell
 "the same token was sent to two hosts") but cannot be reversed or compared
 across sandboxes.
 
+> **Seeding status (2026-12-21):** known secrets are seeded from the sandbox
+> environment and from files staged for it under `config/` and `state/`
+> (agent config and login state, e.g. OAuth tokens and API keys):
+> `crates/monitor/src/seed.rs`. Only values under sensitive-looking names are
+> taken; symlinks are not followed; depth, file count and file size are
+> bounded. Seeding runs at every supervisor start, so a restart re-seeds.
+> Secrets passed only in exec requests are not seeded yet (that needs the exec
+> proxy).
+
 ### 8.4 Streaming correctness
 
 Terminal output arrives in arbitrary chunks and is full of control sequences.
