@@ -5,6 +5,9 @@ use std::cell::RefCell;
 use std::path::Path;
 
 use super::*;
+use crate::acting::{tests::App, ShownKiller};
+use crate::agents::SandboxKiller;
+use crate::dto::SandboxRowState;
 use crate::store::NewPane;
 
 fn stores(dir: &Path) -> ProjectStores {
@@ -246,9 +249,12 @@ fn destroy_kills_created_panes_and_reports_each() {
     };
     let mut removed = Vec::new();
     // `attached` is passed too (e.g. a forged action): it must be kept.
-    let out = destroy_with(&ws, &[with_clone, plain, attached, 99], &killer, |id| {
-        removed.push(id)
-    });
+    let out = destroy_with(
+        &ws,
+        &[with_clone, plain, attached, 99],
+        |id| ws.kill_pane(id, &killer),
+        |id| removed.push(id),
+    );
     assert_eq!(*killer.killed.borrow(), vec!["sb-clone", "sb-plain"]);
     assert_eq!(removed, vec![with_clone]);
     assert!(!clone.exists(), "the clone was torn down");
@@ -284,4 +290,53 @@ fn created_flag_survives_a_relaunch() {
     let old: crate::persist::PersistedPane =
         serde_json::from_str(r#"{"id":1,"sandbox":"s"}"#).unwrap();
     assert!(!old.created);
+}
+
+/// A kill that checks what the row says while it runs.
+struct Watched<'a>(&'a App, Result<(), ApiError>);
+
+impl SandboxKiller for Watched<'_> {
+    fn kill(&self, _: &str) -> Result<(), ApiError> {
+        assert_eq!(self.0.shown(), Some(SandboxRowState::Stopping));
+        assert_eq!(self.0.marked(), 0);
+        self.1.clone()
+    }
+}
+
+/// `/destroy` as the app runs it, on a running and on a stopped sandbox:
+/// both lose their pane and clone, the row says Stopping meanwhile (nothing
+/// may start it while its work is saved), and the stop is recorded as soon
+/// as the kill was taken, with the clone still there.
+#[test]
+fn destroy_takes_a_running_and_a_stopped_sandbox() {
+    for state in [SandboxRowState::Running, SandboxRowState::Stopped] {
+        let (_tmp, ws, [id, _, _], clone) = destroy_fixture();
+        let app = App::named("sb-clone", state);
+        let saved_later = clone.clone();
+        app.on_mark(move || assert!(saved_later.exists(), "recorded after the save"));
+        let killer = Watched(&app, Ok(()));
+        let shown = ShownKiller {
+            host: &app,
+            killer: &killer,
+        };
+        let out = destroy_with(&ws, &[id], |id| shown.kill_pane(&ws, id), |_| {});
+        let CommandOutcome::Table { title, .. } = out else {
+            panic!("table")
+        };
+        assert_eq!(title, "Destroyed 1 agent(s)", "{state:?}");
+        assert!(!ws.has_pane(id) && !clone.exists(), "{state:?}");
+        assert_eq!(app.marked(), 1);
+    }
+    // Refused: everything stays, nothing is recorded.
+    let (_tmp, ws, [id, _, _], clone) = destroy_fixture();
+    let app = App::named("sb-clone", SandboxRowState::Running);
+    let killer = Watched(&app, Err(ApiError::internal("no")));
+    let shown = ShownKiller {
+        host: &app,
+        killer: &killer,
+    };
+    destroy_with(&ws, &[id], |id| shown.kill_pane(&ws, id), |_| {});
+    assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
+    assert_eq!(app.shown(), Some(SandboxRowState::Running));
+    assert_eq!(app.marked(), 0);
 }

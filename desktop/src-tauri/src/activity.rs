@@ -7,7 +7,7 @@
 //! The runtime's `stop` / `kill` only ask the supervisor: they answer while
 //! the sandbox still runs, and `list` says `running` until it has stopped.
 //! So an action is recorded here before it is sent ([`Activities::begin`],
-//! from [`crate::commands::sandboxes::with_activity`]) and its row shows
+//! from [`crate::acting::with_activity`]) and its row shows
 //! what is under way until the runtime's list says it happened:
 //!
 //! | Action | Shown | Until |

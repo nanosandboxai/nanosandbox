@@ -2647,7 +2647,7 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
             &name,
             ws.has_clone(id),
             crate::activity::Activity::Stop,
-            || ws.kill_pane(id, &killer),
+            |taken| ws.kill_pane(id, &taken.killer(&killer)),
         )?;
         others.retain(|(pane, _)| *pane != id);
         super::sandboxes::settle_in_background(&app, &sandbox, others);

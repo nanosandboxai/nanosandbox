@@ -6,7 +6,7 @@ use nanosb_client::SandboxClient;
 use nanosb_host::supervisor::client::SupervisorClient;
 use tauri::{AppHandle, Manager, State};
 
-use crate::acting::{with_activity, with_stop};
+use crate::acting::{with_activity, with_stop, StopTaken, TellingOps};
 use crate::activity::Activity;
 use crate::dto::{
     LastRun, PruneFailure, PruneReport, SandboxAction, SandboxDetails, SandboxRow, SandboxRowState,
@@ -134,6 +134,10 @@ impl crate::acting::Host for AppHandle {
         SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(name))
             .read_state()
             .and_then(|s| crate::watchers::parse_started_at_ms(&s.started_at))
+    }
+
+    fn mark_stop(&self, name: &str) {
+        crate::stopped::mark_requested(&nanosb_host::supervisor::sandboxes_root().join(name));
     }
 }
 
@@ -362,13 +366,13 @@ pub(crate) fn run_action(
         // The panes show Stopping, then Stopped once it has (not the
         // session's end as a failure).
         SandboxAction::Stop => {
-            let ((), panes) = requested_stop(app, name, false, Activity::Stop, || {
+            let ((), panes) = requested_stop(app, name, false, Activity::Stop, |_| {
                 stop_or_force(sb.stop(false))
             })?;
             settle_in_background(app, name, panes);
         }
         SandboxAction::Kill => {
-            let ((), panes) = requested_stop(app, name, false, Activity::Stop, || {
+            let ((), panes) = requested_stop(app, name, false, Activity::Stop, |_| {
                 stop_or_force(sb.kill())
             })?;
             settle_in_background(app, name, panes);
@@ -464,13 +468,15 @@ pub(crate) fn run_action(
 /// when the sandbox did stop). While it runs the panes' steps follow it
 /// ([`watch_stop_steps`]; `saves`: the request saves a project clone once
 /// the sandbox stopped: Kill, Remove, Recreate). `what` is recorded on the
-/// sandbox's row ([`with_activity`]): refused there, no pane changes.
+/// sandbox's row ([`with_activity`]): refused there, no pane changes. A
+/// `stop` that goes on after the sandbox took it (its work is saved) says
+/// so with the [`StopTaken`] it gets; any other is recorded when it returns.
 pub(crate) fn requested_stop<T>(
     app: &AppHandle,
     name: &str,
     saves: bool,
     what: Activity,
-    stop: impl FnOnce() -> Result<T, ApiError>,
+    stop: impl FnOnce(&StopTaken<'_, AppHandle>) -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
     let root = nanosb_host::supervisor::sandboxes_root();
@@ -479,7 +485,8 @@ pub(crate) fn requested_stop<T>(
     let settle_later = |panes| settle_in_background(app, name, panes);
     // Recorded in the sandbox once sent, so its exit reads as a plain stop
     // even after a relaunch (crate::stopped::stopped_status).
-    let record = || crate::stopped::mark_requested(&root.join(name));
+    let taken = StopTaken::new(app, name);
+    let record = || taken.record();
     let hooks = crate::stopped::StopHooks {
         changed: &changed,
         session_open: &session_open,
@@ -488,7 +495,7 @@ pub(crate) fn requested_stop<T>(
     };
     let stop = || {
         watch_stop_steps(app, name, saves);
-        stop()
+        stop(&taken)
     };
     with_stop(app, name, what, saves, || {
         crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
@@ -676,49 +683,6 @@ pub(crate) fn settle_in_background(
     }
 }
 
-/// A killer whose kills show on the sandboxes' rows (`/destroy`).
-pub(crate) struct ShownKiller<'a> {
-    pub app: &'a AppHandle,
-    pub killer: &'a dyn crate::agents::SandboxKiller,
-}
-
-impl crate::agents::SandboxKiller for ShownKiller<'_> {
-    fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
-        with_activity(self.app, sandbox, Activity::Stop, || {
-            self.killer.kill(sandbox)
-        })
-    }
-}
-
-/// The remove's runtime calls, telling the row once the stop was taken:
-/// from then on its state follows the sandbox, however the remove ends.
-struct TellingOps<'a> {
-    ops: &'a crate::remove::ProtocolOps<'a>,
-    app: &'a AppHandle,
-}
-
-impl crate::remove::RemoveOps for TellingOps<'_> {
-    fn state(&self, name: &str) -> Result<SandboxRowState, ApiError> {
-        self.ops.state(name)
-    }
-    fn stop(&self, name: &str) -> Result<(), ApiError> {
-        self.ops.stop(name)?;
-        self.app.state::<Watchers>().stop_sent(name);
-        // A relaunch meanwhile goes on showing it.
-        crate::stopped::mark_requested(&nanosb_host::supervisor::sandboxes_root().join(name));
-        Ok(())
-    }
-    fn wait_stopped(&self, name: &str, timeout: std::time::Duration) -> Result<(), ApiError> {
-        self.ops.wait_stopped(name, timeout)?;
-        // Removing from now on.
-        self.app.state::<Watchers>().nudge();
-        Ok(())
-    }
-    fn remove(&self, name: &str) -> Result<(), ApiError> {
-        self.ops.remove(name)
-    }
-}
-
 /// Stop `name` (unless stopped) and wait for it, save its project work (a
 /// pane's clone, or the clones its saved config names: auto-commit, fetch
 /// back, remove), then remove it; close its panes and forget its env. On a
@@ -774,8 +738,8 @@ pub(crate) fn remove_sandbox(
         forced: std::cell::Cell::new(false),
     };
     // Its panes show Stopping meanwhile (they go once it is removed).
-    let telling = TellingOps { ops: &ops, app };
-    let removed = requested_stop(app, name, saves, Activity::Remove, || {
+    let removed = requested_stop(app, name, saves, Activity::Remove, |taken| {
+        let telling = TellingOps { ops: &ops, taken };
         stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
     if ops.forced.get() {

@@ -47,8 +47,9 @@ pub struct StopHooks<'a> {
     /// [`settle`] them.
     pub settle_later: &'a dyn Fn(Vec<(u32, PaneStatus)>),
     /// Record in the sandbox that the app asked for its stop
-    /// ([`mark_requested`]): called once the request was sent, or when it
-    /// failed but the sandbox stopped anyway.
+    /// ([`mark_requested`]), unless `stop` already did when the sandbox took
+    /// it ([`crate::acting::StopTaken`]): called once the request was sent,
+    /// or when it failed but the sandbox stopped anyway.
     pub record: &'a dyn Fn(),
 }
 

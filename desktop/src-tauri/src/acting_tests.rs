@@ -11,13 +11,18 @@ use crate::dto::{SandboxRow, SandboxRowState as S};
 use crate::error::ApiErrorCode;
 
 #[derive(Clone)]
-struct App(Rc<Inner>);
+pub(crate) struct App(Rc<Inner>);
 
 struct Inner {
+    name: String,
     watchers: Watchers,
     /// Every row state, or "gone", the frontend was sent.
     sent: RefCell<Vec<String>>,
     alive: Cell<bool>,
+    /// The stops recorded in the sandbox.
+    marked: Cell<u32>,
+    /// Runs when one is.
+    on_mark: RefCell<Box<dyn Fn()>>,
 }
 
 impl Host for App {
@@ -34,6 +39,11 @@ impl Host for App {
     }
     fn run(&self, _: &str) -> Option<u64> {
         Some(1)
+    }
+    fn mark_stop(&self, name: &str) {
+        assert_eq!(name, self.0.name);
+        self.0.marked.set(self.0.marked.get() + 1);
+        (self.0.on_mark.borrow())();
     }
 }
 
@@ -56,19 +66,36 @@ fn row(state: S) -> SandboxRow {
 
 impl App {
     fn new(state: S) -> Self {
+        Self::named("web", state)
+    }
+    pub(crate) fn named(name: &str, state: S) -> Self {
         let app = App(Rc::new(Inner {
+            name: name.to_string(),
             watchers: Watchers::default(),
             sent: RefCell::default(),
             alive: Cell::new(!matches!(state, S::Stopped | S::Error)),
+            marked: Cell::new(0),
+            on_mark: RefCell::new(Box::new(|| {})),
         }));
-        app.0.watchers.set_baseline(vec![row(state)], 0);
+        let row = SandboxRow {
+            name: name.to_string(),
+            ..row(state)
+        };
+        app.0.watchers.set_baseline(vec![row], 0);
         app
     }
-    fn shown(&self) -> Option<S> {
-        self.0.watchers.shown("web").map(|r| r.state)
+    pub(crate) fn shown(&self) -> Option<S> {
+        self.0.watchers.shown(&self.0.name).map(|r| r.state)
     }
     fn sent(&self) -> Vec<String> {
         self.0.sent.borrow().clone()
+    }
+    /// How many stops were recorded in the sandbox.
+    pub(crate) fn marked(&self) -> u32 {
+        self.0.marked.get()
+    }
+    pub(crate) fn on_mark(&self, f: impl Fn() + 'static) {
+        *self.0.on_mark.borrow_mut() = Box::new(f);
     }
     fn list(&self, rows: Vec<SandboxRow>) {
         let w = &self.0.watchers;
@@ -257,4 +284,80 @@ fn recreating_holds_the_row_until_it_ends() {
     drop(acting);
     assert_eq!(app.shown(), Some(S::Stopped));
     assert_eq!(app.sent(), ["Stopping", "Restarting", "Stopped"]);
+}
+
+/// The runtime of a Remove: `stop` and `wait_stopped` answer as told.
+struct FakeRemove {
+    app: App,
+    stop: Result<(), ApiError>,
+    wait: Result<(), ApiError>,
+}
+
+impl crate::remove::RemoveOps for FakeRemove {
+    fn state(&self, _: &str) -> Result<S, ApiError> {
+        Ok(if self.app.0.alive.get() {
+            S::Running
+        } else {
+            S::Stopped
+        })
+    }
+    fn stop(&self, _: &str) -> Result<(), ApiError> {
+        assert_eq!(self.app.marked(), 0, "recorded before it was taken");
+        self.stop.clone()
+    }
+    fn wait_stopped(&self, _: &str, _: std::time::Duration) -> Result<(), ApiError> {
+        assert_eq!(self.app.marked(), 1, "recorded once taken");
+        self.wait.clone()?;
+        self.app.0.alive.set(false);
+        Ok(())
+    }
+    fn remove(&self, _: &str) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+/// A Remove through the ops the app gives it: a stop the sandbox took is
+/// recorded then, once, and its row goes on saying Stopping however the
+/// remove ends; a refused one records nothing and the real state is back.
+#[test]
+fn a_remove_tells_the_row_and_the_sandbox_once_its_stop_is_taken() {
+    let remove = |stop, wait| {
+        let app = App::new(S::Running);
+        let ops = FakeRemove {
+            app: app.clone(),
+            stop,
+            wait,
+        };
+        let taken = StopTaken::new(&app, "web");
+        let r = with_stop(&app, "web", Activity::Remove, true, || {
+            let telling = TellingOps {
+                ops: &ops,
+                taken: &taken,
+            };
+            let mut save = || {
+                app.list(vec![row(S::Stopped)]);
+                assert_eq!(app.shown(), Some(S::Removing));
+                Ok(())
+            };
+            crate::remove::stop_and_remove(&telling, "web", crate::remove::STOP_WAIT, &mut save)
+        });
+        if r.is_ok() {
+            // What `requested_stop` does with any stop that returned.
+            taken.record();
+        }
+        (r.is_ok(), app)
+    };
+    let (ok, app) = remove(Ok(()), Ok(()));
+    assert!(ok);
+    assert_eq!((app.shown(), app.marked()), (None, 1));
+    assert_eq!(app.sent(), ["Stopping", "Removing", "gone"]);
+
+    let (ok, app) = remove(Ok(()), Err(busy()));
+    assert!(!ok);
+    app.list(vec![row(S::Running)]);
+    assert_eq!((app.shown(), app.marked()), (Some(S::Stopping), 1));
+
+    let (ok, app) = remove(Err(busy()), Ok(()));
+    assert!(!ok);
+    assert_eq!((app.shown(), app.marked()), (Some(S::Running), 0));
 }

@@ -17,7 +17,7 @@ use sandbox::ProjectRegistry;
 use tauri::{AppHandle, Manager};
 
 use super::workspace::{emit, message, pane_label, CommandOutcome, ConfirmAction, Plan, Workspace};
-use crate::agents::{ProtocolKiller, SandboxKiller, Teardown};
+use crate::agents::{ProtocolKiller, Teardown};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::{desktop_dir, Persister, RECENT_FILE};
 
@@ -303,12 +303,12 @@ pub fn ask_destroy(ws: &Workspace) -> CommandOutcome {
 }
 
 /// Run a confirmed `/destroy` on `ids`: each pane still present and created
-/// by the desktop is killed and torn down (`on_removed` runs for each one
+/// by the desktop is killed and torn down by `kill` (`on_removed` runs for each one
 /// removed); every pane gets a result row, failures included.
 pub fn destroy_with(
     ws: &Workspace,
     ids: &[u32],
-    killer: &dyn SandboxKiller,
+    kill: impl Fn(u32) -> Result<(String, Teardown), ApiError>,
     mut on_removed: impl FnMut(u32),
 ) -> CommandOutcome {
     let mut rows = Vec::new();
@@ -327,7 +327,7 @@ pub fn destroy_with(
             rows.push(vec![label, sandbox, "kept: not created here".into()]);
             continue;
         }
-        let result = match ws.kill_pane(id, killer) {
+        let result = match kill(id) {
             Ok((_, teardown)) => {
                 on_removed(id);
                 if matches!(teardown, Teardown::Failed { .. }) {
@@ -365,13 +365,18 @@ pub fn destroy(app: &AppHandle, ids: &[u32]) -> Result<CommandOutcome, ApiError>
     let ptys = app.state::<super::pty::PtyPanes>();
     // Like `/kill`, `/destroy` only stops: the sandboxes' records stay
     // (Remove and `/gc` forget them).
-    let killer = super::sandboxes::ShownKiller {
-        app,
+    let killer = crate::acting::ShownKiller {
+        host: app,
         killer: &killer,
     };
-    let out = destroy_with(&ws, ids, &killer, |id| {
-        ptys.close(id);
-    });
+    let out = destroy_with(
+        &ws,
+        ids,
+        |id| killer.kill_pane(&ws, id),
+        |id| {
+            ptys.close(id);
+        },
+    );
     emit(app);
     app.state::<crate::watchers::Watchers>().nudge();
     Ok(out)

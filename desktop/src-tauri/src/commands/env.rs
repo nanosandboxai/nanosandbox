@@ -485,10 +485,13 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     match &pane {
         Some(p) => {
             // The pane shows Stopping until it is created again.
-            let ((_, notes), _) =
-                super::sandboxes::requested_stop(app, sandbox, ws.has_clone(p.id), stop, || {
-                    ws.stop_for_recreate(p.id, &killer)
-                })?;
+            let ((_, notes), _) = super::sandboxes::requested_stop(
+                app,
+                sandbox,
+                ws.has_clone(p.id),
+                stop,
+                |taken| ws.stop_for_recreate(p.id, &taken.killer(&killer)),
+            )?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
                 super::app::notify(app, notice);
             }
@@ -496,8 +499,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         }
         // No project (`check_recreate`): there is no clone to tear down.
         None => {
-            super::sandboxes::requested_stop(app, sandbox, false, stop, || {
-                match killer.kill(sandbox) {
+            super::sandboxes::requested_stop(app, sandbox, false, stop, |taken| {
+                match taken.killer(&killer).kill(sandbox) {
                     Err(e) if e.code != ApiErrorCode::NotFound => Err(e),
                     _ => Ok(()),
                 }
