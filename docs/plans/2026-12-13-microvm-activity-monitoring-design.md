@@ -151,7 +151,12 @@ can depend on the schema without the supervisor.
 > reported as `sensor.lost{source: exec}`; forwarding continues. The latency
 > gate is measured by `exec_proxy::tests::latency_gate` (release build):
 > on macOS arm64 the proxy adds 13.5 µs at p99 (direct 10.4 µs, proxied
-> 24.0 µs; gate 100 µs). The throughput gate (≤ 3 % loss) is not measured yet.
+> 24.0 µs; gate 100 µs). Throughput gate (≤ 3 % loss), measured on Linux/KVM
+> x86_64 in CI (`runtime/scripts/ci/monitoring/exec-throughput.sh`, run
+> 50800903703, debug build): 256 MiB of exec output, 7 interleaved runs,
+> unmonitored 91.3 MB/s vs monitored 101.9 MB/s median, so no measurable
+> loss (the vsock path is the bottleneck; runner noise is about ±10 %), with
+> every byte recorded and no decoder loss.
 
 Because clients reach `exec.sock` directly today, the tap needs a new choke
 point. **The supervisor becomes the owner of `exec.sock`**: libkrun's listener
@@ -737,6 +742,13 @@ profile from chosen runs; afterwards anything outside it raises a low-severity
   events, io_uring and 32-bit syscalls, user namespaces, direct-IP and foreign
   DNS, secret read then upload, fake private-key banner, secret in a window
   title, `sandbox.yml` trying to weaken monitoring.
+  `runtime/scripts/ci/monitoring/evasion-e2e.sh` runs on Linux/KVM in CI
+  the attempts whose sensors exist: direct IP, foreign DNS, credential read
+  then upload (each must be found offline and live), fake private-key
+  banner and window-title token (must be redacted), and `--no-monitor` under
+  a host policy (must be refused). Still **OPEN**: relay kill, io_uring,
+  32-bit syscalls and user namespaces (need the kernel sensor, plan 5), and
+  event floods.
 
 ## 10. User-facing surface
 
