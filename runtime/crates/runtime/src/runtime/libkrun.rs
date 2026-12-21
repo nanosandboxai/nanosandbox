@@ -175,6 +175,21 @@ struct DiskMode {
 
 /// The guest path of the boot env file in disk mode (in the boot dir).
 const DISK_ENV_FILE: &str = "/.nanosb/env";
+
+/// Guest kernel hardening (activity-monitoring design §6.6.6): shrink what a
+/// non-root workload can reach in the kernel, since a kernel bug would make
+/// it guest root. libkrun puts boot variables on the kernel command line,
+/// and the kernel (5.8+) applies `sysctl.*` parameters itself at boot, before
+/// init or the workload runs; dotted parameters are not passed on to init's
+/// environment. Set in every boot path, monitoring on or off.
+pub const GUEST_SYSCTLS: &[&str] = &[
+    "sysctl.kernel.unprivileged_bpf_disabled=1",
+    "sysctl.kernel.perf_event_paranoid=3",
+    "sysctl.vm.unprivileged_userfaultfd=0",
+    "sysctl.kernel.dmesg_restrict=1",
+    "sysctl.kernel.kptr_restrict=2",
+    "sysctl.kernel.io_uring_disabled=2",
+];
 /// Where staged patch sources sit in the boot dir (read by `exec-agent boot`
 /// before it switches root).
 const DISK_STAGE_DIR: &str = "/.nanosb/stage";
@@ -1322,6 +1337,7 @@ impl LibkrunRuntime {
         if !env.contains_key("TERM") {
             env_vars.push("TERM=xterm-256color".to_string());
         }
+        env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
         // Build the exec command.
         // IMPORTANT: Do NOT include exec_path as argv[0]. libkrun stores exec_path
@@ -1556,6 +1572,7 @@ impl LibkrunRuntime {
 
         // Next-mode env vars for the patched init (see runtime/scripts/patches/README.md)
         env_vars.push("KRUN_NEXT_MODE=1".to_string());
+        env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
         // Resident exec agent: the guest init backgrounds this binary so it
         // serves the host vsock exec channel *alongside* the PID-1 workload.
@@ -3669,5 +3686,35 @@ mod tests {
         let (key, value) = docker_host_env(Some(&docker)).expect("docker host env pair");
         assert_eq!(key, "DOCKER_HOST");
         assert_eq!(value, "unix:///run/docker.sock");
+    }
+}
+
+#[cfg(test)]
+mod guest_sysctl_tests {
+    use super::{printable_cmdline, GUEST_SYSCTLS};
+
+    #[test]
+    fn hardening_sysctls_are_valid_kernel_parameters() {
+        let keys: Vec<&str> = GUEST_SYSCTLS
+            .iter()
+            .map(|s| s.split_once('=').unwrap().0)
+            .collect();
+        for want in [
+            "sysctl.kernel.unprivileged_bpf_disabled",
+            "sysctl.kernel.perf_event_paranoid",
+            "sysctl.vm.unprivileged_userfaultfd",
+            "sysctl.kernel.dmesg_restrict",
+            "sysctl.kernel.kptr_restrict",
+            "sysctl.kernel.io_uring_disabled",
+        ] {
+            assert!(keys.contains(&want), "{want}");
+        }
+        for s in GUEST_SYSCTLS {
+            // One space-free token that survives the cmdline filter as is.
+            assert_eq!(printable_cmdline(s), *s);
+            assert!(!s.contains(' '));
+        }
+        // Well inside the x86 2048-byte command line.
+        assert!(GUEST_SYSCTLS.iter().map(|s| s.len() + 1).sum::<usize>() < 256);
     }
 }

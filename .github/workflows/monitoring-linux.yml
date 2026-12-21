@@ -19,6 +19,7 @@ on:
     paths:
       - ".github/workflows/monitoring-linux.yml"
       - "runtime/scripts/ci/monitoring/**"
+      - "runtime/crates/runtime/src/runtime/libkrun.rs"
   workflow_dispatch:
 
 env:
@@ -159,6 +160,13 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Guest kernel hardening
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/hardening-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Evasion suite
         if: success() || failure()

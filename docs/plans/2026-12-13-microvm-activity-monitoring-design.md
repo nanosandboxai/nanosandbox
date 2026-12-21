@@ -338,6 +338,14 @@ re-verify on Linux/KVM).
    overlay also turns off `DEBUG_FS` and `DEVPORT`, and on aarch64 `COMPAT`
    (32-bit syscalls bypass 64-bit audit tables). Each is a pass criterion in
    spike B (nothing the supported agents or Docker need may break).
+   **Implemented (2026-12-21)** without an init change: the runtime passes
+   the sysctls as `sysctl.*` kernel parameters, which the kernel applies at
+   boot before init runs (`GUEST_SYSCTLS`, both boot paths), plus
+   `kernel.kptr_restrict=2` (spike B found kernel pointers exposed). Checked
+   on Linux/KVM by `runtime/scripts/ci/monitoring/hardening-e2e.sh` (values in
+   force, not in any environment, Node.js workload unaffected). The kernel
+   config trims (`DEBUG_FS`, `DEVPORT`, `COMPAT`, items 5) need the plan 5
+   overlay and are **OPEN**.
 
 ### 6.7 S5 — guest kernel sensor
 
