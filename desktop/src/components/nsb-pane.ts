@@ -10,7 +10,7 @@ import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart, sandboxAction } from "../ipc/client";
-import { busyReason } from "../sandboxes";
+import { blocked, busyReason } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
@@ -770,11 +770,13 @@ export class NsbPane extends LitElement {
   /**
    * Why nothing can be started, opened or recreated here now: the app stops
    * or removes the sandbox, or its row says it still does while the pane's
-   * own status has not caught up (or the other way round).
+   * own status has not caught up (or the other way round). A stopped pane
+   * whose sandbox starts or restarts again (from the table, the CLI) too.
    */
   private ending(): string | null {
     const row = this.row;
     if (row && (row.state === "stopping" || row.state === "removing")) return busyReason(row);
+    if (row && this.pane && isStopped(this.pane) && (row.state === "starting" || row.state === "restarting")) return blocked("restart", row);
     return this.pane?.status.kind === "Stopping" ? `${this.pane.sandbox} is stopping` : null;
   }
 
@@ -969,7 +971,7 @@ export class NsbPane extends LitElement {
     const paused = pane !== null && showsPaused(pane, this.row);
     // While the app stops or restarts it, until that takes too long. (A
     // stopped pane's Kill only closes it.)
-    const noKill = this.row?.overdue ? null : acting;
+    const noKill = this.row?.overdue || this.row?.state === "starting" ? null : acting;
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
       ${stopped && !settling
@@ -1060,8 +1062,10 @@ export class NsbPane extends LitElement {
    */
   private renderActions(pane: Pane) {
     const stateView = showsStateView(pane);
-    // The app still stops or removes it: nothing can be asked of it yet.
+    // The app still stops, removes or starts it: nothing can be asked of it yet.
     const off = this.ending();
+    // Close pane is a Kill: a starting sandbox takes it.
+    const noClose = this.row?.state === "starting" ? null : off;
     const failedCreate = createFailed(pane);
     const start = stateView && canStart(pane);
     const recreate = stateView && !failedCreate && this.recreateBlocked === null;
@@ -1087,7 +1091,7 @@ export class NsbPane extends LitElement {
       <nsb-button class="log" variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
         >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
       >
-      ${stateView ? html`<nsb-button variant="ghost" size="sm" ?disabled=${off !== null} title=${off ?? nothing} @click=${() => this.act("kill")}>Close pane</nsb-button>` : nothing}
+      ${stateView ? html`<nsb-button variant="ghost" size="sm" ?disabled=${noClose !== null} title=${noClose ?? nothing} @click=${() => this.act("kill")}>Close pane</nsb-button>` : nothing}
     </div>`;
   }
 

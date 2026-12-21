@@ -8,6 +8,7 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 
 const ipc = vi.hoisted(() => ({
   actions: [] as string[],
+  starts: 0,
   files: [] as string[],
   inputs: 0,
   opens: 0,
@@ -26,6 +27,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     sandboxStopAndRemove: async (name: string) => {
       ipc.actions.push(`${name}:remove`);
+    },
+    paneStart: async () => {
+      ipc.starts += 1;
     },
     sandboxesProjectWork: async () => [],
     sandboxesDrawerWidthGet: async () => 440,
@@ -97,6 +101,7 @@ const stateCell = (el: Element) => el.shadowRoot?.querySelector("tbody td:nth-ch
 
 beforeEach(() => {
   ipc.actions = [];
+  ipc.starts = 0;
   ipc.files = [];
   ipc.inputs = 0;
   ipc.opens = 0;
@@ -253,11 +258,26 @@ describe("sandbox states", () => {
     el.pane = paneOf({ status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } });
     await el.updateComplete;
     expect([menu(), foot()]).toEqual([["Copy output"], ["Show log"]]);
+    // It starts again (from the table or the CLI): no second Start; a Kill stops it.
+    el.row = row("starting");
+    await el.updateComplete;
+    expect([menu(), foot()]).toEqual([["Copy output", "Kill"], ["Show log", "Close pane"]]);
+    el.row = row("restarting");
+    await el.updateComplete;
+    expect([menu(), foot()]).toEqual([["Copy output"], ["Show log"]]);
     el.row = row("stopped");
     await el.updateComplete;
     expect(menu()).toContain("Start");
     expect(foot()).toEqual(expect.arrayContaining(["Start", "Close pane"]));
     expect(start).not.toHaveBeenCalled();
+    // Neither when asked for by another way (/start, the Sessions list).
+    el.row = row("starting");
+    await el.start();
+    await el.switchConversation(null);
+    expect(ipc.starts).toBe(0);
+    el.row = row("stopped");
+    await el.start();
+    expect(ipc.starts).toBe(1);
   });
 
   it("counts_and_the_running_filter_agree", () => {
