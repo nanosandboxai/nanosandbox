@@ -1584,7 +1584,14 @@ mod tests {
         let socket = dir.path().join("helper.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         assert!(socket.exists(), "stale socket file left behind");
-        let listener = bind_unless_served(&socket).unwrap();
+        // A child another test is starting holds a copy of the closed listener
+        // until it execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut listener = bind_unless_served(&socket).unwrap();
+        while listener.is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            listener = bind_unless_served(&socket).unwrap();
+        }
         assert!(listener.is_some(), "a stale file must be replaced");
         assert!(nanosb_platform::local::LocalStream::connect(&socket).is_ok());
     }
