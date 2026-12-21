@@ -214,6 +214,13 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/fs-e2e.sh "$PWD/target/debug/nanosb" spike-c-report.md
 
+      - name: Kernel sensor overhead
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/audit-overhead.sh "$PWD/target/debug/nanosb"
+
       - name: Guest kernel hardening
         if: success() || failure()
         run: |
