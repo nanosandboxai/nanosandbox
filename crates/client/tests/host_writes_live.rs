@@ -383,6 +383,109 @@ fn an_agent_edits_what_the_host_just_saved() {
     assert!(ok, "see the RESULT lines");
 }
 
+/// The host moves the file the guest knows out of the way, and another one takes
+/// its name: an editor that keeps a backup (`f` to `f~`, then a new `f`), two moves,
+/// or the whole folder replaced. The old file is still there, so the guest must not
+/// take it for the one of that name. Needs the fork's change, as above.
+#[test]
+#[ignore = "boots microVMs; needs the libkrun fork's fix/virtiofs-append"]
+fn a_file_the_host_moved_aside_is_not_the_one_of_its_name() {
+    let node = "const fs=require('fs');const f=process.argv[1];\
+                const t=fs.readFileSync(f,'utf8').replace('one','ONE');fs.writeFileSync(f,t)";
+    let py = "import sys;f=sys.argv[1];t=open(f).read().replace('one','ONE');open(f,'w').write(t)";
+    let edited = LONG.replace("one", "ONE");
+    let images = [
+        (
+            "node:22-alpine",
+            vec![
+                ("read", "cat @F".to_string(), LONG.to_string()),
+                ("size", "stat -c %s @F".into(), LONG.into()),
+                ("append", "echo x >> @F".into(), format!("{LONG}x\n")),
+                ("overwrite", "echo x > @F".into(), "x\n".into()),
+                ("sed-i", "sed -i s/one/ONE/ @F".into(), edited.clone()),
+                ("node", format!("node -e \"{node}\" @F"), edited.clone()),
+            ],
+        ),
+        (
+            "python:3.13-alpine",
+            vec![("python", format!("python3 -c \"{py}\" @F"), edited)],
+        ),
+    ];
+    let mut ok = true;
+    for (image, cases) in images {
+        let (_d, sb, p) = start_image("m", image);
+        for (name, script, want) in cases {
+            for how in ["backup", "moves", "folder"] {
+                for wait in [0, 900] {
+                    let good = rounds(&format!("{how}-{name}-{wait}ms"), |f| {
+                        let dir = p.join(format!("d-{f}"));
+                        std::fs::create_dir_all(&dir).unwrap();
+                        let file = dir.join("f");
+                        std::fs::write(&file, SHORT).unwrap();
+                        let guest = format!("/p/d-{f}/f");
+                        sh(&sb, &format!("cat {guest} && stat {guest}"));
+                        let aside = match how {
+                            "backup" => {
+                                std::fs::rename(&file, dir.join("f~")).unwrap();
+                                std::fs::write(&file, LONG).unwrap();
+                                dir.join("f~")
+                            }
+                            "moves" => {
+                                std::fs::write(dir.join("h"), LONG).unwrap();
+                                std::fs::rename(&file, dir.join("g")).unwrap();
+                                std::fs::rename(dir.join("h"), &file).unwrap();
+                                dir.join("g")
+                            }
+                            _ => {
+                                let old = p.join(format!("old-{f}"));
+                                std::fs::rename(&dir, &old).unwrap();
+                                std::fs::create_dir(&dir).unwrap();
+                                std::fs::write(&file, LONG).unwrap();
+                                old.join("f")
+                            }
+                        };
+                        std::thread::sleep(Duration::from_millis(wait));
+                        let said = sh(&sb, &script.replace("@F", &guest));
+                        let mut got = std::fs::read_to_string(&file).unwrap();
+                        if name == "read" {
+                            got = said;
+                        } else if name == "size" && said != format!("{}\n", LONG.len()) {
+                            got = format!("size {said}");
+                        }
+                        // What was moved aside is the user's backup.
+                        let old = std::fs::read_to_string(aside).unwrap();
+                        if old != SHORT {
+                            got += &format!(" and the old file is {old:?}");
+                        }
+                        (got, want.clone())
+                    });
+                    // `stat` opens nothing: it may still see the old file for up to 5 s.
+                    ok &= good || name == "size";
+                }
+            }
+        }
+        // In a folder that was replaced: what is only in the new one, and a listing.
+        ok &= rounds("folder-new-names", |f| {
+            let (dir, old) = (p.join(format!("n-{f}")), p.join(format!("o-{f}")));
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("a"), "").unwrap();
+            sh(&sb, &format!("ls /p/n-{f}; stat /p/n-{f}"));
+            std::fs::rename(&dir, &old).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("b"), "new\n").unwrap();
+            let got = sh(
+                &sb,
+                &format!("cd /p; cat n-{f}/b; ls n-{f}; echo x > n-{f}/c"),
+            );
+            let in_new = std::fs::read_to_string(dir.join("c")).unwrap_or("not there".into());
+            (got.replace(f, "F") + &in_new, "new\nb\nx\n".into())
+        });
+        sb.stop(true).unwrap();
+        sb.remove(true).unwrap();
+    }
+    assert!(ok, "see the RESULT lines");
+}
+
 /// What must go on working beside it: a file the guest deleted and still holds, a
 /// file with two names, a single-file mount, and opens while the host renames.
 #[test]
@@ -428,26 +531,72 @@ fn files_the_guest_holds_and_files_in_motion() {
         format!("{LONG}guest\n")
     );
 
-    // The host saves by rename every 10 ms while the guest opens all the time.
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    std::fs::write(p.join("hot"), LONG).unwrap();
-    let out = std::thread::scope(|s| {
-        s.spawn(|| {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::fs::write(p.join("hot.new"), LONG).unwrap();
-                std::fs::rename(p.join("hot.new"), p.join("hot")).unwrap();
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
-        let out = sh(
-            &sb,
-            "i=0; while [ $i -lt 5000 ]; do read x < /p/hot; [ \"$x\" = one ] || echo bad; \
-             i=$((i+1)); done 2>&1 | sort | uniq -c",
-        );
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        out
-    });
-    println!("RESULT 5000 opens while the host renames: {out:?}");
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
+}
+
+/// The host saves all the time, by rename, in place or with a backup, while the
+/// guest opens the file: no open may fail. (One that finds no name, between the two
+/// steps of a backup, is right.) Needs the fork's change, as above.
+#[test]
+#[ignore = "boots a microVM; needs the libkrun fork's fix/virtiofs-append"]
+fn no_open_fails_while_the_host_saves() {
+    let (_d, sb, p) = start("s");
+    let mut ok = true;
+    for (how, pause) in [
+        ("rename", 10),
+        ("rename", 0),
+        ("in-place", 10),
+        ("in-place", 0),
+        ("backup", 10),
+        ("backup", 0),
+    ] {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (hot, new) = (p.join("hot"), p.join("hot.new"));
+        std::fs::write(&hot, LONG).unwrap();
+        let out = std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut i = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    i += 1;
+                    let text = LONG.repeat(1 + i % 40);
+                    match how {
+                        "rename" => {
+                            std::fs::write(&new, &text).unwrap();
+                            std::fs::rename(&new, &hot).unwrap();
+                        }
+                        "in-place" => {
+                            // As a log: never empty.
+                            use std::io::Write;
+                            let mut f = std::fs::File::options().append(true).open(&hot).unwrap();
+                            f.write_all(b"more\n").unwrap();
+                        }
+                        _ => {
+                            std::fs::rename(&hot, p.join("hot~")).unwrap();
+                            std::fs::write(&new, &text).unwrap();
+                            std::fs::rename(&new, &hot).unwrap();
+                        }
+                    }
+                    if pause > 0 {
+                        std::thread::sleep(Duration::from_millis(pause));
+                    }
+                }
+            });
+            let out = sh(
+                &sb,
+                "i=0; while [ $i -lt 5000 ]; do read x < /p/hot; [ \"$x\" = one ] || echo bad; \
+                 i=$((i+1)); done 2>&1 | sort | uniq -c",
+            );
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            out
+        });
+        println!("RESULT 5000 opens, {how} every {pause} ms: {out:?}");
+        ok &= match how {
+            "backup" => !out.contains("tale file"),
+            _ => out.is_empty(),
+        };
+    }
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+    assert!(ok, "see the RESULT lines");
 }
