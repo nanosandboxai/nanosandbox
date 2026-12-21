@@ -484,8 +484,19 @@ pub fn give_file(file: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
     if st.st_uid != 0 || st.st_gid != 0 {
         return Ok(());
     }
+    set_owner(file, Some(uid), Some(gid))
+}
+
+/// Make an open entry `uid`'s and `gid`'s; what is `None` stays. Nothing is
+/// written when it has that owner.
+pub fn set_owner(entry: &OwnedFd, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+    let st = stat(entry)?;
+    let (uid, gid) = (uid.unwrap_or(st.st_uid), gid.unwrap_or(st.st_gid));
+    if (uid, gid) == (st.st_uid, st.st_gid) {
+        return Ok(());
+    }
     let flags = libc::AT_EMPTY_PATH;
-    check(unsafe { libc::fchownat(file.as_raw_fd(), c"".as_ptr(), uid, gid, flags) }).map(drop)
+    check(unsafe { libc::fchownat(entry.as_raw_fd(), c"".as_ptr(), uid, gid, flags) }).map(drop)
 }
 
 /// The entry `name` in `dir`, not following a link.

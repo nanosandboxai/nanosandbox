@@ -3577,6 +3577,18 @@ mod tests {
                 gid: None,
             },
         ];
+        // Only the Windows driver asks for a share's root to be given away.
+        let extra = [ExtraMount {
+            tag: "state".into(),
+            host_path: "/host/state".into(),
+            target: "/state".into(),
+            readonly: false,
+            give: true,
+        }];
+        let disk_root = disk_mounts_plan(&extra, &mounts);
+        assert_eq!(disk_root.as_array().unwrap().len(), 6);
+        assert!(!disk_root.to_string().contains("give_root"));
+
         let value = mounts_env_json(&mounts);
         let json = serde_json::to_string(&value).unwrap();
         let parsed: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();

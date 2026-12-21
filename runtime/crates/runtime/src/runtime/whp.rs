@@ -286,6 +286,10 @@ fn plan(
         // Every share: Windows has no POSIX owner for the host's files, so
         // the guest sees them as root's until they are given to the user.
         "give": matches!(kind, "virtiofs" | "file"),
+        // The share's root too, whoever owned it last: krun.dll (patch 0007)
+        // reports every file without a stored owner as the root's. Not the
+        // runtime's own folders, which the user can reach by path.
+        "give_root": kind == "virtiofs" && !readonly && !target.starts_with("/.nanosb/"),
         "options": m.map(|m| m.options.clone()).unwrap_or_default(),
     });
     if let Some(t) = tag {
@@ -1505,6 +1509,10 @@ mod tests {
             let share = e["kind"] == "virtiofs" || e["kind"] == "file";
             assert_eq!(e["give"], share, "{e}");
         }
+        // The root of a writable share: not the read-only one, the single
+        // file or the folder it is staged in, the tmpfs or the disk.
+        let roots: Vec<_> = p.iter().map(|e| e["give_root"] == true).collect();
+        assert_eq!(roots, [false, false, false, false, false, true]);
         assert_eq!(p[1]["kind"], "virtiofs");
         assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
         assert_eq!(p[2]["kind"], "file");

@@ -175,6 +175,8 @@ pub fn write_pids_cgroup(root: &str, max: u32) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub use linux::main;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::give_shares;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -586,37 +588,44 @@ mod linux {
     /// any write. The walk costs the boot at least one request per entry, and
     /// a second one for each entry given the first time.
     ///
+    /// With libkrun patch 0007 such a server reports files without a stored
+    /// owner as the share's root's, which `apply_one_mount` has given away
+    /// before (`give_root`). What is still 0:0 here was stored so: by a root
+    /// sandbox, a root session or Docker. Nobody else hands that over.
+    ///
     /// Entries still owned by root get the user as owner (a Windows server
-    /// keeps it as WSL metadata on the host file); entries with another owner
-    /// are left alone. Symlinks are not followed and the walk stays on each
-    /// share.
-    fn give_shares(shares: &[OwnedFd], u: &WorkloadUser) {
+    /// keeps it as WSL metadata on the host file), or the owner the spec names
+    /// for the mount; entries with another owner are left alone. Symlinks are
+    /// not followed and the walk stays on each share.
+    pub(crate) fn give_shares(shares: &[crate::Given], uid: u32, gid: u32) {
         for share in shares {
+            let uid = share.uid.unwrap_or(uid);
+            let gid = share.gid.unwrap_or(gid);
             // The `.` makes a folder of the link; a file has none.
-            let path = exec_agent::tree::proc_path(share);
+            let path = exec_agent::tree::proc_path(&share.mounted);
             let done = if path.is_dir() {
-                chown_tree(&path.join("."), u)
+                chown_tree(&path.join("."), uid, gid)
             } else {
-                exec_agent::tree::give_file(share, u.uid, u.gid)
+                exec_agent::tree::give_file(&share.mounted, uid, gid)
             };
             if let Err(e) = done {
-                diag(&format!("exec-agent: give a share to uid {}: {e}", u.uid));
+                diag(&format!("exec-agent: give a share to uid {uid}: {e}"));
             }
         }
     }
 
-    fn chown_root_owned(p: &std::path::Path, u: &WorkloadUser) -> io::Result<()> {
+    fn chown_root_owned(p: &std::path::Path, uid: u32, gid: u32) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let m = std::fs::symlink_metadata(p)?;
         if m.uid() == 0 && m.gid() == 0 && !m.file_type().is_symlink() {
-            std::os::unix::fs::lchown(p, Some(u.uid), Some(u.gid))?;
+            std::os::unix::fs::lchown(p, Some(uid), Some(gid))?;
         }
         Ok(())
     }
 
     /// An entry that fails (the host changed or refused it) does not keep the
     /// rest from the user; the first failure is reported at the end.
-    fn chown_tree(root: &Path, u: &WorkloadUser) -> io::Result<()> {
+    fn chown_tree(root: &Path, uid: u32, gid: u32) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
         let dev = std::fs::symlink_metadata(root)?.dev();
         let mut stack = vec![root.to_path_buf()];
@@ -628,7 +637,7 @@ mod linux {
                     return Ok(());
                 }
                 // First, so a folder that cannot be listed is given as well.
-                let given = chown_root_owned(&p, u);
+                let given = chown_root_owned(&p, uid, gid);
                 if m.is_dir() {
                     for e in std::fs::read_dir(&p)? {
                         stack.push(e?.path());
@@ -710,7 +719,7 @@ mod linux {
             }
         }
         if let Some(u) = &user {
-            give_shares(&give, u);
+            give_shares(&give, u.uid, u.gid);
         }
         limit_pids()?;
         crate::workspace::seed_from_env(user.as_ref().map(|u| (u.uid, u.gid)))

@@ -188,15 +188,29 @@ struct MountPlan {
     /// choice: its own `state/` folders; on Windows every share).
     #[serde(default)]
     give: bool,
+    /// Whatever owner the share's root has now, make it the spec's `uid` /
+    /// `gid`, else the workload user. Only the Windows driver sends this: its
+    /// virtio-fs server reports files without a stored owner as the root's.
+    #[serde(default)]
+    give_root: bool,
 }
 
 /// What applying the startup config leaves to do.
 #[cfg(target_os = "linux")]
 struct Started {
     docker: Option<runtime_config::DockerConfig>,
-    /// The mounted shares to give to the workload user, each as what was
-    /// really mounted: its path may lead to something else, or to nothing.
-    give: Vec<std::os::fd::OwnedFd>,
+    /// The mounted shares to give to the workload user.
+    give: Vec<Given>,
+}
+
+#[cfg(target_os = "linux")]
+struct Given {
+    /// What was really mounted: its path may lead to something else, or to
+    /// nothing.
+    mounted: std::os::fd::OwnedFd,
+    /// The owner the spec asks for, instead of the user.
+    uid: Option<u32>,
+    gid: Option<u32>,
 }
 
 /// The guest device of a `disk` mount: its `source` when that is a guest
@@ -327,7 +341,16 @@ fn apply_one_mount(
             ));
         }
     }
-    if plan.uid.is_some() || plan.gid.is_some() {
+    if gives_root(plan) {
+        // Here, before anything looks a file up: what has no stored owner
+        // follows the root, and the kernel keeps the first answer for a while.
+        let user = tree.user.as_ref();
+        let uid = plan.uid.or(user.map(|u| u.uid));
+        let gid = plan.gid.or(user.map(|u| u.gid));
+        if let Err(e) = exec_agent::tree::set_owner(&mounted, uid, gid) {
+            notice(&format!("the owner of {} is not changed: {e}", plan.target));
+        }
+    } else if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
         let gid = plan.gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
         unsafe {
@@ -335,6 +358,14 @@ fn apply_one_mount(
         }
     }
     Ok(mounted)
+}
+
+/// Whether the root of a mounted share gets an owner whatever it has now. Never
+/// below `/.nanosb`: the user can reach the folders there by path, and owning
+/// one means adding, replacing and removing what is in it, on the host too.
+#[cfg(target_os = "linux")]
+fn gives_root(plan: &MountPlan) -> bool {
+    plan.give_root && !plan.readonly && !plan.target.starts_with("/.nanosb/")
 }
 
 /// Whether a mounted share is given to the workload user. Not a read-only one,
@@ -438,7 +469,11 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
                         continue;
                     }
                     match apply_one_mount(plan, tree) {
-                        Ok(mounted) if to_give(plan) => give.push(mounted),
+                        Ok(mounted) if to_give(plan) => give.push(Given {
+                            mounted,
+                            uid: plan.uid,
+                            gid: plan.gid,
+                        }),
                         Ok(_) => {}
                         Err(e) => notice(&format!("{} is not mounted: {}", plan.target, e)),
                     }

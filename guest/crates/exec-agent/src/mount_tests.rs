@@ -301,3 +301,109 @@ fn only_mounted_and_marked_shares_are_given() {
     let inside = exec_agent::tree::proc_path(&mounted).join("state");
     assert!(inside.exists() && !home.join("real/state").exists());
 }
+
+fn owner(p: &Path) -> (u32, u32) {
+    let m = std::fs::symlink_metadata(p).unwrap();
+    (m.uid(), m.gid())
+}
+
+/// A share as the Windows driver plans it (a tmpfs here), mounted, with files
+/// in it, and then walked as at the end of the boot.
+fn windows_share(
+    root: &Root,
+    tree: &Tree,
+    name: &str,
+    change: impl FnOnce(&mut MountPlan),
+) -> PathBuf {
+    let target = format!("/{name}");
+    let at = root.at(name);
+    let mut p = plan(&target, "tmpfs", None);
+    (p.give, p.give_root) = (true, true);
+    change(&mut p);
+    let mounted = apply_one_mount(&p, tree).unwrap();
+    if !p.readonly {
+        std::fs::write(at.join("roots"), "").unwrap();
+        std::fs::write(at.join("other"), "").unwrap();
+        std::os::unix::fs::chown(at.join("other"), Some(77), Some(78)).unwrap();
+    }
+    let given = crate::Given {
+        mounted,
+        uid: p.uid,
+        gid: p.gid,
+    };
+    crate::boot::give_shares(&[given], UID, UID);
+    at
+}
+
+/// The root of a Windows share gets the spec's owner, else the user, whoever
+/// had it, and the walk after it keeps that. What another owner is stored for
+/// stays as it is.
+#[test]
+fn the_root_of_a_windows_share_is_given_whoever_had_it() {
+    let Some((root, tree)) = Root::new("shareroot") else {
+        return;
+    };
+    let had = |p: &mut MountPlan, o: &str| p.options = vec![format!("uid={o},gid={o}")];
+    for (n, uid, gid, want) in [
+        (0, None, None, (UID, UID)),
+        (1, None, Some(20), (UID, 20)),
+        (2, Some(33), None, (33, UID)),
+        (3, Some(0), Some(0), (0, 0)),
+        (4, Some(0), None, (0, UID)),
+    ] {
+        for before in ["0", "1000"] {
+            let at = windows_share(&root, &tree, &format!("s{n}-{before}"), |p| {
+                had(p, before);
+                (p.uid, p.gid) = (uid, gid);
+            });
+            assert_eq!(owner(&at), want, "{uid:?} {gid:?}, was {before}");
+            assert_eq!(owner(&at.join("roots")), want, "{uid:?} {gid:?}");
+            assert_eq!(owner(&at.join("other")), (77, 78));
+        }
+    }
+    // Not asked for (macOS, Linux, an older host): only what is root's.
+    let at = windows_share(&root, &tree, "unasked", |p| {
+        had(p, "1000");
+        p.give_root = false;
+    });
+    assert_eq!(owner(&at), (1000, 1000));
+    // Read-only, and the runtime's own folders.
+    let at = windows_share(&root, &tree, "ro", |p| {
+        had(p, "1000");
+        p.readonly = true;
+    });
+    assert_eq!(owner(&at), (1000, 1000));
+    let mut p = plan("/.nanosb/mnt/mount0", "tmpfs", None);
+    p.give_root = true;
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at(".nanosb/mnt/mount0")), (0, 0));
+}
+
+/// The root is given by the mount itself, before the walk and before anything
+/// can look its files up; without a workload user only the spec counts.
+#[test]
+fn a_share_root_is_given_by_its_mount() {
+    let Some((root, mut tree)) = Root::new("sharefirst") else {
+        return;
+    };
+    let mut p = plan("/a", "tmpfs", None);
+    p.give_root = true;
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("a")), (UID, UID));
+    tree.user = None;
+    p.target = "/b".into();
+    p.options = vec!["uid=1000,gid=1000".into()];
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("b")), (1000, 1000));
+    p.target = "/c".into();
+    p.uid = Some(0);
+    apply_one_mount(&p, &tree).unwrap();
+    assert_eq!(owner(&root.at("c")), (0, 1000));
+}
+
+/// A plan without the field, as macOS, Linux and older hosts send it.
+#[test]
+fn a_plan_without_the_field_gives_no_root() {
+    let p = plan("/data", "virtiofs", None);
+    assert!(!p.give_root && !crate::gives_root(&p));
+}
