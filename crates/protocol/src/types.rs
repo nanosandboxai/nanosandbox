@@ -640,35 +640,110 @@ fn default_docker_socket() -> String {
     "/var/run/docker.sock".to_string()
 }
 
-/// Activity-monitoring source (`monitor.require` entries).
+/// Activity-monitoring layer. Also the (deprecated, ignored) `monitor.require`
+/// entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MonitorSource {
     Net,
     Fs,
     Proc,
+    Exec,
+    Pty,
+    Console,
+}
+
+/// Which monitoring layers run. Every layer defaults to on; `pty` absent =
+/// decided by the front door (on for the local CLI/TUI, off for the node
+/// agent / shim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorLayers {
+    #[serde(default = "default_true")]
+    pub net: bool,
+    #[serde(default = "default_true")]
+    pub fs: bool,
+    #[serde(default = "default_true")]
+    pub proc: bool,
+    #[serde(default = "default_true")]
+    pub exec: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pty: Option<bool>,
+    #[serde(default = "default_true")]
+    pub console: bool,
+}
+
+impl Default for MonitorLayers {
+    fn default() -> Self {
+        Self {
+            net: true,
+            fs: true,
+            proc: true,
+            exec: true,
+            pty: None,
+            console: true,
+        }
+    }
+}
+
+/// Wire shape of [`MonitorConfig`]: accepts the legacy top-level `pty` as an
+/// alias for `layers.pty`.
+#[derive(Deserialize)]
+struct MonitorConfigRaw {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    pty: Option<bool>,
+    #[serde(default)]
+    layers: MonitorLayers,
+    #[serde(default)]
+    require: Vec<MonitorSource>,
+    #[serde(default)]
+    keep: bool,
+    #[serde(default)]
+    max_size_bytes: Option<u64>,
+    #[serde(default)]
+    redact_extra_patterns: Vec<String>,
+}
+
+impl TryFrom<MonitorConfigRaw> for MonitorConfig {
+    type Error = String;
+
+    fn try_from(r: MonitorConfigRaw) -> Result<Self, String> {
+        let mut layers = r.layers;
+        match (r.pty, layers.pty) {
+            (Some(a), Some(b)) if a != b => {
+                return Err("monitor.pty conflicts with monitor.layers.pty".into())
+            }
+            (Some(a), None) => layers.pty = Some(a),
+            _ => {}
+        }
+        Ok(Self {
+            enabled: r.enabled,
+            layers,
+            require: r.require,
+            keep: r.keep,
+            max_size_bytes: r.max_size_bytes,
+            redact_extra_patterns: r.redact_extra_patterns,
+        })
+    }
 }
 
 /// Activity-monitoring configuration. Absent on the spec means defaults
-/// (monitoring on). In this release the block is accepted and validated; host
-/// capture arrives later. See `docs/protocol/sandbox-spec.md`.
+/// (monitoring on, every layer on). See `docs/protocol/sandbox-spec.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "MonitorConfigRaw")]
 pub struct MonitorConfig {
-    #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `None` = decided by the front door: on for the local CLI/TUI, off for
-    /// the node agent / shim.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pty: Option<bool>,
-    /// Sources that must be available.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Which layers run. The legacy top-level `pty` is read into `layers.pty`.
+    pub layers: MonitorLayers,
+    /// Deprecated and ignored: accepted so old specs still load.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub require: Vec<MonitorSource>,
     /// Keep the activity log after the sandbox is removed.
-    #[serde(default)]
     pub keep: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_size_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub redact_extra_patterns: Vec<String>,
 }
 
@@ -676,7 +751,7 @@ impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            pty: None,
+            layers: MonitorLayers::default(),
             require: Vec::new(),
             keep: false,
             max_size_bytes: None,
@@ -1122,7 +1197,10 @@ mod tests {
         });
         spec.monitor = Some(MonitorConfig {
             enabled: true,
-            pty: Some(true),
+            layers: MonitorLayers {
+                pty: Some(true),
+                ..Default::default()
+            },
             require: vec![MonitorSource::Net],
             keep: true,
             max_size_bytes: Some(33_554_432),
@@ -1213,7 +1291,7 @@ mod tests {
         let spec: SandboxSpec =
             serde_json::from_str(r#"{"image":"x","monitor":{"require":["net","proc"]}}"#).unwrap();
         let m = spec.monitor.unwrap();
-        assert!(m.enabled && m.pty.is_none() && !m.keep);
+        assert!(m.enabled && m.layers.pty.is_none() && !m.keep);
         assert_eq!(m.require, vec![MonitorSource::Net, MonitorSource::Proc]);
     }
 
@@ -1221,7 +1299,11 @@ mod tests {
     fn monitor_round_trips() {
         let m = MonitorConfig {
             enabled: false,
-            pty: Some(false),
+            layers: MonitorLayers {
+                proc: false,
+                pty: Some(false),
+                ..Default::default()
+            },
             require: vec![MonitorSource::Fs],
             keep: true,
             max_size_bytes: Some(33_554_432),
@@ -1232,6 +1314,43 @@ mod tests {
     }
 
     #[test]
+    fn spec_monitor_layers_round_trip() {
+        let mut spec = SandboxSpec::new("x");
+        spec.monitor = Some(MonitorConfig {
+            layers: MonitorLayers {
+                net: false,
+                console: false,
+                pty: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains(r#""layers":{"net":false,"#), "{json}");
+        let back: SandboxSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.monitor, spec.monitor);
+    }
+
+    #[test]
+    fn spec_without_layers_is_all_on() {
+        let spec: SandboxSpec =
+            serde_json::from_str(r#"{"image":"x","monitor":{"keep":true}}"#).unwrap();
+        let l = spec.monitor.unwrap().layers;
+        assert_eq!(l, MonitorLayers::default());
+        assert!(l.net && l.fs && l.proc && l.exec && l.console && l.pty.is_none());
+    }
+
+    #[test]
+    fn legacy_pty_is_an_alias_and_a_conflict_is_an_error() {
+        let m: MonitorConfig = serde_json::from_str(r#"{"pty":false}"#).unwrap();
+        assert_eq!(m.layers.pty, Some(false));
+        assert!(
+            serde_json::from_str::<MonitorConfig>(r#"{"pty":true,"layers":{"pty":false}}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn monitor_config_schema_properties_match_struct() {
         let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
         let props = schema["$defs"]["MonitorConfig"]["properties"]
@@ -1239,7 +1358,10 @@ mod tests {
             .expect("MonitorConfig def in schema");
         let full = MonitorConfig {
             enabled: true,
-            pty: Some(true),
+            layers: MonitorLayers {
+                pty: Some(true),
+                ..Default::default()
+            },
             require: vec![MonitorSource::Net],
             keep: true,
             max_size_bytes: Some(1),
@@ -1247,7 +1369,9 @@ mod tests {
         };
         let json = serde_json::to_value(full).unwrap();
         let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
-        let mut declared: Vec<&String> = props.keys().collect();
+        // `pty` is a deprecated input-only alias of `layers.pty`: declared in
+        // the schema, never emitted.
+        let mut declared: Vec<&String> = props.keys().filter(|k| *k != "pty").collect();
         emitted.sort();
         declared.sort();
         assert_eq!(
@@ -1268,7 +1392,9 @@ mod tests {
             .unwrap();
         let json = serde_json::to_value(DockerConfig::default()).unwrap();
         let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
-        let mut declared: Vec<&String> = props.keys().collect();
+        // `pty` is a deprecated input-only alias of `layers.pty`: declared in
+        // the schema, never emitted.
+        let mut declared: Vec<&String> = props.keys().filter(|k| *k != "pty").collect();
         emitted.sort();
         declared.sort();
         assert_eq!(

@@ -246,33 +246,44 @@ Example: `{"type":"status","state":"running","pid":4242,"docker":{"state":"ready
 ## `MonitorConfig`
 
 Activity-monitoring configuration. Absent (`monitor` omitted) means defaults:
-monitoring **on**. Every field has a default, so `{"require":["net"]}` is a
-complete block. The same fields back the `monitor:` block in `sandbox.yml`
-(where `redact.extra_patterns` is flattened into `redact_extra_patterns`).
+monitoring **on**, every layer on. Every field has a default, so
+`{"layers":{"proc":false}}` is a complete block. The same fields back the
+`monitor:` block in `sandbox.yml` (where `redact.extra_patterns` is flattened
+into `redact_extra_patterns`).
+
+The person who launches the sandbox decides which layers run. Nothing a host
+policy file says can refuse a sandbox; its `layers` and `max_size_bytes` are
+defaults that apply only where the sandbox leaves a value at its default.
 
 > **Status:** the block is validated identically for `sandbox.yml` and for a
-> `SandboxSpec` passed to `nanosb supervise` (an invalid block is rejected with
-> an error naming the field), and honoured: the supervisor records the console
-> and the exec channel; `net` needs a runtime built with the `net-audit`
-> feature, `proc` needs firmware with the audit overlay (capability
-> `activity_audit`), and `fs` has no sensor yet. A `require`d source that is
-> not available refuses the sandbox at create time.
->
+> `SandboxSpec` passed to `nanosb supervise` (an invalid block, or a `pty` that
+> conflicts with `layers.pty`, is rejected with an error naming the field).
 > **Older runtimes fail open.** `SandboxSpec` is decoded without
-> `deny_unknown_fields`, so a runtime that predates this block silently ignores
-> `monitor`, including `require`. Consumers must not treat `require` as enforced
-> until the `activity_host` capability is advertised.
+> `deny_unknown_fields`, so a runtime that predates `layers` silently ignores it.
 
 | Field | Rust type | JSON key | Default | Required | Unit | Notes |
 |---|---|---|---|---|---|---|
-| `enabled` | `bool` | `enabled` | `true` | no | — | Turn monitoring off for this sandbox. |
-| `pty` | `Option<bool>` | `pty` | `None` (skip) | no | — | Record redacted terminal output. Absent: decided by the front door (on for the local CLI/TUI, off for the node agent / shim). |
-| `require` | `Vec<MonitorSource>` | `require` | `[]` (skip) | no | — | Sources that must be available: `net` \| `fs` \| `proc`. |
+| `enabled` | `bool` | `enabled` | `true` | no | — | Master switch: turn monitoring off for this sandbox. |
+| `layers` | `MonitorLayers` | `layers` | all on | no | — | Which layers run; see [`MonitorLayers`](#monitorlayers). |
+| `pty` | `Option<bool>` | `pty` | — | no | — | **Deprecated** input-only alias of `layers.pty` (never emitted). Both set to different values is an error. |
+| `require` | `Vec<MonitorSource>` | `require` | `[]` (skip) | no | — | **Deprecated and ignored.** Still accepted so old specs load. A layer that is on must run, so a separate "required" list has no purpose. |
 | `keep` | `bool` | `keep` | `false` | no | — | Keep the activity log after the sandbox is removed. |
 | `max_size_bytes` | `Option<u64>` | `max_size_bytes` | `None` (skip; effective `268435456`, 256 MiB) | no | bytes | Per-sandbox log cap. Minimum `16777216` (one 16 MiB segment); smaller values are rejected. |
 | `redact_extra_patterns` | `Vec<String>` | `redact_extra_patterns` | `[]` (skip) | no | — | Extra regexes applied to terminal output only. A pattern that does not compile, matches the empty string, or is broad enough to match ordinary text is rejected. |
 
-`MonitorSource` is `net` \| `fs` \| `proc` (lowercase). There is no export
+### `MonitorLayers`
+
+| Field | Rust type | JSON key | Default | Notes |
+|---|---|---|---|---|
+| `net` | `bool` | `net` | `true` | Network flows. |
+| `fs` | `bool` | `fs` | `true` | Shared-folder file activity. |
+| `proc` | `bool` | `proc` | `true` | Processes, connections, privilege, tamper (guest kernel sensor). |
+| `exec` | `bool` | `exec` | `true` | Exec requests and results through the exec channel. |
+| `pty` | `Option<bool>` | `pty` | `None` (skip) | Terminal input/output (redacted). Absent: decided by the front door (on for the local CLI/TUI, off for the node agent / shim). |
+| `console` | `bool` | `console` | `true` | Guest console output (redacted). |
+
+A layer that is off is not collected at all. `MonitorSource` is `net` \| `fs`
+\| `proc` \| `exec` \| `pty` \| `console` (lowercase). There is no export
 destination field: a spec cannot choose where activity data is sent.
 
 ## `SecretEntry`

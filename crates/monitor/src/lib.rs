@@ -39,7 +39,7 @@ pub mod writer;
 pub use detect::{detect, detect_with, max_severity, Detector, Finding, Severity};
 pub use event::*;
 pub use health::Health;
-pub use policy::{FloorViolation, MonitorPolicy, PolicyError, Requested};
+pub use policy::{MonitorPolicy, PolicyError, PolicyLayers};
 pub use profile::{Novelty, Profile};
 pub use pty::{PtyLogWriter, DEFAULT_PTY_SESSION_BYTES};
 pub use reader::{

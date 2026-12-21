@@ -167,11 +167,28 @@ pub struct DockerDef {
 #[serde(deny_unknown_fields)]
 pub struct MonitorDef {
     pub enabled: Option<bool>,
+    /// Alias for `layers.pty`; setting both to different values is an error.
     pub pty: Option<bool>,
+    /// Which layers run; every unset layer is on.
+    pub layers: Option<MonitorLayersDef>,
+    /// Deprecated and ignored: accepted so old files still load.
     pub require: Option<Vec<runtime::config::MonitorSource>>,
     pub keep: Option<bool>,
     pub max_size_bytes: Option<u64>,
     pub redact: Option<MonitorRedactDef>,
+}
+
+/// `monitor.layers` in YAML. Every field is optional so an unset layer stays
+/// on.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorLayersDef {
+    pub net: Option<bool>,
+    pub fs: Option<bool>,
+    pub proc: Option<bool>,
+    pub exec: Option<bool>,
+    pub pty: Option<bool>,
+    pub console: Option<bool>,
 }
 
 /// `monitor.redact` in YAML.
@@ -519,7 +536,27 @@ pub fn resolve_sandbox_configs(
             if let Some(enabled) = md.enabled {
                 monitor.enabled = enabled;
             }
-            monitor.pty = md.pty;
+            if let Some(l) = &md.layers {
+                let on = |v: Option<bool>| v.unwrap_or(true);
+                monitor.layers = runtime::config::MonitorLayers {
+                    net: on(l.net),
+                    fs: on(l.fs),
+                    proc: on(l.proc),
+                    exec: on(l.exec),
+                    pty: l.pty,
+                    console: on(l.console),
+                };
+            }
+            match (md.pty, monitor.layers.pty) {
+                (Some(a), Some(b)) if a != b => {
+                    return Err(format!(
+                        "Sandbox '{}': monitor.pty ({}) conflicts with monitor.layers.pty ({})",
+                        key, a, b
+                    ));
+                }
+                (Some(a), None) => monitor.layers.pty = Some(a),
+                _ => {}
+            }
             if let Some(ref require) = md.require {
                 monitor.require = require.clone();
             }
@@ -1852,10 +1889,56 @@ sandboxes:
         )
         .unwrap();
         let m = cfg.monitor.clone().unwrap();
-        assert!(m.enabled && m.pty == Some(false));
+        assert!(m.enabled && m.layers.pty == Some(false));
         assert_eq!(m.require, vec![runtime::config::MonitorSource::Net]);
         assert_eq!(m.max_size_bytes, Some(33_554_432));
         assert_eq!(m.redact_extra_patterns, vec!["ACME-[0-9]{6}".to_string()]);
+    }
+
+    #[test]
+    fn yaml_layers_parse() {
+        let cfg = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {layers: {proc: false}}\n",
+        )
+        .unwrap();
+        let l = cfg.monitor.unwrap().layers;
+        assert!(!l.proc && l.net && l.fs && l.exec && l.console && l.pty.is_none());
+    }
+
+    #[test]
+    fn yaml_pty_alias_sets_layer() {
+        let cfg = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {pty: false}\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.monitor.unwrap().layers.pty, Some(false));
+    }
+
+    #[test]
+    fn yaml_pty_conflict_is_error() {
+        let e = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {pty: true, layers: {pty: false}}\n",
+        )
+        .unwrap_err();
+        assert!(e.contains("monitor.pty"), "{e}");
+    }
+
+    #[test]
+    fn yaml_unknown_layer_is_rejected() {
+        assert!(resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {layers: {disk: false}}\n",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn yaml_require_is_accepted_and_ignored() {
+        let cfg = resolve_monitor_yaml(
+            "sandboxes:\n  a:\n    image: alpine\n    monitor: {require: [net, proc]}\n",
+        )
+        .unwrap();
+        let m = cfg.monitor.unwrap();
+        assert_eq!(m.layers, runtime::config::MonitorLayers::default());
     }
 
     #[test]
@@ -1882,7 +1965,7 @@ sandboxes:
         )
         .unwrap();
         let m = cfg.monitor.unwrap();
-        assert!(!m.keep && m.pty.is_none());
+        assert!(!m.keep && m.layers.pty.is_none());
         assert_eq!(m.require, vec![runtime::config::MonitorSource::Fs]);
         let inherited = resolve_monitor_yaml(
             "defaults:\n  monitor: { keep: true }\nsandboxes:\n  a:\n    image: alpine\n",

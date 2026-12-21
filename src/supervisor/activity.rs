@@ -10,7 +10,7 @@
 
 use nanosb_monitor::{
     kind, net::FlowTracker, ActivityWriter, Detector, MonitorPolicy, PatternScope, Profile,
-    PtyLogWriter, RawEvent, Recorder, RecorderHandle, RecorderOptions, Redactor, Requested, Source,
+    PtyLogWriter, RawEvent, Recorder, RecorderHandle, RecorderOptions, Redactor, Source,
     WriterOptions, DEFAULT_PTY_SESSION_BYTES,
 };
 use runtime::config::{FrontDoor, MonitorSource, SandboxConfig};
@@ -76,6 +76,9 @@ fn source_name(s: &MonitorSource) -> String {
         MonitorSource::Net => "net",
         MonitorSource::Fs => "fs",
         MonitorSource::Proc => "proc",
+        MonitorSource::Exec => "exec",
+        MonitorSource::Pty => "pty",
+        MonitorSource::Console => "console",
     }
     .to_owned()
 }
@@ -124,20 +127,24 @@ impl Capture {
         config: &SandboxConfig,
         policy_file: &Path,
     ) -> anyhow::Result<Option<Self>> {
-        let monitor = config.monitor_effective(front_door());
         // A policy that cannot be read or trusted is an error: ignoring it
-        // would silently remove the host floor.
+        // would silently drop its redaction patterns.
         let policy = MonitorPolicy::load(policy_file).map_err(|e| anyhow::anyhow!("{e}"))?;
-        let spec_require: Vec<String> = monitor.require.iter().map(source_name).collect();
+        let mut resolved = config.clone();
         if let Some(p) = &policy {
-            p.check(&Requested {
-                enabled: monitor.enabled,
-                pty: monitor.pty,
-                max_size_bytes: monitor.max_size_bytes,
-                require: &spec_require,
-            })
-            .map_err(|v| anyhow::anyhow!("{v}"))?;
+            let mut m = resolved.monitor.take().unwrap_or_default();
+            p.apply_defaults(&mut m);
+            resolved.monitor = Some(m);
+            let deprecated = p.deprecated_fields();
+            if !deprecated.is_empty() {
+                warn!(
+                    fields = ?deprecated,
+                    "monitor policy floor fields are deprecated and are now read as defaults"
+                );
+            }
         }
+        let monitor = resolved.monitor_effective(front_door());
+        let spec_require: Vec<String> = monitor.require.iter().map(source_name).collect();
         if !monitor.enabled {
             warn!(
                 sandbox = %config.name,
@@ -145,10 +152,7 @@ impl Capture {
             );
             return Ok(None);
         }
-        let require = match &policy {
-            Some(p) => p.require_union(&spec_require),
-            None => spec_require,
-        };
+        let require = spec_require;
         let redactor = seeded_redactor(sandbox_dir, config);
         redactor
             .set_extra_patterns(PatternScope::SpecPty, &monitor.redact_extra_patterns)
@@ -1368,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn host_policy_refuses_opting_out() {
+    fn host_policy_no_longer_refuses_opting_out() {
         let d = tempfile::tempdir().unwrap();
         let p = policy(d.path(), "enabled: true\n");
         let mut config = SandboxConfig::builder().name("t").image("i").build();
@@ -1376,13 +1380,9 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        let e = Capture::start_with_policy(d.path(), &config, &p)
-            .err()
-            .unwrap();
-        assert!(
-            e.to_string().contains("requires activity monitoring"),
-            "{e}"
-        );
+        assert!(Capture::start_with_policy(d.path(), &config, &p)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -1390,9 +1390,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
-        // No kernel sensor in tests, so a policy requiring `proc` refuses the start.
+        // The old policy `require` is ignored: it no longer refuses the start.
         let p = policy(d.path(), "require: [proc]\n");
-        assert!(Capture::start_with_policy(d.path(), &config, &p).is_err());
+        assert!(Capture::start_with_policy(d.path(), &config, &p).is_ok());
         // Host patterns redact even what no secret seeding knew about.
         let p = policy(d.path(), "redact_patterns: ['internal-[0-9]{6}']\n");
         let c = Capture::start_with_policy(d.path(), &config, &p)

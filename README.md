@@ -308,7 +308,7 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 |---|---|
 | `NANOSANDBOX_HOME` | Base install directory (default: `~/.nanosandbox`) |
 | `NANOSB_MONITOR_EXPORT` | Path of the activity export configuration (default `~/.nanosandbox/monitor/export.yml`) |
-| `NANOSB_MONITOR_POLICY` | Path of the host monitor policy floor (default `~/.nanosandbox/monitor/policy.yml`) |
+| `NANOSB_MONITOR_POLICY` | Path of the host monitor policy defaults (default `~/.nanosandbox/monitor/policy.yml`) |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSANDBOX_HOME/bin`) |
 | `NANOSB_VERSION` | Version to install (default: latest) |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
@@ -331,24 +331,22 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 
 ### Host monitor policy
 
-`sandbox.yml` usually lives in the repository the agent edits, so it is not
-trusted to weaken monitoring. The host operator can set a floor in
-`~/.nanosandbox/monitor/policy.yml` (`chmod 600`; the node agent and shim can
-point `NANOSB_MONITOR_POLICY` at their own). A sandbox may only tighten within
-it; a request below the floor is refused when the sandbox starts.
+The person who launches a sandbox decides what is monitored, through its own
+`monitor:` settings (`layers`, `enabled`, `max_size_bytes`). A host policy file
+at `~/.nanosandbox/monitor/policy.yml` (`chmod 600`; the node agent and shim can
+point `NANOSB_MONITOR_POLICY` at their own) only supplies defaults; it never
+refuses a sandbox.
 
 ```yaml
-enabled: true                 # monitoring may not be turned off (refuses --no-monitor)
-pty: true                     # terminal recording may not be turned off
-require: [net]                # sources every sandbox must have (net | fs | proc)
-min_max_size_bytes: 67108864  # smallest log size a sandbox may ask for
-redact_patterns: []           # host redaction patterns, applied everywhere
+layers: {proc: false}         # default layer settings, applied where the sandbox leaves a layer at its default
+max_size_bytes: 67108864      # default log size cap, used when the sandbox sets none
+redact_patterns: []           # host redaction patterns, applied everywhere (additive)
 ```
 
-With no policy file there is no floor, so `--no-monitor` (or `monitor.enabled:
-false`) turns monitoring off; the run is noted as unmonitored in the host log.
-A policy file that cannot be read, parsed or trusted stops the sandbox from
-starting rather than being ignored.
+The old floor fields `enabled`, `pty`, `require` and `min_max_size_bytes` still
+load, are read as defaults, and log a deprecation warning once. A policy file
+that cannot be read, parsed or trusted stops the sandbox from starting rather
+than being ignored.
 
 ### Archiving activity to cloud storage
 
@@ -470,9 +468,15 @@ sandboxes:
       network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
       socket: /var/run/docker.sock  # must be under /run or /var/run
     monitor:           # activity monitoring: console, exec channel, network (Unix), processes (firmware with the audit overlay)
-      enabled: true       # activity monitoring (default on)
-      pty: true           # record redacted terminal output (default: on locally, off via node agent / shim)
-      require: []         # sources that must be available: net | fs | proc
+      enabled: true       # activity monitoring, master switch (default on)
+      layers:             # which layers run; every layer defaults to on
+        net: true
+        fs: true
+        proc: true
+        exec: true
+        pty: true         # record redacted terminal output (default: on locally, off via node agent / shim); `monitor.pty` is a deprecated alias
+        console: true
+      # require: [...]    # deprecated and ignored (still accepted)
       keep: false         # on removal, move the activity log to ~/.nanosandbox/monitor/kept/<name>-<ms>/
       max_size_bytes: 268435456  # minimum 16777216 (16 MiB)
       redact:

@@ -194,12 +194,25 @@
       "additionalProperties": false
     },
     "MonitorConfig": {
-      "description": "Activity-monitoring configuration. Absent on the spec = defaults (monitoring on). Accepted and validated in this release; capture arrives with the host-capture release. An older runtime silently ignores this block.",
+      "description": "Activity-monitoring configuration. Absent on the spec = defaults (monitoring on). An older runtime silently ignores this block.",
       "type": "object",
       "properties": {
         "enabled": { "type": "boolean", "default": true },
-        "pty": { "type": "boolean", "description": "Record redacted terminal output. Absent = decided by the front door (on for the local CLI/TUI, off for node agent / shim)." },
-        "require": { "type": "array", "items": { "enum": ["net", "fs", "proc"] } },
+        "pty": { "type": "boolean", "description": "Deprecated input-only alias of layers.pty; a conflict with layers.pty is rejected. Never emitted." },
+        "layers": {
+          "description": "Which monitoring layers run. Every layer defaults to on; pty absent = decided by the front door (on for the local CLI/TUI, off for node agent / shim).",
+          "type": "object",
+          "properties": {
+            "net": { "type": "boolean", "default": true },
+            "fs": { "type": "boolean", "default": true },
+            "proc": { "type": "boolean", "default": true },
+            "exec": { "type": "boolean", "default": true },
+            "pty": { "type": "boolean" },
+            "console": { "type": "boolean", "default": true }
+          },
+          "additionalProperties": false
+        },
+        "require": { "deprecated": true, "description": "Deprecated and ignored: accepted so old specs still load.", "type": "array", "items": { "enum": ["net", "fs", "proc", "exec", "pty", "console"] } },
         "keep": { "type": "boolean", "default": false },
         "max_size_bytes": { "type": "integer", "minimum": 16777216, "description": "Per-sandbox log cap; default 268435456 when absent." },
         "redact_extra_patterns": { "type": "array", "items": { "type": "string" }, "description": "Extra regexes applied to terminal output only; empty-matching or overly broad patterns are rejected." }

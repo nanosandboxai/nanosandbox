@@ -234,7 +234,14 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
         )?;
         config.monitor = Some(runtime_config::MonitorConfig {
             enabled: m.enabled,
-            pty: m.pty,
+            layers: runtime_config::MonitorLayers {
+                net: m.layers.net,
+                fs: m.layers.fs,
+                proc: m.layers.proc,
+                exec: m.layers.exec,
+                pty: m.layers.pty,
+                console: m.layers.console,
+            },
             require: m
                 .require
                 .iter()
@@ -242,6 +249,11 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
                     nanosb_protocol::MonitorSource::Net => runtime_config::MonitorSource::Net,
                     nanosb_protocol::MonitorSource::Fs => runtime_config::MonitorSource::Fs,
                     nanosb_protocol::MonitorSource::Proc => runtime_config::MonitorSource::Proc,
+                    nanosb_protocol::MonitorSource::Exec => runtime_config::MonitorSource::Exec,
+                    nanosb_protocol::MonitorSource::Pty => runtime_config::MonitorSource::Pty,
+                    nanosb_protocol::MonitorSource::Console => {
+                        runtime_config::MonitorSource::Console
+                    }
                 })
                 .collect(),
             keep: m.keep,
@@ -345,7 +357,11 @@ mod tests {
         let mut sp = spec(r#"{"name":"t","image":"alpine"}"#);
         assert!(spec_to_config(&sp).unwrap().monitor.is_none());
         sp.monitor = Some(nanosb_protocol::MonitorConfig {
-            pty: Some(false),
+            layers: nanosb_protocol::MonitorLayers {
+                pty: Some(false),
+                proc: false,
+                ..Default::default()
+            },
             require: vec![nanosb_protocol::MonitorSource::Net],
             keep: true,
             max_size_bytes: Some(33_554_432),
@@ -353,7 +369,8 @@ mod tests {
             ..Default::default()
         });
         let m = spec_to_config(&sp).unwrap().monitor.unwrap();
-        assert_eq!(m.pty, Some(false));
+        assert_eq!(m.layers.pty, Some(false));
+        assert!(!m.layers.proc && m.layers.net && m.layers.exec);
         assert!(m.enabled && m.keep);
         assert_eq!(m.require, vec![runtime_config::MonitorSource::Net]);
         assert_eq!(m.max_size_bytes, Some(33_554_432));

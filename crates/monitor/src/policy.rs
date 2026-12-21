@@ -1,40 +1,62 @@
-//! Host policy floor for activity monitoring (design §10).
+//! Host policy for activity monitoring: defaults only (design 2026-12-21 §5.3).
 //!
-//! `sandbox.yml` and specs are not trusted to lower monitoring: the file often
-//! lives in the repository the agent edits. The host operator (or the node
-//! agent / shim) writes `~/.nanosandbox/monitor/policy.yml`; a sandbox may only
-//! tighten within it, and a request below the floor is refused at create time.
-//!
-//! With no policy file there is no floor: a user may opt a sandbox out.
+//! Whoever launches the sandbox decides what is monitored, through the
+//! sandbox's own settings. The host operator (or the node agent / shim) may
+//! write `~/.nanosandbox/monitor/policy.yml` to set defaults that apply only
+//! where the sandbox leaves a value at its default, and extra redaction
+//! patterns. A policy never refuses a sandbox. The old floor fields
+//! (`enabled`, `pty`, `require`, `min_max_size_bytes`) still load, are read as
+//! defaults, and are reported by [`MonitorPolicy::deprecated_fields`].
 
 use crate::MIN_MAX_SIZE_BYTES;
+use runtime_config::MonitorConfig;
 use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Overrides the location of `policy.yml`.
 pub const POLICY_ENV: &str = "NANOSB_MONITOR_POLICY";
-/// Sources a policy may require.
-pub const SOURCES: [&str; 3] = ["net", "fs", "proc"];
+/// Layer names a policy may mention in the deprecated `require` list.
+pub const SOURCES: [&str; 6] = ["net", "fs", "proc", "exec", "pty", "console"];
+
+/// Default layer settings (`layers:` in the policy file). A layer is only
+/// applied where the sandbox's value is still the built-in default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyLayers {
+    pub net: Option<bool>,
+    pub fs: Option<bool>,
+    pub proc: Option<bool>,
+    pub exec: Option<bool>,
+    pub pty: Option<bool>,
+    pub console: Option<bool>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonitorPolicy {
-    /// Monitoring must stay on: a sandbox may not set `enabled: false`.
+    /// Default layer settings.
     #[serde(default)]
-    pub enabled: bool,
-    /// Terminal recording must stay on: a sandbox may not set `pty: false`.
+    pub layers: PolicyLayers,
+    /// Default per-sandbox log cap.
     #[serde(default)]
-    pub pty: bool,
-    /// Sources every sandbox requires, added to its own `require`.
-    #[serde(default)]
-    pub require: Vec<String>,
-    /// Smallest `max_size_bytes` a sandbox may ask for.
-    #[serde(default)]
-    pub min_max_size_bytes: Option<u64>,
+    pub max_size_bytes: Option<u64>,
     /// Host redaction patterns, applied to every event and terminal output.
+    /// Additive: they only remove secrets from the log.
     #[serde(default)]
     pub redact_patterns: Vec<String>,
+    /// Deprecated floor field, read as the default for `enabled`.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// Deprecated floor field, read as the default for `layers.pty`.
+    #[serde(default)]
+    pub pty: Option<bool>,
+    /// Deprecated and ignored.
+    #[serde(default)]
+    pub require: Vec<String>,
+    /// Deprecated floor field, read as the default for `max_size_bytes`.
+    #[serde(default)]
+    pub min_max_size_bytes: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -63,40 +85,6 @@ impl fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-/// What a sandbox asked for, after its own defaults.
-#[derive(Debug, Clone, Copy)]
-pub struct Requested<'a> {
-    pub enabled: bool,
-    pub pty: bool,
-    pub max_size_bytes: u64,
-    pub require: &'a [String],
-}
-
-/// Why a sandbox request is below the host floor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FloorViolation {
-    MonitoringRequired,
-    PtyRequired,
-    MaxSizeBelowFloor { min: u64, requested: u64 },
-}
-
-impl fmt::Display for FloorViolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MonitoringRequired => f.write_str(
-                "host monitor policy requires activity monitoring; the sandbox may not disable it",
-            ),
-            Self::PtyRequired => f.write_str(
-                "host monitor policy requires terminal recording; the sandbox may not disable it",
-            ),
-            Self::MaxSizeBelowFloor { min, requested } => write!(
-                f,
-                "monitor.max_size_bytes {requested} is below the host policy minimum {min}"
-            ),
-        }
-    }
-}
-
 impl MonitorPolicy {
     /// `$NANOSB_MONITOR_POLICY`, else `<monitor_dir>/policy.yml`.
     pub fn path(monitor_dir: &Path) -> PathBuf {
@@ -106,7 +94,7 @@ impl MonitorPolicy {
     }
 
     /// `Ok(None)` when there is no policy file. A file that cannot be trusted or
-    /// parsed is an error: silently ignoring it would remove the floor.
+    /// parsed is an error: silently ignoring it would drop its redaction patterns.
     pub fn load(path: &Path) -> Result<Option<Self>, PolicyError> {
         let mut file = match std::fs::File::open(path) {
             Ok(f) => f,
@@ -128,15 +116,21 @@ impl MonitorPolicy {
         for s in &p.require {
             if !SOURCES.contains(&s.as_str()) {
                 return Err(PolicyError::Invalid(format!(
-                    "require: unknown source {s:?} (expected net, fs or proc)"
+                    "require: unknown source {s:?} (expected one of {})",
+                    SOURCES.join(", ")
                 )));
             }
         }
-        if let Some(min) = p.min_max_size_bytes {
-            if min < MIN_MAX_SIZE_BYTES {
-                return Err(PolicyError::Invalid(format!(
-                    "min_max_size_bytes must be at least {MIN_MAX_SIZE_BYTES}"
-                )));
+        for (name, v) in [
+            ("max_size_bytes", p.max_size_bytes),
+            ("min_max_size_bytes", p.min_max_size_bytes),
+        ] {
+            if let Some(v) = v {
+                if v < MIN_MAX_SIZE_BYTES {
+                    return Err(PolicyError::Invalid(format!(
+                        "{name} must be at least {MIN_MAX_SIZE_BYTES}"
+                    )));
+                }
             }
         }
         for (i, pat) in p.redact_patterns.iter().enumerate() {
@@ -147,34 +141,51 @@ impl MonitorPolicy {
         Ok(p)
     }
 
-    /// Refuses a request below the floor.
-    pub fn check(&self, req: &Requested<'_>) -> Result<(), FloorViolation> {
-        if self.enabled && !req.enabled {
-            return Err(FloorViolation::MonitoringRequired);
+    /// Old floor fields present in the file; the caller logs one deprecation
+    /// warning naming them.
+    pub fn deprecated_fields(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.enabled.is_some() {
+            out.push("enabled");
         }
-        if self.pty && req.enabled && !req.pty {
-            return Err(FloorViolation::PtyRequired);
+        if self.pty.is_some() {
+            out.push("pty");
         }
-        if let Some(min) = self.min_max_size_bytes {
-            if req.enabled && req.max_size_bytes < min {
-                return Err(FloorViolation::MaxSizeBelowFloor {
-                    min,
-                    requested: req.max_size_bytes,
-                });
-            }
+        if !self.require.is_empty() {
+            out.push("require");
         }
-        Ok(())
-    }
-
-    /// The sandbox's required sources plus the policy's, without duplicates.
-    pub fn require_union(&self, spec: &[String]) -> Vec<String> {
-        let mut out: Vec<String> = spec.to_vec();
-        for s in &self.require {
-            if !out.contains(s) {
-                out.push(s.clone());
-            }
+        if self.min_max_size_bytes.is_some() {
+            out.push("min_max_size_bytes");
         }
         out
+    }
+
+    /// Fills the sandbox's values that are still at their default from the
+    /// policy. Never refuses: the sandbox's own explicit settings win. A
+    /// boolean the sandbox set to its default value (`true`) cannot be told
+    /// from an unset one, so a policy default of `false` applies to it.
+    pub fn apply_defaults(&self, sandbox: &mut MonitorConfig) {
+        if self.enabled == Some(false) && sandbox.enabled {
+            sandbox.enabled = false;
+        }
+        let l = &mut sandbox.layers;
+        for (dst, src) in [
+            (&mut l.net, self.layers.net),
+            (&mut l.fs, self.layers.fs),
+            (&mut l.proc, self.layers.proc),
+            (&mut l.exec, self.layers.exec),
+            (&mut l.console, self.layers.console),
+        ] {
+            if src == Some(false) && *dst {
+                *dst = false;
+            }
+        }
+        if l.pty.is_none() {
+            l.pty = self.layers.pty.or(self.pty);
+        }
+        if sandbox.max_size_bytes.is_none() {
+            sandbox.max_size_bytes = self.max_size_bytes.or(self.min_max_size_bytes);
+        }
     }
 }
 
@@ -198,44 +209,62 @@ fn check_permissions(_: &std::fs::Metadata, _: &Path) -> Result<(), PolicyError>
 mod tests {
     use super::*;
 
-    fn req(enabled: bool, pty: bool, max: u64) -> Requested<'static> {
-        Requested {
-            enabled,
-            pty,
-            max_size_bytes: max,
-            require: &[],
-        }
-    }
-
     #[test]
-    fn no_floor_allows_opting_out() {
-        let p = MonitorPolicy::default();
-        assert!(p.check(&req(false, false, 0)).is_ok());
-    }
-
-    #[test]
-    fn a_floor_refuses_weakening() {
+    fn policy_floor_fields_become_defaults() {
         let p = MonitorPolicy::parse(
-            "enabled: true\npty: true\nmin_max_size_bytes: 67108864\nrequire: [net]\n",
+            "enabled: true\npty: true\nmin_max_size_bytes: 67108864\nrequire: [proc]\n",
         )
         .unwrap();
         assert_eq!(
-            p.check(&req(false, true, 1 << 30)),
-            Err(FloorViolation::MonitoringRequired)
+            p.deprecated_fields(),
+            ["enabled", "pty", "require", "min_max_size_bytes"]
         );
-        assert_eq!(
-            p.check(&req(true, false, 1 << 30)),
-            Err(FloorViolation::PtyRequired)
-        );
-        assert!(matches!(
-            p.check(&req(true, true, 16 << 20)),
-            Err(FloorViolation::MaxSizeBelowFloor { .. })
-        ));
-        assert!(p.check(&req(true, true, 1 << 30)).is_ok());
-        assert_eq!(
-            p.require_union(&["proc".into(), "net".into()]),
-            ["proc", "net"]
-        );
+        let mut c = MonitorConfig::default();
+        c.layers.proc = false;
+        c.layers.pty = Some(false);
+        c.max_size_bytes = Some(1 << 30);
+        c.enabled = false;
+        let before = c.clone();
+        p.apply_defaults(&mut c);
+        // Nothing is refused or forced: the sandbox's own values stay.
+        assert_eq!(c, before);
+        assert!(!c.layers.proc && !c.enabled);
+        // Unset values take the old floors as defaults.
+        let mut d = MonitorConfig::default();
+        p.apply_defaults(&mut d);
+        assert_eq!(d.layers.pty, Some(true));
+        assert_eq!(d.max_size_bytes, Some(67_108_864));
+        assert!(d.layers.proc);
+    }
+
+    #[test]
+    fn policy_default_layers_fill_unset_only() {
+        let p = MonitorPolicy::parse(
+            "layers: {proc: false, console: false, pty: true}\nmax_size_bytes: 33554432\n",
+        )
+        .unwrap();
+        assert!(p.deprecated_fields().is_empty());
+        let mut c = MonitorConfig::default();
+        p.apply_defaults(&mut c);
+        assert!(!c.layers.proc && !c.layers.console && c.layers.net);
+        assert_eq!(c.layers.pty, Some(true));
+        assert_eq!(c.max_size_bytes, Some(33_554_432));
+        let mut c = MonitorConfig::default();
+        c.layers.pty = Some(false);
+        c.max_size_bytes = Some(1 << 30);
+        p.apply_defaults(&mut c);
+        assert_eq!(c.layers.pty, Some(false));
+        assert_eq!(c.max_size_bytes, Some(1 << 30));
+    }
+
+    #[test]
+    fn policy_redact_patterns_still_additive() {
+        let p = MonitorPolicy::parse("redact_patterns: ['internal-[0-9]{6}']\n").unwrap();
+        assert_eq!(p.redact_patterns, ["internal-[0-9]{6}"]);
+        let mut c = MonitorConfig::default();
+        let before = c.clone();
+        p.apply_defaults(&mut c);
+        assert_eq!(c, before, "patterns never change what is monitored");
     }
 
     #[test]
@@ -243,8 +272,10 @@ mod tests {
         for bad in [
             "require: [disk]",
             "min_max_size_bytes: 1",
+            "max_size_bytes: 1",
             "redact_patterns: ['(']",
             "enabeld: true",
+            "layers: {disk: false}",
         ] {
             assert!(MonitorPolicy::parse(bad).is_err(), "{bad}");
         }
@@ -264,6 +295,9 @@ mod tests {
             Err(PolicyError::Permissions(_))
         ));
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(MonitorPolicy::load(&p).unwrap().unwrap().enabled);
+        assert_eq!(
+            MonitorPolicy::load(&p).unwrap().unwrap().enabled,
+            Some(true)
+        );
     }
 }

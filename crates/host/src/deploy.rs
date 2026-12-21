@@ -420,7 +420,14 @@ pub fn monitor_spec_from_config(
 ) -> Option<nanosb_protocol::MonitorConfig> {
     c.monitor.as_ref().map(|m| nanosb_protocol::MonitorConfig {
         enabled: m.enabled,
-        pty: m.pty,
+        layers: nanosb_protocol::MonitorLayers {
+            net: m.layers.net,
+            fs: m.layers.fs,
+            proc: m.layers.proc,
+            exec: m.layers.exec,
+            pty: m.layers.pty,
+            console: m.layers.console,
+        },
         require: m
             .require
             .iter()
@@ -428,6 +435,9 @@ pub fn monitor_spec_from_config(
                 runtime_config::MonitorSource::Net => nanosb_protocol::MonitorSource::Net,
                 runtime_config::MonitorSource::Fs => nanosb_protocol::MonitorSource::Fs,
                 runtime_config::MonitorSource::Proc => nanosb_protocol::MonitorSource::Proc,
+                runtime_config::MonitorSource::Exec => nanosb_protocol::MonitorSource::Exec,
+                runtime_config::MonitorSource::Pty => nanosb_protocol::MonitorSource::Pty,
+                runtime_config::MonitorSource::Console => nanosb_protocol::MonitorSource::Console,
             })
             .collect(),
         keep: m.keep,
@@ -912,7 +922,11 @@ mod tests {
         let cfg = runtime_config::SandboxConfig {
             monitor: Some(runtime_config::MonitorConfig {
                 enabled: false,
-                pty: Some(false),
+                layers: runtime_config::MonitorLayers {
+                    pty: Some(false),
+                    exec: false,
+                    ..Default::default()
+                },
                 require: vec![runtime_config::MonitorSource::Fs],
                 keep: true,
                 max_size_bytes: Some(33_554_432),
@@ -923,7 +937,8 @@ mod tests {
         let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
         spec.monitor = monitor_spec_from_config(&cfg);
         let m = spec.monitor.clone().unwrap();
-        assert_eq!(m.pty, Some(false));
+        assert_eq!(m.layers.pty, Some(false));
+        assert!(!m.layers.exec);
         assert!(!m.enabled && m.keep);
         let back = crate::spec::spec_to_config(&spec).unwrap();
         assert_eq!(back.monitor, cfg.monitor);
