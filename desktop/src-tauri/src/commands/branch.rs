@@ -37,16 +37,14 @@ pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiErro
         return Ok(None);
     };
     let files = bc::branch_files(&t.clone, &t.base)?;
-    Ok(Some(bc::summary(
-        &t.clone, &t.source, &t.base, &t.branch, &files,
-    )))
+    bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files).map(Some)
 }
 
 /// The Changes screen of the pane's branch.
 pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
     let t = need(app, id)?;
     let files = bc::branch_files(&t.clone, &t.base)?;
-    let summary = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+    let summary = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
     let earlier = bc::earlier(&t.source, &summary.base_name, t.review_ref.as_deref());
     let (files, truncated) = bc::capped(files);
     Ok(BranchChanges {
@@ -153,7 +151,7 @@ pub async fn pane_pr_info(app: AppHandle, id: u32) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
         Ok(pr::info(
             &t.clone,
             &t.source,
@@ -174,7 +172,7 @@ pub async fn pane_pr_create(app: AppHandle, id: u32, req: PrRequest) -> Result<P
     let result = blocking(move || {
         let t = need(&handle, id)?;
         let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files);
+        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
         pr::create(
             &t.clone,
             &t.source,
