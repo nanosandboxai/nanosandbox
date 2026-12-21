@@ -16,15 +16,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 /// One recorder for the whole run: building it per input made the target
-/// too slow to explore anything.
-fn env() -> &'static (RecorderHandle, PathBuf) {
-    static ENV: OnceLock<(RecorderHandle, PathBuf)> = OnceLock::new();
+/// too slow to explore anything. Kept in the static (not leaked), so
+/// LeakSanitizer still sees it as reachable.
+struct Env {
+    handle: RecorderHandle,
+    pty_dir: PathBuf,
+    _recorder: Recorder,
+    _dir: tempfile::TempDir,
+}
+
+fn env() -> &'static Env {
+    static ENV: OnceLock<Env> = OnceLock::new();
     ENV.get_or_init(|| {
-        let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
-            .path()
-            .to_path_buf();
+        let dir = tempfile::tempdir().unwrap();
+        let act = dir.path().join("activity");
         let writer = ActivityWriter::open(
-            &dir.join("activity"),
+            &act,
             WriterOptions {
                 max_total_bytes: 64 << 20,
                 ..WriterOptions::default()
@@ -36,8 +43,12 @@ fn env() -> &'static (RecorderHandle, PathBuf) {
             Arc::new(Redactor::with_random_key()),
             RecorderOptions::default(),
         );
-        Box::leak(Box::new(recorder));
-        (handle, dir.join("activity"))
+        Env {
+            handle,
+            pty_dir: act,
+            _recorder: recorder,
+            _dir: dir,
+        }
     })
 }
 
@@ -45,9 +56,10 @@ fuzz_target!(|data: &[u8]| {
     let Some((&mode, mut rest)) = data.split_first() else {
         return;
     };
-    let (handle, dir) = env();
+    let env = env();
+    let handle = &env.handle;
     // A few fixed connection ids, so PTY logs append to a bounded set of files.
-    let pty = (mode & 1 == 1).then(|| dir.clone());
+    let pty = (mode & 1 == 1).then(|| env.pty_dir.clone());
     let mut c = SyncConn::open(u64::from(mode >> 6), handle, pty);
     while let Some((&head, body)) = rest.split_first() {
         let n = usize::from(head & 0x7f).min(body.len());
