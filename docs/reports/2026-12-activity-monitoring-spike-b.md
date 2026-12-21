@@ -31,3 +31,18 @@ real workload first.**
   with the design's minimal relay (no formatting, no disk), then measure a real
   build workload against the 5 % budget.
 - Plan 4 must set the sysctls above and turn off `/proc/kcore`, `/dev/mem`.
+
+## Follow-up (2026-12-21): the real relay, rule set v1, both architectures
+
+Measured with `runtime/scripts/ci/monitoring/*.sh` on Linux/KVM x86_64 (CI)
+and on aarch64 (Apple Silicon, firmware with the netfilter and audit
+overlays, libkrun fork `feat/audit-relay`).
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Builds and boots | **Both architectures, with the overlay** (audit on; DEVMEM, DEVPORT, PROC_KCORE, MAGIC_SYSRQ, DEBUG_FS off; aarch64 COMPAT off). `check-activity-audit-config.py --built` passes on both built configs. |
+| 2 | Overhead | **Over the 5 % budget with audit on, whatever the rules.** aarch64, 9 interleaved runs, realistic workload (stdlib compileall + 300 subprocesses) / exec storm: all monitoring with the kernel sensor off **+1.1 % / +6.8 %**; kernel sensor with rule set v1 **+16.1 % / +21 %**; no watches +15.3 % / +29 %; audit registered with no rules at all **+14.5 % / +32 %**. The cost is enabling audit (every task gets an audit context and every syscall takes the audit entry/exit path), not the rules. Meeting 5 % needs another mechanism (e.g. eBPF tracepoints) or a product decision on how the sensor is enabled: **OPEN, needs a decision**. |
+| 6 | Docker build rule volume | aarch64: `docker build` (apk add + 200 writes) with the sensor on: 29 fs.local and 510 proc events, 0 loss. Directory watches limited to file-changing syscalls; disk-mode watches are added after the root switch. |
+| 7 | Anything broken by the trims | **No**, on both architectures: Node, Python, Rust toolchains and Docker run and build work; a 32-bit binary (i386 on x86_64, ARM EABI on aarch64) fails with "Exec format error". |
+| 9 | io_uring off | Node, Python, Rust and dockerd work with `kernel.io_uring_disabled=2` on both architectures; `io_uring_setup` attempts are recorded as `proc.tamper`. |
+| 11 | Kernel console as a cross-check | No: after the relay was killed, 0 audit lines reached the console (both architectures); the console log stays redacted. The relay's death is reported as `sensor.dead`. |
