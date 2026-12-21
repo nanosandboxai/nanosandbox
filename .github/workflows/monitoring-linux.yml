@@ -65,8 +65,10 @@ jobs:
     timeout-minutes: 120
     env:
       # The tap lives on a fork branch until it is merged into `nanosandbox`.
-      LIBKRUN_TAG: nanosandbox
-      LIBKRUN_SHA: be8be8738527cddffae10e9192104d4989acb6a2
+      # The audit-relay init hook (KRUN_MONITOR) is on this fork branch until
+      # it is verified here and merged into `nanosandbox`.
+      LIBKRUN_TAG: feat/audit-relay
+      LIBKRUN_SHA: 45d236e3bb2d211d4bbb23ddaddd2bbe389864bd
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:
       - name: Enable KVM for the runner user
@@ -95,7 +97,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: fw-out
-          key: libkrunfw-x86_64-audit-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
+          key: libkrunfw-x86_64-audit-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-docker-netfilter.py') }}
 
       - name: Build libkrunfw (guest kernel)
         if: steps.fw-cache.outputs.cache-hit != 'true'
@@ -103,12 +105,16 @@ jobs:
           bash runtime/scripts/ci/fetch-kernel-tarball.sh runtime/deps/libkrunfw || true
           # The monitoring test kernel: audit on, attack surface off (design
           # §6.6.5-6, §6.7). Every live check below runs on it (spike B Q7).
+          # As the release kernel: Docker netfilter/bridge/mqueue overlay.
+          python3 runtime/scripts/ci/enable-docker-netfilter.py runtime/deps/libkrunfw/config-libkrunfw_x86_64
           python3 runtime/scripts/ci/enable-activity-audit.py runtime/deps/libkrunfw/config-libkrunfw_x86_64
           python3 runtime/scripts/ci/check-activity-audit-config.py --configs runtime/deps/libkrunfw/config-libkrunfw_x86_64
           cd runtime/deps/libkrunfw && make -j"$(nproc)"
+          python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
           python3 ../../scripts/ci/check-activity-audit-config.py --built linux-6.12.76/.config
           mkdir -p ../../../fw-out
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.activity-audit
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.docker-netfilter
           mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
 
       - name: Cache libkrun build
@@ -138,6 +144,7 @@ jobs:
           mkdir -p "$NANOSB_HOME/libs" "$NANOSB_HOME/bin"
           cp -a fw-out/libkrunfw.so* "$NANOSB_HOME/libs/"
           cp -a fw-out/libkrunfw.activity-audit "$NANOSB_HOME/libs/"
+          cp -a fw-out/libkrunfw.docker-netfilter "$NANOSB_HOME/libs/"
           ( cd "$NANOSB_HOME/libs" && f=$(ls libkrunfw.so.5.* | head -1) && ln -sf "$f" libkrunfw.so.5 )
           ls -l "$NANOSB_HOME/libs"
           export PATH="/usr/local/go/bin:$PATH"
@@ -168,6 +175,13 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Guest kernel sensor (audit relay)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/proc-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Guest kernel hardening
         if: success() || failure()
