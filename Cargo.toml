@@ -36,6 +36,8 @@ exclude = [
     # Guest-only exec agent: linux/aarch64, cross-compiled separately (its
     # sources are gated to linux, so it must not build for the host).
     "guest/crates/exec-agent",
+    # cargo-fuzz targets (nightly, libFuzzer); their own workspace.
+    "fuzz",
 ]
 
 [workspace.package]

@@ -1136,7 +1136,11 @@ tuned against real labelled runs before being trusted, and the rule engine
 - **Parsers handle hostile input.** The pcap, audit-record, fs-audit and
   exec-frame parsers run in the supervisor on bytes the guest controls. Each
   has hard caps (record size, reassembly state, tracked flows) and a fuzz
-  target that runs in CI.
+  target that runs in CI. Implemented for the parsers that exist (2026-12-21): `fuzz/`
+  (cargo-fuzz) targets `net_datagram`, `exec_v2_decoder`, `exec_tap` (the
+  tap compiled from its own source) and `redact_stream`, run 60 s each by
+  `.github/workflows/monitor-fuzz.yml`; the audit-record and fs-audit parsers
+  get theirs with plans 3 and 5.
 
 ## 12. Delivery phases
 

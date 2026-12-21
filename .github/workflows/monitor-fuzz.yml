@@ -1,0 +1,65 @@
+# =============================================================================
+# Activity monitoring — parser fuzzing
+# =============================================================================
+#
+# The supervisor parses bytes the guest controls: network tap records, exec
+# channel frames (v1 JSON and v2), PTY output through the redactor. Each parser
+# has a cargo-fuzz target in fuzz/ (design §11); this runs every target for a
+# fixed time on each change to them. A crash fails the job and uploads the
+# reproducer.
+# =============================================================================
+
+name: Monitor fuzz
+
+on:
+  push:
+    paths:
+      - ".github/workflows/monitor-fuzz.yml"
+      - "fuzz/**"
+      - "crates/monitor/**"
+      - "crates/protocol/**"
+      - "src/supervisor/exec_tap.rs"
+  pull_request:
+    paths:
+      - ".github/workflows/monitor-fuzz.yml"
+      - "fuzz/**"
+      - "crates/monitor/**"
+      - "crates/protocol/**"
+      - "src/supervisor/exec_tap.rs"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        default: "60"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [net_datagram, exec_v2_decoder, exec_tap, redact_stream]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Fuzz ${{ matrix.target }}
+        run: |
+          cargo +nightly fuzz run ${{ matrix.target }} -- \
+            -max_total_time=${{ github.event.inputs.seconds || '60' }} -rss_limit_mb=2048
+      - name: Upload crash reproducers
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

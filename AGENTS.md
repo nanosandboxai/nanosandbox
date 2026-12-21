@@ -44,6 +44,7 @@ and "known limitation" never count as done.
 | `crates/conformance` | CI-safe protocol conformance harness |
 | `crates/monitor` | Activity monitoring core: event schema, secret redaction, tamper-evident log (`nanosb-monitor`; no TUI, no FFI) |
 | `crates/monitor-export` | Export of the activity log: OCSF mapping, archive to S3 / Google Cloud Storage / Azure Blob (`nanosb-monitor-export`; feature `monitor-export` of the CLI, not in the slim helper) |
+| `fuzz` | cargo-fuzz targets for the parsers of guest-controlled bytes (own workspace, nightly) |
 | `crates/host` | Thin host layer: supervisor client + state (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
@@ -110,6 +111,11 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
 # Cloud archive against a real or emulated bucket (credentials from the environment)
 NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
   cargo test -p nanosb-monitor-export --test live -- --ignored
+
+# Fuzz the supervisor's guest-input parsers (nightly + cargo-fuzz; CI runs
+# each for 60 s in .github/workflows/monitor-fuzz.yml). Targets: net_datagram,
+# exec_v2_decoder, exec_tap, redact_stream.
+(cd fuzz && cargo +nightly fuzz run exec_tap -- -max_total_time=60)
 
 # Protocol conformance harness
 cargo build -p nanosb-conformance
