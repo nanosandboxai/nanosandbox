@@ -152,6 +152,11 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .rsplit{display:inline-flex;flex:none}.rsplit .btn:first-child{border-radius:6px 0 0 6px}.rsplit .btn:last-child{border-radius:0 6px 6px 0;border-left:0;padding:2px 5px!important}.rsplit.open .btn:last-child{background:var(--bg-elevated);color:var(--text)}
 .side{position:relative}.rmenu{position:absolute;right:16px;margin-top:-2px;width:200px;z-index:5;background:var(--bg-elevated);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 30px rgba(0,0,0,.5);padding:4px;font-size:12px;color:var(--text)}.rmenu div{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:5px}.rmenu div:first-child{background:var(--bg-surface)}
 .side .fr .r .A{color:var(--ok);font-weight:400}.side .fr .r .D{color:var(--err);font-weight:400}
+.side .fr.sel{background:var(--bg-elevated);border-radius:6px}
+.fview{position:absolute;top:0;bottom:0;z-index:4;display:flex;flex-direction:column;background:var(--bg-surface);border:1px solid var(--border);border-radius:8px 0 0 8px;box-shadow:-16px 0 40px rgba(0,0,0,.45);min-width:0}
+.fvh{display:flex;align-items:center;gap:8px;padding:10px 10px 10px 14px;border-bottom:1px solid var(--border-subtle);font:12px var(--mono);color:var(--text-muted)}.fvh .p{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fvh .p b{color:var(--text);font-weight:600}.fvh .r{margin-right:auto;white-space:nowrap}.fvh .M{color:var(--warn);font-weight:600}.fvh .A{color:var(--ok)}.fvh .D{color:var(--err)}.fvh .up{transform:rotate(180deg)}
+.fvb{display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-bottom:1px solid var(--border-subtle);font-size:12px}
+.fvc{flex:1;overflow:hidden;padding:6px 0;font:12px/20px var(--mono);color:var(--text)}.cl{display:flex;white-space:pre}.cl i{flex:none;width:36px;padding-right:8px;text-align:right;font-style:normal;color:var(--text-muted);opacity:.7}.cl b{flex:none;width:18px;text-align:center;font-weight:400;color:var(--text-muted)}.cl code{font:inherit;overflow:hidden}.cl.pl{background:rgba(74,222,128,.10)}.cl.mi{background:rgba(248,113,113,.11)}.cl.pl b{color:var(--ok)}.cl.mi b{color:var(--err)}
 .side .onlyin .nm{font:12px var(--mono);color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.side .onlynote{margin:0;padding:2px 6px 6px;font-size:11.5px;line-height:1.45;color:var(--text-muted)}
 .files div{font:11.5px var(--mono);display:flex;gap:8px;padding:2px 0;color:var(--text-subtle)}
 .files .M{color:var(--warn)}.files .A{color:var(--ok)}.files .D{color:var(--err)}
@@ -489,6 +494,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="panel-nofolder-remove">3n · No project: remove</button>
   <button data-s="panel-repos">3o · Sandbox panel: several repos</button>
   <button data-s="panel-folder-git">3p · Sandbox panel: folder with Git</button>
+  <button data-s="panel-file">3q · Sandbox panel: a file</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -1919,6 +1925,54 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
+<!-- 3q SANDBOX PANEL · FILE VIEW -->
+<section class="screen" id="panel-file" data-note="3q · A click on a file in Changed files (3f, 3l, 3o, 3p) or on the Changes screen (3i) opens it in a drawer beside the panel: the whole file, with added lines green and removed lines red at the place where they were. It lies over the terminal and doesn't resize it; the panel stays free, so the next click shows the next file (its row is marked). Head: the path, its +/−, Previous and Next change, Open in editor, More (Copy path, Show in Finder), Close (Esc; a second click on the row closes it too). Under it Whole file | Changes only (three lines around each change); the choice is remembered. Its left edge drags (320 px to all of the terminal's width), the width is remembered. A new file is all green, a deleted one all red with its last content. It follows the file live and keeps its place. Up to 5 MB or 20,000 lines are drawn; past that it opens on Changes only and says so. A picture is shown as one, another binary file says its type and size. The list no longer unfolds a preview under the row. On a window too narrow for both, the drawer covers the panel and has a back arrow.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex;position:relative">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the client and show its state in the web app
+<span class="g">●</span> Updated 6 files
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <aside class="fview" style="right:348px;width:560px">
+          <div class="fvh"><span class="M">M</span><span class="p" title="crates/host/src/client.rs">crates/host/src/<b>client.rs</b></span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ib" title="Previous change"><svg class="b up"><use href="#b-chev"/></svg></span><span class="ib" title="Next change"><svg class="b"><use href="#b-chev"/></svg></span><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span><span class="ib" title="Close (Esc)"><svg class="b"><use href="#b-x"/></svg></span></div>
+          <div class="fvb"><div class="seg"><span class="on">Whole file</span><span>Changes only</span></div><span class="muted">214 lines</span></div>
+          <div class="fvc"><div class="cl"><i>38</i><i>38</i><b> </b><code>impl SupervisorClient {</code></div><div class="cl"><i>39</i><i>39</i><b> </b><code>    /// Connect to the sandbox's supervisor.</code></div><div class="cl"><i>40</i><i>40</i><b> </b><code>    pub fn connect(&amp;self) -&gt; Result&lt;Stream&gt; {</code></div><div class="cl mi"><i>41</i><i></i><b>−</b><code>        UnixStream::connect(&amp;self.sock)</code></div><div class="cl pl"><i></i><i>41</i><b>+</b><code>        retry(3, || UnixStream::connect(&amp;self.sock))</code></div><div class="cl"><i>42</i><i>42</i><b> </b><code>    }</code></div><div class="cl"><i>43</i><i>43</i><b> </b><code></code></div><div class="cl pl"><i></i><i>44</i><b>+</b><code>    /// Whether an error is worth another try.</code></div><div class="cl pl"><i></i><i>45</i><b>+</b><code>    fn again(e: &amp;io::Error) -&gt; bool {</code></div><div class="cl pl"><i></i><i>46</i><b>+</b><code>        matches!(</code></div><div class="cl pl"><i></i><i>47</i><b>+</b><code>            e.kind(),</code></div><div class="cl pl"><i></i><i>48</i><b>+</b><code>            ErrorKind::ConnectionRefused | ErrorKind::NotFound</code></div><div class="cl pl"><i></i><i>49</i><b>+</b><code>        )</code></div><div class="cl pl"><i></i><i>50</i><b>+</b><code>    }</code></div><div class="cl pl"><i></i><i>51</i><b>+</b><code></code></div><div class="cl"><i>44</i><i>52</i><b> </b><code>    pub fn name(&amp;self) -&gt; &amp;str {</code></div><div class="cl"><i>45</i><i>53</i><b> </b><code>        &amp;self.name</code></div><div class="cl"><i>46</i><i>54</i><b> </b><code>    }</code></div><div class="cl"><i>47</i><i>55</i><b> </b><code>}</code></div><div class="cl"><i>48</i><i>56</i><b> </b><code></code></div><div class="cl"><i>49</i><i>57</i><b> </b><code>fn read_state(dir: &amp;Path) -&gt; Option&lt;State&gt; {</code></div><div class="cl mi"><i>50</i><i></i><b>−</b><code>    let text = std::fs::read(dir.join("state.json")).unwrap();</code></div><div class="cl pl"><i></i><i>58</i><b>+</b><code>    let text = std::fs::read(dir.join("state.json")).ok()?;</code></div><div class="cl"><i>51</i><i>59</i><b> </b><code>    serde_json::from_slice(&amp;text).ok()</code></div><div class="cl"><i>52</i><i>60</i><b> </b><code>}</code></div></div>
+        </aside>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">nanosandbox · <span class="chip" title="Works directly in this Git worktree of ~/devdone-labs/nanosandbox">worktree</span> <span class="chip br">⎇ feat/retry</span></div>
+          </div>
+          <div class="body">
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">4</span><span class="ib" title="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">2</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">3</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow repo" title="nanosandbox: feat/retry → main · 1 commit, 2 uncommitted"><svg class="b s chev"><use href="#b-chev"/></svg><svg class="b s"><use href="#b-fork"/></svg><span class="nm">nanosandbox</span><span class="r"><span class="A">+60</span> <span class="D">−5</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+              <div class="fr sel"><span class="M">M</span><span class="p">crates/host/src/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−3</span></span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <!-- 3g SANDBOX PANEL · RESTART TO LOAD CHANGES -->
 <section class="screen" id="panel-skills-restart" data-note="Apply on a running sandbox writes the skill files, then the MCP servers, and asks once (the kit nsb-dialog): Restart claude-a3f9c1 to load 3 changes? The agent restarts and continues your last conversation. Text typed in the terminal and not sent is lost. Later keeps it running and the shared bar says Restart to load changes with Restart until the sandbox next starts; Restart now runs the panel's Restart. A stopped sandbox gets no dialog: Saved — loads on next start (a notification). A write that fails leaves what was applied before in force: the failed section's dialog names the error and offers Recreate or Cancel; a section that applied stays applied.">
 <div class="win" data-rail="ws">
@@ -1982,7 +2036,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 
 
 <!-- 3i SANDBOX PANEL · CHANGES -->
-<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click shows its diff against the base inline (first 400 lines), a second hides it; on hover or when open, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
+<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click shows its diff against the base inline (first 400 lines), a second closes it (3q); on hover, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
