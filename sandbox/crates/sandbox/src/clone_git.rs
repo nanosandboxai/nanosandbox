@@ -13,9 +13,11 @@
 //! link while the agent runs leads nowhere. What git itself reads by path
 //! (status, diff) is only shown to the user.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
@@ -24,6 +26,7 @@ use crate::user_repo::UserRepo;
 
 /// Limits for what is read from the agent's `.git`.
 const SMALL: u64 = 1 << 20;
+const REF_MAX: u64 = 8 << 10;
 const REFS_MAX: u64 = 64 << 20;
 const INDEX_MAX: u64 = 1 << 30;
 /// The largest file whose line ends are converted.
@@ -31,6 +34,61 @@ const TEXT_MAX: u64 = 100 << 20;
 /// The largest file that is committed, and the largest pack that is taken over.
 const FILE_MAX: u64 = 4 << 30;
 const PACK_MAX: u64 = 64 << 30;
+
+/// Where an extra git worktree is, as a path; its parts; how many of them.
+const WORKTREE_PATH: u64 = 4 << 10;
+const WORKTREE_PARTS: usize = 100;
+const WORKTREES: usize = 100;
+
+/// What reading a clone's `.git` may cost. It is done in the program itself
+/// when the clone is only looked at, every few seconds: starting a worker takes
+/// longer than reading a usual one.
+#[derive(Debug)]
+struct Budget {
+    until: Instant,
+    /// Names and refs.
+    left: Cell<usize>,
+}
+
+impl Budget {
+    /// To look at it.
+    fn look() -> Self {
+        Self::new(Duration::from_secs(10), 300_000)
+    }
+
+    /// To save it, in a worker.
+    fn save() -> Self {
+        Self::new(Duration::from_secs(600), 5_000_000)
+    }
+
+    fn new(time: Duration, count: usize) -> Self {
+        Self {
+            until: Instant::now() + time,
+            left: Cell::new(count),
+        }
+    }
+
+    fn spend(&self, n: usize) -> Result<(), String> {
+        let left = self.left.get().checked_sub(n);
+        self.left.set(left.unwrap_or(0));
+        if left.is_none() {
+            return Err("its .git has too much in it".to_string());
+        }
+        if Instant::now() > self.until {
+            return Err("reading its .git took too long".to_string());
+        }
+        Ok(())
+    }
+
+    /// The names in `dir`, called `what`.
+    fn names(&self, what: &str, dir: &Dir) -> Result<Vec<OsString>, String> {
+        let names = dir
+            .names_up_to(self.left.get())
+            .map_err(|e| why(what, &e))?;
+        self.spend(names.len() + 1)?;
+        Ok(names)
+    }
+}
 
 /// Git's file modes.
 const FILE: u32 = 0o100_644;
@@ -143,6 +201,10 @@ impl CloneGit {
         source_objects: Option<&Path>,
         settings: Settings,
     ) -> Result<Self, String> {
+        let budget = match source_objects {
+            Some(_) => Budget::save(),
+            None => Budget::look(),
+        };
         // Its refs and objects would be another repository's.
         if optional("commondir", git.kind("commondir"))?.is_some() {
             return Err(
@@ -180,7 +242,7 @@ impl CloneGit {
         };
         std::fs::write(at.join("HEAD"), format!("{head}\n")).map_err(made)?;
 
-        let (refs, odd_refs) = read_refs(&git)?;
+        let (refs, odd_refs) = read_refs(&git, &budget)?;
         let mut packed = String::new();
         for (name, id) in &refs {
             packed.push_str(&format!("{id} {name}\n"));
@@ -188,13 +250,19 @@ impl CloneGit {
         std::fs::write(at.join("packed-refs"), packed).map_err(made)?;
 
         // Older stashes are only in the log.
-        let log = git
-            .walk(Path::new("logs/refs"))
-            .and_then(|d| d.read("stash", REFS_MAX));
-        if let Ok(log) = log {
-            std::fs::write(at.join("logs/refs/stash"), log).map_err(made)?;
+        if source_objects.is_some() {
+            let log = git
+                .walk(Path::new("logs/refs"))
+                .and_then(|d| d.read("stash", REFS_MAX));
+            if let Ok(log) = log {
+                std::fs::write(at.join("logs/refs/stash"), log).map_err(made)?;
+            }
         }
-        optional("index", own.copy_out("index", &at.join("index"), INDEX_MAX))?;
+        let index_max = match source_objects {
+            Some(_) => INDEX_MAX,
+            None => INDEX_MAX / 4,
+        };
+        optional("index", own.copy_out("index", &at.join("index"), index_max))?;
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
@@ -216,11 +284,12 @@ impl CloneGit {
             }
         }
 
-        let taken = take_objects(&git, git_path, &at, source_objects)?;
+        let taken = take_objects(&git, git_path, &at, source_objects, &budget)?;
         std::fs::write(at.join("config"), config(&git, clone, &settings)?).map_err(made)?;
-        let worktrees = match worktree {
-            Some(_) => Vec::new(),
-            None => find_worktrees(&tree, &git)?,
+        // Only a save has a use for them.
+        let worktrees = match (&worktree, source_objects) {
+            (None, Some(_)) => find_worktrees(&tree, &git)?,
+            _ => Vec::new(),
         };
         Ok(Self {
             dir,
@@ -723,7 +792,7 @@ impl CloneGit {
                 }
                 let same = || {
                     head_same()
-                        && read_refs(&self.git)
+                        && read_refs(&self.git, &Budget::save())
                             .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
                 };
                 locked(&dir, last, line.as_bytes(), &same)?;
@@ -777,16 +846,19 @@ fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)
         return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    for name in all.names().map_err(|e| why("worktrees", &e))? {
+    let names = all
+        .names_up_to(WORKTREES)
+        .map_err(|e| format!("its git worktrees: {e}"))?;
+    for name in names {
         let shown = name.to_string_lossy().into_owned();
-        let Ok(text) = all.dir(&name).and_then(|d| d.read("gitdir", SMALL)) else {
+        let Ok(text) = all.dir(&name).and_then(|d| d.read("gitdir", WORKTREE_PATH)) else {
             continue;
         };
         let text = String::from_utf8_lossy(&text).trim().to_string();
         let leads_back = |rel: &Path| {
             let back = format!("/.git/worktrees/{shown}");
             tree.walk(rel)
-                .and_then(|d| d.read(".git", SMALL))
+                .and_then(|d| d.read(".git", WORKTREE_PATH))
                 .is_ok_and(|t| String::from_utf8_lossy(&t).trim().ends_with(&back))
         };
         let from = Path::new(".git").join("worktrees").join(&name);
@@ -803,7 +875,7 @@ fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)
                 _ => None,
             })
             .collect();
-        let rel = (0..parts.len())
+        let rel = (0..parts.len().min(WORKTREE_PARTS))
             .map(|n| parts[n..].iter().collect::<PathBuf>())
             .find(|rel| leads_back(rel));
         out.push((shown, rel));
@@ -919,7 +991,7 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
 
 /// The refs in `git`, but links to other refs, and those git would not write.
 /// `refs/replace` makes git show other content than was committed: left out.
-fn read_refs(git: &Dir) -> Result<(BTreeMap<String, Oid>, Vec<String>), String> {
+fn read_refs(git: &Dir, budget: &Budget) -> Result<(BTreeMap<String, Oid>, Vec<String>), String> {
     let mut refs = BTreeMap::new();
     let mut odd = Vec::new();
     let mut take = |name: String, id: &str| {
@@ -936,6 +1008,7 @@ fn read_refs(git: &Dir) -> Result<(BTreeMap<String, Oid>, Vec<String>), String> 
     };
     let packed = optional("packed-refs", git.read("packed-refs", REFS_MAX))?.unwrap_or_default();
     for line in String::from_utf8_lossy(&packed).lines() {
+        budget.spend(1)?;
         if line.starts_with(['#', '^']) || line.is_empty() {
             continue;
         }
@@ -945,24 +1018,26 @@ fn read_refs(git: &Dir) -> Result<(BTreeMap<String, Oid>, Vec<String>), String> 
     if optional("reftable", git.kind("reftable"))?.is_some() {
         return Err("it keeps its branches in a format the host can't read".to_string());
     }
-    let Some(root) = optional("refs", git.dir("refs"))? else {
+    if optional("refs", git.dir("refs"))?.is_none() {
         return Ok((refs, odd));
-    };
-    let mut todo = vec![("refs".to_string(), root)];
-    while let Some((at, dir)) = todo.pop() {
-        if at.len() > 4096 {
+    }
+    // By their paths: an open one each would be more than a program may have.
+    let mut todo = vec!["refs".to_string()];
+    while let Some(at) = todo.pop() {
+        if at.len() > 1024 {
             return Err("its branches are nested too deep".to_string());
         }
-        for file in dir.names().map_err(|e| why(&at, &e))? {
+        let dir = match optional(&at, git.walk(Path::new(&at)))? {
+            Some(dir) => dir,
+            None => continue,
+        };
+        for file in budget.names(&at, &dir)? {
             let name = format!("{at}/{}", file.to_string_lossy());
             match dir.kind(&file) {
-                Ok(Kind::Dir) => {
-                    let inner = dir.dir(&file).map_err(|e| why(&name, &e))?;
-                    todo.push((name, inner));
-                }
+                Ok(Kind::Dir) => todo.push(name),
                 Ok(_) if name.ends_with(".lock") => {}
                 Ok(_) => {
-                    let id = dir.read(&file, SMALL).map_err(|e| why(&name, &e))?;
+                    let id = dir.read(&file, REF_MAX).map_err(|e| why(&name, &e))?;
                     let id = String::from_utf8_lossy(&id).trim().to_string();
                     if !id.starts_with("ref:") {
                         take(name, &id);
@@ -986,6 +1061,7 @@ fn take_objects(
     git_path: &Path,
     at: &Path,
     source: Option<&Path>,
+    budget: &Budget,
 ) -> Result<HashSet<String>, String> {
     let made = |e: std::io::Error| format!("the host's copy of its .git: {e}");
     let mut taken = HashSet::new();
@@ -1000,7 +1076,7 @@ fn take_objects(
             );
         }
     }
-    for name in objects.names().map_err(|e| why("objects", &e))? {
+    for name in budget.names("objects", &objects)? {
         let shown = name.to_string_lossy().into_owned();
         let pack = shown == "pack";
         if !pack && !is_hex(&shown, 2) {
@@ -1012,7 +1088,7 @@ fn take_objects(
         if source.is_none() && !pack {
             continue;
         }
-        for file in dir.names().map_err(|e| why(&what, &e))? {
+        for file in budget.names(&what, &dir)? {
             let f = file.to_string_lossy().into_owned();
             let ours = match pack {
                 true => f.starts_with("pack-") && (f.ends_with(".pack") || f.ends_with(".idx")),

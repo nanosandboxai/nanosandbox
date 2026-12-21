@@ -1341,12 +1341,16 @@ pub fn drop_empty_clones_dir(dir: &Path) {
 /// The project `clone` was made of, by its clones folder.
 pub fn project_of(clone: &Path) -> Option<PathBuf> {
     // The folder of the project itself, or the one below for a repository of
-    // several. Only a folder that is named after what the file says counts:
-    // the agent can write in the folders below.
+    // several: a folder of clones is known by its name, and is the host's.
     clone.ancestors().skip(1).take(3).find_map(|dir| {
-        let source = std::fs::read_to_string(dir.join(SOURCE_FILE)).ok()?;
-        let source = PathBuf::from(source);
         let name = dir.file_name()?.to_string_lossy().into_owned();
+        if name.len() != 16 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let text = nanosb_platform::beneath::Dir::open(dir)
+            .and_then(|d| d.read(SOURCE_FILE, 16 << 10))
+            .ok()?;
+        let source = PathBuf::from(String::from_utf8(text).ok()?);
         (clones_hash(&source) == name).then_some(source)
     })
 }

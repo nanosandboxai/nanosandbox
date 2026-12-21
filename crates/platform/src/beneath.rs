@@ -90,7 +90,15 @@ impl Dir {
 
     /// The names in it, sorted.
     pub fn names(&self) -> io::Result<Vec<OsString>> {
-        let mut names = self.0.names()?;
+        self.names_up_to(usize::MAX)
+    }
+
+    /// The names in it, sorted; more than `max` are an error.
+    pub fn names_up_to(&self, max: usize) -> io::Result<Vec<OsString>> {
+        let mut names = self.0.names(max.saturating_add(1))?;
+        if names.len() > max {
+            return Err(io::Error::other(format!("more than {max} names")));
+        }
         names.sort();
         Ok(names)
     }
@@ -301,7 +309,8 @@ mod imp {
             })
         }
 
-        pub fn names(&self) -> io::Result<Vec<OsString>> {
+        /// At most `max` of them.
+        pub fn names(&self, max: usize) -> io::Result<Vec<OsString>> {
             use std::os::fd::IntoRawFd;
             // Its own descriptor: the stream takes it, and its position.
             let fd = self.again()?.0.into_raw_fd();
@@ -314,7 +323,7 @@ mod imp {
                 return Err(e);
             }
             let mut out = Vec::new();
-            loop {
+            while out.len() < max {
                 // SAFETY: the stream is open; the entry is read before the
                 // next call.
                 let entry = unsafe { libc::readdir(stream) };
@@ -523,8 +532,10 @@ mod imp {
             })
         }
 
-        pub fn names(&self) -> io::Result<Vec<OsString>> {
+        /// At most `max` of them.
+        pub fn names(&self, max: usize) -> io::Result<Vec<OsString>> {
             std::fs::read_dir(&self.path)?
+                .take(max)
                 .map(|e| e.map(|e| e.file_name()))
                 .collect()
         }
@@ -567,6 +578,7 @@ mod tests {
         assert!(b.read(name, 3).is_err(), "too large");
         assert_eq!(b.names().unwrap(), ["f"]);
         assert_eq!(b.names().unwrap(), ["f"], "again");
+        assert!(b.names_up_to(1).is_ok() && b.names_up_to(0).is_err());
         assert_eq!(root.kind("a").unwrap(), Kind::Dir);
         assert!(matches!(b.kind("f").unwrap(), Kind::File { exec: false }));
         b.create("g", b"new").unwrap();
