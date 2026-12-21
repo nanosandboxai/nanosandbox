@@ -101,7 +101,7 @@ fn host_git() -> Command {
 
 /// The host's own git directory for a sandbox's clone: the only way host git
 /// works on one, see [`sandbox::clone_git`].
-pub use sandbox::clone_git::CloneGit;
+pub use sandbox::clone_git::{CloneGit, Place};
 pub use sandbox::user_repo::UserRepo;
 
 /// Where a host git command works.

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
+use serde::{Deserialize, Serialize};
 
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -30,6 +31,8 @@ const SMALL: u64 = 1 << 20;
 const REF_MAX: u64 = 8 << 10;
 const REFS_MAX: u64 = 64 << 20;
 const INDEX_MAX: u64 = 1 << 30;
+/// The index as it was read, in the host's git directory.
+const INDEX_READ: &str = "index.read";
 /// The largest file whose line ends are converted.
 const TEXT_MAX: u64 = 100 << 20;
 /// The largest file that is committed, and the largest pack that is taken over.
@@ -104,6 +107,74 @@ const EXEC: u32 = 0o100_755;
 const LINK: u32 = 0o120_000;
 const GITLINK: u32 = 0o160_000;
 
+/// Where a repository that a sandbox writes to is: its working tree, and its
+/// git directory where that is not the `.git` in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub tree: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitAt>,
+}
+
+/// The git directory a `.git` file named (a git worktree's, a submodule's)
+/// before any sandbox had the folder: the file is not read again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitAt {
+    /// A folder no sandbox can replace, and the git directory of the
+    /// repository below it.
+    pub under: PathBuf,
+    pub common: PathBuf,
+    /// The worktree's own directory in that; empty when it has none.
+    pub own: PathBuf,
+}
+
+impl From<&Path> for Place {
+    fn from(clone: &Path) -> Self {
+        Self {
+            tree: clone.to_path_buf(),
+            git: None,
+        }
+    }
+}
+
+/// A [`Place`] by handle.
+struct Opened {
+    tree: Dir,
+    git: Dir,
+    own: Option<Dir>,
+    git_path: PathBuf,
+}
+
+impl Place {
+    fn open(&self) -> Result<Opened, String> {
+        let Some(at) = &self.git else {
+            let (tree, git) = CloneGit::real_git(&self.tree)?;
+            return Ok(Opened {
+                tree,
+                git,
+                own: None,
+                git_path: self.tree.join(".git"),
+            });
+        };
+        let tree = Dir::open(&self.tree)
+            .map_err(|e| format!("{} could not be opened: {e}", self.tree.display()))?;
+        let gone = |e: std::io::Error| format!("its git directory could not be opened: {e}");
+        let git = Dir::open(&at.under)
+            .and_then(|d| d.walk(&at.common))
+            .map_err(gone)?;
+        let own = match at.own.as_os_str().is_empty() {
+            true => None,
+            false => Some(git.walk(&at.own).map_err(gone)?),
+        };
+        Ok(Opened {
+            tree,
+            git,
+            own,
+            git_path: at.under.join(&at.common),
+        })
+    }
+}
+
 /// See the module docs.
 #[derive(Debug)]
 pub struct CloneGit {
@@ -112,6 +183,8 @@ pub struct CloneGit {
     /// The clone's working tree and its `.git`.
     tree: Dir,
     git: Dir,
+    /// A worktree's own directory, with its HEAD and index.
+    own: Option<Dir>,
     clone: PathBuf,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
@@ -169,48 +242,70 @@ impl CloneGit {
     /// are, so this may show the user what a running agent swaps in, and
     /// nothing of it may be kept. See [`CloneGit::open_to_save`].
     pub fn open(clone: &Path) -> Result<Self, String> {
-        Self::open_within(clone, &Budget::look())
+        Self::open_at(&clone.into())
+    }
+
+    /// [`CloneGit::open`] wherever its git directory is.
+    pub fn open_at(place: &Place) -> Result<Self, String> {
+        Self::open_within(place, &Budget::look())
     }
 
     /// [`CloneGit::open`] for a look that is repeated by itself: one at a time,
     /// until this is dropped, and none for a while after one that hit a limit
     /// ([`looks`]). `Err` says so.
     pub fn look(clone: &Path) -> Result<Self, String> {
-        let turn = Turn::of(clone)?;
+        Self::look_at(&clone.into())
+    }
+
+    /// [`CloneGit::look`] at a repository wherever its git directory is.
+    pub fn look_at(place: &Place) -> Result<Self, String> {
+        let turn = Turn::of(&place.tree)?;
         let budget = Budget::look();
-        let mut its = Self::open_within(clone, &budget).inspect_err(|why| {
+        let mut its = Self::open_within(place, &budget).inspect_err(|why| {
             if budget.hit.get() {
-                looks::hit_a_limit(clone, why);
+                looks::hit_a_limit(&place.tree, why);
             }
         })?;
         its._turn = Some(turn);
         Ok(its)
     }
 
-    fn open_within(clone: &Path, budget: &Budget) -> Result<Self, String> {
-        let (tree, git) = Self::real_git(clone)?;
-        let source = crate::project::source_of(clone);
+    fn open_within(place: &Place, budget: &Budget) -> Result<Self, String> {
+        let at = place.open()?;
+        let source = crate::project::source_of(&place.tree);
         let settings = Settings::of(source.as_ref());
-        let at = clone.join(".git");
-        Self::build(tree, git, None, clone, &at, None, settings, budget)
+        Self::build(
+            at.tree,
+            at.git,
+            at.own,
+            &place.tree,
+            &at.git_path,
+            None,
+            settings,
+            budget,
+        )
     }
 
     /// The clone at `clone` of the repository at `source`, to fetch from it
     /// into `source`: the objects `source` lacks are taken over by handle, all
     /// others are `source`'s own.
     pub fn open_to_save(clone: &Path, source: &UserRepo) -> Result<Self, String> {
-        let (tree, git) = Self::real_git(clone)?;
+        Self::open_at_to_save(&clone.into(), source)
+    }
+
+    /// [`CloneGit::open_to_save`] wherever its git directory is.
+    pub fn open_at_to_save(place: &Place, source: &UserRepo) -> Result<Self, String> {
+        let at = place.open()?;
         let settings = Settings::of(Some(source));
         let source = source.open()?;
         let objects = source.commondir().join("objects");
-        let at = clone.join(".git");
         let budget = Budget::save();
         Self::build(
-            tree,
-            git,
-            None,
-            clone,
-            &at,
+            at.tree,
+            at.git,
+            at.own,
+            &place.tree,
+            &at.git_path,
             Some(&objects),
             settings,
             &budget,
@@ -301,6 +396,9 @@ impl CloneGit {
             None => INDEX_MAX / 4,
         };
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
+        if source_objects.is_some() && at.join("index").exists() {
+            std::fs::copy(at.join("index"), at.join(INDEX_READ)).map_err(made)?;
+        }
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
@@ -333,6 +431,7 @@ impl CloneGit {
             dir,
             tree,
             git,
+            own: worktree,
             clone: clone.to_path_buf(),
             head,
             refs,
@@ -739,6 +838,43 @@ impl CloneGit {
         Some((self.tree.walk(&at).ok()?, self.clone.join(at)))
     }
 
+    /// What git was in the middle of there (a merge, say), which a commit made
+    /// here would cut short.
+    pub fn in_the_middle_of(&self) -> Option<&'static str> {
+        let own = self.own.as_ref().unwrap_or(&self.git);
+        [
+            ("MERGE_HEAD", "a merge"),
+            ("rebase-merge", "a rebase"),
+            ("rebase-apply", "a rebase"),
+            ("CHERRY_PICK_HEAD", "a cherry-pick"),
+            ("REVERT_HEAD", "a revert"),
+        ]
+        .into_iter()
+        .find(|(name, _)| own.kind(name).is_ok())
+        .map(|(_, what)| what)
+    }
+
+    /// Whether the index there still holds what was read: git writes the times
+    /// of files in it whenever it looks at them.
+    fn index_is_as_read(&self, own: &Dir) -> bool {
+        let entries = |file: &Path| -> Option<Vec<_>> {
+            if !file.exists() {
+                return Some(Vec::new());
+            }
+            let index = git2::Index::open(file).ok()?;
+            let one = |e: git2::IndexEntry| (e.path, e.mode, e.id, e.flags >> 12, e.flags_extended);
+            Some(index.iter().map(one).collect())
+        };
+        let now = self.dir.path().join("index.now");
+        let _ = std::fs::remove_file(&now);
+        match own.copy_out("index", &now, INDEX_MAX) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
+        let now = entries(&now);
+        now.is_some() && now == entries(&self.dir.path().join(INDEX_READ))
+    }
+
     /// The commit the host's git directory is on: what git, not the agent, wrote
     /// there last.
     fn host_head(&self) -> Option<Oid> {
@@ -799,13 +935,25 @@ impl CloneGit {
             dir.rename(&lock, name).map_err(e)
         };
         let head_same = || {
-            let now = self.git.read("HEAD", SMALL).unwrap_or_default();
+            let own = self.own.as_ref().unwrap_or(&self.git);
+            let now = own.read("HEAD", SMALL).unwrap_or_default();
             let now = String::from_utf8_lossy(&now).trim().to_string();
             now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
         };
+        // The index is held before the branch moves: one without the other would
+        // show the commit's files as changed back.
+        let own = self.own.as_ref().unwrap_or(&self.git);
+        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
+        if down {
+            let _ = own.remove("index.lock");
+        }
+        own.create("index.lock", &index).map_err(e)?;
         let line = format!("{new}\n");
-        match self.head.strip_prefix("ref: ") {
-            None => locked(&self.git, "HEAD", line.as_bytes(), &head_same)?,
+        let moved = || match self.head.strip_prefix("ref: ") {
+            _ if !self.index_is_as_read(own) => {
+                Err("what is staged in it was changed meanwhile".to_string())
+            }
+            None => locked(own, "HEAD", line.as_bytes(), &head_same),
             Some(name) => {
                 let mut dir = self.git.walk(Path::new("")).map_err(e)?;
                 let parts: Vec<&str> = name.split('/').collect();
@@ -818,22 +966,24 @@ impl CloneGit {
                         && read_refs(&self.git, &Budget::save())
                             .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
                 };
-                locked(&dir, last, line.as_bytes(), &same)?;
+                locked(&dir, last, line.as_bytes(), &same)
             }
-        }
-        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        locked(&self.git, "index", &index, &|| true)
+        };
+        moved().inspect_err(|_| {
+            let _ = own.remove("index.lock");
+        })?;
+        own.rename("index.lock", "index").map_err(e)
     }
 }
 
 #[cfg(unix)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 #[cfg(windows)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
@@ -1193,10 +1343,10 @@ pub fn own_files(clone: &Path) -> std::io::Result<usize> {
     Ok(n)
 }
 
-/// The URL of the remote `origin` of the clone at `clone`, as the agent may
+/// The URL of the remote `origin` of the repository at `place`, as the agent may
 /// have changed it.
-pub(crate) fn origin_of(clone: &Path) -> Option<String> {
-    let (_, git) = CloneGit::real_git(clone).ok()?;
+pub fn origin_of(place: &Place) -> Option<String> {
+    let git = place.open().ok()?.git;
     let text = git.read("config", SMALL).ok()?;
     let text = String::from_utf8_lossy(&text).into_owned();
     let mut inside = false;

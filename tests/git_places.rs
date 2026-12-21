@@ -42,8 +42,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/user_repo.rs",
-        1,
-        "UserRepo::open",
+        2,
+        "UserRepo::open, and one of the app's own to push a folder's commits from",
     ),
 ];
 

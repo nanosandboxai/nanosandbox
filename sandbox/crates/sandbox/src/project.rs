@@ -1229,7 +1229,7 @@ fn resolve_branch_name(repo_path: &Path, desired: &str) -> String {
 ///
 /// The clone branch `nanosb/abc12345` is fetched to `refs/nanosb/abc12345`
 /// in the source, keeping `refs/heads/` untouched.
-fn branch_to_nanosb_ref(branch_name: &str) -> String {
+pub fn branch_to_nanosb_ref(branch_name: &str) -> String {
     // Strip `refs/heads/` prefix if present, then strip `nanosb/` prefix
     // to get the short-id, then place under `refs/nanosb/`.
     let name = branch_name.trim_start_matches("refs/heads/");
@@ -1497,7 +1497,7 @@ fn save_moved_head(
 
 /// Make `name` in `source` hold `id`, which it has: a new ref, or in place of
 /// `was`, never of anything else.
-fn write_ref(
+pub(crate) fn write_ref(
     source: &git2::Repository,
     name: &str,
     id: git2::Oid,
@@ -2338,7 +2338,7 @@ pub fn leftover_clone_project(clone_dir: &Path) -> Option<PathBuf> {
         gits.extend(entries.take(1000).flatten().map(|e| e.path()));
     }
     for dir in gits {
-        let Some(url) = clone_git::origin_of(&dir) else {
+        let Some(url) = clone_git::origin_of(&dir.as_path().into()) else {
             continue;
         };
         let url = url.trim_start_matches("file://");

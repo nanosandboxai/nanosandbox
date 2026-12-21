@@ -72,6 +72,8 @@ pub(crate) enum Job {
         /// Message, name and e-mail of a commit of what is not committed.
         commit: Option<(String, String, String)>,
     },
+    /// Take what a folder of the user's is on to a repository of the app's.
+    Take(crate::folder_repo::Take),
 }
 
 /// What it answers.
@@ -144,6 +146,7 @@ impl Job {
                 })
                 .map(|()| Vec::new())
                 .into(),
+            Job::Take(take) => take.here().map(|()| Vec::new()).into(),
         }
     }
 

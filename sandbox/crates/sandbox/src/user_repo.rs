@@ -3,7 +3,8 @@
 //! The host runs git, with the user's settings where that matters, only where
 //! a [`UserRepo`] says it may, and there is no way to one but
 //! [`UserRepo::of`]: a folder without git is copied for its sandbox, and that
-//! copy, which its agent writes, was once taken for the project itself.
+//! copy, which its agent writes, was once taken for the project itself. The
+//! app's own ([`UserRepo::of_the_app`]) counts as one: no sandbox has it.
 
 use std::path::{Path, PathBuf};
 
@@ -43,6 +44,18 @@ impl UserRepo {
             ));
         }
         Ok(Self(at))
+    }
+
+    /// A bare repository of the app's own at `path`, made if it is not there:
+    /// what a sandbox has in a folder of the user's is taken over to it and
+    /// pushed from it, to `origin`.
+    pub fn of_the_app(path: &Path, origin: &str) -> Result<Self, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("a repository to push from: {e}");
+        let repo = git2::Repository::init_bare(path).map_err(|e| failed(&e))?;
+        repo.config()
+            .and_then(|mut c| c.set_str("remote.origin.url", origin))
+            .map_err(|e| failed(&e))?;
+        Self::of(path, None)
     }
 
     pub fn path(&self) -> &Path {
