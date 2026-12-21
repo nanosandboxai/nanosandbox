@@ -185,6 +185,8 @@ pub struct CloneGit {
     git: Dir,
     /// A worktree's own directory, with its HEAD and index.
     own: Option<Dir>,
+    /// Where its HEAD and index are, to say so.
+    own_path: PathBuf,
     clone: PathBuf,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
@@ -228,7 +230,7 @@ fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn slashes(p: &Path) -> String {
+pub(crate) fn slashes(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) {
         s.replace('\\', "/")
@@ -270,6 +272,13 @@ impl CloneGit {
         Ok(its)
     }
 
+    fn at_own(mut self, place: &Place) -> Self {
+        if let Some(at) = &place.git {
+            self.own_path = self.git_path.join(&at.own);
+        }
+        self
+    }
+
     fn open_within(place: &Place, budget: &Budget) -> Result<Self, String> {
         let at = place.open()?;
         let source = crate::project::source_of(&place.tree);
@@ -284,6 +293,7 @@ impl CloneGit {
             settings,
             budget,
         )
+        .map(|its| its.at_own(place))
     }
 
     /// The clone at `clone` of the repository at `source`, to fetch from it
@@ -310,6 +320,7 @@ impl CloneGit {
             settings,
             &budget,
         )
+        .map(|its| its.at_own(place))
     }
 
     fn real_git(clone: &Path) -> Result<(Dir, Dir), String> {
@@ -432,6 +443,7 @@ impl CloneGit {
             tree,
             git,
             own: worktree,
+            own_path: git_path.to_path_buf(),
             clone: clone.to_path_buf(),
             head,
             refs,
@@ -520,11 +532,48 @@ impl CloneGit {
             .collect()
     }
 
+    /// The paths [`CloneGit::commit_all`] would commit, sorted.
+    pub fn uncommitted(&self) -> Result<Vec<Vec<u8>>, String> {
+        let repo = self.repo()?;
+        let index = repo.index().map_err(|e| format!("its index: {e}"))?;
+        let statuses = repo
+            .statuses(Some(
+                git2::StatusOptions::new()
+                    .include_untracked(true)
+                    .recurse_untracked_dirs(true)
+                    .exclude_submodules(true),
+            ))
+            .map_err(|e| format!("its status: {e}"))?;
+        let mut paths: Vec<Vec<u8>> = statuses.iter().map(|s| s.path_bytes().to_vec()).collect();
+        // Those are left out above: git would open them as repositories.
+        let links = index.iter().filter(|i| i.mode == GITLINK);
+        paths.extend(links.map(|i| i.path));
+        paths.sort();
+        paths.dedup();
+        // A worktree in the clone is no part of this one.
+        let others = self.worktrees.iter().filter_map(|(_, rel)| rel.as_ref());
+        for other in others {
+            paths.retain(|p| path_of(p).is_none_or(|p| !p.starts_with(other)));
+        }
+        Ok(paths)
+    }
+
     /// Commit every uncommitted change of the working tree onto its HEAD, in
     /// the host's git directory ([`CloneGit::write_back`] tells the clone).
     /// `None`: there was nothing to commit.
     pub fn commit_all(
         &self,
+        message: &str,
+        name: &str,
+        email: &str,
+    ) -> Result<Option<Oid>, String> {
+        self.commit_paths(&self.uncommitted()?, message, name, email)
+    }
+
+    /// [`CloneGit::commit_all`] of `paths` only, as they are now.
+    pub fn commit_paths(
+        &self,
+        paths: &[Vec<u8>],
         message: &str,
         name: &str,
         email: &str,
@@ -536,28 +585,7 @@ impl CloneGit {
             move |e: git2::Error| format!("{what}: {e}")
         };
         let mut index = repo.index().map_err(e("its index"))?;
-        let mut paths: Vec<Vec<u8>> = {
-            let statuses = repo
-                .statuses(Some(
-                    git2::StatusOptions::new()
-                        .include_untracked(true)
-                        .recurse_untracked_dirs(true)
-                        .exclude_submodules(true),
-                ))
-                .map_err(e("its status"))?;
-            statuses.iter().map(|s| s.path_bytes().to_vec()).collect()
-        };
-        // Those are left out above: git would open them as repositories.
-        let links = index.iter().filter(|i| i.mode == GITLINK);
-        paths.extend(links.map(|i| i.path).collect::<Vec<_>>());
-        paths.sort();
-        paths.dedup();
-        // A worktree in the clone is no part of this one.
-        let others = self.worktrees.iter().filter_map(|(_, rel)| rel.as_ref());
-        for other in others {
-            paths.retain(|p| path_of(p).is_none_or(|p| !p.starts_with(other)));
-        }
-        for path in &paths {
+        for path in paths {
             self.stage(&repo, &mut index, path)?;
         }
         if paths.is_empty() {
@@ -953,6 +981,13 @@ impl CloneGit {
         // show the commit's files as changed back.
         let own = self.own.as_ref().unwrap_or(&self.git);
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
+        if own.kind("index.lock").is_ok() && !down {
+            let at = self.own_path.join("index.lock");
+            return Err(format!(
+                "git is at work there, or was cut short: {} is there. If no git runs in it, delete that file and try again",
+                at.display()
+            ));
+        }
         hold(own, "index.lock", &index)?;
         let line = format!("{new}\n");
         let moved = || match self.head.strip_prefix("ref: ") {
@@ -1160,6 +1195,7 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
          \tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
+         \tcommitGraph = false\n\tmultiPackIndex = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
         user.file_mode,

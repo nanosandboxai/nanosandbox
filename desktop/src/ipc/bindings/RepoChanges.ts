@@ -26,6 +26,10 @@ branch: string,
  */
 on_default: boolean, 
 /**
+ * The commit it is at; Push takes it back.
+ */
+head: string, 
+/**
  * What it is compared with, as shown.
  */
 base_name: string, commits: number, uncommitted: number, added: number, removed: number, large: boolean, 

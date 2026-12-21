@@ -211,9 +211,8 @@ pub async fn pane_branch_open(
 pub async fn pane_pr_info(app: AppHandle, id: u32, repo: String) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id, &repo)?;
-        let (s, files, _) = t.read()?;
         let known = |on: &str| pushed::from(&desktop(), &t.sandbox, &t.repo, on);
-        pr::info(&t, s.uncommitted, &files, pr::find_gh().as_deref(), known)
+        pr::info(&t, pr::find_gh().as_deref(), known)
     })
     .await
 }
@@ -230,12 +229,11 @@ pub async fn pane_pr_create(
     let handle = app.clone();
     let result = blocking(move || {
         let t = need(&handle, id, &repo)?;
-        let (s, _, _) = t.read()?;
         let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &req.branch);
         let note = |what: &Pushed, pr| pushed::note(&desktop(), &t.sandbox, what, pr);
         let last = std::cell::RefCell::new(None);
         let tools = pr::Tools::find();
-        let result = pr::create(&t, s.uncommitted, &req, &tools, known.as_ref(), &|what| {
+        let result = pr::create(&t, &req, &tools, known.as_ref(), &|what| {
             note(what, None);
             last.replace(Some(what.clone()));
         })?;
@@ -254,24 +252,32 @@ pub async fn pane_pr_create(
 }
 
 /// The push of Create PR without the pull request: what is committed on the
-/// branch of `repo`. `new_branch`: see [`PrRequest::new_branch`]; none is needed
-/// for one that was pushed before. Returns the name of the branch on GitHub.
+/// branch `shown` of `repo`, which was at the commit `head`. Refused when that
+/// holds files the panel does not list. `new_branch`: see
+/// [`PrRequest::new_branch`]; none is needed for one that was pushed before.
+/// Returns the name of the branch on GitHub.
 #[tauri::command]
 pub async fn pane_push_branch(
     app: AppHandle,
     id: u32,
     repo: String,
+    shown: String,
+    head: String,
     new_branch: Option<String>,
 ) -> Result<String, ApiError> {
     blocking(move || {
         let t = need(&app, id, &repo)?;
-        let on = match &t.of {
-            Of::Clone { branch, .. } => branch.clone(),
-            Of::Folder(f) => f.checked_out()?.shown,
-        };
-        let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &on);
+        let (_, files, _) = t.read()?;
+        let review = t.review()?;
+        if review.head != head {
+            let why = format!("{}.", sandbox::folder_repo::NEW_COMMITS);
+            return Err(ApiError::new(ApiErrorCode::Conflict, why));
+        }
+        review.is_shown_by(&files)?;
+        let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &shown);
         let what = Push {
-            shown: &on,
+            shown: &shown,
+            head: &head,
             new_branch: new_branch.as_deref(),
             commit: None,
         };

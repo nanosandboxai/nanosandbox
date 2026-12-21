@@ -51,7 +51,13 @@ impl UserRepo {
     /// pushed from it, to `origin`; the contents of files in Git LFS go where
     /// `lfs` says ([`crate::folder_repo::Start::lfs`]). It is on no branch, ever:
     /// git-lfs reads settings from the files of the one a repository is on.
-    pub fn of_the_app(path: &Path, origin: &str, lfs: &[(String, String)]) -> Result<Self, String> {
+    /// `objects`: the user's repository whose objects it reads where they are.
+    pub fn of_the_app(
+        path: &Path,
+        origin: &str,
+        lfs: &[(String, String)],
+        objects: Option<&UserRepo>,
+    ) -> Result<Self, String> {
         let failed = |e: git2::Error| format!("a repository to push from: {e}");
         let repo = git2::Repository::init_bare(path).map_err(failed)?;
         let mut config = git2::Config::open(&repo.path().join("config")).map_err(failed)?;
@@ -60,6 +66,12 @@ impl UserRepo {
             if config.get_string(name).ok().as_deref() != Some(value) {
                 config.set_str(name, value).map_err(failed)?;
             }
+        }
+        if let Some(theirs) = objects {
+            let theirs = theirs.open()?.commondir().join("objects");
+            let list = format!("{}\n", crate::clone_git::slashes(&theirs));
+            std::fs::write(repo.path().join("objects/info/alternates"), list)
+                .map_err(|e| format!("a repository to push from: {e}"))?;
         }
         // (Libgit2 sets a HEAD only to a branch.)
         std::fs::write(repo.path().join("HEAD"), "ref: refs/nanosb/none\n")

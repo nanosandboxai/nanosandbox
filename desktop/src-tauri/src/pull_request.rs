@@ -30,14 +30,14 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use nanosb_host::gitcmd::{as_the_user, is_branch_name, At, CloneGit, UserRepo};
+use nanosb_host::gitcmd::{as_the_user, is_branch_name, At, UserRepo};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::commands::workspace::ChangedFile;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pushed::Pushed;
 use crate::repos::{BranchTarget, Of};
+use crate::review::{self, agreed, Review};
 
 /// What the Create PR dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -55,8 +55,15 @@ pub struct PrInfo {
     pub gh: bool,
     pub title: String,
     pub body: String,
-    /// Files with uncommitted changes in the clone.
+    /// What the push would hold.
+    pub review: Review,
+    /// Files with uncommitted changes.
     pub uncommitted: u32,
+    /// Whether the dialog starts with *Commit … first* ticked: not in a folder,
+    /// where they may be the user's own.
+    pub commit_first: bool,
+    /// Whose name that commit has: `Name <email>`.
+    pub commit_as: String,
     /// Why a pull request can't be made (no `origin`, not on GitHub).
     pub problem: Option<String>,
     /// The dialog asks for a branch name: `branch` is the default one, in a
@@ -85,6 +92,10 @@ pub struct PrRequest {
     /// The branch the dialog showed ([`PrInfo::branch`]): another one is not
     /// pushed in its place.
     pub branch: String,
+    /// The commit it showed ([`Review::head`]), and the list of uncommitted files
+    /// ([`Review::uncommitted_state`]): nothing else is pushed or committed.
+    pub head: String,
+    pub uncommitted_state: String,
     /// The name of the pushed branch, asked for on the default one.
     pub new_branch: Option<String>,
 }
@@ -266,44 +277,18 @@ pub fn bases(source: &UserRepo, first: &str) -> Vec<String> {
     list
 }
 
-/// A title and description from the branch's commit subjects (oldest
-/// first): the first subject, then each as a list item; else the branch.
-///
-/// The title may become the message of a commit the clone gets, so the
-/// commits are read from what is taken over from the clone, not in it: nothing
-/// the agent swaps meanwhile comes back to it.
-pub fn title_and_body(
-    clone: &Path,
-    source: &UserRepo,
-    base: &str,
-    branch: &str,
-) -> (String, String) {
-    let log = |git: CloneGit| {
-        let range = format!("{base}..HEAD");
-        At::Clone(&git)
-            .git()
-            .args(["log", "--reverse", "--format=%s", &range])
-            .output()
-            .ok()
-    };
-    let subjects: Vec<String> = CloneGit::open_to_save(clone, source)
-        .ok()
-        .and_then(log)
-        .filter(|out| out.status.success())
-        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or_default()
-        .lines()
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
+/// A title and description from the commits of the branch: the first subject,
+/// then each as a list item; else the branch.
+fn title_and_body(review: &Review, branch: &str) -> (String, String) {
+    let subjects: Vec<&str> = review
+        .commits
+        .iter()
+        .map(|c| c.subject.trim())
+        .filter(|s| !s.is_empty())
         .collect();
-    title_of(&subjects, branch)
-}
-
-fn title_of(subjects: &[String], branch: &str) -> (String, String) {
     let title = subjects
         .first()
-        .cloned()
-        .unwrap_or_else(|| branch.to_string());
+        .map_or_else(|| branch.to_string(), |s| s.to_string());
     let body = subjects
         .iter()
         .map(|s| format!("- {s}"))
@@ -330,39 +315,33 @@ fn shown(address: &str) -> String {
 /// The dialog's contents for the branch of `t`; `known`: what was pushed from it.
 pub fn info(
     t: &BranchTarget,
-    uncommitted: u32,
-    files: &[ChangedFile],
     gh: Option<&Path>,
     known: impl FnOnce(&str) -> Option<Pushed>,
 ) -> Result<PrInfo, ApiError> {
-    let base_name = t.base_name();
     let url = t.address();
     let github = url.as_deref().and_then(github_slug).is_some();
     let mut out = PrInfo {
         branch: String::new(),
         bases: Vec::new(),
-        base_name,
+        base_name: t.base_name(),
         remote: url.as_deref().map(shown),
         gh: github && gh.is_some_and(gh_ready),
         title: String::new(),
         body: String::new(),
-        uncommitted,
+        review: Review::default(),
+        uncommitted: 0,
+        commit_first: matches!(t.of, Of::Clone { .. }),
+        commit_as: String::new(),
         problem: problem(url.as_deref()),
         on_default: false,
         new_branch: None,
-        lfsconfig: files.iter().any(|f| f.path == LFSCONFIG),
+        lfsconfig: false,
         other_remote: None,
     };
     match &t.of {
-        Of::Clone {
-            base,
-            source,
-            branch,
-            ..
-        } => {
+        Of::Clone { source, branch, .. } => {
             out.branch = branch.clone();
             out.bases = bases(source, &out.base_name);
-            (out.title, out.body) = title_and_body(&t.place.tree, source, base, branch);
         }
         Of::Folder(f) => {
             let at = f.checked_out()?;
@@ -373,19 +352,39 @@ pub fn info(
             };
             out.bases = f.bases();
             out.other_remote = f.other_origin().as_deref().map(shown);
-            let mut subjects = Vec::new();
-            // Without a place to push to nothing has to be taken over.
-            if out.problem.is_none() {
-                match f.subjects(&at) {
-                    Ok(s) => subjects = s,
-                    Err(e) => out.problem = Some(format!("Its commits can't be pushed: {e}.")),
-                }
-            }
-            (out.title, out.body) = title_of(&subjects, &at.shown);
             out.branch = at.shown;
         }
     }
+    // Without a place to push to nothing has to be taken over.
+    if out.problem.is_none() {
+        match t.review() {
+            Ok(review) => out.review = review,
+            Err(e) => out.problem = Some(e.message),
+        }
+        let (name, email) = who(t)?;
+        out.commit_as = format!("{name} <{email}>");
+    }
+    out.uncommitted = out.review.uncommitted_count;
+    let touched = |p: &str| p == LFSCONFIG;
+    out.lfsconfig = out.review.files.iter().any(|f| touched(&f.path))
+        || out.review.only_in_history.iter().any(|p| touched(p))
+        || out.review.uncommitted.iter().any(|p| touched(p));
+    (out.title, out.body) = title_and_body(&out.review, &out.branch);
     Ok(out)
+}
+
+/// Whose name a commit made for the branch of `t` gets, and the e-mail.
+fn who(t: &BranchTarget) -> Result<(String, String), ApiError> {
+    Ok(match &t.of {
+        Of::Clone { source, .. } => identity(source),
+        Of::Folder(f) => match (&f.start.name, &f.start.email) {
+            (Some(name), Some(email)) => (name.clone(), email.clone()),
+            (name, email) => {
+                let (n, e) = identity(&f.own().map_err(conflict)?);
+                (name.clone().unwrap_or(n), email.clone().unwrap_or(e))
+            }
+        },
+    })
 }
 
 /// The project repo's `user.name` / `user.email` (the user's own git
@@ -411,10 +410,13 @@ fn identity(source: &UserRepo) -> (String, String) {
 pub struct Push<'a> {
     /// The branch the user was shown.
     pub shown: &'a str,
+    /// The commit it was at.
+    pub head: &'a str,
     /// See [`PrRequest::new_branch`].
     pub new_branch: Option<&'a str>,
-    /// Commit what is not committed first, with this message.
-    pub commit: Option<&'a str>,
+    /// Commit what is not committed first, with this message, if that is still
+    /// what the second names ([`Review::uncommitted_state`]).
+    pub commit: Option<(&'a str, &'a str)>,
 }
 
 /// The contents of the files in Git LFS that `branch` has and `base` has not, to
@@ -441,10 +443,18 @@ pub fn push(
     let moved = |now: &str| conflict(format!("The sandbox's branch is {now} now"));
     let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
     let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
-    let failed = |e: String| conflict(format!("Not pushed: {e}."));
+    let failed = |e: String| conflict(format!("Not pushed: {}.", e.trim_end_matches('.')));
+    let agreed = agreed(what.head, what.commit.map_or("", |c| c.1));
+    let commit = match what.commit {
+        Some((title, _)) => {
+            let (name, email) = who(t)?;
+            Some((title.to_string(), name, email))
+        }
+        None => None,
+    };
     let mut options = vec!["push", "-q"];
     let mut lease = None;
-    let (name, from, base) = match &t.of {
+    let (name, from, base, tip) = match &t.of {
         Of::Clone {
             source,
             branch,
@@ -457,12 +467,12 @@ pub fn push(
             if !is_branch_name(branch) {
                 return Err(conflict("Not a valid branch name"));
             }
-            let (name, email) = identity(source);
-            let commit = what.commit.map(|title| (title, &*name, &*email));
-            sandbox::project::publish_branch(source, &t.place.tree, branch, commit)
+            let commit = commit.as_ref().map(|(m, n, e)| (&**m, &**n, &**e));
+            let tree = &t.place.tree;
+            let tip = sandbox::project::publish_branch(source, tree, branch, commit, Some(&agreed))
                 .map_err(failed)?;
             options.push("--set-upstream");
-            (branch.clone(), source.clone(), base.clone())
+            (branch.clone(), source.clone(), base.clone(), tip)
         }
         Of::Folder(f) => {
             let at = f.checked_out()?;
@@ -475,26 +485,20 @@ pub fn push(
             if f.needs_a_name(&at) && known != Some(&*name) {
                 lease = Some(format!("--force-with-lease=refs/heads/{name}:"));
             }
-            let commit = match what.commit {
-                None => None,
-                Some(title) => {
-                    let (n, e) = identity(&f.own().map_err(failed)?);
-                    Some((
-                        title.to_string(),
-                        f.start.name.clone().unwrap_or(n),
-                        f.start.email.clone().unwrap_or(e),
-                    ))
-                }
-            };
-            let own = f
-                .take(&at, format!("refs/heads/{name}"), commit)
-                .map_err(failed)?;
+            let to = format!("refs/heads/{name}");
+            let (own, taken) = f.take(&at, to, commit, Some(agreed)).map_err(failed)?;
             options.extend(["--no-follow-tags", "--recurse-submodules=no"]);
-            (name, own, at.base)
+            let base = review::base_in(&own, &taken.head)?;
+            (name, own, base, taken.head)
         }
     };
     push_lfs(&from, &format!("refs/heads/{name}"), &base, tools)?;
-    let spec = format!("refs/heads/{name}:refs/heads/{name}");
+    // Nobody but the user writes there; if they did, it is not what was shown.
+    let to = format!("refs/heads/{name}");
+    if hgit(&from, &["rev-parse", &to]).as_deref() != Some(&*tip) {
+        return Err(failed(sandbox::folder_repo::NEW_COMMITS.to_string()));
+    }
+    let spec = format!("{to}:{to}");
     let mut cmd = tools.run_in("git", &from);
     cmd.args(options).args(&lease).args(["origin", &spec]);
     run(cmd, "git push").map_err(|e| {
@@ -518,7 +522,6 @@ pub fn push(
 /// `pushed` is told what was pushed, also when no pull request follows.
 pub fn create(
     t: &BranchTarget,
-    uncommitted: u32,
     req: &PrRequest,
     tools: &Tools,
     known: Option<&Pushed>,
@@ -531,9 +534,10 @@ pub fn create(
     if !is_branch_name(&req.base) {
         return Err(conflict("Not a valid branch name"));
     }
-    let commit = (req.commit_first && uncommitted > 0).then_some(title);
+    let commit = req.commit_first.then_some((title, &*req.uncommitted_state));
     let what = Push {
         shown: &req.branch,
+        head: &req.head,
         new_branch: req.new_branch.as_deref(),
         commit,
     };
@@ -580,7 +584,7 @@ pub fn compare_url(slug: &str, base: &str, branch: &str) -> String {
 
 #[cfg(test)]
 #[path = "pull_request_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(test, unix))]
 #[path = "push_lfs_tests.rs"]

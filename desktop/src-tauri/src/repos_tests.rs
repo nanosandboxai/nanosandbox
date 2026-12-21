@@ -1,6 +1,7 @@
 use super::*;
 use crate::branch_changes::tests::{git, write};
 use crate::persist::PersistedWorkspace;
+use crate::pull_request::tests::answers;
 use crate::pull_request::PrRequest;
 use crate::store::NewPane;
 
@@ -177,18 +178,14 @@ fn a_pull_request_is_for_one_repository_only() {
     write(&c.clone, "api/a.txt", "one\n");
     write(&c.clone, "web/a.txt", "two\n");
     let t = c.target("web").unwrap();
+    let shown = pr::info(&t, None, |_| None).unwrap();
     let req = PrRequest {
         title: "Two".into(),
-        body: String::new(),
-        base: "main".into(),
-        draft: false,
-        commit_first: true,
-        branch: "nanosb/x".into(),
-        new_branch: None,
+        ..answers(&shown)
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let note = |p: &crate::pushed::Pushed| seen.borrow_mut().push(p.clone());
-    pr::create(&t, 1, &req, &pr::Tools::default(), None, &note).unwrap();
+    pr::create(&t, &req, &pr::Tools::default(), None, &note).unwrap();
     assert_eq!(git(&web, &["show", "nanosb/x:a.txt"]), "two");
     assert_eq!(git(&api, &["for-each-ref"]), "");
     let api = &c.changes()[0];
@@ -201,7 +198,7 @@ fn a_pull_request_is_for_one_repository_only() {
         branch: "nanosb/y".into(),
         ..req
     };
-    let e = pr::create(&t, 0, &old, &pr::Tools::default(), None, &note).unwrap_err();
+    let e = pr::create(&t, &old, &pr::Tools::default(), None, &note).unwrap_err();
     assert!(e.message.contains("is nanosb/x now"), "{}", e.message);
 }
 
@@ -216,6 +213,7 @@ fn a_push_without_a_pull_request_takes_what_is_committed() {
     let t = c.target("").unwrap();
     let what = pr::Push {
         shown: "nanosb/x",
+        head: &t.head().unwrap(),
         new_branch: None,
         commit: None,
     };
@@ -247,7 +245,9 @@ fn the_starts_are_saved_and_an_older_file_loads() {
     let clone = old["panes"][0]["project_clone"].as_object_mut().unwrap();
     clone.remove("bases").unwrap();
     let all = again(old);
-    assert_eq!((all.len(), all[0].commits), (1, 1), "{all:?}");
+    assert_eq!(all.len(), 2, "{all:?}");
+    let why = Some(crate::folder_git::NOT_NOTED);
+    assert!(all.iter().all(|r| r.error.as_deref() == why), "{all:?}");
 
     let c = Case::new(repository);
     write(&c.clone, "a.txt", "new\nsame\n");

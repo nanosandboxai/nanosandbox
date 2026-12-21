@@ -81,7 +81,7 @@ fn the_apps_own_repository_reads_no_settings_from_the_branch() {
     let at = |name: &str| t.path().join(format!("own-{name}.git"));
     for name in ["master", "main", "work"] {
         let path = at(name);
-        let own = UserRepo::of_the_app(&path, &url, &[]).unwrap();
+        let own = UserRepo::of_the_app(&path, &url, &[], None).unwrap();
         let spec = format!("nanosb/x:refs/heads/{name}");
         git(&path, &["fetch", "-q", clone.to_str().unwrap(), &spec]);
         content(&path);
@@ -91,7 +91,7 @@ fn the_apps_own_repository_reads_no_settings_from_the_branch() {
     }
     // What was noted before the sandbox is obeyed.
     let noted = [("lfs.url".to_string(), other)];
-    let own = UserRepo::of_the_app(&at("master"), &url, &noted).unwrap();
+    let own = UserRepo::of_the_app(&at("master"), &url, &noted, None).unwrap();
     push_lfs(&own, "refs/heads/master", &base, &tools).unwrap();
     assert!(has(&elsewhere) && !has(&remote));
 }
@@ -157,6 +157,7 @@ impl Stub {
     fn push(&self, tools: &Tools) -> Result<(), ApiError> {
         let what = Push {
             shown: "nanosb/x",
+            head: &git(&self.clone, &["rev-parse", "HEAD"]),
             new_branch: None,
             commit: None,
         };
@@ -202,8 +203,7 @@ fn git_lfs_runs_before_the_push_and_only_when_it_is_needed() {
     assert_eq!(s.calls(), want, "the branch was still where it was");
     assert_ne!(s.pushed(), before);
 
-    let files = s.target.read().unwrap().1;
-    let shown = info(&s.target, 0, &files, None, |_| None).unwrap();
+    let shown = info(&s.target, None, |_| None).unwrap();
     assert!(shown.lfsconfig, "the dialog says so");
 }
 

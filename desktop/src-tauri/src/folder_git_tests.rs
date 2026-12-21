@@ -3,21 +3,22 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::branch_changes::tests::{git, write};
 use crate::commands::workspace::Workspace;
+use crate::pull_request::tests::answers;
 use crate::pull_request::{self as pr, PrInfo, PrRequest};
 use crate::repos::tests::{repository, URL};
 use crate::repos::{self, BranchTarget, Of, RepoChanges, RepoKind};
 use crate::store::NewPane;
 
-struct Case {
+pub(crate) struct Case {
     tmp: tempfile::TempDir,
     ws: Workspace,
     id: u32,
-    folder: PathBuf,
+    pub folder: PathBuf,
 }
 
 impl Case {
     /// A sandbox that works in `folder` of a temp folder, which `make` fills.
-    fn new(folder: &str, make: impl FnOnce(&Path)) -> Self {
+    pub fn new(folder: &str, make: impl FnOnce(&Path)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         make(tmp.path());
         let folder = tmp.path().join(folder);
@@ -40,14 +41,14 @@ impl Case {
     }
 
     /// The folder `app`, a repository with an `origin` on GitHub.
-    fn app() -> Self {
+    pub fn app() -> Self {
         Self::new("app", |at| {
             repository(&at.join("app"));
             git(&at.join("app"), &["remote", "add", "origin", URL]);
         })
     }
 
-    fn desktop(&self) -> PathBuf {
+    pub fn desktop(&self) -> PathBuf {
         self.tmp.path().join("desktop")
     }
 
@@ -56,13 +57,13 @@ impl Case {
         repos::changes(&groups, &|_, _| None)
     }
 
-    fn target(&self, repo: &str) -> BranchTarget {
+    pub fn target(&self, repo: &str) -> BranchTarget {
         repos::target(&self.ws, &self.desktop(), self.id, repo).unwrap()
     }
 
     /// A bare repository that GitHub's address stands for, in the settings of
     /// the app's own repository.
-    fn remote(&self, repo: &str) -> PathBuf {
+    pub fn remote(&self, repo: &str) -> PathBuf {
         let bare = self.tmp.path().join(format!("bare{repo}.git"));
         std::fs::create_dir(&bare).unwrap();
         git(&bare, &["init", "-q", "--bare"]);
@@ -74,11 +75,10 @@ impl Case {
         bare
     }
 
-    fn info(&self, repo: &str, gh: Option<&Path>) -> PrInfo {
+    pub fn info(&self, repo: &str, gh: Option<&Path>) -> PrInfo {
         let t = self.target(repo);
-        let (s, files, _) = t.read().unwrap();
         let known = |on: &str| crate::pushed::from(&self.desktop(), "sb", repo, on);
-        pr::info(&t, s.uncommitted, &files, gh, known).unwrap()
+        pr::info(&t, gh, known).unwrap()
     }
 
     fn create(
@@ -88,22 +88,20 @@ impl Case {
         gh: Option<&Path>,
     ) -> Result<pr::PrResult, ApiError> {
         let t = self.target(repo);
-        let (s, _, _) = t.read()?;
+        let known = |on: &str| crate::pushed::from(&self.desktop(), "sb", repo, on);
+        let shown = pr::info(&t, gh, known)?;
         let req = PrRequest {
             title: "Work".into(),
-            body: String::new(),
-            base: "main".into(),
-            draft: false,
             commit_first: true,
-            branch: s.branch.clone(),
             new_branch: new_branch.map(str::to_string),
+            ..answers(&shown)
         };
-        let known = crate::pushed::from(&self.desktop(), "sb", repo, &s.branch);
+        let known = known(&shown.branch);
         let tools = pr::Tools {
             gh: gh.map(Path::to_path_buf),
             ..pr::Tools::default()
         };
-        pr::create(&t, s.uncommitted, &req, &tools, known.as_ref(), &|p| {
+        pr::create(&t, &req, &tools, known.as_ref(), &|p| {
             crate::pushed::note(&self.desktop(), "sb", p, None)
         })
     }
@@ -355,6 +353,7 @@ fn the_dialogs_text_comes_from_the_commits_and_a_branch_that_changed_is_refused(
     assert_eq!(info.other_remote, None);
     let what = pr::Push {
         shown: "main",
+        head: "",
         new_branch: Some("x"),
         commit: None,
     };

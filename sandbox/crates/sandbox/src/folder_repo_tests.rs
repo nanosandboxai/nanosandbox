@@ -45,15 +45,18 @@ fn folder() -> Folder {
 impl Folder {
     fn take(&self, start: &Start, name: &str, commit: bool) -> Result<UserRepo, String> {
         let into = self.root.join("own.git");
-        let own = UserRepo::of_the_app(&into, ORIGIN, &[])?;
+        let own = UserRepo::of_the_app(&into, ORIGIN, &[], None)?;
         let on = CloneGit::look_at(&start.place)?
             .branch()
             .map(str::to_string);
         Take {
             place: start.place.clone(),
+            base: start.base.clone(),
             into,
             name: name.to_string(),
             on,
+            clone: None,
+            agreed: None,
             commit: commit.then(|| ("work".into(), "Dev".into(), "dev@example.com".into())),
         }
         .done()?;
@@ -225,7 +228,7 @@ fn the_users_own_work_in_the_folder_is_not_cut_short() {
     let lock = f.app.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     let why = f.take(&start, "refs/heads/work", true).unwrap_err();
-    assert!(why.contains("told of the commit"), "{why}");
+    assert!(why.contains("index.lock is there"), "{why}");
     assert!(lock.exists());
     std::fs::remove_file(lock).unwrap();
     assert_eq!(git(&f.app, &["rev-parse", "main"]), main);
@@ -233,9 +236,12 @@ fn the_users_own_work_in_the_folder_is_not_cut_short() {
     let into = f.root.join("own.git");
     let why = Take {
         place: start.place.clone(),
+        base: start.base.clone(),
         into,
         name: "refs/heads/work".into(),
         on: Some("other".into()),
+        clone: None,
+        agreed: None,
         commit: None,
     }
     .done()
@@ -250,7 +256,7 @@ fn a_change_of_the_index_meanwhile_is_kept() {
     let f = folder();
     let start = Start::of(&f.app, &f.app).unwrap();
     std::fs::write(f.app.join("b"), "new\n").unwrap();
-    let own = UserRepo::of_the_app(&f.root.join("own.git"), ORIGIN, &[]).unwrap();
+    let own = UserRepo::of_the_app(&f.root.join("own.git"), ORIGIN, &[], None).unwrap();
     let open = || CloneGit::open_at_to_save(&start.place, &own).unwrap();
     let commit = |g: &CloneGit| g.commit_all("m", "n", "e").unwrap().unwrap();
     let main = git(&f.app, &["rev-parse", "main"]);

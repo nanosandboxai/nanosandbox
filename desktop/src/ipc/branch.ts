@@ -50,7 +50,7 @@ export function panePrCreate(id: number, req: PrRequest, repo = ""): Promise<PrR
   return call<PrResult>("pane_pr_create", { id, repo, req });
 }
 
-/** Push what is committed, without a pull request; the branch's name on GitHub. `newBranch`: its name when the folder is on its default branch. */
-export function panePushBranch(id: number, repo = "", newBranch: string | null = null): Promise<string> {
-  return call<string>("pane_push_branch", { id, repo, newBranch });
+/** Push what is committed on the branch `shown` at the commit `head` (RepoChanges), without a pull request; the branch's name on GitHub. `newBranch`: its name when the folder is on its default branch. */
+export function panePushBranch(id: number, repo: string, shown: string, head: string, newBranch: string | null = null): Promise<string> {
+  return call<string>("pane_push_branch", { id, repo, shown, head, newBranch });
 }

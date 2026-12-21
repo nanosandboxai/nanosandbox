@@ -48,6 +48,8 @@ test("create_pr_sends_the_dialogs_answers", async ({ page }) => {
       draft: true,
       commit_first: true,
       branch: "nanosb/a3f9c1",
+      head: "4f1c2d9",
+      uncommitted_state: "e69de29",
       new_branch: null
     }
   ]);

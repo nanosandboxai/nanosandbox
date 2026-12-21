@@ -147,7 +147,7 @@ fn with_diff<'a>(extra: &[&'a str]) -> Vec<&'a str> {
 
 /// Files changed `at` a repository by `range` (one commit = against the working
 /// tree; `a..b` = between commits), with counts.
-fn diff_files(at: At<'_>, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
+pub fn diff_files(at: At<'_>, range: &str) -> Result<Vec<ChangedFile>, ApiError> {
     let names = git_out(at, &with_diff(&["--name-status", "-z", range]))
         .ok_or_else(|| ApiError::internal("git diff failed"))?;
     let counts = git_out(at, &with_diff(&["--numstat", "-z", range]))

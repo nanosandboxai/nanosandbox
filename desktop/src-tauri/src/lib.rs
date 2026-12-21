@@ -42,6 +42,7 @@ pub mod remove;
 pub mod repos;
 pub mod restart;
 pub mod resume;
+pub mod review;
 pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod sandbox_mcp;

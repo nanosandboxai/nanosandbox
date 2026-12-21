@@ -1,7 +1,26 @@
 use super::*;
 use crate::branch_changes::tests::{git, own, project, write};
 
-pub(super) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
+/// The dialog's answers when nothing in it is changed.
+pub(crate) fn answers(info: &PrInfo) -> PrRequest {
+    PrRequest {
+        title: info.title.clone(),
+        body: info.body.clone(),
+        base: info.base_name.clone(),
+        draft: false,
+        commit_first: info.commit_first,
+        branch: info.branch.clone(),
+        head: info.review.head.clone(),
+        uncommitted_state: info.review.uncommitted_state.clone(),
+        new_branch: info.new_branch.clone(),
+    }
+}
+
+fn ask(t: &BranchTarget) -> PrInfo {
+    info(t, None, |_| None).unwrap()
+}
+
+pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
     BranchTarget {
         sandbox: "sb".into(),
         repo: String::new(),
@@ -12,6 +31,7 @@ pub(super) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
             source: own(source),
             branch: "nanosb/x".into(),
             review_ref: None,
+            copy: clone.with_file_name("copy.git"),
         },
     }
 }
@@ -48,12 +68,17 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
     git(&clone, &["commit", "-qam", "Retry the connect"]);
     write(&clone, "a.txt", "newer\n");
     git(&clone, &["commit", "-qam", "Add retry tests"]);
-    let i = info(&target(&source, &clone, &base), 0, &[], None, |_| None).unwrap();
+    let url = "https://github.com/acme/app.git";
+    git(&source, &["remote", "add", "origin", url]);
+    let i = ask(&target(&source, &clone, &base));
+    assert_eq!(i.problem, None);
     assert_eq!(i.title, "Retry the connect");
     assert_eq!(i.body, "- Retry the connect\n- Add retry tests");
     assert_eq!(i.bases, vec!["main", "release"]);
     assert_eq!(i.base_name, "main");
-    assert!(!i.gh);
+    assert!(!i.gh && i.commit_first);
+    git(&source, &["remote", "remove", "origin"]);
+    let i = ask(&target(&source, &clone, &base));
     assert_eq!(
         i.problem.as_deref(),
         Some("The project's repo has no origin remote to push to.")
@@ -62,7 +87,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
         &source,
         &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
     );
-    let i = info(&target(&source, &clone, &base), 0, &[], None, |_| None).unwrap();
+    let i = ask(&target(&source, &clone, &base));
     assert_eq!(
         i.problem.as_deref(),
         Some("The project's origin remote is not on GitHub.")
@@ -71,7 +96,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
 
 #[test]
 fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare_page() {
-    let (t, source, clone, _base) = project();
+    let (t, source, clone, base) = project();
     let bare = t.path().join("origin.git");
     git(t.path(), &["init", "-q", "--bare", bare.to_str().unwrap()]);
     // origin reads as GitHub; pushes go to the local bare repo.
@@ -90,24 +115,14 @@ fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare
     git(&source, &["config", "user.name", "Dev"]);
     git(&source, &["config", "user.email", "dev@example.com"]);
     write(&clone, "new.txt", "hello\n");
+    let t = target(&source, &clone, &base);
+    let shown = ask(&t);
+    assert_eq!(shown.commit_as, "Dev <dev@example.com>");
     let req = PrRequest {
         title: "Say hello".into(),
-        body: String::new(),
-        base: "main".into(),
-        draft: false,
-        commit_first: true,
-        branch: "nanosb/x".into(),
-        new_branch: None,
+        ..answers(&shown)
     };
-    let r = create(
-        &target(&source, &clone, ""),
-        1,
-        &req,
-        &Tools::default(),
-        None,
-        &|_| {},
-    )
-    .unwrap();
+    let r = create(&t, &req, &Tools::default(), None, &|_| {}).unwrap();
     assert!(!r.created);
     assert_eq!(
         r.url,
@@ -131,7 +146,7 @@ fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare
 /// one that is checked out.
 #[test]
 fn the_users_own_branch_is_only_moved_forward() {
-    let (_t, source, clone, _base) = project();
+    let (_t, source, clone, base) = project();
     let remote = source.with_file_name("remote.git");
     std::fs::create_dir(&remote).unwrap();
     git(&remote, &["init", "-q", "--bare"]);
@@ -148,25 +163,9 @@ fn the_users_own_branch_is_only_moved_forward() {
     git(&source, &["branch", "-f", "nanosb/x", "main"]);
     git(&source, &["checkout", "-q", "nanosb/x"]);
     write(&clone, "new.txt", "n\n");
-    let req = PrRequest {
-        title: "T".into(),
-        body: String::new(),
-        base: "main".into(),
-        draft: false,
-        commit_first: true,
-        branch: "nanosb/x".into(),
-        new_branch: None,
-    };
-    let go = || {
-        create(
-            &target(&source, &clone, ""),
-            1,
-            &req,
-            &Tools::default(),
-            None,
-            &|_| {},
-        )
-    };
+    let t = target(&source, &clone, &base);
+    let req = answers(&ask(&t));
+    let go = || create(&t, &req, &Tools::default(), None, &|_| {});
     let e = go().unwrap_err();
     assert!(
         e.message.contains("is checked out in the project"),
@@ -192,36 +191,15 @@ fn the_users_own_branch_is_only_moved_forward() {
 
 #[test]
 fn a_blank_title_or_bad_base_is_refused_before_anything_runs() {
-    let (_t, source, clone, _base) = project();
+    let (_t, source, clone, base) = project();
+    let t = target(&source, &clone, &base);
     let mut req = PrRequest {
         title: " ".into(),
-        body: String::new(),
-        base: "main".into(),
-        draft: false,
-        commit_first: false,
-        branch: "nanosb/x".into(),
-        new_branch: None,
+        ..answers(&ask(&t))
     };
-    assert!(create(
-        &target(&source, &clone, ""),
-        0,
-        &req,
-        &Tools::default(),
-        None,
-        &|_| {}
-    )
-    .unwrap_err()
-    .message
-    .contains("Title"));
+    let go = |req: &PrRequest| create(&t, req, &Tools::default(), None, &|_| {}).unwrap_err();
+    assert!(go(&req).message.contains("Title"));
     req.title = "x".into();
     req.base = "-bad".into();
-    assert!(create(
-        &target(&source, &clone, ""),
-        0,
-        &req,
-        &Tools::default(),
-        None,
-        &|_| {}
-    )
-    .is_err());
+    assert!(go(&req).message.contains("Not a valid branch name"));
 }

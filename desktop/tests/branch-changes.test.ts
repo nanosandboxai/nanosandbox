@@ -18,6 +18,9 @@ const info = (over: Partial<PrInfo> = {}): PrInfo => ({
   new_branch: null,
   other_remote: null,
   lfsconfig: false,
+  review: { head: "h", commits: [], commit_count: 0, earlier_commits: 0, files: [], file_count: 0, only_in_history: [], only_in_history_count: 0, uncommitted: [], uncommitted_count: 0, uncommitted_state: "s" },
+  commit_first: true,
+  commit_as: "Dev <dev@example.com>",
   ...over
 });
 

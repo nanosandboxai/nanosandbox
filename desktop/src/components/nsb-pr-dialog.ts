@@ -110,7 +110,7 @@ export class NsbPrDialog extends LitElement {
       const info = await panePrInfo(this.paneId);
       if (seq !== this.seq) return;
       this.info = info;
-      this.form = { title: info.title, body: info.body, base: info.base_name, draft: false, commitFirst: true };
+      this.form = { title: info.title, body: info.body, base: info.base_name, draft: false, commitFirst: info.commit_first };
     } catch (err) {
       if (seq === this.seq) this.error = errorText(err);
     }
@@ -145,6 +145,8 @@ export class NsbPrDialog extends LitElement {
         draft: f.draft,
         commit_first: f.commitFirst,
         branch: info.branch,
+        head: info.review.head,
+        uncommitted_state: info.review.uncommitted_state,
         new_branch: info.new_branch
       });
       notify(

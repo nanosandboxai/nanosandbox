@@ -14,6 +14,11 @@ commit_first: boolean,
  */
 branch: string, 
 /**
+ * The commit it showed ([`Review::head`]), and the list of uncommitted files
+ * ([`Review::uncommitted_state`]): nothing else is pushed or committed.
+ */
+head: string, uncommitted_state: string, 
+/**
  * The name of the pushed branch, asked for on the default one.
  */
 new_branch: string | null, };

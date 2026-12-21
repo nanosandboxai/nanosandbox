@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use nanosb_host::gitcmd::{Place, UserRepo};
+use sandbox::folder_repo::{OfClone, Take};
 use sandbox::ProjectLayout;
 use serde::Serialize;
 use ts_rs::TS;
@@ -22,6 +23,7 @@ use crate::folder_changes as fc;
 use crate::folder_git::{self, FolderRepo};
 use crate::pull_request as pr;
 use crate::pushed::OpenPr;
+use crate::review::{self, Review};
 
 /// The group of the files beside the repositories (no repository's folder has
 /// this name: one that starts with a dot is not looked at).
@@ -54,6 +56,8 @@ pub struct RepoChanges {
     /// It is the default branch of a folder the sandbox works in directly (or
     /// no branch at all): what is pushed gets a name of its own.
     pub on_default: bool,
+    /// The commit it is at; Push takes it back.
+    pub head: String,
     /// What it is compared with, as shown.
     pub base_name: String,
     pub commits: u32,
@@ -91,7 +95,7 @@ pub struct BranchTarget {
 pub enum Of {
     /// The sandbox's clone.
     Clone {
-        /// The commit it started from.
+        /// The commit it started from; empty when that was not kept.
         base: String,
         /// The user's repository.
         source: UserRepo,
@@ -99,6 +103,8 @@ pub enum Of {
         branch: String,
         /// The user's repository's ref the clone's work is fetched to.
         review_ref: Option<String>,
+        /// Where the app looks at what would be pushed.
+        copy: PathBuf,
     },
     /// The user's own, which the sandbox works in directly.
     Folder(FolderRepo),
@@ -234,10 +240,8 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
         let (repo, base) = match several.and_then(|r| r.get(n)) {
             Some(r) => {
                 let key = key_of(&r.relative_path);
-                // One from before its start was kept: where the project was.
-                let base = project.bases.get(&key).cloned();
-                let base =
-                    base.unwrap_or_else(|| format!("refs/remotes/origin/{}", r.current_branch));
+                // None of one from before that was kept: reading it says so.
+                let base = project.bases.get(&key).cloned().unwrap_or_default();
                 (key, base)
             }
             None => match &project.base {
@@ -256,6 +260,7 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
                 source,
                 review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
                 branch: t.branch,
+                copy: folder_git::own_repository(desktop, sandbox, &format!("clone-{n}")),
             },
         })));
     }
@@ -345,6 +350,9 @@ impl BranchTarget {
                 (at.shown, at.base, needs_a_name)
             }
         };
+        if base.is_empty() {
+            return Err(ApiError::new(ApiErrorCode::Conflict, folder_git::NOT_NOTED));
+        }
         let files = bc::branch_files(&self.place, &base)?;
         let base_name = self.base_name();
         let summary = bc::summary(&self.place, &self.name, &base_name, &base, &branch, &files)?;
@@ -386,6 +394,51 @@ impl BranchTarget {
         }
     }
 
+    /// Take what a push would hold to a repository of the app's, only to look
+    /// at it, and read it there.
+    pub fn review(&self) -> Result<Review, ApiError> {
+        let failed = |e: String| {
+            let why = format!("Its commits can't be pushed: {}.", e.trim_end_matches('.'));
+            ApiError::new(ApiErrorCode::Conflict, why)
+        };
+        match &self.of {
+            Of::Clone {
+                base,
+                source,
+                branch,
+                copy,
+                ..
+            } => {
+                if base.is_empty() {
+                    return Err(ApiError::new(ApiErrorCode::Conflict, folder_git::NOT_NOTED));
+                }
+                let own = folder_git::make_own(copy, "", &[], Some(source)).map_err(failed)?;
+                let taken = Take {
+                    place: self.place.clone(),
+                    clone: Some(OfClone {
+                        source: source.path().to_path_buf(),
+                        branch: branch.clone(),
+                    }),
+                    base: base.clone(),
+                    into: own.path().to_path_buf(),
+                    name: folder_git::SEEN.to_string(),
+                    on: None,
+                    commit: None,
+                    agreed: None,
+                };
+                let taken = taken.done().map_err(failed)?;
+                Review::of(&own, taken, base, None)
+            }
+            Of::Folder(f) => {
+                let at = f.checked_out()?;
+                let seen = folder_git::SEEN.to_string();
+                let (own, taken) = f.take(&at, seen, None, None).map_err(failed)?;
+                let base = review::base_in(&own, &taken.head)?;
+                Review::of(&own, taken, &base, Some(&f.start.head))
+            }
+        }
+    }
+
     pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
         let base = match &self.of {
             Of::Clone { base, .. } => base.clone(),
@@ -395,6 +448,16 @@ impl BranchTarget {
         bc::file_diff(bc::DiffOf::Clone(&self.place), &base, &files, path)
     }
 
+    /// The commit a push would take.
+    pub fn head(&self) -> Result<String, ApiError> {
+        let git = crate::commands::workspace::open_clone(&self.place)?;
+        let id = match &self.of {
+            Of::Clone { branch, .. } => git.branch_tip(branch),
+            Of::Folder(_) => git.head_id(),
+        };
+        Ok(id.map(|id| id.to_string()).unwrap_or_default())
+    }
+
     fn changes(&self, open_pr: &OpenPrOf<'_>) -> RepoChanges {
         let kind = match &self.of {
             Of::Folder(f) if f.start.worktree => RepoKind::Worktree,
@@ -402,8 +465,11 @@ impl BranchTarget {
         };
         let mut out = RepoChanges::empty(kind, &self.repo, &self.name);
         out.pr_off = pr::problem(self.address().as_deref());
-        match self.read() {
-            Ok((s, files, on_default)) => {
+        // (The commit first: of one made meanwhile the files are shown, and Push
+        // asks to look again.)
+        match self.head().and_then(|head| Ok((head, self.read()?))) {
+            Ok((head, (s, files, on_default))) => {
+                out.head = head;
                 out.on_default = on_default;
                 out.pr = open_pr(self, &s.branch);
                 out.branch = s.branch;
@@ -443,6 +509,7 @@ impl RepoChanges {
             repo: repo.to_string(),
             name: name.to_string(),
             branch: String::new(),
+            head: String::new(),
             on_default: false,
             base_name: String::new(),
             commits: 0,

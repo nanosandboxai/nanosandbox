@@ -14,7 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use nanosb_host::gitcmd::{At, UserRepo};
-use sandbox::folder_repo::{Start, Take};
+use sandbox::folder_repo::{Agreed, Start, Take, Taken};
 use serde::{Deserialize, Serialize};
 
 use crate::branch_changes as bc;
@@ -25,7 +25,7 @@ const REPOS_DIR: &str = "folder-git-repos";
 /// The most repositories looked for in a folder.
 const MAX_REPOS: usize = 100;
 /// Where the app's own repository keeps what the dialog shows.
-const SEEN: &str = "refs/nanosb/seen";
+pub const SEEN: &str = "refs/nanosb/seen";
 
 /// Why a folder's repository has no Create PR when nothing was noted.
 pub const NOT_NOTED: &str = "Only for sandboxes created with this version or later";
@@ -121,6 +121,29 @@ pub fn note(desktop: &Path, sandboxes: &Path, sandbox: &str, folder: &Path) {
     }
 }
 
+/// Where the app's repository `name` for `sandbox` is.
+pub fn own_repository(desktop: &Path, sandbox: &str, name: &str) -> PathBuf {
+    let dir = desktop.join(REPOS_DIR).join(sandbox);
+    dir.join(format!("{name}.git"))
+}
+
+/// That repository, made if it is not there ([`UserRepo::of_the_app`]).
+pub fn make_own(
+    at: &Path,
+    origin: &str,
+    lfs: &[(String, String)],
+    objects: Option<&UserRepo>,
+) -> Result<UserRepo, String> {
+    let made = (|| {
+        crate::persist::refuse_linked_desktop(at)?;
+        let dir = at.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        crate::fsio::make_private_dir(dir)
+    })();
+    made.map_err(|e| format!("a folder for the app's copy: {e}"))?;
+    UserRepo::of_the_app(at, origin, lfs, objects)
+}
+
 /// What was noted for `sandbox` on `folder`.
 pub fn noted(desktop: &Path, sandbox: &str, folder: &Path) -> Option<Record> {
     let file = file(desktop, sandbox);
@@ -153,10 +176,9 @@ pub struct CheckedOut {
 impl FolderRepo {
     /// The repository `n` of `sandbox`'s record.
     pub fn new(desktop: &Path, sandbox: &str, n: usize, start: Start) -> Self {
-        let own = desktop.join(REPOS_DIR).join(sandbox);
         Self {
             start,
-            own: own.join(format!("{n}.git")),
+            own: own_repository(desktop, sandbox, &n.to_string()),
         }
     }
 
@@ -194,27 +216,24 @@ impl FolderRepo {
     /// The app's repository, made if it is not there.
     pub fn own(&self) -> Result<UserRepo, String> {
         let origin = self.start.origin.as_deref().unwrap_or_default();
-        let made = (|| {
-            crate::persist::refuse_linked_desktop(&self.own)?;
-            let dir = self.own.parent().unwrap_or(Path::new("."));
-            std::fs::create_dir_all(dir)?;
-            crate::fsio::make_private_dir(dir)
-        })();
-        made.map_err(|e| format!("a folder for the app's copy: {e}"))?;
-        UserRepo::of_the_app(&self.own, origin, &self.start.lfs)
+        make_own(&self.own, origin, &self.start.lfs, None)
     }
 
     /// Take the commit the folder is on (still `at`) to `name` in the app's
     /// repository, with a commit of what is not committed first (message, name,
-    /// e-mail).
+    /// e-mail), if it still is what was `agreed` to.
     pub fn take(
         &self,
         at: &CheckedOut,
         name: String,
         commit: Option<(String, String, String)>,
-    ) -> Result<UserRepo, String> {
+        agreed: Option<Agreed>,
+    ) -> Result<(UserRepo, Taken), String> {
         let own = self.own()?;
-        Take {
+        let taken = Take {
+            clone: None,
+            base: self.start.base.clone(),
+            agreed,
             place: self.start.place.clone(),
             into: own.path().to_path_buf(),
             name,
@@ -222,19 +241,7 @@ impl FolderRepo {
             commit,
         }
         .done()?;
-        Ok(own)
-    }
-
-    /// The subjects of the commits a pull request from `at` would have, oldest
-    /// first. Read from what was taken over: one may become a message of the
-    /// user's.
-    pub fn subjects(&self, at: &CheckedOut) -> Result<Vec<String>, String> {
-        let own = self.take(at, SEEN.to_string(), None)?;
-        let range = format!("{}..{SEEN}", at.base);
-        let log = bc::git_out(At::Own(&own), &["log", "--reverse", "--format=%s", &range]);
-        let lines = log.unwrap_or_default();
-        let lines = lines.lines().filter(|s| !s.trim().is_empty());
-        Ok(lines.map(str::to_string).collect())
+        Ok((own, taken))
     }
 
     /// The branches a pull request can go to, the default one first: those the
@@ -307,4 +314,4 @@ impl FolderRepo {
 
 #[cfg(all(test, unix))]
 #[path = "folder_git_tests.rs"]
-mod tests;
+pub(crate) mod tests;

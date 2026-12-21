@@ -71,7 +71,10 @@ pub(crate) enum Job {
         branch: String,
         /// Message, name and e-mail of a commit of what is not committed.
         commit: Option<(String, String, String)>,
+        agreed: Option<crate::folder_repo::Agreed>,
     },
+    /// Note what a folder of the user's is before a sandbox has it.
+    Start { folder: PathBuf, tree: PathBuf },
     /// Take what a folder of the user's is on to a repository of the app's.
     Take(crate::folder_repo::Take),
 }
@@ -137,23 +140,39 @@ impl Job {
                 clone,
                 branch,
                 commit,
+                agreed,
             } => UserRepo::of(&source, Some(&clone))
                 .and_then(|source| {
                     let commit = commit
                         .as_ref()
                         .map(|(m, n, e)| (m.as_str(), n.as_str(), e.as_str()));
-                    project::publish_here(&source, &clone, &branch, commit)
+                    project::publish_here(&source, &clone, &branch, commit, agreed.as_ref())
                 })
-                .map(|()| Vec::new())
+                .map(|tip| vec![tip])
                 .into(),
-            Job::Take(take) => take.here().map(|()| Vec::new()).into(),
+            Job::Start { folder, tree } => crate::folder_repo::Start::here(&folder, &tree)
+                .and_then(|s| serde_json::to_string(&s).map_err(|e| e.to_string()))
+                .map(|s| vec![s])
+                .into(),
+            Job::Take(take) => take
+                .here()
+                .and_then(|t| serde_json::to_string(&t).map_err(|e| e.to_string()))
+                .map(|t| vec![t])
+                .into(),
         }
     }
 
     /// Have it done, in a worker where there is one.
     pub fn done(self) -> Answer {
         match PROGRAM.get() {
-            Some(program) => self.sent_to(program, LIMITS),
+            Some(program) => {
+                let time = match self {
+                    // Somebody waits for a sandbox to start.
+                    Job::Start { .. } => Duration::from_secs(60),
+                    _ => LIMITS.time,
+                };
+                self.sent_to(program, Limits { time, ..LIMITS })
+            }
             None => self.do_it(),
         }
     }

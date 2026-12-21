@@ -29,6 +29,8 @@ pub struct Start {
     /// The address of its `origin`, as it is written in its settings.
     pub origin: Option<String>,
     pub default_branch: String,
+    /// The commit it was at.
+    pub head: String,
     /// `None`: it was on a commit, not on a branch.
     pub branch: Option<String>,
     /// The commit where that left the default branch.
@@ -44,8 +46,18 @@ pub struct Start {
 
 impl Start {
     /// The repository at `tree`, which is `folder` or a folder in it; the
-    /// sandbox will have `folder`. `Err`: why the host can't work with it.
+    /// sandbox will have `folder`. `Err`: why the host can't work with it. In a
+    /// process of its own where there is one: an earlier sandbox may have had
+    /// the folder.
     pub fn of(folder: &Path, tree: &Path) -> Result<Self, String> {
+        let job = Job::Start {
+            folder: folder.to_path_buf(),
+            tree: tree.to_path_buf(),
+        };
+        answer(job)
+    }
+
+    pub(crate) fn here(folder: &Path, tree: &Path) -> Result<Self, String> {
         let real = |p: &Path| {
             p.canonicalize()
                 .map(|p| nanosb_platform::path::simplify(&p))
@@ -146,6 +158,7 @@ impl Start {
             worktree: repo.is_worktree(),
             origin: text("remote.origin.url"),
             default_branch,
+            head: head.to_string(),
             branch,
             base: base.to_string(),
             lfs: crate::lfs_in::servers(&repo),
@@ -155,11 +168,75 @@ impl Start {
     }
 }
 
+/// What `job` answers as JSON.
+fn answer<T: serde::de::DeserializeOwned>(job: Job) -> Result<T, String> {
+    let said = job.done().into_result()?;
+    let said = said.first().map(String::as_str).unwrap_or_default();
+    serde_json::from_str(said).map_err(|e| format!("its answer: {e}"))
+}
+
+/// Why nothing is pushed when it is not what the user was shown.
+pub const NEW_COMMITS: &str = "The branch has new commits. Look again";
+pub const OTHER_FILES: &str = "The uncommitted files are not the same any more. Look again";
+
+/// What the user was shown and agreed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agreed {
+    /// The commit the branch was at.
+    pub head: String,
+    /// [`state_of`] the uncommitted files.
+    pub state: String,
+}
+
+impl Agreed {
+    /// `Err` when `head`, or what would be committed, is something else now.
+    pub(crate) fn still(&self, head: &str, uncommitted: Option<&[Vec<u8>]>) -> Result<(), String> {
+        if self.head != head {
+            return Err(NEW_COMMITS.to_string());
+        }
+        match uncommitted {
+            Some(paths) if state_of(paths)? != self.state => Err(OTHER_FILES.to_string()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A short name for a list of files: another list has another one.
+fn state_of(paths: &[Vec<u8>]) -> Result<String, String> {
+    git2::Oid::hash_object(git2::ObjectType::Blob, &paths.join(&0))
+        .map(|id| id.to_string())
+        .map_err(|e| e.message().to_string())
+}
+
+/// What was taken over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    /// The commit, with the one that was made for it.
+    pub head: String,
+    /// The files that are not committed; none after a commit.
+    pub uncommitted: Vec<String>,
+    pub state: String,
+}
+
+/// A sandbox's clone, of which the app's repository has only what is new: it
+/// reads all else in the user's ([`UserRepo::of_the_app`]).
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OfClone {
+    /// The user's repository.
+    pub source: PathBuf,
+    /// The branch that is taken, whatever the clone is on.
+    pub branch: String,
+}
+
 /// Take the commit a folder of the user's is on, and what leads to it, to a
 /// repository of the app's.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Take {
     pub place: Place,
+    /// `None`: a folder of the user's.
+    pub clone: Option<OfClone>,
+    /// The commit it started from: taken over too, as [`BASE`].
+    pub base: String,
     /// [`UserRepo::of_the_app`].
     pub into: PathBuf,
     /// The ref it gets there.
@@ -169,81 +246,130 @@ pub struct Take {
     /// Message, name and e-mail of a commit of what is not committed, which
     /// the folder gets too.
     pub commit: Option<(String, String, String)>,
+    /// Only if it is still this.
+    pub agreed: Option<Agreed>,
 }
 
 impl Take {
     /// Do it, in a process of its own where there is one.
-    pub fn done(self) -> Result<(), String> {
-        Job::Take(self).done().into_result().map(|_| ())
+    pub fn done(self) -> Result<Taken, String> {
+        answer(Job::Take(self))
     }
 
-    pub(crate) fn here(&self) -> Result<(), String> {
+    pub(crate) fn here(&self) -> Result<Taken, String> {
         let into = UserRepo::of(&self.into, Some(&self.place.tree))?;
         if CloneGit::open_at(&self.place)?.repo()?.is_shallow() {
             return Err(SHALLOW.to_string());
         }
-        let git = CloneGit::open_at_to_save(&self.place, &into)?;
-        if git.branch() != self.on.as_deref() {
+        let git = match &self.clone {
+            None => CloneGit::open_at_to_save(&self.place, &into)?,
+            Some(c) => {
+                let source = UserRepo::of(&c.source, Some(&self.place.tree))?;
+                CloneGit::open_to_save(&self.place.tree, &source)?
+            }
+        };
+        if self.clone.is_none() && git.branch() != self.on.as_deref() {
             return Err(format!(
                 "the folder is on {} now",
                 git.branch().unwrap_or("no branch")
             ));
         }
+        let at = || -> Result<(String, git2::Oid), String> {
+            if let Some(c) = &self.clone {
+                let tip = git
+                    .branch_tip(&c.branch)
+                    .ok_or_else(|| format!("its clone has no branch {}", c.branch))?;
+                return Ok((format!("refs/heads/{}", c.branch), tip));
+            }
+            let head = git.repo()?.head().ok().and_then(|h| h.target());
+            let from = match git.branch() {
+                Some(b) => format!("refs/heads/{b}"),
+                None => "HEAD".to_string(),
+            };
+            Ok((from, head.ok_or("it has no commit yet")?))
+        };
+        let (_, shown) = at()?;
+        let mut paths = git.uncommitted()?;
+        if let Some(agreed) = &self.agreed {
+            let all = self.commit.as_ref().map(|_| &paths[..]);
+            agreed.still(&shown.to_string(), all)?;
+        }
+        let mut committed = false;
         if let Some((message, name, email)) = &self.commit {
             if let Some(what) = git.in_the_middle_of() {
                 return Err(format!(
                     "the folder is in the middle of {what}. Finish it first"
                 ));
             }
-            refuse_filtered(&git)?;
-            git.commit_all(message, name, email)
-                .map_err(|e| format!("the uncommitted changes could not be committed: {e}"))?;
+            refuse_filtered(&git, &paths)?;
+            committed = git
+                .commit_paths(&paths, message, name, email)
+                .map_err(|e| format!("the uncommitted changes could not be committed: {e}"))?
+                .is_some();
+            paths.clear();
         }
-        let head = git.repo()?;
-        let head = head
-            .head()
-            .ok()
-            .and_then(|h| h.target())
-            .ok_or("it has no commit yet")?;
+        let (from, head) = at()?;
         let target = into.open()?;
+        let base = git2::Oid::from_str(&self.base).map_err(|e| e.message().to_string())?;
+        let mut wanted = Vec::new();
+        // (Of a clone it is the user's own, which is not copied nor looked at
+        // again.)
+        if target.find_commit(base).is_err() {
+            git.repo()?
+                .reference(BASE, base, true, "")
+                .map_err(|_| "the commit it started from is not there any more".to_string())?;
+            wanted.push((BASE.to_string(), base));
+        } else {
+            set_base(&target, base)?;
+        }
         let was = target.refname_to_id(&self.name).ok();
         if was != Some(head) {
-            let from = match git.branch() {
-                Some(b) => format!("refs/heads/{b}"),
-                None => "HEAD".to_string(),
-            };
-            let _held = bring(&target, &git, &[(from, head)], None)?;
+            wanted.push((from, head));
+        }
+        if !wanted.is_empty() {
+            let _held = bring(&target, &git, &wanted, None)?;
+            set_base(&target, base)?;
             crate::project::write_ref(&target, &self.name, head, was)?;
         }
-        if self.commit.is_some() {
+        if committed {
             git.write_back(false)
                 .map_err(|e| format!("the folder could not be told of the commit: {e}"))?;
         }
-        Ok(())
+        Ok(Taken {
+            head: head.to_string(),
+            state: state_of(&paths)?,
+            uncommitted: paths
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect(),
+        })
     }
+}
+
+/// Where the branch started, in the app's repository.
+pub const BASE: &str = "refs/nanosb/base";
+
+fn set_base(target: &git2::Repository, base: git2::Oid) -> Result<(), String> {
+    target
+        .reference(BASE, base, true, "nanosb: where the branch started")
+        .map(|_| ())
+        .map_err(|e| e.message().to_string())
 }
 
 /// `Err` when a file that would be committed is one git stores in another form
 /// than it has in the folder (encrypted, say): the programs that do that are
 /// not run here, and it would be committed as it is.
-fn refuse_filtered(git: &CloneGit) -> Result<(), String> {
+fn refuse_filtered(git: &CloneGit, paths: &[Vec<u8>]) -> Result<(), String> {
     use git2::{AttrCheckFlags, AttrValue};
     let repo = git.repo()?;
-    let mut options = git2::StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .exclude_submodules(true);
-    let changed = repo
-        .statuses(Some(&mut options))
-        .map_err(|e| format!("its status: {e}"))?;
-    for file in changed.iter() {
-        if file.status().is_wt_deleted() || file.status().is_index_deleted() {
+    for path in paths {
+        let shown = String::from_utf8_lossy(path).into_owned();
+        let path =
+            path_of(path).ok_or_else(|| format!("{shown} is not a name this computer can read"))?;
+        // One that is deleted has no content.
+        if git.work_tree().join(&path).symlink_metadata().is_err() {
             continue;
         }
-        let shown = String::from_utf8_lossy(file.path_bytes()).into_owned();
-        let path = path_of(file.path_bytes())
-            .ok_or_else(|| format!("{shown} is not a name this computer can read"))?;
         let value = repo
             .get_attr_bytes(&path, "filter", AttrCheckFlags::FILE_THEN_INDEX)
             .ok()

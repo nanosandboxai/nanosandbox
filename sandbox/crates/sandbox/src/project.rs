@@ -19,6 +19,7 @@ use tracing::warn;
 use crate::bring::bring;
 use crate::clone_git::{self, CloneGit};
 use crate::clone_worker::{Answer, Job};
+use crate::folder_repo::Agreed;
 use crate::user_repo::UserRepo;
 
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
@@ -1894,20 +1895,24 @@ fn save_base(
 /// Bring the clone's `branch` to the branch of that name in the user's
 /// repository, for a pull request, with everything uncommitted as `commit` (a
 /// message, and whose it is) first. Only forward: a branch of the user's with
-/// other work, or one that is checked out, stays as it is.
+/// other work, or one that is checked out, stays as it is. Only what was
+/// `agreed` to. Returns the commit it is at then.
 pub fn publish_branch(
     source: &UserRepo,
     clone: &Path,
     branch: &str,
     commit: Option<(&str, &str, &str)>,
-) -> Result<(), String> {
+    agreed: Option<&Agreed>,
+) -> Result<String, String> {
     let job = Job::Publish {
         source: source.path().to_path_buf(),
         clone: clone.to_path_buf(),
         branch: branch.to_string(),
         commit: commit.map(|(m, n, e)| (m.to_string(), n.to_string(), e.to_string())),
+        agreed: agreed.cloned(),
     };
-    job.done().into_result().map(|_| ())
+    let mut said = job.done().into_result()?;
+    said.pop().ok_or_else(|| "no answer".to_string())
 }
 
 /// [`publish_branch`], in this process.
@@ -1916,11 +1921,26 @@ pub(crate) fn publish_here(
     clone: &Path,
     branch: &str,
     commit: Option<(&str, &str, &str)>,
-) -> Result<(), String> {
+    agreed: Option<&Agreed>,
+) -> Result<String, String> {
     let git = CloneGit::open_to_save(clone, source)?;
+    let before = git.branch_tip(branch);
+    let mut committed = false;
     if let Some((message, name, email)) = commit {
-        git.commit_all(message, name, email)
-            .map_err(|e| format!("the uncommitted changes could not be committed: {e}"))?;
+        if git.branch() != Some(branch) {
+            let on = git.branch().unwrap_or("a detached HEAD");
+            return Err(format!("the clone is on {on} instead of {branch}"));
+        }
+        let paths = git.uncommitted()?;
+        if let (Some(agreed), Some(before)) = (agreed, before) {
+            agreed.still(&before.to_string(), Some(&paths))?;
+        }
+        committed = git
+            .commit_paths(&paths, message, name, email)
+            .map_err(|e| format!("the uncommitted changes could not be committed: {e}"))?
+            .is_some();
+    } else if let (Some(agreed), Some(before)) = (agreed, before) {
+        agreed.still(&before.to_string(), None)?;
     }
     let repo = git.repo()?;
     let own = format!("refs/heads/{branch}");
@@ -1943,12 +1963,12 @@ pub(crate) fn publish_here(
     }
     // The agent goes on from that commit. If it changed the branch meanwhile
     // its own stands: what is pushed is in the project's repository.
-    if commit.is_some() {
+    if committed {
         if let Err(e) = git.write_back(false) {
             warn!("the clone was not told of the commit: {e}");
         }
     }
-    Ok(())
+    Ok(tip.to_string())
 }
 
 /// Whether `source` or a git worktree of it is on the branch `name`.
