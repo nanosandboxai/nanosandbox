@@ -68,7 +68,7 @@ jobs:
       # The audit-relay init hook (KRUN_MONITOR) is on this fork branch until
       # it is verified here and merged into `nanosandbox`.
       LIBKRUN_TAG: feat/audit-relay
-      LIBKRUN_SHA: 45d236e3bb2d211d4bbb23ddaddd2bbe389864bd
+      LIBKRUN_SHA: 4fb8691a8540c5a11b842d502433370f68a75290
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:
       - name: Enable KVM for the runner user
@@ -182,6 +182,13 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/proc-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Spike D and plan 4 (identity, read-only agent binary)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/spike-d-e2e.sh "$PWD/target/debug/nanosb"
 
       - name: Guest kernel hardening
         if: success() || failure()

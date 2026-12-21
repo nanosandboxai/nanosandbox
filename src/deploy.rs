@@ -429,6 +429,7 @@ pub fn apply_plan_for(
         // The guest init aborts the extra-mount loop on the first failure;
         // `/agent` always resolves, so mount it first.
         extra_mounts.insert(0, agent_mount);
+        extra_mounts.insert(1, nanosb_host::deploy::agent_bin_mount(sandbox_dir));
     }
     let config_json_full = serde_json::to_string(&rc)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
@@ -880,9 +881,9 @@ mod tests {
             std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let sandbox_dir = tmp.join("sb");
-        std::fs::create_dir_all(sandbox_dir.join("agent")).unwrap();
+        std::fs::create_dir_all(sandbox_dir.join("agent-bin")).unwrap();
         std::fs::write(sandbox_dir.join("exec.sock"), b"live listener").unwrap();
-        std::fs::write(sandbox_dir.join("agent/exec-agent"), b"running agent").unwrap();
+        std::fs::write(sandbox_dir.join("agent-bin/exec-agent"), b"running agent").unwrap();
 
         let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
         // The hash covers the Docker wiring...
@@ -893,7 +894,7 @@ mod tests {
             .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
         // Unix: Docker plans the resident exec agent. Windows: the exec
         // channel is always wired and the agent boots the disk image.
-        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        let agent = cfg!(unix).then_some("/.nanosb-bin/exec-agent");
         assert_eq!(ap.rc.exec_agent.as_deref(), agent);
         assert_eq!(ap.docker.agent_mount.is_some(), cfg!(unix));
         // ...so a sandbox running that config is `unchanged`, and apply does
@@ -907,7 +908,7 @@ mod tests {
             b"live listener"
         );
         assert_eq!(
-            std::fs::read(sandbox_dir.join("agent/exec-agent")).unwrap(),
+            std::fs::read(sandbox_dir.join("agent-bin/exec-agent")).unwrap(),
             b"running agent"
         );
         assert!(!sandbox_dir.join("docker-data.img").exists());
@@ -937,7 +938,10 @@ mod tests {
         );
         apply_side_effects(&first, &sandbox_dir).unwrap();
         assert!(sandbox_dir.join("docker-data.img").exists());
-        assert_eq!(sandbox_dir.join("agent/exec-agent").exists(), cfg!(unix));
+        assert_eq!(
+            sandbox_dir.join("agent-bin/exec-agent").exists(),
+            cfg!(unix)
+        );
         // The supervisor records this hash; a later dry run and real run plan
         // the same config, so both see `unchanged` (running) / `started`.
         let recorded = supervisor_recorded_hash(&first);
@@ -1058,13 +1062,13 @@ mod tests {
 
         // Unix: Docker wires the resident exec agent. Windows: the exec
         // channel is always wired and the agent boots the disk image.
-        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        let agent = cfg!(unix).then_some("/.nanosb-bin/exec-agent");
         assert_eq!(
             agent_mount.map(|m| m.tag).as_deref(),
             agent.map(|_| "agent")
         );
         assert_eq!(rc.exec_agent.as_deref(), agent);
-        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
+        assert!(rc.command.is_some_and(|c| c != "/.nanosb-bin/exec-agent"));
         assert!(rc
             .mounts
             .iter()

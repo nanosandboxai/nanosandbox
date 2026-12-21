@@ -247,7 +247,7 @@ impl Proc {
                 .stderr(Stdio::piped());
         }
         // Before cwd/env: an explicit request env (e.g. HOME) still wins.
-        if req.workload_user {
+        if req.workload_user.unwrap_or_else(default_workload_user) {
             apply_workload_user(&mut cmd);
         }
         if let Some(cwd) = &req.cwd {
@@ -393,16 +393,56 @@ impl Proc {
 /// dropping from root. HOME/USER/LOGNAME follow the workload's (the init sets
 /// them from `KRUN_HOME`/`USER` in this agent's environment); an explicit
 /// request env still wins because it is applied afterwards.
-fn apply_workload_user(cmd: &mut std::process::Command) {
+/// The sandbox's workload user and whether Docker is on, read once, as early
+/// as the agent starts (before the workload exists). Later changes to the
+/// file are ignored (design §6.6 item 3; init also makes it root-owned).
+struct Identity {
+    ids: Option<(u32, u32)>,
+    docker: bool,
+}
+
+static IDENTITY: std::sync::OnceLock<Identity> = std::sync::OnceLock::new();
+
+fn read_identity(docker: bool) -> Identity {
     use exec_agent::workload_user::{parse_workload_user, WORKLOAD_USER_FILE};
+    Identity {
+        ids: std::fs::read_to_string(WORKLOAD_USER_FILE)
+            .ok()
+            .and_then(|body| parse_workload_user(&body)),
+        docker,
+    }
+}
+
+/// Call at agent start (and right after `boot` writes the user file).
+pub fn load_identity(docker: bool) {
+    let _ = IDENTITY.set(read_identity(docker));
+}
+
+fn identity() -> &'static Identity {
+    IDENTITY.get_or_init(|| {
+        let docker = std::env::var("NANOSB_DOCKER")
+            .ok()
+            .and_then(|d| serde_json::from_str::<runtime_config::DockerConfig>(&d).ok())
+            .is_some_and(|d| d.enabled);
+        read_identity(docker)
+    })
+}
+
+/// A request that does not say whose identity to use runs as the workload
+/// user when the sandbox has one and Docker is off: the agent is root in
+/// every mode, but a client's effective uid must not change (design §6.6
+/// item 1). Docker mode keeps root unless asked.
+pub fn default_workload_user() -> bool {
+    let id = identity();
+    id.ids.is_some() && !id.docker
+}
+
+fn apply_workload_user(cmd: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
     if unsafe { libc::geteuid() } != 0 {
         return; // Already the workload user (or unprivileged): nothing to drop.
     }
-    let Some((uid, gid)) = std::fs::read_to_string(WORKLOAD_USER_FILE)
-        .ok()
-        .and_then(|body| parse_workload_user(&body))
-    else {
+    let Some((uid, gid)) = identity().ids else {
         return; // No workload user configured: run as root, like the workload.
     };
     cmd.uid(uid).gid(gid);

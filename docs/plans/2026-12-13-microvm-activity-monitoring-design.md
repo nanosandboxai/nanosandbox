@@ -326,6 +326,11 @@ re-verify on Linux/KVM).
 4. **Remove the stale "Full sudo access" line** from
    `sandbox/crates/sandbox/src/deploy/skills_gen.rs` and fix the stale
    statements in `runtime/docs/zero-image-customization-security.md`.
+   **Status (2026-12-21), items 1-3:**
+   - Item 1: in next mode (every supervised sandbox) init already starts the agent as root before it drops the workload's uid. An exec request that omits `workload_user` now runs as the workload user when the sandbox has one and Docker is off. The agent decides from its own startup state (the user file and `NANOSB_DOCKER`), never from the client, so clients' effective uids are unchanged.
+   - Item 2: the binary moved to its own read-only share `agent-bin` at `/.nanosb-bin`. `/agent` stays writable for the boot env file, which init unlinks.
+   - Item 3: the agent reads `/.nanosb_user.json` once at start. Init (fork branch `feat/audit-relay`) chowns it to 0:0, mode 0444, before the workload exists.
+   - Verified by `runtime/scripts/ci/monitoring/spike-d-e2e.sh`.
 5. **Kernel attack-surface trim** in the same overlay as §6.7: turn off
    `DEVMEM`, `PROC_KCORE`, `MAGIC_SYSRQ` unless a spike shows something needs
    them.

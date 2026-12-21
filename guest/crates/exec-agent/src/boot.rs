@@ -92,8 +92,7 @@ pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs
     }
     if out.command.is_empty() {
         if let Some(json) = env_command.filter(|j| !j.trim().is_empty()) {
-            out.command = serde_json::from_str(json)
-                .map_err(|e| format!("{COMMAND_ENV}: {e}"))?;
+            out.command = serde_json::from_str(json).map_err(|e| format!("{COMMAND_ENV}: {e}"))?;
         }
     }
     if out.port.is_none() && out.command.is_empty() {
@@ -119,7 +118,9 @@ pub fn resolve_device(spec: &str, sys_block: &std::path::Path) -> Result<String,
     names.sort();
     for name in names {
         let serial = sys_block.join(&name).join("serial");
-        if std::fs::read_to_string(&serial).is_ok_and(|s| s.trim_end_matches(['\0', '\n', ' ']) == id) {
+        if std::fs::read_to_string(&serial)
+            .is_ok_and(|s| s.trim_end_matches(['\0', '\n', ' ']) == id)
+        {
             return Ok(format!("/dev/{name}"));
         }
     }
@@ -422,13 +423,7 @@ mod linux {
             return Ok(None);
         }
         let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-        let r = resolve_with_ids(
-            spec,
-            home,
-            &read("/etc/passwd"),
-            &read("/etc/group"),
-            ids,
-        )?;
+        let r = resolve_with_ids(spec, home, &read("/etc/passwd"), &read("/etc/group"), ids)?;
         if let Some(new) = &r.create {
             let _ = mkdir_p("/etc");
             let write = |p: &str, line: &str| {
@@ -658,6 +653,8 @@ mod linux {
                 std::process::exit(EXIT_SETUP_FAILED);
             }
         };
+        // Before the workload exists: exec sessions use this identity only.
+        crate::process::load_identity(docker.as_ref().is_some_and(|d| d.enabled));
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
                 crate::start_docker(docker);
@@ -800,7 +797,11 @@ mod tests {
     fn devices_resolve_by_serial() {
         let dir = std::env::temp_dir().join(format!("sysblock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for (name, serial) in [("vda", "disk0\n"), ("vdb", "nsb-base"), ("vdc", "nsb-rw\0\0")] {
+        for (name, serial) in [
+            ("vda", "disk0\n"),
+            ("vdb", "nsb-base"),
+            ("vdc", "nsb-rw\0\0"),
+        ] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
             std::fs::write(dir.join(name).join("serial"), serial).unwrap();
         }
@@ -836,7 +837,15 @@ mod tests {
 
     #[test]
     fn parses_create_ids() {
-        let a = parse(&s(&["--user", "dev", "--create-ids", "501:20", "--port", "1"])).unwrap();
+        let a = parse(&s(&[
+            "--user",
+            "dev",
+            "--create-ids",
+            "501:20",
+            "--port",
+            "1",
+        ]))
+        .unwrap();
         assert_eq!(a.create_ids, Some((501, 20)));
         assert!(parse(&s(&["--create-ids", "501", "--port", "1"])).is_err());
     }

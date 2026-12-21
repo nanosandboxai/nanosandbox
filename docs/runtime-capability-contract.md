@@ -97,13 +97,14 @@ stable way for a host-side consumer (the shim) to spawn a supervisor. It perform
 the same pre-spawn wiring as the helper:
 
 - stages the guest `exec-agent` into `<sandbox_dir>/agent` (virtiofs read-write at
-  `/agent`),
+  `/agent`, which only carries the boot env file; the exec agent binary is on
+  its own read-only share `agent-bin` at `/.nanosb-bin`),
 - sets `vsock_socket = <sandbox_dir>/exec.sock` and `vsock_port = 1024`
   (`EXEC_VSOCK_PORT`),
 - runs the guest `exec-agent` **resident alongside the workload** (Epic 178):
   when the spec has no `command` the agent itself is PID 1; when it has a
   workload command the workload stays PID 1 and the runtime exports
-  `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` so the guest init backgrounds the
+  `KRUN_EXEC_AGENT=/.nanosb-bin/exec-agent:<port>` so the guest init backgrounds the
   agent. Either way `exec` / `exec_pty` work. See §3.3.
 
 **`--foreground`** spawns the supervisor as a **live child of the caller** (no
@@ -137,7 +138,7 @@ The exec channel is served by the guest `exec-agent` (a vsock server on port
 PID-1 workload**, so exec works for a normal container that supplies a command
 (`/bin/echo`, `/bin/sleep`, …), not only for the no-command case:
 
-- The runtime exports `KRUN_EXEC_AGENT=/agent/exec-agent:<port>` in the next-mode
+- The runtime exports `KRUN_EXEC_AGENT=/.nanosb-bin/exec-agent:<port>` in the next-mode
   env; the libkrun fork's init backgrounds the agent (it detaches from PID 1's
   session and silences its stdio) and PID 1 reaps it if it dies.
 - `hello` advertises `exec` / `exec_pty` **only when the exec channel is

@@ -364,7 +364,9 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    start_docker(apply_startup_config());
+    let docker = apply_startup_config();
+    process::load_identity(docker.as_ref().is_some_and(|d| d.enabled));
+    start_docker(docker);
     serve_forever(port)
 }
 

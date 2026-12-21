@@ -1574,7 +1574,10 @@ mod cli {
                 .sandbox_dir()
                 .to_path_buf();
             let agent_dir = sandbox_dir.join("agent");
-            let guest_path = nanosb_cli::deploy::stage_exec_agent(&agent_dir)?;
+            std::fs::create_dir_all(&agent_dir)?;
+            let guest_path = nanosb_cli::deploy::stage_exec_agent(
+                &nanosb_host::deploy::agent_bin_dir(&sandbox_dir),
+            )?;
             let exec_sock = sandbox_dir.join("exec.sock");
             let _ = std::fs::remove_file(&exec_sock);
             extra_mounts.push(runtime::config::ExtraMount {
@@ -1583,6 +1586,7 @@ mod cli {
                 target: "/agent".to_string(),
                 readonly: false,
             });
+            extra_mounts.push(nanosb_host::deploy::agent_bin_mount(&sandbox_dir));
             config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
             config.vsock_port = Some(nanosb_cli::deploy::EXEC_VSOCK_PORT);
             // With no user command, PID 1 is the agent itself; otherwise the

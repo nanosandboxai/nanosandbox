@@ -1746,7 +1746,8 @@ async fn spawn_supervisor_panel(
             ),
         };
         let agent_dir = sandbox_dir.join("agent");
-        match deploy::stage_exec_agent(&agent_dir) {
+        let _ = std::fs::create_dir_all(&agent_dir);
+        match deploy::stage_exec_agent(&nanosb_host::deploy::agent_bin_dir(&sandbox_dir)) {
             Ok(guest_path) => {
                 let exec_sock = sandbox_dir.join("exec.sock");
                 let _ = std::fs::remove_file(&exec_sock);
@@ -1817,6 +1818,7 @@ async fn spawn_supervisor_panel(
         // /home/developer/.claude) fail on images that lack that home dir. The
         // agent mount target (/agent) always resolves, so it must not be skipped.
         extra_mounts.insert(0, mount);
+        extra_mounts.insert(1, nanosb_host::deploy::agent_bin_mount(&sandbox_dir));
     }
     let extra_mounts_json = match serde_json::to_string(&extra_mounts) {
         Ok(json) => json,

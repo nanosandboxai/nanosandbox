@@ -812,8 +812,10 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
     // Snapshots leave out the per-boot staged agent; stage it again when the
     // spec boots through it.
     let spec = std::fs::read_to_string(new_dir.join("deploy.json")).unwrap_or_default();
-    if spec.contains("exec-agent") && !new_dir.join("agent").exists() {
-        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&new_dir.join("agent")) {
+    let bin = nanosb_host::deploy::agent_bin_dir(new_dir);
+    if spec.contains("exec-agent") && !bin.exists() {
+        let _ = std::fs::create_dir_all(new_dir.join("agent"));
+        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&bin) {
             eprintln!("nanosb-runtime: restore: stage exec agent: {e}");
         }
     }
