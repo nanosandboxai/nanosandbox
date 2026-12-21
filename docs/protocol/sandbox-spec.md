@@ -250,13 +250,18 @@ monitoring **on**. Every field has a default, so `{"require":["net"]}` is a
 complete block. The same fields back the `monitor:` block in `sandbox.yml`
 (where `redact.extra_patterns` is flattened into `redact_extra_patterns`).
 
-> **Status:** in this release the block is accepted and validated (identically for `sandbox.yml` and for a `SandboxSpec` passed to `nanosb supervise`, which rejects an invalid block with an error naming the field), but no
-> capture happens yet; capture arrives with the host-capture release.
+> **Status:** the block is validated identically for `sandbox.yml` and for a
+> `SandboxSpec` passed to `nanosb supervise` (an invalid block is rejected with
+> an error naming the field), and honoured: the supervisor records the console
+> and the exec channel; `net` needs a runtime built with the `net-audit`
+> feature, `proc` needs firmware with the audit overlay (capability
+> `activity_audit`), and `fs` has no sensor yet. A `require`d source that is
+> not available refuses the sandbox at create time.
 >
 > **Older runtimes fail open.** `SandboxSpec` is decoded without
 > `deny_unknown_fields`, so a runtime that predates this block silently ignores
 > `monitor`, including `require`. Consumers must not treat `require` as enforced
-> until the `activity_host` capability (added with host capture) is advertised.
+> until the `activity_host` capability is advertised.
 
 | Field | Rust type | JSON key | Default | Required | Unit | Notes |
 |---|---|---|---|---|---|---|

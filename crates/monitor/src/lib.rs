@@ -19,6 +19,7 @@
 //! - Truncation of an over-long string happens in input coordinates, so a secret
 //!   that straddles the limit is never emitted partially.
 
+pub mod audit;
 pub mod detect;
 pub mod event;
 pub mod health;

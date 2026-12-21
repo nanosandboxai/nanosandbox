@@ -1488,6 +1488,31 @@ impl LibkrunRuntime {
                 .map_err(|e| format!("add_vsock_port2: {e}"))?;
         }
 
+        // Guest audit relay (activity monitoring, design §6.7): it dials
+        // vsock AUDIT_RELAY_PORT (`listen=false`: libkrun connects that to the
+        // supervisor's socket). Init starts it as root before the workload.
+        let relay_agent: Option<&str> = match disk {
+            Some(_) => Some(super::disk_boot::GUEST_AGENT),
+            None => exec_agent,
+        };
+        let relay = match (std::env::var(crate::MONITOR_SOCKET_ENV).ok(), relay_agent) {
+            (Some(sock), Some(agent)) => {
+                match ffi::add_vsock(ctx, 0) {
+                    Ok(()) => {}
+                    Err(e) if e.contains("-17") || e.contains("EEXIST") => {}
+                    Err(e) => return Err(format!("add_vsock: {}", e)),
+                }
+                ffi::add_vsock_port2(ctx, crate::AUDIT_RELAY_PORT, &sock, false)
+                    .map_err(|e| format!("add_vsock_port2 (audit relay): {e}"))?;
+                Some(format!(
+                    "KRUN_MONITOR={}:{}",
+                    agent,
+                    crate::AUDIT_RELAY_PORT
+                ))
+            }
+            _ => None,
+        };
+
         // Set working directory (disk mode: `exec-agent boot --workdir`)
         if let (Some(wd), None) = (workdir, disk) {
             ffi::set_workdir(ctx, wd)?;
@@ -1572,6 +1597,7 @@ impl LibkrunRuntime {
 
         // Next-mode env vars for the patched init (see runtime/scripts/patches/README.md)
         env_vars.push("KRUN_NEXT_MODE=1".to_string());
+        env_vars.extend(relay);
         env_vars.extend(GUEST_SYSCTLS.iter().map(|s| s.to_string()));
 
         // Resident exec agent: the guest init backgrounds this binary so it

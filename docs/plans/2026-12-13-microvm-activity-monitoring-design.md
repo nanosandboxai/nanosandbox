@@ -433,6 +433,21 @@ which rules cannot be changed until reboot — even by root.
   switched off by keeping audit messages off the console log level. Spike B
   also evaluates this kernel→console path as an **independent cross-check**
   on the relay stream, since it involves no guest userspace.
+- **Implementation (2026-12-21).**
+  - Relay: `exec-agent monitor` (`guest/crates/exec-agent/src/{monitor,audit_rules}.rs`).
+  - Wire format: `nanosb_protocol::activity_relay`; the syscall tables shared with the host live there too.
+  - Host parser: `nanosb_monitor::audit`. Collector: `ProcCollector` in `src/supervisor/activity.rs`.
+  - Runtime: `NANOSB_MONITOR_SOCKET` makes the VM process bridge vsock 1025 and set `KRUN_MONITOR`.
+  - Init hook: `spawn_monitor_relay` on the fork branch `feat/audit-relay`.
+  - Capability `activity_audit`.
+  - Fuzz targets: `audit_records`, `relay_frames`.
+
+  **Deviations, decided while building:**
+  - **No nonce.** Init starts the relay first and waits (at most 10 s) until the relay is accepted by the host and has locked audit. Only then does init start the exec agent or the workload. The host accepts exactly one connection per boot, so no guest process can be first on the port. A per-boot nonce adds nothing over this ordering, and it would need a host→init secret channel that does not exist.
+  - **Rules left out of v1 for cost.** `exit_group` and `clone` are omitted (spike B: the bulk of the overhead).
+  - **`sendto` / `sendmsg` left out.** "Unconnected sockets only" needs a filter on `dest_addr`, which audit cannot express. Unconnected UDP is recorded by the network tap.
+  - **`kill` / `tgkill` / `tkill`** become `proc.tamper` only when the target is PID 1 or the relay.
+  - **`fs.local.*`** come from directory watches on `/tmp`, `/dev/shm` and `/run`.
 - **Without the marker** (older firmware): the runtime boots without layer B
   and emits `coverage.missing{source: proc}`; `monitor.require: [proc]` makes
   that a create-time error.

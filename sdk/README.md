@@ -11,7 +11,7 @@ owns the microVM (boot, exec, fs, logs, metrics, volumes, secrets, snapshots,
 pause/resume). No SDK hosts a VM itself, and none depends on a native addon or
 the retired C ABI — so all eight share one wire contract and one test corpus.
 The Docker-in-VM capabilities `docker` / `docker_bridge` and the activity-monitoring
-capability `activity_host` belong to the additive
+capabilities `activity_host` and `activity_audit` belong to the additive
 revision `1.1.0`: the helper advertises them only to a client whose `hello`
 offers `protocol_max` >= `1.1.0`. Every SDK offers `1.0.0`..`1.1.0` and accepts
 either answer, so all of them see these capabilities when the helper has them

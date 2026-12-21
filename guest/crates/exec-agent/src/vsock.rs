@@ -83,6 +83,50 @@ impl Drop for VsockListener {
 }
 
 impl VsockStream {
+    /// Dial the host (`VMADDR_CID_HOST`) on `port`: libkrun bridges it to a
+    /// host unix socket (`krun_add_vsock_port2(listen=false)`).
+    pub fn connect_host(port: u32) -> Result<Self, String> {
+        let fd = unsafe { libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(format!("socket(AF_VSOCK): {}", io::Error::last_os_error()));
+        }
+        let addr = make_sockaddr(port, libc::VMADDR_CID_HOST);
+        let ret = unsafe {
+            libc::connect(
+                fd,
+                &addr as *const libc::sockaddr_vm as *const libc::sockaddr,
+                std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t,
+            )
+        };
+        if ret < 0 {
+            let e = io::Error::last_os_error();
+            unsafe { libc::close(fd) };
+            return Err(format!("connect(vsock host:{}): {}", port, e));
+        }
+        Ok(Self { fd })
+    }
+
+    /// Bound how long a read may block.
+    pub fn set_read_timeout(&self, secs: u64) -> Result<(), String> {
+        let tv = libc::timeval {
+            tv_sec: secs as _,
+            tv_usec: 0,
+        };
+        let r = unsafe {
+            libc::setsockopt(
+                self.fd,
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                &tv as *const libc::timeval as *const libc::c_void,
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            )
+        };
+        if r < 0 {
+            return Err(format!("SO_RCVTIMEO: {}", io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
     /// Duplicate the underlying fd for a second reader/writer.
     pub fn try_clone(&self) -> Result<Self, String> {
         let fd = unsafe { libc::dup(self.fd) };

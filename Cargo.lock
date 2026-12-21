@@ -2456,6 +2456,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "libc",
+ "nanosb-protocol",
  "percent-encoding",
  "regex",
  "serde",

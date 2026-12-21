@@ -49,3 +49,17 @@ path = "fuzz_targets/redact_stream.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "audit_records"
+path = "fuzz_targets/audit_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_frames"
+path = "fuzz_targets/relay_frames.rs"
+test = false
+doc = false
+bench = false

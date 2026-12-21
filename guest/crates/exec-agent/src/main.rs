@@ -18,6 +18,8 @@ mod boot;
 mod conn_limit;
 mod docker;
 mod fs;
+#[cfg(target_os = "linux")]
+mod monitor;
 mod peer;
 mod process;
 mod proto;
@@ -42,6 +44,10 @@ fn main() {
     }
     // `exec-agent relay LISTEN TARGET`: guest-side TCP relay (relay.rs).
     #[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("monitor") {
+        monitor::main(&args[2..]);
+    }
     if args.get(1).map(String::as_str) == Some("relay") {
         relay::main(&args[2..]);
     }

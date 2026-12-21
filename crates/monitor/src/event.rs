@@ -195,6 +195,9 @@ pub mod kind {
     pub const FS_LINK: &str = "fs.link";
     pub const FS_SETATTR: &str = "fs.setattr";
     pub const FS_RELEASE: &str = "fs.release";
+    pub const FS_LOCAL_WRITE: &str = "fs.local.write";
+    pub const FS_LOCAL_UNLINK: &str = "fs.local.unlink";
+    pub const FS_LOCAL_RENAME: &str = "fs.local.rename";
     pub const PROC_EXEC: &str = "proc.exec";
     pub const PROC_EXIT: &str = "proc.exit";
     pub const PROC_CONNECT: &str = "proc.connect";
@@ -245,6 +248,9 @@ pub mod kind {
         FS_LINK,
         FS_SETATTR,
         FS_RELEASE,
+        FS_LOCAL_WRITE,
+        FS_LOCAL_UNLINK,
+        FS_LOCAL_RENAME,
         PROC_EXEC,
         PROC_EXIT,
         PROC_CONNECT,
@@ -306,7 +312,7 @@ mod tests {
         let all = kind::ALL;
         let set: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!(set.len(), all.len());
-        assert_eq!(all.len(), 47);
+        assert_eq!(all.len(), 50);
     }
 
     #[test]

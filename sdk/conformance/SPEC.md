@@ -38,7 +38,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 }
 ```
 
-`docker`, `docker_bridge` and `activity_host` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see `docs/protocol/protocol.md`). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list, §3), so a scenario that lists them advertises a combination a real helper never sends. The non-Rust SDKs currently send `protocol_max` `1.0.0`, so a real helper never shows them these capabilities.
+`docker`, `docker_bridge`, `activity_host` and `activity_audit` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see `docs/protocol/protocol.md`). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list, §3), so a scenario that lists them advertises a combination a real helper never sends. The non-Rust SDKs currently send `protocol_max` `1.0.0`, so a real helper never shows them these capabilities.
 
 ### Top-level fields
 

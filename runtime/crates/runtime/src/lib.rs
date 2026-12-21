@@ -46,6 +46,14 @@ pub const DEFAULT_DNS: [&str; 2] = ["8.8.8.8", "1.1.1.1"];
 /// VM process.
 pub const NET_AUDIT_SOCKET_ENV: &str = "NANOSB_NET_AUDIT_SOCKET";
 
+/// Path of the supervisor's unix socket for the guest audit relay, passed to
+/// the VM process (activity-monitoring design §6.7). When set, the guest's
+/// vsock port [`AUDIT_RELAY_PORT`] is bridged to it and init starts the relay
+/// (`KRUN_MONITOR`) before the workload.
+pub const MONITOR_SOCKET_ENV: &str = "NANOSB_MONITOR_SOCKET";
+/// Guest vsock port the audit relay dials (`activity_relay::PORT`).
+pub const AUDIT_RELAY_PORT: u32 = 1025;
+
 pub mod auth;
 pub use runtime_config as config;
 pub mod disk_image;

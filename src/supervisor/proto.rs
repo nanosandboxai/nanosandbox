@@ -106,6 +106,9 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
         runtime::firmware::docker_netfilter_supported(),
     ));
     caps.push(Capability::ActivityHost);
+    if runtime::firmware::activity_audit_supported() {
+        caps.push(Capability::ActivityAudit);
+    }
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);
