@@ -1472,7 +1472,15 @@ async fn handler_kill_removes_panel() {
     app.focused_panel = 0;
     let (tx, _rx) = mpsc::unbounded_channel();
 
-    handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Kill {
+            panel: None,
+            keep_clone: false,
+        },
+        &tx,
+    )
+    .await;
 
     assert!(app.panels.is_empty(), "all panels should be removed");
 }
@@ -1492,7 +1500,15 @@ async fn a_kill_keeps_the_clone_while_the_sandbox_still_runs() {
     app.focused_panel = 0;
     app.panels.push(AgentPanel::new("next"));
     let (tx, mut rx) = mpsc::unbounded_channel();
-    handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+    handle_command(
+        &mut app,
+        Command::Kill {
+            panel: None,
+            keep_clone: false,
+        },
+        &tx,
+    )
+    .await;
     // Meanwhile it says what it does, and an Enter reaches no other agent.
     let shown = app.status_message.clone().map(|m| m.0).unwrap_or_default();
     assert!(shown.contains("Stopping 'claude'"), "{shown}");
@@ -1560,7 +1576,15 @@ async fn kill_says_where_a_moved_clone_was_saved() {
         app.panels.push(panel);
         app.focused_panel = 0;
 
-        handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+        handle_command(
+            &mut app,
+            Command::Kill {
+                panel: None,
+                keep_clone: false,
+            },
+            &tx,
+        )
+        .await;
 
         assert!(app.panels.is_empty());
         assert!(!clone.exists(), "everything saved, clone removed");
@@ -1584,6 +1608,162 @@ async fn kill_says_where_a_moved_clone_was_saved() {
             assert_eq!(texts, vec!["Killed 'claude'."]);
         }
     }
+}
+
+/// A project `project` in `tmp` with a clone `id` that has work in it.
+fn worked_project(tmp: &std::path::Path, id: &str) -> (std::path::PathBuf, AgentPanel) {
+    let src = tmp.join("project");
+    if !src.exists() {
+        std::fs::create_dir_all(&src).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["commit", "-q", "--allow-empty", "-m", "init"],
+        ] {
+            let git = std::process::Command::new("git")
+                .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+                .args(args)
+                .current_dir(&src)
+                .status();
+            assert!(git.unwrap().success());
+        }
+    }
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let auto = sandbox::BranchStrategy::Auto;
+    let clone = pm.setup_in(&tmp.join("clones"), id, &auto).unwrap();
+    std::fs::write(clone.join("work"), "w").unwrap();
+    let mut panel = AgentPanel::new("claude");
+    panel.project_mount = Some(pm);
+    (clone, panel)
+}
+
+/// The project was moved: `/kill` can't save the work, so the panel and its
+/// clone stay and it can be tried again; `/kill --keep-clone` removes the
+/// panel and leaves the clone, marked as kept.
+#[tokio::test]
+async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (clone, panel) = worked_project(tmp.path(), "tuilost1");
+    std::fs::rename(tmp.path().join("project"), tmp.path().join("away")).unwrap();
+    let mut app = App::new();
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let kill = |keep_clone| Command::Kill {
+        panel: None,
+        keep_clone,
+    };
+
+    handle_command(&mut app, kill(false), &tx).await;
+
+    assert!(app.panels.len() == 1 && app.panels[0].project_mount.is_some());
+    let said = app.system_messages.last().unwrap().content.clone();
+    let path = clone.display().to_string();
+    for part in ["could not be saved", path.as_str(), "/kill --keep-clone"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!sandbox::project::is_kept_clone(&clone));
+
+    handle_command(&mut app, kill(true), &tx).await;
+
+    assert!(app.panels.is_empty() && clone.join("work").exists());
+    assert!(sandbox::project::is_kept_clone(&clone));
+    let said = &app.system_messages.last().unwrap().content;
+    let command = format!("nanosb cleanup --clone {path}");
+    assert!(said.contains(&command), "{said}");
+}
+
+/// While a panel is being killed: its terminal's end is no news, another
+/// panel that dies waits for its turn, and Ctrl+C quits.
+#[tokio::test]
+async fn other_events_during_a_kill_are_not_lost() {
+    ensure_fake_running_supervisor();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_clone, mut panel) = worked_project(tmp.path(), "tuibusy1");
+    panel.set_supervisor("sbox-1".into());
+    let mut app = App::new();
+    app.push_panel(panel);
+    let mut dying = AgentPanel::new("codex");
+    dying.set_supervisor("no-such-sandbox".into());
+    app.push_panel(dying);
+    let (first, second) = (app.panels[0].panel_id, app.panels[1].panel_id);
+    app.focused_panel = 0;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    handle_command(&mut app, kill, &tx).await;
+    let shown = app.status_message.clone().map(|m| m.0).unwrap_or_default();
+    assert!(shown.contains("Ctrl+C quits"), "{shown}");
+
+    let ended = AppEvent::TerminalDisconnected {
+        panel_id: first,
+        error: None,
+    };
+    handle_event(&mut app, ended, &tx).await;
+    assert!(app.panels[0].exited.is_none());
+    for _ in 0..2 {
+        let died = AppEvent::ConsoleReadError {
+            panel_id: second,
+            error: "gone".into(),
+        };
+        handle_event(&mut app, died, &tx).await;
+    }
+    assert_eq!((app.panels.len(), app.kill_next.len()), (2, 1));
+
+    let down = rx.recv().await.unwrap();
+    assert!(matches!(down, AppEvent::PanelDown { .. }));
+    handle_event(&mut app, down, &tx).await;
+    // The first one still runs (the stand-in never stops); the second went.
+    assert_eq!(app.panels.len(), 1);
+    assert_eq!(app.panels[0].panel_id, first);
+    let said = &app.system_messages.last().unwrap().content;
+    assert!(said.contains("'codex' disconnected"), "{said}");
+
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    handle_command(&mut app, kill, &tx).await;
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let quit = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    handle_event(&mut app, AppEvent::Terminal(quit), &tx).await;
+    assert!(app.should_quit);
+}
+
+/// A panel that is removed because its sandbox failed does not stop the
+/// typing in another one.
+#[tokio::test]
+async fn an_automatic_removal_leaves_other_panels_usable() {
+    ensure_fake_running_supervisor();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_clone, mut panel) = worked_project(tmp.path(), "tuiauto1");
+    panel.set_supervisor("sbox-1".into());
+    panel.reconnecting = true;
+    panel.reconnect_attempts = super::run::MAX_RECONNECT_ATTEMPTS;
+    let mut app = App::new();
+    app.push_panel(panel);
+    app.push_panel(AgentPanel::new("codex"));
+    let failing = app.panels[0].panel_id;
+    app.focused_panel = 1;
+    app.focus_panel_input();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let failed = AppEvent::ConsoleReadError {
+        panel_id: failing,
+        error: "gone".into(),
+    };
+    handle_event(&mut app, failed, &tx).await;
+    assert!(app.killing.is_some());
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let key = |c| AppEvent::Terminal(Event::Key(KeyEvent::new(c, KeyModifiers::NONE)));
+    assert!(!super::run::drops_keys(&app), "codex takes keys");
+    app.focus_global();
+    handle_event(&mut app, key(KeyCode::Char('y')), &tx).await;
+    assert_eq!(app.global_input.text(), "y");
+    // But nothing goes to the one that is on its way out.
+    app.focused_panel = 0;
+    app.focus_panel_input();
+    assert!(super::run::drops_keys(&app));
 }
 
 #[tokio::test]

@@ -67,10 +67,15 @@ At teardown (`/kill`, `/destroy`, a sandbox that ended) each clone is
 auto-committed and its branch fetched back to `refs/nanosb/<id>`. If the agent
 left a clone on another branch or a detached HEAD with commits the branch
 lacks, that HEAD is saved too, under a new `refs/nanosb/<id>-moved-<n>` (never
-an existing ref), and the kill message says so. A clone whose branch the agent
-deleted, or whose work could not be fetched, is kept (the message names its
-path and why) while the other repositories of a multi-repo project are still
-saved and removed.
+an existing ref), and the kill message says so. So is the HEAD of a clone whose
+branch the agent renamed or deleted, and every other branch and stash with
+commits of its own. A clone whose work could not be saved is kept with its
+panel (the message names its path and why) while the other repositories of a
+multi-repo project are still saved and removed. `/kill` tries again;
+`/kill --keep-clone` removes the panel and leaves the clone, which nothing but
+`nanosb cleanup` removes then (`nanosb cleanup --clone <path>` for that one,
+also after the project was moved: run it in the project folder or add
+`--project`). While a `/kill` waits for its sandbox, Ctrl+C quits.
 `nanosb cleanup` and `nanosb gc` save leftover clones the same way: the
 sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 `refs/nanosb/<branch>` when that ref is new or moves forward, otherwise (and

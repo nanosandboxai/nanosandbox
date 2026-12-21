@@ -72,6 +72,8 @@ pub enum Command {
     Kill {
         /// Panel target: index or name, or None to kill focused panel.
         panel: Option<String>,
+        /// Leave the project clone as it is, unsaved.
+        keep_clone: bool,
     },
     /// Reconnect the focused panel's terminal.
     Reconnect,
@@ -258,8 +260,8 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
         description: "Show a hidden panel",
     },
     CommandHelpEntry {
-        pattern: "/kill [n|name]",
-        description: "Kill sandbox & remove panel",
+        pattern: "/kill [n|name] [--keep-clone]",
+        description: "Kill sandbox & remove panel (--keep-clone: leave its clone, unsaved)",
     },
     CommandHelpEntry {
         pattern: "/copy",
@@ -941,13 +943,18 @@ fn parse_env(parts: &[&str]) -> ParseResult {
 }
 
 fn parse_kill(parts: &[&str]) -> ParseResult {
-    match parts.get(1) {
-        Some(n) => ParseResult::Ok(Command::Kill {
-            panel: Some(n.to_string()),
-        }),
-        None => ParseResult::Ok(Command::Kill { panel: None }),
-    }
+    let args = &parts[1..];
+    ParseResult::Ok(Command::Kill {
+        panel: args
+            .iter()
+            .find(|a| **a != KEEP_CLONE)
+            .map(|n| n.to_string()),
+        keep_clone: args.contains(&KEEP_CLONE),
+    })
 }
+
+/// `/kill`'s flag that closes the panel without saving its clone, which stays.
+const KEEP_CLONE: &str = "--keep-clone";
 
 fn parse_no_arg(cmd: &str, parts: &[&str]) -> ParseResult {
     if parts.len() > 1 {
@@ -1618,8 +1625,28 @@ mod tests {
     fn test_parse_kill_no_arg() {
         assert_eq!(
             parse_command_verbose("/kill"),
-            ParseResult::Ok(Command::Kill { panel: None }),
+            ParseResult::Ok(Command::Kill {
+                panel: None,
+                keep_clone: false,
+            }),
         );
+    }
+
+    #[test]
+    fn test_parse_kill_keep_clone() {
+        for (line, panel) in [
+            ("/kill --keep-clone", None),
+            ("/kill 2 --keep-clone", Some("2")),
+            ("/kill --keep-clone 2", Some("2")),
+        ] {
+            assert_eq!(
+                parse_command_verbose(line),
+                ParseResult::Ok(Command::Kill {
+                    panel: panel.map(str::to_string),
+                    keep_clone: true,
+                }),
+            );
+        }
     }
 
     #[test]
@@ -1627,7 +1654,8 @@ mod tests {
         assert_eq!(
             parse_command_verbose("/kill 2"),
             ParseResult::Ok(Command::Kill {
-                panel: Some("2".to_string())
+                panel: Some("2".to_string()),
+                keep_clone: false,
             }),
         );
     }
@@ -1637,7 +1665,8 @@ mod tests {
         assert_eq!(
             parse_command_verbose("/kill claude"),
             ParseResult::Ok(Command::Kill {
-                panel: Some("claude".to_string())
+                panel: Some("claude".to_string()),
+                keep_clone: false,
             }),
         );
     }

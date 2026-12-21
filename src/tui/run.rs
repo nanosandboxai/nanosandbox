@@ -26,7 +26,7 @@ use sandbox::{AgentSandboxConfig, SandboxConfig};
 use crate::agent_env::resolve_goose_env;
 
 use super::app::{
-    AgentPanel, App, ChatMessage, InputFocus, MessageRole, MouseSelection, PanelMode,
+    AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
     SidebarFilesTab, SubmitResult, SYSTEM_POPUP_TICKS_DEFAULT,
 };
 use super::commands::{self, Command};
@@ -834,13 +834,33 @@ async fn handle_event_inner(
         }
     }
     match event {
-        AppEvent::PanelDown { panel_id, down } => finish_kill(app, panel_id, down),
-        // Typed while a panel is being killed: dropped (Ctrl+C still quits).
-        AppEvent::Terminal(CrosstermEvent::Key(key))
-            if app.killing.is_some()
-                && !(key.code == KeyCode::Char('c')
-                    && key.modifiers.contains(KeyModifiers::CONTROL)) => {}
-        AppEvent::Terminal(CrosstermEvent::Paste(_)) if app.killing.is_some() => {}
+        AppEvent::PanelDown { panel_id, down } => {
+            finish_kill(app, panel_id, down);
+            // Those that ended meanwhile; one without a clone is done at once.
+            while app.killing.is_none() {
+                let Some(next) = app.kill_next.pop_front() else {
+                    break;
+                };
+                if let Some(idx) = app.panel_index_by_id(next.panel_id) {
+                    start_kill(app, idx, next, tx);
+                }
+            }
+        }
+        // It ends because it is being killed: no reconnect, no other report.
+        AppEvent::TerminalDisconnected { panel_id, .. }
+        | AppEvent::ConsoleReadError { panel_id, .. }
+            if app.killing.as_ref().is_some_and(|k| k.panel_id == panel_id) => {}
+        // Typed while a panel is being killed: dropped, but Ctrl+C quits
+        // (the quit waits for the sandboxes itself and saves what they left).
+        AppEvent::Terminal(CrosstermEvent::Key(key)) if drops_keys(app) => {
+            if key.code == KeyCode::Char('c')
+                && key.modifiers.contains(KeyModifiers::CONTROL)
+                && key.kind == KeyEventKind::Press
+            {
+                app.should_quit = true;
+            }
+        }
+        AppEvent::Terminal(CrosstermEvent::Paste(_)) if drops_keys(app) => {}
         AppEvent::Terminal(crossterm_event) => {
             match crossterm_event {
                 CrosstermEvent::Key(key) if key.kind == KeyEventKind::Press => {
@@ -1156,25 +1176,30 @@ async fn handle_event_inner(
                 if !alive {
                     // Keep the panel (and its frozen output) so the failure is
                     // visible; still stop the dead supervisor / destroy the sandbox.
-                    let (name, supervisor_name, sandbox_arc, note) =
-                        match app.panels.get_mut(panel_idx) {
-                            Some(panel) => {
-                                // Its supervisor is gone; its VM may take a
-                                // moment more. A clone it still writes to
-                                // stays with the panel (/kill saves it).
-                                let down = panel
-                                    .supervisor_name()
-                                    .is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
-                                let note = panel
-                                    .project_mount
-                                    .take_if(|_| down)
-                                    .and_then(|mut pm| teardown_note(&mut pm));
-                                let sname = panel.supervisor_name().map(str::to_string);
-                                let arc = panel.take_sandbox();
-                                (panel.agent_name.clone(), sname, arc, note)
-                            }
-                            None => (String::new(), None, None, None),
-                        };
+                    let (name, supervisor_name, sandbox_arc, note) = match app
+                        .panels
+                        .get_mut(panel_idx)
+                    {
+                        Some(panel) => {
+                            // Its supervisor is gone; its VM may take a
+                            // moment more. A clone it still writes to
+                            // stays with the panel (/kill saves it).
+                            let down = panel
+                                .supervisor_name()
+                                .is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
+                            // So does one that can't be saved.
+                            let note = match down {
+                                false => None,
+                                true => save_panel(panel).unwrap_or_else(|e| {
+                                    Some(format!("Project work not saved: {e} /kill tries again."))
+                                }),
+                            };
+                            let sname = panel.supervisor_name().map(str::to_string);
+                            let arc = panel.take_sandbox();
+                            (panel.agent_name.clone(), sname, arc, note)
+                        }
+                        None => (String::new(), None, None, None),
+                    };
                     if let Some(sb) = sandbox_arc {
                         spawn_sandbox_destroy(sb);
                     }
@@ -1263,7 +1288,17 @@ async fn handle_event_inner(
                             name, MAX_RECONNECT_ATTEMPTS, error
                         )
                     };
-                    start_kill(app, panel_idx, msg, tx);
+                    let kill = Kill {
+                        panel_id,
+                        said: msg,
+                        asked: false,
+                        keep_clone: false,
+                    };
+                    if app.killing.is_none() {
+                        start_kill(app, panel_idx, kill, tx);
+                    } else if !app.kill_next.iter().any(|k| k.panel_id == panel_id) {
+                        app.kill_next.push_back(kill);
+                    }
                 } else {
                     // Transient read failure with a healthy sandbox behind it:
                     // keep the panel and reconnect after a short delay. The
@@ -1559,18 +1594,36 @@ pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
     match pm.teardown_with_notes() {
         Ok(notes) if notes.is_empty() => None,
         Ok(notes) => Some(notes.join("\n")),
-        Err(e) => Some(format!("Project work not fully saved: {}", e)),
+        Err(e) => Some(format!(
+            "Project work not fully saved: {e}. Once what is in the way is gone, `nanosb cleanup` saves it."
+        )),
     }
 }
 
-/// What [`remove_panel_at`] returns: the agent name, the sandbox Arc for
-/// background destruction, the supervisor name, and the teardown's note.
-type KilledPanel = (
-    String,
-    Option<Arc<Mutex<Sandbox>>>,
-    Option<String>,
-    Option<String>,
-);
+/// Save the project work of `panel`, whose sandbox is down. `Ok` with what
+/// the user should be told; on `Err` the clone, and the panel's hold on it,
+/// stay.
+fn save_panel(panel: &mut super::app::AgentPanel) -> Result<Option<String>, String> {
+    let Some(pm) = panel.project_mount.as_mut() else {
+        return Ok(None);
+    };
+    let notes = pm.teardown_with_notes()?;
+    panel.project_mount = None;
+    Ok((!notes.is_empty()).then(|| notes.join("\n")))
+}
+
+/// Whether what is typed now is dropped: the user's `/kill` is under way, or
+/// the panel typed into is the one that goes.
+pub(super) fn drops_keys(app: &App) -> bool {
+    app.killing.as_ref().is_some_and(|k| {
+        let focused = app.panels.get(app.focused_panel).map(|p| p.panel_id);
+        k.asked || (app.input_focus == InputFocus::Panel && focused == Some(k.panel_id))
+    })
+}
+
+/// What [`remove_panel_at`] returns: the sandbox Arc for background
+/// destruction and the supervisor name.
+type KilledPanel = (Option<Arc<Mutex<Sandbox>>>, Option<String>);
 
 /// How long a kill waits for the sandbox to stop before it leaves the panel
 /// and its clone as they are.
@@ -1593,14 +1646,14 @@ pub(crate) fn kill_and_wait(name: &str, within: std::time::Duration) -> Result<(
     Err(format!("'{name}' is still stopping{why}"))
 }
 
-/// Kill panel `idx`'s sandbox; `said` is the message once it is gone. One with
+/// Kill panel `idx`'s sandbox, as `kill` says. One with
 /// project work is waited for in the background (its agent writes to the clone
 /// until it is down) and finished by [`finish_kill`]; meanwhile the panel says
 /// so. `None`: there is no such panel, or one is being killed already.
 fn start_kill(
     app: &mut App,
     idx: usize,
-    said: String,
+    kill: Kill,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) -> Option<()> {
     let panel = app.panels.get_mut(idx).filter(|_| app.killing.is_none())?;
@@ -1612,12 +1665,19 @@ fn start_kill(
         .filter(|_| waits)
     {
         None => {
-            app.killing = Some((id, said));
+            app.killing = Some(kill);
             finish_kill(app, id, Ok(()));
         }
         Some(name) => {
-            let what = format!("Stopping '{}' to save its project work", panel.agent_name);
-            app.killing = Some((id, said));
+            let what = match kill.keep_clone {
+                true => format!("Stopping '{}'", panel.agent_name),
+                false => format!("Stopping '{}' to save its project work", panel.agent_name),
+            };
+            let what = match kill.asked {
+                true => format!("{what} (Ctrl+C quits)"),
+                false => what,
+            };
+            app.killing = Some(kill);
             app.set_status_message(what);
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -1630,28 +1690,63 @@ fn start_kill(
 }
 
 /// The sandbox of the panel being killed is down: save its project work and
-/// remove the panel. `Err`: it is not, so both stay.
+/// remove the panel. `Err`: it is not, so both stay. They do as well when the
+/// work can't be saved, unless the user chose to leave the clone.
 fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
-    let Some((_, said)) = app.killing.take_if(|(id, _)| *id == panel_id) else {
+    let Some(kill) = app.killing.take_if(|k| k.panel_id == panel_id) else {
         return;
     };
     let Some(idx) = app.panel_index_by_id(panel_id) else {
         return;
     };
-    let content = match down {
-        Err(why) => {
-            let clone = app.panels[idx]
-                .project_mount
-                .as_ref()
-                .and_then(|pm| pm.worktree_base.as_ref())
+    let panel = &mut app.panels[idx];
+    let clone = panel
+        .project_mount
+        .as_ref()
+        .and_then(|pm| pm.worktree_base.clone());
+    let saved = match (&down, kill.keep_clone) {
+        (Err(_), _) => Ok(None),
+        (Ok(()), false) => save_panel(panel),
+        (Ok(()), true) => {
+            panel.project_mount = None;
+            Ok(clone.as_ref().map(|c| {
+                let marked = sandbox::project::keep_clone(c).err();
+                let warn = marked.map(|e| format!(" (It could not be marked as kept: {e}.)"));
+                format!(
+                    "Its work was not saved to the project: it is only in the clone at {c}. `nanosb cleanup --clone {c}`, run in the project folder, saves it and removes the clone; nothing else does.{}",
+                    warn.unwrap_or_default(),
+                    c = c.display()
+                )
+            }))
+        }
+    };
+    let content = match (down, saved) {
+        (Ok(()), Err(why)) => {
+            panel.terminal_handle = None;
+            panel.reconnecting = false;
+            panel
+                .exited
+                .get_or_insert_with(|| "sandbox stopped".to_string());
+            format!(
+                "'{}' is stopped, but its project work could not be saved: {why}. The panel and its clone were kept. /kill tries again; /kill --keep-clone removes the panel and leaves the clone.",
+                panel.agent_name
+            )
+        }
+        (Err(why), _) => {
+            let clone = clone
                 .map(|c| format!(" ({})", c.display()))
                 .unwrap_or_default();
             format!(
                 "{why}, so its project work was not saved yet. The panel and its clone{clone} were kept. Try again in a moment."
             )
         }
-        Ok(()) => {
-            let Some((_, sandbox_arc, supervisor_name, note)) = remove_panel_at(app, idx) else {
+        (Ok(()), Ok(note)) => {
+            // Typing goes to no other agent by itself.
+            let typed_here = app.focused_panel == idx && app.input_focus == InputFocus::Panel;
+            if !kill.asked && typed_here {
+                app.focus_global();
+            }
+            let Some((sandbox_arc, supervisor_name)) = remove_panel_at(app, idx) else {
                 return;
             };
             if let Some(sb) = sandbox_arc {
@@ -1661,8 +1756,8 @@ fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
                 spawn_supervisor_stop(name);
             }
             match note {
-                Some(note) => format!("{said}\n{note}"),
-                None => said,
+                Some(note) => format!("{}\n{note}", kill.said),
+                None => kill.said,
             }
         }
     };
@@ -1673,19 +1768,11 @@ fn finish_kill(app: &mut App, panel_id: u64, down: Result<(), String>) {
     });
 }
 
-/// Teardown a panel's project mount (its sandbox is down) and remove it from
-/// the panel list.
+/// Remove a panel, whose project work is seen to, from the panel list.
 fn remove_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
     let panel = app.panels.get_mut(idx)?;
-    // Teardown project mount.
-    let note = panel
-        .project_mount
-        .take()
-        .and_then(|mut pm| teardown_note(&mut pm));
-
-    let sandbox_arc = app.panels[idx].take_sandbox();
-    let supervisor_name = app.panels[idx].supervisor_name().map(|s| s.to_string());
-    let agent_name = app.panels[idx].agent_name.clone();
+    let sandbox_arc = panel.take_sandbox();
+    let supervisor_name = panel.supervisor_name().map(|s| s.to_string());
 
     app.panels.remove(idx);
     if app.panels.is_empty() {
@@ -1708,7 +1795,7 @@ fn remove_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
         }
     }
 
-    Some((agent_name, sandbox_arc, supervisor_name, note))
+    Some((sandbox_arc, supervisor_name))
 }
 
 /// Spawn a background task to destroy a sandbox.
@@ -2999,7 +3086,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 });
             }
         }
-        Command::Kill { panel } => {
+        Command::Kill { panel, keep_clone } => {
             let idx = match app.resolve_panel_target(panel.as_deref()) {
                 Some(i) => i,
                 None => {
@@ -3015,8 +3102,13 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                 }
             };
 
-            let said = format!("Killed '{}'.", app.panels[idx].agent_name);
-            if start_kill(app, idx, said, tx).is_none() {
+            let kill = Kill {
+                panel_id: app.panels[idx].panel_id,
+                said: format!("Killed '{}'.", app.panels[idx].agent_name),
+                asked: true,
+                keep_clone,
+            };
+            if start_kill(app, idx, kill, tx).is_none() {
                 app.set_status_message("Another sandbox is being stopped. Try again in a moment.");
             }
         }

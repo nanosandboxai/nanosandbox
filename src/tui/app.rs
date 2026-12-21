@@ -230,6 +230,20 @@ pub enum InputFocus {
     Panel,
 }
 
+/// A panel to remove once its sandbox is down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kill {
+    pub panel_id: u64,
+    /// What to say once it is gone.
+    pub said: String,
+    /// The user asked for it (`/kill`), not a sandbox that ended by itself.
+    /// Keys are dropped meanwhile: the next panel takes the focus then, and
+    /// an Enter meant for this one must not confirm something there.
+    pub asked: bool,
+    /// `/kill --keep-clone`: leave the clone as it is, unsaved.
+    pub keep_clone: bool,
+}
+
 /// Which file list tab is active in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarFilesTab {
@@ -525,10 +539,11 @@ pub struct App {
     pub focused_panel: usize,
     /// Whether the application should exit.
     pub should_quit: bool,
-    /// A panel whose sandbox is being killed, and what to say once it is
-    /// gone. Keys are dropped meanwhile: the next panel takes the focus then,
-    /// and an Enter meant for this one must not confirm something there.
-    pub killing: Option<(u64, String)>,
+    /// The panel whose sandbox is being killed.
+    pub killing: Option<Kill>,
+    /// Panels whose sandbox ended while another was being killed: they are
+    /// next, one at a time.
+    pub kill_next: std::collections::VecDeque<Kill>,
     /// Whether the MCP sidebar is visible.
     pub show_mcp_sidebar: bool,
     /// Whether the sandbox sidebar is visible.
@@ -698,6 +713,7 @@ impl App {
             focused_panel: 0,
             should_quit: false,
             killing: None,
+            kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,
             zoomed: false,

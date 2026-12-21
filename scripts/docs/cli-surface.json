@@ -315,8 +315,8 @@
         "pattern": "/open [n|name]"
       },
       {
-        "description": "Kill sandbox & remove panel",
-        "pattern": "/kill [n|name]"
+        "description": "Kill sandbox & remove panel (--keep-clone: leave its clone, unsaved)",
+        "pattern": "/kill [n|name] [--keep-clone]"
       },
       {
         "description": "Copy panel content to clipboard",
