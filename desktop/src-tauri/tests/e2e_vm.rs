@@ -598,6 +598,279 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
     }
 }
 
+/// Everything the app does with a clone, on one a real agent's shell worked in:
+/// a large repository; changed files, diff, sync, discard, Create PR (pushed to a
+/// repository on this machine), the files a clone shares with the project, and
+/// the save when it is killed. Then a project of several repositories with a
+/// submodule, removed and created again. `NANOSB_E2E_FILES` (default 20000)
+/// is the size of the large one; the times are printed.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn the_work_of_a_real_sandbox_reaches_the_project() {
+    use nanosb_desktop::commands::{workflow, workspace};
+    use nanosb_desktop::pull_request;
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let repo = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), name).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        dir
+    };
+    let src = repo("large");
+    let files: u32 = std::env::var("NANOSB_E2E_FILES")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(20_000);
+    for n in 0..files {
+        let dir = src.join(format!("d{}", n % 200));
+        if n < 200 {
+            std::fs::create_dir(&dir).unwrap();
+        }
+        std::fs::write(dir.join(format!("f{n}")), format!("{n}\n").repeat(200)).unwrap();
+    }
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-q", "-m", "many"]);
+    git(&src, &["gc", "-q"]);
+    let remote = root.join("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    let url = "https://github.com/acme/app.git";
+    git(&src, &["remote", "add", "origin", url]);
+    let push = format!("url.{}.pushInsteadOf", remote.display());
+    git(&src, &["config", &push, url]);
+    let main = git(&src, &["rev-parse", "main"]);
+
+    let ws = Workspace::default();
+    let request = |project: &std::path::Path| NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(project.to_path_buf()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(1800),
+        ..NewAgentReq::default()
+    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).unwrap();
+    let down = |name: &str| {
+        nanosb_host::supervisor::client::SupervisorClient::new(name)
+            .wait_down(Duration::from_secs(30))
+    };
+    let t = Instant::now();
+    let (name, pane) = create(
+        &status,
+        &ws,
+        state.path(),
+        &Mutex::default(),
+        &request(&src),
+    );
+    eprintln!("create, {files} files: {:?}", t.elapsed());
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let clone = ws.referenced_clones().into_iter().next().unwrap();
+    let ask = |name: &str, line: &str| {
+        let line = format!("{line}; echo did-$((6*7))");
+        run_and_expect(name, shell_command(), Some(&line), "shell", |s| {
+            s.contains("did-42")
+        })
+    };
+    ask(
+        &name,
+        "git config user.name a; git config user.email a@a; echo one > d1/new.txt; \
+         git add -A; git commit -qm one; git tag agents-tag; echo two > d2/late.txt; rm d3/f3; sync",
+    );
+
+    // Looking at it.
+    let t = Instant::now();
+    let changed = workspace::changed_files(&ws, pane).unwrap();
+    eprintln!("changed files: {:?}", t.elapsed());
+    let names: Vec<&str> = changed.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(names, ["d3/f3", "d2/late.txt"]);
+    assert!(!workspace::file_diff(&ws, pane, "d3/f3")
+        .unwrap()
+        .lines
+        .is_empty());
+    // Sync, and what came with it.
+    let t = Instant::now();
+    let said = format!(
+        "{:?}",
+        workflow::sync(&ws, pane, false, Some("now")).unwrap()
+    );
+    eprintln!("sync: {:?}", t.elapsed());
+    assert!(said.contains("Synced to"), "{said}");
+    let branch = {
+        let snap = ws.snapshot();
+        let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        p.branch.clone().unwrap()
+    };
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    assert_eq!(git(&src, &["show", &format!("{review}:d1/new.txt")]), "one");
+    assert_eq!(git(&src, &["tag"]), "");
+    assert!(workspace::diff(&ws, pane, false)
+        .unwrap()
+        .contains("d1/new.txt"));
+
+    // A clone from an earlier version shares its object files with the
+    // project: can the guest write to them? Then: not after its next start.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let probe = "nanosb probe";
+        std::fs::write(root.join("probe"), probe).unwrap();
+        let path = root.join("probe").display().to_string();
+        let id = git(&src, &["hash-object", "-w", "--no-filters", &path]);
+        let rel = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
+        let (theirs, mine) = (src.join(&rel), clone.join(&rel));
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::hard_link(&theirs, &mine).unwrap();
+        let before = std::fs::read(&theirs).unwrap();
+        ask(
+            &name,
+            &format!("chmod u+w {rel}; echo changed > {rel}; sync"),
+        );
+        let reached = std::fs::read(&theirs).unwrap() != before;
+        eprintln!("the guest changed the project's object through a shared file: {reached}");
+        client.sandbox(name.clone()).stop(false).unwrap();
+        assert!(down(&name));
+        assert_eq!(mine.metadata().unwrap().nlink(), 2);
+        let t = Instant::now();
+        client.sandbox(name.clone()).start().unwrap();
+        eprintln!("start that gives it files of its own: {:?}", t.elapsed());
+        assert_eq!(mine.metadata().unwrap().nlink(), 1);
+        std::fs::remove_file(&theirs).unwrap();
+        std::fs::write(&theirs, &before).unwrap();
+        ask(&name, &format!("echo again > {rel}; rm {rel}; sync"));
+        assert_eq!(std::fs::read(&theirs).unwrap(), before);
+    }
+
+    // Create PR: what is not committed too; the clone has the commit then.
+    let source = nanosb_host::gitcmd::UserRepo::of(&src, Some(&clone)).unwrap();
+    let req = pull_request::PrRequest {
+        title: "Two".into(),
+        body: String::new(),
+        base: "main".into(),
+        draft: false,
+        commit_first: true,
+    };
+    let t = Instant::now();
+    pull_request::create(&clone, &source, &branch, 2, &req, None).unwrap();
+    eprintln!("create PR: {:?}", t.elapsed());
+    let pushed = git(
+        &remote,
+        &["show", &format!("refs/heads/{branch}:d2/late.txt")],
+    );
+    assert_eq!(pushed, "two");
+    let shown = ask(
+        &name,
+        "git log -1 --format=last-%s; git status --porcelain | wc -l",
+    );
+    assert!(shown.contains("last-Two"), "{shown:?}");
+
+    // Discard by the host: not while it runs.
+    let never = |_: &str, _: &[&str]| false;
+    let e = workflow::discard(&ws, pane, never).unwrap_err();
+    assert!(
+        e.message.contains("did not reset its clone"),
+        "{}",
+        e.message
+    );
+    client.sandbox(name.clone()).stop(false).unwrap();
+    assert!(down(&name));
+    workflow::discard(&ws, pane, never).unwrap();
+    assert!(!clone.join("d1/new.txt").exists() && clone.join("d3/f3").exists());
+    client.sandbox(name.clone()).start().unwrap();
+    ask(
+        &name,
+        "test -z \"$(git status --porcelain)\" && echo three > d4/three.txt; sync",
+    );
+
+    let t = Instant::now();
+    let (_, teardown) = ws.kill_pane(pane, &killer).unwrap();
+    eprintln!("kill and save, {files} files: {:?}", t.elapsed());
+    let Teardown::Done { notes, .. } = &teardown else {
+        panic!("{teardown:?}");
+    };
+    // Discarded, but it had been synced.
+    assert!(
+        notes.iter().any(|n| n.contains("held other work")),
+        "{notes:?}"
+    );
+    assert_eq!(
+        git(&src, &["show", &format!("{review}:d4/three.txt")]),
+        "three"
+    );
+    assert_eq!(
+        git(&src, &["show", &format!("{review}-moved-1:d1/new.txt")]),
+        "one"
+    );
+    assert!(!clone.exists());
+    assert_eq!(git(&src, &["rev-parse", "main"]), main);
+    git(&src, &["fsck"]);
+
+    // Several repositories, one with a submodule.
+    let lib = repo("lib");
+    let (a, b) = (repo("all/a"), repo("all/b"));
+    git(
+        &a,
+        &["submodule", "add", "-q", &lib.display().to_string(), "lib"],
+    );
+    git(&a, &["commit", "-qm", "lib"]);
+    let ws = Workspace::default();
+    let mut req = request(&root.join("all"));
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    ask(&name, "for r in a b; do echo $r > $r/of-$r; done; sync");
+    let branch = {
+        let snap = ws.snapshot();
+        let p = snap.panes.iter().find(|p| p.id == pane).unwrap();
+        p.branch.clone().unwrap()
+    };
+    ws.stop_for_recreate(pane, &killer).expect("save the work");
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    for (r, n) in [(&a, "a"), (&b, "b")] {
+        assert_eq!(git(r, &["show", &format!("{review}:of-{n}")]), n);
+    }
+    assert!(git(&a, &["ls-tree", &review, "lib"]).starts_with("160000"));
+    req.name = Some(name.clone());
+    req.branch = Some(branch);
+    let (again, _) = recreate(&status, &ws, state.path(), &req);
+    assert_eq!(again, name);
+    let shown = ask(&name, "cat a/of-a b/of-b; echo more >> a/of-a; sync");
+    assert!(shown.contains('a') && shown.contains('b'), "{shown:?}");
+    let ids: Vec<u32> = ws.snapshot().panes.iter().map(|p| p.id).collect();
+    let ops = ProtocolOps {
+        client: &client,
+        forced: std::cell::Cell::new(false),
+    };
+    let mut notes = Vec::new();
+    let mut save = || remove::save_pane_work(&ws, &ids, &mut notes);
+    let removed = remove::stop_and_remove(&ops, &name, Duration::from_secs(30), &mut save).unwrap();
+    assert_eq!(removed, Removed::Removed);
+    assert_eq!(git(&a, &["show", &format!("{review}:of-a")]), "a\nmore");
+    assert!(ws.referenced_clones().is_empty(), "{notes:?}");
+}
+
 /// Recreate of a sandbox whose own disk is damaged, by the core's steps: its
 /// work goes to its branch, the disk is replaced and the damaged one is gone
 /// once it runs, `state/` stays, and the new clone has the work. Then the F1
