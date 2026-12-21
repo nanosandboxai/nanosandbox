@@ -732,7 +732,7 @@ for name, f in by_path:
     let bad: Vec<_> = out
         .lines()
         // Not executable, and no permission to be: any answer but ESTALE will do.
-        .filter(|l| !l.ends_with(" ok") && !(l.starts_with("path exec") && !l.contains("tale")))
+        .filter(|l| !l.ends_with(" ok") && (!l.starts_with("path exec") || l.contains("tale")))
         .collect();
     assert!(bad.is_empty(), "{bad:?}");
     assert_eq!(out.lines().count(), 4 * 11 + paths.len(), "{out}");
