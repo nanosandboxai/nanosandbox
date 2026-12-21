@@ -4004,7 +4004,9 @@ answer, when the pressed button shows its spinner and the others are off.
 ••• is off with the header's buttons. A button that is off because of the
 state says why in its tooltip ("web is stopping", "web is paused. Resume it
 first"); `desktop/src/sandboxes.ts` `blocked()` is the one rule the pane's
-and panel's menus, the palette and the Files tab share.
+and panel's menus, the palette and the Files tab share. The palette's
+`/resume` is also taken on a Running row: a pause from the CLI since the
+last list, or one an older runtime does not report, still reads Running.
 
 **How the state is decided** (`desktop/src-tauri/src/activity.rs`, owned by
 `Watchers`). The runtime acknowledges a stop or kill at once, while the
@@ -4023,6 +4025,11 @@ row goes out at once, without waiting for a list:
   but timed out stays `stopping` (overdue), because it is.
 - A Remove that succeeded takes its row away when it returns; a list begun
   before that does not bring it back.
+- Lists are answered in any order: one asked for before the newest one taken
+  is ignored, in the core (`Watchers::begin_list`) and in the window
+  (`RowFeed`).
+- A stop is recorded in the sandbox (`desktop-stop-requested`) as soon as the
+  sandbox took it (`StopTaken`), before its work is saved.
 - A Kill (*Close pane*) of a sandbox that has already stopped shows nothing,
   unless its work is being saved: then `stopping`, so nothing starts it.
 - Quit and opened again during a stop, the app goes on showing it: the first

@@ -297,7 +297,8 @@ describe("sandbox states", () => {
     expect(at("/kill", row("running")).disabled).toBeUndefined();
     expect(at("/pause", row("paused")).disabled).toBe("web is already paused");
     expect(at("/resume", row("paused"))).toMatchObject({ detail: "panel 0 · paused" });
-    expect(at("/resume", row("running")).disabled).toBe("web is not paused");
+    // It may be paused from the CLI: a running row takes a Resume.
+    expect(at("/resume", row("running")).disabled).toBeUndefined();
     expect(at("/stop", row("stopped")).disabled).toBe("web is not running");
     expect(at("/logs", row("stopping")).disabled).toBeUndefined();
   });

@@ -5,7 +5,7 @@
   {"state": "starting", "control": "stop", "why": null},
   {"state": "starting", "control": "remove", "why": null},
   {"state": "running", "control": "pause", "why": null},
-  {"state": "running", "control": "resume", "why": "web is not paused"},
+  {"state": "running", "control": "resume", "why": null},
   {"state": "running", "control": "restart", "why": null},
   {"state": "running", "control": "stop", "why": null},
   {"state": "running", "control": "remove", "why": null},

@@ -105,7 +105,8 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
   const { name } = row;
   switch (row.state) {
     case "running":
-      return control === "resume" ? `${name} is not paused` : null;
+      // Resume too: a pause from the CLI, or one an older runtime does not report, shows as running.
+      return null;
     case "starting":
       return control === "open" || control === "stop" || control === "kill" || control === "remove" ? null : `${name} is starting`;
     case "paused":

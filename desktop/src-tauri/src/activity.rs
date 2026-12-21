@@ -108,12 +108,13 @@ pub struct Activities {
 /// Why `what` is refused on the sandbox shown as `row`: the rules its
 /// buttons follow (`desktop/src/sandboxes.ts` `blocked`; the two are checked
 /// against one table, `desktop/tests/control-cases.json`). What is under way
-/// is [`Activities::begin`]'s to judge.
+/// is [`Activities::begin`]'s to judge. A running row takes a Resume: a pause
+/// from the CLI since the last list, or one an older runtime does not report,
+/// still says running.
 pub fn blocked(what: Activity, row: &SandboxRow) -> Option<String> {
     use SandboxRowState as S;
     let name = &row.name;
     let why = match (row.state, what) {
-        (S::Running, Activity::Resume) => "is not paused",
         (S::Paused, Activity::Pause) => "is already paused",
         (S::Starting, Activity::Pause | Activity::Resume) => "is starting",
         (S::Starting, Activity::Restart | Activity::Start) => "is starting",

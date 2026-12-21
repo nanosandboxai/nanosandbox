@@ -159,7 +159,6 @@ fn a_refused_request_is_forgotten_when_it_returns() {
 fn a_request_the_state_does_not_allow_never_runs() {
     for (state, what, why) in [
         (S::Paused, Activity::Pause, "web is already paused."),
-        (S::Running, Activity::Resume, "web is not paused."),
         (S::Starting, Activity::Restart, "web is starting."),
         (S::Stopped, Activity::Pause, "web is not running."),
     ] {
@@ -178,6 +177,9 @@ fn a_request_the_state_does_not_allow_never_runs() {
         Ok(())
     })
     .unwrap();
+    // A row that says Running may be paused: Resume goes through.
+    let app = App::new(S::Running);
+    with_activity(&app, "web", Activity::Resume, || Ok(())).unwrap();
     // The list is behind: it stopped since. A Start is not "already running".
     let app = App::new(S::Running);
     app.0.alive.set(false);
