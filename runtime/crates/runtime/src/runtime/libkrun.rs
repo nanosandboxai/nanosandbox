@@ -1244,6 +1244,8 @@ struct SandboxState {
     boot: BootConfig,
     /// VM subprocess exit code (set when the VM exits).
     exit_code: Arc<Mutex<Option<i32>>>,
+    /// The VM was killed: a stop does not wait for its guest.
+    killed: bool,
     /// Host path of the next-mode boot env file, removed once the VM stops.
     boot_env_file: Option<PathBuf>,
     /// What staging the single files wants the user to know.
@@ -1850,6 +1852,13 @@ impl LibkrunRuntime {
             .unwrap_or_default()
     }
 
+    /// The VM of `id` was killed: [`Self::stop`] only cleans up.
+    pub fn killed(&self, id: &str) {
+        if let Some(s) = self.lock_sandboxes().get_mut(id) {
+            s.killed = true;
+        }
+    }
+
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         let slot = self.lock_sandboxes().get(id).map(|s| s.exit_code.clone())?;
         slot.lock().ok().and_then(|v| *v)
@@ -2166,6 +2175,7 @@ impl LibkrunRuntime {
                 }),
             },
             exit_code: Arc::new(Mutex::new(None)),
+            killed: false,
             boot_env_file: None,
             boot_notices: Vec::new(),
         };
@@ -2892,6 +2902,7 @@ impl LibkrunRuntime {
                 state.vm_pid = Some(vm_pid);
                 state.boot_notices = notices;
                 state.boot_env_file = boot_env_file;
+                state.killed = false;
             }
         }
 
@@ -2973,7 +2984,7 @@ impl LibkrunRuntime {
                 .disk
                 .as_ref()
                 .and(state.vsock_socket.clone())
-                .filter(|_| state.exit_code.lock().is_ok_and(|c| c.is_none()));
+                .filter(|_| !state.killed && state.exit_code.lock().is_ok_and(|c| c.is_none()));
             (state.vm_pid, state.exit_code.clone(), sync_sock)
         };
 
@@ -2981,10 +2992,9 @@ impl LibkrunRuntime {
             info!("Stopping VM for sandbox '{}' (pid: {})", id, pid);
             if let Some(sock) = sync_sock {
                 let _ = tokio::task::spawn_blocking(move || {
-                    let client = crate::exec::ExecClient::new(&sock)
-                        .with_io_timeout(std::time::Duration::from_secs(5));
-                    match client.exec("sync", &[]) {
-                        Ok(_) => debug!("guest file systems synced before stop"),
+                    let within = std::time::Duration::from_secs(5);
+                    match crate::exec::sync_guest(Path::new(&sock), within) {
+                        Ok(()) => debug!("guest file systems synced before stop"),
                         Err(e) => debug!("guest sync before stop skipped: {e}"),
                     }
                 })

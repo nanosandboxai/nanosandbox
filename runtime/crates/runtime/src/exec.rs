@@ -785,6 +785,39 @@ impl ExecClient {
     }
 }
 
+/// Run `f` on a thread of its own and wait for it at most `within` in all.
+/// The guest decides how long an exec takes and how much it says (a socket
+/// timeout only bounds each read): what must go on without it calls this. A
+/// late `f` is left behind; it ends with its connection, when the VM goes.
+pub fn bounded<T: Send + 'static>(
+    within: Duration,
+    f: impl FnOnce() -> ExecResultT<T> + Send + 'static,
+) -> ExecResultT<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("guest-exec".into())
+        .spawn(move || {
+            let _ = tx.send(f());
+        })?;
+    rx.recv_timeout(within).unwrap_or_else(|_| {
+        Err(ExecError::NotAvailable(format!(
+            "no answer within {} ms",
+            within.as_millis()
+        )))
+    })
+}
+
+/// Ask the guest behind `sock` to write its page cache to its disks, for
+/// `within` in all. Its output is dropped.
+pub fn sync_guest(sock: &std::path::Path, within: Duration) -> ExecResultT<()> {
+    let client = ExecClient::new(sock).with_io_timeout(within);
+    bounded(within, move || {
+        client
+            .exec_stream("sync", &[], ExecOptions::default(), |_| {})
+            .map(|_| ())
+    })
+}
+
 /// How long session list/close/info replies may take.
 const EXEC_SESSION_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1456,6 +1489,32 @@ mod tests {
             }
         });
         (path_c, h)
+    }
+
+    /// A guest that says nothing, and one that never stops talking, are waited
+    /// for the given time in all, not per read.
+    #[test]
+    fn a_guest_sync_ends_in_time_whatever_the_guest_does() {
+        let done = Duration::from_secs(1);
+        let (sock, _hung) = fake_agent(|_| std::thread::sleep(Duration::from_secs(20)));
+        let t = Instant::now();
+        assert!(sync_guest(&sock, Duration::from_millis(300)).is_err());
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
+
+        let (sock, talking) = fake_agent(|s| {
+            let _ = read_frame(s);
+            let line = serde_json::json!({"type": "stdout", "data": "x".repeat(60_000)});
+            let body = serde_json::to_vec(&line).unwrap();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2)
+                && s.write_all(&(body.len() as u32).to_le_bytes()).is_ok()
+                && s.write_all(&body).is_ok()
+            {}
+        });
+        let t = Instant::now();
+        assert!(sync_guest(&sock, Duration::from_millis(300)).is_err());
+        assert!(t.elapsed() < done, "{:?}", t.elapsed());
+        talking.join().unwrap();
     }
 
     /// If the next frame is the v2 hello, consume it and answer exactly like a

@@ -46,19 +46,6 @@ pub fn to_disk(name: &[u8], value: &[u8]) -> Option<DiskXattr> {
     None
 }
 
-/// Whether the image writer can store these attributes on one inode.
-pub fn fit(xs: &[(Vec<u8>, Vec<u8>)]) -> bool {
-    let mut disk = Vec::with_capacity(xs.len());
-    for (name, value) in xs {
-        let Some(x) = to_disk(name, value) else {
-            return false;
-        };
-        disk.push(x);
-    }
-    sort(&mut disk);
-    disk.is_empty() || encode_block(&disk).is_some()
-}
-
 /// Inverse of [`to_disk`]: full name and VFS value.
 pub fn from_disk(x: &DiskXattr) -> (Vec<u8>, Vec<u8>) {
     match x.index {

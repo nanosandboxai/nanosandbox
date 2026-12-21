@@ -187,6 +187,9 @@ impl Runtime {
     /// stop (`Graceful`, SIGTERM on Unix). Synchronous; does not wait for exit.
     pub fn stop_vm(&self, id: &str, kind: nanosb_platform::process::StopKind) -> Result<()> {
         let pid = self.running_vm_pid(id)?;
+        if kind == nanosb_platform::process::StopKind::Force {
+            self.backend.killed(id);
+        }
         nanosb_platform::process::terminate(pid, kind).map_err(|e| vm_control_error(pid, e))
     }
 

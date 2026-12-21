@@ -811,9 +811,7 @@ fn snapshot_create(
     // on the host (best effort; a stopped one has no channel).
     let exec_sock = dir.join("exec.sock");
     if dir.join("rw.ext4").exists() && exec_sock.exists() {
-        let client = runtime::exec::ExecClient::new(&exec_sock)
-            .with_io_timeout(std::time::Duration::from_secs(10));
-        let _ = client.exec("sync", &[]);
+        let _ = runtime::exec::sync_guest(&exec_sock, std::time::Duration::from_secs(10));
     }
     let image = std::fs::read_to_string(dir.join("config.json"))
         .ok()

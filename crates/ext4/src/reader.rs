@@ -59,57 +59,6 @@ impl InodeInfo {
     }
 }
 
-/// A file's content ([`Ext4Image::content`]).
-pub struct Content<'a> {
-    image: &'a mut Ext4Image,
-    extents: Vec<(u32, u64, u32)>,
-    /// The extent at or after `pos`.
-    next: usize,
-    pos: u64,
-    size: u64,
-}
-
-impl Content<'_> {
-    /// The image it reads from.
-    pub fn image(&mut self) -> &mut Ext4Image {
-        self.image
-    }
-}
-
-impl Read for Content<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while let Some((lblk, _, len)) = self.extents.get(self.next) {
-            if (*lblk as u64 + *len as u64) * BLOCK_SIZE > self.pos {
-                break;
-            }
-            self.next += 1;
-        }
-        let left = self.size - self.pos;
-        let n = match self.extents.get(self.next) {
-            // In this extent.
-            Some((lblk, pblk, len)) if *lblk as u64 * BLOCK_SIZE <= self.pos => {
-                let start = *lblk as u64 * BLOCK_SIZE;
-                let n = left
-                    .min(start + *len as u64 * BLOCK_SIZE - self.pos)
-                    .min(buf.len() as u64) as usize;
-                let at = pblk * BLOCK_SIZE + self.pos - start;
-                self.image.file.seek(SeekFrom::Start(at))?;
-                self.image.file.read_exact(&mut buf[..n])?;
-                n
-            }
-            // In a hole, up to the next extent or the end.
-            next => {
-                let to = next.map_or(left, |e| left.min(e.0 as u64 * BLOCK_SIZE - self.pos));
-                let n = to.min(buf.len() as u64) as usize;
-                buf[..n].fill(0);
-                n
-            }
-        };
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
 /// Callback for [`Ext4Image::walk`]: (image, absolute path, inode).
 pub type WalkFn<'a> = dyn FnMut(&mut Ext4Image, &[u8], &InodeInfo) -> Result<()> + 'a;
 
@@ -121,7 +70,6 @@ pub struct Ext4Image {
     pub inodes_per_group: u32,
     pub free_blocks: u64,
     pub free_inodes: u32,
-    pub has_journal: bool,
     inode_size: u64,
     inode_tables: Vec<u64>,
 }
@@ -142,9 +90,7 @@ impl Ext4Image {
         if get_u32(&sb, 24) != LOG_BLOCK_SIZE {
             return Err(corrupt("only 4 KiB blocks are supported"));
         }
-        // A journal to replay changes nothing for a reader of the tree that
-        // is in place; a mount or e2fsck replays it.
-        let incompat = get_u32(&sb, 96) & !INCOMPAT_RECOVER;
+        let incompat = get_u32(&sb, 96);
         if incompat & !(INCOMPAT_FILETYPE | INCOMPAT_EXTENTS) != 0 {
             return Err(corrupt(format!(
                 "unsupported incompat features {incompat:#x}"
@@ -169,7 +115,6 @@ impl Ext4Image {
             inodes_per_group: ipg,
             free_blocks: get_u32(&sb, 12) as u64,
             free_inodes: get_u32(&sb, 16),
-            has_journal: get_u32(&sb, 92) & COMPAT_HAS_JOURNAL != 0,
             inode_size,
             inode_tables,
         })
@@ -257,8 +202,7 @@ impl Ext4Image {
         Ok(xs.iter().map(xattr::from_disk).collect())
     }
 
-    /// Mapped extents (logical, physical, len) of an inode, in logical
-    /// order. Unwritten (preallocated) ones are left out: they read as zeros.
+    /// Mapped extents (logical, physical, len) of an inode, in logical order.
     pub fn extents(&mut self, inode: &InodeInfo) -> Result<Vec<(u32, u64, u32)>> {
         if inode.flags & INODE_FLAG_EXTENTS == 0 {
             return Err(corrupt(format!("inode {} does not use extents", inode.ino)));
@@ -274,21 +218,17 @@ impl Ext4Image {
         out: &mut Vec<(u32, u64, u32)>,
         level: u32,
     ) -> Result<()> {
-        let entries = get_u16(node, 2) as usize;
-        let depth = get_u16(node, 6);
-        if level > 5
-            || get_u16(node, 0) != EXTENT_MAGIC
-            || 12 + entries * 12 > node.len()
-            || depth as u32 + level > 5
-        {
+        if level > 5 || get_u16(node, 0) != EXTENT_MAGIC {
             return Err(corrupt("bad extent node"));
         }
+        let entries = get_u16(node, 2) as usize;
+        let depth = get_u16(node, 6);
         for i in 0..entries {
             let e = &node[12 + i * 12..24 + i * 12];
             if depth == 0 {
-                let len = get_u16(e, 4) as u32;
+                let mut len = get_u16(e, 4) as u32;
                 if len > MAX_EXTENT_LEN {
-                    continue; // unwritten extent: reads as zeros
+                    len -= MAX_EXTENT_LEN; // uninitialized extent
                 }
                 let phys = get_u32(e, 8) as u64 | (get_u16(e, 6) as u64) << 32;
                 out.push((get_u32(e, 0), phys, len));
@@ -309,40 +249,46 @@ impl Ext4Image {
             out.write_all(&inode.i_block[..size as usize])?;
             return Ok(size);
         }
-        let mut content = self.content(inode)?;
-        Ok(std::io::copy(&mut content, out)?)
-    }
-
-    /// The content of a regular file or slow symlink as a reader; holes read
-    /// as zeros. Fails here, not while reading, when its blocks are damaged.
-    pub fn content(&mut self, inode: &InodeInfo) -> Result<Content<'_>> {
         let extents = self.extents(inode)?;
-        let mut end = 0u64;
-        for (lblk, pblk, len) in &extents {
-            if (*lblk as u64) < end || pblk + *len as u64 > self.blocks_count || *pblk == 0 {
-                return Err(corrupt(format!("bad extents in inode {}", inode.ino)));
+        let zeros = vec![0u8; 1 << 20];
+        let mut pos: u64 = 0;
+        let mut buf = vec![0u8; 1 << 20];
+        let write_zeros = |out: &mut dyn Write, mut n: u64| -> Result<()> {
+            while n > 0 {
+                let k = n.min(zeros.len() as u64) as usize;
+                out.write_all(&zeros[..k])?;
+                n -= k as u64;
             }
-            end = *lblk as u64 + *len as u64;
+            Ok(())
+        };
+        for (lblk, pblk, len) in extents {
+            let start = lblk as u64 * BLOCK_SIZE;
+            if start >= size {
+                break;
+            }
+            if start < pos {
+                return Err(corrupt(format!(
+                    "overlapping extents in inode {}",
+                    inode.ino
+                )));
+            }
+            write_zeros(out, start - pos)?;
+            pos = start;
+            let end = (start + len as u64 * BLOCK_SIZE).min(size);
+            self.file.seek(SeekFrom::Start(pblk * BLOCK_SIZE))?;
+            while pos < end {
+                let k = (end - pos).min(buf.len() as u64) as usize;
+                self.file.read_exact(&mut buf[..k])?;
+                out.write_all(&buf[..k])?;
+                pos += k as u64;
+            }
         }
-        Ok(Content {
-            image: self,
-            extents,
-            next: 0,
-            pos: 0,
-            size: inode.size,
-        })
+        write_zeros(out, size - pos)?;
+        Ok(size)
     }
 
     /// Directory entries (name, inode, file type), excluding `.` and `..`.
     pub fn read_dir(&mut self, inode: &InodeInfo) -> Result<Vec<(Vec<u8>, u32, u8)>> {
-        // Directories are never sparse: a size its blocks don't cover is damage.
-        let blocks: u64 = self.extents(inode)?.iter().map(|e| e.2 as u64).sum();
-        if inode.size == 0 || inode.size > blocks * BLOCK_SIZE {
-            return Err(corrupt(format!(
-                "bad directory size in inode {}",
-                inode.ino
-            )));
-        }
         let mut data = Vec::new();
         self.read_content(inode, &mut data)?;
         let mut out = Vec::new();
