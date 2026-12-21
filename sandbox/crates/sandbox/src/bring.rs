@@ -152,6 +152,11 @@ struct Trees<'r> {
 
 impl Trees<'_> {
     fn check(&mut self, new: Oid, old: Option<Oid>) -> Result<(), String> {
+        let missing = |e: git2::Error| format!("its history is not complete: a file: {e}");
+        let odd = |name: &[u8]| {
+            let name = String::from_utf8_lossy(name);
+            format!("it has a folder with an entry git does not make ({name})")
+        };
         let mut todo = vec![(new, old)];
         while let Some((new, old)) = todo.pop() {
             if Some(new) == old || !self.seen.insert(new) {
@@ -169,10 +174,7 @@ impl Trees<'_> {
             let mut names = HashSet::new();
             for (name, mode, id) in self.read(new)? {
                 if !good_name(&name) || !names.insert(name.clone()) {
-                    return Err(format!(
-                        "it has a folder with an entry git does not make ({})",
-                        String::from_utf8_lossy(&name)
-                    ));
+                    return Err(odd(&name));
                 }
                 let before = was.get(&name).copied();
                 if before == Some((mode, id)) {
@@ -186,8 +188,13 @@ impl Trees<'_> {
                     }
                     // A submodule's commit: it is in no repository but its own.
                     0o160_000 => {}
-                    _ if self.odb.exists(id) => {}
-                    _ => return Err("its history is not complete: a file is missing".to_string()),
+                    0o100_644 | 0o100_755 | 0o100_664 | 0o120_000 => {
+                        let (_, kind) = self.odb.read_header(id).map_err(missing)?;
+                        if kind != ObjectType::Blob {
+                            return Err(odd(&name));
+                        }
+                    }
+                    _ => return Err(odd(&name)),
                 }
             }
         }
@@ -240,4 +247,55 @@ fn good_name(name: &[u8]) -> bool {
     let plain = plain.split(':').next().unwrap_or("");
     let plain = plain.trim_end_matches([' ', '.']).to_lowercase();
     plain != ".git" && plain != "git~1"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every entry of a tree is what its mode says, with a mode git writes.
+    #[test]
+    fn an_entry_is_what_its_mode_says() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = Repository::init(tmp.path()).unwrap();
+        let odb = repo.odb().unwrap();
+        let by = git2::Signature::now("t", "t@t").unwrap();
+        let blob = odb.write(ObjectType::Blob, b"b").unwrap();
+        let tree_of = |mode: &str, id: Oid| {
+            let mut bytes = format!("{mode} entry\0").into_bytes();
+            bytes.extend(id.as_bytes());
+            odb.write(ObjectType::Tree, &bytes).unwrap()
+        };
+        let commit = |tree: Oid| {
+            let who = "t <t@t> 1 +0000";
+            let raw = format!("tree {tree}\nauthor {who}\ncommitter {who}\n\nm");
+            odb.write(ObjectType::Commit, raw.as_bytes()).unwrap()
+        };
+        let tree = tree_of("100644", blob);
+        let tag = {
+            let object = repo.find_object(commit(tree), None).unwrap();
+            repo.tag_annotation_create("t", &object, &by, "m").unwrap()
+        };
+        let missing = Oid::from_str(&"1".repeat(40)).unwrap();
+        for (mode, id, good) in [
+            ("100644", blob, true),
+            ("100755", blob, true),
+            ("100664", blob, true),
+            ("120000", blob, true),
+            ("40000", tree, true),
+            ("160000", missing, true),
+            ("100644", tree, false),
+            ("100755", commit(tree), false),
+            ("120000", tag, false),
+            ("100644", missing, false),
+            ("40000", blob, false),
+            ("40000", missing, false),
+            ("100600", blob, false),
+            ("140000", blob, false),
+            ("0", blob, false),
+        ] {
+            let ok = whole(&repo, &[commit(tree_of(mode, id))]);
+            assert_eq!(ok.is_ok(), good, "{mode} {id}: {ok:?}");
+        }
+    }
 }
