@@ -55,3 +55,95 @@ jobs:
           vm = fcntl.ioctl(fd, KVM_CREATE_VM, 0)
           print("KVM_CREATE_VM fd:", vm, "-> VM creation works")
           PY
+
+  net-tap-linux:
+    name: Network tap live (Linux/KVM x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # The tap lives on a fork branch until it is merged into `nanosandbox`.
+      LIBKRUN_TAG: feat/net-audit-tap
+      LIBKRUN_SHA: be8be8738527cddffae10e9192104d4989acb6a2
+      NANOSB_HOME: /home/runner/.nanosandbox
+    steps:
+      - name: Enable KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          ls -l /dev/kvm
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: bash runtime/scripts/ci/install-deps-apt.sh
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Cache libkrunfw build
+        id: fw-cache
+        uses: actions/cache@v6
+        with:
+          path: fw-out
+          key: libkrunfw-x86_64-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**') }}
+
+      - name: Build libkrunfw (guest kernel)
+        if: steps.fw-cache.outputs.cache-hit != 'true'
+        run: |
+          bash runtime/scripts/ci/fetch-kernel-tarball.sh runtime/deps/libkrunfw || true
+          cd runtime/deps/libkrunfw && make -j"$(nproc)"
+          mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
+
+      - name: Cache libkrun build
+        id: krun-cache
+        uses: actions/cache@v6
+        with:
+          path: krun-out
+          key: libkrun-${{ env.LIBKRUN_SHA }}
+
+      - name: Build libkrun (fork tap branch)
+        if: steps.krun-cache.outputs.cache-hit != 'true'
+        run: |
+          export PATH="/usr/local/go/bin:$PATH"
+          LIBKRUN_OUTPUT_DIR="$PWD/krun-out" runtime/scripts/build-libkrun.sh
+
+      - name: Stage runtime (firmware, gvproxy)
+        run: |
+          mkdir -p "$NANOSB_HOME/libs" "$NANOSB_HOME/bin"
+          cp -a fw-out/libkrunfw.so* "$NANOSB_HOME/libs/"
+          ( cd "$NANOSB_HOME/libs" && f=$(ls libkrunfw.so.5.* | head -1) && ln -sf "$f" libkrunfw.so.5 )
+          ls -l "$NANOSB_HOME/libs"
+          export PATH="/usr/local/go/bin:$PATH"
+          ( cd runtime/deps/gvproxy && GOWORK=off go build -o "$NANOSB_HOME/bin/gvproxy" ./cmd/gvproxy )
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: monitoring-cargo-${{ hashFiles('Cargo.lock') }}
+
+      - name: Build nanosb (net-audit)
+        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli --features net-audit
+
+      - name: Network tap live check
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          ./target/debug/nanosb doctor
+          runtime/scripts/ci/monitoring/net-tap-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Upload sandbox logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: net-tap-sandbox
+          path: /home/runner/.nanosandbox/sandboxes/
+          retention-days: 5
