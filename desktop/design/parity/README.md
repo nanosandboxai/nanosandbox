@@ -213,6 +213,12 @@ The New sandbox sheet's Skills and MCP servers groups have one title each,
 on the line of their Add button (the group title above it is gone, in the
 sketch too): re-captured `new-env-sketch.png` and `new-env-app.png`.
 
+Sketches 3l to 3p (Changed files of a sandbox with no project, saved, and
+its Remove confirm; a row per Git repository; a folder with Git) were drawn
+as `panel-nofolder-sketch.png`, `panel-nofolder-saved-sketch.png`,
+`panel-nofolder-remove-sketch.png`, `panel-repos-sketch.png` and
+`panel-folder-git-sketch.png`; the app's side follows with the feature.
+
 The agent-ready step (sketch 1d, a pane's last step "Starting <agent>"
 until the agent's UI is up) added `pane-agent-sketch.png` /
 `pane-agent-app.png`. The sketch's pane is a single Grid pane, as tall as

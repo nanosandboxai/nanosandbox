@@ -148,6 +148,10 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .side .fr .ra{display:none;gap:2px}.side .fr:hover .ra,.side .fr.on .ra{display:inline-flex}.side .fr .ra .ib{margin:-5px 0}.side .fr .D{color:var(--err);font-weight:600}
 .side .earlier .fr .p{font-family:var(--mono)}.side .earlier .fr .when{color:var(--text-muted);font:11px var(--sans,inherit)}
 .side .bar{margin-top:auto;padding:10px 8px;border-top:1px solid var(--border-subtle);display:flex;gap:6px;background:var(--bg-header)}.side .bar .btn{flex:1 1 auto;justify-content:center;padding:5px 8px}
+.side .repo{margin-top:6px}.side .repo .nm{font:12px var(--mono);color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.side .repo svg{flex:none}
+.rsplit{display:inline-flex;flex:none}.rsplit .btn:first-child{border-radius:6px 0 0 6px}.rsplit .btn:last-child{border-radius:0 6px 6px 0;border-left:0;padding:2px 5px!important}.rsplit.open .btn:last-child{background:var(--bg-elevated);color:var(--text)}
+.side{position:relative}.rmenu{position:absolute;right:16px;margin-top:-2px;width:200px;z-index:5;background:var(--bg-elevated);border:1px solid var(--border);border-radius:8px;box-shadow:0 12px 30px rgba(0,0,0,.5);padding:4px;font-size:12px;color:var(--text)}.rmenu div{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:5px}.rmenu div:first-child{background:var(--bg-surface)}
+.side .onlyin .nm{font:12px var(--mono);color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.side .onlynote{margin:0;padding:2px 6px 6px;font-size:11.5px;line-height:1.45;color:var(--text-muted)}
 .files div{font:11.5px var(--mono);display:flex;gap:8px;padding:2px 0;color:var(--text-subtle)}
 .files .M{color:var(--warn)}.files .A{color:var(--ok)}.files .D{color:var(--err)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}.kv span:nth-child(odd){color:var(--text-muted)}
@@ -479,6 +483,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="panel-changes">3i · Sandbox panel: changes</button>
   <button data-s="panel-pr">3j · Create PR</button>
   <button data-s="panel-sessions">3k · Sandbox panel: sessions</button>
+  <button data-s="panel-nofolder">3l · Sandbox panel: no project</button>
+  <button data-s="panel-nofolder-saved">3m · No project: saved</button>
+  <button data-s="panel-nofolder-remove">3n · No project: remove</button>
+  <button data-s="panel-repos">3o · Sandbox panel: several repos</button>
+  <button data-s="panel-folder-git">3p · Sandbox panel: folder with Git</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -1658,6 +1667,253 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <div class="bd">“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored. Its sub-agent transcripts and to-dos are not removed.</div>
     <footer><span class="btn">Cancel</span><span class="btn dsolid">Delete</span></footer>
   </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3l SANDBOX PANEL · NO PROJECT -->
+<section class="screen" id="panel-nofolder" data-note="3l · Changed files of a sandbox with no project. The agent's files are only on the sandbox's own disk, so the app asks the running sandbox: what is new or changed in the agent's home folder since the sandbox was created. Hidden files and folders and generated ones (node_modules, target, .venv and so on, as for a Folder project) are left out. One group per top folder: a folder row (name, line counts, Save to a folder), one line that says the files are only in this sandbox, then the files as everywhere (a click previews). Files directly in the home folder are the group Other files. Save to a folder opens the system's folder dialog and copies the group there as a folder of the same name; a folder that already has files asks first (Replace the files that differ, or Choose another), and nothing on the Mac is ever deleted. Links that lead out of the group are not copied and are named in the result. A stopped sandbox: Start the sandbox to see its files. Nothing yet: No files yet. What the agent creates here stays only in this sandbox.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opencode</span></div>
+            <div class="term"><span class="p">&gt;</span> build me a to-do app with React
+<span class="g">●</span> Done. I built you a React + Vite to-do app at /home/developer/todo-app
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>opencode</b><span class="up">up 5m</span><span class="ib" title="More: Restart, Stop, Kill, Snapshots, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">no project</div>
+          </div>
+          <div class="body">
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">1</span><span class="ib" title="Refresh conversations" aria-label="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div class="ses">
+              <div class="it"><span class="lab"><span class="tl"><span class="t" title="Greeting">Greeting</span><span class="chip cur">Current</span></span><span class="m">3 min ago · 21 messages</span></span><span class="ib off" title="This conversation is open in opencode" aria-label="Switch opencode to Greeting" aria-disabled="true"><svg class="b s"><use href="#b-attach"/></svg></span></div>
+            </div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">7</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow onlyin" title="/home/developer/todo-app in opencode-1c58f95b"><svg class="b s"><use href="#b-folder"/></svg><span class="nm">todo-app</span><span class="r"><span class="A">+425</span></span><span class="btn">Save to a folder</span></div>
+              <p class="onlynote">These files are only in this sandbox, not on your Mac.</p>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/README.md</span><span class="r">+34</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/index.html</span><span class="r">+13</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/package.json</span><span class="r">+27</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.css</span><span class="r">+186</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.jsx</span><span class="r">+148</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/main.jsx</span><span class="r">+10</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/vite.config.js</span><span class="r">+7</span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3m NO PROJECT · SAVED -->
+<section class="screen" id="panel-nofolder-saved" data-note="3m · After saving: a notification with Show in Finder (Show in Explorer, Open folder on Linux), and the group's line says where the copy is. It is a copy, not a link: Save again copies the later changes to the same folder.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opencode</span></div>
+            <div class="term"><span class="p">&gt;</span> build me a to-do app with React
+<span class="g">●</span> Done. I built you a React + Vite to-do app at /home/developer/todo-app
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>opencode</b><span class="up">up 5m</span><span class="ib" title="More: Restart, Stop, Kill, Snapshots, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">no project</div>
+          </div>
+          <div class="body">
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">1</span><span class="ib" title="Refresh conversations" aria-label="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div class="ses">
+              <div class="it"><span class="lab"><span class="tl"><span class="t" title="Greeting">Greeting</span><span class="chip cur">Current</span></span><span class="m">3 min ago · 21 messages</span></span><span class="ib off" title="This conversation is open in opencode" aria-label="Switch opencode to Greeting" aria-disabled="true"><svg class="b s"><use href="#b-attach"/></svg></span></div>
+            </div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">7</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow onlyin" title="/home/developer/todo-app in opencode-1c58f95b"><svg class="b s"><use href="#b-folder"/></svg><span class="nm">todo-app</span><span class="r"><span class="A">+425</span></span><span class="btn">Save again</span></div>
+              <p class="onlynote">Copied to ~/Projects/todo-app just now. Later changes stay in the sandbox until you save again.</p>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/README.md</span><span class="r">+34</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/index.html</span><span class="r">+13</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/package.json</span><span class="r">+27</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.css</span><span class="r">+186</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.jsx</span><span class="r">+148</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/main.jsx</span><span class="r">+10</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/vite.config.js</span><span class="r">+7</span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div class="toaster"><div class="tst ok"><svg class="b"><use href="#b-ok"/></svg><div><b>Saved todo-app to ~/Projects</b><div class="m">7 files. node_modules was left out.</div><div class="a"><span class="btn sm">Show in Finder</span></div></div><svg class="b x"><use href="#b-x"/></svg></div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3n NO PROJECT · REMOVE -->
+<section class="screen" id="panel-nofolder-remove" data-note="3n · Removing a sandbox whose files were never saved, or changed since: the confirm names the folders and offers Save and remove: the folder dialog, the copy, then the removal, which waits until every file is copied. Remove without saving is a plain red text button. A sandbox that is stopped, so that its files can't be read, says: Files the agent created outside a project are deleted with it.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opencode</span></div>
+            <div class="term"><span class="p">&gt;</span> build me a to-do app with React
+<span class="g">●</span> Done. I built you a React + Vite to-do app at /home/developer/todo-app
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>opencode</b><span class="up">up 5m</span><span class="ib" title="More: Restart, Stop, Kill, Snapshots, Open in Sandboxes, Copy name"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">no project</div>
+          </div>
+          <div class="body">
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">1</span><span class="ib" title="Refresh conversations" aria-label="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div class="ses">
+              <div class="it"><span class="lab"><span class="tl"><span class="t" title="Greeting">Greeting</span><span class="chip cur">Current</span></span><span class="m">3 min ago · 21 messages</span></span><span class="ib off" title="This conversation is open in opencode" aria-label="Switch opencode to Greeting" aria-disabled="true"><svg class="b s"><use href="#b-attach"/></svg></span></div>
+            </div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">0</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">7</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow onlyin" title="/home/developer/todo-app in opencode-1c58f95b"><svg class="b s"><use href="#b-folder"/></svg><span class="nm">todo-app</span><span class="r"><span class="A">+425</span></span><span class="btn">Save to a folder</span></div>
+              <p class="onlynote">These files are only in this sandbox, not on your Mac.</p>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/README.md</span><span class="r">+34</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/index.html</span><span class="r">+13</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/package.json</span><span class="r">+27</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.css</span><span class="r">+186</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/App.jsx</span><span class="r">+148</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/src/main.jsx</span><span class="r">+10</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">todo-app/vite.config.js</span><span class="r">+7</span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Remove opencode-1c58f95b?</h3></header>
+    <div class="bd">It is stopped first and removed with its state. This cannot be undone.<br><br><b>todo-app</b> (7 files) is only in this sandbox and would be deleted.</div>
+    <footer><span class="btn">Cancel</span><span class="btn ghost" style="color:var(--err)">Remove without saving</span><span class="btn primary">Save and remove</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3o SANDBOX PANEL · SEVERAL REPOSITORIES -->
+<section class="screen" id="panel-repos" data-note="3o · A project folder with several Git repositories: one row per repository that has changes (name, +/− against the branch it started from), its files under it; a click on the chevron folds them, a click on the row opens that repository's Changes screen (3i). At the right end the kit's split button: Create PR (the dialog of 3j, for this repository), and beside it Create draft PR, Push branch only, Open branch on GitHub, Copy branch name. Once a pull request is open the button becomes Open PR #42, and its menu gets Push new changes. A repository without a GitHub remote has Copy branch name only, and Create PR is off with the reason as its tooltip. A project that is one repository looks the same with one row. The branch and its base are in the row's tooltip and on the Changes screen. Files outside the repositories come last, under Other files.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the client and show its state in the web app
+<span class="g">●</span> Updated 6 files
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">~/shop · 2 repositories</div>
+          </div>
+          <div class="body">
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">4</span><span class="ib" title="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">2</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">6</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow repo" title="web: nanosb/a3f9c1 → main · pull request #42 is open"><svg class="b s chev"><use href="#b-chev"/></svg><svg class="b s"><use href="#b-fork"/></svg><span class="nm">web</span><span class="r"><span class="A">+412</span> <span class="D">−38</span></span><span class="btn">Open PR #42</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">src/App.tsx</span><span class="r">+96 −12</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">src/Status.tsx</span><span class="r">+210</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">src/api.ts</span><span class="r">+106 −26</span></div>
+              <div class="brow repo" title="api: nanosb/a3f9c1 → main · 3 commits, 2 uncommitted"><svg class="b s chev"><use href="#b-chev"/></svg><svg class="b s"><use href="#b-fork"/></svg><span class="nm">api</span><span class="r"><span class="A">+60</span> <span class="D">−5</span></span><span class="rsplit open"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+              <div class="rmenu"><div><svg class="b s"><use href="#b-pr"/></svg>Create draft PR</div><div><svg class="b s"><use href="#b-upload"/></svg>Push branch only</div><div><svg class="b s"><use href="#b-open"/></svg>Open branch on GitHub</div><div><svg class="b s"><use href="#b-copy"/></svg>Copy branch name</div></div>
+              <div class="fr"><span class="M">M</span><span class="p">src/client.rs</span><span class="r">+18 −2</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">tests/retry.rs</span><span class="r">+42</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −3</span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 3p SANDBOX PANEL · FOLDER WITH GIT -->
+<section class="screen" id="panel-folder-git" data-note="3p · Project as Folder, and the folder is a Git repository or a Git worktree (the chip in the summary says folder or worktree): the same row as 3o, instead of a list with no branch. The +/− is the checked-out branch against where it left the default branch, with uncommitted work, so it also holds what you changed yourself. On the default branch the row says On main, and Create PR asks for a new branch name first (a field in the dialog). The agent can write to this repository's own .git, so the app never runs its hooks or settings: it reads the changes as it reads a sandbox's clone, pushes only to the remote that was set when the sandbox was created, and the dialog shows that address.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the client and show its state in the web app
+<span class="g">●</span> Updated 6 files
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:340px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+            <div class="sl where">nanosandbox · <span class="chip" title="Works directly in this Git worktree of ~/devdone-labs/nanosandbox">worktree</span> <span class="chip br">⎇ feat/retry</span></div>
+          </div>
+          <div class="body">
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Sessions</span><span class="n">4</span><span class="ib" title="Refresh conversations"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Skills</span><span class="n">2</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add skills</span></div>
+            <div></div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">MCP servers</span><span class="n">3</span><span class="btn ghost"><svg class="b s"><use href="#b-plus"/></svg>Add servers</span></div>
+            <div></div>
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Changed files</span><span class="n">3</span><span class="ib" title="Refresh changed files"><svg class="b"><use href="#b-refresh"/></svg></span></div>
+            <div>
+              <div class="brow repo" title="nanosandbox: feat/retry → main · 1 commit, 2 uncommitted"><svg class="b s chev"><use href="#b-chev"/></svg><svg class="b s"><use href="#b-fork"/></svg><span class="nm">nanosandbox</span><span class="r"><span class="A">+60</span> <span class="D">−5</span></span><span class="rsplit"><span class="btn" title="Push the branch and open a pull request">Create PR</span><span class="btn" title="More ways to share this branch"><svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/client.rs</span><span class="r">+18 −2</span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −3</span></div>
+            </div>
+          </div>
+          <div class="bar"><span class="btn"><svg class="b"><use href="#b-diff"/></svg>Diff</span><span class="btn"><svg class="b"><use href="#b-upload"/></svg>Upload</span><span class="btn"><svg class="b"><use href="#b-lock"/></svg>Env</span></div>
+        </aside>
+      </div>
+    </div>
+  </div>
   <div slot="status"></div>
 </div>
 </section>
