@@ -689,7 +689,16 @@ pub(crate) mod tests {
         drop(a);
         assert!(try_lock_exclusive(&path).unwrap().is_none(), "one reader");
         drop(b);
-        let x = try_lock_exclusive(&path).unwrap().expect("free");
+        // A child another test is starting holds a copy of the lock until it
+        // execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let x = loop {
+            if let Some(x) = try_lock_exclusive(&path).unwrap() {
+                break x;
+            }
+            assert!(std::time::Instant::now() < deadline, "never free");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         assert!(try_lock_exclusive(&path).unwrap().is_none(), "held");
         // A shared lock waits for the exclusive holder.
         let (tx, rx) = std::sync::mpsc::channel();
