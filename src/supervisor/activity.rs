@@ -563,12 +563,28 @@ fn start_console(
     Ok((tap, thread))
 }
 
+#[cfg(unix)]
 struct NetCollector {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
+/// The network tap socket is a Unix datagram socket; elsewhere (Windows)
+/// network capture is reported as `coverage.missing`.
+#[cfg(not(unix))]
+struct NetCollector;
+
+#[cfg(not(unix))]
+impl NetCollector {
+    fn start(_: &Path, _: Vec<Ipv4Addr>, _: RecorderHandle) -> anyhow::Result<Self> {
+        anyhow::bail!("network capture needs a Unix datagram socket")
+    }
+
+    fn stop(self) {}
+}
+
+#[cfg(unix)]
 impl NetCollector {
     fn start(
         sandbox_dir: &Path,
@@ -630,6 +646,7 @@ impl NetCollector {
 }
 
 /// Asks for `size` and accepts less: the system limit may be lower.
+#[cfg(unix)]
 fn set_receive_buffer(s: &std::os::unix::net::UnixDatagram, size: i32) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut size = size;
@@ -908,10 +925,13 @@ mod tests {
     }
 
     fn policy(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join("policy.yml");
         std::fs::write(&p, body).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         p
     }
 
