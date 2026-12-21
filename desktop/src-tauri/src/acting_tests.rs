@@ -81,7 +81,9 @@ impl App {
             name: name.to_string(),
             ..row(state)
         };
-        app.0.watchers.set_baseline(vec![row], 0);
+        app.0
+            .watchers
+            .set_baseline(vec![row], app.0.watchers.begin_list());
         app
     }
     pub(crate) fn shown(&self) -> Option<S> {
@@ -99,7 +101,7 @@ impl App {
     }
     fn list(&self, rows: Vec<SandboxRow>) {
         let w = &self.0.watchers;
-        let patch = w.advance(rows, w.generation());
+        let patch = w.advance(rows, w.begin_list());
         self.emit(&patch);
     }
 }
@@ -188,7 +190,7 @@ fn a_request_the_state_does_not_allow_never_runs() {
 fn a_removed_sandbox_is_gone_when_the_remove_returns() {
     let app = App::new(S::Running);
     let w = &app.0.watchers;
-    let before = w.generation();
+    let before = w.begin_list();
     with_activity(&app, "web", Activity::Remove, || {
         w.stop_sent("web");
         app.list(vec![row(S::Running)]);

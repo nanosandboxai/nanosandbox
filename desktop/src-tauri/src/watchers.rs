@@ -128,6 +128,16 @@ pub fn diff(prev: &[SandboxRow], next: &[SandboxRow]) -> SandboxesPatch {
     }
 }
 
+/// When a list was asked for ([`Watchers::begin_list`]): lists answer in any
+/// order, and one is worth nothing once a later one has been taken.
+#[derive(Debug, Clone, Copy)]
+pub struct ListStart {
+    /// Its place among the lists asked for.
+    order: u64,
+    /// [`Activities::generation`] then.
+    generation: u64,
+}
+
 #[derive(Default)]
 struct State {
     sandboxes_visible: bool,
@@ -136,6 +146,9 @@ struct State {
     listed: Vec<SandboxRow>,
     /// What the app is doing to its sandboxes.
     activities: Activities,
+    /// Lists asked for so far, and the newest one taken ([`ListStart`]).
+    lists: u64,
+    taken: u64,
     /// The rows the frontend has (baseline for [`diff`]).
     prev: Vec<SandboxRow>,
     /// Goes up with every list and patch handed to the frontend.
@@ -207,8 +220,14 @@ impl State {
         patch
     }
 
-    /// The runtime's list `rows`, begun at `generation`.
-    fn adopt(&mut self, mut rows: Vec<SandboxRow>, generation: u64, now: Instant) {
+    /// The runtime's list `rows`, asked for at `start`; ignored when a later
+    /// one was taken already.
+    fn adopt(&mut self, mut rows: Vec<SandboxRow>, start: ListStart, now: Instant) {
+        if start.order < self.taken {
+            return;
+        }
+        self.taken = start.order;
+        let generation = start.generation;
         rows.retain(|r| !self.activities.gone(&r.name, generation));
         if !std::mem::replace(&mut self.seeded, true) {
             let root = nanosb_host::supervisor::sandboxes_root();
@@ -289,12 +308,23 @@ impl Watchers {
         self.lock().activities.generation()
     }
 
-    /// `rows` were just listed (the list began at `generation`) for the
+    /// Call before asking the runtime for a list, and hand it over with the
+    /// answer.
+    pub fn begin_list(&self) -> ListStart {
+        let mut s = self.lock();
+        s.lists += 1;
+        ListStart {
+            order: s.lists,
+            generation: s.activities.generation(),
+        }
+    }
+
+    /// `rows` were just listed (asked for at `start`) for the
     /// frontend (`sandboxes_list`): what it gets, now the patches' baseline.
-    pub fn set_baseline(&self, rows: Vec<SandboxRow>, generation: u64) -> SandboxList {
+    pub fn set_baseline(&self, rows: Vec<SandboxRow>, start: ListStart) -> SandboxList {
         let mut s = self.lock();
         let now = Instant::now();
-        s.adopt(rows, generation, now);
+        s.adopt(rows, start, now);
         s.prev = s.shown(now);
         s.revision += 1;
         SandboxList {
@@ -402,11 +432,11 @@ impl Watchers {
         self.wake.notify_all();
     }
 
-    /// Adopt the runtime's list `next` (begun at `generation`); the change
-    /// for the frontend.
-    pub fn advance(&self, next: Vec<SandboxRow>, generation: u64) -> SandboxesPatch {
+    /// Adopt the runtime's list `next` (asked for at `start`); the
+    /// change for the frontend.
+    pub fn advance(&self, next: Vec<SandboxRow>, start: ListStart) -> SandboxesPatch {
         let mut s = self.lock();
-        s.adopt(next, generation, Instant::now());
+        s.adopt(next, start, Instant::now());
         s.step()
     }
 
@@ -569,7 +599,7 @@ fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&
         watchers.publish(emit_patch);
         return;
     };
-    let generation = watchers.generation();
+    let start = watchers.begin_list();
     // A failed list leaves the baseline alone; the next tick retries.
     let Ok(rows) = source.list() else {
         // An overdue stop still shows.
@@ -577,7 +607,7 @@ fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&
         return;
     };
     let _order = watchers.emitting.lock().unwrap_or_else(|p| p.into_inner());
-    let patch = watchers.advance(rows, generation);
+    let patch = watchers.advance(rows, start);
     if !patch.is_empty() {
         emit_patch(&patch);
     }
@@ -722,9 +752,12 @@ mod tests {
     fn advance_adopts_the_new_baseline() {
         let w = Watchers::default();
         let a = rows(&[("a", SandboxState::Running)]);
-        assert_eq!(w.advance(a.clone(), 0).upserted.len(), 1);
-        assert!(w.advance(a, 0).is_empty());
-        assert_eq!(w.advance(Vec::new(), 0).removed, vec!["a".to_string()]);
+        assert_eq!(w.advance(a.clone(), w.begin_list()).upserted.len(), 1);
+        assert!(w.advance(a, w.begin_list()).is_empty());
+        assert_eq!(
+            w.advance(Vec::new(), w.begin_list()).removed,
+            vec!["a".to_string()]
+        );
     }
 
     /// Relaunched during a stop: the run `desktop-stop-requested` names is
@@ -773,7 +806,7 @@ mod tests {
     #[test]
     fn overdue_is_published_while_the_runtime_is_down() {
         let w = Watchers::default();
-        w.set_baseline(rows(&[("a", SandboxState::Running)]), 0);
+        w.set_baseline(rows(&[("a", SandboxState::Running)]), w.begin_list());
         let now = Instant::now();
         let Some(long_ago) = now.checked_sub(crate::activity::OVERDUE) else {
             return; // the host booted a moment ago
@@ -792,13 +825,28 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), [(SandboxRowState::Stopping, true)]);
     }
 
+    /// Two lists answered in the other order: the older one changes nothing,
+    /// for the patches, for `sandboxes_list` and for what is under way.
+    #[test]
+    fn a_list_older_than_the_last_one_taken_is_ignored() {
+        let w = Watchers::default();
+        let running = rows(&[("a", SandboxState::Running)]);
+        let stopped = rows(&[("a", SandboxState::Stopped)]);
+        let old = w.begin_list();
+        w.set_baseline(stopped.clone(), w.begin_list());
+        assert!(w.advance(running.clone(), old).is_empty());
+        assert_eq!(w.set_baseline(running.clone(), old).rows, stopped);
+        assert_eq!(w.shown("a").unwrap().state, SandboxRowState::Stopped);
+        assert_eq!(w.advance(running, w.begin_list()).upserted.len(), 1);
+    }
+
     /// Lists and patches carry one rising revision.
     #[test]
     fn revisions_rise_with_every_list_and_patch() {
         let w = Watchers::default();
-        let first = w.set_baseline(rows(&[("a", SandboxState::Running)]), 0);
-        let p = w.advance(rows(&[("a", SandboxState::Stopped)]), w.generation());
-        let second = w.set_baseline(rows(&[("a", SandboxState::Stopped)]), w.generation());
+        let first = w.set_baseline(rows(&[("a", SandboxState::Running)]), w.begin_list());
+        let p = w.advance(rows(&[("a", SandboxState::Stopped)]), w.begin_list());
+        let second = w.set_baseline(rows(&[("a", SandboxState::Stopped)]), w.begin_list());
         assert!(first.revision < p.revision && p.revision < second.revision);
     }
 
@@ -824,7 +872,7 @@ mod tests {
     fn an_action_is_published_before_any_list() {
         let w = Watchers::default();
         let running = rows(&[("a", SandboxState::Running)]);
-        w.set_baseline(running.clone(), w.generation());
+        w.set_baseline(running.clone(), w.begin_list());
         let seen = Mutex::new(Vec::new());
         let emit = |p: &SandboxesPatch| {
             seen.lock()
@@ -838,16 +886,16 @@ mod tests {
         assert_eq!(w.lock().interval(), BUSY_INTERVAL);
         w.end("a", id, true);
         // The ack: still running, nothing new to tell.
-        assert!(w.advance(running.clone(), w.generation()).is_empty());
-        let again = w.set_baseline(running.clone(), w.generation());
+        assert!(w.advance(running.clone(), w.begin_list()).is_empty());
+        let again = w.set_baseline(running.clone(), w.begin_list());
         assert_eq!(again.rows[0].state, SandboxRowState::Stopping);
         let stopped = rows(&[("a", SandboxState::Stopped)]);
-        let p = w.advance(stopped, w.generation());
+        let p = w.advance(stopped, w.begin_list());
         assert_eq!(p.upserted[0].state, SandboxRowState::Stopped);
         assert_eq!(w.lock().interval(), SLOW_INTERVAL);
 
         // Refused: the real state is back without a list.
-        w.set_baseline(running, w.generation());
+        w.set_baseline(running, w.begin_list());
         let id = w.begin("a", Activity::Stop, true, None).unwrap();
         w.publish(&emit);
         w.end("a", id, false);

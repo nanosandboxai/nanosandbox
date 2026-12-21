@@ -166,9 +166,9 @@ pub async fn sandboxes_list(app: AppHandle) -> Result<SandboxList, ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
         let watchers = app.state::<Watchers>();
-        let generation = watchers.generation();
+        let start = watchers.begin_list();
         let rows = rows_from_infos(&client.list(true)?);
-        Ok(watchers.set_baseline(rows, generation))
+        Ok(watchers.set_baseline(rows, start))
     })
     .await
 }

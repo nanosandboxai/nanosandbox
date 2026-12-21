@@ -28,6 +28,8 @@ export function applyPatch(rows: readonly SandboxRow[], patch: Pick<SandboxesPat
 export class RowFeed {
   rows: SandboxRow[] = [];
   private revision = 0;
+  /** The newest list taken: the patches after it say nothing about an older one. */
+  private listed = 0;
   /** Lists asked for and not answered yet. */
   private loading = 0;
   /** The patches that arrived meanwhile. */
@@ -45,9 +47,11 @@ export class RowFeed {
     this.loading++;
     try {
       const list = await ask();
+      if (list.revision < this.listed) return;
       const newer = this.held.filter((p) => p.revision > list.revision).sort((a, b) => a.revision - b.revision);
       const revision = newer.at(-1)?.revision ?? list.revision;
       if (revision < this.revision) return;
+      this.listed = list.revision;
       this.revision = revision;
       this.rows = newer.reduce(applyPatch, list.rows);
     } finally {

@@ -217,10 +217,18 @@ describe("sandbox states", () => {
       return list(2, "running");
     });
     expect(shown(feed)).toEqual(["web:stopped", "b:running"]);
+    // Also with a newer patch: that one was made over the newer list.
+    feed = new RowFeed();
+    await feed.load(async () => {
+      await feed.load(async () => list(3, "stopped"));
+      feed.patch({ revision: 4, upserted: [], removed: ["b"] });
+      return list(2, "running");
+    });
+    expect(shown(feed)).toEqual(["web:stopped"]);
     // A failed one changes nothing, and patches go on.
     await expect(feed.load(() => Promise.reject(new Error("down")))).rejects.toThrow("down");
-    feed.patch(patch(4, "starting"));
-    expect(shown(feed)).toEqual(["b:running", "web:starting"]);
+    feed.patch(patch(5, "starting"));
+    expect(shown(feed)).toEqual(["web:starting"]);
   });
 
   it("a_pane_behind_its_row_offers_nothing_while_it_stops", async () => {
