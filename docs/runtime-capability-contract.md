@@ -328,8 +328,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   whose source is a file, such as a Pod's `/etc/hosts`). virtio-fs shares
   folders, so on every platform the file gets a folder of its own
   (`<bundle>/files`, for the user only), made on every boot and removed at stop:
-  nothing beside the file is in the guest. The file there is a hard link, so
-  changes show on both sides. **A file that the host replaces while the sandbox
+  nothing beside the file is in the guest. In the guest the folder is mounted
+  below `/.nanosb/mnt`, which only root can enter (0700, on every platform); the
+  file is bound to its target from there. The host's folder holds a hard link,
+  so changes show on both sides. **A file that the host replaces while the sandbox
   runs, as most editors do when they save, is another file from then on:** the
   guest keeps the old one until the next boot, and what it writes there is lost.
   A file that cannot be hard-linked (another disk, another user's file) is
@@ -374,11 +376,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   - Of two running sandboxes with different users on one folder, each has the
     folder and the files without a stored owner. A file that one of them creates
     stays its own.
-  - A **single file** mounted writable is root's again after a program on the
-    host saves it in place and drops the stored owner (`echo x> file` in `cmd`),
-    until the next boot. Its folder in the guest (`/.nanosb/mnt/mount<n>`) is not
-    given away, because the user can reach it by path. A single file with
-    another user's stored owner also stays that user's.
+  - A **single file** mounted writable stays the user's (or the spec's owner's)
+    when a program on the host saves it in place and drops the stored owner
+    (`echo x> file` in `cmd`): the folder it is shared from has that owner too.
+    A single file with another user's stored owner stays that user's.
   - **The guest agent and `krun.dll` ship together.** A new agent with a
     `krun.dll` without 0007: files that the host adds or replaces are root's
     until the next boot, as before, and a second sandbox with another user takes

@@ -341,7 +341,7 @@ fn apply_one_mount(
             ));
         }
     }
-    if gives_root(plan) {
+    if gives_root(plan, dir) {
         // Here, before anything looks a file up: what has no stored owner
         // follows the root, and the kernel keeps the first answer for a while.
         let user = tree.user.as_ref();
@@ -360,12 +360,33 @@ fn apply_one_mount(
     Ok(mounted)
 }
 
-/// Whether the root of a mounted share gets an owner whatever it has now. Never
-/// below `/.nanosb`: the user can reach the folders there by path, and owning
-/// one means adding, replacing and removing what is in it, on the host too.
+/// Where the folders that single files are shared from are mounted.
 #[cfg(target_os = "linux")]
-fn gives_root(plan: &MountPlan) -> bool {
-    plan.give_root && !plan.readonly && !plan.target.starts_with("/.nanosb/")
+const STAGING_DIR: &str = "/.nanosb/mnt";
+
+/// Close [`STAGING_DIR`] to everyone but root before anything is mounted in it.
+/// The files are bound to their targets, so nobody needs the path, and who
+/// owns a folder there could add, replace and remove files in it by path.
+#[cfg(target_os = "linux")]
+fn close_staging(tree: &exec_agent::tree::Tree) -> std::io::Result<()> {
+    use exec_agent::tree::{InTheWay, Want};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(STAGING_DIR);
+    let found = home::make(tree, dir, Want::Dir, InTheWay::MoveAside)?;
+    std::fs::set_permissions(found.proc_path(), std::fs::Permissions::from_mode(0o700))
+}
+
+/// Whether the root of a mounted share gets an owner whatever it has now.
+/// `parent` is the folder it is mounted in. Of the runtime's own folders only
+/// those of single files, and only if no user can get there.
+#[cfg(target_os = "linux")]
+fn gives_root(plan: &MountPlan, parent: &std::os::fd::OwnedFd) -> bool {
+    let closed = || {
+        plan.target.starts_with(&format!("{STAGING_DIR}/"))
+            && exec_agent::tree::stat(parent)
+                .is_ok_and(|st| st.st_uid == 0 && st.st_mode & 0o077 == 0)
+    };
+    plan.give_root && !plan.readonly && (!plan.target.starts_with("/.nanosb/") || closed())
 }
 
 /// Whether a mounted share is given to the workload user. Not a read-only one,
@@ -461,6 +482,12 @@ fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
     if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
         match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
             Ok(plans) => {
+                let staging = format!("{STAGING_DIR}/");
+                if plans.iter().any(|p| p.target.starts_with(&staging)) {
+                    if let Err(e) = close_staging(tree) {
+                        notice(&format!("{STAGING_DIR} is not closed to the user: {e}"));
+                    }
+                }
                 for plan in &plans {
                     // The Docker bootstrap owns the data disk: it formats a
                     // blank one, mounts it and grows the file system after

@@ -597,6 +597,70 @@ fn patch_0007_host_files_are_the_users_while_it_runs() {
     sb.remove(true).unwrap();
 }
 
+/// A single file stays the user's when a program on the host saves it in place
+/// and what is stored beside it goes; its folder is closed to the user. A file
+/// that another user's id is stored for stays that user's. Needs patch 0007.
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn patch_0007_a_single_file_saved_in_place_stays_the_users() {
+    let d = start_daemon("filesave");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let dir = d.dir.join("conf");
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = d.dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for f in ["user.conf", "group.conf"] {
+        std::fs::write(dir.join(f), "before\n").unwrap();
+    }
+    let at = |f: &str| dir.join(f).to_string_lossy().into_owned();
+    let start = |tag: &str, user: &str| {
+        let mut spec = SandboxBuilder::new(image())
+            .name(format!("wsave-{tag}-{}", std::process::id()))
+            .memory_mb(512)
+            .user(user)
+            .mount_file(at("user.conf"), "/etc/user.conf")
+            .mount_file(at("group.conf"), "/etc/group.conf")
+            .build();
+        spec.mounts[1].gid = Some(20);
+        client.create(spec).expect("create")
+    };
+    let sb = start("a", "1000:1000");
+    for (f, id) in [("user.conf", "1000:1000"), ("group.conf", "1000:20")] {
+        let guest = format!("/etc/{f}");
+        append(&sb, &guest);
+        assert_eq!(owner(&sb, &guest), id, "{f}");
+        host("cmd", &["/c", &format!("echo saved> {f}")], &dir);
+        append(&sb, &guest);
+        assert_eq!(owner(&sb, &guest), id, "{f}, saved");
+        let text = std::fs::read_to_string(dir.join(f)).unwrap();
+        assert!(
+            text.starts_with("saved") && text.ends_with("guest\n"),
+            "{f}: {text:?}"
+        );
+    }
+    let (_, out, _) = sh(
+        &sb,
+        "ls /.nanosb/mnt 2>/dev/null || echo unlisted; \
+         echo x 2>/dev/null > /.nanosb/mnt/mount0/new || echo unwritten",
+    );
+    assert_eq!(out, "unlisted\nunwritten\n");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+
+    // Stored for the first user, who made it: not the second one's.
+    let sb = project_sandbox(&client, "maker", "1000:1000", &project, |_| {});
+    append(&sb, "/project/made.conf");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+    std::fs::rename(project.join("made.conf"), dir.join("made.conf")).unwrap();
+    std::fs::remove_file(dir.join("user.conf")).unwrap();
+    std::fs::rename(dir.join("made.conf"), dir.join("user.conf")).unwrap();
+    let sb = start("b", "1001:1001");
+    assert_eq!(owner(&sb, "/etc/user.conf"), "1000:1000");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
+
 /// The project folder belongs to the user of this run, or to whom the spec
 /// says, whoever had it in the run before. Works without patch 0007.
 #[test]

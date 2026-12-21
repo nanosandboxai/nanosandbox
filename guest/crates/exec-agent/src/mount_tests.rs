@@ -367,7 +367,7 @@ fn the_root_of_a_windows_share_is_given_whoever_had_it() {
         p.give_root = false;
     });
     assert_eq!(owner(&at), (1000, 1000));
-    // Read-only, and the runtime's own folders.
+    // Read-only, and the runtime's own folders that are open to the user.
     let at = windows_share(&root, &tree, "ro", |p| {
         had(p, "1000");
         p.readonly = true;
@@ -405,5 +405,59 @@ fn a_share_root_is_given_by_its_mount() {
 #[test]
 fn a_plan_without_the_field_gives_no_root() {
     let p = plan("/data", "virtiofs", None);
-    assert!(!p.give_root && !crate::gives_root(&p));
+    let parent = open_dir(Path::new("/")).unwrap();
+    assert!(!p.give_root && !crate::gives_root(&p, &parent));
+}
+
+/// A single file is shared from a folder of its own that no user can reach by
+/// path. So that folder can be the user's, and the file works at its target.
+#[test]
+fn the_folder_of_a_single_file_is_closed_and_the_users() {
+    let Some((root, tree)) = Root::new("staging") else {
+        return;
+    };
+    crate::close_staging(&tree).unwrap();
+    let staging = root.at(".nanosb/mnt");
+    let mode = std::fs::metadata(&staging).unwrap().mode();
+    assert_eq!((mode & 0o7777, owner(&staging)), (0o700, (0, 0)));
+    let mut share = plan("/.nanosb/mnt/mount0", "tmpfs", None);
+    share.give_root = true;
+    apply_one_mount(&share, &tree).unwrap();
+    assert_eq!(owner(&staging.join("mount0")), (UID, UID));
+    // As the spec's owner, and not one that is read-only.
+    for (name, readonly, want) in [("mount1", false, (33, UID)), ("mount2", true, (0, 0))] {
+        share.target = format!("/.nanosb/mnt/{name}");
+        (share.uid, share.readonly) = ((!readonly).then_some(33), readonly);
+        apply_one_mount(&share, &tree).unwrap();
+        assert_eq!(owner(&staging.join(name)), want, "{name}");
+    }
+    // The other folders of the runtime stay root's.
+    share = plan("/.nanosb/hot", "tmpfs", None);
+    share.give_root = true;
+    apply_one_mount(&share, &tree).unwrap();
+    assert_eq!(owner(&root.at(".nanosb/hot")), (0, 0));
+
+    // The file: root's is given, another stored owner stays.
+    for (name, had, want) in [("roots", 0, UID), ("other", 77, 77)] {
+        let source = staging.join("mount0").join(name);
+        std::fs::write(&source, "host").unwrap();
+        std::os::unix::fs::chown(&source, Some(had), Some(had)).unwrap();
+        let mounted =
+            apply_one_mount(&plan(&format!("/{name}"), "file", Some(&source)), &tree).unwrap();
+        let given = crate::Given {
+            mounted,
+            uid: None,
+            gid: None,
+        };
+        crate::boot::give_shares(&[given], UID, UID);
+        assert_eq!(owner(&root.at(name)), (want, want), "{name}");
+    }
+    let _user = exec_agent::fs_ids::FsIds::enter(Some((UID, UID))).unwrap();
+    std::fs::write(root.at("roots"), "guest").unwrap();
+    assert_eq!(std::fs::read(root.at("roots")).unwrap(), b"guest");
+    for p in [staging.clone(), staging.join("mount0")] {
+        let e = std::fs::read_dir(&p).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{p:?}");
+    }
+    assert!(std::fs::write(staging.join("mount0/new"), "").is_err());
 }

@@ -455,6 +455,8 @@ fn single_files_are_mounted_alone() {
                 .name(format!("udisk-file-{}", std::process::id()))
                 .user("developer")
                 .home("/home/developer")
+                // With a command, exec is root's unless it asks for the user.
+                .command("sleep", &["3600"])
                 .mount_spec(file(
                     &dir.join("rw.conf"),
                     "/home/developer/.c/rw.conf",
@@ -467,12 +469,20 @@ fn single_files_are_mounted_alone() {
                 .agent_config(".agent/settings.json", "{\"a\":1}"),
         )
         .expect("create");
+    let sh = |sb: &nanosb_client::Sandbox, script: &str| {
+        let mut req = nanosb_client::protocol::ExecRequest::new("sh");
+        req.args = vec!["-c".into(), script.into()];
+        req.workload_user = true;
+        req.name = Some(sb.name().to_string());
+        let out = sb.exec_with(req).unwrap();
+        (out.exit_code, out.stdout, out.stderr)
+    };
     for boot in 1..=2 {
         let (c, out, err) = sh(
             &sb,
             "cat ~/.c/rw.conf /etc/ro.conf /etc/link.conf ~/.agent/settings.json; echo; \
-             echo x 2>/dev/null >> /etc/ro.conf || echo refused; ls -A /.nanosb/mnt/*; \
-             grep -r 'not shared' /.nanosb/mnt /etc /home 2>/dev/null",
+             echo x 2>/dev/null >> /etc/ro.conf || echo refused; \
+             grep -r 'not shared' /etc /home 2>/dev/null",
         );
         assert!(
             out.starts_with("rw\nro\nro\n{\"a\":1}\nrefused\n"),
@@ -484,12 +494,47 @@ fn single_files_are_mounted_alone() {
         );
         let (_, hosts, _) = sh(&sb, "cat /opt/hosts");
         assert_eq!(hosts, std::fs::read_to_string("/etc/hosts").unwrap());
+        // The folders they are shared from: only root gets there, and the
+        // files are all there is.
+        let (_, out, _) = sh(
+            &sb,
+            "ls /.nanosb/mnt 2>/dev/null || echo unlisted; \
+             cd /.nanosb/mnt 2>/dev/null || echo closed; \
+             ls /.nanosb/mnt/mount0 2>/dev/null || echo unlisted; \
+             echo x 2>/dev/null > /.nanosb/mnt/mount0/new || echo unwritten",
+        );
+        assert_eq!(out, "unlisted\nclosed\nunlisted\nunwritten\n");
+        let as_root = |script: &str| {
+            let (_, out, err) = self::sh(&sb, script);
+            format!("{out}{err}")
+        };
+        let out = as_root(
+            "id -u; stat -c '%a %u' /.nanosb/mnt; ls -A /.nanosb/mnt/*; \
+             grep -r 'not shared' /.nanosb/mnt; \
+             cat /home/developer/.c/rw.conf; unshare -m cat /home/developer/.c/rw.conf",
+        );
+        assert!(out.starts_with("0\n700 0\n"), "{out}");
+        assert!(out.ends_with("rw\nrw\n"), "{out}");
+        assert!(
+            out.contains("rw.conf\n") && out.contains("ro.conf\n"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("secret") && !out.contains("not shared"),
+            "{out}"
+        );
+        // Root writes to it as well, and the file stays the user's.
+        assert_eq!(as_root("echo root >> /home/developer/.c/rw.conf"), "");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
+            "rw\nroot\n"
+        );
         // Written on either side, seen on the other.
         let (c, _, err) = sh(&sb, "echo guest >> ~/.c/rw.conf");
         assert_eq!(c, 0, "{err}");
         assert_eq!(
             std::fs::read_to_string(dir.join("rw.conf")).unwrap(),
-            "rw\nguest\n"
+            "rw\nroot\nguest\n"
         );
         sb.stop(false).unwrap();
         sb.wait_until_stopped(Duration::from_secs(30)).unwrap();

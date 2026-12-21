@@ -227,9 +227,6 @@ Limits:
   access that was taken away can last. Reading and writing are not refused.
 - Files that a sandbox creates are stored as its user's. Another sandbox with a
   different user on the same folder cannot change them.
-- A single file mounted writable can become root's when a program on Windows
-  saves it (`echo x> file` in `cmd` does this). Restart the sandbox to get it
-  back, or mount its folder.
 - This needs the `krun.dll` and the guest agent of the same release. Don't mix
   them: with only one of the two updated, files can stay read-only for the user.
 
