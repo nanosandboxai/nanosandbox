@@ -201,7 +201,7 @@ impl FolderRepo {
             crate::fsio::make_private_dir(dir)
         })();
         made.map_err(|e| format!("a folder for the app's copy: {e}"))?;
-        UserRepo::of_the_app(&self.own, origin)
+        UserRepo::of_the_app(&self.own, origin, &self.start.lfs)
     }
 
     /// Take the commit the folder is on (still `at`) to `name` in the app's

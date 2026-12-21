@@ -777,7 +777,15 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         new_branch: None,
     };
     let t = Instant::now();
-    pull_request::create(&target, 2, &req, None, None, &|_| {}).unwrap();
+    pull_request::create(
+        &target,
+        2,
+        &req,
+        &pull_request::Tools::default(),
+        None,
+        &|_| {},
+    )
+    .unwrap();
     eprintln!("create PR: {:?}", t.elapsed());
     let pushed = git(
         &remote,

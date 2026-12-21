@@ -39,6 +39,11 @@ on_default: boolean,
  */
 new_branch: string | null, 
 /**
+ * The branch changes `.lfsconfig`, which can name a server for files in Git
+ * LFS: they go to the one from before the sandbox all the same.
+ */
+lfsconfig: boolean, 
+/**
  * The folder's `origin` is this one now. The pull request goes to `remote`,
  * which it was when the sandbox was created.
  */

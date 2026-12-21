@@ -211,9 +211,9 @@ pub async fn pane_branch_open(
 pub async fn pane_pr_info(app: AppHandle, id: u32, repo: String) -> Result<PrInfo, ApiError> {
     blocking(move || {
         let t = need(&app, id, &repo)?;
-        let (s, _, _) = t.read()?;
+        let (s, files, _) = t.read()?;
         let known = |on: &str| pushed::from(&desktop(), &t.sandbox, &t.repo, on);
-        pr::info(&t, s.uncommitted, pr::find_gh().as_deref(), known)
+        pr::info(&t, s.uncommitted, &files, pr::find_gh().as_deref(), known)
     })
     .await
 }
@@ -234,18 +234,11 @@ pub async fn pane_pr_create(
         let known = pushed::from(&desktop(), &t.sandbox, &t.repo, &req.branch);
         let note = |what: &Pushed, pr| pushed::note(&desktop(), &t.sandbox, what, pr);
         let last = std::cell::RefCell::new(None);
-        let gh = pr::find_gh();
-        let result = pr::create(
-            &t,
-            s.uncommitted,
-            &req,
-            gh.as_deref(),
-            known.as_ref(),
-            &|what| {
-                note(what, None);
-                last.replace(Some(what.clone()));
-            },
-        )?;
+        let tools = pr::Tools::find();
+        let result = pr::create(&t, s.uncommitted, &req, &tools, known.as_ref(), &|what| {
+            note(what, None);
+            last.replace(Some(what.clone()));
+        })?;
         if let (Some(what), Some(open)) = (last.take(), OpenPr::at(&result.url)) {
             note(&what, Some(open));
         }
@@ -282,7 +275,7 @@ pub async fn pane_push_branch(
             new_branch: new_branch.as_deref(),
             commit: None,
         };
-        let (done, _) = pr::push(&t, what, known.as_ref())?;
+        let (done, _) = pr::push(&t, what, &pr::Tools::find(), known.as_ref())?;
         pushed::note(&desktop(), &t.sandbox, &done, None);
         let _ = app.emit(crate::files_watch::FILES_EVENT, id);
         Ok(done.branch)

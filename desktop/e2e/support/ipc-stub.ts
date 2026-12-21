@@ -428,7 +428,8 @@ function prInfo(): PrInfo {
     problem: null,
     on_default: false,
     new_branch: null,
-    other_remote: null
+    other_remote: null,
+    lfsconfig: false
   };
 }
 

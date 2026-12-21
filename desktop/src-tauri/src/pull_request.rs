@@ -10,6 +10,8 @@
 //!    signing off, as every command on the clone);
 //! 2. moves the branch into the project repo, forward only
 //!    ([`sandbox::project::publish_branch`]);
+//!    Then the contents of its files in Git LFS go to the remote's server
+//!    (`git lfs push`);
 //! 3. pushes it to `origin` from the project repo with the user's own git
 //!    (their credentials; never a prompt: `GIT_TERMINAL_PROMPT=0`);
 //! 4. runs `gh pr create --base --head --title --body [--draft]` in the
@@ -24,6 +26,7 @@
 //!
 //! Errors carry git's or gh's own words.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -31,6 +34,7 @@ use nanosb_host::gitcmd::{as_the_user, is_branch_name, At, CloneGit, UserRepo};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::commands::workspace::ChangedFile;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pushed::Pushed;
 use crate::repos::{BranchTarget, Of};
@@ -60,6 +64,9 @@ pub struct PrInfo {
     pub on_default: bool,
     /// The name it was pushed under before.
     pub new_branch: Option<String>,
+    /// The branch changes `.lfsconfig`, which can name a server for files in Git
+    /// LFS: they go to the one from before the sandbox all the same.
+    pub lfsconfig: bool,
     /// The folder's `origin` is this one now. The pull request goes to `remote`,
     /// which it was when the sandbox was created.
     pub other_remote: Option<String>,
@@ -93,6 +100,8 @@ pub struct PrResult {
     pub created: bool,
 }
 
+const LFSCONFIG: &str = ".lfsconfig";
+const NO_LFS: &str = "This branch has files in Git LFS. Install git-lfs, then try again: without it their content would be missing on GitHub.";
 const NO_ORIGIN: &str = "The project's repo has no origin remote to push to.";
 const NOT_GITHUB: &str = "The project's origin remote is not on GitHub.";
 
@@ -156,18 +165,74 @@ pub fn github_slug(url: &str) -> Option<(String, String)> {
     (ok(owner) && ok(repo) && !repo.contains('/')).then(|| (owner.to_string(), repo.to_string()))
 }
 
-/// Where `gh` is: on `PATH`, else where Homebrew puts it (an app started
-/// from the Dock has a short `PATH`). Windows: `gh.exe` on `PATH` (the
-/// installer adds it there).
-pub fn find_gh() -> Option<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
-    if cfg!(unix) {
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+/// The programs that do the work besides git, where they are there.
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    pub gh: Option<PathBuf>,
+    pub lfs: Option<PathBuf>,
+    /// The `PATH` for git, with the folder of `lfs` in it: a project's hooks look
+    /// for `git-lfs` there. `None`: the app's.
+    pub path: Option<OsString>,
+}
+
+impl Tools {
+    pub fn find() -> Self {
+        Self::among(std::env::var_os("PATH"), &usual_folders())
     }
-    let name = format!("gh{}", std::env::consts::EXE_SUFFIX);
-    dirs.into_iter()
+
+    fn among(path: Option<OsString>, more: &[PathBuf]) -> Self {
+        let lfs = find("git-lfs", path.as_deref(), more);
+        let mut dirs: Vec<PathBuf> = path
+            .as_ref()
+            .map(|p| std::env::split_paths(p).collect())
+            .unwrap_or_default();
+        let new = lfs.as_deref().and_then(Path::parent);
+        let new = new.filter(|d| !dirs.iter().any(|i| i == d));
+        let longer = new.map(Path::to_path_buf).and_then(|d| {
+            dirs.push(d);
+            std::env::join_paths(dirs).ok()
+        });
+        Self {
+            gh: find("gh", path.as_deref(), more),
+            lfs,
+            path: longer.or(path),
+        }
+    }
+
+    /// `program` as the user in `repo`, never asking for anything.
+    fn run_in(&self, program: impl AsRef<OsStr>, repo: &UserRepo) -> Command {
+        let mut cmd = as_the_user(program, repo);
+        cmd.env("GIT_TERMINAL_PROMPT", "0");
+        if let Some(path) = &self.path {
+            cmd.env("PATH", path);
+        }
+        cmd
+    }
+}
+
+/// `gh`, see [`find`].
+pub fn find_gh() -> Option<PathBuf> {
+    find("gh", std::env::var_os("PATH").as_deref(), &usual_folders())
+}
+
+/// Where Homebrew and others put programs: an app started from the Dock has a
+/// short `PATH`. (Windows: installers add theirs to it.)
+fn usual_folders() -> Vec<PathBuf> {
+    match cfg!(unix) {
+        true => ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+            .map(PathBuf::from)
+            .to_vec(),
+        false => Vec::new(),
+    }
+}
+
+/// Where `program` is: on `path`, else in one of the folders `more`.
+fn find(program: &str, path: Option<&OsStr>, more: &[PathBuf]) -> Option<PathBuf> {
+    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    let dirs = path.map(|p| std::env::split_paths(p).collect::<Vec<_>>());
+    dirs.unwrap_or_default()
+        .iter()
+        .chain(more)
         .map(|d| d.join(&name))
         .find(|p| p.is_file())
 }
@@ -266,6 +331,7 @@ fn shown(address: &str) -> String {
 pub fn info(
     t: &BranchTarget,
     uncommitted: u32,
+    files: &[ChangedFile],
     gh: Option<&Path>,
     known: impl FnOnce(&str) -> Option<Pushed>,
 ) -> Result<PrInfo, ApiError> {
@@ -284,6 +350,7 @@ pub fn info(
         problem: problem(url.as_deref()),
         on_default: false,
         new_branch: None,
+        lfsconfig: files.iter().any(|f| f.path == LFSCONFIG),
         other_remote: None,
     };
     match &t.of {
@@ -350,10 +417,25 @@ pub struct Push<'a> {
     pub commit: Option<&'a str>,
 }
 
+/// The contents of the files in Git LFS that `branch` has and `base` has not, to
+/// where the repository's own `origin` keeps them. Before the branch: git-lfs
+/// sends none for commits that are there. The settings it obeys are the user's:
+/// those of the files `repo` is on, never of `branch`.
+fn push_lfs(repo: &UserRepo, branch: &str, base: &str, tools: &Tools) -> Result<(), ApiError> {
+    if !sandbox::lfs_in::branch_has_lfs(repo, branch, base).map_err(conflict)? {
+        return Ok(());
+    }
+    let lfs = tools.lfs.as_ref().ok_or_else(|| conflict(NO_LFS))?;
+    let mut cmd = tools.run_in(lfs, repo);
+    cmd.args(["push", "origin", branch]);
+    run(cmd, "git lfs push").map(drop)
+}
+
 /// Steps 1–3 of the module doc. `known`: what was pushed from that branch before.
 pub fn push(
     t: &BranchTarget,
     what: Push<'_>,
+    tools: &Tools,
     known: Option<&Pushed>,
 ) -> Result<(Pushed, UserRepo), ApiError> {
     let moved = |now: &str| conflict(format!("The sandbox's branch is {now} now"));
@@ -362,8 +444,13 @@ pub fn push(
     let failed = |e: String| conflict(format!("Not pushed: {e}."));
     let mut options = vec!["push", "-q"];
     let mut lease = None;
-    let (name, from) = match &t.of {
-        Of::Clone { source, branch, .. } => {
+    let (name, from, base) = match &t.of {
+        Of::Clone {
+            source,
+            branch,
+            base,
+            ..
+        } => {
             if what.shown != branch {
                 return Err(moved(branch));
             }
@@ -375,7 +462,7 @@ pub fn push(
             sandbox::project::publish_branch(source, &t.place.tree, branch, commit)
                 .map_err(failed)?;
             options.push("--set-upstream");
-            (branch.clone(), source.clone())
+            (branch.clone(), source.clone(), base.clone())
         }
         Of::Folder(f) => {
             let at = f.checked_out()?;
@@ -403,15 +490,13 @@ pub fn push(
                 .take(&at, format!("refs/heads/{name}"), commit)
                 .map_err(failed)?;
             options.extend(["--no-follow-tags", "--recurse-submodules=no"]);
-            (name, own)
+            (name, own, at.base)
         }
     };
+    push_lfs(&from, &format!("refs/heads/{name}"), &base, tools)?;
     let spec = format!("refs/heads/{name}:refs/heads/{name}");
-    let mut cmd = as_the_user("git", &from);
-    cmd.args(options)
-        .args(&lease)
-        .args(["origin", &spec])
-        .env("GIT_TERMINAL_PROMPT", "0");
+    let mut cmd = tools.run_in("git", &from);
+    cmd.args(options).args(&lease).args(["origin", &spec]);
     run(cmd, "git push").map_err(|e| {
         match lease.is_some() && e.message.contains("stale info") {
             true => conflict(format!(
@@ -429,13 +514,13 @@ pub fn push(
     Ok((pushed, from))
 }
 
-/// [`push`], then step 4 of the module doc; `gh` when it is there and signed in.
+/// [`push`], then step 4 of the module doc, when `gh` is there and signed in.
 /// `pushed` is told what was pushed, also when no pull request follows.
 pub fn create(
     t: &BranchTarget,
     uncommitted: u32,
     req: &PrRequest,
-    gh: Option<&Path>,
+    tools: &Tools,
     known: Option<&Pushed>,
     pushed: &dyn Fn(&Pushed),
 ) -> Result<PrResult, ApiError> {
@@ -452,9 +537,9 @@ pub fn create(
         new_branch: req.new_branch.as_deref(),
         commit,
     };
-    let (done, from) = push(t, what, known)?;
+    let (done, from) = push(t, what, tools, known)?;
     pushed(&done);
-    if let Some(gh) = gh.filter(|g| gh_ready(g)) {
+    if let Some(gh) = tools.gh.as_deref().filter(|g| gh_ready(g)) {
         let mut cmd = as_the_user(gh, &from);
         cmd.args(["pr", "create", "--base", &req.base])
             .args([
@@ -496,3 +581,7 @@ pub fn compare_url(slug: &str, base: &str, branch: &str) -> String {
 #[cfg(test)]
 #[path = "pull_request_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "push_lfs_tests.rs"]
+mod lfs_tests;

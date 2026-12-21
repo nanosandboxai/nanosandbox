@@ -3405,6 +3405,14 @@ made in the folder too, unless it is in the middle of a merge or a rebase, git i
 at work there, or a file goes through a git filter. A shallow clone needs
 `git fetch --unshallow` first.
 
+**Files in Git LFS** (both kinds of sandbox): when the branch has some that its
+start has not, Create PR and *Push branch only* run `git lfs push` before the
+`git push` (after it git-lfs sends nothing), and stop with its message, or when
+git-lfs is not installed. Their content goes to the server of your own settings:
+those of your repository and account, else the `.lfsconfig` of what you have
+checked out (of a folder: as committed before its sandbox started), else the
+remote's. A `.lfsconfig` the sandbox changed is not read, and the dialog says so.
+
 ### Start-up progress
 
 A pane created by New sandbox (or `/add`) lists its start-up steps while the

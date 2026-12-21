@@ -33,6 +33,10 @@ pub struct Start {
     pub branch: Option<String>,
     /// The commit where that left the default branch.
     pub base: String,
+    /// Where the user's settings and their own commits send the contents of files
+    /// in Git LFS (`lfs.url` and the like); empty: where the commits go.
+    #[serde(default)]
+    pub lfs: Vec<(String, String)>,
     /// Who commits there.
     pub name: Option<String>,
     pub email: Option<String>,
@@ -144,6 +148,7 @@ impl Start {
             default_branch,
             branch,
             base: base.to_string(),
+            lfs: crate::lfs_in::servers(&repo),
             name: text("user.name"),
             email: text("user.email"),
         })

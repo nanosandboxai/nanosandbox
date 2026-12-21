@@ -48,16 +48,22 @@ impl UserRepo {
 
     /// A bare repository of the app's own at `path`, made if it is not there:
     /// what a sandbox has in a folder of the user's is taken over to it and
-    /// pushed from it, to `origin`.
-    pub fn of_the_app(path: &Path, origin: &str) -> Result<Self, String> {
-        let failed = |e: &dyn std::fmt::Display| format!("a repository to push from: {e}");
-        let repo = git2::Repository::init_bare(path).map_err(|e| failed(&e))?;
-        repo.config()
-            .and_then(|mut c| match c.get_string("remote.origin.url") {
-                Ok(is) if is == origin => Ok(()),
-                _ => c.set_str("remote.origin.url", origin),
-            })
-            .map_err(|e| failed(&e))?;
+    /// pushed from it, to `origin`; the contents of files in Git LFS go where
+    /// `lfs` says ([`crate::folder_repo::Start::lfs`]). It is on no branch, ever:
+    /// git-lfs reads settings from the files of the one a repository is on.
+    pub fn of_the_app(path: &Path, origin: &str, lfs: &[(String, String)]) -> Result<Self, String> {
+        let failed = |e: git2::Error| format!("a repository to push from: {e}");
+        let repo = git2::Repository::init_bare(path).map_err(failed)?;
+        let mut config = git2::Config::open(&repo.path().join("config")).map_err(failed)?;
+        let lfs = lfs.iter().map(|(name, value)| (&**name, &**value));
+        for (name, value) in std::iter::once(("remote.origin.url", origin)).chain(lfs) {
+            if config.get_string(name).ok().as_deref() != Some(value) {
+                config.set_str(name, value).map_err(failed)?;
+            }
+        }
+        // (Libgit2 sets a HEAD only to a branch.)
+        std::fs::write(repo.path().join("HEAD"), "ref: refs/nanosb/none\n")
+            .map_err(|e| format!("a repository to push from: {e}"))?;
         Self::of(path, None)
     }
 

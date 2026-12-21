@@ -76,9 +76,9 @@ impl Case {
 
     fn info(&self, repo: &str, gh: Option<&Path>) -> PrInfo {
         let t = self.target(repo);
-        let (s, _, _) = t.read().unwrap();
+        let (s, files, _) = t.read().unwrap();
         let known = |on: &str| crate::pushed::from(&self.desktop(), "sb", repo, on);
-        pr::info(&t, s.uncommitted, gh, known).unwrap()
+        pr::info(&t, s.uncommitted, &files, gh, known).unwrap()
     }
 
     fn create(
@@ -99,7 +99,11 @@ impl Case {
             new_branch: new_branch.map(str::to_string),
         };
         let known = crate::pushed::from(&self.desktop(), "sb", repo, &s.branch);
-        pr::create(&t, s.uncommitted, &req, gh, known.as_ref(), &|p| {
+        let tools = pr::Tools {
+            gh: gh.map(Path::to_path_buf),
+            ..pr::Tools::default()
+        };
+        pr::create(&t, s.uncommitted, &req, &tools, known.as_ref(), &|p| {
             crate::pushed::note(&self.desktop(), "sb", p, None)
         })
     }
@@ -354,7 +358,7 @@ fn the_dialogs_text_comes_from_the_commits_and_a_branch_that_changed_is_refused(
         new_branch: Some("x"),
         commit: None,
     };
-    let e = pr::push(&c.target(""), what, None).unwrap_err();
+    let e = pr::push(&c.target(""), what, &pr::Tools::default(), None).unwrap_err();
     assert!(e.message.contains("is feature now"), "{}", e.message);
 }
 

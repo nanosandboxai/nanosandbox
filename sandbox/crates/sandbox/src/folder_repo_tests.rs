@@ -45,7 +45,7 @@ fn folder() -> Folder {
 impl Folder {
     fn take(&self, start: &Start, name: &str, commit: bool) -> Result<UserRepo, String> {
         let into = self.root.join("own.git");
-        let own = UserRepo::of_the_app(&into, ORIGIN)?;
+        let own = UserRepo::of_the_app(&into, ORIGIN, &[])?;
         let on = CloneGit::look_at(&start.place)?
             .branch()
             .map(str::to_string);
@@ -250,7 +250,7 @@ fn a_change_of_the_index_meanwhile_is_kept() {
     let f = folder();
     let start = Start::of(&f.app, &f.app).unwrap();
     std::fs::write(f.app.join("b"), "new\n").unwrap();
-    let own = UserRepo::of_the_app(&f.root.join("own.git"), ORIGIN).unwrap();
+    let own = UserRepo::of_the_app(&f.root.join("own.git"), ORIGIN, &[]).unwrap();
     let open = || CloneGit::open_at_to_save(&start.place, &own).unwrap();
     let commit = |g: &CloneGit| g.commit_all("m", "n", "e").unwrap().unwrap();
     let main = git(&f.app, &["rev-parse", "main"]);

@@ -18,7 +18,7 @@ const PLACES: &[(&str, usize, &str)] = &[
     (
         "desktop/src-tauri/src/pull_request.rs",
         2,
-        "as_the_user in a UserRepo: identity, push",
+        "as_the_user in a UserRepo: identity, push (Tools::run_in)",
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
@@ -51,6 +51,7 @@ const MARKS: &[&str] = &[
     "Command::new(\"git\")",
     "command(\"git\")",
     "as_the_user(\"git\"",
+    "run_in(\"git\"",
     "Repository::open",
     "Repository::init",
     "Repository::discover",

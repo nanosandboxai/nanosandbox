@@ -17,6 +17,7 @@ const info = (over: Partial<PrInfo> = {}): PrInfo => ({
   on_default: false,
   new_branch: null,
   other_remote: null,
+  lfsconfig: false,
   ...over
 });
 

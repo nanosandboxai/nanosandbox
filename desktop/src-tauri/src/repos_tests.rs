@@ -188,7 +188,7 @@ fn a_pull_request_is_for_one_repository_only() {
     };
     let seen = std::cell::RefCell::new(Vec::new());
     let note = |p: &crate::pushed::Pushed| seen.borrow_mut().push(p.clone());
-    pr::create(&t, 1, &req, None, None, &note).unwrap();
+    pr::create(&t, 1, &req, &pr::Tools::default(), None, &note).unwrap();
     assert_eq!(git(&web, &["show", "nanosb/x:a.txt"]), "two");
     assert_eq!(git(&api, &["for-each-ref"]), "");
     let api = &c.changes()[0];
@@ -201,7 +201,7 @@ fn a_pull_request_is_for_one_repository_only() {
         branch: "nanosb/y".into(),
         ..req
     };
-    let e = pr::create(&t, 0, &old, None, None, &note).unwrap_err();
+    let e = pr::create(&t, 0, &old, &pr::Tools::default(), None, &note).unwrap_err();
     assert!(e.message.contains("is nanosb/x now"), "{}", e.message);
 }
 
@@ -219,7 +219,7 @@ fn a_push_without_a_pull_request_takes_what_is_committed() {
         new_branch: None,
         commit: None,
     };
-    pr::push(&t, what, None).unwrap();
+    pr::push(&t, what, &pr::Tools::default(), None).unwrap();
     assert_eq!(git(&bare, &["show", "nanosb/x:a.txt"]), "one");
     assert_eq!(git(&c.clone, &["status", "--porcelain"]), "M a.txt");
 }

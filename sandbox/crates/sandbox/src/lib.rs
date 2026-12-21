@@ -22,6 +22,7 @@ pub mod config;
 pub mod deploy;
 pub mod error;
 pub mod folder_repo;
+pub mod lfs_in;
 pub mod looks;
 pub mod project;
 pub mod projects;
