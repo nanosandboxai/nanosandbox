@@ -339,8 +339,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
 
-    // Before the boot, so the first packet is recorded.
-    let capture = match activity::Capture::start(&sandbox_dir, &config) {
+    // Before the boot, so the first packet is recorded. The capture maps
+    // virtiofs share tags to guest paths, so it sees the extra mounts too.
+    let capture_config = {
+        let mut c = config.clone();
+        c.extra_mounts = extra_mounts.clone();
+        c
+    };
+    let capture = match activity::Capture::start(&sandbox_dir, &capture_config) {
         Ok(c) => c,
         Err(e) => {
             error!("Failed to start activity monitoring: {e:#}");

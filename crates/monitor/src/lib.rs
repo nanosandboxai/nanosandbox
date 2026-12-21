@@ -22,6 +22,7 @@
 pub mod audit;
 pub mod detect;
 pub mod event;
+pub mod fsaudit;
 pub mod health;
 mod hmac;
 pub mod net;

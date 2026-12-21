@@ -68,7 +68,7 @@ jobs:
       # The audit-relay init hook (KRUN_MONITOR) is on this fork branch until
       # it is verified here and merged into `nanosandbox`.
       LIBKRUN_TAG: feat/audit-relay
-      LIBKRUN_SHA: 4fb8691a8540c5a11b842d502433370f68a75290
+      LIBKRUN_SHA: 318bec16d744bde3e11309ed352df126ab6a6e71
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:
       - name: Enable KVM for the runner user
@@ -160,7 +160,7 @@ jobs:
           key: monitoring-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: "Build nanosb (default features; the network tap is on for Unix)"
-        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli
+        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli --features fs-audit
 
       - name: Network tap live check
         run: |
@@ -189,6 +189,13 @@ jobs:
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/spike-d-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: Virtiofs file activity (plan 3, spike C)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/fs-e2e.sh "$PWD/target/debug/nanosb" spike-c-report.md
 
       - name: Guest kernel hardening
         if: success() || failure()

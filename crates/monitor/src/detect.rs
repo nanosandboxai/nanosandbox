@@ -89,7 +89,7 @@ const SENSITIVE_PATHS: &[&str] = &[
     "id_ed25519",
 ];
 
-fn is_sensitive_read_path(path: &str) -> bool {
+pub(crate) fn is_sensitive_read_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     SENSITIVE_PATHS.iter().any(|s| p.contains(s))
         || base_name(&p).starts_with(".env")

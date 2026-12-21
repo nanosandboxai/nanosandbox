@@ -51,6 +51,10 @@ pub const NET_AUDIT_SOCKET_ENV: &str = "NANOSB_NET_AUDIT_SOCKET";
 /// vsock port [`AUDIT_RELAY_PORT`] is bridged to it and init starts the relay
 /// (`KRUN_MONITOR`) before the workload.
 pub const MONITOR_SOCKET_ENV: &str = "NANOSB_MONITOR_SOCKET";
+/// Path of the supervisor's datagram socket for virtiofs file activity,
+/// passed to the VM process (activity-monitoring design §6.5).
+pub const FS_AUDIT_SOCKET_ENV: &str = "NANOSB_FS_AUDIT_SOCKET";
+
 /// Guest vsock port the audit relay dials (`activity_relay::PORT`).
 pub const AUDIT_RELAY_PORT: u32 = 1025;
 

@@ -130,9 +130,7 @@ impl Netlink {
             };
             for (t, body) in rules::parse_nlmsgs(&buf[..n]) {
                 if t == rules::NLMSG_ERROR {
-                    let ack_seq = body
-                        .get(8..12)
-                        .map(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]));
+                    let ack_seq = rules::nlmsg_ack_seq(body);
                     if ack_seq == Some(seq) || ack_seq.is_none() {
                         return match rules::nlmsg_errno(body) {
                             Some(0) | None => Ok(()),

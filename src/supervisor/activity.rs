@@ -43,6 +43,9 @@ pub struct Capture {
     /// Guest kernel sensor (audit relay), when the firmware has the overlay.
     #[cfg(unix)]
     proc: Option<ProcCollector>,
+    /// Virtiofs file activity from the VMM (design §6.5).
+    #[cfg(unix)]
+    fs: Option<FsCollector>,
     /// Activity directory, and whether terminal output is recorded there.
     dir: PathBuf,
     pty: bool,
@@ -259,6 +262,21 @@ impl Capture {
         };
         #[cfg(not(unix))]
         missing(&handle, "proc", "no kernel sensor");
+        #[cfg(unix)]
+        let fs = if cfg!(feature = "fs-audit") {
+            match FsCollector::start(sandbox_dir, fs_mounts(config), handle.clone()) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    warn!("file activity is not recorded: {e}");
+                    missing(&handle, "fs", "collector failed to start");
+                    None
+                }
+            }
+        } else {
+            missing(&handle, "fs", "this build has no file activity tap");
+            None
+        };
+        #[cfg(not(unix))]
         missing(&handle, "fs", "no file sensor");
 
         let capture = Self {
@@ -268,6 +286,8 @@ impl Capture {
             net,
             #[cfg(unix)]
             proc,
+            #[cfg(unix)]
+            fs,
             dir: dir.clone(),
             pty: monitor.pty,
             #[cfg(unix)]
@@ -279,6 +299,8 @@ impl Capture {
                 "net" => capture.net.is_some(),
                 #[cfg(unix)]
                 "proc" => capture.proc.is_some(),
+                #[cfg(unix)]
+                "fs" => capture.fs.is_some(),
                 _ => false, // fs and proc have no sensor yet
             };
             if !available {
@@ -369,6 +391,8 @@ impl Capture {
             detect,
             #[cfg(unix)]
             proc,
+            #[cfg(unix)]
+            fs,
             ..
         } = self;
         if let Some((tap, thread)) = console {
@@ -378,6 +402,10 @@ impl Capture {
         #[cfg(unix)]
         if let Some(p) = proc {
             p.stop();
+        }
+        #[cfg(unix)]
+        if let Some(f) = fs {
+            f.stop();
         }
         if let Some(n) = net {
             n.stop();
@@ -676,6 +704,94 @@ impl NetCollector {
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.thread.join();
         let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Share tag -> guest mount point, as the runtime registers them: the root
+/// share is `/dev/root`, `mounts` are `mount<N>` in order (virtiofs and bind
+/// mounts that are not disk images), extra mounts carry their own tag.
+#[cfg(unix)]
+fn fs_mounts(config: &SandboxConfig) -> std::collections::HashMap<String, String> {
+    use runtime::config::MountType;
+    let mut m = std::collections::HashMap::from([("/dev/root".to_string(), "/".to_string())]);
+    let mut n = 0;
+    for mount in &config.mounts {
+        // As the runtime: disk images become block devices, not shares.
+        if mount.disk_image.is_none()
+            && (mount.mount_type == MountType::VirtioFs || mount.mount_type == MountType::Bind)
+        {
+            m.insert(format!("mount{n}"), mount.container_path.clone());
+            n += 1;
+        }
+    }
+    for e in &config.extra_mounts {
+        m.insert(e.tag.clone(), e.target.clone());
+    }
+    m
+}
+
+/// Virtiofs file activity records from the VMM, one per datagram.
+#[cfg(unix)]
+struct FsCollector {
+    socket: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+#[cfg(unix)]
+impl FsCollector {
+    fn start(
+        sandbox_dir: &Path,
+        mounts: std::collections::HashMap<String, String>,
+        handle: RecorderHandle,
+    ) -> anyhow::Result<Self> {
+        use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
+        let socket = sandbox_dir.join("fs-audit.sock");
+        let _ = std::fs::remove_file(&socket);
+        let rx = UnixDatagram::bind(&socket)?;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        set_receive_buffer(&rx, 4 * 1024 * 1024)?;
+        rx.set_read_timeout(Some(TICK))?;
+        // Inherited by the VM process, which hands the socket to libkrun.
+        std::env::set_var(runtime::FS_AUDIT_SOCKET_ENV, &socket);
+        started(&handle, "fs");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("activity-fs".into())
+            .spawn(move || {
+                let mut parser = nanosb_monitor::fsaudit::FsAuditParser::new(mounts);
+                let mut buf = vec![0u8; 16 * 1024];
+                let mut out = Vec::new();
+                loop {
+                    match rx.recv(&mut buf) {
+                        Ok(n) => parser.push(&buf[..n], &mut out),
+                        Err(_) if stopped.load(Ordering::SeqCst) => break,
+                        Err(_) => {}
+                    }
+                    for e in out.drain(..) {
+                        handle.record(e);
+                    }
+                }
+                handle.record(
+                    RawEvent::new(Source::Sensor, kind::SENSOR_STOP)
+                        .field("source", "fs")
+                        .field("read_only_opens", parser.read_opens)
+                        .field("malformed", parser.malformed),
+                );
+            })?;
+        Ok(Self {
+            socket,
+            stop,
+            thread,
+        })
+    }
+
+    fn stop(self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.thread.join();
+        let _ = std::fs::remove_file(&self.socket);
+        std::env::remove_var(runtime::FS_AUDIT_SOCKET_ENV);
     }
 }
 
@@ -1314,6 +1430,44 @@ mod tests {
         let log = std::fs::read_to_string(d.path().join("activity/pty-console.log")).unwrap();
         assert!(!log.contains("or-KKKK0000LLLL1111"), "{log}");
         assert!(log.contains("[REDACTED:"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fs_share_tags_map_to_guest_paths() {
+        use runtime::config::{ExtraMount, Mount, MountType};
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        let mount = |p: &str, t: MountType| Mount {
+            host_path: "/h".into(),
+            container_path: p.into(),
+            readonly: false,
+            mount_type: t,
+            ..serde_json::from_value(serde_json::json!({"host_path":"/h","container_path":"/x"}))
+                .unwrap()
+        };
+        config.mounts = vec![
+            mount("/work", MountType::VirtioFs),
+            mount("/scratch", MountType::Tmpfs),
+            Mount {
+                disk_image: Some("raw".into()),
+                ..mount("/data", MountType::Bind)
+            },
+            mount("/cache", MountType::Bind),
+        ];
+        config.extra_mounts = vec![ExtraMount {
+            tag: "agent".into(),
+            host_path: "/h/agent".into(),
+            target: "/agent".into(),
+            readonly: false,
+        }];
+        let m = fs_mounts(&config);
+        assert_eq!(m["/dev/root"], "/");
+        assert_eq!(m["mount0"], "/work");
+        assert_eq!(
+            m["mount1"], "/cache",
+            "tmpfs and disk-image mounts take no virtiofs tag"
+        );
+        assert_eq!(m["agent"], "/agent");
     }
 
     #[cfg(unix)]

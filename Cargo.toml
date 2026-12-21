@@ -72,6 +72,9 @@ monitor-export = ["dep:nanosb-monitor-export", "dep:reqwest"]
 # No-op, kept so existing build commands work: network activity is recorded
 # on every Unix build (the pinned libkrun has `krun_set_net_audit_fd`).
 net-audit = ["runtime/net-audit"]
+# Virtiofs file activity: needs a libkrun with `krun_set_fs_audit_fd` (fork
+# branch feat/audit-relay); on for every Unix build once it is pinned.
+fs-audit = ["runtime/fs-audit"]
 # Full CLI + interactive TUI (ratatui/tui-term/arboard/png).
 tui = ["dep:ratatui", "dep:vt100", "dep:tui-term", "dep:arboard", "dep:png"]
 # The slim helper profile (WS1): supervisor + protocol substrate, no TUI deps.

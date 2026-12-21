@@ -297,6 +297,17 @@ userspace.
 Coverage: rootfs, project, agent state, `/agent`. Not covered: tmpfs and the
 Docker data disk — those come from the kernel sensor (§6.7).
 
+**Implementation (2026-12-21).**
+- Fork (branch `feat/audit-relay`): `krun_set_fs_audit_fd` and `src/devices/src/virtio/fs/audit.rs`, hooked in `AugmentFs`.
+  - Paths come from a `(parent, name)` map fed by lookup, readdirplus and create-type replies. It follows renames and is capped at 1M inodes.
+  - Read-write and read-only shares are both recorded; virtual inodes are not.
+- Host: parser `nanosb_monitor::fsaudit` and `FsCollector` in `src/supervisor/activity.rs`.
+  - Share tags map to guest paths: `/dev/root` is `/`, `mount<N>` the virtiofs mounts, extra mounts their own tag.
+  - Read-only opens of non-sensitive paths are counted in `sensor.stop{source: fs}` rather than stored.
+- Runtime: `NANOSB_FS_AUDIT_SOCKET`, connected before confinement.
+- The binding sits behind the `fs-audit` feature until the fork commit is pinned.
+- Live check `fs-e2e.sh`, which also answers spike C. Fuzz target `fs_records`.
+
 Follows the mandatory fork procedure in `AGENTS.md` (check fork for newer
 work, bump `LIBKRUN_SHA`, record in `runtime/scripts/patches/README.md`,
 re-verify on Linux/KVM).

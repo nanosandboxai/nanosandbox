@@ -667,6 +667,35 @@ fn connect_net_audit() {
     }
 }
 
+/// Opens the supervisor's file activity socket and hands it to libkrun
+/// (before the VM starts; every virtiofs share takes a copy). Failing to
+/// record must not stop the VM.
+#[cfg(all(unix, feature = "fs-audit"))]
+static FS_AUDIT: Mutex<Option<std::os::fd::OwnedFd>> = Mutex::new(None);
+
+/// Connected before confinement, which would deny it.
+#[cfg(all(unix, feature = "fs-audit"))]
+fn connect_fs_audit() {
+    let Some(path) = std::env::var_os(crate::FS_AUDIT_SOCKET_ENV) else {
+        return;
+    };
+    let socket = std::os::unix::net::UnixDatagram::unbound()
+        .and_then(|s| s.connect(&path).map(|()| std::os::fd::OwnedFd::from(s)));
+    match socket {
+        Ok(fd) => *FS_AUDIT.lock().unwrap() = Some(fd),
+        Err(e) => eprintln!("internal-boot-vm: file activity is not recorded: {e}"),
+    }
+}
+
+#[cfg(all(unix, feature = "fs-audit"))]
+fn attach_fs_audit(ctx: u32) {
+    if let Some(fd) = FS_AUDIT.lock().unwrap().take() {
+        if let Err(e) = libkrun_sys::safe_set_fs_audit_fd(ctx, fd) {
+            eprintln!("internal-boot-vm: file activity is not recorded: {e}");
+        }
+    }
+}
+
 /// Hands the socket to libkrun, after the network device was added.
 #[cfg(unix)]
 fn attach_net_audit(ctx: u32) {
@@ -706,6 +735,8 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Connected before confinement, which would deny it.
     #[cfg(unix)]
     connect_net_audit();
+    #[cfg(all(unix, feature = "fs-audit"))]
+    connect_fs_audit();
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
     // untrusted and libkrun's virtiofs has no path confinement of its own.
@@ -1421,6 +1452,9 @@ impl LibkrunRuntime {
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
+        // Every virtiofs share added below takes a copy (design §6.5).
+        #[cfg(all(unix, feature = "fs-audit"))]
+        attach_fs_audit(ctx);
 
         // Configure VM resources
         let max_vcpus = ffi::get_max_vcpus().unwrap_or(8);

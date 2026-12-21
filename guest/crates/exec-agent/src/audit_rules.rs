@@ -335,6 +335,14 @@ pub fn parse_nlmsgs(mut b: &[u8]) -> Vec<(u16, &[u8])> {
     out
 }
 
+/// The sequence number an `NLMSG_ERROR` payload answers: the payload is
+/// `[errno i32][the request's nlmsghdr]`, whose `seq` is at offset 8.
+pub fn nlmsg_ack_seq(payload: &[u8]) -> Option<u32> {
+    payload
+        .get(12..16)
+        .map(|s| u32::from_ne_bytes([s[0], s[1], s[2], s[3]]))
+}
+
 /// The errno of an `NLMSG_ERROR` payload (0 is an ACK).
 pub fn nlmsg_errno(payload: &[u8]) -> Option<i32> {
     payload
@@ -419,6 +427,13 @@ mod tests {
         assert_eq!(msgs[0].0, AUDIT_SET);
         assert_eq!(msgs[0].1.len(), STATUS_LEN);
         assert_eq!(nlmsg_errno(msgs[1].1), Some(0));
+        // A real ACK echoes the request's header after the errno.
+        let req = nlmsg(AUDIT_ADD_RULE, NLM_F_REQUEST_ACK, 7, &[]);
+        let mut ack = 0i32.to_ne_bytes().to_vec();
+        ack.extend_from_slice(&req[..16]);
+        assert_eq!(nlmsg_ack_seq(&ack), Some(7));
+        assert_eq!(nlmsg_errno(&ack), Some(0));
+        assert_eq!(nlmsg_ack_seq(&[0; 8]), None);
         assert!(parse_nlmsgs(&[1, 2, 3]).is_empty());
     }
 }

@@ -66,6 +66,12 @@ for r in ["proc.tamper", "proc.privilege", "sensor.dead"]:
 act = os.path.join(sbx, "activity")
 leaked = [f for f in os.listdir(act) if secret.encode() in open(os.path.join(act, f), "rb").read()]
 need(not leaked, f"exec env secret absent from proc.exec argv and the log {leaked}")
+if fail:
+    from collections import Counter
+    print("event kinds:", dict(Counter(e["kind"] for e in ev)))
+    for e in ev:
+        if e["kind"].startswith(("sensor.", "coverage.")):
+            print("  ", {k: e[k] for k in ("seq", "kind", "source", "reason", "count") if k in e})
 sys.exit(1 if fail else 0)
 PY
 echo "PASS: guest kernel sensor on Linux/KVM"
