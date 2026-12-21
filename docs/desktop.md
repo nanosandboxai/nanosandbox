@@ -2235,7 +2235,8 @@ group uses too. It reads `sandbox_skills_get` and the store
   store (`skill_save`, `skill_delete`, `skill_set_default`, `skill_update`,
   `skills_add` adding one) makes every copy read again, keeping its ticks.
 
-The New sandbox sheet's **Skills** group (after Secrets & variables) is
+The New sandbox sheet's **Skills** group (after Secrets & variables; its
+one title is the picker's heading, with Add skills on the same line) is
 the same picker on `NewAgentReq.skills` (Create sends its picks; the `/add`
 line note names "skills picked here"); for an oh-my agent it says "This
 agent can't use skills yet" and its boxes are off. The sheet's check
