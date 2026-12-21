@@ -30,7 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        # GitHub's arm64 Linux runners have no /dev/kvm (probed 2026-12-21);
+        # only x86_64 runners can boot VMs.
+        runner: [ubuntu-latest]
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Enable KVM for the runner user

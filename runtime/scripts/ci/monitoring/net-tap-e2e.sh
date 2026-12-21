@@ -32,7 +32,8 @@ B64=$(printf '%s' "$SCRIPT" | base64 | tr -d '\n')
 "$BIN" run --name "$NAME" --timeout 120 -e "API_TOKEN=$SECRET" -e "S=$B64" -f \
   "$IMAGE" /bin/sh -c 'echo $S|base64 -d|sh'
 
-ACT="${NANOSB_HOME:-$HOME/.nanosandbox}/sandboxes/$NAME/activity"
+SBX="${NANOSB_HOME:-$HOME/.nanosandbox}/sandboxes/$NAME"
+ACT="$SBX/activity"
 [ -d "$ACT" ] || { echo "FAIL: no activity directory at $ACT"; exit 1; }
 
 "$BIN" activity show "$NAME" --json > /tmp/events.jsonl
@@ -40,9 +41,9 @@ ACT="${NANOSB_HOME:-$HOME/.nanosandbox}/sandboxes/$NAME/activity"
 "$BIN" activity scan "$NAME"
 "$BIN" activity detect "$NAME" --json > /tmp/findings.json
 
-python3 - "$SECRET" "$ACT" <<'PY'
+python3 - "$SECRET" "$ACT" "$SBX/logs" <<'PY'
 import json, os, sys
-secret, act = sys.argv[1], sys.argv[2]
+secret, act, logs = sys.argv[1], sys.argv[2], sys.argv[3]
 ev = [json.loads(l) for l in open("/tmp/events.jsonl")]
 kinds = [e["kind"] for e in ev]
 fail = []
@@ -67,6 +68,8 @@ need(any(e.get("dst_ip")=="192.168.127.1" and e.get("dst_port")==9 for e in ev),
 need(any(e["kind"]=="pty.chunk" for e in ev), "console output indexed")
 leaked = [f for f in os.listdir(act) if secret.encode() in open(os.path.join(act,f),"rb").read()]
 need(not leaked, f"planted secret absent from the activity directory {leaked}")
+raw = [f for f in os.listdir(logs) if secret.encode() in open(os.path.join(logs,f),"rb").read()]
+need(not raw, f"planted secret absent from the raw supervisor logs {raw}")
 f = json.load(open("/tmp/findings.json"))
 need(any(x["rule"]=="net.cloud_metadata" for x in f), "detection flags the metadata probe")
 lost = sum(e.get("count",0) for e in ev if e["kind"]=="sensor.lost" and e.get("source")=="net")
