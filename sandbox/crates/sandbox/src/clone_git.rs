@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
+use crate::user_repo::UserRepo;
+
 /// Limits for what is read from the agent's `.git`.
 const SMALL: u64 = 1 << 20;
 const REFS_MAX: u64 = 256 << 20;
@@ -102,10 +104,9 @@ impl CloneGit {
     /// The clone at `clone` of the repository at `source`, to fetch from it
     /// into `source`: the objects `source` lacks are taken over by handle, all
     /// others are `source`'s own.
-    pub fn open_to_save(clone: &Path, source: &Path) -> Result<Self, String> {
+    pub fn open_to_save(clone: &Path, source: &UserRepo) -> Result<Self, String> {
         let (tree, git) = Self::real_git(clone)?;
-        let source = git2::Repository::open(source)
-            .map_err(|e| format!("the project repo cannot be opened: {e}"))?;
+        let source = source.open()?;
         let objects = source.commondir().join("objects");
         Self::build(tree, git, None, clone, &clone.join(".git"), Some(&objects))
     }
@@ -191,6 +192,14 @@ impl CloneGit {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
                 return Err("its .git/shallow is not one git writes".to_string());
+            }
+            // Where its history ends, also in the project's repository only
+            // where that one's does.
+            let theirs = source_objects
+                .and_then(Path::parent)
+                .map(|s| std::fs::read_to_string(s.join("shallow")).unwrap_or_default());
+            if theirs.is_some_and(|t| !shallow.lines().all(|l| t.lines().any(|t| t == l))) {
+                return Err("its history was cut short in the sandbox".to_string());
             }
             std::fs::write(at.join("shallow"), shallow).map_err(made)?;
         }

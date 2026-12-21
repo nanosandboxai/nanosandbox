@@ -8,9 +8,8 @@
 //! 1. commits the clone's uncommitted files when asked (the title as the
 //!    message, the project repo's `user.name` / `user.email`; hooks and
 //!    signing off, as every command on the clone);
-//! 2. moves the branch into the project repo (`git fetch <clone>
-//!    +refs/heads/<branch>:refs/heads/<branch>`, the hardened `host_git`,
-//!    as Sync does);
+//! 2. moves the branch into the project repo, forward only
+//!    ([`sandbox::project::publish_branch`]);
 //! 3. pushes it to `origin` from the project repo with the user's own git
 //!    (their credentials; never a prompt: `GIT_TERMINAL_PROMPT=0`);
 //! 4. runs `gh pr create --base --head --title --body [--draft]` in the
@@ -22,8 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::tools::git as host_git;
-use nanosb_host::gitcmd::{At, CloneGit};
+use nanosb_host::gitcmd::{as_the_user, is_branch_name, At, CloneGit, UserRepo};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -95,8 +93,8 @@ fn run(mut cmd: Command, what: &str) -> Result<String, ApiError> {
     }
 }
 
-fn hgit(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = host_git().args(args).current_dir(dir).output().ok()?;
+fn hgit(repo: &UserRepo, args: &[&str]) -> Option<String> {
+    let out = At::Own(repo).git().args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -150,7 +148,7 @@ fn gh_ready(gh: &Path) -> bool {
 
 /// The project repo's branches but the sandboxes' own (`nanosb/*`), with
 /// `first` first.
-pub fn bases(source: &Path, first: &str) -> Vec<String> {
+pub fn bases(source: &UserRepo, first: &str) -> Vec<String> {
     let mut list: Vec<String> = hgit(
         source,
         &["for-each-ref", "--format=%(refname:short)", "refs/heads/"],
@@ -201,7 +199,7 @@ pub fn title_and_body(clone: &Path, base: &str, branch: &str) -> (String, String
 /// The dialog's contents for `branch` of `clone` (from `base`, in `source`).
 pub fn info(
     clone: &Path,
-    source: &Path,
+    source: &UserRepo,
     base: &str,
     branch: &str,
     uncommitted: u32,
@@ -234,11 +232,10 @@ pub fn info(
 
 /// The project repo's `user.name` / `user.email` (the user's own git
 /// config), with a stand-in when unset.
-fn identity(source: &Path) -> (String, String) {
+fn identity(source: &UserRepo) -> (String, String) {
     let get = |key: &str| {
-        crate::tools::command("git")
+        as_the_user("git", source)
             .args(["config", "--get", key])
-            .current_dir(source)
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -251,32 +248,10 @@ fn identity(source: &Path) -> (String, String) {
     )
 }
 
-fn valid_branch(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('-')
-        && crate::tools::command("git")
-            .args(["check-ref-format", "--branch", name])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-}
-
-/// Commit everything uncommitted in the clone as `message`, by the user.
-fn commit_all(git: &CloneGit, source: &Path, message: &str) -> Result<(), ApiError> {
-    let (name, email) = identity(source);
-    git.commit_all(message, &name, &email)
-        .map(|_| ())
-        .map_err(|e| {
-            conflict(format!(
-                "The uncommitted changes could not be committed: {e}"
-            ))
-        })
-}
-
 /// Steps 2–4 of the module doc; `gh` when it is there and signed in.
 pub fn create(
     clone: &Path,
-    source: &Path,
+    source: &UserRepo,
     branch: &str,
     uncommitted: u32,
     req: &PrRequest,
@@ -286,35 +261,18 @@ pub fn create(
     if title.is_empty() {
         return Err(conflict("Title: Enter a title"));
     }
-    if !valid_branch(branch) || !valid_branch(&req.base) {
+    if !is_branch_name(branch) || !is_branch_name(&req.base) {
         return Err(conflict("Not a valid branch name"));
     }
     let url = hgit(source, &["remote", "get-url", "origin"])
         .ok_or_else(|| conflict("The project's repo has no origin remote to push to."))?;
     let (owner, repo) = github_slug(&url)
         .ok_or_else(|| conflict("The project's origin remote is not on GitHub."))?;
-    let git =
-        CloneGit::open_to_save(clone, source).map_err(|e| conflict(format!("Refused: {e}.")))?;
-    let committed = req.commit_first && uncommitted > 0;
-    if committed {
-        commit_all(&git, source, title)?;
-    }
-    let refspec = format!("+refs/heads/{branch}:refs/heads/{branch}");
-    let mut fetch = host_git();
-    fetch
-        .args(["fetch", "--no-tags", "-q"])
-        .arg(git.git_dir())
-        .arg(&refspec)
-        .current_dir(source);
-    run(fetch, "Moving the branch into the project's repo")?;
-    // The agent goes on from that commit. If it changed the branch meanwhile
-    // its own stands: what is pushed is in the project's repository.
-    if committed {
-        if let Err(e) = git.write_back(false) {
-            eprintln!("nanosb-desktop: the clone was not told of the commit: {e}");
-        }
-    }
-    let mut push = crate::tools::command("git");
+    let (name, email) = identity(source);
+    let commit = (req.commit_first && uncommitted > 0).then_some((title, &*name, &*email));
+    sandbox::project::publish_branch(source, clone, branch, commit)
+        .map_err(|e| conflict(format!("Not pushed: {e}.")))?;
+    let mut push = as_the_user("git", source);
     push.args([
         "push",
         "-q",
@@ -322,17 +280,15 @@ pub fn create(
         "origin",
         &format!("refs/heads/{branch}:refs/heads/{branch}"),
     ])
-    .env("GIT_TERMINAL_PROMPT", "0")
-    .current_dir(source);
+    .env("GIT_TERMINAL_PROMPT", "0");
     run(push, "git push")?;
     if let Some(gh) = gh.filter(|g| gh_ready(g)) {
-        let mut cmd = crate::tools::command(gh);
+        let mut cmd = as_the_user(gh, source);
         cmd.args([
             "pr", "create", "--base", &req.base, "--head", branch, "--title", title, "--body",
             &req.body,
         ])
-        .env("GH_PROMPT_DISABLED", "1")
-        .current_dir(source);
+        .env("GH_PROMPT_DISABLED", "1");
         if req.draft {
             cmd.arg("--draft");
         }

@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::warn;
 
+use crate::bring::bring;
 use crate::clone_git::CloneGit;
+use crate::user_repo::UserRepo;
 
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
 ///
@@ -1240,10 +1242,10 @@ fn auto_commit_and_sync(
     nanosb_ref: &str,
 ) -> Result<(), String> {
     let run = || {
-        let git = CloneGit::open_to_save(clone_path, source_repo_path)?;
+        let own = UserRepo::of(source_repo_path, Some(clone_path))?;
+        let git = CloneGit::open_to_save(clone_path, &own)?;
         auto_save(&git)?;
-        let source = git2::Repository::open(source_repo_path)
-            .map_err(|e| format!("git2 open source failed: {e}"))?;
+        let source = own.open()?;
         let repo = git.repo()?;
         let tip = repo
             .refname_to_id(&format!("refs/heads/{branch_name}"))
@@ -1384,41 +1386,6 @@ const OTHERS_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How many of them are saved at once.
 const OTHERS_MAX: usize = 1000;
 
-/// Fetch `specs` (`<ref in the clone>:<ref in source>`) from `clone` into
-/// `source`, and nothing else: git adds the clone's tags by itself unless told
-/// not to.
-fn fetch_specs(
-    source: &git2::Repository,
-    clone: &CloneGit,
-    specs: &[String],
-    until: Option<std::time::Instant>,
-) -> Result<(), String> {
-    let mut callbacks = git2::RemoteCallbacks::new();
-    callbacks.transfer_progress(move |_| until.is_none_or(|t| std::time::Instant::now() < t));
-    let mut options = git2::FetchOptions::new();
-    options
-        .download_tags(git2::AutotagOption::None)
-        .remote_callbacks(callbacks);
-    source
-        .remote_anonymous(&clone.git_dir().to_string_lossy())
-        .and_then(|mut remote| remote.fetch(specs, Some(&mut options), None))
-        .map_err(|e| match until {
-            Some(t) if std::time::Instant::now() >= t => "it took too long".to_string(),
-            _ => e.to_string(),
-        })
-}
-
-/// Fetch `src` (a ref in the clone, or `HEAD`) from `clone` into `dst` in
-/// `source`.
-fn fetch_from_clone(
-    source: &git2::Repository,
-    clone: &CloneGit,
-    src: &str,
-    dst: &str,
-) -> Result<(), String> {
-    fetch_specs(source, clone, &[format!("{src}:{dst}")], None)
-}
-
 /// Save the clone's commit `head`, which `src` names there (`HEAD`, a ref or
 /// an object id), in `source` under `<nanosb_ref>-moved-<n>`, the first `n` with no
 /// ref yet: an existing ref is never written. A `-moved-` ref already
@@ -1441,15 +1408,28 @@ fn save_moved_head(
             return r.name().map(str::to_string).map_err(|e| e.to_string());
         }
     }
+    let _held = bring(source, clone, &[(src.to_string(), head)], None)?;
     let name = free_moved_ref(source, nanosb_ref)?;
-    fetch_from_clone(source, clone, src, &name)?;
-    match source.refname_to_id(&name) {
-        Ok(id) if id == head => Ok(name),
-        Ok(id) => Err(format!(
-            "{name} holds {id}, not the clone's {src} at {head}"
-        )),
-        Err(e) => Err(format!("{name} was not created: {e}")),
-    }
+    write_ref(source, &name, head, None)?;
+    Ok(name)
+}
+
+/// Make `name` in `source` hold `id`, which it has: a new ref, or in place of
+/// `was`, never of anything else.
+fn write_ref(
+    source: &git2::Repository,
+    name: &str,
+    id: git2::Oid,
+    was: Option<git2::Oid>,
+) -> Result<(), String> {
+    let log = "nanosb: saved a sandbox's work";
+    let written = match was {
+        Some(was) => source.reference_matching(name, id, true, was, log),
+        None => source.reference(name, id, false, log),
+    };
+    written
+        .map(|_| ())
+        .map_err(|e| format!("{name} could not be written: {e}"))
 }
 
 /// The first `<nanosb_ref>-moved-<n>` that does not exist.
@@ -1660,10 +1640,19 @@ fn save_all(
     if unsaved.is_empty() {
         return Ok(Vec::new());
     }
-    let mut names = Vec::new();
-    let mut specs = Vec::new();
-    let mut n = 0u32;
+    let mut wanted = Vec::new();
     for o in unsaved {
+        // A fetch takes only what a ref names.
+        let src = match &o.src {
+            Some(src) => src.clone(),
+            None => name_for_fetch(clone_repo, o.target)?,
+        };
+        wanted.push((src, o.target));
+    }
+    let _held = bring(source, clone, &wanted, Some(OTHERS_WAIT))?;
+    let mut names = Vec::new();
+    let mut n = 0u32;
+    for (_, id) in wanted {
         let name = loop {
             n += 1;
             let name = format!("{nanosb_ref}-moved-{n}");
@@ -1671,20 +1660,8 @@ fn save_all(
                 break name;
             }
         };
-        // A fetch takes only what a ref names.
-        let src = match &o.src {
-            Some(src) => src.clone(),
-            None => name_for_fetch(clone_repo, o.target)?,
-        };
-        specs.push(format!("{src}:{name}"));
+        write_ref(source, &name, id, None)?;
         names.push(name);
-    }
-    let until = std::time::Instant::now() + OTHERS_WAIT;
-    fetch_specs(source, clone, &specs, Some(until))?;
-    for (o, name) in unsaved.iter().zip(&names) {
-        if ref_id(source, name) != Some(o.target) {
-            return Err(format!("{name} does not hold {}", o.what));
-        }
     }
     Ok(names)
 }
@@ -1789,14 +1766,13 @@ fn save_leftover_base(
             }
         }
     };
-    if forward {
-        fetch_from_clone(source, clone, &format!("+refs/heads/{base}"), nanosb_ref)?;
-        return match ref_id(source, nanosb_ref) {
-            Some(id) if id == tip => Ok(None),
-            _ => Err(format!("{nanosb_ref} was not updated to {tip}")),
-        };
-    }
     let src = format!("refs/heads/{base}");
+    if forward {
+        let was = ref_id(source, nanosb_ref);
+        let _held = bring(source, clone, &[(src, tip)], None)?;
+        write_ref(source, nanosb_ref, tip, was)?;
+        return Ok(None);
+    }
     save_moved_head(source, clone, nanosb_ref, tip, &src).map(Some)
 }
 
@@ -1813,26 +1789,83 @@ fn save_base(
     tip: git2::Oid,
     nanosb_ref: &str,
 ) -> Result<Option<String>, String> {
-    let mut kept = None;
-    match ref_id(source, nanosb_ref) {
-        Some(old) if old == tip => return Ok(None),
-        Some(old)
-            if !clone_repo.graph_descendant_of(tip, old).unwrap_or(false)
-                && !elsewhere(source, old, nanosb_ref) =>
-        {
+    let was = ref_id(source, nanosb_ref);
+    if was == Some(tip) {
+        return Ok(None);
+    }
+    let _held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)], None)?;
+    let lost = was.filter(|&old| {
+        !clone_repo.graph_descendant_of(tip, old).unwrap_or(false)
+            && !elsewhere(source, old, nanosb_ref)
+    });
+    let kept = match lost {
+        Some(old) => {
             let name = free_moved_ref(source, nanosb_ref)?;
-            source
-                .reference(&name, old, false, "nanosb: kept earlier work")
-                .map_err(|e| format!("keeping the earlier work in {nanosb_ref}: {e}"))?;
-            kept = Some(name);
+            write_ref(source, &name, old, None)?;
+            Some(name)
         }
-        _ => {}
+        None => None,
+    };
+    write_ref(source, nanosb_ref, tip, was)?;
+    Ok(kept)
+}
+
+/// Bring the clone's `branch` to the branch of that name in the user's
+/// repository, for a pull request, with everything uncommitted as `commit` (a
+/// message, and whose it is) first. Only forward: a branch of the user's with
+/// other work, or one that is checked out, stays as it is.
+pub fn publish_branch(
+    source: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    commit: Option<(&str, &str, &str)>,
+) -> Result<(), String> {
+    let git = CloneGit::open_to_save(clone, source)?;
+    if let Some((message, name, email)) = commit {
+        git.commit_all(message, name, email)
+            .map_err(|e| format!("the uncommitted changes could not be committed: {e}"))?;
     }
-    fetch_from_clone(source, clone, &format!("+refs/heads/{base}"), nanosb_ref)?;
-    match ref_id(source, nanosb_ref) {
-        Some(id) if id == tip => Ok(kept),
-        _ => Err(format!("{nanosb_ref} was not updated to {tip}")),
+    let repo = git.repo()?;
+    let own = format!("refs/heads/{branch}");
+    let tip = ref_id(&repo, &own).ok_or_else(|| format!("its clone has no branch {branch}"))?;
+    let source = source.open()?;
+    let was = ref_id(&source, &own);
+    if was.is_some_and(|old| old != tip && !repo.graph_descendant_of(tip, old).unwrap_or(false)) {
+        return Err(format!(
+            "the project has a branch {branch} with work this sandbox does not have. Rename or delete it first"
+        ));
     }
+    if was != Some(tip) {
+        if is_checked_out(&source, &own) {
+            return Err(format!(
+                "{branch} is checked out in the project. Switch to another branch there first"
+            ));
+        }
+        let _held = bring(&source, &git, &[(own.clone(), tip)], None)?;
+        write_ref(&source, &own, tip, was)?;
+    }
+    // The agent goes on from that commit. If it changed the branch meanwhile
+    // its own stands: what is pushed is in the project's repository.
+    if commit.is_some() {
+        if let Err(e) = git.write_back(false) {
+            warn!("the clone was not told of the commit: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Whether `source` or a git worktree of it is on the branch `name`.
+fn is_checked_out(source: &git2::Repository, name: &str) -> bool {
+    let on = |repo: &git2::Repository| {
+        let head = repo.find_reference("HEAD").ok();
+        head.is_some_and(|h| h.symbolic_target_bytes() == Some(name.as_bytes()))
+    };
+    let names = source.worktrees().ok();
+    let mut others = names.iter().flat_map(|n| n.iter()).filter_map(|n| {
+        let tree = source.find_worktree(n.ok()??).ok()?;
+        git2::Repository::open_from_worktree(&tree).ok()
+    });
+    on(source) || others.any(|o| on(&o))
 }
 
 /// Whether a ref of `source` other than `but` has commit `id` in its history.
@@ -1861,12 +1894,13 @@ fn kept_earlier(nanosb_ref: &str, kept: &str) -> String {
 /// `source` (`/sync`). Only what is committed; nothing is written in the
 /// clone, so its sandbox may run. Returns what else to tell the user.
 pub fn sync_clone(source: &Path, clone: &Path, branch: &str) -> Result<Vec<String>, String> {
-    let git = CloneGit::open_to_save(clone, source)?;
+    let source = UserRepo::of(source, Some(clone))?;
+    let git = CloneGit::open_to_save(clone, &source)?;
     let tip = git
         .branch_tip(branch)
         .ok_or_else(|| format!("its clone has no branch {branch}"))?;
     let nanosb_ref = branch_to_nanosb_ref(branch);
-    let source = git2::Repository::open(source).map_err(|e| e.to_string())?;
+    let source = source.open()?;
     let kept = save_base(&source, &git.repo()?, &git, branch, tip, &nanosb_ref)?;
     Ok(kept.iter().map(|k| kept_earlier(&nanosb_ref, k)).collect())
 }
@@ -1885,7 +1919,11 @@ fn teardown_clone_with(
     }
     let mut problems = Vec::new();
     (|| {
-        let git = match CloneGit::open_to_save(clone, source) {
+        let own = match UserRepo::of(source, Some(clone)) {
+            Ok(own) => own,
+            Err(e) => return problems.push(e),
+        };
+        let git = match CloneGit::open_to_save(clone, &own) {
             Ok(g) => g,
             Err(e) => return problems.push(e),
         };
@@ -1898,9 +1936,9 @@ fn teardown_clone_with(
             Ok(r) => r,
             Err(e) => return problems.push(e),
         };
-        let source_repo = match git2::Repository::open(source) {
+        let source_repo = match own.open() {
             Ok(r) => r,
-            Err(e) => return problems.push(format!("the project repo cannot be opened: {e}")),
+            Err(e) => return problems.push(e),
         };
         let nanosb_ref = branch_to_nanosb_ref(base);
         let base_oid = if mode == BaseMode::LeftoverUnknown {
@@ -2157,9 +2195,11 @@ impl ProjectMount {
     /// The host-owned review location for this mount: the source repository plus
     /// the namespaced ref (`refs/nanosb/<id>`) the agent's commits are fetched to.
     /// Diff/status run against this, never inside the agent-writable clone.
-    pub fn review_target(&self) -> Option<(PathBuf, String)> {
+    /// `None` for a copied folder, which has no repository but the clone.
+    pub fn review_target(&self) -> Option<(UserRepo, String)> {
         let (source, branch) = self.created_branches.first()?;
-        Some((source.clone(), branch_to_nanosb_ref(branch)))
+        let source = UserRepo::of(source, self.worktree_base.as_deref()).ok()?;
+        Some((source, branch_to_nanosb_ref(branch)))
     }
 
     /// Every clone with its recorded branch: the clone of a single repo, or

@@ -387,7 +387,8 @@ impl Session {
                             .trim_start_matches("refs/heads/")
                             .trim_start_matches("nanosb/");
                         let refname = format!("refs/nanosb/{}", short);
-                        git2::Repository::open(repo)
+                        crate::user_repo::UserRepo::of(repo, Some(clone_path))
+                            .and_then(|r| r.open())
                             .ok()
                             .and_then(|r| r.find_reference(&refname).ok().map(|_| ()))
                             .is_some()

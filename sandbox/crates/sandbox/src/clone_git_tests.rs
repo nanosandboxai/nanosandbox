@@ -63,6 +63,10 @@ impl Case {
         }
     }
 
+    fn own(&self) -> UserRepo {
+        UserRepo::of(&self.source, Some(&self.clone)).unwrap()
+    }
+
     fn dot(&self, name: &str) -> PathBuf {
         self.clone.join(".git").join(name)
     }
@@ -291,6 +295,83 @@ fn the_exclude_list_is_not_written_through_a_link() {
     assert_eq!(text, "theirs");
 }
 
+/// What would leave the user's repository with holes in it, or with what git
+/// can't check out, does not get there: nothing is written, the clone is kept.
+#[test]
+fn a_history_that_is_not_whole_is_refused() {
+    let commit = |c: &Case, tree: &str, parents: &[&str]| {
+        let mut args = vec!["commit-tree", "-m", "x", tree];
+        parents.iter().for_each(|p| args.extend(["-p", p]));
+        git(&c.clone, &args)
+    };
+    let point = |c: &Case, id: &str| {
+        std::fs::write(c.dot("refs/heads/nanosb/safe0001"), format!("{id}\n")).unwrap();
+        git(&c.clone, &["read-tree", id]);
+        let _ = std::fs::remove_file(c.clone.join("work"));
+        git(&c.clone, &["checkout-index", "-a", "-f"]);
+    };
+    let drop_object = |c: &Case, id: &str| {
+        std::fs::remove_file(c.dot("objects").join(&id[..2]).join(&id[2..])).unwrap();
+    };
+    let refused = |mut c: Case, why: &[&str]| {
+        let said = c.mount.teardown_with_notes().unwrap_err();
+        assert!(why.iter().any(|w| said.contains(w)), "{said}");
+        assert!(c.clone.exists());
+        assert_eq!(
+            git(
+                &c.source,
+                &["for-each-ref", "refs/nanosb", "refs/nanosb-incoming"]
+            ),
+            ""
+        );
+        c.untouched();
+        // What came is held by nothing, and git's own clean-up removes it.
+        git(&c.source, &["gc", "-q", "--prune=now"]);
+        assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+    };
+    // Its history ends where the project's does not.
+    let c = Case::new();
+    for n in ["1", "2"] {
+        git(&c.clone, &["commit", "-q", "--allow-empty", "-m", n]);
+    }
+    let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    std::fs::write(c.dot("shallow"), format!("{head}\n")).unwrap();
+    refused(c, &["history was cut short"]);
+    // A file, a folder or a commit in between is gone.
+    for gone in ["HEAD~:late", "HEAD~:dir", "HEAD~"] {
+        let c = Case::new();
+        std::fs::create_dir(c.clone.join("dir")).unwrap();
+        std::fs::write(c.clone.join("dir/f"), "f").unwrap();
+        std::fs::write(c.clone.join("late"), "late").unwrap();
+        git(&c.clone, &["add", "-A"]);
+        git(&c.clone, &["commit", "-qm", "1"]);
+        git(&c.clone, &["rm", "-rq", "dir", "late"]);
+        git(&c.clone, &["commit", "-qm", "2"]);
+        let id = git(&c.clone, &["rev-parse", gone]);
+        drop_object(&c, &id);
+        refused(c, &["not complete", "object not found", "could not be"]);
+    }
+    // A folder no git would make.
+    for name in [".git", ".GIT", "git~1", ".g\u{200c}it", "..", "a/b"] {
+        let c = Case::new();
+        let blob = git(&c.clone, &["rev-parse", "HEAD:file"]);
+        let id = git2::Oid::from_str(&blob).unwrap();
+        let mut tree = format!("100644 {name}\0").into_bytes();
+        tree.extend(id.as_bytes());
+        let repo = git2::Repository::open(&c.clone).unwrap();
+        let odb = repo.odb().unwrap();
+        let tree = odb
+            .write(git2::ObjectType::Tree, &tree)
+            .unwrap()
+            .to_string();
+        let good = git(&c.clone, &["rev-parse", "HEAD^{tree}"]);
+        let first = commit(&c, &tree, &["HEAD"]);
+        let then = commit(&c, &good, &[&first]);
+        point(&c, &then);
+        refused(c, &["an entry git does not make"]);
+    }
+}
+
 /// The agent swaps a folder for a link to the private one, over and over,
 /// while the host commits: what is in there never gets into a commit.
 #[test]
@@ -318,7 +399,7 @@ fn a_folder_swapped_meanwhile_leads_nowhere() {
             }
         });
         for _ in 0..150 {
-            let Ok(git) = CloneGit::open_to_save(&c.clone, &c.source) else {
+            let Ok(git) = CloneGit::open_to_save(&c.clone, &c.own()) else {
                 continue;
             };
             let _ = git.commit_all("save", "t", "t@t");
@@ -381,7 +462,7 @@ fn it_commits_what_git_would() {
     w("becomes-file", b"y");
     w(".gitignore", b"ignored\n");
     w("ignored", b"i");
-    let mine = CloneGit::open_to_save(&c.clone, &c.source).unwrap();
+    let mine = CloneGit::open_to_save(&c.clone, &c.own()).unwrap();
     let id = mine.commit_all("m", "t", "t@t").unwrap().expect("a commit");
     let repo = mine.repo().unwrap();
     let tree = repo.find_commit(id).unwrap().tree_id().to_string();

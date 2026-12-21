@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use nanosb_host::gitcmd::{At, CloneGit, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -105,7 +105,7 @@ fn conflict(msg: impl Into<String>) -> ApiError {
 }
 
 /// The project repo's current branch, else `base`'s short id.
-pub fn base_name(source: &Path, base: &str) -> String {
+pub fn base_name(source: &UserRepo, base: &str) -> String {
     git_out(At::Own(source), &["symbolic-ref", "--short", "-q", "HEAD"])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -217,7 +217,7 @@ fn is_large(files: usize, added: u64, removed: u64) -> bool {
 /// The summary of the clone's branch.
 pub fn summary(
     clone: &Path,
-    source: &Path,
+    source: &UserRepo,
     base: &str,
     branch: &str,
     files: &[ChangedFile],
@@ -233,6 +233,7 @@ pub fn summary(
     let (added, removed) = totals(files);
     BranchSummary {
         project: source
+            .path()
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -249,7 +250,7 @@ pub fn summary(
 
 /// Where an earlier branch left the project's branch: the merge base of
 /// `reference` and `base_name` (the ref's parent when there is none).
-fn fork_point(source: &Path, reference: &str, base_name: &str) -> Option<String> {
+fn fork_point(source: &UserRepo, reference: &str, base_name: &str) -> Option<String> {
     git_out(At::Own(source), &["merge-base", base_name, reference])
         .or_else(|| git_out(At::Own(source), &["rev-parse", &format!("{reference}^")]))
         .map(|s| s.trim().to_string())
@@ -258,7 +259,7 @@ fn fork_point(source: &Path, reference: &str, base_name: &str) -> Option<String>
 
 /// The project's earlier branches (`refs/nanosb/*`, newest first, at most
 /// [`MAX_EARLIER`]), but `skip` (the pane's own).
-pub fn earlier(source: &Path, base_name: &str, skip: Option<&str>) -> Vec<EarlierWork> {
+pub fn earlier(source: &UserRepo, base_name: &str, skip: Option<&str>) -> Vec<EarlierWork> {
     let Some(list) = git_out(
         At::Own(source),
         &[
@@ -305,7 +306,7 @@ pub fn capped(mut files: Vec<ChangedFile>) -> (Vec<ChangedFile>, bool) {
 
 /// The files of an earlier branch, against where it left `base_name`.
 pub fn earlier_files(
-    source: &Path,
+    source: &UserRepo,
     reference: &str,
     base_name: &str,
 ) -> Result<(String, Vec<ChangedFile>), ApiError> {
@@ -319,7 +320,7 @@ pub fn earlier_files(
 }
 
 /// Only a `refs/nanosb/<id>` that exists is read.
-fn check_reference(source: &Path, reference: &str) -> Result<(), ApiError> {
+fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
     let ok = reference.starts_with("refs/nanosb/")
         && !reference.contains("..")
         && git_out(
@@ -342,16 +343,24 @@ fn check_reference(source: &Path, reference: &str) -> Result<(), ApiError> {
     }
 }
 
+/// What [`file_diff`] looks at.
+#[derive(Clone, Copy)]
+pub enum DiffOf<'a> {
+    /// The clone, untracked files included.
+    Clone(&'a Path),
+    /// Earlier work in the project's repository.
+    Earlier(&'a UserRepo),
+}
+
 /// One file's diff on the Changes screen (at most [`DIFF_LINES`]): in the
 /// clone against `base` (an untracked file as `+` lines), or, for an
 /// earlier branch, between its fork point and the ref. Only a listed path
 /// is read.
 pub fn file_diff(
-    dir: &Path,
+    of: DiffOf<'_>,
     range: &str,
     listed: &[ChangedFile],
     path: &str,
-    untracked_root: Option<&Path>,
 ) -> Result<FileDiff, ApiError> {
     if !listed.iter().any(|f| f.path == path) {
         return Err(ApiError::new(
@@ -359,11 +368,16 @@ pub fn file_diff(
             format!("{path} is not among the changes"),
         ));
     }
-    let git = untracked_root
-        .map(crate::commands::workspace::open_clone)
-        .transpose()?;
-    let at = git.as_ref().map_or(At::Own(dir), At::Clone);
-    if let Some(root) = untracked_root {
+    let git = match of {
+        DiffOf::Clone(clone) => Some(crate::commands::workspace::open_clone(clone)?),
+        DiffOf::Earlier(_) => None,
+    };
+    let at = match (&git, of) {
+        (Some(git), _) => At::Clone(git),
+        (None, DiffOf::Earlier(source)) => At::Own(source),
+        (None, DiffOf::Clone(_)) => return Err(ApiError::internal("no clone")),
+    };
+    if let DiffOf::Clone(root) = of {
         let tracked = git_out(at, &["ls-files", "--error-unmatch", "--", path]).is_some();
         if !tracked {
             return Ok(match read_untracked(root, path) {

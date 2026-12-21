@@ -2790,10 +2790,13 @@ mod cli {
         }
 
         // List nanosb branches
-        let output = nanosb_cli::gitcmd::host_git()
-            .args(["branch", "--list", "nanosb/*"])
-            .current_dir(&project_path)
-            .output();
+        let output = nanosb_cli::gitcmd::UserRepo::of(&project_path, None).and_then(|repo| {
+            nanosb_cli::gitcmd::At::Own(&repo)
+                .git()
+                .args(["branch", "--list", "nanosb/*"])
+                .output()
+                .map_err(|e| e.to_string())
+        });
 
         if let Ok(out) = output {
             let branches = String::from_utf8_lossy(&out.stdout);

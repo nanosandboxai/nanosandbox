@@ -1,5 +1,5 @@
 use super::*;
-use crate::branch_changes::tests::{git, project, write};
+use crate::branch_changes::tests::{git, own, project, write};
 
 #[test]
 fn github_remotes_are_read_in_every_form() {
@@ -33,7 +33,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
     git(&clone, &["commit", "-qam", "Retry the connect"]);
     write(&clone, "a.txt", "newer\n");
     git(&clone, &["commit", "-qam", "Add retry tests"]);
-    let i = info(&clone, &source, &base, "nanosb/x", 0, None);
+    let i = info(&clone, &own(&source), &base, "nanosb/x", 0, None);
     assert_eq!(i.title, "Retry the connect");
     assert_eq!(i.body, "- Retry the connect\n- Add retry tests");
     assert_eq!(i.bases, vec!["main", "release"]);
@@ -47,7 +47,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
         &source,
         &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
     );
-    let i = info(&clone, &source, &base, "nanosb/x", 0, None);
+    let i = info(&clone, &own(&source), &base, "nanosb/x", 0, None);
     assert_eq!(
         i.problem.as_deref(),
         Some("The project's origin remote is not on GitHub.")
@@ -82,7 +82,7 @@ fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare
         draft: false,
         commit_first: true,
     };
-    let r = create(&clone, &source, "nanosb/x", 1, &req, None).unwrap();
+    let r = create(&clone, &own(&source), "nanosb/x", 1, &req, None).unwrap();
     assert!(!r.created);
     assert_eq!(
         r.url,
@@ -102,6 +102,58 @@ fn without_gh_create_commits_moves_and_pushes_the_branch_and_answers_the_compare
     assert_eq!(git(&bare, &["rev-parse", "refs/heads/nanosb/x"]), head);
 }
 
+/// A branch of the user's of that name is only moved forward, and never the
+/// one that is checked out.
+#[test]
+fn the_users_own_branch_is_only_moved_forward() {
+    let (_t, source, clone, _base) = project();
+    let remote = source.with_file_name("remote.git");
+    std::fs::create_dir(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    let url = "https://github.com/acme/app.git";
+    git(&source, &["remote", "add", "origin", url]);
+    git(
+        &source,
+        &[
+            "config",
+            &format!("url.{}.pushInsteadOf", remote.display()),
+            url,
+        ],
+    );
+    git(&source, &["branch", "-f", "nanosb/x", "main"]);
+    git(&source, &["checkout", "-q", "nanosb/x"]);
+    write(&clone, "new.txt", "n\n");
+    let req = PrRequest {
+        title: "T".into(),
+        body: String::new(),
+        base: "main".into(),
+        draft: false,
+        commit_first: true,
+    };
+    let go = || create(&clone, &own(&source), "nanosb/x", 1, &req, None);
+    let e = go().unwrap_err();
+    assert!(
+        e.message.contains("is checked out in the project"),
+        "{}",
+        e.message
+    );
+    write(&source, "users.txt", "u\n");
+    git(&source, &["add", "-A"]);
+    git(&source, &["commit", "-q", "-m", "user's"]);
+    git(&source, &["checkout", "-q", "main"]);
+    let theirs = git(&source, &["rev-parse", "nanosb/x"]);
+    let e = go().unwrap_err();
+    assert!(
+        e.message.contains("work this sandbox does not have"),
+        "{}",
+        e.message
+    );
+    assert_eq!(git(&source, &["rev-parse", "nanosb/x"]), theirs);
+    git(&source, &["branch", "-f", "nanosb/x", "main"]);
+    go().unwrap();
+    git(&source, &["cat-file", "-e", "nanosb/x:new.txt"]);
+}
+
 #[test]
 fn a_blank_title_or_bad_base_is_refused_before_anything_runs() {
     let (_t, source, clone, _base) = project();
@@ -112,11 +164,11 @@ fn a_blank_title_or_bad_base_is_refused_before_anything_runs() {
         draft: false,
         commit_first: false,
     };
-    assert!(create(&clone, &source, "nanosb/x", 0, &req, None)
+    assert!(create(&clone, &own(&source), "nanosb/x", 0, &req, None)
         .unwrap_err()
         .message
         .contains("Title"));
     req.title = "x".into();
     req.base = "-bad".into();
-    assert!(create(&clone, &source, "nanosb/x", 0, &req, None).is_err());
+    assert!(create(&clone, &own(&source), "nanosb/x", 0, &req, None).is_err());
 }

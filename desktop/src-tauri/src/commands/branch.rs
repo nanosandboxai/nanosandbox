@@ -96,17 +96,16 @@ pub async fn pane_branch_file_diff(
         match reference {
             None => {
                 let files = bc::branch_files(&t.clone, &t.base)?;
-                bc::file_diff(&t.clone, &t.base, &files, &path, Some(&t.clone))
+                bc::file_diff(bc::DiffOf::Clone(&t.clone), &t.base, &files, &path)
             }
             Some(reference) => {
                 let name = bc::base_name(&t.source, &t.base);
                 let (fork, files) = bc::earlier_files(&t.source, &reference, &name)?;
                 bc::file_diff(
-                    &t.source,
+                    bc::DiffOf::Earlier(&t.source),
                     &format!("{fork}..{reference}"),
                     &files,
                     &path,
-                    None,
                 )
             }
         }

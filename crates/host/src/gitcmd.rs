@@ -11,7 +11,6 @@
 //! git directory of the host's own, with settings the host wrote
 //! ([`CloneGit`]). The flags of [`host_git`] stay as a second line.
 
-use std::path::Path;
 use std::process::Command;
 
 // ---------------------------------------------------------------------------
@@ -38,7 +37,7 @@ use std::process::Command;
 /// | `uploadpack.packObjectsHook` | Arbitrary command during fetch/clone |
 ///
 /// `--no-optional-locks` prevents background index-lock contention.
-pub fn host_git() -> Command {
+fn host_git() -> Command {
     let mut c = Command::new("git");
     c.args([
         "-c",
@@ -74,6 +73,13 @@ pub fn host_git() -> Command {
         "protocol.ext.allow=never",
         "--no-optional-locks",
     ]);
+    // Those the caller was started with (from a git hook, say) name other
+    // repositories and programs.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            c.env_remove(name);
+        }
+    }
     // Ignore the host user's global/system git config entirely: a poisoned
     // ~/.gitconfig (`url.*.insteadOf`, `core.hooksPath`, aliases, `includeIf`)
     // must not influence these operations.
@@ -92,12 +98,13 @@ pub fn host_git() -> Command {
 /// The host's own git directory for a sandbox's clone: the only way host git
 /// works on one, see [`sandbox::clone_git`].
 pub use sandbox::clone_git::CloneGit;
+pub use sandbox::user_repo::UserRepo;
 
 /// Where a host git command works.
 #[derive(Clone, Copy)]
 pub enum At<'a> {
-    /// The user's own repository, in this folder.
-    Own(&'a Path),
+    /// The user's own repository.
+    Own(&'a UserRepo),
     /// A sandbox's clone.
     Clone(&'a CloneGit),
 }
@@ -108,7 +115,7 @@ impl At<'_> {
         let mut c = host_git();
         match self {
             At::Own(dir) => {
-                c.current_dir(dir);
+                c.current_dir(dir.path());
             }
             At::Clone(clone) => {
                 c.env("GIT_DIR", clone.git_dir())
@@ -118,6 +125,34 @@ impl At<'_> {
         }
         c
     }
+}
+
+/// `program` in the user's repository with the user's own settings, which git
+/// obeys: their identity, their remotes' credentials (`git push`, `gh`).
+pub fn as_the_user(program: impl AsRef<std::ffi::OsStr>, repo: &UserRepo) -> Command {
+    let mut c = Command::new(program);
+    nanosb_platform::process::command_no_window(&mut c);
+    nanosb_platform::process::no_inherited_fds(&mut c);
+    for name in ELSEWHERE {
+        c.env_remove(name);
+    }
+    c.current_dir(repo.path());
+    c
+}
+
+/// What makes git work on another repository than the folder's.
+const ELSEWHERE: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+/// Whether git takes `name` for a branch's.
+pub fn is_branch_name(name: &str) -> bool {
+    !name.starts_with('-') && sandbox::user_repo::is_ref_name(&format!("refs/heads/{name}"))
 }
 
 /// `git status` and `git diff` with this never run git in a repository inside
@@ -138,6 +173,7 @@ pub fn clone_namespaced_ref(sandbox_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use tempfile::TempDir;
 
     // ── host_git() ──────────────────────────────────────────────────────────
@@ -339,7 +375,10 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&diff.stdout), "f\n");
         assert!(!marker.exists());
         // Which it does where the clone's own settings are read.
-        let _ = At::Own(&clone).git().args(["status"]).output();
+        let _ = At::Own(&UserRepo::of(&clone, None).unwrap())
+            .git()
+            .args(["status"])
+            .output();
         assert!(marker.exists(), "the test can't fail");
     }
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sandbox::{CloneTarget, ProjectMount};
 
-use crate::gitcmd::{host_git, At, CloneGit};
+use crate::gitcmd::{At, CloneGit, UserRepo};
 
 /// What `/sync on` reports.
 pub const AUTO_SYNC_ON: &str = "Auto-sync ENABLED for this panel.\n\
@@ -106,7 +106,7 @@ pub fn sync_targets(pm: &ProjectMount) -> Vec<CloneTarget> {
 
 /// `/sync now` over `targets`, one fetch per clone. A single clone reports
 /// as [`fetch_review`]; several report how many synced, then one line per
-/// sub-repo ("2 of 3 synced." / "repo-c: Sync failed. Check clone state.").
+/// sub-repo ("2 of 3 synced." / "repo-c: Sync failed: its clone has no branch nanosb/x.").
 /// `Err` when any fetch failed (the others are still synced).
 pub fn sync_all(targets: &[CloneTarget]) -> Result<String, String> {
     if let [t] = targets {
@@ -348,23 +348,25 @@ pub fn one_clone(path: &Path) -> Result<(PathBuf, PathBuf), String> {
         .ok_or_else(|| format!("{} is not a project clone of nanosandbox", path.display()))
 }
 
-/// What `/apply` merges: `(source repo, refs/nanosb/<id>)`.
-pub fn apply_target(pm: &ProjectMount) -> Option<(PathBuf, String)> {
-    pm.created_branches
-        .first()
-        .map(|(src, branch)| (src.clone(), review_ref(branch)))
+/// What `/apply` merges: `(source repo, refs/nanosb/<id>)`. `Err` says why
+/// there is nothing.
+pub fn apply_target(pm: &ProjectMount) -> Result<(UserRepo, String), String> {
+    let (source, branch) = pm.created_branches.first().ok_or(NOTHING_TO_APPLY)?;
+    let source = UserRepo::of(source, pm.worktree_base.as_deref())
+        .map_err(|e| format!("Nothing to apply to: {e}."))?;
+    Ok((source, review_ref(branch)))
 }
 
 /// `/apply [--force]`: merge `nanosb_ref` into the source repo's current
 /// branch, fast-forward-only unless `force`.
-pub fn apply(source: &Path, nanosb_ref: &str, force: bool) -> Result<String, String> {
-    let mut cmd = host_git();
+pub fn apply(source: &UserRepo, nanosb_ref: &str, force: bool) -> Result<String, String> {
+    let mut cmd = At::Own(source).git();
     if force {
         cmd.args(["merge", nanosb_ref]);
     } else {
         cmd.args(["merge", "--ff-only", nanosb_ref]);
     }
-    match cmd.current_dir(source).output() {
+    match cmd.output() {
         Ok(o) if o.status.success() => Ok(format!(
             "Applied {} into your branch (fast-forward).",
             nanosb_ref
@@ -842,6 +844,53 @@ mod tests {
             err.ends_with("then /apply --force or rebase manually."),
             "{err}"
         );
+    }
+
+    /// A folder without git was copied for its sandbox, and an earlier version
+    /// (an old session, a pane from before) took that copy for the project's
+    /// repository. The host runs no git there: the agent wrote its settings.
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_folder_is_no_repository_to_work_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("notes");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a"), "a").unwrap();
+        let mut pm = ProjectMount::detect(&folder).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "copied01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        let branch = "nanosb/copied01".to_string();
+        pm.created_branches = vec![(clone.clone(), branch.clone())];
+        let marker = tmp.path().join("ran");
+        let run = format!("touch '{}'; cat", marker.display());
+        git(&clone, &["config", "filter.x.smudge", &run]);
+        git(&clone, &["config", "filter.x.clean", &run]);
+        git(&clone, &["config", "core.fsmonitor", &run]);
+        std::fs::write(clone.join(".gitattributes"), "* filter=x\n").unwrap();
+        std::fs::write(clone.join("a"), "b").unwrap();
+        let review = "refs/nanosb/copied01";
+        git(&clone, &["update-ref", review, "HEAD"]);
+
+        let why = |e: String| assert!(e.contains("the copy a sandbox works in"), "{e}");
+        why(sync_all(&sync_targets(&pm)).unwrap_err());
+        why(pm.create_source_branch_and_fetch().unwrap_err());
+        why(apply_target(&pm).unwrap_err());
+        why(UserRepo::of(&clone, Some(&clone)).unwrap_err());
+        assert!(pm.review_target().is_none());
+        let input = CommitSyncInput {
+            worktree: Some(clone.clone()),
+            created_branches: pm.created_branches.clone(),
+            last_known_head: Some("0".repeat(40)),
+            sync_override: Some(true),
+        };
+        let polled = compute_project_commits(&[input], true, true);
+        assert!(!polled.notifications.iter().any(|n| n.1.contains("Synced")));
+        assert!(!marker.exists());
     }
 
     #[test]

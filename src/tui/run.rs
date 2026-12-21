@@ -25,7 +25,7 @@ use sandbox::{AgentSandboxConfig, SandboxConfig};
 
 use crate::agent_env::resolve_goose_env;
 
-use crate::gitcmd::{At, CloneGit, NO_SUBMODULES};
+use crate::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 
 use super::app::{
     AgentPanel, App, ChatMessage, InputFocus, Kill, MessageRole, MouseSelection, PanelMode,
@@ -3139,10 +3139,13 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             if let Some(dir) = project_dir {
                 let dir = dir.clone();
                 let msg = tokio::task::spawn_blocking(move || {
-                    let output = crate::gitcmd::host_git()
-                        .args(["branch", "--list", "nanosb/*"])
-                        .current_dir(&dir)
-                        .output();
+                    let output = UserRepo::of(&dir, None).and_then(|repo| {
+                        At::Own(&repo)
+                            .git()
+                            .args(["branch", "--list", "nanosb/*"])
+                            .output()
+                            .map_err(|e| e.to_string())
+                    });
                     match output {
                         Ok(out) => {
                             let branches = String::from_utf8_lossy(&out.stdout);
@@ -3246,7 +3249,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                                     }
                                 })
                                 .await
-                                .unwrap_or_else(|_| "Sync failed. Check clone state.".to_string());
+                                .unwrap_or_else(|_| "Sync failed.".to_string());
                             push(panel, msg);
                         }
                     }
@@ -3564,11 +3567,12 @@ fn handle_apply(app: &mut App, force: bool) {
         .panels
         .get(app.focused_panel)
         .and_then(|p| p.project_mount.as_ref())
+        .ok_or_else(|| clone_ops::NOTHING_TO_APPLY.to_string())
         .and_then(clone_ops::apply_target);
     let (source, nanosb_ref) = match info {
-        Some(v) => v,
-        None => {
-            app.set_status_message(clone_ops::NOTHING_TO_APPLY);
+        Ok(v) => v,
+        Err(why) => {
+            app.set_status_message(why);
             return;
         }
     };

@@ -15,6 +15,7 @@
 #[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;
+mod bring;
 pub mod clone_git;
 pub mod config;
 pub mod deploy;
@@ -55,6 +56,7 @@ pub use runtime::runtime::handle_boot_vm_subprocess;
 
 // System prerequisite validation (KVM/HVF availability checks).
 #[cfg(feature = "vm")]
+pub mod user_repo;
 pub mod validation {
     pub use runtime::runtime::validation::{
         validate_runtime_prerequisites_detailed, CheckOutcome, CheckStatus, ValidationResult,

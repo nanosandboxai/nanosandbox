@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use nanosb_host::gitcmd::{At, UserRepo};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use ts_rs::TS;
@@ -29,9 +30,10 @@ pub struct ProjectPill {
 /// discovery stops at `project`, like the project clone's detection).
 pub fn current_branch_of_project(project: &Path) -> Option<String> {
     let ceiling = project.parent().unwrap_or(project);
-    let out = crate::tools::git()
+    let repo = UserRepo::of(project, None).ok()?;
+    let out = At::Own(&repo)
+        .git()
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(project)
         .env("GIT_CEILING_DIRECTORIES", ceiling)
         .output()
         .ok()?;

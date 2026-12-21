@@ -10,9 +10,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use crate::tools::git as host_git;
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::{At, CloneGit, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -1984,7 +1983,7 @@ pub(crate) fn no_clone() -> ApiError {
 struct CloneInfo {
     clone: PathBuf,
     base: Option<String>,
-    review: Option<(PathBuf, String)>,
+    review: Option<(UserRepo, String)>,
 }
 
 fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
@@ -2004,7 +2003,7 @@ fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
 pub(crate) struct BranchTarget {
     pub clone: PathBuf,
     pub base: String,
-    pub source: PathBuf,
+    pub source: UserRepo,
     pub branch: String,
     /// The project repo's ref the clone's work is fetched to (`refs/nanosb/<id>`).
     pub review_ref: Option<String>,
@@ -2024,6 +2023,10 @@ pub(crate) fn branch_target(ws: &Workspace, id: u32) -> Result<Option<BranchTarg
         project.base.clone(),
         project.mount.created_branches.first().cloned(),
     ) else {
+        return Ok(None);
+    };
+    // A copied folder has no repository but the clone.
+    let Ok(source) = UserRepo::of(&source, Some(&clone)) else {
         return Ok(None);
     };
     Ok(Some(BranchTarget {
@@ -2248,14 +2251,15 @@ pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
 
 /// `/branches`: the nanosb branches and review refs in a project.
 pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
-    let out = host_git()
+    let repo = UserRepo::of(project, None).map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
+    let out = At::Own(&repo)
+        .git()
         .args([
             "for-each-ref",
             "--format=%(refname:short)",
             "refs/heads/nanosb/",
             "refs/nanosb/",
         ])
-        .current_dir(project)
         .output()
         .map_err(|e| ApiError::internal(format!("git for-each-ref: {e}")))?;
     if !out.status.success() {

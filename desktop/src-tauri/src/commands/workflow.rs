@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nanosb_host::clone_ops;
+use nanosb_host::gitcmd::UserRepo;
 use tauri::{AppHandle, Manager};
 
 use super::sandboxes::blocking;
@@ -240,9 +241,12 @@ fn protocol_guest_reset(app: &AppHandle) -> impl FnOnce(&str, &[&str]) -> bool +
 }
 
 /// `/apply`: what it merges, or why there is nothing yet.
-fn apply_target(ws: &Workspace, id: u32) -> Result<(PathBuf, String), ApiError> {
-    ws.with_project(id, |p| p.and_then(|p| clone_ops::apply_target(&p.mount)))?
-        .ok_or_else(|| conflict(clone_ops::NOTHING_TO_APPLY))
+fn apply_target(ws: &Workspace, id: u32) -> Result<(UserRepo, String), ApiError> {
+    ws.with_project(id, |p| {
+        p.ok_or_else(|| clone_ops::NOTHING_TO_APPLY.to_string())
+            .and_then(|p| clone_ops::apply_target(&p.mount))
+    })?
+    .map_err(conflict)
 }
 
 /// `/apply [--force]`: merge the review ref into the source repo's branch.
@@ -263,7 +267,7 @@ pub fn ask_apply_force(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiErr
         body: "Merges the agent's synced commits into your current branch even when it cannot fast-forward (a merge commit). Conflicts stop the merge for you to resolve.".into(),
         items: vec![
             format!("merge {nanosb_ref}"),
-            format!("into the current branch of {}", source.display()),
+            format!("into the current branch of {}", source.path().display()),
         ],
         confirm: "Force apply".into(),
     })

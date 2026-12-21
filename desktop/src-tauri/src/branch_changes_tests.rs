@@ -33,6 +33,10 @@ pub(crate) fn write(dir: &Path, rel: &str, text: &str) {
 }
 
 /// A project repo on `main` and a `git clone --local` of it on `nanosb/x`:
+pub(crate) fn own(source: &Path) -> UserRepo {
+    UserRepo::of(source, None).unwrap()
+}
+
 /// `(tmp, source, clone, base)`.
 pub(crate) fn project() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let tmp = tempfile::tempdir().unwrap();
@@ -82,7 +86,7 @@ fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
             ("D", "gone.txt", Some(0), Some(1)),
         ]
     );
-    let s = summary(&clone, &source, &base, "nanosb/x", &files);
+    let s = summary(&clone, &own(&source), &base, "nanosb/x", &files);
     assert_eq!(
         (s.commits, s.uncommitted, s.files, s.added, s.removed),
         (1, 1, 3, 3, 2)
@@ -100,12 +104,12 @@ fn a_files_diff_is_against_the_start_and_only_for_a_listed_path() {
     git(&clone, &["commit", "-qam", "edit"]);
     write(&clone, "b.txt", "one\n");
     let files = branch_files(&clone, &base).unwrap();
-    let d = file_diff(&clone, &base, &files, "a.txt", Some(&clone)).unwrap();
+    let d = file_diff(DiffOf::Clone(&clone), &base, &files, "a.txt").unwrap();
     assert!(d.lines[0].starts_with("@@"), "{:?}", d.lines);
     assert!(d.lines.contains(&"-old".to_string()) && d.lines.contains(&"+new".to_string()));
-    let d = file_diff(&clone, &base, &files, "b.txt", Some(&clone)).unwrap();
+    let d = file_diff(DiffOf::Clone(&clone), &base, &files, "b.txt").unwrap();
     assert_eq!(d.lines, vec!["+one"]);
-    let e = file_diff(&clone, &base, &files, "gone.txt", Some(&clone)).unwrap_err();
+    let e = file_diff(DiffOf::Clone(&clone), &base, &files, "gone.txt").unwrap_err();
     assert_eq!(e.code, ApiErrorCode::NotFound);
 }
 
@@ -120,7 +124,7 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
     git(&source, &["update-ref", "refs/nanosb/old", "HEAD"]);
     git(&source, &["update-ref", "refs/nanosb/mine", "HEAD"]);
     git(&source, &["checkout", "-q", "main"]);
-    let list = earlier(&source, "main", Some("refs/nanosb/mine"));
+    let list = earlier(&own(&source), "main", Some("refs/nanosb/mine"));
     assert_eq!(list.len(), 1);
     let e = &list[0];
     assert_eq!(
@@ -128,19 +132,18 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
         ("nanosb/old", 1, 2, 0)
     );
     assert!(e.committed_ms > 0);
-    let (fork, files) = earlier_files(&source, "refs/nanosb/old", "main").unwrap();
+    let (fork, files) = earlier_files(&own(&source), "refs/nanosb/old", "main").unwrap();
     assert_eq!(files[0].path, "c.txt");
     let d = file_diff(
-        &source,
+        DiffOf::Earlier(&own(&source)),
         &format!("{fork}..refs/nanosb/old"),
         &files,
         "c.txt",
-        None,
     )
     .unwrap();
     assert_eq!(d.lines[1..], ["+x".to_string(), "+y".to_string()]);
-    assert!(earlier_files(&source, "refs/heads/main", "main").is_err());
-    assert!(earlier_files(&source, "refs/nanosb/none", "main").is_err());
+    assert!(earlier_files(&own(&source), "refs/heads/main", "main").is_err());
+    assert!(earlier_files(&own(&source), "refs/nanosb/none", "main").is_err());
 }
 
 #[test]
