@@ -535,3 +535,27 @@ fn the_folder_of_a_single_file_is_closed_and_the_users() {
     }
     assert!(std::fs::write(staging.join("mount0/new"), "").is_err());
 }
+
+/// Without its journal only a read-only ext4 disk is mounted, and only when ext4
+/// said that it cannot recover it.
+#[test]
+fn only_a_read_only_ext4_disk_goes_without_its_journal() {
+    let err = std::io::Error::from_raw_os_error;
+    let disk = |kind: &str, fstype: &str, readonly: bool| {
+        let mut p = plan("/v", kind, None);
+        (p.fstype, p.readonly) = (Some(fstype.into()), readonly);
+        p
+    };
+    let erofs = err(libc::EROFS);
+    assert!(crate::skips_journal(&disk("disk", "ext4", true), &erofs));
+    for p in [
+        disk("disk", "ext4", false),
+        disk("disk", "xfs", true),
+        disk("virtiofs", "ext4", true),
+    ] {
+        assert!(!crate::skips_journal(&p, &erofs));
+    }
+    for e in [libc::EINVAL, libc::EIO, libc::EUCLEAN, libc::ENOENT] {
+        assert!(!crate::skips_journal(&disk("disk", "ext4", true), &err(e)));
+    }
+}

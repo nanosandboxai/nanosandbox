@@ -381,18 +381,35 @@ fn apply_one_mount(
     };
     let c_source = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
     let c_fstype = std::ffi::CString::new(fstype).map_err(|e| e.to_string())?;
-    let c_data = std::ffi::CString::new(data).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::mount(
-            c_source.as_ptr(),
-            target.as_ptr(),
-            c_fstype.as_ptr(),
-            flags | extra,
-            c_data.as_ptr() as *const libc::c_void,
-        )
+    let mount = |data: &str| -> Result<(), std::io::Error> {
+        let c_data = std::ffi::CString::new(data)?;
+        let rc = unsafe {
+            libc::mount(
+                c_source.as_ptr(),
+                target.as_ptr(),
+                c_fstype.as_ptr(),
+                flags | extra,
+                c_data.as_ptr() as *const libc::c_void,
+            )
+        };
+        match rc {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
     };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+    match mount(&data) {
+        // ext4's answer to a journal that needs recovery on a device that cannot
+        // be written: the last sandbox with this disk was stopped by force. The
+        // disk itself is sound but for what the journal holds.
+        Err(e) if skips_journal(plan, &e) => {
+            mount("noload").map_err(|e| e.to_string())?;
+            notice(&format!(
+                "{} was not closed cleanly, and it is read-only: the last writes before a \
+                 forced stop may be missing. Mount it writable once to recover them",
+                plan.target
+            ));
+        }
+        r => r.map_err(|e| e.to_string())?,
     }
     // Opened again by name, the entry is what was mounted.
     let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
@@ -440,6 +457,16 @@ fn apply_one_mount(
         }
     }
     Ok(mounted)
+}
+
+/// Whether a mount that failed with `e` is tried again without the journal: only
+/// a read-only ext4 disk, and only for the error of a recovery it cannot do.
+#[cfg(target_os = "linux")]
+fn skips_journal(plan: &MountPlan, e: &std::io::Error) -> bool {
+    plan.kind == "disk"
+        && plan.readonly
+        && plan.fstype.as_deref() == Some("ext4")
+        && e.raw_os_error() == Some(libc::EROFS)
 }
 
 /// Where the folders that single files are shared from are mounted.

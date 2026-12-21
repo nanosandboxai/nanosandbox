@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use nanosb_client::protocol::RootfsPatch;
 use nanosb_client::{SandboxBuilder, SandboxClient};
 
+mod disk_formats;
+
 struct Daemon {
     child: Child,
     socket: PathBuf,
@@ -995,6 +997,86 @@ fn tree_of(dir: &std::path::Path) -> std::collections::BTreeMap<String, String> 
         }
     }
     out
+}
+
+/// A volume whose VM was stopped by force has a journal to recover, which ext4
+/// refuses on a read-only device. It is mounted without that then, in every
+/// disk format, and the user is told. Mounted writable, it recovers.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_volume_of_a_killed_sandbox_mounts_read_only() {
+    use nanosb_client::protocol::MountSpec;
+    let d = start_daemon("j");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    let b = |tag: &str| {
+        SandboxBuilder::new(image())
+            .memory_mb(512)
+            .name(format!("udisk-j{tag}-{pid}"))
+    };
+    let mount = |path: &std::path::Path, format: &str, guest: &str, ro: bool| {
+        let mut m = MountSpec::bind(path.to_string_lossy(), guest);
+        m.disk_image = Some(format.into());
+        m.fstype = Some("ext4".into());
+        m.readonly = ro;
+        m
+    };
+    // Any ext4 image with a journal will do, and the runtime makes one for each
+    // sandbox. Its files are in the overlay's upper folder.
+    let sb = client.create_with(b("a")).expect("create");
+    let (c, _, err) = sh(&sb, "echo seeded > /root/seed && sync");
+    assert_eq!(c, 0, "{err}");
+    let raw = d.dir.join("vol.raw");
+    let disk = nanosb_client::sandbox_dir(sb.name()).join("rw.ext4");
+    sb.stop(true).unwrap();
+    std::fs::copy(&disk, &raw).unwrap();
+    sb.remove(true).unwrap();
+    // `needs_recovery`: incompat feature 0x4 in the superblock at 1024.
+    let dirty = || std::fs::read(&raw).unwrap()[1024 + 0x60] & 0x4 != 0;
+    assert!(dirty(), "the image has nothing to recover");
+    let (qcow, vmdk) = (d.dir.join("vol.qcow2"), d.dir.join("vol.vmdk"));
+    disk_formats::raw_to_qcow2(&raw, &qcow);
+    disk_formats::raw_to_vmdk(&raw, &vmdk);
+    let find = "cat $(find /r /q /v -name seed -type f 2>/dev/null | sort) < /dev/null";
+
+    let ro = |tag: &str| {
+        let mut b = b(tag);
+        for (path, format, at) in [
+            (&raw, "raw", "/r"),
+            (&qcow, "qcow2", "/q"),
+            (&vmdk, "vmdk", "/v"),
+        ] {
+            b = b.mount_spec(mount(path, format, at, true));
+        }
+        client.create_with(b).expect("create")
+    };
+    let sb = ro("ro");
+    let said = notices(&nanosb_client::sandbox_dir(sb.name()));
+    let (_, out, err) = sh(&sb, find);
+    assert_eq!(out, "seeded\nseeded\nseeded\n", "{err} {said:?}");
+    let (c, _, _) = sh(&sb, "echo x > /r/new");
+    assert_ne!(c, 0, "a read-only volume was written");
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (n, at) in said.iter().zip(["/r", "/q", "/v"]) {
+        assert!(n.starts_with(&format!("{at} was not closed")), "{n}");
+    }
+    sb.remove(true).unwrap();
+    assert!(dirty(), "a read-only mount changed the image");
+
+    // Writable: recovered, with nothing to say, and clean after a normal stop.
+    let sb = client
+        .create_with(b("rw").mount_spec(mount(&raw, "raw", "/r", false)))
+        .expect("create");
+    let (_, out, err) = sh(&sb, &format!("{find}; echo more > /r/more; umount /r"));
+    assert_eq!(out, "seeded\n", "{err}");
+    let said = notices(&nanosb_client::sandbox_dir(sb.name()));
+    assert!(said.is_empty(), "{said:?}");
+    sb.remove(true).unwrap();
+    assert!(!dirty(), "the journal was not recovered");
+    disk_formats::raw_to_qcow2(&raw, &qcow);
+    let sb = ro("clean");
+    assert!(notices(&nanosb_client::sandbox_dir(sb.name())).is_empty());
+    sb.remove(true).unwrap();
 }
 
 /// What the sandbox's last boot said to the user (`state.json`).

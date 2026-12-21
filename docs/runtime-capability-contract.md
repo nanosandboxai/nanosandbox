@@ -338,6 +338,10 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   copied as of the boot when the mount is read-only, with a notice. When it is
   writable, a mount with `file: true` fails the start and says why; a plain one
   is left out, with a notice, and the start goes on.
+- **Read-only disk images after a forced stop.** An ext4 image whose sandbox was
+  killed has a journal to recover, and a read-only device cannot take that. It is
+  mounted without the journal (`noload`) then, with a notice: the last writes
+  before the stop may be missing. A writable mount recovers them.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
   the one case in which a boot does so, because the spec asks for it. On a
