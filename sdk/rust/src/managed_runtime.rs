@@ -2,14 +2,17 @@
 //!
 //! Lets a Rust SDK user manage *real* sandboxes without starting the helper by
 //! hand. The helper (`nanosb-runtime serve`) owns the microVM lifecycle; SDK
-//! calls are protocol messages over its Unix socket.
+//! calls are protocol messages over its Unix socket (a named pipe on Windows,
+//! docs/protocol/protocol.md §2.1).
 //!
 //! If the helper is not installed, `ManagedRuntime` provisions it: it runs the
 //! shared `ensure-runtime.sh` provisioner (located via `NANOSB_PROVISIONER` →
 //! the repo `scripts/sdk/ensure-runtime.sh` → an embedded copy shipped with this
 //! crate), which downloads the per-platform runtime bundle (nanosb-runtime +
 //! libkrunfw + gvproxy + exec-agent), verifies it, and installs it under
-//! `$NANOSB_HOME`.
+//! `$NANOSB_HOME`. On Windows the helper is `nanosb-runtime.exe` and the
+//! provisioner is `ensure-runtime.ps1` (run with Windows PowerShell), which
+//! installs `nanosandbox-runtime-windows-amd64.zip`.
 //!
 //! ```no_run
 //! use nanosandbox_sdk::{ManagedRuntime, SandboxClient};
@@ -34,6 +37,7 @@ use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -41,7 +45,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The default helper binary name resolved via `PATH`.
+#[cfg(not(windows))]
 const HELPER_NAME: &str = "nanosb-runtime";
+/// The default helper binary name resolved via `PATH`.
+#[cfg(windows)]
+const HELPER_NAME: &str = "nanosb-runtime.exe";
+
+/// The provisioner script name for this OS.
+#[cfg(not(windows))]
+const PROVISIONER_NAME: &str = "ensure-runtime.sh";
+/// The provisioner script name for this OS.
+#[cfg(windows)]
+const PROVISIONER_NAME: &str = "ensure-runtime.ps1";
 
 /// How long `start` waits for the helper socket before giving up.
 const DEFAULT_WAIT: Duration = Duration::from_secs(15);
@@ -55,7 +70,12 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The embedded provisioner, shipped with the SDK so auto-provisioning works
 /// from an installed package with no repo present. Kept in sync with
 /// `scripts/sdk/ensure-runtime.sh` (see `sdk/rust/src/ensure_runtime.sh`).
+#[cfg(not(windows))]
 const EMBEDDED_PROVISIONER: &str = include_str!("ensure_runtime.sh");
+/// The embedded Windows provisioner, kept in sync with
+/// `scripts/sdk/ensure-runtime.ps1` (see `sdk/rust/src/ensure_runtime.ps1`).
+#[cfg(windows)]
+const EMBEDDED_PROVISIONER: &str = include_str!("ensure_runtime.ps1");
 
 /// Errors produced while locating, provisioning, or spawning the helper.
 #[derive(Debug)]
@@ -174,9 +194,10 @@ impl Drop for ManagedRuntime {
     }
 }
 
-/// Locate the `nanosb-runtime` helper, in order of preference:
-/// `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the repo
-/// `target/debug/nanosb-runtime`.
+/// Locate the `nanosb-runtime` helper (`nanosb-runtime.exe` on Windows), in
+/// order of preference: `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/` → `PATH` →
+/// the repo `target/debug/`. `NANOSB_HOME` defaults to `~/.nanosandbox`
+/// (`%USERPROFILE%\.nanosandbox` on Windows).
 pub fn find_runtime_bin() -> Option<PathBuf> {
     if let Some(path) = env::var_os("NANOSB_RUNTIME_BIN") {
         let cand = PathBuf::from(path);
@@ -185,15 +206,11 @@ pub fn find_runtime_bin() -> Option<PathBuf> {
         }
     }
 
-    let home = match env::var_os("NANOSB_HOME") {
-        Some(h) if !h.is_empty() => Some(PathBuf::from(h)),
-        _ => env::var_os("HOME").map(|h| PathBuf::from(h).join(".nanosandbox")),
-    };
-    if let Some(home) = home {
-        let cand = home.join("bin").join(HELPER_NAME);
-        if cand.is_file() {
-            return Some(cand);
-        }
+    let cand = nanosb_client::connection::nanosb_home()
+        .join("bin")
+        .join(HELPER_NAME);
+    if cand.is_file() {
+        return Some(cand);
     }
 
     if let Some(paths) = env::var_os("PATH") {
@@ -209,8 +226,9 @@ pub fn find_runtime_bin() -> Option<PathBuf> {
     .or_else(|| current_dir_up(&["target", "debug", HELPER_NAME]))
 }
 
-/// Locate the `ensure-runtime.sh` provisioner, in order of preference:
-/// `NANOSB_PROVISIONER` → the repo `scripts/sdk/ensure-runtime.sh`. Returns
+/// Locate the provisioner (`ensure-runtime.sh`; `ensure-runtime.ps1` on
+/// Windows), in order of preference: `NANOSB_PROVISIONER` → the repo
+/// `scripts/sdk/`. Returns
 /// `None` so the caller can fall back to the embedded copy.
 pub fn find_provisioner() -> Option<PathBuf> {
     if let Some(path) = env::var_os("NANOSB_PROVISIONER") {
@@ -221,9 +239,9 @@ pub fn find_provisioner() -> Option<PathBuf> {
     }
     find_up(
         env!("CARGO_MANIFEST_DIR"),
-        &["scripts", "sdk", "ensure-runtime.sh"],
+        &["scripts", "sdk", PROVISIONER_NAME],
     )
-    .or_else(|| current_dir_up(&["scripts", "sdk", "ensure-runtime.sh"]))
+    .or_else(|| current_dir_up(&["scripts", "sdk", PROVISIONER_NAME]))
 }
 
 /// Return the helper path, provisioning it (download + verify) if missing.
@@ -237,25 +255,53 @@ pub fn ensure_runtime() -> Result<PathBuf> {
 }
 
 /// Run the shared provisioner: a located script, else the embedded copy written
-/// to a temp file and run with `bash`.
+/// to a temp file and run with `bash` (Windows PowerShell on Windows).
 fn run_provisioner() -> Result<()> {
     let script = match find_provisioner() {
         Some(path) => path,
         None => {
             let dir = make_temp_dir("nanosandbox-ensure-")?;
-            let path = dir.join("ensure-runtime.sh");
+            let path = dir.join(PROVISIONER_NAME);
             fs::write(&path, EMBEDDED_PROVISIONER)?;
-            let result = run_bash(&path);
+            let result = run_script(&path);
             let _ = fs::remove_dir_all(&dir);
             return result;
         }
     };
-    run_bash(&script)
+    run_script(&script)
 }
 
-fn run_bash(script: &Path) -> Result<()> {
-    let mut cmd = Command::new("bash");
-    cmd.arg(script);
+/// The command that runs the provisioner `script` on this OS.
+fn provisioner_command(script: &Path) -> Command {
+    if cfg!(windows) {
+        let root = env::var_os("SystemRoot")
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "C:\\Windows".into());
+        let mut cmd = Command::new(
+            PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe"),
+        );
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script);
+        cmd
+    } else {
+        let mut cmd = Command::new("bash");
+        cmd.arg(script);
+        cmd
+    }
+}
+
+fn run_script(script: &Path) -> Result<()> {
+    let mut cmd = provisioner_command(script);
     // Pin the runtime version to the SDK's own version unless the user set
     // NANOSB_VERSION, so a 0.2.0 crate provisions the matching runtime v0.2.0.
     if env::var_os("NANOSB_VERSION").is_none_or(|v| v.is_empty()) {
@@ -266,12 +312,12 @@ fn run_bash(script: &Path) -> Result<()> {
         Ok(())
     } else {
         Err(RuntimeError::Provision(format!(
-            "ensure-runtime.sh exited with {status}"
+            "{PROVISIONER_NAME} exited with {status}"
         )))
     }
 }
 
-/// Search `PATH` (colon-separated) for an executable named `name`.
+/// Search `PATH` (`:`-separated; `;` on Windows) for an executable named `name`.
 fn which_in(paths: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     env::split_paths(paths).find_map(|dir| {
         let cand = dir.join(name);
@@ -283,11 +329,18 @@ fn which_in(paths: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
     })
 }
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     match fs::metadata(path) {
         Ok(m) => m.is_file() && m.permissions().mode() & 0o111 != 0,
         Err(_) => false,
     }
+}
+
+/// Windows has no execute bit: the `.exe` name is what makes it runnable.
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Walk up from `start` looking for `rel`; return the first existing path.
@@ -341,13 +394,14 @@ mod tests {
     #[test]
     fn which_in_finds_executable_on_path() {
         let dir = temp_root();
-        let bin = dir.join("nanosb-runtime");
+        let bin = dir.join(HELPER_NAME);
         write_executable(&bin);
         let paths = env::join_paths([&dir]).unwrap();
         assert_eq!(which_in(&paths, HELPER_NAME), Some(bin));
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn which_in_skips_missing_and_non_executable() {
         let dir = temp_root();
@@ -361,7 +415,7 @@ mod tests {
     #[test]
     fn find_up_walks_to_ancestor() {
         let root = temp_root();
-        let target = root.join("target").join("debug").join("nanosb-runtime");
+        let target = root.join("target").join("debug").join(HELPER_NAME);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         write_executable(&target);
 
@@ -392,10 +446,60 @@ mod tests {
         make_temp_dir("nanosb-test-root-").unwrap()
     }
 
+    #[test]
+    fn which_in_skips_missing() {
+        let dir = temp_root();
+        let paths = env::join_paths([&dir]).unwrap();
+        assert_eq!(which_in(&paths, HELPER_NAME), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn embedded_provisioners_match_scripts() {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sdk");
+        for (embedded, name) in [
+            (include_str!("ensure_runtime.sh"), "ensure-runtime.sh"),
+            (include_str!("ensure_runtime.ps1"), "ensure-runtime.ps1"),
+        ] {
+            let script = fs::read_to_string(scripts.join(name)).unwrap();
+            assert_eq!(
+                embedded.replace("\r\n", "\n"),
+                script.replace("\r\n", "\n"),
+                "sdk/rust/src copy of {name} is out of sync"
+            );
+        }
+    }
+
+    #[test]
+    fn provisioner_runs_with_this_os_shell() {
+        let cmd = provisioner_command(Path::new("x"));
+        let prog = PathBuf::from(cmd.get_program());
+        let args: Vec<_> = cmd.get_args().collect();
+        if cfg!(windows) {
+            assert!(
+                prog.ends_with("WindowsPowerShell/v1.0/powershell.exe"),
+                "{prog:?}"
+            );
+            assert_eq!(args.len(), 6);
+            assert_eq!(args[3], "Bypass");
+            assert_eq!(args[4], "-File");
+        } else {
+            assert_eq!(prog, PathBuf::from("bash"));
+            assert_eq!(args, ["x"]);
+        }
+        assert!(PROVISIONER_NAME.starts_with("ensure-runtime."));
+    }
+
+    #[cfg(unix)]
     fn write_executable(path: &Path) {
         fs::write(path, "#!/bin/sh\n").unwrap();
         let mut perm = fs::metadata(path).unwrap().permissions();
         perm.set_mode(0o755);
         fs::set_permissions(path, perm).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn write_executable(path: &Path) {
+        fs::write(path, b"MZ").unwrap();
     }
 }

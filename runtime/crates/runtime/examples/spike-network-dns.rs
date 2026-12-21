@@ -45,7 +45,7 @@ async fn async_main() {
 
     println!("=== Spike (c): Network/DNS from vanilla rootfs ===");
     println!("Image: {}", image);
-    println!("");
+    println!();
 
     let (input_rx, _input_tx) = std::os::unix::net::UnixStream::pair().unwrap();
     let (output_rx, output_tx) = std::os::unix::net::UnixStream::pair().unwrap();

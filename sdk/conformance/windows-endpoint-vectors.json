@@ -1,0 +1,80 @@
+{
+  "description": "Windows endpoint -> named pipe test vectors (docs/protocol/protocol.md section 2.1). 'path' is an absolute endpoint path, 'normalized' the string that is hashed (UTF-8), 'pipe' the pipe name. Generated with the steps of nanosb_platform::local::endpoint_name; every SDK's pipe-name function must reproduce all of them.",
+  "vectors": [
+    {
+      "path": "C:\\Users\\alice\\.nanosandbox\\helper.sock",
+      "normalized": "c:\\users\\alice\\.nanosandbox\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-535010f17aeef87b"
+    },
+    {
+      "path": "c:\\users\\alice\\.nanosandbox\\helper.sock",
+      "normalized": "c:\\users\\alice\\.nanosandbox\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-535010f17aeef87b"
+    },
+    {
+      "path": "C:/Users/alice/.nanosandbox/helper.sock",
+      "normalized": "c:\\users\\alice\\.nanosandbox\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-535010f17aeef87b"
+    },
+    {
+      "path": "\\\\?\\C:\\Users\\alice\\.nanosandbox\\helper.sock",
+      "normalized": "c:\\users\\alice\\.nanosandbox\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-535010f17aeef87b"
+    },
+    {
+      "path": "C:\\Users\\alice\\AppData\\Local\\Temp\\nanosb-e2e-1234\\helper.sock",
+      "normalized": "c:\\users\\alice\\appdata\\local\\temp\\nanosb-e2e-1234\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-6fe12a5ead483d9d"
+    },
+    {
+      "path": "C:\\Users\\alice\\.nanosandbox\\sandboxes\\demo\\control.sock",
+      "normalized": "c:\\users\\alice\\.nanosandbox\\sandboxes\\demo\\control.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-95bb1201e453827c"
+    },
+    {
+      "path": "\\\\fileserver\\share\\nanosb\\helper.sock",
+      "normalized": "\\\\fileserver\\share\\nanosb\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-c8d731b7e0d01b9d"
+    },
+    {
+      "path": "\\\\?\\UNC\\fileserver\\share\\nanosb\\helper.sock",
+      "normalized": "\\\\fileserver\\share\\nanosb\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-c8d731b7e0d01b9d"
+    },
+    {
+      "path": "D:\\Données\\Ženská\\Пользователь\\helper.sock",
+      "normalized": "d:\\données\\ženská\\пользователь\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-fd7917fa9d34c285"
+    },
+    {
+      "path": "C:\\Users\\用户\\😀\\helper.sock",
+      "normalized": "c:\\users\\用户\\😀\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-d6e048da4d783988"
+    },
+    {
+      "path": "C:\\İSTANBUL\\helper.sock",
+      "normalized": "c:\\i̇stanbul\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-802028889df148fc"
+    },
+    {
+      "path": "C:\\ΟΔΟΣ\\ΣΑ\\helper.sock",
+      "normalized": "c:\\οδος\\σα\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-a8353a04a219f530"
+    },
+    {
+      "path": "C:\\Σ\\helper.sock",
+      "normalized": "c:\\σ\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-be69b06f99f5dcbc"
+    },
+    {
+      "path": "C:\\data\\ΣΟΦΟΣ.sock",
+      "normalized": "c:\\data\\σοφοσ.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-1f23874b1caf8b54"
+    },
+    {
+      "path": "C:\\a\\..\\b\\.\\helper.sock",
+      "normalized": "c:\\a\\..\\b\\.\\helper.sock",
+      "pipe": "\\\\.\\pipe\\nanosb-5fc9c1cbc17bc288"
+    }
+  ]
+}

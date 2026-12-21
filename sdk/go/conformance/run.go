@@ -4,6 +4,10 @@
 // `nanosb-conformance` harness and evaluates the scenario `assert` blocks per
 // `sdk/conformance/SPEC.md`. Exits non-zero if any scenario fails.
 //
+// Every connection goes through the SDK's dial (nanosandbox.Connect /
+// NewConn): a Unix socket, or on Windows the named pipe of the endpoint path
+// the harness prints.
+//
 // Usage:
 //     go run ./sdk/go/conformance/run.go
 //     NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance go run ./sdk/go/conformance/run.go
@@ -19,6 +23,7 @@ import (
 	"fmt"
 	"github.com/nanosandboxai/nanosandbox/sdk/go/nanosandbox"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -614,40 +619,51 @@ func runScenario(binPath, scenarioFile string) (bool, string) {
 	if perr != nil {
 		return false, "pipe: " + perr.Error()
 	}
-	re, we, eerr := os.Pipe()
-	if eerr != nil {
-		r.Close()
-		w.Close()
-		return false, "pipe: " + eerr.Error()
-	}
-	attr := &os.ProcAttr{Files: []*os.File{nil, w, re}}
+	// stdout is read for READY; stderr goes to the null device (a harness
+	// writing diagnostics to a closed or read-only handle could fail).
+	attr := &os.ProcAttr{Files: []*os.File{nil, w, nil}}
 	p, serr := os.StartProcess(binPath, []string{binPath, "serve", "--scenario", scenarioFile}, attr)
 	w.Close()
-	re.Close()
 	if serr != nil {
 		r.Close()
-		we.Close()
 		return false, "cannot start harness: " + serr.Error()
 	}
 	sock := ""
 	defer func() {
 		p.Kill()
+		// Wait so the harness has released the endpoint before removal.
+		p.Wait()
 		r.Close()
-		we.Close()
 		if sock != "" {
 			rerr := os.Remove(sock)
-			if rerr != nil {
+			if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
 				fmt.Fprintf(os.Stderr, "cleanup: cannot remove %s: %v\n", sock, rerr)
 			}
 		}
 	}()
 
-	// Read the READY line with a deadline.
-	reader := &FileLineReader{F: r}
-	r.SetReadDeadline(time.Now().Add(READY_TIMEOUT_MS * time.Millisecond))
-	line, lerr := reader.ReadLine()
-	if lerr != nil {
-		return false, "harness did not print READY: " + lerr.Error()
+	// Read the READY line with a deadline. The read runs in a goroutine:
+	// anonymous pipes on Windows do not support read deadlines; a timeout
+	// kills the harness (deferred), which ends the read.
+	type readyLine struct {
+		line string
+		err  error
+	}
+	ready := make(chan readyLine, 1)
+	go func() {
+		reader := &FileLineReader{F: r}
+		line, lerr := reader.ReadLine()
+		ready <- readyLine{line, lerr}
+	}()
+	var line string
+	select {
+	case got := <-ready:
+		if got.err != nil {
+			return false, "harness did not print READY: " + got.err.Error()
+		}
+		line = strings.TrimRight(got.line, "\r")
+	case <-time.After(READY_TIMEOUT_MS * time.Millisecond):
+		return false, "harness did not print READY within " + fmt.Sprint(READY_TIMEOUT_MS) + " ms"
 	}
 	if !strings.HasPrefix(line, "READY ") {
 		return false, "harness did not print READY: " + line
@@ -1176,6 +1192,9 @@ func findBinary() string {
 	env := os.Getenv("NANOSB_CONFORMANCE_BIN")
 	if env != "" {
 		return env
+	}
+	if runtime.GOOS == "windows" {
+		return `target\debug\nanosb-conformance.exe`
 	}
 	return "target/debug/nanosb-conformance"
 }

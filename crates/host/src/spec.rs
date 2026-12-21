@@ -112,6 +112,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             Some("none") => NetworkScope::None,
             Some("group") => NetworkScope::Group,
             Some("public") => NetworkScope::Public,
+            Some("private") => NetworkScope::Private,
             Some("any") | None => NetworkScope::Any,
             Some(other) => anyhow::bail!("unknown network scope '{other}'"),
         },
@@ -260,6 +261,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             fstype: rootfs.fstype.clone(),
             format: rootfs.format.clone(),
             read_only: rootfs.read_only,
+            overlay: false,
         });
     }
     config.patches = spec.patches.iter().map(rootfs_patch_to_config).collect();
@@ -407,6 +409,28 @@ mod tests {
             nanosb_monitor::MIN_MAX_SIZE_BYTES,
             runtime_config::MONITOR_MIN_MAX_SIZE_BYTES
         );
+    }
+
+    #[test]
+    fn spec_to_config_maps_every_network_scope() {
+        for (name, want) in [
+            ("none", NetworkScope::None),
+            ("group", NetworkScope::Group),
+            ("public", NetworkScope::Public),
+            ("private", NetworkScope::Private),
+            ("any", NetworkScope::Any),
+        ] {
+            let cfg = spec_to_config(&spec(&format!(
+                r#"{{"name":"t","image":"alpine","network":{{"enabled":true,"scope":"{name}"}}}}"#
+            )))
+            .unwrap();
+            assert_eq!(cfg.network.scope, want, "{name}");
+        }
+        let err = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","network":{"enabled":true,"scope":"lan"}}"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("unknown network scope"), "{err}");
     }
 
     #[test]

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Guest IP address assigned by gvproxy DHCP.
-pub const GUEST_IP: &str = "192.168.127.2";
+pub const GUEST_IP: &str = super::DEFAULT_GUEST_IP;
 
 /// Build the JSON body for a gvproxy `/services/forwarder/expose` request.
 fn forward_body(host_port: u16, remote_host: &str, guest_port: u16, protocol: &str) -> String {
@@ -333,11 +333,9 @@ impl GvproxyManager {
         }
 
         // NANOSB_HOME/bin is authoritative, then ~/.nanosandbox/bin (user-local install)
-        if let Ok(base) = std::env::var("NANOSB_HOME") {
-            let nanosb_path = PathBuf::from(&base).join("bin/gvproxy");
-            if nanosb_path.exists() {
-                return Some(nanosb_path);
-            }
+        let nanosb_path = nanosb_platform::sys::nanosb_home().join("bin/gvproxy");
+        if nanosb_path.exists() {
+            return Some(nanosb_path);
         }
         if let Ok(home) = std::env::var("HOME") {
             let nanosandbox_path = PathBuf::from(&home).join(".nanosandbox/bin/gvproxy");

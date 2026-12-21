@@ -18,6 +18,10 @@ members = [
     "crates/monitor",
     # Export of the activity log: OCSF mapping, cloud storage archive.
     "crates/monitor-export",
+    # OS-specific code behind one seam (local IPC, ...).
+    "crates/platform",
+    # ext4 disk images built in user space (disk mode).
+    "crates/ext4",
     # Language SDKs.
     "sdk/rust",
 ]
@@ -81,6 +85,7 @@ nanosb-monitor = { path = "crates/monitor" }
 nanosb-monitor-export = { path = "crates/monitor-export", optional = true }
 # OTLP push for `nanosb monitor otlp` (gated with monitor-export).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+nanosb-platform = { path = "crates/platform" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

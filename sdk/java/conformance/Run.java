@@ -9,6 +9,10 @@
 //     NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance \
 //         java -cp sdk/java/target/classes sdk/java/conformance/Run.java
 //
+// On Windows the harness defaults to target\debug\nanosb-conformance.exe and
+// serves named pipes; the driver dials them through the SDK (Connection), so
+// the pipe dial and the server identity check are exercised too.
+//
 // allow: SIZE_OK — single-purpose driver mirroring the Go reference
 // (sdk/go/conformance/run.go); the assert evaluator is a data-table of
 // per-key checks, not reusable library code.
@@ -947,7 +951,10 @@ public class Run {
         if (env != null && !env.isEmpty()) {
             return env;
         }
-        return "target/debug/nanosb-conformance";
+        // On Windows the harness is an .exe and serves named pipes; the SDK
+        // dials them (Connection -> WindowsPipe) like every other endpoint.
+        boolean windows = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).startsWith("windows");
+        return windows ? "target\\debug\\nanosb-conformance.exe" : "target/debug/nanosb-conformance";
     }
 
     public static void main(String[] args) throws Exception {

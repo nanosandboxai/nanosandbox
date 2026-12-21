@@ -12,37 +12,70 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`,
-/// then `~/.nanosandbox/guest-bin`.
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<nanosb home>/guest-bin`
+/// (see [`nanosb_platform::sys::nanosb_home`]).
 pub fn guest_bin_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("NANOSB_GUEST_BIN_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir).join("guest-bin");
+    nanosb_platform::sys::nanosb_home().join("guest-bin")
+}
+
+/// Where the exec agent is looked for, in order.
+///
+/// Unix: `<guest bin dir>/exec-agent` only. Windows adds the directory of the
+/// running executable (and of its resolved target, for a winget command
+/// alias): the Windows release zip ships the x86_64 musl agent as
+/// `bin\exec-agent` next to `nanosb.exe`, `krun.dll` and `krun-init`, and the
+/// installer copies `bin\` as is, so a normal install needs no `guest-bin`.
+pub fn exec_agent_candidates() -> Vec<PathBuf> {
+    #[allow(unused_mut)]
+    let mut c = vec![guest_bin_dir().join("exec-agent")];
+    #[cfg(windows)]
+    if let Ok(exe) = std::env::current_exe() {
+        let resolved = std::fs::canonicalize(&exe).ok();
+        for e in std::iter::once(exe).chain(resolved) {
+            if let Some(dir) = e.parent() {
+                let p = dir.join("exec-agent");
+                if !c.contains(&p) {
+                    c.push(p);
+                }
+            }
+        }
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("guest-bin")
+    c
 }
 
 /// Path to the guest exec-agent binary for the host architecture, if staged.
 pub fn exec_agent_path() -> Option<PathBuf> {
-    let p = guest_bin_dir().join("exec-agent");
-    p.exists().then_some(p)
+    exec_agent_candidates().into_iter().find(|p| p.exists())
 }
+
+/// How to build the agent, for the "not found" error.
+#[cfg(not(windows))]
+const AGENT_BUILD_HINT: &str = "cd guest/crates/exec-agent && \
+     RUSTFLAGS=\"-C linker=rust-lld\" cargo build \
+     --target aarch64-unknown-linux-musl --release";
+#[cfg(windows)]
+const AGENT_BUILD_HINT: &str = "cd guest/crates/exec-agent && \
+     RUSTFLAGS=\"-C linker=rust-lld\" cargo build \
+     --target x86_64-unknown-linux-musl --release \
+     (or reinstall: the release zip ships it as bin\\exec-agent)";
 
 /// Stage the exec agent into `dest` for injection into the guest.
 ///
 /// Returns the guest-visible path to run as PID 1.
 pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
     let src = exec_agent_path().ok_or_else(|| {
+        let looked: Vec<String> = exec_agent_candidates()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect();
         anyhow::anyhow!(
-            "exec agent not found at {}; build it with:\n  \
-             cd guest/crates/exec-agent && \
-             RUSTFLAGS=\"-C linker=rust-lld\" cargo build \
-             --target aarch64-unknown-linux-musl --release\n  \
+            "exec agent not found (looked in {}); build it with:\n  {}\n  \
              then copy it to {}",
-            guest_bin_dir().join("exec-agent").display(),
+            looked.join(", "),
+            AGENT_BUILD_HINT,
             guest_bin_dir().display()
         )
     })?;
@@ -72,11 +105,7 @@ fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
         let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
         let staged = (|| -> std::io::Result<()> {
             std::fs::write(&tmp, &body)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-            }
+            nanosb_platform::sys::set_executable(&tmp)?;
             std::fs::rename(&tmp, target)
         })();
         if let Err(e) = staged {
@@ -86,11 +115,7 @@ fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
         }
     }
     // Unchanged content may still have lost its exec bit; restore it.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))?;
-    }
+    nanosb_platform::sys::set_executable(target)?;
     Ok(())
 }
 
@@ -451,27 +476,10 @@ fn docker_enabled(config: &runtime_config::SandboxConfig) -> bool {
     config.docker.as_ref().is_some_and(|d| d.enabled)
 }
 
-/// Free bytes available to unprivileged users on the filesystem holding `dir`.
-#[cfg(unix)]
-fn free_space_bytes(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c_dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c_dir.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    Some((st.f_bavail as u64).saturating_mul(st.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn free_space_bytes(_dir: &Path) -> Option<u64> {
-    None
-}
-
 /// The data disk is sparse, so oversubscription is allowed; warn (never fail)
 /// when the host filesystem has less free space than the disk's apparent size.
 fn warn_if_low_free_space(dir: &Path, data_size_bytes: u64) {
-    if let Some(free) = free_space_bytes(dir) {
+    if let Some(free) = nanosb_platform::sys::disk_free_bytes(dir) {
         if free < data_size_bytes {
             eprintln!(
                 "warning: docker data disk is {} bytes but only {} bytes are free on {}; \
@@ -527,7 +535,10 @@ pub fn create_docker_data_image(
     let image = sandbox_dir.join("docker-data.img");
     warn_if_low_free_space(sandbox_dir, size);
     if !image.exists() {
-        std::fs::File::create(&image)?.set_len(size)?;
+        // Sparse on every host: NTFS allocates an extended file otherwise.
+        let file = std::fs::File::create(&image)?;
+        nanosb_platform::sys::set_sparse(&file)?;
+        file.set_len(size)?;
     } else {
         let len = std::fs::metadata(&image)?.len();
         if len < size {
@@ -638,6 +649,23 @@ mod tests {
     /// `prepare_supervisor_spawn` reads process-global env vars, so the tests
     /// that exercise it must not run concurrently.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn exec_agent_is_looked_for_in_guest_bin_first() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", "gb");
+        let c = exec_agent_candidates();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        assert_eq!(c[0], Path::new("gb").join("exec-agent"));
+        #[cfg(unix)]
+        assert_eq!(c.len(), 1);
+        // Windows: then next to the executable (the release zip's bin\).
+        #[cfg(windows)]
+        {
+            let exe = std::env::current_exe().unwrap();
+            assert!(c.contains(&exe.parent().unwrap().join("exec-agent")));
+        }
+    }
 
     #[test]
     fn prepare_spawn_stages_exec_agent_and_wires_vsock() {
@@ -1256,6 +1284,7 @@ mod tests {
         teardown_env(&tmp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reject_symlink_parents_rejects_symlinked_target() {
         let dir =

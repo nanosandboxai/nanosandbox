@@ -4,12 +4,15 @@
 #
 # Lets a Ruby SDK user manage real sandboxes without starting the helper by
 # hand. The helper (`nanosb-runtime serve`) owns the microVM lifecycle; SDK
-# calls are protocol messages over its Unix socket.
+# calls are protocol messages over its Unix socket (a named pipe on Windows).
 #
 # If the helper is not installed, `ManagedRuntime` provisions it: it runs the
-# shared `ensure-runtime.sh` provisioner, which downloads the per-platform
-# runtime bundle (nanosb-runtime + libkrunfw + gvproxy + exec-agent) from the
-# release, verifies it, and installs it under `$NANOSB_HOME`.
+# shared provisioner (`ensure-runtime.sh` with bash on macOS/Linux,
+# `ensure-runtime.ps1` with Windows PowerShell on Windows), which downloads the
+# per-platform runtime bundle (nanosb-runtime + libkrunfw + gvproxy +
+# exec-agent; on Windows also krun.dll + krun-init) from the release, verifies
+# it, and installs it under `$NANOSB_HOME` (default `~/.nanosandbox`, on
+# Windows `%USERPROFILE%\.nanosandbox`).
 #
 # Provisioning is configured by env. `NANOSB_VERSION` selects the runtime
 # version to download; when the user has not set it, the SDK pins it to its own
@@ -22,10 +25,14 @@
 #     box = client.create("image" => "library/alpine:latest", "name" => "demo")
 #     puts box.exec("echo", ["hi"])["stdout"]
 #   end
+#
+# OS decisions take a `windows:` keyword (default: the running OS) so the
+# Windows branch is unit-tested on every OS.
 
 require "tmpdir"
 require "tempfile"
 require "fileutils"
+require_relative "../nanosandbox"
 
 module Nanosandbox
   # Embedded provisioner — shipped with the SDK so auto-provisioning works from
@@ -123,69 +130,231 @@ module Nanosandbox
     exit 0
   BASH
 
-  # Locate the nanosb-runtime helper, in order of preference.
-  def self.find_runtime_bin
-    env = ENV["NANOSB_RUNTIME_BIN"]
-    return env if env && File.exist?(env)
+  # Embedded Windows provisioner, written to a temp .ps1 when no script is
+  # found on Windows. Kept in sync with scripts/sdk/ensure-runtime.ps1
+  # (test/test_runtime.rb checks both embedded copies).
+  EMBEDDED_PROVISIONER_PS1 = <<~'PS1'
+    # ensure-runtime.ps1 - provision the nanosandbox runtime on Windows.
+    #
+    # The Windows counterpart of ensure-runtime.sh. Ensures the runtime
+    # (nanosb-runtime.exe helper + krun.dll + libkrunfw.dll + krun-init +
+    # gvproxy.exe + exec-agent, all in bin\) is present under $NANOSB_HOME,
+    # downloading and verifying nanosandbox-runtime-windows-amd64.zip from the
+    # release if necessary. Idempotent: exits 0 silently when the helper exists.
+    # Invoked by each SDK's ManagedRuntime on Windows when the helper is not found:
+    #
+    #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ensure-runtime.ps1
+    #
+    # Config (env):
+    #   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
+    #   NANOSB_VERSION           runtime version to install (required to download)
+    #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
+    #   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+    #   NANOSB_OFFLINE=1         never download (fail if missing)
+    #
+    # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
 
-    home = ENV["NANOSB_HOME"] || File.join(Dir.home, ".nanosandbox")
-    candidate = File.join(home, "bin", "nanosb-runtime")
+    function Fail([string]$msg) {
+      [Console]::Error.WriteLine("ensure-runtime: $msg")
+      exit 1
+    }
+
+    $home_ = $env:NANOSB_HOME
+    if ([string]::IsNullOrEmpty($home_)) {
+      $profileDir = $env:USERPROFILE
+      if ([string]::IsNullOrEmpty($profileDir)) { $profileDir = [IO.Path]::GetTempPath() }
+      $home_ = Join-Path $profileDir '.nanosandbox'
+    }
+    $binDir = Join-Path $home_ 'bin'
+    $bin = Join-Path $binDir 'nanosb-runtime.exe'
+
+    # Already installed -> done.
+    if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+
+    $ver = $env:NANOSB_VERSION
+    if ([string]::IsNullOrEmpty($ver)) {
+      Fail "runtime missing at $bin and NANOSB_VERSION is not set"
+    }
+    if ($env:NANOSB_OFFLINE -eq '1') {
+      Fail 'runtime missing and NANOSB_OFFLINE=1'
+    }
+
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if ([string]::IsNullOrEmpty($arch)) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    if ($arch -ne 'AMD64') { Fail "unsupported architecture $arch (windows-amd64 only)" }
+
+    $base = $env:NANOSB_RUNTIME_URL
+    if ([string]::IsNullOrEmpty($base)) { $base = 'https://github.com/nanosandboxai/nanosandbox/releases/download' }
+    $asset = 'nanosandbox-runtime-windows-amd64.zip'
+    $url = "$($base.TrimEnd('/'))/v$ver/$asset"
+
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+      $zip = Join-Path $tmp $asset
+      [Console]::Error.WriteLine("ensure-runtime: downloading $url")
+      try {
+        # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+      } catch {
+        Fail "download failed: $($_.Exception.Message)"
+      }
+
+      if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
+        $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+        if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
+          Fail "sha256 mismatch (got $got)"
+        }
+      }
+
+      New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+      # A stale Docker-netfilter marker would keep bridge networking advertised for
+      # firmware without the overlay; the bundle carries a fresh one when it applies.
+      Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
+      Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+    } finally {
+      Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
+    [Console]::Error.WriteLine("ensure-runtime: installed $ver into $home_")
+    exit 0
+  PS1
+
+  def self.windows_flag(windows)
+    windows.nil? ? windows? : windows
+  end
+
+  # File name of the helper: `nanosb-runtime.exe` on Windows.
+  def self.runtime_bin_name(windows: nil)
+    windows_flag(windows) ? "nanosb-runtime.exe" : "nanosb-runtime"
+  end
+
+  # `$NANOSB_HOME`, defaulting to `~/.nanosandbox` (on Windows
+  # `%USERPROFILE%\.nanosandbox`).
+  def self.nanosb_home(windows: nil, env: ENV)
+    home = env["NANOSB_HOME"]
+    return home if home && !home.empty?
+
+    if windows_flag(windows)
+      profile = env["USERPROFILE"]
+      profile = Dir.home if profile.nil? || profile.empty?
+      return File.join(profile, ".nanosandbox")
+    end
+    File.join(Dir.home, ".nanosandbox")
+  end
+
+  # First `name` on PATH (`;`-separated on Windows), or nil.
+  def self.which(name, windows: nil, env: ENV)
+    sep = windows_flag(windows) ? ";" : ":"
+    (env["PATH"] || "").split(sep).each do |dir|
+      next if dir.empty?
+
+      dir = dir.delete('"') if windows_flag(windows)
+      cand = File.join(dir, name)
+      # A Windows host has no execute bit, whatever lookup rules are asked for.
+      return cand if File.file?(cand) && (windows_flag(windows) || Gem.win_platform? || File.executable?(cand))
+    end
+    nil
+  end
+
+  # Locate the nanosb-runtime helper, in order of preference:
+  # `NANOSB_RUNTIME_BIN` -> `$NANOSB_HOME/bin` -> `PATH` -> the repo
+  # `target/debug` (`nanosb-runtime.exe` on Windows).
+  def self.find_runtime_bin(windows: nil, env: ENV)
+    name = runtime_bin_name(windows: windows)
+    explicit = env["NANOSB_RUNTIME_BIN"]
+    return explicit if explicit && !explicit.empty? && File.exist?(explicit)
+
+    candidate = File.join(nanosb_home(windows: windows, env: env), "bin", name)
     return candidate if File.exist?(candidate)
 
-    which = `which nanosb-runtime 2>/dev/null`.strip
-    return which unless which.empty?
+    found = which(name, windows: windows, env: env)
+    return found if found
 
     repo = File.expand_path("../../../..", __dir__) # lib/nanosandbox/runtime.rb -> repo root
-    dev = File.join(repo, "target", "debug", "nanosb-runtime")
+    dev = File.join(repo, "target", "debug", name)
     return dev if File.exist?(dev)
 
     nil
   end
 
-  # Locate the ensure-runtime.sh provisioner, in order of preference.
-  def self.find_provisioner
-    env = ENV["NANOSB_PROVISIONER"]
-    return env if env && File.exist?(env)
+  # `ensure-runtime.ps1` on Windows, else `ensure-runtime.sh`.
+  def self.provisioner_file(windows: nil)
+    windows_flag(windows) ? "ensure-runtime.ps1" : "ensure-runtime.sh"
+  end
 
+  def self.embedded_provisioner(windows: nil)
+    windows_flag(windows) ? EMBEDDED_PROVISIONER_PS1 : EMBEDDED_PROVISIONER
+  end
+
+  # Locate the provisioner script, in order of preference:
+  # `NANOSB_PROVISIONER` -> the repo `scripts/sdk/` -> next to this file.
+  def self.find_provisioner(windows: nil, env: ENV)
+    explicit = env["NANOSB_PROVISIONER"]
+    return explicit if explicit && !explicit.empty? && File.exist?(explicit)
+
+    script = provisioner_file(windows: windows)
     here = File.expand_path(__dir__)
     parent = here
     while parent != File.dirname(parent)
-      cand = File.join(parent, "scripts", "sdk", "ensure-runtime.sh")
+      cand = File.join(parent, "scripts", "sdk", script)
       return cand if File.exist?(cand)
 
       parent = File.dirname(parent)
     end
 
-    side = File.join(here, "ensure-runtime.sh")
+    side = File.join(here, script)
     return side if File.exist?(side)
 
     nil
+  end
+
+  # `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`.
+  def self.windows_powershell(env: ENV)
+    root = env["SystemRoot"] || env["SYSTEMROOT"]
+    root = "C:\\Windows" if root.nil? || root.empty?
+    root.sub(%r{[\\/]+\z}, "") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+  end
+
+  # The command line that runs the provisioner `script`.
+  def self.provisioner_command(script, windows: nil, env: ENV)
+    if windows_flag(windows)
+      [windows_powershell(env: env), "-NoProfile", "-NonInteractive",
+       "-ExecutionPolicy", "Bypass", "-File", script]
+    else
+      ["bash", script]
+    end
   end
 
   # Environment for the provisioner child process: the caller's environment with
   # NANOSB_VERSION pinned to the SDK's own version when the user has not provided
   # one, so `gem install nanosandbox-sdk -v 0.3.0` provisions the matching
   # runtime v0.3.0. A user-provided NANOSB_VERSION is never overridden.
-  def self.provisioner_env
-    env = {}
-    if ENV["NANOSB_VERSION"].nil? || ENV["NANOSB_VERSION"].empty?
-      env["NANOSB_VERSION"] = Nanosandbox::VERSION
-    end
-    env
+  def self.provisioner_env(env: ENV)
+    out = {}
+    out["NANOSB_VERSION"] = Nanosandbox::VERSION if env["NANOSB_VERSION"].nil? || env["NANOSB_VERSION"].empty?
+    out
   end
 
-  def self.run_provisioner
-    script = find_provisioner
+  def self.run_provisioner(windows: nil)
+    script = find_provisioner(windows: windows)
     if script
-      system(provisioner_env, "bash", script)
+      system(provisioner_env, *provisioner_command(script, windows: windows))
       raise "nanosb-runtime provisioner failed (#{script})" unless $?.success?
+
       return
     end
 
-    Tempfile.create(["nanosandbox-ensure-", ".sh"]) do |f|
-      f.write(EMBEDDED_PROVISIONER)
-      f.flush
-      system(provisioner_env, "bash", f.path)
+    # No script on disk (installed gem): run the embedded copy from a private
+    # temp dir (closed before the interpreter opens it, which Windows needs).
+    Dir.mktmpdir("nanosandbox-ensure-") do |dir|
+      path = File.join(dir, provisioner_file(windows: windows))
+      File.open(path, "wb") { |f| f.write(embedded_provisioner(windows: windows)) }
+      system(provisioner_env, *provisioner_command(path, windows: windows))
       raise "nanosb-runtime provisioner failed" unless $?.success?
     end
   end
@@ -199,7 +368,19 @@ module Nanosandbox
     find_runtime_bin
   end
 
-  # A running nanosb-runtime helper on a private socket.
+  # The endpoint the managed helper serves in `dir`: `<dir>/helper.sock`
+  # (`<dir>\helper.sock` on Windows, a named pipe plus its endpoint file).
+  def self.helper_endpoint(dir, windows: nil)
+    path = File.join(dir, "helper.sock")
+    windows_flag(windows) ? path.tr("/", "\\") : path
+  end
+
+  # Signal that stops the helper: TERM, or KILL (TerminateProcess) on Windows.
+  def self.stop_signal(windows: nil)
+    windows_flag(windows) ? "KILL" : "TERM"
+  end
+
+  # A running nanosb-runtime helper on a private endpoint.
   class ManagedRuntime
     attr_reader :dir, :socket, :pid
 
@@ -210,37 +391,46 @@ module Nanosandbox
               "NANOSB_RUNTIME_BIN, or NANOSB_VERSION to allow auto-download"
       end
 
+      @exited = false
+      @closed = false
       @dir = Dir.mktmpdir("nanosb-e2e-")
-      @socket = File.join(@dir, "helper.sock")
+      @socket = Nanosandbox.helper_endpoint(@dir)
       @pid = spawn(@binary, "serve", "--socket", @socket, out: File::NULL, err: File::NULL)
       deadline = Time.now + wait_secs
       until File.exist?(@socket)
-        raise "timed out waiting for the helper socket" if Time.now > deadline
-        raise "nanosb-runtime exited before opening its socket" unless alive?
+        if Time.now > deadline
+          close
+          raise "timed out waiting for the helper endpoint #{@socket}"
+        end
+        unless alive?
+          close
+          raise "nanosb-runtime exited before opening its endpoint"
+        end
 
         sleep 0.05
       end
     end
 
+    # Whether the helper process is still running (reaps it once exited).
     def alive?
-      Process.kill(0, @pid)
+      return false if @exited
+
+      if Process.waitpid(@pid, Process::WNOHANG)
+        @exited = true
+        return false
+      end
       true
-    rescue Errno::ESRCH, Errno::EPERM
+    rescue SystemCallError
+      @exited = true
       false
     end
 
     def close
-      begin
-        Process.kill("TERM", @pid)
-        Process.wait(@pid)
-      rescue StandardError
-        begin
-          Process.kill("KILL", @pid)
-        rescue StandardError
-          nil
-        end
-      end
-      FileUtils.remove_entry(@dir) if @dir && File.directory?(@dir)
+      return if @closed
+
+      @closed = true
+      stop_process
+      remove_dir
     end
 
     def self.open(**kwargs)
@@ -252,6 +442,44 @@ module Nanosandbox
       ensure
         rt.close
       end
+    end
+
+    private
+
+    def stop_process
+      return unless alive?
+
+      begin
+        Process.kill(Nanosandbox.stop_signal, @pid)
+      rescue SystemCallError
+        nil
+      end
+      deadline = Time.now + 5
+      sleep 0.05 while alive? && Time.now < deadline
+      return unless alive?
+
+      begin
+        Process.kill("KILL", @pid)
+        Process.wait(@pid)
+      rescue SystemCallError
+        nil
+      end
+      @exited = true
+    end
+
+    # Windows may hold the directory for a moment after the process exits.
+    def remove_dir
+      return unless @dir && File.directory?(@dir)
+
+      20.times do
+        begin
+          FileUtils.remove_entry(@dir)
+          return
+        rescue SystemCallError
+          sleep 0.1
+        end
+      end
+      FileUtils.remove_entry(@dir, true)
     end
   end
 end

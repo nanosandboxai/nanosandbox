@@ -1,8 +1,9 @@
 # nanosandbox — Kotlin SDK
 
 A **Kotlin** protocol client for the nanosandbox helper (`nanosb-protocol`
-v1.0.0). It is a Kotlin facade over the Java SDK (`sdk/java`): the Java SDK
-speaks NDJSON over a Unix stream socket using only the JDK, and the Kotlin
+1.0.0 / 1.1.0). It is a Kotlin facade over the Java SDK (`sdk/java`): the Java
+SDK speaks NDJSON over a Unix stream socket (a named pipe on Windows) using
+only the JDK, and the Kotlin
 facade (`nanosandbox.kt`) re-exposes its surface with Kotlin-idiomatic naming
 and nullable parameters. The conformance driver mirrors
 `sdk/java/conformance/Run.java` and the driver contract in
@@ -37,8 +38,11 @@ sdk/kotlin/
 │   └── KotlinSandbox.kt              # Kotlin facade: sandbox handle (lifecycle/exec/fs/obs)
 ├── src/test/nanosandbox/
 │   └── SmokeTest.kt                  # smoke test: KtJson round-trip + facade vs a fake NDJSON helper
-└── conformance/
-    └── Run.kt                        # conformance driver (runs all 40 scenarios)
+├── conformance/
+│   └── Run.kt                        # conformance driver (runs all 40 scenarios)
+└── examples/
+    ├── Quickstart.kt                 # runnable example (gradlew exampleQuickstart)
+    └── Docker.kt                     # runnable Docker example (gradlew exampleDocker)
 ```
 
 ### Why `KtJson.java`?
@@ -151,6 +155,90 @@ Every call dials a fresh connection and re-negotiates the `hello` handshake
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+## Examples
+
+Two runnable programs in `examples/`, compiled in their own `examples` source
+set (not part of the published jar) and run by Gradle tasks:
+
+- `examples/Quickstart.kt` (`exampleQuickstart`) — create an Alpine sandbox,
+  exec, write/read a file, read the last 5 log lines, stop, remove.
+- `examples/Docker.kt` (`exampleDocker`) — create a sandbox with
+  `docker: {enabled: true}`, wait for `dockerd` (`docker info`, every 3 s, up
+  to 180 s), run `docker run --rm --network host hello-world`, stop, remove.
+
+The endpoint is passed with Gradle's `--args` (use an absolute path: the task
+runs in `sdk/kotlin`) or `NANOSB_SOCKET`. A failing example makes the Gradle
+task fail (`finished with non-zero exit value 1`).
+
+macOS / Linux:
+
+```sh
+sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleQuickstart          # managed helper
+sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleQuickstart --args="/path/to/helper.sock"
+NANOSB_SOCKET=/path/to/helper.sock sdk/kotlin/gradlew -p sdk/kotlin --no-daemon -q exampleDocker
+```
+
+Windows (PowerShell):
+
+```powershell
+sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleQuickstart
+sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleQuickstart --args="C:\path\to\helper.sock"
+$env:NANOSB_SOCKET = "C:\path\to\helper.sock"; sdk\kotlin\gradlew.bat -p sdk\kotlin --no-daemon -q exampleDocker
+```
+
+Environment:
+
+| Variable | Meaning |
+|---|---|
+| `NANOSB_SOCKET` | helper endpoint to connect to when no argument is given |
+| `NANOSB_EXAMPLE_IMAGE` | quickstart image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | docker image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, `NANOSB_OFFLINE` | `ManagedRuntime` lookup/provisioning (see below) |
+
+With an endpoint (argument or `NANOSB_SOCKET`) the example connects to that
+helper (`mode: connect <path>`); otherwise it starts its own helper with
+`ManagedRuntime` (`mode: managed <path>`) and stops it at the end. On Windows
+the endpoint is the helper's endpoint *path* (for example
+`C:\Users\me\AppData\Local\Temp\nanosb-...\helper.sock`), which names its
+named pipe. Exit code: `0` on success (last line `OK`), `1` on any failure
+(the error is printed to stderr; the sandbox is removed and a managed helper
+stopped in every case), `2` when `docker` finds no `docker` capability.
+
+Expected quickstart output (managed mode; capabilities shortened):
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-kotlin-4242 (running)
+exec exit=0
+  | hello from kotlin SDK
+  | Linux x86_64
+fs read: written by the kotlin SDK
+logs: 0 lines
+stopped
+removed
+OK
+```
+
+Expected docker output:
+
+```
+mode: managed /tmp/nanosb-e2e-123/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,...,docker
+created example-docker-kotlin-4242 (running)
+dockerd ready after 12 s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `nanosandbox.ManagedRuntime` (from the Java SDK) locates and starts the real
@@ -183,6 +271,24 @@ from the environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
 
+## Windows
+
+The facade runs on Windows 11 x64 unchanged: it reuses the Java SDK's
+transport, so an endpoint path names the named pipe `\\.\pipe\nanosb-<h>`
+(`docs/protocol/protocol.md` §2.1, `nanosandbox.WindowsPipe.pipeName`), dialled
+with `AsynchronousFileChannel` after the server is verified to run as the
+current Windows user. That check runs once per pipe per process through the
+embedded `pipe-identity.ps1` (one Windows PowerShell process, started on first
+use) and stays valid while a pin connection is open; a foreign or unverifiable
+server fails closed with `java.nio.file.AccessDeniedException`. A missing
+endpoint fails with `java.net.SocketException`, as on macOS/Linux.
+`ManagedRuntime` looks for `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` →
+`%NANOSB_HOME%\bin`, default `%USERPROFILE%\.nanosandbox` → `PATH` → the repo
+`target\debug`) and provisions it with `ensure-runtime.ps1` when missing. The
+jar carries both scripts (`nanosandbox/pipe-identity.ps1`,
+`nanosandbox/ensure-runtime.ps1`). `KotlinClient.protocolVersion()` reports
+the negotiated protocol (`1.0.0` or `1.1.0`).
+
 ## Building
 
 The canonical build is Gradle (wrapper committed):
@@ -205,7 +311,14 @@ shared example in [`../README.md`](../README.md).
 ## Testing
 
 Smoke test — exercises the `KtJson` shim and the facade against an in-process
-fake NDJSON helper on a temp Unix socket:
+fake NDJSON helper on a temp Unix socket and against the same script served by
+the `nanosb-conformance` harness (`NANOSB_CONFORMANCE_BIN`, default
+`target/debug/nanosb-conformance`). On Windows, where Java cannot serve a
+named pipe, the harness (`target\debug\nanosb-conformance.exe`) is required
+and serves the fake helper over a pipe. With `NANOSB_HELPER_SOCKET` set it also
+checks a running helper (hello, `lifecycle`, `list`; protocol `1.1.0` unless
+`NANOSB_HELPER_PROTOCOL` says otherwise) and prints first- vs second-connect
+latency:
 
 ```bash
 ./gradlew -p sdk/kotlin smokeTest

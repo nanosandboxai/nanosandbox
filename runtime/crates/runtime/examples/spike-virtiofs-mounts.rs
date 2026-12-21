@@ -46,7 +46,7 @@ async fn async_main() {
 
     println!("=== Spike (b): Extra virtiofs mount visibility ===");
     println!("Image: {}", image);
-    println!("");
+    println!();
 
     let workspace_dir =
         std::env::temp_dir().join(format!("nanosb-spike-workspace-{}", std::process::id()));
@@ -64,7 +64,7 @@ async fn async_main() {
 
     println!("Host workspace dir: {}", workspace_dir.display());
     println!("Host config dir: {}", config_dir.display());
-    println!("");
+    println!();
 
     let (input_rx, _input_tx) = std::os::unix::net::UnixStream::pair().unwrap();
     let (output_rx, output_tx) = std::os::unix::net::UnixStream::pair().unwrap();

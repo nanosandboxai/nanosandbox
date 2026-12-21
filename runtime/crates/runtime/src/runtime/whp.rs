@@ -1,0 +1,1457 @@
+//! Windows VM driver: native WHP microVMs through libkrun (WIN-38).
+//!
+//! Each sandbox VM runs in its own boot subprocess (`nanosb-win-vmm`): this
+//! executable re-launched with `--spec <run dir>\vm-spec.json`, inside a
+//! kill-on-close job. The guest boots from three ext4 disks:
+//!
+//! | disk       | file                          | contents                                  |
+//! |------------|-------------------------------|-------------------------------------------|
+//! | `/dev/vda` | `<bundle>\boot.ext4` (rw)     | the exec agent and mount points; rebuilt every boot |
+//! | `/dev/vdb` | `<home>\ext4\<digest>.ext4` (ro) | the OCI image (WIN-29), shared         |
+//! | `/dev/vdc` | `<disk_dir>\rw.ext4` (rw)     | the sandbox's writes (WIN-30); its size is the disk quota (WIN-31) |
+//!
+//! The guest init mounts `vda` as `/` and runs `exec-agent boot`, which
+//! stacks `vdc` over `vdb` with overlayfs, switches into it, serves the exec
+//! channel on the vsock port and execs the workload. The writable disk lives
+//! as long as the sandbox: `disk_dir` is the supervisor's sandbox dir, so
+//! restarts and supervisor restarts keep it and snapshots copy it;
+//! `fresh_rootfs` recreates it on every boot.
+
+use crate::config::{
+    ConsoleSpec, ExtraMount, Mount, MountType, RootfsSource, SandboxConfig, WorkspaceMode,
+};
+use crate::disk_image;
+use crate::error::{Error, Result};
+use nanosb_win_net::{Gvproxy, GvproxyConfig, Protocol};
+use nanosb_win_vmm::{
+    ConsoleMode, Disk, DiskFormat, NetLink, Share, VmCommand, VmHandle, VmSpec, VsockBridge,
+};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tracing::{debug, info, warn};
+use workspace::{Workspace, WS_GUEST_DIR, WS_TAG};
+
+mod workspace;
+
+#[cfg(test)]
+use super::disk_boot::GUEST_AGENT;
+/// Grace period for a graceful stop before the VM is killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+/// The exec agent's file name in a staged agent dir or the guest-bin dir.
+const AGENT_FILE: &str = "exec-agent";
+
+/// Per-sandbox state.
+struct WhpSandbox {
+    config: SandboxConfig,
+    /// The sandbox's private dir (`<home>\bundles\<id>`).
+    bundle: PathBuf,
+    /// The read-only base image (`vdb`).
+    base: PathBuf,
+    vm: Option<Arc<Mutex<VmHandle>>>,
+    pid: Option<i32>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    gvproxy: Option<Gvproxy>,
+    /// The isolated workspace (WIN-43), when the project is cloned into
+    /// the guest.
+    workspace: Option<Arc<Workspace>>,
+    /// Stops the workspace's `auto_sync` watcher.
+    ws_stop: Arc<AtomicBool>,
+}
+
+/// The Windows driver.
+pub struct WhpRuntime {
+    sandboxes: Mutex<HashMap<String, WhpSandbox>>,
+    deps_dir: PathBuf,
+    boot_exe: PathBuf,
+}
+
+/// Directory of krun.dll, libkrunfw.dll, krun-init and gvproxy.exe:
+/// `NANOSB_DEPS_DIR`, else the directory of this executable (the installed
+/// layout keeps everything in `<NANOSB_HOME>\bin`).
+fn deps_dir(exe: &Path) -> PathBuf {
+    std::env::var_os("NANOSB_DEPS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default())
+}
+
+/// The support files directory of this process: [`deps_dir`] of the running
+/// executable. libkrunfw.dll is loaded from here, so the Docker netfilter
+/// marker (`runtime::firmware::NETFILTER_MARKER`) is looked up here too.
+pub fn support_dir() -> PathBuf {
+    deps_dir(&std::env::current_exe().unwrap_or_default())
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The network scope gvproxy enforces for the sandbox.
+fn gvproxy_scope(scope: crate::config::NetworkScope) -> nanosb_win_net::Scope {
+    use crate::config::NetworkScope as S;
+    match scope {
+        S::Any => nanosb_win_net::Scope::Any,
+        S::Public => nanosb_win_net::Scope::Public,
+        S::Private => nanosb_win_net::Scope::Private,
+        S::Group => nanosb_win_net::Scope::Group,
+        S::None => nanosb_win_net::Scope::None,
+    }
+}
+
+fn unsupported(what: &str) -> Error {
+    Error::InvalidConfig(format!("{what} is not supported on Windows yet"))
+}
+
+/// Docker-in-microVM (dockerd in the guest on its data disk, `exec-agent`
+/// bootstraps it): the checks the libkrun driver makes at create. Bridge mode
+/// needs the guest NIC (gvproxy, which every networked Windows sandbox has)
+/// and the libkrunfw build with the netfilter overlay (its marker beside
+/// libkrunfw.dll).
+fn check_docker(config: &SandboxConfig, netfilter: bool) -> Result<()> {
+    let Some(docker) = config.docker.as_ref().filter(|d| d.enabled) else {
+        return Ok(());
+    };
+    docker
+        .validate()
+        .map_err(|e| Error::InvalidConfig(e.to_string()))?;
+    if docker.network == crate::config::DockerNetwork::Bridge {
+        if !config.network.enabled {
+            return Err(Error::InvalidConfig(
+                "docker.network=bridge requires network.enabled=true: the bridge needs the \
+                 guest NIC. Enable networking or set docker.network=host."
+                    .into(),
+            ));
+        }
+        if !netfilter {
+            return Err(Error::InvalidConfig(format!(
+                "docker.network=bridge requires the netfilter-enabled libkrunfw (marker {} \
+                 not found next to libkrunfw.dll); reinstall the runtime deps or set \
+                 docker.network=host",
+                crate::firmware::NETFILTER_MARKER
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The guest env of the Docker config, as the libkrun driver sets it:
+/// `NANOSB_DOCKER` (registry credentials moved out of it, into
+/// `NANOSB_DOCKER_AUTH` and `DOCKER_CONFIG`) and, when enabled,
+/// `DOCKER_HOST`.
+fn docker_env(config: &SandboxConfig) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    let Some(docker) = config.docker.as_ref() else {
+        return env;
+    };
+    let mut docker = docker.clone();
+    docker.move_registry_auths_into_env(&mut env);
+    if let Ok(json) = serde_json::to_string(&docker) {
+        env.insert("NANOSB_DOCKER".into(), json);
+    }
+    if docker.enabled {
+        env.insert("DOCKER_HOST".into(), format!("unix://{}", docker.socket));
+    }
+    env
+}
+
+use super::disk_boot::BootPlan;
+
+/// Map the config's PID-1 command to a boot plan (see
+/// [`super::disk_boot::boot_plan`]).
+fn boot_plan(config: &SandboxConfig, agent_guest_path: Option<&str>) -> BootPlan {
+    let port = config.vsock_socket.as_ref().and(config.vsock_port);
+    super::disk_boot::boot_plan(
+        config.command.as_deref(),
+        &config.command_args,
+        agent_guest_path,
+        port,
+        config.user.as_deref(),
+        config.home.as_deref(),
+    )
+}
+
+/// The guest command line: the agent's boot mode over the three disks
+/// (`vda` boot, `vdb` base, `vdc` writable).
+fn guest_command(plan: &BootPlan, workdir: &str) -> Vec<String> {
+    super::disk_boot::guest_command(
+        plan,
+        workdir,
+        super::disk_boot::DiskRefs {
+            lower: "/dev/vdb",
+            rw: "/dev/vdc",
+        },
+        None,
+    )
+}
+
+/// Guest dir where the shares behind single-file mounts are mounted before
+/// the file is bind-mounted to its target.
+const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+/// Device letter of the first disk-image mount: `vda` boot, `vdb` base,
+/// `vdc` writable layer.
+const FIRST_MOUNT_DISK: u8 = b'd';
+
+/// What the VM needs for the sandbox's mounts: virtio-fs shares, extra
+/// virtio-blk disks, and the plan `exec-agent boot` applies in the guest
+/// (`NANOSB_MOUNTS`, the same schema the Unix driver writes).
+#[derive(Debug, Default)]
+struct MountLayout {
+    shares: Vec<Share>,
+    disks: Vec<Disk>,
+    plans: Vec<serde_json::Value>,
+}
+
+/// A host path as libkrun's virtio-fs and virtio-blk open it: absolute,
+/// resolved, without the `\\?\` prefix `canonicalize` adds to drive paths.
+fn host_path(p: &Path) -> Result<PathBuf> {
+    let c = std::fs::canonicalize(p).map_err(|e| {
+        Error::SandboxCreationFailed(format!(
+            "Mount path cannot be resolved: {}: {e}",
+            p.display()
+        ))
+    })?;
+    let s = c.to_string_lossy();
+    Ok(match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => c,
+    })
+}
+
+fn plan(
+    target: &str,
+    kind: &str,
+    tag: Option<&str>,
+    source: Option<&str>,
+    m: Option<&Mount>,
+    readonly: bool,
+) -> serde_json::Value {
+    let mut o = serde_json::json!({
+        "target": target,
+        "kind": kind,
+        "readonly": readonly,
+        "options": m.map(|m| m.options.clone()).unwrap_or_default(),
+    });
+    if let Some(t) = tag {
+        o["tag"] = t.into();
+    }
+    if let Some(src) = source {
+        o["source"] = src.into();
+    }
+    if let Some(m) = m {
+        if let Some(fs) = &m.fstype {
+            o["fstype"] = fs.clone().into();
+        }
+        if let Some(u) = m.uid {
+            o["uid"] = u.into();
+        }
+        if let Some(g) = m.gid {
+            o["gid"] = g.into();
+        }
+    }
+    o
+}
+
+/// Map the config's mounts and the host layer's extra shares (all but the
+/// agent, which lives on the boot disk) to devices and a guest plan.
+fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
+    let mut l = MountLayout::default();
+    for m in mounts {
+        let target = m.container_path.as_str();
+        if !target.starts_with('/') {
+            return Err(Error::InvalidConfig(format!(
+                "mount target must be an absolute guest path: {target:?}"
+            )));
+        }
+        if m.mount_type == MountType::Tmpfs {
+            l.plans
+                .push(plan(target, "tmpfs", None, None, Some(m), m.readonly));
+            continue;
+        }
+        if let Some(format) = m.disk_image.as_deref() {
+            let letter = FIRST_MOUNT_DISK + l.disks.len() as u8;
+            if letter > b'z' {
+                return Err(Error::InvalidConfig("too many disk-image mounts".into()));
+            }
+            let format: DiskFormat = format
+                .parse()
+                .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?;
+            if format == DiskFormat::Vmdk && !m.readonly {
+                // libkrun opens VMDK through imago, which reads VMDK only.
+                return Err(Error::InvalidConfig(format!(
+                    "VMDK disk images mount read-only (libkrun has no VMDK write support): {target}"
+                )));
+            }
+            l.disks.push(Disk {
+                path: host_path(&m.host_path)?,
+                read_only: m.readonly,
+                format,
+            });
+            // The VMM names each disk `vd<letter>` and libkrun exposes that
+            // id as the device's serial: the tag lets the guest find the
+            // disk by serial (the Docker data disk), as on Unix.
+            let id = format!("vd{}", letter as char);
+            let dev = format!("/dev/{id}");
+            l.plans.push(plan(
+                target,
+                "disk",
+                Some(&id),
+                Some(&dev),
+                Some(m),
+                m.readonly,
+            ));
+            continue;
+        }
+        let host = host_path(&m.host_path)?;
+        let tag = format!("mount{}", l.shares.len());
+        if m.file || host.is_file() {
+            // Share the file's directory, then bind the file over the target.
+            let (dir, name) = match (host.parent(), host.file_name()) {
+                (Some(d), Some(n)) => (d.to_path_buf(), n.to_string_lossy().to_string()),
+                _ => {
+                    return Err(Error::InvalidConfig(format!(
+                        "file mount without a parent directory: {}",
+                        host.display()
+                    )))
+                }
+            };
+            let staged = format!("{FILE_SHARE_DIR}/{tag}");
+            l.plans.push(plan(
+                &staged,
+                "virtiofs",
+                Some(&tag),
+                None,
+                None,
+                m.readonly,
+            ));
+            l.plans.push(plan(
+                target,
+                "file",
+                None,
+                Some(&format!("{staged}/{name}")),
+                Some(m),
+                m.readonly,
+            ));
+            l.shares.push(Share {
+                tag,
+                host_path: dir,
+                read_only: m.readonly,
+            });
+        } else {
+            l.plans.push(plan(
+                target,
+                "virtiofs",
+                Some(&tag),
+                None,
+                Some(m),
+                m.readonly,
+            ));
+            l.shares.push(Share {
+                tag,
+                host_path: host,
+                read_only: m.readonly,
+            });
+        }
+    }
+    for em in extra.iter().filter(|e| e.tag != "agent") {
+        if l.shares.iter().any(|s| s.tag == em.tag) {
+            return Err(Error::InvalidConfig(format!(
+                "duplicate share tag '{}'",
+                em.tag
+            )));
+        }
+        l.plans.push(plan(
+            &em.target,
+            "virtiofs",
+            Some(&em.tag),
+            None,
+            None,
+            em.readonly,
+        ));
+        l.shares.push(Share {
+            tag: em.tag.clone(),
+            host_path: host_path(Path::new(&em.host_path))?,
+            read_only: em.readonly,
+        });
+    }
+    Ok(l)
+}
+
+/// The project's mounts: an isolated workspace replaces any share at the
+/// mount point (the host layer plans the project dir there) with the
+/// bundle exchange share; a shared one shares the project dir at the mount
+/// point unless the host layer already does.
+fn workspace_mounts(
+    config: &SandboxConfig,
+    ws: Option<&Workspace>,
+    mut extra: Vec<ExtraMount>,
+) -> Vec<ExtraMount> {
+    let Some(p) = &config.project else {
+        return extra;
+    };
+    let norm = |t: &str| t.trim_end_matches('/').to_string();
+    let mp = norm(&p.mount_point);
+    match ws {
+        Some(ws) => {
+            extra.retain(|m| m.tag == "agent" || norm(&m.target) != mp);
+            extra.push(ExtraMount {
+                tag: WS_TAG.into(),
+                host_path: ws.dir.to_string_lossy().into_owned(),
+                target: WS_GUEST_DIR.into(),
+                readonly: false,
+            });
+        }
+        None => {
+            if !extra.iter().any(|m| norm(&m.target) == mp) {
+                extra.insert(
+                    0,
+                    ExtraMount {
+                        tag: "workspace".into(),
+                        host_path: p.path.to_string_lossy().into_owned(),
+                        target: p.mount_point.clone(),
+                        readonly: false,
+                    },
+                );
+            }
+        }
+    }
+    extra
+}
+
+/// The share `mount_add` links live mounts into (the supervisor's
+/// `<sandbox dir>\hot`).
+const HOT_TAG: &str = "nanosb-hot";
+const HOT_GUEST_DIR: &str = "/.nanosb/hot";
+
+/// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
+const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
+
+/// The sidecar transport of a published port. Ports publish on the host's
+/// loopback only (`nanosb-win-net`: no LAN exposure, no firewall prompt).
+fn publish_protocol(pm: &crate::config::PortMapping) -> Result<Protocol> {
+    if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
+        let loopback = addr == "localhost"
+            || addr
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(unsupported(&format!(
+                "publishing port {} on {addr} (Windows publishes on 127.0.0.1 only)",
+                pm.host_port
+            )));
+        }
+    }
+    match pm.protocol.to_ascii_lowercase().as_str() {
+        "tcp" | "" => Ok(Protocol::Tcp),
+        "udp" => Ok(Protocol::Udp),
+        other => Err(Error::InvalidConfig(format!(
+            "port {}: unknown protocol {other:?} (tcp or udp)",
+            pm.host_port
+        ))),
+    }
+}
+
+/// gvproxy DNS zones for the config's `dns_zones` (name -> IPv4 address).
+fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
+    let mut names = Vec::new();
+    for (name, ip) in &config.network.dns_zones {
+        let ip: std::net::Ipv4Addr = ip.parse().map_err(|_| {
+            Error::InvalidConfig(format!("DNS zone {name}: {ip:?} is not an IPv4 address"))
+        })?;
+        names.push((name.as_str(), ip));
+    }
+    names.sort();
+    Ok(nanosb_win_net::dns_zones_for(names))
+}
+
+/// Guest environment: the config's variables plus what the libkrun driver
+/// adds in next mode and the agent's startup config.
+fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = config
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut default = |k: &str, v: String| {
+        env.entry(k.to_string()).or_insert(v);
+    };
+    default(
+        "PATH",
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
+    );
+    default(
+        "HOME",
+        config.home.clone().unwrap_or_else(|| "/root".into()),
+    );
+    default("TERM", if tty { "xterm-256color" } else { "dumb" }.into());
+    default("COLORTERM", "truecolor".into());
+    default("COLORFGBG", "15;0".into());
+    if let Some(h) = &config.hostname {
+        env.insert("NANOSB_HOSTNAME".into(), h.clone());
+    }
+    env.insert(
+        "NANOSB_SECURITY_PROFILE".into(),
+        config.security_profile.clone(),
+    );
+    env.insert(
+        "NANOSB_RLIMITS".into(),
+        serde_json::to_string(&config.rlimits).unwrap_or_else(|_| "[]".into()),
+    );
+    // The guest's process limit (`exec-agent boot` puts everything it starts
+    // in a pids cgroup); 0 = no limit.
+    if config.max_pids > 0 {
+        env.insert("NANOSB_PIDS_MAX".into(), config.max_pids.to_string());
+    }
+    env
+}
+
+/// The WHP support files (libkrun, its kernel, the guest init) missing from
+/// the deps dir, or `None` when all are there.
+pub fn missing_support_files() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = deps_dir(&exe);
+    let missing: Vec<&str> = [
+        nanosb_win_vmm::spec::KRUN_DLL,
+        nanosb_win_vmm::spec::KRUNFW_DLL,
+        nanosb_win_vmm::spec::KRUN_INIT,
+    ]
+    .into_iter()
+    .filter(|f| !dir.join(f).is_file())
+    .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            dir.display(),
+            missing.join(", ")
+        )
+    })
+}
+
+impl WhpRuntime {
+    pub fn new() -> Result<Self> {
+        if let Some(msg) = missing_support_files() {
+            return Err(Error::UnsupportedPlatform { platform: msg });
+        }
+        let boot_exe = std::env::current_exe()?;
+        let deps_dir = deps_dir(&boot_exe);
+        Ok(Self {
+            sandboxes: Mutex::new(HashMap::new()),
+            deps_dir,
+            boot_exe,
+        })
+    }
+
+    /// The host path of the exec agent to put on the boot disk: the agent
+    /// the host layer staged for this sandbox (the `agent` extra mount), else
+    /// `NANOSB_GUEST_BIN_DIR`, else `<home>\guest-bin`, else the support
+    /// files dir and the directory of this executable (the release zip ships
+    /// the agent as `bin\exec-agent`; see `deploy::exec_agent_candidates`).
+    fn agent_host_path(
+        bundle: &Path,
+        extra_mounts: &[ExtraMount],
+        guest_bin_env: Option<PathBuf>,
+        install_dirs: &[&Path],
+    ) -> PathBuf {
+        if let Some(m) = extra_mounts.iter().find(|m| m.tag == "agent") {
+            return Path::new(&m.host_path).join(AGENT_FILE);
+        }
+        if let Some(d) = guest_bin_env {
+            return d.join(AGENT_FILE);
+        }
+        // <home>\bundles\<id> -> <home>\guest-bin
+        let guest_bin = bundle
+            .parent()
+            .and_then(Path::parent)
+            .map(|h| h.join("guest-bin").join(AGENT_FILE))
+            .unwrap_or_else(|| PathBuf::from(AGENT_FILE));
+        std::iter::once(guest_bin.clone())
+            .chain(install_dirs.iter().map(|d| d.join(AGENT_FILE)))
+            .find(|p| p.is_file())
+            .unwrap_or(guest_bin)
+    }
+
+    /// Poll the VM; records the exit code once it has exited.
+    fn refresh(sb: &mut WhpSandbox) -> Option<i32> {
+        if let Some(code) = *lock(&sb.exit_code) {
+            return Some(code);
+        }
+        let vm = sb.vm.as_ref()?;
+        let code = match lock(vm).try_wait() {
+            Ok(Some(code)) => code,
+            Ok(None) => return None,
+            Err(e) => {
+                warn!("VM boot failed: {e}");
+                nanosb_win_vmm::EXIT_BOOT_FAILED
+            }
+        };
+        *lock(&sb.exit_code) = Some(code);
+        if let Some(gv) = sb.gvproxy.take() {
+            let _ = gv.stop();
+        }
+        Some(code)
+    }
+
+    fn create_impl(&self, id: &str, config: &SandboxConfig, bundle: Option<&Path>) -> Result<()> {
+        let rootfs = config.rootfs.as_ref().ok_or_else(|| {
+            Error::InvalidConfig(
+                "Windows sandboxes boot from a disk image; none was prepared".into(),
+            )
+        })?;
+        if rootfs.source != RootfsSource::DiskImage {
+            return Err(unsupported("a directory rootfs"));
+        }
+        if !rootfs.read_only {
+            return Err(unsupported("a writable disk-image rootfs"));
+        }
+        let base = PathBuf::from(
+            rootfs
+                .path
+                .as_deref()
+                .ok_or_else(|| Error::InvalidConfig("disk-image rootfs without a path".into()))?,
+        );
+        if !base.is_file() {
+            return Err(Error::SandboxCreationFailed(format!(
+                "disk image not found: {}",
+                base.display()
+            )));
+        }
+        let bundle = bundle
+            .map(Path::to_path_buf)
+            .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
+        check_docker(config, crate::firmware::docker_netfilter_supported())?;
+        // Fail at create, not at boot, on a mount or a network setting that
+        // cannot be applied.
+        mount_layout(&config.mounts, &[])?;
+        for pm in &config.network.port_mappings {
+            publish_protocol(pm)?;
+        }
+        dns_zones(config)?;
+        let workspace = match (&config.project, config.workspace_mode) {
+            (Some(p), WorkspaceMode::Isolated) => {
+                let ws = Workspace::new(p, id, &bundle)?;
+                if ws.auto_sync && config.vsock_socket.is_none() {
+                    return Err(Error::InvalidConfig(
+                        "workspace auto_sync needs the exec channel".into(),
+                    ));
+                }
+                Some(Arc::new(ws))
+            }
+            (Some(p), WorkspaceMode::Shared) => {
+                host_path(&p.path)?;
+                if !p.mount_point.starts_with('/') {
+                    return Err(Error::InvalidConfig(format!(
+                        "workspace mount point must be an absolute guest path: {:?}",
+                        p.mount_point
+                    )));
+                }
+                None
+            }
+            (None, _) => None,
+        };
+        std::fs::create_dir_all(&bundle)?;
+        info!(
+            "Created WHP sandbox '{}' (base {}, dir {})",
+            id,
+            base.display(),
+            bundle.display()
+        );
+        lock(&self.sandboxes).insert(
+            id.to_string(),
+            WhpSandbox {
+                config: config.clone(),
+                bundle,
+                base,
+                vm: None,
+                pid: None,
+                exit_code: Arc::new(Mutex::new(None)),
+                gvproxy: None,
+                workspace,
+                ws_stop: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        Ok(())
+    }
+
+    fn start_impl(
+        &self,
+        id: &str,
+        console: Option<ConsoleSpec>,
+        extra_mounts: Vec<ExtraMount>,
+    ) -> Result<()> {
+        let mut map = lock(&self.sandboxes);
+        let sb = map
+            .get_mut(id)
+            .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+        if sb.vm.is_some() && Self::refresh(sb).is_none() {
+            return Err(Error::InvalidState(format!(
+                "sandbox {id} is already running"
+            )));
+        }
+        let config = sb.config.clone();
+        let agent_mount = extra_mounts.iter().find(|m| m.tag == "agent");
+        let agent_guest = agent_mount.map(|m| format!("{}/{AGENT_FILE}", m.target));
+
+        // Disks.
+        let boot_disk = sb.bundle.join("boot.ext4");
+        let exe_dir = self.boot_exe.parent().unwrap_or(Path::new(""));
+        let guest_bin_env = std::env::var_os("NANOSB_GUEST_BIN_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        let agent = Self::agent_host_path(
+            &sb.bundle,
+            &extra_mounts,
+            guest_bin_env,
+            &[&self.deps_dir, exe_dir],
+        );
+        let t_start = std::time::Instant::now();
+        disk_image::create_boot_disk(&boot_disk, &agent)?;
+        let t_boot_disk = t_start.elapsed();
+        // The writable disk enforces the disk quota by its size (WIN-31).
+        // It lives in the supervisor's sandbox dir when there is one, so
+        // stop/start keeps it and snapshots copy it. Spare empty writable
+        // disks live next to the base images (same volume as the sandboxes,
+        // so taking one is a rename).
+        let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
+        let spare_dir = sb.base.parent().map(Path::to_path_buf);
+        let (rw_disk, rw_bytes) = super::disk_boot::prepare_writable_disk(
+            id,
+            &disk_dir,
+            config.disk_quota_mb,
+            config.fresh_rootfs,
+            spare_dir.as_deref(),
+        )?;
+        let t_rw_disk = t_start.elapsed();
+
+        let run_dir = sb.bundle.join("run");
+        std::fs::create_dir_all(&run_dir)?;
+        let tty = console.as_ref().is_some_and(|c| c.tty);
+        let plan = boot_plan(&config, agent_guest.as_deref());
+        let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
+        spec.cpus = u8::try_from(config.cpus.max(1)).unwrap_or(u8::MAX);
+        spec.memory_mib = config.memory_mb;
+        if let Some(ws) = &sb.workspace {
+            ws.bundle_host()?;
+            spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
+        }
+        let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
+        // Live mounts (`mount_add`) link host dirs into this share with
+        // junctions; links of an earlier boot are gone in the guest, so
+        // they go here too (removing a junction leaves its target alone).
+        if let Some(dir) = &config.disk_dir {
+            let hot = dir.join("hot");
+            if let Ok(entries) = std::fs::read_dir(&hot) {
+                for e in entries.flatten() {
+                    let _ = std::fs::remove_dir(e.path());
+                }
+            }
+            std::fs::create_dir_all(&hot)?;
+            extra_mounts.push(ExtraMount {
+                tag: HOT_TAG.into(),
+                host_path: hot.to_string_lossy().into_owned(),
+                target: HOT_GUEST_DIR.into(),
+                readonly: false,
+            });
+        }
+        let layout = mount_layout(&config.mounts, &extra_mounts)?;
+        spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
+        spec.disks.extend(layout.disks);
+        spec.shares = layout.shares;
+        spec.console = if tty {
+            ConsoleMode::Tty { cols: 80, rows: 24 }
+        } else {
+            ConsoleMode::Pipes
+        };
+        spec.env.extend(guest_env(&config, tty));
+        spec.env.extend(docker_env(&config));
+        if config.network.enabled && !config.network.dns.is_empty() {
+            spec.env
+                .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
+        }
+        if !layout.plans.is_empty() {
+            spec.env.insert(
+                "NANOSB_MOUNTS".into(),
+                serde_json::Value::Array(layout.plans).to_string(),
+            );
+        }
+        spec.workdir = Some("/".into());
+        spec.deps_dir = Some(self.deps_dir.clone());
+        if let (Some(sock), Some(port)) = (&config.vsock_socket, plan.port) {
+            let _ = std::fs::remove_file(sock);
+            spec.vsock.push(VsockBridge {
+                guest_port: port,
+                endpoint: PathBuf::from(sock),
+            });
+        }
+
+        let t_plan = t_start.elapsed();
+        // Network: one gvproxy per sandbox.
+        if let Some(gv) = sb.gvproxy.take() {
+            let _ = gv.stop();
+        }
+        let gvproxy = if config.network.enabled {
+            let mut gv_cfg =
+                GvproxyConfig::new(self.deps_dir.join("gvproxy.exe"), run_dir.join("net"));
+            gv_cfg.scope = gvproxy_scope(config.network.scope);
+            let gv = Gvproxy::start(&gv_cfg)
+                .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
+            for zone in dns_zones(&config)? {
+                gv.api().add_dns_zone(&zone).map_err(|e| {
+                    Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))
+                })?;
+            }
+            spec.net = Some(NetLink {
+                socket: gv.vm_link().to_path_buf(),
+                mac: nanosb_win_net::GUEST_MAC,
+            });
+            Some(gv)
+        } else {
+            None
+        };
+
+        let t_net = t_start.elapsed();
+        let mut cmd = VmCommand::new(spec).boot_exe(&self.boot_exe);
+        match &console {
+            Some(c) => {
+                cmd = cmd
+                    .stdin(nanosb_platform::pipe::stdio_from_id(c.stdin_fd)?)
+                    .stdout(nanosb_platform::pipe::stdio_from_id(c.stdout_fd)?);
+                cmd = cmd.stderr(if tty {
+                    Stdio::null()
+                } else {
+                    nanosb_platform::pipe::stdio_from_id(c.stderr_fd)?
+                });
+            }
+            None => {
+                cmd = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
+        }
+        let handle = cmd
+            .spawn()
+            .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
+        let pid = handle.pid() as i32;
+        info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+        // The next start of this size takes a spare instead of building one.
+        if let Some(dir) = spare_dir {
+            std::thread::spawn(move || {
+                if let Err(e) = disk_image::make_spare_writable_disk(&dir, rw_bytes) {
+                    debug!("spare writable disk: {e}");
+                }
+            });
+        }
+        info!(
+            "WHP start of '{id}' (ms since start): boot disk {}, writable disk {}, plan {}, network {}, VM ready {}",
+            t_boot_disk.as_millis(),
+            t_rw_disk.as_millis(),
+            t_plan.as_millis(),
+            t_net.as_millis(),
+            t_start.elapsed().as_millis()
+        );
+
+        if let Some(gv) = &gvproxy {
+            for pm in &config.network.port_mappings {
+                let proto = publish_protocol(pm)?;
+                gv.expose(pm.host_port, pm.container_port, proto)
+                    .map_err(|e| {
+                        Error::SandboxCreationFailed(format!(
+                            "forward 127.0.0.1:{} -> {} ({}): {e}",
+                            pm.host_port, pm.container_port, pm.protocol
+                        ))
+                    })?;
+            }
+        }
+
+        sb.vm = Some(Arc::new(Mutex::new(handle)));
+        sb.pid = Some(pid);
+        sb.exit_code = Arc::new(Mutex::new(None));
+        sb.gvproxy = gvproxy;
+        sb.ws_stop.store(true, Ordering::SeqCst);
+        sb.ws_stop = Arc::new(AtomicBool::new(false));
+        if let (Some(ws), Some(sock)) = (&sb.workspace, &config.vsock_socket) {
+            if ws.auto_sync {
+                workspace::watch(
+                    ws.clone(),
+                    PathBuf::from(sock),
+                    sb.exit_code.clone(),
+                    sb.ws_stop.clone(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Move workspace changes both ways now (the isolated workspace's
+    /// explicit sync, whatever `auto_sync` says). Returns the project ref
+    /// the sandbox branch was written to.
+    pub fn sync_workspace(&self, id: &str) -> Result<String> {
+        let (ws, sock) = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+            (sb.workspace.clone(), sb.config.vsock_socket.clone())
+        };
+        let ws = ws.ok_or_else(|| {
+            Error::InvalidState(format!("sandbox {id} has no isolated workspace"))
+        })?;
+        let sock =
+            sock.ok_or_else(|| Error::InvalidState(format!("sandbox {id} has no exec channel")))?;
+        ws.sync(&crate::exec::ExecClient::new(sock).with_io_timeout(Duration::from_secs(60)))
+    }
+
+    /// Graceful stop: flush the guest's file systems over the exec channel
+    /// (best effort), then ask the boot process to stop (exit 143).
+    fn stop_impl(&self, id: &str) -> Result<()> {
+        let (vm, exit_slot, sock, ws) = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+            sb.ws_stop.store(true, Ordering::SeqCst);
+            match &sb.vm {
+                Some(vm) => (
+                    vm.clone(),
+                    sb.exit_code.clone(),
+                    sb.config.vsock_socket.clone(),
+                    sb.workspace.clone().filter(|w| w.auto_sync),
+                ),
+                None => return Ok(()),
+            }
+        };
+        if lock(&exit_slot).is_some() {
+            return Ok(());
+        }
+        // Already gone (killed, or the workload ended): record the code and
+        // skip the guest sync, which could only time out.
+        let exited = match lock(&vm).try_wait() {
+            Ok(Some(code)) => Some(code),
+            Ok(None) => None,
+            Err(e) => {
+                warn!("VM boot failed: {e}");
+                Some(nanosb_win_vmm::EXIT_BOOT_FAILED)
+            }
+        };
+        if let Some(code) = exited {
+            *lock(&exit_slot) = Some(code);
+            if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+                if let Some(gv) = sb.gvproxy.take() {
+                    let _ = gv.stop();
+                }
+            }
+            return Ok(());
+        }
+        if let Some(sock) = sock {
+            if let Some(ws) = ws {
+                // auto_sync: the guest's last commits reach the project.
+                let client =
+                    crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(60));
+                if let Err(e) = ws.sync_changes(&client) {
+                    warn!("workspace sync at stop: {e}");
+                }
+            }
+            let client =
+                crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
+            match client.exec("sync", &[]) {
+                Ok(_) => debug!("guest file systems synced before stop"),
+                Err(e) => debug!("guest sync before stop skipped: {e}"),
+            }
+        }
+        let code = lock(&vm)
+            .stop(true, STOP_GRACE)
+            .unwrap_or(nanosb_win_vmm::EXIT_KILLED);
+        *lock(&exit_slot) = Some(code);
+        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            if let Some(gv) = sb.gvproxy.take() {
+                let _ = gv.stop();
+            }
+        }
+        info!("Stopped WHP VM for sandbox '{}' (exit {})", id, code);
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl super::VmDriver for WhpRuntime {
+    fn name(&self) -> &'static str {
+        "whp"
+    }
+
+    async fn create(
+        &self,
+        id: &str,
+        config: &SandboxConfig,
+        bundle_path: Option<&Path>,
+    ) -> Result<()> {
+        self.create_impl(id, config, bundle_path)
+    }
+
+    async fn start(&self, id: &str) -> Result<()> {
+        self.start_impl(id, None, Vec::new())
+    }
+
+    async fn start_next(
+        &self,
+        id: &str,
+        console: Option<ConsoleSpec>,
+        extra_mounts: Vec<ExtraMount>,
+    ) -> Result<()> {
+        self.start_impl(id, console, extra_mounts)
+    }
+
+    fn expose_port_to(
+        &self,
+        id: &str,
+        port: u16,
+        remote_host: &str,
+    ) -> std::result::Result<(), String> {
+        let guest = nanosb_win_net::GUEST_IP.to_string();
+        let loopback = matches!(remote_host, "127.0.0.1" | "localhost");
+        if remote_host != guest && !loopback {
+            return Err(format!(
+                "forwarding to {remote_host} is not supported (the guest's address or its loopback)"
+            ));
+        }
+        let sock = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| format!("sandbox {id} not found"))?;
+            let gv = sb
+                .gvproxy
+                .as_ref()
+                .ok_or_else(|| format!("sandbox {id} has no network"))?;
+            gv.expose(port, port, Protocol::Tcp)
+                .map_err(|e| e.to_string())?;
+            sb.config.vsock_socket.clone()
+        };
+        if !loopback {
+            return Ok(());
+        }
+        // A server bound to the guest's loopback (an OAuth callback) is not
+        // reachable at the guest's address, where the sidecar delivers the
+        // connection: relay it inside the guest (exec-agent relay).
+        let sock = sock.ok_or_else(|| {
+            format!("sandbox {id} has no exec channel to relay to the guest's loopback")
+        })?;
+        let listen = format!("{guest}:{port}");
+        let target = format!("127.0.0.1:{port}");
+        let out = crate::exec::ExecClient::new(&sock)
+            .with_io_timeout(Duration::from_secs(10))
+            .exec(GUEST_RELAY_AGENT, &["relay", &listen, &target])
+            .map_err(|e| format!("start the guest relay: {e}"))?;
+        if out.exit_code != 0 {
+            return Err(format!(
+                "guest relay {listen} -> {target} exited {}: {}",
+                out.exit_code,
+                out.stderr.trim()
+            ));
+        }
+        Ok(())
+    }
+
+    fn guest_ip(&self, id: &str) -> Option<String> {
+        let map = lock(&self.sandboxes);
+        map.get(id)
+            .filter(|sb| sb.config.network.enabled)
+            .map(|_| nanosb_win_net::GUEST_IP.to_string())
+    }
+
+    fn is_vm_running(&self, id: &str) -> bool {
+        let mut map = lock(&self.sandboxes);
+        map.get_mut(id)
+            .is_some_and(|sb| sb.vm.is_some() && Self::refresh(sb).is_none())
+    }
+
+    fn vm_pid(&self, id: &str) -> Option<i32> {
+        lock(&self.sandboxes).get(id).and_then(|sb| sb.pid)
+    }
+
+    fn vm_exit_code(&self, id: &str) -> Option<i32> {
+        let mut map = lock(&self.sandboxes);
+        map.get_mut(id).and_then(Self::refresh)
+    }
+
+    async fn stop(&self, id: &str) -> Result<()> {
+        // Blocks for the guest sync and the grace period, as the libkrun
+        // driver's stop does; callers run it on a blocking context.
+        self.stop_impl(id)
+    }
+
+    async fn destroy(&self, id: &str) -> Result<()> {
+        let sb = lock(&self.sandboxes).remove(id);
+        if let Some(mut sb) = sb {
+            sb.ws_stop.store(true, Ordering::SeqCst);
+            if let Some(vm) = sb.vm.take() {
+                let _ = lock(&vm).kill();
+            }
+            if let Some(gv) = sb.gvproxy.take() {
+                let _ = gv.stop();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> SandboxConfig {
+        SandboxConfig::builder().name("t").image("alpine").build()
+    }
+
+    #[test]
+    fn plan_runs_the_command_and_serves_when_exec_is_on() {
+        let mut c = cfg();
+        c.command = Some("echo".into());
+        c.command_args = vec!["hi".into()];
+        c.vsock_socket = Some(r"C:\x\exec.sock".into());
+        c.vsock_port = Some(1024);
+        let p = boot_plan(&c, Some("/agent/exec-agent"));
+        assert_eq!(p.port, Some(1024));
+        assert_eq!(p.workload, vec!["echo", "hi"]);
+        assert_eq!(
+            guest_command(&p, "/home/developer"),
+            vec![
+                GUEST_AGENT,
+                "boot",
+                "--lower",
+                "/dev/vdb",
+                "--rw",
+                "/dev/vdc",
+                "--workdir",
+                "/home/developer",
+                "--port",
+                "1024",
+                "--",
+                "echo",
+                "hi"
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_as_command_means_serve_only() {
+        let mut c = cfg();
+        c.command = Some("/agent/exec-agent".into());
+        c.command_args = vec!["1024".into()];
+        c.vsock_socket = Some("s".into());
+        c.vsock_port = Some(1024);
+        let p = boot_plan(&c, Some("/agent/exec-agent"));
+        assert_eq!(
+            p,
+            BootPlan {
+                port: Some(1024),
+                workload: vec![],
+                user: None,
+                home: None,
+            }
+        );
+        assert!(!guest_command(&p, "/").contains(&"--".to_string()));
+    }
+
+    #[test]
+    fn docker_checks_follow_the_libkrun_driver() {
+        use crate::config::{DockerConfig, DockerNetwork};
+        let mut c = cfg();
+        assert!(check_docker(&c, false).is_ok());
+        c.docker = Some(DockerConfig::default());
+        assert!(
+            check_docker(&c, false).is_ok(),
+            "docker present but disabled"
+        );
+        c.docker = Some(DockerConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        // Host networking (the default) needs neither a NIC nor netfilter.
+        c.network.enabled = false;
+        assert!(check_docker(&c, false).is_ok());
+        // Bridge: the guest NIC and the netfilter firmware.
+        c.docker.as_mut().unwrap().network = DockerNetwork::Bridge;
+        let e = check_docker(&c, true).unwrap_err().to_string();
+        assert!(e.contains("network.enabled=true"), "{e}");
+        c.network.enabled = true;
+        let e = check_docker(&c, false).unwrap_err().to_string();
+        assert!(e.contains(crate::firmware::NETFILTER_MARKER), "{e}");
+        assert!(check_docker(&c, true).is_ok());
+        // The shared Tier-1 policy applies.
+        c.docker.as_mut().unwrap().data_size_bytes = 0;
+        assert!(check_docker(&c, true).is_err());
+    }
+
+    #[test]
+    fn docker_env_matches_the_libkrun_driver() {
+        use crate::config::{DockerConfig, DockerRegistryAuth};
+        let mut c = cfg();
+        assert!(docker_env(&c).is_empty());
+        c.docker = Some(DockerConfig::default());
+        let env = docker_env(&c);
+        assert!(env.contains_key("NANOSB_DOCKER"));
+        assert!(!env.contains_key("DOCKER_HOST"), "disabled: no DOCKER_HOST");
+        let mut d = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        d.registry_auths.push(DockerRegistryAuth {
+            host: "r.example".into(),
+            username: "u".into(),
+            password: "s3cr3t".into(),
+        });
+        c.docker = Some(d);
+        let env = docker_env(&c);
+        assert_eq!(env["DOCKER_HOST"], "unix:///var/run/docker.sock");
+        // Credentials ride the secrets env, never NANOSB_DOCKER.
+        assert!(!env["NANOSB_DOCKER"].contains("s3cr3t"));
+        assert!(env[crate::config::DOCKER_AUTH_ENV].contains("s3cr3t"));
+        assert_eq!(env["DOCKER_CONFIG"], crate::config::DOCKER_CONFIG_DIR);
+    }
+
+    #[test]
+    fn a_workload_user_reaches_the_boot_command() {
+        let mut c = cfg();
+        c.user = Some("developer".into());
+        c.home = Some("/home/developer".into());
+        c.command = Some("claude".into());
+        let p = boot_plan(&c, None);
+        let cmd = guest_command(&p, "/home/developer");
+        let at = cmd.iter().position(|a| a == "--user").unwrap();
+        assert_eq!(cmd[at + 1], "developer");
+        assert_eq!(cmd[at + 2], "--home");
+        assert_eq!(cmd[at + 3], "/home/developer");
+        assert!(at < cmd.iter().position(|a| a == "--").unwrap());
+        for root in ["0", "root", "0:0", ""] {
+            c.user = Some(root.into());
+            let cmd = guest_command(&boot_plan(&c, None), "/");
+            assert!(!cmd.contains(&"--user".to_string()), "{root}");
+        }
+    }
+
+    #[test]
+    fn no_command_and_no_exec_holds_the_vm() {
+        let p = boot_plan(&cfg(), None);
+        assert_eq!(p.port, None);
+        assert_eq!(p.workload, vec!["/bin/sleep", "infinity"]);
+    }
+
+    #[test]
+    fn env_has_defaults_and_startup_config() {
+        let mut c = cfg();
+        c.env.insert("PATH".into(), "/custom".into());
+        c.hostname = Some("box".into());
+        let e = guest_env(&c, true);
+        assert_eq!(e["PATH"], "/custom");
+        assert_eq!(e["TERM"], "xterm-256color");
+        assert_eq!(e["NANOSB_HOSTNAME"], "box");
+        assert_eq!(e["NANOSB_RLIMITS"], "[]");
+        assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
+        c.max_pids = 64;
+        assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
+    }
+
+    #[test]
+    fn mounts_become_shares_disks_and_a_guest_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = tmp.path().join("conf.txt");
+        std::fs::write(&file, "x").unwrap();
+        let img = tmp.path().join("vol.raw");
+        std::fs::write(&img, "").unwrap();
+        let mut ro = Mount::bind(dir.clone(), "/data");
+        ro.readonly = true;
+        let mut f = Mount::bind(file.clone(), "/etc/app.conf");
+        f.file = true;
+        let mut d = Mount::virtiofs(img.clone(), "/vol");
+        d.disk_image = Some("raw".into());
+        d.fstype = Some("ext4".into());
+        let mounts = vec![ro, f, Mount::tmpfs("/scratch"), d];
+        let extra = vec![
+            ExtraMount {
+                tag: "agent".into(),
+                host_path: tmp.path().display().to_string(),
+                target: "/agent".into(),
+                readonly: false,
+            },
+            ExtraMount {
+                tag: "workspace".into(),
+                host_path: dir.display().to_string(),
+                target: "/workspace".into(),
+                readonly: false,
+            },
+        ];
+        let l = mount_layout(&mounts, &extra).unwrap();
+        let tags: Vec<&str> = l.shares.iter().map(|s| s.tag.as_str()).collect();
+        assert_eq!(tags, ["mount0", "mount1", "workspace"]);
+        assert!(!l.shares[0].host_path.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(l.shares[1].host_path, host_path(tmp.path()).unwrap());
+        assert_eq!(l.disks.len(), 1);
+        assert_eq!(l.disks[0].format, DiskFormat::Raw);
+        let p = &l.plans;
+        assert_eq!(p[0]["kind"], "virtiofs");
+        assert_eq!(p[0]["tag"], "mount0");
+        assert_eq!(p[0]["target"], "/data");
+        assert_eq!(p[0]["readonly"], true);
+        assert_eq!(p[1]["kind"], "virtiofs");
+        assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
+        assert_eq!(p[2]["kind"], "file");
+        assert_eq!(p[2]["source"], "/.nanosb/mnt/mount1/conf.txt");
+        assert_eq!(p[2]["target"], "/etc/app.conf");
+        assert_eq!(p[3]["kind"], "tmpfs");
+        assert_eq!(p[4]["kind"], "disk");
+        assert_eq!(p[4]["source"], "/dev/vdd");
+        // The disk's serial: the guest finds the Docker data disk by it.
+        assert_eq!(p[4]["tag"], "vdd");
+        assert_eq!(p[4]["fstype"], "ext4");
+        assert_eq!(p[5]["tag"], "workspace");
+        assert_eq!(p.len(), 6);
+    }
+
+    #[test]
+    fn a_missing_mount_source_or_relative_target_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Mount::bind(tmp.path().join("nope"), "/x");
+        assert!(mount_layout(&[m], &[]).is_err());
+        let m = Mount::bind(tmp.path().to_path_buf(), "x");
+        assert!(mount_layout(&[m], &[]).is_err());
+        let mut m = Mount::virtiofs(tmp.path().to_path_buf(), "/x");
+        m.disk_image = Some("vhdx".into());
+        assert!(mount_layout(&[m], &[]).is_err());
+        let img = tmp.path().join("d.vmdk");
+        std::fs::write(&img, "").unwrap();
+        let mut m = Mount::virtiofs(img, "/x");
+        m.disk_image = Some("vmdk".into());
+        assert!(mount_layout(std::slice::from_ref(&m), &[]).is_err());
+        m.readonly = true;
+        assert!(mount_layout(&[m], &[]).is_ok());
+    }
+
+    #[test]
+    fn publish_is_tcp_or_udp_on_loopback() {
+        use crate::config::PortMapping;
+        let mut pm = PortMapping::tcp(8080, 80);
+        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Tcp);
+        pm.protocol = "UDP".into();
+        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Udp);
+        pm.bind_address = Some("127.0.0.1".into());
+        assert!(publish_protocol(&pm).is_ok());
+        pm.bind_address = Some("0.0.0.0".into());
+        assert!(publish_protocol(&pm).is_err());
+        pm.bind_address = None;
+        pm.protocol = "sctp".into();
+        assert!(publish_protocol(&pm).is_err());
+    }
+
+    #[test]
+    fn dns_zones_need_ipv4_addresses() {
+        let mut c = cfg();
+        c.network
+            .dns_zones
+            .insert("db.internal".into(), "10.0.0.7".into());
+        let z = dns_zones(&c).unwrap();
+        assert_eq!(z[0].name, "db.internal.");
+        c.network.dns_zones.insert("bad".into(), "nope".into());
+        assert!(dns_zones(&c).is_err());
+    }
+
+    #[test]
+    fn workspace_mounts_follow_the_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg();
+        c.project = Some(crate::config::ProjectConfig {
+            path: tmp.path().to_path_buf(),
+            branch: None,
+            mount_point: "/home/developer".into(),
+            auto_sync: false,
+        });
+        let em = |tag: &str, target: &str| ExtraMount {
+            tag: tag.into(),
+            host_path: tmp.path().to_string_lossy().into_owned(),
+            target: target.into(),
+            readonly: false,
+        };
+        let planned = vec![
+            em("agent", "/agent"),
+            em("nanosb-0", "/home/developer/"),
+            em("nanosb-1", "/home/developer/.claude"),
+        ];
+        // Shared: the host layer's share stays; none is added.
+        let shared = workspace_mounts(&c, None, planned.clone());
+        assert_eq!(shared.len(), 3);
+        // Shared without a planned share: the project dir is shared first.
+        let direct = workspace_mounts(&c, None, vec![em("agent", "/agent")]);
+        assert_eq!(direct[0].tag, "workspace");
+        assert_eq!(direct[0].target, "/home/developer");
+        // Isolated: the project share is replaced by the exchange share.
+        let ws = Workspace::new(c.project.as_ref().unwrap(), "id", &tmp.path().join("b")).unwrap();
+        let iso = workspace_mounts(&c, Some(&ws), planned);
+        let tags: Vec<&str> = iso.iter().map(|m| m.tag.as_str()).collect();
+        assert_eq!(tags, ["agent", "nanosb-1", WS_TAG]);
+        assert_eq!(iso[2].target, WS_GUEST_DIR);
+    }
+
+    #[test]
+    fn root_users() {
+        assert!(crate::runtime::disk_boot::user_is_root("0"));
+        assert!(crate::runtime::disk_boot::user_is_root("root"));
+        assert!(crate::runtime::disk_boot::user_is_root(" "));
+        assert!(!crate::runtime::disk_boot::user_is_root("developer"));
+        assert!(!crate::runtime::disk_boot::user_is_root("1000:1000"));
+    }
+
+    #[test]
+    fn agent_comes_from_the_staged_mount_first() {
+        let m = ExtraMount {
+            tag: "agent".into(),
+            host_path: r"C:\s\agent".into(),
+            target: "/agent".into(),
+            readonly: false,
+        };
+        assert_eq!(
+            WhpRuntime::agent_host_path(
+                Path::new(r"C:\h\bundles\x"),
+                &[m],
+                Some(PathBuf::from(r"C:\g")),
+                &[]
+            ),
+            Path::new(r"C:\s\agent").join(AGENT_FILE)
+        );
+    }
+
+    #[test]
+    fn agent_falls_back_to_guest_bin_then_the_install_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home dir");
+        let bundle = home.join("bundles").join("x");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Nothing staged anywhere: the guest-bin path (for the error).
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            home.join("guest-bin").join(AGENT_FILE)
+        );
+        // Installed next to the executable.
+        std::fs::write(bin.join(AGENT_FILE), b"x").unwrap();
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            bin.join(AGENT_FILE)
+        );
+        // A guest-bin copy wins over the install dir.
+        std::fs::create_dir_all(home.join("guest-bin")).unwrap();
+        std::fs::write(home.join("guest-bin").join(AGENT_FILE), b"x").unwrap();
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            home.join("guest-bin").join(AGENT_FILE)
+        );
+        // The env override wins over both.
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], Some(PathBuf::from(r"C:\g")), &[&bin]),
+            Path::new(r"C:\g").join(AGENT_FILE)
+        );
+    }
+}

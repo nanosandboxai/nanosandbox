@@ -8,7 +8,7 @@
     <PackageId>Nanosandbox.Sdk</PackageId>
     <Version>0.3.0</Version>
     <Authors>DevDone Labs</Authors>
-    <Description>BCL-only .NET protocol client for the nanosandbox helper (nanosb-protocol v1.0.0).</Description>
+    <Description>BCL-only .NET protocol client for the nanosandbox helper (nanosb-protocol v1.0.0 and v1.1.0; Unix sockets, and named pipes on Windows).</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/nanosandboxai/nanosandbox</PackageProjectUrl>
     <RepositoryUrl>https://github.com/nanosandboxai/nanosandbox</RepositoryUrl>
@@ -18,6 +18,11 @@
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The unit tests (sdk/dotnet/dotnet.csproj) check the internal OS decisions. -->
+    <InternalsVisibleTo Include="dotnet" />
+  </ItemGroup>
 
   <ItemGroup>
     <None Include="../README.md" Pack="true" PackagePath="/" />

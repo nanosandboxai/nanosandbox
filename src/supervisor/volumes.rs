@@ -14,14 +14,28 @@ use nanosb_protocol::{VolumeInfo, VolumeSpec};
 /// Default size of an owned raw disk-image volume when no quota is given.
 const DEFAULT_DISK_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Root directory for volumes: `$NANOSB_HOME/volumes` (default
-/// `~/.nanosandbox/volumes`).
-pub fn volumes_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir).join("volumes");
+/// A new owned raw image of `size` bytes (sparse).
+///
+/// Windows: an `ext4` volume is created formatted (an empty ext4 file system
+/// from `nanosb-ext4`), since the host has no mkfs and the guest images may
+/// not either; the guest mounts it as is (WIN-45). Other hosts and other
+/// file systems get a blank image, as before.
+fn create_owned_image(path: &Path, size: u64, fstype: Option<&str>) -> Result<(), VolumeError> {
+    #[cfg(windows)]
+    if fstype.is_some_and(|f| f.eq_ignore_ascii_case("ext4")) {
+        return runtime::disk_image::create_writable_disk(path, size)
+            .map_err(|e| VolumeError::Invalid(format!("format ext4 volume: {e}")));
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("volumes")
+    let _ = fstype;
+    let file = std::fs::File::create(path).map_err(VolumeError::Io)?;
+    file.set_len(size).map_err(VolumeError::Io)?;
+    Ok(())
+}
+
+/// Root directory for volumes: `$NANOSB_HOME/volumes` (default
+/// `<user home>/.nanosandbox/volumes`; see [`nanosb_platform::sys::nanosb_home`]).
+pub fn volumes_root() -> PathBuf {
+    nanosb_platform::sys::nanosb_home().join("volumes")
 }
 
 /// Typed volume error, mapped to a protocol `ErrorCode` at the verb boundary.
@@ -184,8 +198,7 @@ impl VolumeRegistry {
                 }
                 let owned = marker.join(format!("disk.{extension}"));
                 let size = spec.quota_bytes.unwrap_or(DEFAULT_DISK_IMAGE_BYTES);
-                let file = std::fs::File::create(&owned).map_err(VolumeError::Io)?;
-                file.set_len(size).map_err(VolumeError::Io)?;
+                create_owned_image(&owned, size, spec.fstype.as_deref())?;
                 owned
             }
         };
@@ -248,7 +261,7 @@ impl VolumeRegistry {
                 quota_bytes,
                 // Allocated bytes: a sparse disk image is mostly unwritten.
                 used_bytes: std::fs::metadata(img)
-                    .map(|m| super::allocated_size(&m))
+                    .map(|m| nanosb_platform::sys::file_usage_bytes(Path::new(img), &m))
                     .unwrap_or(0),
             });
         }

@@ -1,15 +1,18 @@
 # nanosandbox — Ruby SDK
 
 A **stdlib-only** Ruby protocol client for the nanosandbox helper
-(`nanosb-protocol` v1.0.0). It speaks NDJSON over a Unix stream socket using
-only the standard library (`socket`, `json`, `base64`).
+(`nanosb-protocol` 1.0.0 / 1.1.0). It speaks NDJSON over a Unix stream socket
+(on Windows, a named pipe) using only the standard library (`socket`, `json`,
+`base64`, `digest`; `fiddle` on Windows).
 
 The client surface mirrors the Python SDK (`sdk/python/nanosandbox/client.py`)
 and the driver contract in `sdk/conformance/SPEC.md`.
 
 ## Requirements
 
-- Ruby 2.6+ (uses stdlib-only code; tested on the system Ruby 2.6.10).
+- Ruby 2.6+ on macOS or Linux (stdlib-only; tested on the system Ruby 2.6.10).
+- Windows 11 x64: Ruby 3.3 (RubyInstaller; `fiddle` is part of the standard
+  library). No administrator rights are needed.
 
 ## Install
 
@@ -44,6 +47,86 @@ Expected output:
 ```text
 hello from a microVM
 ```
+
+## Examples
+
+Two runnable programs live in `examples/`, run from the repository root:
+
+- `quickstart` creates a sandbox, runs `sh -c 'echo hello from ruby SDK; uname -sm'`,
+  writes `/tmp/example.txt` and reads it back, reads the last 5 log lines,
+  then stops and removes the sandbox.
+- `docker` boots a Docker-enabled sandbox (2 vCPU, 3 GiB, 4 GiB Docker data
+  disk, user `developer`), waits up to 180 s for `docker info` to succeed, and
+  runs `docker run --rm --network host hello-world`.
+
+Both take an optional helper endpoint as their only argument. Given one (or
+`NANOSB_SOCKET`), they connect to that running helper; otherwise they start
+one with `ManagedRuntime` (same lookup and provisioning as below) and stop it
+at the end. They clean up the sandbox even when a step fails, print `OK` last,
+and exit 0 on success or non-zero with the error on stderr.
+
+macOS / Linux:
+
+```bash
+ruby -I sdk/ruby/lib sdk/ruby/examples/quickstart.rb                 # managed helper
+ruby -I sdk/ruby/lib sdk/ruby/examples/quickstart.rb /path/to/helper.sock
+ruby -I sdk/ruby/lib sdk/ruby/examples/docker.rb /path/to/helper.sock
+```
+
+Windows (PowerShell; the endpoint is still a path, mapped to a named pipe):
+
+```powershell
+ruby -I sdk\ruby\lib sdk\ruby\examples\quickstart.rb                 # managed helper
+ruby -I sdk\ruby\lib sdk\ruby\examples\quickstart.rb C:\path\to\helper.sock
+ruby -I sdk\ruby\lib sdk\ruby\examples\docker.rb C:\path\to\helper.sock
+```
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `NANOSB_SOCKET` | both | Helper endpoint to connect to (the argument wins) |
+| `NANOSB_EXAMPLE_IMAGE` | `quickstart` | Image (default `docker.io/library/alpine:latest`) |
+| `NANOSB_DOCKER_IMAGE` | `docker` | Image (default `ghcr.io/nanosandboxai/nanosandbox/claude-docker:5f7d67a`) |
+| `NANOSB_RUNTIME_BIN`, `NANOSB_HOME`, `NANOSB_VERSION`, ... | both, managed mode | Helper lookup and provisioning (see `ManagedRuntime`) |
+
+Expected `quickstart` output (name suffix is the process id; `mode` shows
+`managed <temp dir>/helper.sock` when no endpoint is given; the `uname` line
+is `Linux aarch64` on Apple Silicon):
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: lifecycle,exec,fs,logs,...
+created example-ruby-12345 (running)
+exec exit=0
+  | hello from ruby SDK
+  | Linux x86_64
+fs read: written by the ruby SDK
+logs: <n> lines
+stopped
+removed
+OK
+```
+
+Expected `docker` output:
+
+```text
+mode: connect /path/to/helper.sock
+protocol: 1.1.0
+capabilities: ...,docker,...
+created example-docker-ruby-12345 (running)
+dockerd ready after <n> s
+docker run exit=0
+  |
+  | Hello from Docker!
+  | This message shows that your installation appears to be working correctly.
+  ...
+stopped
+removed
+OK
+```
+
+If the helper does not advertise the `docker` capability, `docker` prints
+`docker capability not advertised by this helper` and exits 2.
 
 ## Usage
 
@@ -87,7 +170,9 @@ end
 ```
 
 Every call dials a fresh connection and re-negotiates the `hello` handshake
-(stateless). Streaming verbs (`exec_stream`, `attach`, `logs` with `follow`,
+(stateless). The client offers protocol `1.0.0`..`1.1.0` and accepts either
+answer; `client.protocol_version` returns the negotiated version (a `1.1.0`
+helper can advertise `docker` / `docker_bridge`). Streaming verbs (`exec_stream`, `attach`, `logs` with `follow`,
 `metrics_stream`, `fs_write_stream`) hold one connection for the stream: an
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
@@ -128,6 +213,42 @@ an embedded copy shipped in the gem. Provisioning is configured by env:
 | `NANOSB_OFFLINE` | `1` = never download (fail if missing) |
 | `NANOSB_PROVISIONER` | Explicit path to the provisioner script |
 
+## Windows
+
+The SDK runs unchanged on Windows 11 x64. Endpoints are still filesystem
+paths (`helper.sock`), so the same code works on every OS; only the transport
+differs ([protocol §2.1](../../docs/protocol/protocol.md)):
+
+- **Named pipe.** An endpoint path maps to `\\.\pipe\nanosb-<h>`, where `<h>`
+  is the first 16 hex characters of the SHA-256 of the normalised path
+  (`Nanosandbox::WinPipe.pipe_name(path)` computes it on any OS). The file at
+  the path marks the endpoint as live: when it is missing, connecting raises
+  `Errno::ENOENT`, just like a missing Unix socket.
+- **Dial.** `Nanosandbox.dial` opens the pipe through Fiddle (`CreateFileW`
+  with `FILE_FLAG_OVERLAPPED` at identification-level impersonation). All I/O
+  is overlapped, so one thread can read while another writes (attach
+  sessions), and `close` from another thread wakes a blocked reader. While
+  every pipe instance is busy the client waits up to 5 s (then
+  `Errno::ETIMEDOUT`). Blocking waits run in short slices, so `Timeout` and
+  `Thread#raise` still interrupt them.
+- **Server identity check.** Before the first byte is written, the client
+  checks that the process serving the pipe runs as the same Windows user
+  (`GetNamedPipeServerProcessId` → process token user). If that token cannot
+  be read because access is denied (an elevated server of the same user), the
+  pipe's owner SID must be that user. Otherwise the connection is closed and
+  `Errno::EACCES` naming the pipe is raised.
+- **`ManagedRuntime`.** Looks for `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` →
+  `%NANOSB_HOME%\bin` → `PATH` → the repo `target\debug`; `NANOSB_HOME`
+  defaults to `%USERPROFILE%\.nanosandbox`). When the helper is missing it runs
+  `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo
+  `scripts\sdk\ensure-runtime.ps1` → the copy embedded in the gem) with
+  `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
+  -NonInteractive -ExecutionPolicy Bypass -File`, which downloads
+  `nanosandbox-runtime-windows-amd64.zip` (same `NANOSB_VERSION` pinning and
+  env knobs as on macOS/Linux). It then starts `nanosb-runtime.exe serve
+  --socket <temp dir>\helper.sock`, waits for the endpoint file, and on close
+  terminates the helper (`Process.kill("KILL")`) and removes the directory.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -136,10 +257,21 @@ shared example in [`../README.md`](../README.md).
 
 ## Testing
 
-Unit tests (minitest, in-process fake helper):
+Unit tests (minitest, in-process fake helper — a Unix socket, or on Windows a
+named pipe served in-process). `test_client.rb` also loads `test_winpipe.rb`
+(pipe-name vectors, identity-check decision, pipe stream logic),
+`test_runtime.rb` (runtime lookup and provisioning for both OS branches) and
+`test_windows_helper.rb`, so one command runs the whole unit suite on every OS:
 
 ```bash
 ruby -I sdk/ruby/lib sdk/ruby/test/test_client.rb
+```
+
+Against a running helper (any OS; skipped unless the variable is set):
+
+```bash
+NANOSB_HELPER_SOCKET=/path/to/helper.sock ruby sdk/ruby/test/test_windows_helper.rb
+# expects protocol 1.1.0; NANOSB_HELPER_PROTOCOL=1.0.0 for an older helper
 ```
 
 Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`:
@@ -161,8 +293,13 @@ NANOSB_E2E=1 ruby -I sdk/ruby/lib sdk/ruby/test/test_e2e.rb
 
 ```
 sdk/ruby/
-├── lib/nanosandbox.rb        # Conn, NanosbError, builders, Sandbox, SandboxClient
-├── test/test_client.rb       # minitest + fake NDJSON helper
+├── lib/nanosandbox.rb        # dial, Conn, NanosbError, builders, Sandbox, SandboxClient
+├── lib/nanosandbox/winpipe.rb  # Windows named pipes (pipe name, Fiddle I/O, identity check)
+├── lib/nanosandbox/runtime.rb  # ManagedRuntime (helper lookup, provisioning)
+├── test/test_client.rb       # minitest + fake NDJSON helper (loads the other unit tests)
+├── test/test_winpipe.rb      # pipe-name vectors, identity decision, stream logic
+├── test/test_runtime.rb      # runtime lookup / provisioner commands, both OSes
+├── test/test_windows_helper.rb # opt-in: NANOSB_HELPER_SOCKET handshake + list
 ├── conformance/run.rb        # conformance driver
 └── README.md
 ```

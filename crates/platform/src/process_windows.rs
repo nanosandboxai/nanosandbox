@@ -1,0 +1,557 @@
+//! Windows process control: named stop events, `TerminateProcess`,
+//! `NtSuspendProcess`/`NtResumeProcess` and kill-on-close Job Objects.
+
+use crate::process::{StopKind, EXIT_KILLED};
+use std::ffi::OsStr;
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::process::CommandExt;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{
+    GetLastError, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    ERROR_FILE_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcess, SetEvent,
+    TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
+    DETACHED_PROCESS, EVENT_MODIFY_STATE, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_SUSPEND_RESUME,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
+};
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtSuspendProcess(process: HANDLE) -> i32;
+    fn NtResumeProcess(process: HANDLE) -> i32;
+}
+
+/// Guard returned by [`own_child`]: owns a kill-on-close Job Object holding
+/// the child, so dropping it (or the owner dying) kills the child tree.
+#[derive(Debug)]
+pub struct OwnedChildGuard {
+    _job: OwnedHandle,
+}
+
+fn own(h: HANDLE) -> io::Result<OwnedHandle> {
+    if h.is_null() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
+    }
+}
+
+fn raw(h: &OwnedHandle) -> HANDLE {
+    h.as_raw_handle() as HANDLE
+}
+
+fn open_process(pid: i32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHandle> {
+    if pid <= 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"));
+    }
+    own(unsafe { OpenProcess(access, 0, pid as u32) })
+}
+
+/// How long a forced stop waits for the process to finish exiting.
+const FORCE_EXIT_WAIT_MS: u32 = 5_000;
+
+fn stop_event_name(pid: u32) -> Vec<u16> {
+    OsStr::new(&format!(r"Local\nanosb-stop-{pid}"))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+pub fn is_alive(pid: i32) -> bool {
+    match open_process(pid, PROCESS_SYNCHRONIZE) {
+        Ok(h) => unsafe { WaitForSingleObject(raw(&h), 0) == WAIT_TIMEOUT },
+        // Like EPERM from kill(pid, 0): the process exists but is not ours.
+        Err(e) => e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32),
+    }
+}
+
+pub fn terminate(pid: i32, kind: StopKind) -> io::Result<()> {
+    match kind {
+        StopKind::Graceful => {
+            if pid <= 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"));
+            }
+            let name = stop_event_name(pid as u32);
+            let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+            if event.is_null() {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_FILE_NOT_FOUND {
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("process {pid} has no stop handler installed"),
+                    ));
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            let event = own(event)?;
+            if unsafe { SetEvent(raw(&event)) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        StopKind::Force => {
+            let h = open_process(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
+            if unsafe { TerminateProcess(raw(&h), EXIT_KILLED as u32) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // TerminateProcess only starts the termination; wait (bounded)
+            // until the process is gone, so the caller acts on a dead process
+            // as after SIGKILL is delivered.
+            unsafe { WaitForSingleObject(raw(&h), FORCE_EXIT_WAIT_MS) };
+            Ok(())
+        }
+    }
+}
+
+fn nt_call(pid: i32, f: unsafe extern "system" fn(HANDLE) -> i32, what: &str) -> io::Result<()> {
+    let h = open_process(pid, PROCESS_SUSPEND_RESUME)?;
+    let status = unsafe { f(raw(&h)) };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "{what} failed: NTSTATUS {:#010x}",
+            status as u32
+        )));
+    }
+    Ok(())
+}
+
+pub fn suspend(pid: i32) -> io::Result<()> {
+    nt_call(pid, NtSuspendProcess, "NtSuspendProcess")
+}
+
+pub fn resume(pid: i32) -> io::Result<()> {
+    nt_call(pid, NtResumeProcess, "NtResumeProcess")
+}
+
+/// Whether `pid` is suspended (e.g. after [`suspend`], `NtSuspendProcess`):
+/// it has threads and every one of them is waiting with the `Suspended` wait
+/// reason, read from `NtQuerySystemInformation(SystemProcessInformation)`.
+/// A pid with no such process is not suspended.
+pub fn is_suspended(pid: i32) -> io::Result<bool> {
+    if pid <= 0 {
+        return Ok(false);
+    }
+    let buf = system_process_information()?;
+    let bytes = buf.len() * 8;
+    let base = buf.as_ptr() as *const u8;
+    let read_u32 = |off: usize| -> io::Result<u32> {
+        if off + 4 > bytes {
+            return Err(io::Error::other("SystemProcessInformation truncated"));
+        }
+        Ok(unsafe { std::ptr::read_unaligned(base.add(off) as *const u32) })
+    };
+    let read_usize = |off: usize| -> io::Result<usize> {
+        if off + 8 > bytes {
+            return Err(io::Error::other("SystemProcessInformation truncated"));
+        }
+        Ok(unsafe { std::ptr::read_unaligned(base.add(off) as *const usize) })
+    };
+    let mut off = 0usize;
+    loop {
+        let next = read_u32(off + SPI_NEXT_ENTRY_OFFSET)? as usize;
+        if read_usize(off + SPI_UNIQUE_PROCESS_ID)? == pid as usize {
+            let threads = read_u32(off + SPI_NUMBER_OF_THREADS)? as usize;
+            if threads == 0 {
+                return Ok(false);
+            }
+            for i in 0..threads {
+                let t = off + SPI_SIZE + i * STI_SIZE;
+                if read_u32(t + STI_THREAD_STATE)? != THREAD_STATE_WAITING
+                    || read_u32(t + STI_WAIT_REASON)? != WAIT_REASON_SUSPENDED
+                {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if next == 0 {
+            return Ok(false);
+        }
+        off += next;
+    }
+}
+
+// x64 layouts of SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION
+// (winternl.h / ntexapi.h); the thread array follows each process entry.
+const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
+const SPI_NEXT_ENTRY_OFFSET: usize = 0x00;
+const SPI_NUMBER_OF_THREADS: usize = 0x04;
+const SPI_UNIQUE_PROCESS_ID: usize = 0x50;
+const SPI_SIZE: usize = 0x100;
+const STI_THREAD_STATE: usize = 0x44;
+const STI_WAIT_REASON: usize = 0x48;
+const STI_SIZE: usize = 0x50;
+/// `KTHREAD_STATE::Waiting`.
+const THREAD_STATE_WAITING: u32 = 5;
+/// `KWAIT_REASON::Suspended`.
+const WAIT_REASON_SUSPENDED: u32 = 5;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, ret_len: *mut u32) -> i32;
+}
+
+/// The `SystemProcessInformation` snapshot, in an 8-byte aligned buffer.
+fn system_process_information() -> io::Result<Vec<u64>> {
+    let mut words = 64 * 1024;
+    loop {
+        let mut buf = vec![0u64; words];
+        let mut needed = 0u32;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PROCESS_INFORMATION_CLASS,
+                buf.as_mut_ptr() as *mut u8,
+                (words * 8) as u32,
+                &mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH && words < 64 * 1024 * 1024 {
+            // Processes can appear between calls: leave headroom.
+            words = (needed as usize / 8 + 1).max(words) * 2;
+            continue;
+        }
+        if status < 0 {
+            return Err(io::Error::other(format!(
+                "NtQuerySystemInformation failed: NTSTATUS {:#010x}",
+                status as u32
+            )));
+        }
+        return Ok(buf);
+    }
+}
+
+static STOP_FLAG: OnceLock<&'static AtomicBool> = OnceLock::new();
+
+unsafe extern "system" fn console_ctrl(ctrl: u32) -> BOOL {
+    if ctrl == CTRL_C_EVENT || ctrl == CTRL_BREAK_EVENT {
+        if let Some(flag) = STOP_FLAG.get() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        return 1;
+    }
+    0
+}
+
+/// Creates the manual-reset stop event `Local\nanosb-stop-<pid>`.
+///
+/// The event is not squattable: its protected DACL grants only the current
+/// token user (`SYNCHRONIZE | EVENT_MODIFY_STATE`), and if an object with the
+/// name already exists — someone created it first, possibly with their own
+/// DACL — this fails with `AlreadyExists` instead of adopting it.
+///
+/// `Local\` names are per logon session. Stopping from another session uses
+/// the supervisor's control-pipe `stop` message (named pipes are global, with
+/// their own per-user DACL and server identity check); this event is the
+/// same-session fallback behind [`terminate`] with [`StopKind::Graceful`].
+fn create_stop_event(pid: u32) -> io::Result<OwnedHandle> {
+    let security = crate::local_windows::UserOnlySecurity::with_access(
+        SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE,
+    )?;
+    let sa = security.attributes();
+    let name = stop_event_name(pid);
+    // Manual reset: stays signalled, so a stop is never missed.
+    let h = unsafe { CreateEventW(&sa, 1, 0, name.as_ptr()) };
+    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let event = own(h)?;
+    if already {
+        drop(event);
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(r"stop event Local\nanosb-stop-{pid} already exists (squatted?); not using it"),
+        ));
+    }
+    Ok(event)
+}
+
+/// Creates the stop event for this process (see [`create_stop_event`]; a later
+/// [`terminate`] with [`StopKind::Graceful`] signals it), watches it on a
+/// background thread, and installs a Ctrl-C / Ctrl-Break handler. Only the
+/// first call has effect.
+pub fn install_stop_handler(flag: &'static AtomicBool) {
+    if STOP_FLAG.set(flag).is_err() {
+        return;
+    }
+    match create_stop_event(unsafe { GetCurrentProcessId() }) {
+        Ok(event) => {
+            std::thread::Builder::new()
+                .name("nanosb-stop".into())
+                .spawn(move || {
+                    if unsafe { WaitForSingleObject(raw(&event), INFINITE) } == 0 {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    // Keep the event (and its name) alive for the process lifetime.
+                    std::mem::forget(event);
+                })
+                .ok();
+        }
+        Err(e) => eprintln!("nanosb-platform: cannot create stop event: {e}"),
+    }
+    unsafe {
+        SetConsoleCtrlHandler(Some(console_ctrl), 1);
+    }
+}
+
+/// No-op on Windows: detachment is configured at spawn time
+/// (see [`configure_detached`]).
+pub fn detach_current_process() {}
+
+/// `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`, plus
+/// `CREATE_BREAKAWAY_FROM_JOB` unless the caller sits in a Job Object that
+/// forbids breakaway: there that flag makes `CreateProcess` fail with
+/// access denied, so the child is spawned inside the caller's job instead.
+///
+/// Also stops the caller's own standard handles from being inherited.
+/// `std::process::Command` spawns with handle inheritance on, so a detached
+/// child would otherwise keep the caller's stdout pipe open for its whole
+/// life, and whoever reads that pipe (a shell capturing `nanosb run -d`, an
+/// SDK) would block until the sandbox ends, as `setsid` plus redirected
+/// stdio prevent on Unix. Children spawned with `Stdio::inherit` are not
+/// affected: std hands them inheritable duplicates.
+pub fn configure_detached(cmd: &mut std::process::Command) {
+    stop_inheriting_std_handles();
+    let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    if breakaway_allowed() {
+        flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
+    cmd.creation_flags(flags);
+}
+
+/// Clears `HANDLE_FLAG_INHERIT` on this process's stdin, stdout and stderr.
+fn stop_inheriting_std_handles() {
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation
+        // only changes a flag on a handle this process owns.
+        unsafe {
+            let h = GetStdHandle(id);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// True unless the current process is in a job without `BREAKAWAY_OK`.
+fn breakaway_allowed() -> bool {
+    unsafe {
+        let mut in_job: BOOL = 0;
+        if IsProcessInJob(GetCurrentProcess(), null_mut(), &mut in_job) == 0 || in_job == 0 {
+            return true;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        // A null job handle queries the job of the calling process.
+        if QueryInformationJobObject(
+            null_mut(),
+            JobObjectExtendedLimitInformation,
+            &mut info as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            null_mut(),
+        ) == 0
+        {
+            return false;
+        }
+        info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK != 0
+    }
+}
+
+pub fn own_child(child: &std::process::Child) -> io::Result<OwnedChildGuard> {
+    unsafe {
+        let job = own(CreateJobObjectW(null(), null()))?;
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            raw(&job),
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if AssignProcessToJobObject(raw(&job), child.as_raw_handle() as HANDLE) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(OwnedChildGuard { _job: job })
+    }
+}
+
+/// Windows has no signal deaths: the exit code is the contract code
+/// (`terminate(Force)` exits with 137 itself).
+pub fn contract_exit_code(status: std::process::ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    /// A pid-shaped number no live process uses, unique per test.
+    fn fake_pid() -> u32 {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // Positive as i32 (terminate rejects pid <= 0); far above real pids.
+        0x7000_0000
+            | ((std::process::id() << 8) & 0x0FFF_FF00)
+            | (NEXT.fetch_add(1, Ordering::SeqCst) & 0xFF)
+    }
+
+    fn dacl_sddl(h: &OwnedHandle) -> String {
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            let rc = GetSecurityInfo(
+                raw(h),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            );
+            assert_eq!(rc, 0, "GetSecurityInfo");
+            let mut s: *mut u16 = null_mut();
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut s,
+                null_mut(),
+            );
+            assert_ne!(
+                ok, 0,
+                "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+            );
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+            LocalFree(s as _);
+            LocalFree(sd as _);
+            out
+        }
+    }
+
+    const DETACH_ENV: &str = "NANOSB_TEST_DETACH_CHILD";
+
+    /// Child half of the next test: spawns a long-lived detached process
+    /// (stdio all null) and exits at once, printing its pid.
+    #[test]
+    fn detach_helper_child() {
+        if std::env::var_os(DETACH_ENV).is_none() {
+            return;
+        }
+        let mut cmd = std::process::Command::new("ping.exe");
+        cmd.args(["-n", "120", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_detached(&mut cmd);
+        let child = cmd.spawn().expect("spawn detached");
+        println!("detached-pid={}", child.id());
+        std::process::exit(0);
+    }
+
+    /// A shell capturing `nanosb run -d` reads the CLI's stdout to EOF; a
+    /// detached supervisor that inherited that pipe kept it open for the
+    /// sandbox's whole life.
+    #[test]
+    fn a_detached_child_does_not_hold_the_callers_stdout() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process_windows::tests::detach_helper_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(DETACH_ENV, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run helper");
+        let elapsed = start.elapsed();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid: i32 = text
+            .lines()
+            .find_map(|l| l.split("detached-pid=").nth(1))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no pid in helper output: {text} / stderr: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) };
+        let _ = terminate(pid, StopKind::Force);
+        assert!(!alive.is_null(), "the detached child is running");
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(alive) };
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "reading the caller's stdout blocked {elapsed:?}: the detached child held the pipe"
+        );
+    }
+
+    #[test]
+    fn stop_event_dacl_is_protected_and_user_only() {
+        let ev = create_stop_event(fake_pid()).expect("create stop event");
+        let sddl = dacl_sddl(&ev);
+        // Protected DACL with exactly one ACE for the current user:
+        // SYNCHRONIZE | EVENT_MODIFY_STATE.
+        let sid = crate::sys::win_acl::user_sid_string().unwrap();
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert_eq!(
+            crate::sys::tests::aces(&sddl),
+            crate::sys::tests::canonical_aces(&format!("D:P(A;;0x100002;;;{sid})")),
+            "{sddl}"
+        );
+    }
+
+    #[test]
+    fn stop_event_refuses_a_squatted_name() {
+        let pid = fake_pid();
+        let name = stop_event_name(pid);
+        // A squatter creates the name first, with a default (permissive) DACL.
+        let squat = own(unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) }).unwrap();
+        let err = create_stop_event(pid).expect_err("must not adopt a squatted event");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        drop(squat);
+        // Once the name is free again it can be created normally.
+        create_stop_event(pid).expect("create after squatter left");
+    }
+
+    #[test]
+    fn graceful_terminate_signals_the_stop_event() {
+        let pid = fake_pid();
+        let ev = create_stop_event(pid).unwrap();
+        terminate(pid as i32, StopKind::Graceful).expect("signal stop event");
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(&ev), 0) },
+            0,
+            "event signalled"
+        );
+    }
+}

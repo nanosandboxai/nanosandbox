@@ -14,32 +14,46 @@
 //! `conn_limit::MAX_CONNECTIONS`), so a long-running interactive session never
 //! blocks uploads, fs calls or a second terminal.
 
+mod boot;
 mod conn_limit;
 mod docker;
 mod fs;
 mod peer;
 mod process;
 mod proto;
+mod relay;
 mod serve;
 mod session;
 #[cfg(target_os = "linux")]
 mod vsock;
 mod wire;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
 
 fn main() {
-    let first = std::env::args().nth(1);
+    let args: Vec<String> = std::env::args().collect();
+    // `exec-agent boot ...`: set up a disk-image root, then serve and/or run
+    // the workload (see boot.rs; used by Windows hosts).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("boot") {
+        boot::main(&args[2..]);
+    }
+    // `exec-agent relay LISTEN TARGET`: guest-side TCP relay (relay.rs).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("relay") {
+        relay::main(&args[2..]);
+    }
     // `idle`: the placeholder workload when the agent itself runs resident
     // (as root, e.g. for Docker) and the spec has no command. It keeps the
     // VM's PID-1 workload alive and does nothing else.
-    if first.as_deref() == Some("idle") {
+    if args.get(1).map(String::as_str) == Some("idle") {
         loop {
             unsafe { libc::pause() };
         }
     }
-    let port: u32 = first.and_then(|p| p.parse().ok()).unwrap_or(1024);
+    let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
@@ -141,8 +155,32 @@ struct MountPlan {
     readonly: bool,
 }
 
+/// The guest device of a `disk` mount: its `source` when that is a guest
+/// device path, else the virtio-blk disk whose serial is its `tag` (the
+/// host's block id; device letters follow the attach order).
+fn disk_source(plan: &MountPlan) -> Result<String, String> {
+    match (plan.source.as_deref(), plan.tag.as_deref()) {
+        (Some(src), _) if src.starts_with("/dev/") => Ok(src.to_string()),
+        (_, Some(tag)) => {
+            boot::resolve_device(&format!("serial:{tag}"), std::path::Path::new("/sys/block"))
+        }
+        (Some(src), None) => Ok(src.to_string()),
+        (None, None) => Err(format!("disk mount {} has no source", plan.target)),
+    }
+}
+
 fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(&plan.target);
+    if plan.kind == "file" {
+        // A file is bind-mounted over a file: create an empty one to cover.
+        if let Some(parent) = std::path::Path::new(&plan.target).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::symlink_metadata(&plan.target).is_err() {
+            let _ = std::fs::File::create(&plan.target);
+        }
+    } else {
+        let _ = std::fs::create_dir_all(&plan.target);
+    }
     let target = std::ffi::CString::new(plan.target.clone()).map_err(|e| e.to_string())?;
     let mut flags: libc::c_ulong = 0;
     for opt in &plan.options {
@@ -167,10 +205,10 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
         "file" => (
             plan.source.clone().unwrap_or_default(),
             String::new(),
-            libc::MS_BIND as u64,
+            libc::MS_BIND,
         ),
         "disk" => (
-            plan.source.clone().unwrap_or_default(),
+            disk_source(plan)?,
             plan.fstype.clone().unwrap_or_else(|| "auto".to_string()),
             0u64,
         ),
@@ -197,6 +235,24 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
     if rc != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
+    // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
+    if extra & libc::MS_BIND != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
+        let rc = unsafe {
+            libc::mount(
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                flags | libc::MS_BIND as libc::c_ulong | libc::MS_REMOUNT as libc::c_ulong,
+                std::ptr::null(),
+            )
+        };
+        if rc != 0 {
+            return Err(format!(
+                "remount read-only: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
     if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
         let gid = plan.gid.map(|g| g as libc::gid_t).unwrap_or(u32::MAX);
@@ -207,7 +263,12 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_startup_config() {
+/// Apply the startup config (rlimits, hostname, mounts) and return the
+/// Docker config to bootstrap, if Docker is enabled. The caller starts the
+/// bootstrap ([`start_docker`]) in the process that keeps serving the exec
+/// channel: `exec-agent boot` forks before it, so a thread spawned here
+/// would not survive in the serving child.
+fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -229,10 +290,20 @@ fn apply_startup_config() {
             }
         }
     }
+    let docker_enabled = std::env::var("NANOSB_DOCKER")
+        .ok()
+        .and_then(|d| serde_json::from_str::<runtime_config::DockerConfig>(&d).ok())
+        .is_some_and(|d| d.enabled);
     if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
         match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
             Ok(plans) => {
                 for plan in &plans {
+                    // The Docker bootstrap owns the data disk: it formats a
+                    // blank one, mounts it and grows the file system after
+                    // the host grew the image.
+                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
+                        continue;
+                    }
                     if let Err(e) = apply_one_mount(plan) {
                         diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
                     }
@@ -253,17 +324,27 @@ fn apply_startup_config() {
         })
         .unwrap_or_default();
     std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
-    if let Ok(docker) = std::env::var("NANOSB_DOCKER") {
-        match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
-            // Docker bootstrap runs on a background thread so the vsock
-            // listener binds immediately: dockerd startup can take tens of
-            // seconds and must not delay the exec channel.
+    match std::env::var("NANOSB_DOCKER") {
+        Ok(docker) => match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
             Ok(mut cfg) => {
                 cfg.registry_auths = registry_auths;
-                std::thread::spawn(move || docker::bootstrap(cfg));
+                Some(cfg)
             }
-            Err(e) => diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e)),
-        }
+            Err(e) => {
+                diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e));
+                None
+            }
+        },
+        Err(_) => None,
+    }
+}
+
+/// Start the Docker bootstrap on a background thread so the vsock listener
+/// binds immediately: dockerd startup can take tens of seconds and must not
+/// delay the exec channel.
+fn start_docker(cfg: Option<runtime_config::DockerConfig>) {
+    if let Some(cfg) = cfg {
+        std::thread::spawn(move || docker::bootstrap(cfg));
     }
 }
 
@@ -277,7 +358,13 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    apply_startup_config();
+    start_docker(apply_startup_config());
+    serve_forever(port)
+}
+
+/// Serve the exec channel on vsock `port` until the process ends.
+#[cfg(target_os = "linux")]
+fn serve_forever(port: u32) -> Result<(), String> {
     diag(&format!("exec-agent: listening on vsock port {}", port));
     // The guest SERVES a vsock listener and the host connects in (libkrun's
     // `listen=true` acceptor bridges the host's unix socket to us).

@@ -865,36 +865,48 @@ mod tests {
 
     #[test]
     fn security_context_rejects_each_sensitive_field() {
-        let mut ctx = SecurityContext::default();
-        ctx.capabilities.push("NET_ADMIN".into());
+        let ctx = SecurityContext {
+            capabilities: vec!["NET_ADMIN".into()],
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), Some("capabilities"));
 
-        let mut ctx = SecurityContext::default();
-        ctx.seccomp_profile = Some("default".into());
+        let ctx = SecurityContext {
+            seccomp_profile: Some("default".into()),
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), Some("seccomp_profile"));
 
-        let mut ctx = SecurityContext::default();
-        ctx.apparmor_profile = Some("docker-default".into());
+        let ctx = SecurityContext {
+            apparmor_profile: Some("docker-default".into()),
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), Some("apparmor_profile"));
 
-        let mut ctx = SecurityContext::default();
-        ctx.no_new_privileges = Some(true);
+        let ctx = SecurityContext {
+            no_new_privileges: Some(true),
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), Some("no_new_privileges"));
     }
 
     #[test]
     fn security_context_run_as_user_is_allowed() {
-        let mut ctx = SecurityContext::default();
-        ctx.run_as_user = Some("1000".into());
+        let ctx = SecurityContext {
+            run_as_user: Some("1000".into()),
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), None);
     }
 
     #[test]
     fn security_context_empty_profile_strings_are_accepted() {
-        let mut ctx = SecurityContext::default();
-        ctx.seccomp_profile = Some(String::new());
-        ctx.apparmor_profile = Some(String::new());
-        ctx.no_new_privileges = Some(false);
+        let ctx = SecurityContext {
+            seccomp_profile: Some(String::new()),
+            apparmor_profile: Some(String::new()),
+            no_new_privileges: Some(false),
+            ..Default::default()
+        };
         assert_eq!(ctx.unenforced_field(), None);
     }
 
@@ -997,12 +1009,12 @@ mod tests {
         let partial = r#"{"image":"alpine","docker":{"enabled":true}}"#;
         let spec: SandboxSpec = serde_json::from_str(partial).unwrap();
         let docker = spec.docker.as_ref().unwrap();
-        assert_eq!(docker.enabled, true);
+        assert!(docker.enabled);
         assert_eq!(docker.runtime, DockerRuntime::Dockerd);
         assert_eq!(docker.storage_driver, DockerStorageDriver::Overlay2);
         assert_eq!(docker.data_size_bytes, 20 * 1024 * 1024 * 1024);
         assert_eq!(docker.network, DockerNetwork::Host);
-        assert_eq!(docker.rootless, false);
+        assert!(!docker.rootless);
         assert_eq!(docker.socket, "/var/run/docker.sock");
     }
 

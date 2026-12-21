@@ -67,16 +67,22 @@ info "Building upstream libkrun ${LIBKRUN_TAG}..."
 if [ -d "$LIBKRUN_CACHE_DIR" ]; then
     info "Updating existing checkout in ${LIBKRUN_CACHE_DIR}..."
     cd "$LIBKRUN_CACHE_DIR"
-    git fetch origin "$LIBKRUN_TAG"
-    git checkout -B "$LIBKRUN_TAG" "origin/$LIBKRUN_TAG" || {
-        err "Failed to checkout ${LIBKRUN_TAG} in existing cache. Removing and re-cloning."
+    # Fetch the pinned commit itself: the branch may have moved on.
+    git fetch --depth=1 origin "$LIBKRUN_SHA" 2>/dev/null || true
+    git -c advice.detachedHead=false checkout "$LIBKRUN_SHA" 2>/dev/null || {
+        err "Failed to checkout ${LIBKRUN_SHA:0:8} in existing cache. Removing and re-cloning."
         rm -rf "$LIBKRUN_CACHE_DIR"
     }
 fi
 
 if [ ! -d "$LIBKRUN_CACHE_DIR" ]; then
     info "Cloning nanosandbox libkrun (${LIBKRUN_TAG})..."
-    git clone --depth=1 --branch "$LIBKRUN_TAG" "$LIBKRUN_REPO" "$LIBKRUN_CACHE_DIR"
+    # Fetch the pinned commit by SHA, not the branch head: a later push to
+    # the branch must not break (or silently change) this build.
+    git init -q "$LIBKRUN_CACHE_DIR"
+    git -C "$LIBKRUN_CACHE_DIR" remote add origin "$LIBKRUN_REPO"
+    git -C "$LIBKRUN_CACHE_DIR" fetch -q --depth=1 origin "$LIBKRUN_SHA"
+    git -C "$LIBKRUN_CACHE_DIR" -c advice.detachedHead=false checkout -q FETCH_HEAD
 fi
 
 cd "$LIBKRUN_CACHE_DIR"
@@ -85,7 +91,7 @@ cd "$LIBKRUN_CACHE_DIR"
 ACTUAL_SHA=$(git rev-parse HEAD)
 if [ "$ACTUAL_SHA" != "$LIBKRUN_SHA" ]; then
     err "SHA mismatch! Expected ${LIBKRUN_SHA}, got ${ACTUAL_SHA}"
-    err "The upstream tag ${LIBKRUN_TAG} has changed. Update LIBKRUN_SHA in this script."
+    err "Could not check out the pinned commit from ${LIBKRUN_REPO}."
     exit 1
 fi
 ok "SHA verified: ${ACTUAL_SHA}"
@@ -139,7 +145,16 @@ if [ -z "${LIBCLANG_PATH:-}" ]; then
         fi
     fi
 fi
-if [ -z "${LIBCLANG_PATH:-}" ] || { [ ! -e "${LIBCLANG_PATH}/libclang.so" ] && [ ! -e "${LIBCLANG_PATH}/libclang.dylib" ]; }; then
+# The names clang-sys accepts in LIBCLANG_PATH: newer distros (Ubuntu 26.04,
+# LLVM 21) ship only versioned ones such as libclang-21.so.21.
+has_libclang() {
+    local f
+    for f in "$1"/libclang.dylib "$1"/libclang.so "$1"/libclang-*.so "$1"/libclang.so.* "$1"/libclang-*.so.*; do
+        [ -e "$f" ] && return 0
+    done
+    return 1
+}
+if [ -z "${LIBCLANG_PATH:-}" ] || ! has_libclang "${LIBCLANG_PATH}"; then
     err "libclang not found (LIBCLANG_PATH=${LIBCLANG_PATH:-<unset>}).
   The libkrun build needs libclang for bindgen. Install it and set LIBCLANG_PATH:
     Ubuntu/Debian: sudo apt-get install -y libclang-dev && export LIBCLANG_PATH=\$(llvm-config --prefix)/lib

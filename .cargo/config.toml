@@ -13,3 +13,10 @@ linker = "cc"
 # cdylib) on Linux with rust-lld fails with "duplicate symbol:
 # rust_eh_personality"; allow the overlap like macOS's default ld does.
 rustflags = ["-C", "link-arg=-Wl,--allow-multiple-definition"]
+
+[target.x86_64-pc-windows-msvc]
+# Link the C runtime statically: a clean Windows 11 has the Universal CRT but
+# not the Visual C++ Redistributable (vcruntime140.dll), so a /MD binary fails
+# to start there with STATUS_DLL_NOT_FOUND. The release's package step checks
+# every shipped binary for it (nanosanbox-win deps/check-pe-imports.ps1).
+rustflags = ["-C", "target-feature=+crt-static"]

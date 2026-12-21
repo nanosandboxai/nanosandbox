@@ -62,32 +62,38 @@ pub fn spawn_supervisor_with_pid(
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
 /// so an external parent (the shim) owns and reaps it. Used by
-/// `nanosb supervise --foreground`.
-pub fn spawn_supervisor_foreground(sp: &SupervisorSpawn) -> anyhow::Result<std::process::Child> {
-    spawn_supervisor_child(sp, true)
+/// `nanosb supervise --foreground`. Keep the returned guard for as long as the
+/// child lives: it ties the child's lifetime to the caller where the OS needs it.
+pub fn spawn_supervisor_foreground(
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<(
+    std::process::Child,
+    nanosb_platform::process::OwnedChildGuard,
+)> {
+    let mut child = spawn_supervisor_child(sp, true)?;
+    match nanosb_platform::process::own_child(&child) {
+        Ok(guard) => Ok((child, guard)),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            nanosb_host::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!(
+                "failed to take ownership of supervisor: {e}"
+            ))
+        }
+    }
 }
 
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    -1
+    nanosb_platform::process::contract_exit_code(status)
 }
 
 fn spawn_supervisor_child(
     sp: &SupervisorSpawn,
     foreground: bool,
 ) -> anyhow::Result<std::process::Child> {
-    use std::os::unix::fs::PermissionsExt;
     // Tests run under the cargo test harness binary, which does not know the
     // `__supervise` subcommand. Honor NANOSB_BINARY_PATH (as the runtime does)
     // so tests can spawn the real nanosb binary.
@@ -108,13 +114,17 @@ fn spawn_supervisor_child(
     std::fs::write(&origin_path, &sp.origin_json)?;
     let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
     let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
-    for path in [
-        &config_path,
-        &deploy_path,
-        &origin_path,
-        &supervisor_log_path,
-    ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            &config_path,
+            &deploy_path,
+            &origin_path,
+            &supervisor_log_path,
+        ] {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        }
     }
     let supervisor_log_err = supervisor_log.try_clone()?;
 
@@ -136,6 +146,8 @@ fn spawn_supervisor_child(
         .stderr(std::process::Stdio::from(supervisor_log_err));
     if foreground {
         cmd.arg("--foreground");
+    } else {
+        nanosb_platform::process::configure_detached(&mut cmd);
     }
     match cmd.spawn() {
         Ok(child) => Ok(child),
@@ -173,7 +185,7 @@ pub async fn wait_supervisor_running(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
 }
 
@@ -222,9 +234,7 @@ pub fn materialize_plan(
     // Agent state dirs hold session state and tokens, so keep them private
     // (0700). OmO's device service refuses a state dir that other users can
     // read (`insecure_state_dir`), which otherwise breaks its sign-in.
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let state = sandbox_dir.join("state");
         let mut state_dirs: Vec<&std::path::Path> = Vec::new();
         state_dirs.push(&state);
@@ -242,7 +252,7 @@ pub fn materialize_plan(
         }
         for dir in state_dirs {
             if dir.exists() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                nanosb_platform::sys::restrict_to_user(dir, true)?;
             }
         }
     }
@@ -298,6 +308,14 @@ pub fn deploy_plan_for(
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut rc = config.sandbox.clone();
     rc.runtime_mode = runtime::config::RuntimeMode::Next;
+    // Windows: the exec agent is always in the guest (it boots the disk
+    // image), so every sandbox serves the exec channel: `nanosb exec` works
+    // and the isolated workspace syncs over it (WIN-43).
+    #[cfg(windows)]
+    if rc.vsock_socket.is_none() {
+        rc.vsock_socket = Some(sandbox_dir.join("exec.sock").to_string_lossy().into_owned());
+        rc.vsock_port = Some(EXEC_VSOCK_PORT);
+    }
     let has_agent = config.agent_type.is_some()
         || config.agent.is_some()
         || config.prompt.is_some()
@@ -435,624 +453,6 @@ pub fn sha256_hex(data: &str) -> String {
         .iter()
         .map(|b| format!("{:02x}", b))
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn restart_respawns_only_when_the_request_was_not_delivered() {
-        use nanosb_client::Error;
-        use nanosb_protocol::{ErrorCode, ProtocolError};
-        use std::io::{Error as IoError, ErrorKind};
-
-        // Not delivered / not supported: respawn.
-        assert!(restart_should_respawn(&Error::connect("no socket")));
-        assert!(restart_should_respawn(&Error::Unsupported(
-            "restart".into()
-        )));
-        assert!(restart_should_respawn(&Error::Protocol(
-            ProtocolError::new(ErrorCode::Unsupported, "restart")
-        )));
-        assert!(restart_should_respawn(&Error::Io(IoError::from(
-            ErrorKind::BrokenPipe
-        ))));
-
-        // Delivered: the in-place restart may still be running.
-        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
-            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
-        }
-        for code in [
-            ErrorCode::InvalidState,
-            ErrorCode::Internal,
-            ErrorCode::Timeout,
-        ] {
-            assert!(!restart_should_respawn(&Error::Protocol(
-                ProtocolError::new(code, "x")
-            )));
-        }
-        assert!(!restart_should_respawn(&Error::unexpected("frame")));
-        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
-    }
-
-    fn cfg_with_env(env: &[(&str, &str)]) -> String {
-        let mut c = runtime::config::SandboxConfig::builder()
-            .name("t")
-            .image("alpine")
-            .build();
-        for (k, v) in env {
-            c.env.insert((*k).to_string(), (*v).to_string());
-        }
-        serde_json::to_string(&c).unwrap()
-    }
-
-    #[test]
-    fn extract_boot_env_removes_env_from_config() {
-        let json = cfg_with_env(&[("SECRET", "s3cr3t"), ("PLAIN", "x")]);
-        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert!(cfg.env.is_empty(), "config must carry no env");
-        let env: std::collections::HashMap<String, String> =
-            serde_json::from_str(&env_json).unwrap();
-        assert_eq!(env.get("SECRET").map(String::as_str), Some("s3cr3t"));
-        assert_eq!(env.get("PLAIN").map(String::as_str), Some("x"));
-    }
-
-    #[test]
-    fn extract_boot_env_without_env_yields_empty_map() {
-        let json = cfg_with_env(&[]);
-        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert!(cfg.env.is_empty());
-        let env: std::collections::HashMap<String, String> =
-            serde_json::from_str(&env_json).unwrap();
-        assert!(env.is_empty());
-    }
-
-    #[test]
-    fn extract_boot_env_roundtrip_preserves_non_env_fields() {
-        let json = cfg_with_env(&[("K", "v")]);
-        let (cfg_json, _) = extract_boot_env(&json).unwrap();
-        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
-        assert_eq!(cfg.name, "t");
-        assert_eq!(cfg.image, "alpine");
-    }
-
-    #[test]
-    fn origin_cli_json_shape() {
-        let o = Origin::cli(vec!["A".into(), "B".into()], vec!["/tmp/e".into()]);
-        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
-        assert_eq!(v["source"], "cli");
-        assert_eq!(v["env_keys"][0], "A");
-        assert_eq!(v["env_files"][0], "/tmp/e");
-        assert!(v["manifest_path"].is_null());
-    }
-
-    #[test]
-    fn origin_manifest_json_shape() {
-        let o = Origin::manifest(Some("/p/sandbox.yml".into()), vec!["A".into()]);
-        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
-        assert_eq!(v["source"], "manifest");
-        assert_eq!(v["manifest_path"], "/p/sandbox.yml");
-    }
-
-    #[test]
-    fn origin_default_has_empty_source() {
-        let o = Origin::default();
-        assert!(o.source.is_empty());
-    }
-
-    #[test]
-    fn deploy_plan_defaults_agent_to_developer() {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "d".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        let dir = std::env::temp_dir().join("nanosb-deploy-test-defaults");
-        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert_eq!(rc.user.as_deref(), Some("developer"));
-        assert_eq!(rc.home.as_deref(), Some("/home/developer"));
-    }
-
-    /// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`.
-    static GUEST_BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn docker_agent_config() -> sandbox::AgentSandboxConfig {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "d".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.sandbox.docker = Some(runtime::config::DockerConfig {
-            enabled: true,
-            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
-            ..Default::default()
-        });
-        config
-    }
-
-    /// `nanosb apply` on a running, unchanged Docker sandbox must not touch its
-    /// live `exec.sock` (the libkrun listener) or the staged exec-agent the
-    /// guest is executing: planning is pure.
-    #[test]
-    fn apply_on_unchanged_docker_sandbox_has_no_side_effects() {
-        let tmp =
-            std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let sandbox_dir = tmp.join("sb");
-        std::fs::create_dir_all(sandbox_dir.join("agent")).unwrap();
-        std::fs::write(sandbox_dir.join("exec.sock"), b"live listener").unwrap();
-        std::fs::write(sandbox_dir.join("agent/exec-agent"), b"running agent").unwrap();
-
-        let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
-        // The hash covers the Docker wiring...
-        assert_eq!(ap.rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
-        assert!(ap
-            .rc
-            .mounts
-            .iter()
-            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
-        assert!(ap.docker.agent_mount.is_some());
-        // ...so a sandbox running that config is `unchanged`, and apply does
-        // nothing else for it.
-        assert_eq!(
-            apply_action(Some(&ap.desired_hash), &ap.desired_hash, false, true),
-            "unchanged"
-        );
-        assert_eq!(
-            std::fs::read(sandbox_dir.join("exec.sock")).unwrap(),
-            b"live listener"
-        );
-        assert_eq!(
-            std::fs::read(sandbox_dir.join("agent/exec-agent")).unwrap(),
-            b"running agent"
-        );
-        assert!(!sandbox_dir.join("docker-data.img").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// `--dry-run` and a real apply use the same pure plan, and materializing
-    /// the Docker files does not change it: both report the same action for an
-    /// existing Docker sandbox.
-    #[test]
-    fn dry_run_and_real_apply_agree_for_docker_sandbox() {
-        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp = std::env::temp_dir().join(format!("nanosb-apply-dryrun-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let guest_bin = tmp.join("guest-bin");
-        std::fs::create_dir_all(&guest_bin).unwrap();
-        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
-        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
-        let sandbox_dir = tmp.join("sb");
-        let config = docker_agent_config();
-
-        // First real apply: plan, then materialize before the spawn.
-        let first = apply_plan_for(&config, &sandbox_dir).unwrap();
-        assert_eq!(
-            apply_action(None, &first.desired_hash, false, false),
-            "created"
-        );
-        apply_side_effects(&first, &sandbox_dir).unwrap();
-        assert!(sandbox_dir.join("docker-data.img").exists());
-        assert!(sandbox_dir.join("agent/exec-agent").exists());
-        // The supervisor records this hash; a later dry run and real run plan
-        // the same config, so both see `unchanged` (running) / `started`.
-        let recorded = supervisor_recorded_hash(&first);
-        assert_eq!(recorded, first.desired_hash);
-        let dry = apply_plan_for(&config, &sandbox_dir).unwrap();
-        let real = apply_plan_for(&config, &sandbox_dir).unwrap();
-        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
-        assert_eq!(dry.desired_hash, recorded);
-        assert_eq!(real.desired_hash, recorded);
-        for running in [true, false] {
-            assert_eq!(
-                apply_action(Some(&recorded), &dry.desired_hash, false, running),
-                apply_action(Some(&recorded), &real.desired_hash, false, running)
-            );
-        }
-        assert_eq!(
-            apply_action(Some(&recorded), &dry.desired_hash, false, true),
-            "unchanged"
-        );
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// What `run_supervisor` records as `config_hash`, rebuilt the way the
-    /// supervisor sees its inputs: `config_json` from the argv, the boot env
-    /// from `NANOSB_BOOT_ENV`, merged into `env`.
-    fn supervisor_recorded_hash(ap: &ApplyPlan) -> String {
-        let mut cfg: runtime::config::SandboxConfig =
-            serde_json::from_str(&ap.config_json).unwrap();
-        let boot_env: std::collections::HashMap<String, String> =
-            serde_json::from_str(&ap.boot_env_json).unwrap();
-        cfg.env.extend(boot_env);
-        config_hash(&cfg).unwrap()
-    }
-
-    /// An agent sandbox always carries env (at least `TMPDIR`), which
-    /// `extract_boot_env` moves out of `config_json`. Apply must still hash
-    /// what the supervisor records, so a running, unchanged agent sandbox is
-    /// `unchanged` rather than restarted on every apply.
-    #[test]
-    fn apply_hash_matches_supervisor_recorded_hash_for_agent_sandbox() {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "h".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        let dir = std::env::temp_dir().join("nanosb-deploy-test-hash");
-        let ap = apply_plan_for(&config, &dir).unwrap();
-        assert_ne!(ap.boot_env_json, "{}", "agent sandboxes carry boot env");
-        assert!(!ap.config_json.contains("TMPDIR"));
-        let recorded = supervisor_recorded_hash(&ap);
-        assert_eq!(recorded, ap.desired_hash);
-        assert_eq!(
-            apply_action(Some(&recorded), &ap.desired_hash, false, true),
-            "unchanged"
-        );
-        assert_eq!(
-            apply_action(Some(&recorded), &ap.desired_hash, false, false),
-            "started"
-        );
-    }
-
-    /// `config_hash` must not depend on `HashMap` iteration order (`env`,
-    /// `labels`, ...), but must change when a value changes, including an
-    /// env-only change such as a rotated secret.
-    #[test]
-    fn config_hash_is_order_independent_and_value_sensitive() {
-        let keys: Vec<String> = (0..32).map(|i| format!("K{i}")).collect();
-        let mut a = runtime::config::SandboxConfig::default();
-        let mut b = runtime::config::SandboxConfig::default();
-        for k in &keys {
-            a.env.insert(k.clone(), format!("v-{k}"));
-            a.labels.insert(k.clone(), k.clone());
-        }
-        for k in keys.iter().rev() {
-            b.env.insert(k.clone(), format!("v-{k}"));
-            b.labels.insert(k.clone(), k.clone());
-        }
-        assert_eq!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
-        b.env.insert("K3".to_string(), "rotated".to_string());
-        assert_ne!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
-    }
-
-    #[test]
-    fn apply_action_table() {
-        assert_eq!(apply_action(None, "h", false, false), "created");
-        assert_eq!(apply_action(Some("x"), "h", false, true), "recreated");
-        assert_eq!(apply_action(Some("h"), "h", true, true), "recreated");
-        assert_eq!(apply_action(Some("h"), "h", false, true), "unchanged");
-        assert_eq!(apply_action(Some("h"), "h", false, false), "started");
-    }
-
-    /// sandbox.yml `docker:` on the local front doors (`nanosb apply`, TUI):
-    /// `deploy_plan_for` carries the docker block and `wire_docker` adds the
-    /// `/var/lib/docker` disk plus a resident exec-agent next to the agent.
-    #[test]
-    fn deploy_plan_with_docker_wires_data_disk_and_exec_agent() {
-        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let tmp =
-            std::env::temp_dir().join(format!("nanosb-deploy-test-docker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        let guest_bin = tmp.join("guest-bin");
-        std::fs::create_dir_all(&guest_bin).unwrap();
-        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
-        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
-
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "d".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.sandbox.docker = Some(runtime::config::DockerConfig {
-            enabled: true,
-            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
-            ..Default::default()
-        });
-        let sandbox_dir = tmp.join("sb");
-        let (_plan, mut rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
-        let agent_mount = wire_docker(&mut rc, &sandbox_dir).unwrap();
-        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
-
-        assert_eq!(agent_mount.map(|m| m.tag).as_deref(), Some("agent"));
-        assert_eq!(rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
-        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
-        assert!(rc
-            .mounts
-            .iter()
-            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
-        assert!(sandbox_dir.join("docker-data.img").exists());
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn deploy_plan_respects_explicit_user() {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "d".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.sandbox.user = Some("2000".to_string());
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        let dir = std::env::temp_dir().join("nanosb-deploy-test-explicit");
-        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert_eq!(rc.user.as_deref(), Some("2000"));
-    }
-
-    #[test]
-    fn materialize_writes_config_into_sandbox_state_not_workspace() {
-        use std::collections::HashMap;
-
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "materialize-test".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.mcp_servers = HashMap::from([(
-            "github".to_string(),
-            sandbox::McpServerConfig {
-                command: "npx".to_string(),
-                args: vec![
-                    "-y".to_string(),
-                    "@modelcontextprotocol/server-github".to_string(),
-                ],
-                env: HashMap::new(),
-                enabled: true,
-            },
-        )]);
-        let ws = tempfile::tempdir().unwrap();
-        config.sandbox.project = Some(runtime::config::ProjectConfig {
-            path: ws.path().to_path_buf(),
-            branch: None,
-            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
-            auto_sync: false,
-        });
-
-        let sandbox_dir = std::env::temp_dir().join("nanosb-materialize-test");
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
-        materialize_plan(&sandbox_dir, &plan).unwrap();
-
-        // Merged config lives in the sandbox state dir (mounted at ~/.claude), not the workspace.
-        assert!(
-            sandbox_dir.join("state/.claude/.claude.json").exists(),
-            "merged config must be written under the sandbox state dir"
-        );
-        assert!(
-            !ws.path().join(".claude").exists(),
-            "config must not be written into the workspace dir"
-        );
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
-    #[test]
-    fn materialize_writes_agent_config_byte_identical_with_0644() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "agent-config-materialize".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
-        config.agent_config.insert(
-            ".omo/omo.jsonc".to_string(),
-            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n".to_string(),
-        );
-
-        let sandbox_dir = std::env::temp_dir().join("nanosb-agent-config-materialize");
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
-        materialize_plan(&sandbox_dir, &plan).unwrap();
-
-        let written = sandbox_dir.join("state/.omo/omo.jsonc");
-        assert!(written.exists(), "agent_config file must be written");
-        assert_eq!(
-            std::fs::read_to_string(&written).unwrap(),
-            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n",
-            "content must be byte-identical"
-        );
-        let mode = std::fs::metadata(&written).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o644, "agent_config file must be 0644");
-
-        // No writes outside the sandbox state dir.
-        assert!(
-            !sandbox_dir.join("config").join(".omo").exists(),
-            "agent_config must not be written under config/"
-        );
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
-    #[test]
-    fn materialize_keeps_state_dirs_private_0700() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "state-dir-private-0700".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
-        config
-            .agent_config
-            .insert(".omo/omo.jsonc".to_string(), "{}\n".to_string());
-        config
-            .agent_config
-            .insert(".omo/agent/settings.json".to_string(), "{}\n".to_string());
-
-        let sandbox_dir = std::env::temp_dir().join("nanosb-state-dir-private-0700");
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
-        materialize_plan(&sandbox_dir, &plan).unwrap();
-
-        for dir in [
-            sandbox_dir.join("state"),
-            sandbox_dir.join("state/.omo"),
-            sandbox_dir.join("state/.omo/agent"),
-        ] {
-            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
-            assert_eq!(
-                mode,
-                0o700,
-                "{} must be 0700, got {:o}",
-                dir.display(),
-                mode
-            );
-        }
-        let _ = std::fs::remove_dir_all(&sandbox_dir);
-    }
-
-    #[test]
-    fn materialize_keeps_all_oh_my_state_dirs_private() {
-        use std::os::unix::fs::PermissionsExt;
-
-        for (agent, name) in [
-            (sandbox::AgentType::OhMyOpenAgent, "omo"),
-            (sandbox::AgentType::OhMyCodex, "omx"),
-            (sandbox::AgentType::OhMyClaude, "omc"),
-        ] {
-            let mut config = sandbox::AgentSandboxConfig::default();
-            config.sandbox.name = format!("state-private-{name}");
-            config.sandbox.image = "x".to_string();
-            config.agent_type = Some(agent);
-
-            let sandbox_dir = std::env::temp_dir().join(format!("nanosb-state-private-{name}"));
-            let _ = std::fs::remove_dir_all(&sandbox_dir);
-            let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
-            materialize_plan(&sandbox_dir, &plan).unwrap();
-
-            let state = sandbox_dir.join("state");
-            let state_mounts: Vec<_> = plan
-                .mounts
-                .iter()
-                .filter(|m| m.host_path.starts_with(&state))
-                .collect();
-            assert!(
-                !state_mounts.is_empty(),
-                "{name}: expected at least one state mount"
-            );
-            for mount in state_mounts {
-                let mode = std::fs::metadata(&mount.host_path)
-                    .unwrap()
-                    .permissions()
-                    .mode()
-                    & 0o777;
-                assert_eq!(
-                    mode, 0o700,
-                    "{name}: state dir {:?} must be 0700, got {:o}",
-                    mount.host_path, mode
-                );
-            }
-            let state_mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
-            assert_eq!(state_mode, 0o700, "{name}: state root must be 0700");
-            let _ = std::fs::remove_dir_all(&sandbox_dir);
-        }
-    }
-
-    #[test]
-    fn foreground_spawn_is_reapable_and_maps_exit_code() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let fake = tmp.join("fake-supervisor.sh");
-        std::fs::write(&fake, "#!/bin/sh\nexit 7\n").unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        std::env::set_var("NANOSB_BINARY_PATH", &fake);
-        let sp = SupervisorSpawn {
-            name: "fg-spawn-test".to_string(),
-            sandbox_dir: tmp.join("sandbox"),
-            config_json: "{}".to_string(),
-            extra_mounts_json: "[]".to_string(),
-            boot_env_json: "{}".to_string(),
-            origin_json: "{}".to_string(),
-            timeout_secs: 1,
-        };
-        let mut child = spawn_supervisor_foreground(&sp).unwrap();
-        let status = child.wait().unwrap();
-        assert_eq!(exit_code_from_status(status), 7);
-        assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
-
-        std::env::remove_var("NANOSB_BINARY_PATH");
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn deploy_plan_run_as_root_not_overridden() {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "d".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.sandbox.run_as_root = true;
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        let dir = std::env::temp_dir().join("nanosb-deploy-test-root");
-        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert_ne!(rc.user.as_deref(), Some("developer"));
-    }
-
-    #[test]
-    fn deploy_plan_prefers_sandbox_prompt_over_empty_resolved() {
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "prompt-test".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.prompt = Some("do the thing".to_string());
-        config.resolved_agent = Some(sandbox::ResolvedAgentConfig {
-            agent_name: String::new(),
-            prompt: String::new(),
-            skills: Vec::new(),
-            mcp_servers: Default::default(),
-            auto_mode: false,
-            interactive: false,
-            permissions: sandbox::Permissions::Default,
-            agent_type: Some(sandbox::AgentType::Claude),
-            claude_settings: None,
-        });
-        let dir = std::env::temp_dir().join("nanosb-deploy-test-prompt");
-        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert!(plan.agent_command.args.contains(&"--print".to_string()));
-        assert!(plan
-            .agent_command
-            .args
-            .contains(&"do the thing".to_string()));
-    }
-
-    #[test]
-    fn deploy_plan_forwards_model_to_agent_command() {
-        let dir = std::env::temp_dir().join(format!("nanosb-deploy-model-{}", std::process::id()));
-
-        // (a) Claude + model → `--model <id>` on the agent CLI.
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "model-test".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.model = Some("claude-sonnet-4-5-20250929".to_string());
-        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert!(plan.agent_command.args.contains(&"--model".to_string()));
-        assert!(plan
-            .agent_command
-            .args
-            .contains(&"claude-sonnet-4-5-20250929".to_string()));
-
-        // (b) Claude + no model → no `--model` flag.
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "model-test".to_string();
-        config.sandbox.image = "claude".to_string();
-        config.agent_type = Some(sandbox::AgentType::Claude);
-        config.model = None;
-        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert!(!plan.agent_command.args.contains(&"--model".to_string()));
-
-        // (c) Goose + model → GOOSE_PROVIDER/GOOSE_MODEL env, prefix stripped.
-        let mut config = sandbox::AgentSandboxConfig::default();
-        config.sandbox.name = "model-test".to_string();
-        config.sandbox.image = "goose".to_string();
-        config.agent_type = Some(sandbox::AgentType::Goose);
-        config.model = Some("anthropic/claude-sonnet-4-5-20250929".to_string());
-        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
-        assert_eq!(
-            rc.env.get("GOOSE_PROVIDER").map(String::as_str),
-            Some("anthropic")
-        );
-        assert_eq!(
-            rc.env.get("GOOSE_MODEL").map(String::as_str),
-            Some("claude-sonnet-4-5-20250929")
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 /// Parse `KEY=VALUE` flags and `.env`-style files (later files override earlier).
@@ -1253,7 +653,642 @@ pub fn restart_sandbox(
         if std::time::Instant::now() > deadline {
             anyhow::bail!("timed out waiting for sandbox to start");
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_respawns_only_when_the_request_was_not_delivered() {
+        use nanosb_client::Error;
+        use nanosb_protocol::{ErrorCode, ProtocolError};
+        use std::io::{Error as IoError, ErrorKind};
+
+        // Not delivered / not supported: respawn.
+        assert!(restart_should_respawn(&Error::connect("no socket")));
+        assert!(restart_should_respawn(&Error::Unsupported(
+            "restart".into()
+        )));
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::new(ErrorCode::Unsupported, "restart")
+        )));
+        assert!(restart_should_respawn(&Error::Io(IoError::from(
+            ErrorKind::BrokenPipe
+        ))));
+
+        // Delivered: the in-place restart may still be running.
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
+        }
+        for code in [
+            ErrorCode::InvalidState,
+            ErrorCode::Internal,
+            ErrorCode::Timeout,
+        ] {
+            assert!(!restart_should_respawn(&Error::Protocol(
+                ProtocolError::new(code, "x")
+            )));
+        }
+        assert!(!restart_should_respawn(&Error::unexpected("frame")));
+        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
+    }
+
+    fn cfg_with_env(env: &[(&str, &str)]) -> String {
+        let mut c = runtime::config::SandboxConfig::builder()
+            .name("t")
+            .image("alpine")
+            .build();
+        for (k, v) in env {
+            c.env.insert((*k).to_string(), (*v).to_string());
+        }
+        serde_json::to_string(&c).unwrap()
+    }
+
+    #[test]
+    fn extract_boot_env_removes_env_from_config() {
+        let json = cfg_with_env(&[("SECRET", "s3cr3t"), ("PLAIN", "x")]);
+        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert!(cfg.env.is_empty(), "config must carry no env");
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&env_json).unwrap();
+        assert_eq!(env.get("SECRET").map(String::as_str), Some("s3cr3t"));
+        assert_eq!(env.get("PLAIN").map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn extract_boot_env_without_env_yields_empty_map() {
+        let json = cfg_with_env(&[]);
+        let (cfg_json, env_json) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert!(cfg.env.is_empty());
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&env_json).unwrap();
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn extract_boot_env_roundtrip_preserves_non_env_fields() {
+        let json = cfg_with_env(&[("K", "v")]);
+        let (cfg_json, _) = extract_boot_env(&json).unwrap();
+        let cfg: runtime::config::SandboxConfig = serde_json::from_str(&cfg_json).unwrap();
+        assert_eq!(cfg.name, "t");
+        assert_eq!(cfg.image, "alpine");
+    }
+
+    #[test]
+    fn origin_cli_json_shape() {
+        let o = Origin::cli(vec!["A".into(), "B".into()], vec!["/tmp/e".into()]);
+        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
+        assert_eq!(v["source"], "cli");
+        assert_eq!(v["env_keys"][0], "A");
+        assert_eq!(v["env_files"][0], "/tmp/e");
+        assert!(v["manifest_path"].is_null());
+    }
+
+    #[test]
+    fn origin_manifest_json_shape() {
+        let o = Origin::manifest(Some("/p/sandbox.yml".into()), vec!["A".into()]);
+        let v: serde_json::Value = serde_json::from_str(&o.to_json()).unwrap();
+        assert_eq!(v["source"], "manifest");
+        assert_eq!(v["manifest_path"], "/p/sandbox.yml");
+    }
+
+    #[test]
+    fn origin_default_has_empty_source() {
+        let o = Origin::default();
+        assert!(o.source.is_empty());
+    }
+
+    #[test]
+    fn deploy_plan_defaults_agent_to_developer() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-defaults");
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert_eq!(rc.user.as_deref(), Some("developer"));
+        assert_eq!(rc.home.as_deref(), Some("/home/developer"));
+    }
+
+    /// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`.
+    static GUEST_BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn docker_agent_config() -> sandbox::AgentSandboxConfig {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.sandbox.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        config
+    }
+
+    /// `nanosb apply` on a running, unchanged Docker sandbox must not touch its
+    /// live `exec.sock` (the libkrun listener) or the staged exec-agent the
+    /// guest is executing: planning is pure.
+    #[test]
+    fn apply_on_unchanged_docker_sandbox_has_no_side_effects() {
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sandbox_dir = tmp.join("sb");
+        std::fs::create_dir_all(sandbox_dir.join("agent")).unwrap();
+        std::fs::write(sandbox_dir.join("exec.sock"), b"live listener").unwrap();
+        std::fs::write(sandbox_dir.join("agent/exec-agent"), b"running agent").unwrap();
+
+        let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
+        // The hash covers the Docker wiring...
+        assert!(ap
+            .rc
+            .mounts
+            .iter()
+            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+        // Unix: Docker plans the resident exec agent. Windows: the exec
+        // channel is always wired and the agent boots the disk image.
+        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        assert_eq!(ap.rc.exec_agent.as_deref(), agent);
+        assert_eq!(ap.docker.agent_mount.is_some(), cfg!(unix));
+        // ...so a sandbox running that config is `unchanged`, and apply does
+        // nothing else for it.
+        assert_eq!(
+            apply_action(Some(&ap.desired_hash), &ap.desired_hash, false, true),
+            "unchanged"
+        );
+        assert_eq!(
+            std::fs::read(sandbox_dir.join("exec.sock")).unwrap(),
+            b"live listener"
+        );
+        assert_eq!(
+            std::fs::read(sandbox_dir.join("agent/exec-agent")).unwrap(),
+            b"running agent"
+        );
+        assert!(!sandbox_dir.join("docker-data.img").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `--dry-run` and a real apply use the same pure plan, and materializing
+    /// the Docker files does not change it: both report the same action for an
+    /// existing Docker sandbox.
+    #[test]
+    fn dry_run_and_real_apply_agree_for_docker_sandbox() {
+        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("nanosb-apply-dryrun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        let sandbox_dir = tmp.join("sb");
+        let config = docker_agent_config();
+
+        // First real apply: plan, then materialize before the spawn.
+        let first = apply_plan_for(&config, &sandbox_dir).unwrap();
+        assert_eq!(
+            apply_action(None, &first.desired_hash, false, false),
+            "created"
+        );
+        apply_side_effects(&first, &sandbox_dir).unwrap();
+        assert!(sandbox_dir.join("docker-data.img").exists());
+        assert_eq!(sandbox_dir.join("agent/exec-agent").exists(), cfg!(unix));
+        // The supervisor records this hash; a later dry run and real run plan
+        // the same config, so both see `unchanged` (running) / `started`.
+        let recorded = supervisor_recorded_hash(&first);
+        assert_eq!(recorded, first.desired_hash);
+        let dry = apply_plan_for(&config, &sandbox_dir).unwrap();
+        let real = apply_plan_for(&config, &sandbox_dir).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        assert_eq!(dry.desired_hash, recorded);
+        assert_eq!(real.desired_hash, recorded);
+        for running in [true, false] {
+            assert_eq!(
+                apply_action(Some(&recorded), &dry.desired_hash, false, running),
+                apply_action(Some(&recorded), &real.desired_hash, false, running)
+            );
+        }
+        assert_eq!(
+            apply_action(Some(&recorded), &dry.desired_hash, false, true),
+            "unchanged"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// What `run_supervisor` records as `config_hash`, rebuilt the way the
+    /// supervisor sees its inputs: `config_json` from the argv, the boot env
+    /// from `NANOSB_BOOT_ENV`, merged into `env`.
+    fn supervisor_recorded_hash(ap: &ApplyPlan) -> String {
+        let mut cfg: runtime::config::SandboxConfig =
+            serde_json::from_str(&ap.config_json).unwrap();
+        let boot_env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&ap.boot_env_json).unwrap();
+        cfg.env.extend(boot_env);
+        config_hash(&cfg).unwrap()
+    }
+
+    /// An agent sandbox always carries env (at least `TMPDIR`), which
+    /// `extract_boot_env` moves out of `config_json`. Apply must still hash
+    /// what the supervisor records, so a running, unchanged agent sandbox is
+    /// `unchanged` rather than restarted on every apply.
+    #[test]
+    fn apply_hash_matches_supervisor_recorded_hash_for_agent_sandbox() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "h".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-hash");
+        let ap = apply_plan_for(&config, &dir).unwrap();
+        assert_ne!(ap.boot_env_json, "{}", "agent sandboxes carry boot env");
+        assert!(!ap.config_json.contains("TMPDIR"));
+        let recorded = supervisor_recorded_hash(&ap);
+        assert_eq!(recorded, ap.desired_hash);
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, true),
+            "unchanged"
+        );
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, false),
+            "started"
+        );
+    }
+
+    /// `config_hash` must not depend on `HashMap` iteration order (`env`,
+    /// `labels`, ...), but must change when a value changes, including an
+    /// env-only change such as a rotated secret.
+    #[test]
+    fn config_hash_is_order_independent_and_value_sensitive() {
+        let keys: Vec<String> = (0..32).map(|i| format!("K{i}")).collect();
+        let mut a = runtime::config::SandboxConfig::default();
+        let mut b = runtime::config::SandboxConfig::default();
+        for k in &keys {
+            a.env.insert(k.clone(), format!("v-{k}"));
+            a.labels.insert(k.clone(), k.clone());
+        }
+        for k in keys.iter().rev() {
+            b.env.insert(k.clone(), format!("v-{k}"));
+            b.labels.insert(k.clone(), k.clone());
+        }
+        assert_eq!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
+        b.env.insert("K3".to_string(), "rotated".to_string());
+        assert_ne!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
+    }
+
+    #[test]
+    fn apply_action_table() {
+        assert_eq!(apply_action(None, "h", false, false), "created");
+        assert_eq!(apply_action(Some("x"), "h", false, true), "recreated");
+        assert_eq!(apply_action(Some("h"), "h", true, true), "recreated");
+        assert_eq!(apply_action(Some("h"), "h", false, true), "unchanged");
+        assert_eq!(apply_action(Some("h"), "h", false, false), "started");
+    }
+
+    /// sandbox.yml `docker:` on the local front doors (`nanosb apply`, TUI):
+    /// `deploy_plan_for` carries the docker block and `wire_docker` adds the
+    /// `/var/lib/docker` disk plus a resident exec-agent next to the agent.
+    #[test]
+    fn deploy_plan_with_docker_wires_data_disk_and_exec_agent() {
+        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-deploy-test-docker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.sandbox.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        let sandbox_dir = tmp.join("sb");
+        let (_plan, mut rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        let agent_mount = wire_docker(&mut rc, &sandbox_dir).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+
+        // Unix: Docker wires the resident exec agent. Windows: the exec
+        // channel is always wired and the agent boots the disk image.
+        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        assert_eq!(
+            agent_mount.map(|m| m.tag).as_deref(),
+            agent.map(|_| "agent")
+        );
+        assert_eq!(rc.exec_agent.as_deref(), agent);
+        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
+        assert!(rc
+            .mounts
+            .iter()
+            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+        let image = sandbox_dir.join("docker-data.img");
+        let meta = std::fs::metadata(&image).unwrap();
+        assert_eq!(meta.len(), runtime::config::DOCKER_MIN_DATA_SIZE_BYTES);
+        // Sparse: only what the guest writes takes host space.
+        assert!(nanosb_platform::sys::file_usage_bytes(&image, &meta) < meta.len() / 4);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploy_plan_respects_explicit_user() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.sandbox.user = Some("2000".to_string());
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-explicit");
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert_eq!(rc.user.as_deref(), Some("2000"));
+    }
+
+    #[test]
+    fn materialize_writes_config_into_sandbox_state_not_workspace() {
+        use std::collections::HashMap;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "materialize-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.mcp_servers = HashMap::from([(
+            "github".to_string(),
+            sandbox::McpServerConfig {
+                command: "npx".to_string(),
+                args: vec![
+                    "-y".to_string(),
+                    "@modelcontextprotocol/server-github".to_string(),
+                ],
+                env: HashMap::new(),
+                enabled: true,
+            },
+        )]);
+        let ws = tempfile::tempdir().unwrap();
+        config.sandbox.project = Some(runtime::config::ProjectConfig {
+            path: ws.path().to_path_buf(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-materialize-test");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        // Merged config lives in the sandbox state dir (mounted at ~/.claude), not the workspace.
+        assert!(
+            sandbox_dir.join("state/.claude/.claude.json").exists(),
+            "merged config must be written under the sandbox state dir"
+        );
+        assert!(
+            !ws.path().join(".claude").exists(),
+            "config must not be written into the workspace dir"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialize_writes_agent_config_byte_identical_with_0644() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "agent-config-materialize".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
+        config.agent_config.insert(
+            ".omo/omo.jsonc".to_string(),
+            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n".to_string(),
+        );
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-agent-config-materialize");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        let written = sandbox_dir.join("state/.omo/omo.jsonc");
+        assert!(written.exists(), "agent_config file must be written");
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n",
+            "content must be byte-identical"
+        );
+        let mode = std::fs::metadata(&written).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "agent_config file must be 0644");
+
+        // No writes outside the sandbox state dir.
+        assert!(
+            !sandbox_dir.join("config").join(".omo").exists(),
+            "agent_config must not be written under config/"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialize_keeps_state_dirs_private_0700() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "state-dir-private-0700".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
+        config
+            .agent_config
+            .insert(".omo/omo.jsonc".to_string(), "{}\n".to_string());
+        config
+            .agent_config
+            .insert(".omo/agent/settings.json".to_string(), "{}\n".to_string());
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-state-dir-private-0700");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        for dir in [
+            sandbox_dir.join("state"),
+            sandbox_dir.join("state/.omo"),
+            sandbox_dir.join("state/.omo/agent"),
+        ] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "{} must be 0700, got {:o}",
+                dir.display(),
+                mode
+            );
+        }
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn materialize_keeps_all_oh_my_state_dirs_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (agent, name) in [
+            (sandbox::AgentType::OhMyOpenAgent, "omo"),
+            (sandbox::AgentType::OhMyCodex, "omx"),
+            (sandbox::AgentType::OhMyClaude, "omc"),
+        ] {
+            let mut config = sandbox::AgentSandboxConfig::default();
+            config.sandbox.name = format!("state-private-{name}");
+            config.sandbox.image = "x".to_string();
+            config.agent_type = Some(agent);
+
+            let sandbox_dir = std::env::temp_dir().join(format!("nanosb-state-private-{name}"));
+            let _ = std::fs::remove_dir_all(&sandbox_dir);
+            let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+            materialize_plan(&sandbox_dir, &plan).unwrap();
+
+            let state = sandbox_dir.join("state");
+            let state_mounts: Vec<_> = plan
+                .mounts
+                .iter()
+                .filter(|m| m.host_path.starts_with(&state))
+                .collect();
+            assert!(
+                !state_mounts.is_empty(),
+                "{name}: expected at least one state mount"
+            );
+            for mount in state_mounts {
+                let mode = std::fs::metadata(&mount.host_path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode, 0o700,
+                    "{name}: state dir {:?} must be 0700, got {:o}",
+                    mount.host_path, mode
+                );
+            }
+            let state_mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+            assert_eq!(state_mode, 0o700, "{name}: state root must be 0700");
+            let _ = std::fs::remove_dir_all(&sandbox_dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn foreground_spawn_is_reapable_and_maps_exit_code() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("nanosb-fg-spawn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fake = tmp.join("fake-supervisor.sh");
+        std::fs::write(&fake, "#!/bin/sh\nexit 7\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        std::env::set_var("NANOSB_BINARY_PATH", &fake);
+        let sp = SupervisorSpawn {
+            name: "fg-spawn-test".to_string(),
+            sandbox_dir: tmp.join("sandbox"),
+            config_json: "{}".to_string(),
+            extra_mounts_json: "[]".to_string(),
+            boot_env_json: "{}".to_string(),
+            origin_json: "{}".to_string(),
+            timeout_secs: 1,
+        };
+        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(exit_code_from_status(status), 7);
+        assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
+
+        std::env::remove_var("NANOSB_BINARY_PATH");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploy_plan_run_as_root_not_overridden() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.sandbox.run_as_root = true;
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-root");
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert_ne!(rc.user.as_deref(), Some("developer"));
+    }
+
+    #[test]
+    fn deploy_plan_prefers_sandbox_prompt_over_empty_resolved() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "prompt-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.prompt = Some("do the thing".to_string());
+        config.resolved_agent = Some(sandbox::ResolvedAgentConfig {
+            agent_name: String::new(),
+            prompt: String::new(),
+            skills: Vec::new(),
+            mcp_servers: Default::default(),
+            auto_mode: false,
+            interactive: false,
+            permissions: sandbox::Permissions::Default,
+            agent_type: Some(sandbox::AgentType::Claude),
+            claude_settings: None,
+        });
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-prompt");
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(plan.agent_command.args.contains(&"--print".to_string()));
+        assert!(plan
+            .agent_command
+            .args
+            .contains(&"do the thing".to_string()));
+    }
+
+    #[test]
+    fn deploy_plan_forwards_model_to_agent_command() {
+        let dir = std::env::temp_dir().join(format!("nanosb-deploy-model-{}", std::process::id()));
+
+        // (a) Claude + model → `--model <id>` on the agent CLI.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.model = Some("claude-sonnet-4-5-20250929".to_string());
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(plan.agent_command.args.contains(&"--model".to_string()));
+        assert!(plan
+            .agent_command
+            .args
+            .contains(&"claude-sonnet-4-5-20250929".to_string()));
+
+        // (b) Claude + no model → no `--model` flag.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.model = None;
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(!plan.agent_command.args.contains(&"--model".to_string()));
+
+        // (c) Goose + model → GOOSE_PROVIDER/GOOSE_MODEL env, prefix stripped.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "goose".to_string();
+        config.agent_type = Some(sandbox::AgentType::Goose);
+        config.model = Some("anthropic/claude-sonnet-4-5-20250929".to_string());
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert_eq!(
+            rc.env.get("GOOSE_PROVIDER").map(String::as_str),
+            Some("anthropic")
+        );
+        assert_eq!(
+            rc.env.get("GOOSE_MODEL").map(String::as_str),
+            Some("claude-sonnet-4-5-20250929")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

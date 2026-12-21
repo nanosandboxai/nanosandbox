@@ -95,7 +95,7 @@ impl ProjectRegistry {
     /// Return all registered projects, sorted by `last_used` descending (MRU first).
     pub fn list(&self) -> Vec<ProjectEntry> {
         let mut entries: Vec<ProjectEntry> = self.entries.values().cloned().collect();
-        entries.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.last_used));
         entries
     }
 
@@ -135,10 +135,7 @@ impl ProjectRegistry {
 
     /// Return the default path: `~/.nanosandbox/projects.json`.
     fn default_path() -> PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox")
-            .join("projects.json")
+        nanosb_platform::sys::nanosb_home().join("projects.json")
     }
 
     /// Canonicalize a path, falling back to the absolute version if

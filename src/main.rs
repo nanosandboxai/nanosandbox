@@ -277,6 +277,10 @@ mod cli {
             /// host monitor policy requires it)
             #[arg(long)]
             no_monitor: bool,
+            /// Start the sandbox in the background: print its name once it is
+            /// running and return (use `nanosb logs`, `exec`, `stop`)
+            #[arg(short = 'd', long, conflicts_with = "follow")]
+            detach: bool,
 
             /// Command to run
             #[arg(trailing_var_arg = true)]
@@ -442,6 +446,8 @@ mod cli {
         name: String,
         image: String,
         status: String,
+        /// Exit code of a stopped/error sandbox (shown as `Stopped (143)`).
+        exit_code: Option<i32>,
         created: String,
     }
 
@@ -602,7 +608,9 @@ mod cli {
 
                 // Auto-detect sandbox.yml in CWD.
                 let cwd = std::env::current_dir()?;
-                if sandbox::find_sandbox_file(&cwd).is_some() && !config_paths.contains(&cwd) {
+                if sandbox::find_sandbox_file(&cwd).is_some()
+                    && !sandbox::sandbox_file_listed(&config_paths, &cwd)
+                {
                     config_paths.insert(0, cwd.clone());
                 }
 
@@ -610,7 +618,7 @@ mod cli {
                 if let Some(ref project) = cli.project {
                     let project_dir = std::path::PathBuf::from(project);
                     if sandbox::find_sandbox_file(&project_dir).is_some()
-                        && !config_paths.contains(&project_dir)
+                        && !sandbox::sandbox_file_listed(&config_paths, &project_dir)
                     {
                         config_paths.push(project_dir);
                     }
@@ -775,6 +783,7 @@ mod cli {
                 exec,
                 follow,
                 no_monitor,
+                detach,
                 command,
             }) => {
                 let port_pairs = parse_port_specs(&ports)?;
@@ -796,6 +805,7 @@ mod cli {
                     exec,
                     follow,
                     no_monitor,
+                    detach,
                     &command,
                     cli.format,
                     cli.verbose,
@@ -970,6 +980,12 @@ mod cli {
         }
 
         let pulled = manager.pull(&image).await?;
+        // Disk mode boots an image from its ext4 base disk: build it now, so
+        // the first sandbox of the image does not spend its create on it.
+        if cfg!(windows) || std::env::var("NANOSB_OCI_ROOTFS").map_or(true, |v| v.trim() != "dir") {
+            pb.set_message(format!("Preparing the disk image of {}", image));
+            manager.ext4_base_image(&pulled)?;
+        }
         pb.finish_and_clear();
 
         match format {
@@ -1118,7 +1134,7 @@ mod cli {
             if std::time::Instant::now() > deadline {
                 return false;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
 
@@ -1215,8 +1231,13 @@ mod cli {
         // Resolve agent definitions + skills from the registry so apply materializes
         // skill files (the TUI does the same). Fatal on unknown skill when a registry
         // is present; non-fatal when no registry is found.
-        let registry = nanosb_cli::tui::run::load_agents_registry();
-        let configs = nanosb_cli::tui::run::resolve_agent_configs(registry.as_ref(), configs)?;
+        // Builds without the TUI (Windows for now, WIN-48) have no agent
+        // registry: the sandbox files apply as written.
+        #[cfg(feature = "tui")]
+        let configs = {
+            let registry = nanosb_cli::tui::run::load_agents_registry();
+            nanosb_cli::tui::run::resolve_agent_configs(registry.as_ref(), configs)?
+        };
 
         let mut results: Vec<(String, String, String)> = Vec::new();
         let mut any_error = false;
@@ -1439,6 +1460,15 @@ mod cli {
                 if let Some(cmd) = &rc.command {
                     println!("Command:   {} {}", cmd, rc.command_args.join(" "));
                 }
+                // The sandbox's own mounts (sandbox.yml `mounts`, `run` mounts).
+                for m in &rc.mounts {
+                    println!(
+                        "Mount:     {} -> {} (ro={})",
+                        m.host_path.display(),
+                        m.container_path,
+                        m.readonly
+                    );
+                }
             }
         }
 
@@ -1484,6 +1514,7 @@ mod cli {
         exec: bool,
         follow: bool,
         no_monitor: bool,
+        detach: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1582,6 +1613,15 @@ mod cli {
         )?;
         let client = SupervisorClient::new(sandbox_name);
         wait_supervisor_running(&client, nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS).await?;
+        if detach {
+            if json_mode {
+                let json = serde_json::json!({ "sandbox": sandbox_name, "image": image });
+                println!("{}", serde_json::to_string_pretty(&json)?);
+            } else {
+                println!("{}", sandbox_name);
+            }
+            return Ok(());
+        }
         if !json_mode {
             println!("{} Sandbox {} started", "✓".green(), sandbox_name.bold());
         }
@@ -1625,7 +1665,7 @@ mod cli {
                     break;
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
 
         if json_mode {
@@ -1691,6 +1731,7 @@ mod cli {
         exec: bool,
         follow: bool,
         no_monitor: bool,
+        detach: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1718,6 +1759,7 @@ mod cli {
             exec,
             follow,
             no_monitor,
+            detach,
             command,
             format,
             verbose,
@@ -1772,26 +1814,53 @@ mod cli {
             // guest output. The handle is not shared, so multiplex manually:
             // poll stdin briefly, then drain any available guest events.
             if tty {
+                #[cfg(unix)]
                 let mut stdin_buf = [0u8; 1024];
+                #[cfg(unix)]
                 let mut keyfds = [libc::pollfd {
                     fd: 0,
                     events: libc::POLLIN,
                     revents: 0,
                 }];
-                loop {
-                    let r = unsafe { libc::poll(keyfds.as_mut_ptr(), 1, 50) };
-                    if r > 0 && keyfds[0].revents & libc::POLLIN != 0 {
-                        let n = unsafe {
-                            libc::read(
-                                0,
-                                stdin_buf.as_mut_ptr() as *mut libc::c_void,
-                                stdin_buf.len(),
-                            )
-                        };
-                        if n > 0 {
-                            let s = String::from_utf8_lossy(&stdin_buf[..n as usize]).to_string();
-                            let _ = handle.write_stdin(&s);
+                // Windows has no poll(2) on stdin: a thread reads it into a
+                // channel, drained with the same 50 ms budget.
+                #[cfg(not(unix))]
+                let stdin_rx = {
+                    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        let mut buf = [0u8; 1024];
+                        let mut stdin = std::io::stdin();
+                        while let Ok(n) = stdin.read(&mut buf) {
+                            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
                         }
+                    });
+                    rx
+                };
+                loop {
+                    #[cfg(unix)]
+                    {
+                        let r = unsafe { libc::poll(keyfds.as_mut_ptr(), 1, 50) };
+                        if r > 0 && keyfds[0].revents & libc::POLLIN != 0 {
+                            let n = unsafe {
+                                libc::read(
+                                    0,
+                                    stdin_buf.as_mut_ptr() as *mut libc::c_void,
+                                    stdin_buf.len(),
+                                )
+                            };
+                            if n > 0 {
+                                let s =
+                                    String::from_utf8_lossy(&stdin_buf[..n as usize]).to_string();
+                                let _ = handle.write_stdin(&s);
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    if let Ok(chunk) = stdin_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                        let _ = handle.write_stdin(&String::from_utf8_lossy(&chunk));
                     }
                     // Drain whatever the guest has produced so far.
                     match handle.next_event(Some(std::time::Duration::from_millis(10))) {
@@ -1903,10 +1972,16 @@ mod cli {
             let created = chrono::DateTime::parse_from_rfc3339(&started_at)
                 .map(|dt| format_duration(chrono::Utc::now() - dt.with_timezone(&chrono::Utc)))
                 .unwrap_or_else(|_| "-".to_string());
+            let exit_code = if running {
+                None
+            } else {
+                state.as_ref().and_then(|s| s.exit_code)
+            };
             supervised.push(SupervisedSandboxRow {
                 name,
                 image,
                 status,
+                exit_code,
                 created,
             });
         }
@@ -1950,11 +2025,15 @@ mod cli {
                     .collect();
 
                 for row in supervised {
+                    let shown = match row.exit_code {
+                        Some(code) => format!("{} ({code})", row.status),
+                        None => row.status.clone(),
+                    };
                     let status_str = match row.status.as_str() {
-                        "Running" => format!("{}", row.status.green()),
-                        "Starting" => format!("{}", row.status.yellow()),
-                        "Error" => format!("{}", row.status.red()),
-                        _ => format!("{}", row.status.yellow()),
+                        "Running" => format!("{}", shown.green()),
+                        "Starting" => format!("{}", shown.yellow()),
+                        "Error" => format!("{}", shown.red()),
+                        _ => format!("{}", shown.yellow()),
                     };
                     rows.push(SandboxRow {
                         id: "-".to_string(),
@@ -1978,6 +2057,7 @@ mod cli {
                         "name": row.name,
                         "image": row.image,
                         "status": row.status,
+                        "exit_code": row.exit_code,
                         "started": row.created,
                         "mode": "supervised",
                     }));
@@ -2214,7 +2294,8 @@ mod cli {
         }
 
         // Foreground: own + reap the supervisor in the caller's process tree.
-        let mut child = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        // `_owned` must outlive the child: it is held until process exit.
+        let (mut child, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(
@@ -2412,6 +2493,33 @@ mod cli {
         let errors = &result.errors;
         let warnings = &result.warnings;
 
+        if !result.checks.is_empty() {
+            // The platform reported every check with its details (Windows).
+            use sandbox::validation::CheckStatus;
+            for c in &result.checks {
+                match c.status {
+                    CheckStatus::Pass => {
+                        println!("  {} {}: {}", "[✓]".green().bold(), c.name, c.detail);
+                        passed += 1;
+                    }
+                    CheckStatus::Warn => {
+                        println!("  {} {}: {}", "[!]".yellow().bold(), c.name, c.detail);
+                        passed += 1;
+                    }
+                    CheckStatus::Fail => {
+                        println!("  {} {}: {}", "[✗]".red().bold(), c.name, c.detail);
+                    }
+                }
+                if c.status != CheckStatus::Pass {
+                    if let Some(fix) = &c.fix {
+                        println!("      {}: {}", "Fix".yellow(), fix);
+                    }
+                }
+            }
+            print_doctor_summary(result, passed);
+            return;
+        }
+
         let checks = get_platform_checks();
 
         let check_names: Vec<&str> = checks.iter().map(|c| c.name).collect();
@@ -2449,12 +2557,16 @@ mod cli {
             }
         }
 
+        print_doctor_summary(result, passed);
+    }
+
+    fn print_doctor_summary(result: &sandbox::validation::ValidationResult, passed: u32) {
         println!();
         println!(
             "{} checks passed, {} errors, {} warnings",
             passed,
-            errors.len(),
-            warnings.len()
+            result.errors.len(),
+            result.warnings.len()
         );
         println!();
 
@@ -2533,6 +2645,33 @@ mod cli {
     }
 
     fn doctor_results_to_json(result: &sandbox::validation::ValidationResult) -> serde_json::Value {
+        use sandbox::validation::CheckStatus;
+        let mut v = doctor_results_base_json(result);
+        if !result.checks.is_empty() {
+            v["checks"] = result
+                .checks
+                .iter()
+                .map(|c| {
+                    serde_json::json!({
+                        "id": c.id,
+                        "name": c.name,
+                        "status": match c.status {
+                            CheckStatus::Pass => "pass",
+                            CheckStatus::Warn => "warn",
+                            CheckStatus::Fail => "fail",
+                        },
+                        "detail": c.detail,
+                        "fix": c.fix,
+                    })
+                })
+                .collect();
+        }
+        v
+    }
+
+    fn doctor_results_base_json(
+        result: &sandbox::validation::ValidationResult,
+    ) -> serde_json::Value {
         serde_json::json!({
             "ok": result.is_ok(),
             "platform": std::env::consts::OS,
@@ -2855,14 +2994,22 @@ mod cli {
                 if ppid != 1 || !rest.contains("gvproxy") {
                     continue;
                 }
-                killed_gvproxy += 1;
                 if dry_run {
+                    killed_gvproxy += 1;
                     println!("Would kill orphaned gvproxy (pid {})", pid);
                 } else {
-                    unsafe {
-                        libc::kill(pid, libc::SIGTERM);
+                    match nanosb_platform::process::terminate(
+                        pid,
+                        nanosb_platform::process::StopKind::Graceful,
+                    ) {
+                        Ok(()) => {
+                            killed_gvproxy += 1;
+                            println!("Killed orphaned gvproxy (pid {})", pid);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e)
+                        }
                     }
-                    println!("Killed orphaned gvproxy (pid {})", pid);
                 }
             }
         }
@@ -3059,10 +3206,7 @@ mod cli {
     /// Run preflight validation, showing doctor output on failure.
     /// Returns the logs directory: `~/.nanosandbox/logs/` on all platforms.
     fn logs_dir() -> std::path::PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-            .join(".nanosandbox")
-            .join("logs")
+        nanosb_platform::sys::nanosb_home().join("logs")
     }
 
     /// Remove log files older than `retention_days` from the given directory.
@@ -3163,9 +3307,16 @@ fn main() -> anyhow::Result<()> {
     // subprocess via posix_spawn (std::process::Command) and handling it here
     // — before any threads are created — the child runs in a clean,
     // single-threaded process where hv_vm_create() works correctly.
+    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
         // ^ never returns
+    }
+    // Windows: the WHP driver re-launches this executable as the VM boot
+    // subprocess (`nanosb --spec <run dir>\vm-spec.json`).
+    #[cfg(windows)]
+    if runtime::runtime::is_boot_vm_subprocess() {
+        runtime::runtime::handle_boot_vm_subprocess();
     }
 
     if std::env::args().nth(1).as_deref() == Some("__supervise") {

@@ -369,7 +369,8 @@ async function runScenario(binPath, scenarioFile, onProc) {
       const stderr = await drainStream(proc.stderr);
       return { ok: false, message: `harness did not print READY: ${stderr || "(no stderr)"}` };
     }
-    const sock = readyLine.slice("READY ".length);
+    // The endpoint path (on Windows it names a named pipe; dial handles it).
+    const sock = readyLine.slice("READY ".length).trim();
 
     const client = await SandboxClient.connect(sock);
     const state = new DriverState();
@@ -746,7 +747,8 @@ function findBinary() {
     }
     return env;
   }
-  const def = join(REPO_ROOT, "target", "debug", "nanosb-conformance");
+  const exe = process.platform === "win32" ? "nanosb-conformance.exe" : "nanosb-conformance";
+  const def = join(REPO_ROOT, "target", "debug", exe);
   if (!existsSync(def)) {
     console.error(
       `error: nanosb-conformance binary not found at ${def}\n` +

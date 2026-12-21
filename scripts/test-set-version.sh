@@ -52,6 +52,7 @@ check "Cargo.lock workspace members are 9.9.9" \
   awk '
     /^name = "nanosb-cli"/ || /^name = "nanosandbox"/ || /^name = "nanosb-protocol"/ || \
     /^name = "nanosb-client"/ || /^name = "nanosb-host"/ || /^name = "nanosb-conformance"/ || \
+    /^name = "nanosb-platform"/ || \
     /^name = "sandbox"/ || /^name = "gateway"/ || /^name = "runtime"/ || \
     /^name = "runtime-config"/ || /^name = "libkrun-sys"/ {
       want=1; next

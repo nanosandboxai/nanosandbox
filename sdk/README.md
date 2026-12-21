@@ -4,15 +4,17 @@ Eight protocol clients — **Rust, Python, TypeScript/Node, Go, Ruby, Java,
 C#/.NET, Kotlin** — plus one language-agnostic conformance harness.
 
 Every SDK is a **thin client over the versioned `nanosb-protocol` (v1.0.0)**:
-it speaks NDJSON on a Unix stream socket to the `nanosb-runtime` helper, which
+it speaks NDJSON on a Unix stream socket (a named pipe on Windows,
+[protocol.md §2.1](../docs/protocol/protocol.md#21-windows-endpoint-named-pipe))
+to the `nanosb-runtime` helper, which
 owns the microVM (boot, exec, fs, logs, metrics, volumes, secrets, snapshots,
 pause/resume). No SDK hosts a VM itself, and none depends on a native addon or
 the retired C ABI — so all eight share one wire contract and one test corpus.
 The Docker-in-VM capabilities `docker` / `docker_bridge` and the activity-monitoring
 capability `activity_host` belong to the additive
 revision `1.1.0`: the helper advertises them only to a client whose `hello`
-offers `protocol_max` >= `1.1.0`. The Rust SDK (via `nanosb-client`) does; the
-other SDKs currently offer `1.0.0`, so they never see these capabilities
+offers `protocol_max` >= `1.1.0`. Every SDK offers `1.0.0`..`1.1.0` and accepts
+either answer, so all of them see these capabilities when the helper has them
 ([protocol.md §3](../docs/protocol/protocol.md#3-handshake-hello--version--capability)).
 
 ```
@@ -77,6 +79,16 @@ root, default `~/.nanosandbox`), `NANOSB_VERSION` (runtime version to download,
 pinned to the SDK's release version), `NANOSB_RUNTIME_URL` (release base URL),
 `NANOSB_RUNTIME_SHA256` (expected sha256, verified), `NANOSB_OFFLINE=1` (never
 download), and `NANOSB_PROVISIONER` (explicit provisioner path).
+
+**Windows 11 x64.** All eight SDKs run on Windows against the same helper
+(`nanosb-runtime.exe`, WHP microVMs). An endpoint is still a path; it maps to
+the named pipe `\\.\pipe\nanosb-<16 hex>`, and every SDK verifies that the
+pipe's server runs as the current user before sending anything
+([protocol.md §2.1](../docs/protocol/protocol.md#21-windows-endpoint-named-pipe)).
+`ManagedRuntime` looks for `nanosb-runtime.exe` (`NANOSB_HOME` defaults to
+`%USERPROFILE%\.nanosandbox`) and provisions with `scripts/sdk/ensure-runtime.ps1`
+(Windows PowerShell, no admin rights), which installs
+`nanosandbox-runtime-windows-amd64.zip`.
 
 ## Headless code agents
 

@@ -1,12 +1,17 @@
 // client.go — the stateless protocol client. Each call dials and re-negotiates
 // a fresh connection (mirroring the Python SDK), so the client holds only the
-// socket path and the capabilities advertised by the helper's handshake.
+// endpoint path (a Unix socket, or on Windows the path whose named pipe is
+// dialled) and what the helper's handshake advertised.
 package nanosandbox
 
 // SandboxClient is a protocol client bound to one helper socket.
 type SandboxClient struct {
 	Socket string
 	Caps   []string
+	// Protocol is the version negotiated in hello ("1.0.0" or "1.1.0").
+	Protocol string
+	// HelperVersion is the helper_version of hello_ok.
+	HelperVersion string
 }
 
 // Connect dials the helper socket, performs the hello handshake, and returns
@@ -24,8 +29,15 @@ func Connect(socketPath string) (*SandboxClient, error) {
 			caps = append(caps, c.AsString())
 		}
 	}
+	helperVersion, _ := conn.Hello.Str("helper_version")
 	conn.Close()
-	return &SandboxClient{Socket: socketPath, Caps: caps}, nil
+	return &SandboxClient{Socket: socketPath, Caps: caps, Protocol: conn.Protocol, HelperVersion: helperVersion}, nil
+}
+
+// ProtocolVersion returns the protocol version negotiated in hello ("1.0.0"
+// or "1.1.0").
+func (c *SandboxClient) ProtocolVersion() string {
+	return c.Protocol
 }
 
 // Capabilities returns the capabilities advertised by the helper.

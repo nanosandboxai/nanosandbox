@@ -1,5 +1,6 @@
 // client_test.go — unit tests for the Go SDK using an in-process fake NDJSON
-// helper on a temp Unix socket (mirrors sdk/python/tests/test_client.py).
+// helper on a temp endpoint: a Unix socket, or on Windows a named pipe plus
+// its endpoint file (mirrors sdk/python/tests/test_client.py).
 package tests
 
 import (
@@ -8,6 +9,7 @@ import (
 	"github.com/nanosandboxai/nanosandbox/sdk/go/nanosandbox"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,36 +18,34 @@ import (
 var helperCounter int
 var helperMu sync.Mutex
 
-// nextHelperPath returns a short unique socket path under TMPDIR so the path
-// stays under the Unix SUN_LEN limit (~103 bytes).
+// nextHelperPath returns a short unique endpoint path under the temp dir so
+// the path stays under the Unix SUN_LEN limit (~103 bytes).
 func nextHelperPath() string {
 	helperMu.Lock()
 	defer helperMu.Unlock()
 	helperCounter++
-	dir := os.Getenv("TMPDIR")
-	if dir == "" {
-		dir = "/tmp"
-	}
-	return fmt.Sprintf("%s/nanosb-go-%d-%d.sock", dir, os.Getpid(), helperCounter)
+	return filepath.Join(os.TempDir(), fmt.Sprintf("nanosb-go-%d-%d.sock", os.Getpid(), helperCounter))
 }
 
-// FakeHelper is a scripted NDJSON helper on a temp Unix socket.
+// FakeHelper is a scripted NDJSON helper on a temp endpoint.
 type FakeHelper struct {
 	Path     string
 	Listener net.Listener
 	Queue    []string
 	Requests []string
 	Mu       sync.Mutex
+	// Protocol is the version hello_ok answers (default PROTOCOL_VERSION).
+	Protocol string
 }
 
-// NewFakeHelper starts a fake helper listening on a temp socket.
+// NewFakeHelper starts a fake helper listening on a temp endpoint.
 func NewFakeHelper(t *testing.T) *FakeHelper {
 	path := nextHelperPath()
-	listener, err := net.Listen("unix", path)
+	listener, err := listenEndpoint(path)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	h := &FakeHelper{Path: path, Listener: listener, Mu: sync.Mutex{}}
+	h := &FakeHelper{Path: path, Listener: listener, Mu: sync.Mutex{}, Protocol: nanosandbox.PROTOCOL_VERSION}
 	go h.serve()
 	return h
 }
@@ -96,7 +96,10 @@ func (h *FakeHelper) handle(conn net.Conn) {
 		if rtype == "hello" {
 			resp := nanosandbox.JsonObjectValue()
 			resp.Set("type", nanosandbox.JsonStringValue("hello_ok"))
-			resp.Set("protocol", nanosandbox.JsonStringValue(nanosandbox.PROTOCOL_VERSION))
+			h.Mu.Lock()
+			proto := h.Protocol
+			h.Mu.Unlock()
+			resp.Set("protocol", nanosandbox.JsonStringValue(proto))
 			resp.Set("helper_version", nanosandbox.JsonStringValue("test"))
 			caps := nanosandbox.JsonArrayValue()
 			for _, c := range []string{"lifecycle", "exec", "fs", "logs", "metrics"} {
@@ -157,7 +160,7 @@ func isTerminal(line string) bool {
 	return false
 }
 
-// Close stops the fake helper's listener and removes the socket file.
+// Close stops the fake helper's listener and removes the endpoint file.
 func (h *FakeHelper) Close() {
 	h.Listener.Close()
 	os.Remove(h.Path)
