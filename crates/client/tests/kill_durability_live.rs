@@ -13,10 +13,9 @@
 //! `NANOSB_KILL_ROUNDS` (default 10), `NANOSB_KILL_SECS` (default
 //! `1,3,10,30`), `NANOSB_KILL_HOW` (default `kill`; `stop`, `crash`,
 //! `pause`), `NANOSB_KILL_JOBS` (sandboxes at a time, default 3).
-//! `NANOSB_E2FSCK` names `e2fsck` (required). Needs what `unix_disk_live`
-//! needs.
-#![cfg(unix)]
-
+//! `NANOSB_E2FSCK` names `e2fsck` (required where a disk is checked). Needs
+//! what `unix_disk_live` needs. On Windows run `a_kill_does_not_wait` and
+//! `a_snapshot_holds`, which need no `e2fsck`.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,7 +47,12 @@ fn start_daemon_at(tag: &str) -> Daemon {
     // Short: the helper socket path must fit a sockaddr_un.
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::SeqCst);
-    let dir = PathBuf::from("/tmp").join(format!("{tag}{n}-{}", std::process::id()));
+    let base = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let dir = base.join(format!("{tag}{n}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
     let child = Command::new(&bin)
@@ -140,16 +144,7 @@ fn e2fsck() -> std::ffi::OsString {
 fn check_disk(disk: &Path) -> Result<(), String> {
     let fsck = e2fsck();
     let copy = disk.with_extension("check");
-    let cp = if cfg!(target_os = "macos") {
-        Command::new("cp").arg("-c").arg(disk).arg(&copy).status()
-    } else {
-        Command::new("cp")
-            .args(["--sparse=always", "--reflink=auto"])
-            .arg(disk)
-            .arg(&copy)
-            .status()
-    };
-    assert!(cp.unwrap().success());
+    nanosb_platform::sparse::copy_sparse(disk, &copy).unwrap();
     let _ = Command::new(&fsck)
         .args(["-y", "-E", "journal_only"])
         .arg(&copy)
