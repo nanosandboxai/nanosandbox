@@ -22,6 +22,10 @@ directly by the helper daemon:
   any persisted files/dirs under the sandbox directory) into
   `$NANOSB_HOME/snapshots/<id>/state/` plus a `manifest.json` (id, sandbox,
   base image, timestamp, `includes_memory: false`) and a content hash.
+- The guest is asked to sync first (10 s at most). Where the host clones files
+  in one step (APFS) a running sandbox goes on; elsewhere its VM is suspended
+  while its disks are copied, so the copy is one state of them (as after a
+  kill: the journal is replayed at the fork's first boot).
 - `snapshot_list` / `get` / `remove` manage the store.
 - `snapshot_restore` / `snapshot_fork` **materialise a new, independent sandbox
   directory** from a snapshot's captured state.

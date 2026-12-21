@@ -184,6 +184,17 @@ fn try_clone(_src: &Path, _dst: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether [`copy_sparse`] to `dst` (a file that does not exist yet) clones
+/// `src` in one step: tried, and the copy removed. If not, a copy takes time,
+/// and a file written meanwhile comes out mixed.
+pub fn clones(src: &Path, dst: &Path) -> bool {
+    let cloned = try_clone(src, dst).unwrap_or(false);
+    if cloned {
+        let _ = std::fs::remove_file(dst);
+    }
+    cloned
+}
+
 /// Copy the disk image `src` to `dst` (replaced if it exists), keeping it
 /// sparse: only the data ranges of `src` are read and written. On APFS the
 /// copy is a clone. Returns the data bytes the copy holds.

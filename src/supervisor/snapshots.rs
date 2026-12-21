@@ -95,7 +95,9 @@ impl SnapshotStore {
         std::fs::create_dir_all(&dir).map_err(SnapshotError::Io)?;
 
         let state = dir.join("state");
+        let frozen = freeze_for_copy(sandbox_dir, &dir.join(".clone-probe"));
         copy_tree(sandbox_dir, &state)?;
+        drop(frozen);
 
         // Hashed once: a sandbox disk is large, the state never changes.
         let hash = hash_dir(&dir);
@@ -227,6 +229,51 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// A VM suspended until this is dropped.
+struct Frozen(i32);
+
+impl Frozen {
+    /// Suspend `pid`; `None` when it already was (it stays so) or can't be.
+    fn new(pid: i32) -> Option<Self> {
+        use nanosb_platform::process::{is_suspended, suspend};
+        if is_suspended(pid).unwrap_or(true) || suspend(pid).is_err() {
+            return None;
+        }
+        let frozen = Self(pid);
+        // The signal is delivered asynchronously.
+        for _ in 0..200 {
+            if is_suspended(pid).unwrap_or(true) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Some(frozen)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        let _ = nanosb_platform::process::resume(self.0);
+    }
+}
+
+/// Where the host can't clone files in one step (Linux, Windows), a running
+/// guest would write to its disks while they are copied, and the copy would
+/// be no state they ever had: its VM is suspended meanwhile. `probe`: a path
+/// beside the copy, to try a clone at.
+fn freeze_for_copy(sandbox_dir: &Path, probe: &Path) -> Option<Frozen> {
+    let supervisor =
+        nanosb_host::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf());
+    let pid = supervisor.read_state().filter(|s| s.state.is_active())?.pid;
+    let pid = pid.filter(|p| *p > 0)?;
+    if !supervisor.is_running()
+        || nanosb_platform::sparse::clones(&sandbox_dir.join("state.json"), probe)
+    {
+        return None;
+    }
+    Frozen::new(pid)
 }
 
 /// Copy one file of a sandbox. A disk-mode sandbox's writable disk
@@ -491,6 +538,35 @@ mod tests {
             .join("marker.txt");
         assert_eq!(std::fs::read_to_string(&snap_copy).unwrap(), "payload-123");
         assert!(!info.includes_memory);
+    }
+
+    /// The VM stands still while its disks are copied, and one the user had
+    /// paused stays paused.
+    #[cfg(unix)]
+    #[test]
+    fn a_vm_is_suspended_only_for_the_copy() {
+        use nanosb_platform::process::{is_suspended, suspend};
+        let mut vm = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let pid = vm.id() as i32;
+        let frozen = Frozen::new(pid);
+        assert!(frozen.is_some() && is_suspended(pid).unwrap());
+        drop(frozen);
+        let settled = |want: bool| {
+            (0..200).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                is_suspended(pid).unwrap() == want
+            })
+        };
+        assert!(settled(false));
+        suspend(pid).unwrap();
+        assert!(settled(true));
+        assert!(Frozen::new(pid).is_none());
+        assert!(is_suspended(pid).unwrap());
+        vm.kill().unwrap();
+        vm.wait().unwrap();
     }
 
     #[test]
