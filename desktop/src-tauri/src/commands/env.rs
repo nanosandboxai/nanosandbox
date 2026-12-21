@@ -55,6 +55,7 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
     let repos = pane_repo_branches(&ws, pane.as_ref());
     env.recreate_blocked = store
         .refuse_unmoved(name)
+        .and_then(|()| refuse_damaged_disk(name))
         .and_then(|()| {
             check_recreate(
                 name,
@@ -68,6 +69,13 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
         .err()
         .map(|e| e.message);
     Ok(env)
+}
+
+/// A recreate keeps the sandbox's disk: refused for one that no longer starts
+/// because the guest found that disk damaged.
+fn refuse_damaged_disk(sandbox: &str) -> Result<(), ApiError> {
+    let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox);
+    crate::stopped::refuse_damaged_disk(&dir, sandbox)
 }
 
 /// The project clone `pane` holds (see [`PaneClone`]).
@@ -399,6 +407,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // A multi-repo clone's branch per sub-repo, read now: the teardown
     // below clears them.
     let repos = pane_repo_branches(&ws, pane.as_ref());
+    refuse_damaged_disk(sandbox)?;
     let req = check_recreate(
         sandbox,
         saved.request.clone(),

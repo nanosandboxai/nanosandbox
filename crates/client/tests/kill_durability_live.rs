@@ -13,10 +13,8 @@
 //! `NANOSB_KILL_ROUNDS` (default 10), `NANOSB_KILL_SECS` (default
 //! `1,3,10,30`), `NANOSB_KILL_HOW` (default `kill`; `stop`, `crash`,
 //! `pause`), `NANOSB_KILL_JOBS` (sandboxes at a time, default 3).
-//! `NANOSB_OLD_RUNTIME_BIN`: a runtime from before the disk had a journal,
-//! for the repair of a disk it damaged.
-//! `NANOSB_E2FSCK` names `e2fsck`; without it the image is not checked on the
-//! host. Needs what `unix_disk_live` needs.
+//! `NANOSB_E2FSCK` names `e2fsck` (required). Needs what `unix_disk_live`
+//! needs.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -42,20 +40,14 @@ impl Drop for Daemon {
 }
 
 fn start_daemon() -> Daemon {
-    start_daemon_of(
-        "n",
-        &std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN"),
-    )
-}
-
-fn start_daemon_of(tag: &str, bin: &std::ffi::OsStr) -> Daemon {
+    let bin = std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN");
     // Short: the helper socket path must fit a sockaddr_un.
-    let dir = PathBuf::from("/tmp").join(format!("nsbk{tag}-{}", std::process::id()));
+    let dir = PathBuf::from("/tmp").join(format!("nsbk-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
-    let child = Command::new(bin)
+    let child = Command::new(&bin)
         // Its supervisors are this binary too.
-        .env("NANOSB_BINARY_PATH", bin)
+        .env("NANOSB_BINARY_PATH", &bin)
         .arg("serve")
         .arg("--socket")
         .arg(&socket)
@@ -132,12 +124,15 @@ impl How {
     }
 }
 
+/// Without it a damaged disk would go unnoticed.
+fn e2fsck() -> std::ffi::OsString {
+    std::env::var_os("NANOSB_E2FSCK").expect("NANOSB_E2FSCK must name e2fsck")
+}
+
 /// The disk as the next boot's kernel sees it: its journal replayed, then
 /// checked in full, on a copy-on-write copy.
 fn check_disk(disk: &Path) -> Result<(), String> {
-    let Some(fsck) = std::env::var_os("NANOSB_E2FSCK") else {
-        return Ok(());
-    };
+    let fsck = e2fsck();
     let copy = disk.with_extension("check");
     let cp = if cfg!(target_os = "macos") {
         Command::new("cp").arg("-c").arg(disk).arg(&copy).status()
@@ -238,6 +233,8 @@ fn one_boot(sb: &Sandbox, dir: &Path, how: &How, secs: u64, boot: u32) -> Seen {
 #[test]
 #[ignore = "boots microVMs; about 10 minutes with the defaults"]
 fn a_killed_vm_leaves_a_disk_that_starts() {
+    // Before any boot.
+    e2fsck();
     let d = start_daemon();
     let rounds: usize = env("NANOSB_KILL_ROUNDS", 10);
     let jobs: usize = env("NANOSB_KILL_JOBS", 3);
@@ -326,73 +323,86 @@ fn a_killed_vm_leaves_a_disk_that_starts() {
     assert_eq!(bad, 0, "see above");
 }
 
-/// A sandbox an earlier runtime made (no journal) and whose disk a kill
-/// damaged starts with this one: its disk is rebuilt with a journal, sound,
-/// and what was synced is there.
+/// The guest does not decide how long a Kill takes: with its exec agent
+/// frozen, and with a `sync` that prints for ever, the sandbox has stopped
+/// within 3 s.
 #[test]
-#[ignore = "boots microVMs; needs NANOSB_OLD_RUNTIME_BIN"]
-fn a_disk_an_old_runtime_damaged_is_repaired() {
-    let Some(old) = std::env::var_os("NANOSB_OLD_RUNTIME_BIN") else {
-        panic!("NANOSB_OLD_RUNTIME_BIN is not set");
-    };
+#[ignore = "boots microVMs"]
+fn a_kill_does_not_wait_for_the_guest() {
+    let d = start_daemon();
+    let client = SandboxClient::connect(&d.socket).unwrap();
     let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
-    let rounds: usize = env("NANOSB_KILL_ROUNDS", 10);
-    let how = How("kill".into());
-    let mut damaged = 0;
-    for round in 0..rounds {
-        let name = format!("kold{}-{round}", std::process::id());
+    let hang = "nohup sh -c 'sleep 1; kill -STOP $(pidof exec-agent)' >/dev/null 2>&1 &";
+    let talk = "rm -f /bin/sync; printf '#!/bin/sh\\nexec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\n' > /bin/sync; chmod +x /bin/sync";
+    for (what, script) in [("hangs", hang), ("talks", talk)] {
+        let name = format!("kfast{}-{what}", std::process::id());
         let dir = nanosb_client::sandbox_dir(&name);
-        {
-            let d = start_daemon_of("o", &old);
-            // An older runtime would take a journaled spare as its disk.
-            let home = dir.parent().unwrap().parent().unwrap().join("ext4");
-            for e in std::fs::read_dir(&home).into_iter().flatten().flatten() {
-                if e.file_name().to_string_lossy().starts_with("spare-rw") {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-            let client = SandboxClient::connect(&d.socket).unwrap();
-            let sb = client
-                .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
-                .expect("create");
-            // Faster than the other test's, so the guest writes back meanwhile.
-            sh(&sb, &LOAD.replace("sleep 0.02; ", "")).unwrap();
-            sh(
-                &sb,
-                "mkdir /keep; echo 1 > /keep/synced1; rm /etc/motd; sync",
-            )
-            .unwrap();
-            std::thread::sleep(Duration::from_secs(10));
-            how.down(&sb, &dir).unwrap();
+        let sb = client
+            .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+            .expect("create");
+        sh(&sb, script).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        if what == "hangs" {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let other = client.sandbox(&name);
+            std::thread::spawn(move || tx.send(other.exec("true", &[]).is_ok()));
+            assert!(
+                rx.recv_timeout(Duration::from_millis(500)) != Ok(true),
+                "the agent still answers"
+            );
         }
-        damaged += check_disk(&dir.join("rw.ext4")).is_err() as usize;
-        let d = start_daemon();
-        let client = SandboxClient::connect(&d.socket).unwrap();
-        let sb = client.sandbox(&name);
         let t = Instant::now();
-        sb.start().expect("start with the new runtime");
+        sb.kill().unwrap();
+        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
         let took = t.elapsed();
-        // Also the deletion of an image file (an overlay whiteout).
-        let out = sh(&sb, "cat /keep/synced1; test ! -e /etc/motd; find /load -type f | wc -l; find / -xdev -type f -exec cat {} + > /dev/null").expect("read");
-        assert!(out.starts_with("1\n"), "{out}");
-        eprintln!(
-            "round {round}: started in {took:?}; files of the load left: {}",
-            out.lines().nth(1).unwrap_or("?")
-        );
-        let log =
-            std::fs::read_to_string(dir.join("logs").join("supervisor.log")).unwrap_or_default();
-        for l in log
-            .lines()
-            .filter(|l| l.contains("with a journal") || l.contains("was damaged"))
-        {
-            eprintln!("    {}", &l[..l.len().min(400)]);
-        }
-        how.down(&sb, &dir).unwrap();
-        check_disk(&dir.join("rw.ext4")).expect("sound from now on");
-        let _ = sb.remove(true);
+        eprintln!("guest {what}: stopped {took:?} after the kill");
+        sb.remove(true).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(took < Duration::from_secs(3), "{what}: {took:?}");
     }
-    eprintln!("{damaged} of {rounds} disks were damaged before");
+}
+
+/// A disk made without a journal (by an earlier development version) boots
+/// as it is; one the guest finds damaged fails the start, which says what to
+/// do and leaves the disk alone.
+#[test]
+#[ignore = "boots microVMs; needs tune2fs and debugfs beside NANOSB_E2FSCK"]
+fn an_old_disk_boots_and_a_damaged_one_says_so() {
+    let tool = |name: &str, args: &[&str], disk: &Path| {
+        let bin = PathBuf::from(e2fsck()).with_file_name(name);
+        let out = Command::new(bin).args(args).arg(disk).output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+    };
+    let d = start_daemon();
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let name = format!("kold{}", std::process::id());
+    let dir = nanosb_client::sandbox_dir(&name);
+    let disk = dir.join("rw.ext4");
+    let sb = client
+        .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+        .expect("create");
+    sh(&sb, "echo mine > /mine").unwrap();
+    let stop = || {
+        sb.stop(false).unwrap();
+        sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    };
+    stop();
+    tool("tune2fs", &["-f", "-O", "^has_journal"], &disk);
+    sb.start().expect("start without a journal");
+    assert_eq!(sh(&sb, "cat /mine").unwrap().trim(), "mine");
+    stop();
+    // Its root directory's inode is gone.
+    tool("debugfs", &["-w", "-R", "clri <2>"], &disk);
+    let said = sb.start().expect_err("a damaged disk starts").to_string();
+    eprintln!("{said}");
+    let reason = "disk is damaged: remove the sandbox and create it again";
+    assert!(said.contains(reason), "{said}");
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(state.contains(reason), "{state}");
+    assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
+    sb.remove(true).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What the disk costs: time to a first boot, host space, write speeds.

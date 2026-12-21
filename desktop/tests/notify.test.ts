@@ -295,12 +295,11 @@ describe("a start the VM ended", () => {
       )
     ).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
     expect(plainFailure("sandbox failed to start: the VM exited before its guest agent answered")).toBe("The VM stopped before the sandbox was ready.");
-    expect(plainFailure("sandbox failed to start: the VM exited (code 125) before its guest agent answered: [x ERROR init_or_kernel] EXT4-fs error (device vdb): ext4_lookup:1821: inode #2: deleted inode referenced")).toBe(
-      "Its disk is damaged. Free some disk space and start it again: the start repairs it."
-    );
-    expect(plainFailure("writable disk: the disk of sandbox 'web' is damaged and can't be read (the root inode is not a directory); it was kept as /x/rw-damaged.ext4.")).toBe(
-      "Its disk is damaged and can't be read. Start it again to begin with a new disk: its project and agent state are kept."
-    );
+    expect(
+      plainFailure(
+        "sandbox failed to start: the sandbox's disk is damaged: remove the sandbox and create it again (the VM exited (code 125) before its guest agent answered: [x ERROR init_or_kernel] EXT4-fs error (device vdc): ext4_lookup:1821: inode #2: deleted inode referenced)"
+      )
+    ).toBe("Its disk is damaged. Remove the sandbox and create it again. Removing it saves its project work to its branch first.");
     expect(plainFailure("the VM exited (code 137): killed")).toBe("The VM stopped (exit code 137).");
     expect(plainFailure("sandbox failed to start: its supervisor exited (see supervisor.log)")).toBe("The sandbox stopped while it was starting.");
   });

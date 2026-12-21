@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Mutex;
 
+use nanosb_host::supervisor::DISK_DAMAGED;
 use tracing::field::{Field, Visit};
 use tracing_subscriber::layer::Context;
 
@@ -78,6 +79,25 @@ pub fn tail() -> Vec<String> {
         .collect()
 }
 
+/// Whether the VM's `lines` say that the sandbox's writable disk is damaged:
+/// the guest kernel found an error in it, or can't mount it. A host that
+/// can't read or write the disk (it is full) is another matter.
+fn disk_damaged(lines: &[String]) -> bool {
+    let any = |f: &dyn Fn(&str) -> bool| lines.iter().any(|l| f(l));
+    let unmountable = |l: &str| {
+        l.contains("on /.nanosb/rw:")
+            && [
+                "Structure needs cleaning",
+                "Invalid argument",
+                "Bad message",
+            ]
+            .iter()
+            .any(|e| l.contains(e))
+    };
+    any(&|l| l.contains("EXT4-fs error") || unmountable(l))
+        && !any(&|l| l.contains("I/O error") || l.contains("No space left"))
+}
+
 /// Why the boot failed when the VM exited before its guest exec agent
 /// answered: that, the exit code when known, and the VM's last
 /// [`QUOTED`] lines.
@@ -91,7 +111,14 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
         reason.push_str(": ");
         reason.push_str(&quoted.join("; "));
     }
+    say_damaged(&mut reason, lines);
     reason
+}
+
+fn say_damaged(reason: &mut String, lines: &[String]) {
+    if disk_damaged(lines) {
+        *reason = format!("{DISK_DAMAGED} ({reason})");
+    }
 }
 
 /// Why the boot failed when the VM ran but its guest exec agent did not
@@ -103,6 +130,7 @@ pub fn timeout_reason(lines: &[String], cap: std::time::Duration) -> String {
         reason.push_str("; the VM's last lines: ");
         reason.push_str(&quoted.join("; "));
     }
+    say_damaged(&mut reason, lines);
     reason
 }
 
@@ -160,6 +188,28 @@ mod tests {
             exit_reason(&[], None),
             "the VM exited before its guest agent answered"
         );
+    }
+
+    #[test]
+    fn a_damaged_disk_is_named_with_the_way_out() {
+        let said = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            let r = exit_reason(&lines, Some(125));
+            assert!(r.contains(&lines[0]), "{r}");
+            r.starts_with("the sandbox's disk is damaged: remove the sandbox and create it again (")
+        };
+        assert!(said(&[
+            "EXT4-fs error (device vdc): ext4_lookup:1821: inode #2: deleted inode referenced"
+        ]));
+        assert!(said(&["exec-agent: boot: mount /dev/vdc on /.nanosb/rw: Structure needs cleaning (os error 117)"]));
+        assert!(!said(&[
+            "exec-agent: boot: mount /dev/vdb on /.nanosb/lower: Invalid argument (os error 22)"
+        ]));
+        // The host could not read or write it.
+        assert!(!said(&[
+            "I/O error, dev vdc, sector 8",
+            "EXT4-fs error (device vdc): bad"
+        ]));
     }
 
     #[test]

@@ -102,6 +102,12 @@ pub struct SupervisorState {
     pub exec_ready: bool,
 }
 
+/// What a [`StartFailure::reason`] says when the guest kernel found the
+/// sandbox's own disk damaged. Neither a start nor a recreate repairs it:
+/// both keep the disk.
+pub const DISK_DAMAGED: &str =
+    "the sandbox's disk is damaged: remove the sandbox and create it again";
+
 /// A failed start (`state.json` `failure`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartFailure {
@@ -109,6 +115,13 @@ pub struct StartFailure {
     pub phase: String,
     /// Why, in the runtime's words (one or more lines).
     pub reason: String,
+}
+
+impl StartFailure {
+    /// Whether the start failed on a damaged disk ([`DISK_DAMAGED`]).
+    pub fn disk_damaged(&self) -> bool {
+        self.reason.contains(DISK_DAMAGED)
+    }
 }
 
 impl SupervisorState {

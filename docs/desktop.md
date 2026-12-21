@@ -1690,7 +1690,9 @@ restarts; its project branch and committed work are kept. A headless sandbox
 runs its saved prompt again on that branch."). The sandbox keeps its own
 writable disk (`rw.ext4`), so installed packages and files outside the project
 stay, as the pane's and the drawer's Recreate confirms say; only Remove (or
-`fresh_rootfs`) drops it. It checks the
+`fresh_rootfs`) drops it. A sandbox whose last start failed because the guest
+found that disk damaged is refused (`stopped::refuse_damaged_disk`): remove it
+and create it again. It checks the
 saved request, credentials and variables first, then kills the sandbox and
 tears its project clone down (uncommitted changes are auto-committed and the
 branch is fetched back to the source repo's `refs/nanosb/<branch>`), waits up

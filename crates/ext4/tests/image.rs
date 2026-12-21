@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 
 use common::*;
 use nanosb_ext4::reader::Ext4Image;
@@ -620,16 +620,23 @@ fn journal_is_valid_at_every_size() {
         assert_eq!((j.size, j.mode), (blocks * 4096, 0o100600), "{mib} MiB");
         let extents = img.extents(&j).unwrap();
         assert!(extents.len() <= 4, "in the inode: {extents:?}");
+        let mut file = std::fs::File::open(&path).unwrap();
+        file.seek(SeekFrom::Start(extents[0].1 * 4096)).unwrap();
         let mut head = [0u8; 32];
-        img.content(&j).unwrap().read_exact(&mut head).unwrap();
+        file.read_exact(&mut head).unwrap();
         assert_eq!(head[..4], [0xc0, 0x3b, 0x39, 0x98]);
         assert_eq!(head[16..20], (blocks as u32).to_be_bytes());
-        // Sparse: the journal costs no host space until it is used.
+        // Sparse: the journal costs no host space until it is used (APFS
+        // fills holes of up to 16 MiB).
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             let used = std::fs::metadata(&path).unwrap().blocks() * 512;
-            assert!(used < 12 * MIB, "{mib} MiB image uses {used} bytes");
+            let filled = Some(blocks * 4096).filter(|b| *b <= 16 * MIB).unwrap_or(0);
+            assert!(
+                used < 12 * MIB + filled,
+                "{mib} MiB image uses {used} bytes"
+            );
         }
         std::fs::remove_file(&path).unwrap();
     }
@@ -639,148 +646,4 @@ fn journal_is_valid_at_every_size() {
         .finish()
         .unwrap();
     assert!(!nanosb_ext4::has_journal(&plain).unwrap());
-}
-
-/// A rebuild keeps the whole tree of a sound image, file for file.
-#[test]
-fn rebuild_copies_every_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
-    let mut b = ImageBuilder::create(&old, ImageOptions::new(64 * MIB)).unwrap();
-    let mut root = meta(0o755, 0, 0);
-    root.xattrs = vec![(b"trusted.overlay.opaque".to_vec(), b"y".to_vec())];
-    b.add_dir("upper/etc", &root).unwrap();
-    let mut sparse = vec![0u8; 300_000];
-    sparse.extend(pattern(50_000, 7));
-    sparse.extend(vec![0u8; 100_000]);
-    b.add_file(
-        "upper/etc/sparse",
-        &meta(0o4755, 1000, 1000),
-        &mut &sparse[..],
-    )
-    .unwrap();
-    b.add_file("upper/empty", &meta(0o600, 1, 1), &mut &b""[..])
-        .unwrap();
-    b.add_hardlink("upper/z-link", "upper/etc/sparse").unwrap();
-    b.add_symlink("upper/short", "etc/sparse", &meta(0o777, 0, 0))
-        .unwrap();
-    b.add_symlink("upper/long", "x/".repeat(90), &meta(0o777, 0, 0))
-        .unwrap();
-    // An overlayfs whiteout, a device, a FIFO and a socket.
-    for (name, kind) in [
-        ("whiteout", Special::Char { major: 0, minor: 0 }),
-        (
-            "block",
-            Special::Block {
-                major: 259,
-                minor: 700,
-            },
-        ),
-        ("fifo", Special::Fifo),
-        ("socket", Special::Socket),
-    ] {
-        b.add_special(format!("upper/{name}"), kind, &meta(0o640, 3, 4))
-            .unwrap();
-    }
-    for i in 0..500 {
-        b.add_file(
-            format!("upper/many/{i}"),
-            &meta(0o644, 0, 0),
-            &mut &[1u8][..],
-        )
-        .unwrap();
-    }
-    b.finish().unwrap();
-    let report = nanosb_ext4::rebuild_image(&old, &new, journaled(64 * MIB)).unwrap();
-    assert_eq!(report.lost, Vec::<Vec<u8>>::new());
-    assert_fsck_clean(&new);
-    let m = |p| nanosb_ext4::manifest::image_manifest(p, true).unwrap();
-    assert_eq!(m(&old), m(&new));
-    assert!(nanosb_ext4::has_journal(&new).unwrap());
-}
-
-/// Damage costs what it hit, not the disk: entries pointing at an inode that
-/// was never written, at one reused for something else, a broken extent tree,
-/// a directory loop; `e2fsck` finds nothing wrong with the result.
-#[test]
-fn rebuild_leaves_out_what_is_damaged() {
-    use std::io::{Seek, SeekFrom, Write};
-    let dir = tempfile::tempdir().unwrap();
-    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
-    let mut b = ImageBuilder::create(&old, ImageOptions::new(64 * MIB)).unwrap();
-    for f in [
-        "good",
-        "never-written",
-        "bad-extents",
-        "reused",
-        "d/deep",
-        "d/loop/x",
-    ] {
-        b.add_file(f, &meta(0o644, 0, 0), &mut &pattern(9000, 3)[..])
-            .unwrap();
-    }
-    b.finish().unwrap();
-    let ino = |img: &mut Ext4Image, name: &str| {
-        let mut at = img.inode(2).unwrap();
-        for part in name.split('/') {
-            let e = img.read_dir(&at).unwrap();
-            let i = e.iter().find(|e| e.0 == part.as_bytes()).unwrap().1;
-            at = img.inode(i).unwrap();
-        }
-        at.ino
-    };
-    let mut img = Ext4Image::open(&old).unwrap();
-    let table = u32::from_le_bytes(
-        std::fs::read(&old).unwrap()[4096 + 8..4096 + 12]
-            .try_into()
-            .unwrap(),
-    ) as u64;
-    let at = |i: u32| table * 4096 + (i as u64 - 1) * 256;
-    let inode_of = |i: u32| std::fs::read(&old).unwrap()[at(i) as usize..][..256].to_vec();
-    let (never, extents, reused, looped, d) = (
-        ino(&mut img, "never-written"),
-        ino(&mut img, "bad-extents"),
-        ino(&mut img, "reused"),
-        ino(&mut img, "d/loop"),
-        ino(&mut img, "d"),
-    );
-    let dir_inode = inode_of(d);
-    let mut f = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
-    let mut write = |off: u64, data: &[u8]| {
-        f.seek(SeekFrom::Start(off)).unwrap();
-        f.write_all(data).unwrap();
-    };
-    write(at(never), &[0; 256]);
-    write(at(extents) + 40, &[0; 60]);
-    write(at(reused), &dir_inode);
-    write(at(looped), &dir_inode);
-    drop(f);
-    let report = nanosb_ext4::rebuild_image(&old, &new, journaled(64 * MIB)).unwrap();
-    let lost: Vec<String> = report
-        .lost
-        .iter()
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect();
-    // `d/loop` now lists `d`'s entries: itself again, and a second `deep`.
-    for p in ["/bad-extents", "/never-written", "/reused"] {
-        assert!(lost.iter().any(|l| l == p), "{p}: {lost:?}");
-    }
-    assert!(
-        !lost.iter().any(|l| l == "/good" || l == "/d/deep"),
-        "{lost:?}"
-    );
-    assert_fsck_clean(&new);
-    let mut img = Ext4Image::open(&new).unwrap();
-    for f in ["good", "d/deep"] {
-        let i = ino(&mut img, f);
-        let i = img.inode(i).unwrap();
-        let mut data = Vec::new();
-        img.read_content(&i, &mut data).unwrap();
-        assert_eq!(data, pattern(9000, 3), "{f}");
-    }
-    // Nothing to save: an error, not an empty disk.
-    let mut f = std::fs::OpenOptions::new().write(true).open(&old).unwrap();
-    f.seek(SeekFrom::Start(at(2))).unwrap();
-    f.write_all(&[0; 256]).unwrap();
-    assert!(nanosb_ext4::rebuild_image(&old, &new, journaled(64 * MIB)).is_err());
 }

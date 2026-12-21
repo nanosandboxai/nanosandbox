@@ -19,7 +19,7 @@ use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use crate::commands::workspace::Workspace;
 use crate::dto::LastRun;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorCode};
 use crate::store::PaneStatus;
 
 /// Log lines searched for the VM's last words.
@@ -277,6 +277,19 @@ pub fn startable(dir: &Path) -> bool {
     dir.join("deploy.json").is_file() && nanosb_host::agent::check_restart_mounts(dir).is_ok()
 }
 
+/// `Conflict` when the last start of the sandbox in `dir` failed on its own
+/// damaged disk, which a recreate would keep.
+pub fn refuse_damaged_disk(dir: &Path, sandbox: &str) -> Result<(), ApiError> {
+    let state = SupervisorClient::at(dir.to_path_buf()).read_state();
+    match state.and_then(|s| s.failure) {
+        Some(f) if f.disk_damaged() => Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The disk of {sandbox} is damaged and a recreate keeps it. Remove the sandbox and create it again."),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// [`status_if_stopped`] polled until the sandbox stops or `grace` ends.
 pub fn wait_stopped(
     sandboxes_root: &Path,
@@ -437,7 +450,6 @@ pub fn vm_line(log_line: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::commands::workspace::Workspace;
-    use crate::error::ApiError;
     use crate::store::NewPane;
     use nanosb_host::supervisor::StartFailure;
     use std::cell::Cell;
@@ -1173,6 +1185,31 @@ mod tests {
             stopped_status(root.path(), "box", None),
             PaneStatus::Stopped { failed: true, .. }
         ));
+    }
+
+    /// Only a start that failed on the sandbox's own disk refuses a recreate.
+    #[test]
+    fn a_damaged_disk_refuses_a_recreate() {
+        let dir = tempfile::tempdir().unwrap();
+        let after = |reason: &str| {
+            let failure = StartFailure {
+                phase: "guest".into(),
+                reason: reason.into(),
+            };
+            let s = state(SandboxState::Error, Some(125), Some(failure));
+            std::fs::write(
+                dir.path().join("state.json"),
+                serde_json::to_string(&s).unwrap(),
+            )
+            .unwrap();
+            refuse_damaged_disk(dir.path(), "web")
+        };
+        assert!(refuse_damaged_disk(dir.path(), "web").is_ok());
+        assert!(after("the VM exited (code 1) before its guest agent answered").is_ok());
+        let damaged = nanosb_host::supervisor::DISK_DAMAGED;
+        let e = after(&format!("{damaged} (EXT4-fs error)")).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::Conflict);
+        assert!(e.message.contains("Remove the sandbox"), "{}", e.message);
     }
 
     #[test]

@@ -7,7 +7,12 @@
 //! deleted inode referenced". With a journal the kernel writes them as one
 //! transaction and replays it on the next mount.
 
-use crate::layout::{BLOCK_SIZE, BLOCK_SIZE_USIZE};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use crate::layout::{
+    get_u16, get_u32, BLOCK_SIZE, BLOCK_SIZE_USIZE, COMPAT_HAS_JOURNAL, SUPER_MAGIC,
+};
 
 /// The reserved inode of the journal.
 pub const JOURNAL_INO: u32 = 8;
@@ -25,6 +30,16 @@ pub fn default_blocks(blocks: u64) -> u32 {
         1024..2048 => 8192,
         _ => 16384,
     }
+}
+
+/// Whether the image at `path` was made with a journal: one flag of its
+/// superblock, nothing else is read. For images the host wrote.
+pub fn has_journal(path: impl AsRef<Path>) -> std::io::Result<bool> {
+    let mut sb = [0u8; 96];
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::Start(1024))?;
+    f.read_exact(&mut sb)?;
+    Ok(get_u16(&sb, 56) == SUPER_MAGIC && get_u32(&sb, 92) & COMPAT_HAS_JOURNAL != 0)
 }
 
 /// An empty journal's superblock (big-endian, unlike the file system's).

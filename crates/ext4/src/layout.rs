@@ -22,7 +22,6 @@ pub const XATTR_MAGIC: u32 = 0xEA02_0000;
 
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 pub const COMPAT_EXT_ATTR: u32 = 0x0008;
-pub const INCOMPAT_RECOVER: u32 = 0x0004;
 pub const INCOMPAT_FILETYPE: u32 = 0x0002;
 pub const INCOMPAT_EXTENTS: u32 = 0x0040;
 pub const RO_COMPAT_SPARSE_SUPER: u32 = 0x0001;

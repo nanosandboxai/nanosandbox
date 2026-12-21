@@ -504,14 +504,14 @@ overridable via the `NANOSB_*` environment variables above.
   what was written), lives in the sandbox dir (stop/start keeps it,
   `fresh_rootfs` resets it) and is what snapshots copy. Changing a sandbox's
   `disk` quota recreates its writable disk. It has an ext4 journal (up to
-  64 MiB of the disk), so a sandbox that is killed, crashes or loses power
-  starts again with a sound disk; what the guest wrote in the last seconds
-  and had not synced may be missing. `stop` syncs first, `kill` tries to for
-  a second. A disk made by an earlier version, without a journal, is rebuilt
-  with one at its next start: its files are copied, and one an earlier kill
-  made unreadable is dropped and named in `supervisor.log`. If nothing on it
-  can be read the start fails, keeps it as `rw-damaged.ext4` in the sandbox
-  dir, and the next start begins with a new disk. `NANOSB_OCI_ROOTFS=dir` (macOS,
+  64 MiB of the disk), so a sandbox that is killed, or whose VM process
+  crashes, starts again with a sound disk; what the guest wrote in the last
+  seconds and had not synced may be missing. `stop` syncs first (5 s at
+  most), `kill` tries to for a second. If the guest finds its disk damaged
+  the start fails and says so: remove the sandbox and create it again (a
+  recreate keeps the disk). A snapshot or fork of a running sandbox clones
+  the disk in one step on APFS; elsewhere its VM is suspended while the disk
+  is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,
   Linux) boots from an extracted directory instead.
 - The host-side check (every 30 s) counts allocated bytes in the sandbox dir
   (and image bundle), not apparent file sizes, and leaves out the writable
