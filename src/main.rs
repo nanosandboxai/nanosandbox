@@ -1328,15 +1328,70 @@ mod cli {
             &nanosb_host::supervisor::sandboxes_root().join(sandbox_id),
         )
         .map_err(|why| anyhow::anyhow!(why))?;
+        let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
         if new_disk {
-            let dir = nanosb_host::supervisor::sandboxes_root().join(sandbox_id);
-            if !nanosb_host::supervisor::replace_damaged_disk(&dir)? {
+            let Some(swap) = nanosb_host::supervisor::disk_swap::set_aside(&dir)? else {
                 anyhow::bail!(
                     "the disk of '{sandbox_id}' is not damaged (its last start did not fail on it), so it was kept; restart it without --new-disk"
                 );
-            }
-            println!("Replaced the damaged disk of {sandbox_id}; its state was kept.");
+            };
+            println!(
+                "Starting {sandbox_id} on a new disk. The damaged one is kept at {} until it runs.",
+                swap.kept_at().display()
+            );
+            let started = restart_now(sandbox_id, allow_no_env)
+                .and_then(|()| runs_on(&crate::supervisor::client::SupervisorClient::at(dir)));
+            return match started {
+                Ok(()) => {
+                    swap.done();
+                    println!(
+                        "{} Restarted {} on a new disk",
+                        "✓".green(),
+                        sandbox_id.bold()
+                    );
+                    print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
+                        sandbox_id,
+                    ));
+                    Ok(())
+                }
+                Err(e) => match swap.undo() {
+                    Ok(()) => Err(e.context("it did not start, so its damaged disk was put back")),
+                    Err(kept) => Err(e.context(kept)),
+                },
+            };
         }
+        restart_now(sandbox_id, allow_no_env)?;
+        println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
+        print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
+            sandbox_id,
+        ));
+        Ok(())
+    }
+
+    /// Whether a sandbox that was just started goes on: its guest agent
+    /// answered, its workload ran, or it still runs after a moment (one
+    /// without an exec channel is `running` before its guest booted).
+    fn runs_on(client: &crate::supervisor::client::SupervisorClient) -> anyhow::Result<()> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let state = client
+                .read_state()
+                .ok_or_else(|| anyhow::anyhow!("it left no state"))?;
+            if state.exec_ready || state.workload_ended {
+                return Ok(());
+            }
+            if !state.state.is_active() {
+                anyhow::bail!("{}", state.start_failure_message());
+            }
+            if std::time::Instant::now() >= until {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Restart through the helper, else by a new supervisor.
+    fn restart_now(sandbox_id: &str, allow_no_env: bool) -> anyhow::Result<()> {
         let via_engine = nanosb_client::SandboxClient::local()
             .and_then(|client| client.sandbox(sandbox_id).restart());
         if let Err(e) = via_engine {
@@ -1355,10 +1410,6 @@ mod cli {
                 nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
             )?;
         }
-        println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
-        print_boot_notices(&crate::supervisor::client::SupervisorClient::new(
-            sandbox_id,
-        ));
         Ok(())
     }
 
@@ -2046,6 +2097,7 @@ mod cli {
                 if verbose {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
+                let told = client.boot_notices();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
                 let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
                 let mut reached = false;
@@ -2073,6 +2125,10 @@ mod cli {
                     );
                 }
                 println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                // What the stop left undone.
+                for n in client.boot_notices().iter().filter(|n| !told.contains(n)) {
+                    eprintln!("{} {n}", "notice:".yellow());
+                }
                 return Ok(());
             }
         }
@@ -2630,6 +2686,11 @@ mod cli {
         let mut cleaned = 0;
         let mut kept = 0;
         let sandboxes = crate::supervisor::nanosb_home().join("sandboxes");
+        if !dry_run {
+            clone_dirs
+                .iter()
+                .for_each(|d| sandbox::project::sweep_removed(d));
+        }
         for clones in clone_dirs
             .iter()
             .filter_map(|d| sandbox::project::clones_in(d).ok())
@@ -2811,6 +2872,15 @@ mod cli {
             // Each clone is saved first (auto-commit, fetch back to the
             // project's `refs/nanosb/*`, as a teardown does) and removed only
             // when everything in it was saved.
+            if !dry_run {
+                for project in sandbox::project::clones_roots()
+                    .iter()
+                    .filter_map(|root| std::fs::read_dir(root).ok())
+                    .flat_map(|projects| projects.flatten())
+                {
+                    sandbox::project::sweep_removed(&project.path());
+                }
+            }
             // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
             let candidates: Vec<std::path::PathBuf> = sandbox::project::clones_roots()
                 .iter()

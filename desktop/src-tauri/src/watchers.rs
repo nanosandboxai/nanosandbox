@@ -59,6 +59,7 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
         state: match info.state {
             SandboxState::Starting => SandboxRowState::Starting,
             // Absent from an older helper: never paused, as it reports.
+            SandboxState::Running if info.held => SandboxRowState::Held,
             SandboxState::Running if info.snapshotting => SandboxRowState::Snapshotting,
             SandboxState::Running if info.paused => SandboxRowState::Paused,
             SandboxState::Running => SandboxRowState::Running,
@@ -179,6 +180,9 @@ impl State {
         let usual = poll_interval(self.sandboxes_visible, self.focused);
         if self.activities.awaited(Instant::now()) {
             usual.min(BUSY_INTERVAL)
+        } else if self.activities.snapshotting() {
+            // It can take minutes; whether its VM is on hold shows soon.
+            usual.min(FAST_INTERVAL)
         } else {
             usual
         }
@@ -684,6 +688,7 @@ mod tests {
             labels: HashMap::new(),
             paused: false,
             snapshotting: false,
+            held: false,
         }
     }
 
@@ -862,6 +867,8 @@ mod tests {
         assert_eq!(row_from_info(&i).state, SandboxRowState::Paused);
         i.snapshotting = true;
         assert_eq!(row_from_info(&i).state, SandboxRowState::Snapshotting);
+        i.held = true;
+        assert_eq!(row_from_info(&i).state, SandboxRowState::Held);
         i.state = SandboxState::Stopped;
         assert_eq!(row_from_info(&i).state, SandboxRowState::Stopped);
         let old: SandboxInfo =

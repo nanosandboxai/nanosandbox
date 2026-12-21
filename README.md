@@ -512,7 +512,9 @@ overridable via the `NANOSB_*` environment variables above.
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)
-  and its project stay. Only a damaged disk is ever replaced. A snapshot or fork of a running sandbox clones
+  and its project stay. Only a damaged disk is ever replaced, and it is kept
+  as `rw-damaged.ext4` in the sandbox's folder until the sandbox runs on the
+  new one; if it does not start, the old one is put back. A snapshot or fork of a running sandbox clones
   the disk in one step on APFS; elsewhere its VM is suspended while the disk
   is copied. `NANOSB_OCI_ROOTFS=dir` (macOS,
   Linux) boots from an extracted directory instead.

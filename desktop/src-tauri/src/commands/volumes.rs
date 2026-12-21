@@ -388,6 +388,7 @@ mod tests {
             labels: Default::default(),
             paused: false,
             snapshotting: false,
+            held: false,
         }
     }
 

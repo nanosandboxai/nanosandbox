@@ -1269,6 +1269,7 @@ fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
 fn tell_suspended(info: &mut SandboxInfo, dir: &Path, suspended: bool) {
     info.snapshotting = !info.detached && nanosb_cli::supervisor::snapshots::being_taken(dir);
     info.paused = suspended && !info.snapshotting;
+    info.held = suspended && info.snapshotting;
 }
 
 /// [`sandbox_info_in`] without looking whether its VM is paused.
@@ -1325,6 +1326,7 @@ fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
         labels,
         paused: false,
         snapshotting: false,
+        held: false,
     })
 }
 

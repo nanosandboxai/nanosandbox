@@ -93,17 +93,18 @@ impl SnapshotStore {
             None => format!("{}-{}", validate_id(sandbox)?, created_at_ms),
         };
         let dir = self.root.join(&id);
+        let hold = hold(sandbox_dir)?;
+        // Also one of this name that a helper left unfinished.
+        self.sweep_partial(sandbox);
         if dir.exists() {
             return Err(SnapshotError::AlreadyExists(id));
         }
-        let hold = hold(sandbox_dir)?;
         // Disk mode: the sandbox's writes live on its disk; flush the guest's
         // page cache first (best effort; a stopped or paused one can't).
         let exec = sandbox_dir.join("exec.sock");
         if sandbox_dir.join("rw.ext4").exists() && exec.exists() && !vm_paused(sandbox_dir) {
             let _ = runtime::exec::sync_guest(&exec, GUEST_SYNC);
         }
-        self.sweep_partial(sandbox);
         std::fs::create_dir_all(&dir).map_err(SnapshotError::Io)?;
         std::fs::write(dir.join(PARTIAL_FILE), sandbox).map_err(SnapshotError::Io)?;
 
@@ -270,6 +271,7 @@ fn now_ms() -> u64 {
 /// In a snapshot's folder until it is complete: the sandbox it is of.
 const PARTIAL_FILE: &str = ".partial";
 
+use nanosb_host::supervisor::disk_swap::ASIDE as DAMAGED;
 use nanosb_host::supervisor::vm::LOCK_FILE as VM_LOCK;
 
 /// The file in a sandbox's folder that is locked while a snapshot of it is
@@ -484,6 +486,7 @@ fn copy_tree(
         if name == "agent"
             || name == HOLD_FILE
             || name == VM_LOCK
+            || name == DAMAGED
             || ENDPOINT_FILES.iter().any(|e| name == *e)
         {
             continue;
@@ -856,11 +859,11 @@ mod tests {
         drop(held);
         assert!(!being_taken(&sb));
         // What a helper that died left behind goes with the next one.
-        let left = store.root().join("box-1");
+        let left = store.root().join("mine");
         std::fs::create_dir_all(&left).unwrap();
         std::fs::write(left.join(PARTIAL_FILE), "box").unwrap();
-        let info = store.create(&sb, "box", None, None).unwrap();
-        assert!(!left.exists());
+        let info = store.create(&sb, "box", None, Some("mine".into())).unwrap();
+        assert!(left.join("manifest.json").exists());
         let copied = store.root().join(&info.id).join("state").join(HOLD_FILE);
         assert!(!copied.exists());
     }

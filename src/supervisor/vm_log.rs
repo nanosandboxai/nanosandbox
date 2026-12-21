@@ -79,12 +79,43 @@ pub fn tail() -> Vec<String> {
         .collect()
 }
 
+/// What the VM boots from ([`set_disks`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum Root {
+    /// Disk mode: the image's shared disk and the sandbox's own.
+    Image,
+    /// A disk image the user gave as the root.
+    Users,
+    /// A folder: no disk of it is the sandbox's own.
+    Folder,
+}
+
+static ROOT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(Root::Image as u8);
+
+/// Tell what `config`'s disks are, for [`exit_reason`] to name a damaged one.
+pub fn set_disks(config: &runtime::config::SandboxConfig) {
+    ROOT.store(root_of(config) as u8, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn root_of(config: &runtime::config::SandboxConfig) -> Root {
+    use runtime::config::RootfsSource;
+    match config.rootfs.as_ref().map(|r| r.source) {
+        Some(RootfsSource::DiskImage) => Root::Users,
+        Some(RootfsSource::LocalDir) => Root::Folder,
+        _ if runtime::sandbox::disk_mode(config) => Root::Image,
+        _ => Root::Folder,
+    }
+}
+
 /// The guest's names of the disks a disk-mode VM boots from, by the order the
 /// drivers attach them in: the image's shared one and the sandbox's own.
 /// (Windows boots the guest agent from a disk before them.) Docker's data
 /// disk and mounted disk images follow.
 const IMAGE_DISK: &str = if cfg!(windows) { "vdb" } else { "vda" };
 const OWN_DISK: &str = if cfg!(windows) { "vdc" } else { "vdb" };
+/// The guest's name of a root disk the user gave.
+const USERS_ROOT: &str = "vda";
 
 /// The disk that `line`, one of the guest's, calls damaged: the kernel found
 /// an error in its file system, or can't mount it. Not a line that says the
@@ -147,10 +178,22 @@ pub fn damage(lines: &[String], exit_code: i32) -> Option<String> {
 /// Name a damaged disk first, with the way out: the sandbox's own before any
 /// other the lines mention.
 fn say_damaged(reason: &mut String, lines: &[String]) {
+    let root = match ROOT.load(std::sync::atomic::Ordering::SeqCst) {
+        r if r == Root::Users as u8 => Root::Users,
+        r if r == Root::Folder as u8 => Root::Folder,
+        _ => Root::Image,
+    };
+    say_damaged_of(reason, lines, root);
+}
+
+fn say_damaged_of(reason: &mut String, lines: &[String], root: Root) {
     let disks: Vec<&str> = lines.iter().filter_map(|l| damaged_disk(l)).collect();
-    let what = if disks.contains(&OWN_DISK) {
+    let what = if root == Root::Users && disks.contains(&USERS_ROOT) {
+        "the disk image you gave as the sandbox's root is damaged: repair it or use another"
+            .to_string()
+    } else if root == Root::Image && disks.contains(&OWN_DISK) {
         DISK_DAMAGED.to_string()
-    } else if disks.contains(&IMAGE_DISK) {
+    } else if root == Root::Image && disks.contains(&IMAGE_DISK) {
         "the shared disk of the sandbox's image is damaged, not its own: stop every sandbox and \
          delete the `ext4` folder in the nanosandbox home; the disk is built again from the \
          downloaded image"
@@ -270,6 +313,20 @@ mod tests {
             r.contains("(vdd)") && r.contains("Docker") && !own(&r),
             "{r}"
         );
+        // A root of the user's, or a folder: no disk is the sandbox's own.
+        let of = |d: &str, root| {
+            let mut r = String::from("why");
+            say_damaged_of(&mut r, &[lookup(d)], root);
+            r
+        };
+        assert!(of(USERS_ROOT, Root::Users).contains("you gave as the sandbox's root"));
+        for (d, root) in [
+            ("vdb", Root::Users),
+            ("vda", Root::Folder),
+            ("vdb", Root::Folder),
+        ] {
+            assert!(of(d, root).contains("a disk mounted in the sandbox"), "{d}");
+        }
         // The host could not read or write it: no damage.
         for line in [
             full,

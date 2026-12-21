@@ -433,8 +433,8 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
     assert!(state.contains(reason), "{state}");
     assert!(disk.exists() && !dir.join("rw-damaged.ext4").exists());
-    // Deleted, as Recreate and `nanosb restart --new-disk` do
-    // (`replace_damaged_disk`): it starts on a new one, `state/` as it was.
+    // Without it, as Recreate and `nanosb restart --new-disk` start it
+    // (`disk_swap`): it runs on a new one, `state/` as it was.
     std::fs::create_dir_all(dir.join("state")).unwrap();
     std::fs::write(dir.join("state/talk"), "kept").unwrap();
     std::fs::remove_file(&disk).unwrap();

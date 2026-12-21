@@ -1397,6 +1397,15 @@ pub fn first_step(prepared: &Prepared) -> &'static str {
     })
 }
 
+/// The start-up steps a new pane shows, the first one running.
+pub fn first_steps(prepared: &Prepared, now_ms: u64) -> StartupProgress {
+    StartupProgress::new(
+        clones_project(&prepared.config),
+        prepared.pane.mode == PaneMode::Interactive,
+        now_ms,
+    )
+}
+
 /// Everything [`run_create`] needs from the app, as seams for tests.
 pub struct CreateEnv<'a> {
     pub ws: &'a Workspace,
@@ -1426,11 +1435,7 @@ pub fn run_create(
     exe: PathBuf,
     create: &dyn Fn(CreateAgent) -> anyhow::Result<CreatedAgent>,
 ) -> Result<(), ApiError> {
-    let startup = StartupProgress::new(
-        clones_project(&prepared.config),
-        prepared.pane.mode == PaneMode::Interactive,
-        (env.clock)(),
-    );
+    let startup = first_steps(&prepared, (env.clock)());
     if env.ws.set_startup(pane_id, startup) {
         (env.notify)();
     }

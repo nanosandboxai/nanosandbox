@@ -17,7 +17,7 @@
 //! | Restart, Recreate (its create) | `Restarting` | the request answered |
 //! | Start (a restart of a stopped one) | `Starting` | the request answered |
 //! | Pause / Resume | `Pausing` / `Resuming` | the list says paused / running |
-//! | Snapshot, Fork | `Snapshotting` | the request answered |
+//! | Snapshot, Fork | `Snapshotting`, `Held` while the list says its VM is | the request answered |
 //!
 //! A refused or failed request is forgotten at once: the real state is back.
 //! A stop (or restart) still under way after [`OVERDUE`] keeps its state
@@ -120,7 +120,7 @@ pub fn blocked(what: Activity, row: &SandboxRow) -> Option<String> {
     let why = match (row.state, what) {
         (S::Paused, Activity::Pause) => "is already paused",
         // Its VM is on hold for the copy; a stop or a restart goes ahead.
-        (S::Snapshotting, Activity::Pause | Activity::Resume | Activity::Snapshot) => {
+        (S::Snapshotting | S::Held, Activity::Pause | Activity::Resume | Activity::Snapshot) => {
             "is being snapshotted"
         }
         (S::Starting, Activity::Pause | Activity::Resume) => "is starting",
@@ -364,7 +364,9 @@ impl Activities {
                 shown.exit_code = None;
             }
         } else if entries.iter().any(|e| e.what == Activity::Snapshot) && !ended {
-            shown.state = SandboxRowState::Snapshotting;
+            if row.state != SandboxRowState::Held {
+                shown.state = SandboxRowState::Snapshotting;
+            }
         } else if let Some(e) = find(Activity::pauses).filter(|_| !ended) {
             shown.state = if e.what == Activity::Pause {
                 SandboxRowState::Pausing
@@ -377,9 +379,17 @@ impl Activities {
     }
 
     /// Whether anything is under way whose end should show soon (the watcher
-    /// then lists faster); an overdue stop no longer counts.
+    /// then lists faster); an overdue stop no longer counts, nor a snapshot.
     pub fn awaited(&self, now: Instant) -> bool {
-        self.entries.values().any(|es| !overdue(es, now))
+        self.entries
+            .values()
+            .any(|es| !overdue(es, now) && es.iter().any(|e| e.what != Activity::Snapshot))
+    }
+
+    /// Whether the app is taking a snapshot.
+    pub fn snapshotting(&self) -> bool {
+        let mut all = self.entries.values().flatten();
+        all.any(|e| e.what == Activity::Snapshot)
     }
 }
 

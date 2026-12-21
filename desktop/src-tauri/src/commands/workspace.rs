@@ -103,6 +103,18 @@ pub struct CreateRecord {
     /// own, so a Retry removes it first. Never set for a create that failed
     /// earlier (the name may then be another sandbox's).
     pub leftover: bool,
+    /// The create half of a Recreate: a Retry recreates again (the sandbox
+    /// folder holds its conversations and sign-ins, so it is never removed),
+    /// with what was read of the clone the first try saved and removed.
+    pub recreate: Option<RecreateRetry>,
+}
+
+/// What a Recreate knew of its pane's clone ([`CreateRecord::recreate`]).
+#[derive(Debug, Clone)]
+pub struct RecreateRetry {
+    pub clone: crate::new_agent::PaneClone,
+    /// The branch per sub-repo of a multi-repo clone.
+    pub repos: Option<Vec<(PathBuf, String)>>,
 }
 
 /// The workspace, managed by Tauri.
@@ -952,8 +964,32 @@ impl Workspace {
             CreateRecord {
                 req,
                 leftover: false,
+                recreate: None,
             },
         );
+    }
+
+    /// Pane `id`'s old sandbox is gone and it is created again from `req`: a
+    /// failure from here on is retried by [`CreateRecord::recreate`].
+    pub fn keep_recreate(
+        &self,
+        id: u32,
+        req: crate::new_agent::NewAgentReq,
+        recreate: RecreateRetry,
+    ) {
+        self.lock().create_requests.insert(
+            id,
+            CreateRecord {
+                req,
+                leftover: false,
+                recreate: Some(recreate),
+            },
+        );
+    }
+
+    /// The failed Recreate pane `id` can retry, if that is what it shows.
+    pub fn failed_recreate(&self, id: u32) -> Option<RecreateRetry> {
+        self.retry_request(id).ok()?.1.recreate
     }
 
     /// Pane `id`'s create succeeded: its request is no longer needed.
@@ -965,7 +1001,8 @@ impl Workspace {
     /// sandbox folder ([`CreateRecord::leftover`]).
     pub fn set_leftover(&self, id: u32, leftover: bool) {
         if let Some(r) = self.lock().create_requests.get_mut(&id) {
-            r.leftover = leftover;
+            // Never the folder of a sandbox that is recreated.
+            r.leftover = leftover && r.recreate.is_none();
         }
     }
 
@@ -1021,8 +1058,10 @@ impl Workspace {
     }
 
     /// `/kill` pane `id`: kill its sandbox, tear down its project clone and
-    /// remove the pane. On a failed kill the pane and its clone stay. The
-    /// caller closes the pane's terminal. Returns `(sandbox, teardown)`.
+    /// remove the pane. On a failed kill the pane and its clone stay, and so
+    /// they do when the clone could not be saved: the sandbox is stopped then,
+    /// and another Kill saves it again. The caller closes the pane's terminal.
+    /// Returns `(sandbox, teardown)`.
     pub fn kill_pane(
         &self,
         id: u32,
@@ -1030,6 +1069,15 @@ impl Workspace {
     ) -> Result<(String, Teardown), ApiError> {
         let sandbox = self.sandbox_of(id)?;
         let t = self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))??;
+        if let Teardown::Failed { error } = &t {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{sandbox} is stopped, but its project work could not be saved: {error}. Its pane and its clone ({}) were kept. Kill it again to try once more.",
+                    self.clone_path(id)
+                ),
+            ));
+        }
         let mut inner = self.lock();
         inner.forget_pane(id);
         inner.projects.remove(&id);
@@ -1052,16 +1100,13 @@ impl Workspace {
         let sandbox = self.sandbox_of(id)?;
         match self.save_project(id, |mount| kill_and_teardown(killer, &sandbox, mount))? {
             Ok(Teardown::Failed { error }) => {
-                let clone = self
-                    .lock()
-                    .projects
-                    .get(&id)
-                    .and_then(|p| p.mount.worktree_base.as_ref())
-                    .map(|c| c.display().to_string())
-                    .unwrap_or_default();
-                Err(ApiError::internal(format!(
-                    "Stopped {sandbox}, but saving its project work failed: {error}. The clone was kept at {clone}; the sandbox was not recreated."
-                )))
+                let clone = self.clone_path(id);
+                Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    format!(
+                        "{sandbox} is stopped, but its project work could not be saved: {error}. Its clone was kept at {clone}, and the sandbox was not recreated."
+                    ),
+                ))
             }
             Ok(teardown) => {
                 let mut inner = self.lock();
@@ -1075,6 +1120,16 @@ impl Workspace {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Where pane `id`'s clone is, for a message.
+    fn clone_path(&self, id: u32) -> String {
+        self.lock()
+            .projects
+            .get(&id)
+            .and_then(|p| p.mount.worktree_base.as_ref())
+            .map(|c| c.display().to_string())
+            .unwrap_or_default()
     }
 
     /// The pane showing `sandbox`, if any.

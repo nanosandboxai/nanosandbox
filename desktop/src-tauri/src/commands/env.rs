@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use super::agents::{env_layers, spawn_create};
 use super::keys::Keys;
 use super::sandboxes::blocking;
-use super::workspace::{emit, Workspace};
+use super::workspace::{emit, RecreateRetry, Workspace};
 use crate::agents::{ProtocolKiller, SandboxKiller};
 use crate::entry_store::{EntryInput, EntryPicks, StoreKind, StoreList};
 use crate::env_vars::{
@@ -386,6 +386,22 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     result
 }
 
+/// A recreate ended after the old sandbox was stopped: its pane shows `msg` as
+/// a failed create, which offers Retry.
+fn recreate_failed(
+    app: &AppHandle,
+    pane: Option<&crate::store::Pane>,
+    prepared: &Prepared,
+    msg: &str,
+) {
+    let Some(p) = pane else { return };
+    let ws = app.state::<Workspace>();
+    let now = super::agents::now_ms();
+    ws.set_startup(p.id, crate::new_agent::first_steps(prepared, now));
+    ws.fail_startup(p.id, msg.to_string(), now);
+    emit(app);
+}
+
 /// What a recreate refused after the old sandbox was stopped adds.
 pub const AFTER_STOP_NOTE: &str =
     "The old sandbox was stopped and its work saved; nothing was created.";
@@ -421,15 +437,25 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // branch that can't be resumed.
     // A multi-repo clone's branch per sub-repo, read now: the teardown
     // below clears them.
-    let repos = pane_repo_branches(&ws, pane.as_ref());
+    // A Retry of a recreate that failed once its clone was saved and removed
+    // goes on with what that one read.
+    let before = pane.as_ref().and_then(|p| ws.failed_recreate(p.id));
+    let RecreateRetry { clone, repos } = before.unwrap_or_else(|| RecreateRetry {
+        clone: pane_clone(&ws, pane.as_ref()),
+        repos: pane_repo_branches(&ws, pane.as_ref()),
+    });
     let req = check_recreate(
         sandbox,
         saved.request.clone(),
         pane.as_ref(),
         saved.env_file.clone(),
-        pane_clone(&ws, pane.as_ref()),
+        clone,
         repos.as_deref(),
     )?;
+    let retry = RecreateRetry {
+        clone,
+        repos: repos.clone(),
+    };
     let layers = env_layers(app, &saved.picks)?;
     let home = nanosb_host::supervisor::nanosb_home();
     // Its skills (a sandbox created in the app has a file) come back with
@@ -519,6 +545,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
                 super::app::notify(app, notice);
             }
             app.state::<super::pty::PtyPanes>().close(p.id);
+            // From here on a failure can be retried: the old sandbox is gone.
+            ws.keep_recreate(p.id, req.clone(), retry.clone());
         }
         // No project (`check_recreate`): there is no clone to tear down.
         None => {
@@ -542,15 +570,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         STOP_WAIT,
         Duration::from_millis(100),
     ) {
-        if let Some(p) = &pane {
-            ws.set_status(
-                p.id,
-                crate::store::PaneStatus::Error {
-                    msg: STILL_STOPPING.to_string(),
-                },
-            );
-            emit(app);
-        }
+        recreate_failed(app, pane.as_ref(), &prepared, STILL_STOPPING);
         return Err(ApiError::new(ApiErrorCode::Conflict, STILL_STOPPING));
     }
     // The project's repositories may have changed while the old sandbox
@@ -561,21 +581,19 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // Checked again now its guest can't change state/ any more.
     if let Err(e) = recheck_after_stop(&req, &prepared).and_then(|()| check_skills(&prepared)) {
         let msg = format!("{} {AFTER_STOP_NOTE}", e.message);
-        if let Some(p) = &pane {
-            ws.set_status(p.id, crate::store::PaneStatus::Error { msg: msg.clone() });
-            emit(app);
-        }
+        recreate_failed(app, pane.as_ref(), &prepared, &msg);
         return Err(ApiError::new(e.code, msg));
     }
-    // Only a damaged disk is replaced; `state/` stays in any case.
-    if let Err(e) = nanosb_host::supervisor::replace_damaged_disk(&sandbox_dir) {
-        let msg = format!("The damaged disk of {sandbox} could not be replaced: {e}");
-        if let Some(p) = &pane {
-            ws.set_status(p.id, crate::store::PaneStatus::Error { msg: msg.clone() });
-            emit(app);
+    // Only a damaged disk is replaced, and it is kept until the sandbox runs
+    // on the new one; `state/` stays in any case.
+    let swap = match nanosb_host::supervisor::disk_swap::set_aside(&sandbox_dir) {
+        Ok(swap) => swap,
+        Err(e) => {
+            let msg = format!("The damaged disk of {sandbox} could not be replaced: {e}");
+            recreate_failed(app, pane.as_ref(), &prepared, &msg);
+            return Err(ApiError::new(ApiErrorCode::Conflict, msg));
         }
-        return Err(ApiError::internal(msg));
-    }
+    };
     let id = match pane {
         Some(p) => {
             ws.set_status(
@@ -588,15 +606,30 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         }
         None => ws.add_creating(prepared.pane.clone(), first_step(&prepared)),
     };
+    ws.keep_recreate(id, req.clone(), retry);
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
+        // Before anything else may start it.
+        let disk = match (swap, ok) {
+            (Some(swap), true) => {
+                swap.done();
+                String::new()
+            }
+            (Some(swap), false) => match swap.undo() {
+                Ok(()) => " Its damaged disk was put back.".to_string(),
+                Err(kept) => format!(" Careful: {kept}."),
+            },
+            (None, _) => String::new(),
+        };
         acting.end(ok);
         app.state::<Recreating>().end(name);
-        if !ok {
+        if ok {
+            app.state::<Workspace>().forget_request(id);
+        } else {
             super::app::notify(
                 app,
                 format!(
-                    "Could not recreate {name}. The pane shows why; its saved variables are kept."
+                    "Could not recreate {name}. The pane shows why; its saved variables are kept.{disk}"
                 ),
             );
             super::mcp::prune_to_saved(app, name);

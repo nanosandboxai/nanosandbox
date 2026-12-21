@@ -1128,6 +1128,8 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
         .unwrap_or(serde_json::Value::Null);
     let live = matches!(state.state, crate::supervisor::SandboxState::Running)
         && state.pid.map(|p| p > 0).unwrap_or(false);
+    let suspended = live && state.pid.is_some_and(process_is_stopped);
+    let snapshotting = live && super::snapshots::being_taken(ctx.sandbox_dir);
     SandboxInfo {
         name: ctx.sandbox_name.to_string(),
         state: map_state(state.state),
@@ -1146,10 +1148,9 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels: std::collections::HashMap::new(),
-        paused: live
-            && state.pid.is_some_and(process_is_stopped)
-            && !super::snapshots::being_taken(ctx.sandbox_dir),
-        snapshotting: live && super::snapshots::being_taken(ctx.sandbox_dir),
+        paused: suspended && !snapshotting,
+        snapshotting,
+        held: suspended && snapshotting,
     }
 }
 

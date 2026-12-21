@@ -614,7 +614,7 @@ pub enum RecreateDisk {
     /// It has none, or one of another size than its `disk` limit: it starts
     /// from its image again.
     New,
-    /// Damaged, so replaced (`supervisor::replace_damaged_disk`).
+    /// Damaged, so replaced (`supervisor::disk_swap`).
     Replaced,
 }
 

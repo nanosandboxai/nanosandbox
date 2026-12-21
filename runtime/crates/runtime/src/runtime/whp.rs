@@ -1039,10 +1039,19 @@ impl WhpRuntime {
                 // auto_sync: the guest's last commits reach the project.
                 let synced = crate::exec::ExecClient::new(&sock)
                     .within(WORKSPACE_SYNC, move |client| Ok(ws.sync_changes(client)));
-                match synced {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => warn!("workspace sync at stop: {e}"),
-                    Err(e) => warn!("workspace sync at stop: {e}"),
+                let failed = match synced {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(why) = failed {
+                    warn!("workspace sync at stop: {why}");
+                    if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+                        // Told with the sandbox's state.
+                        sb.boot_notices.push(format!(
+                            "The sandbox's last changes to its workspace were not brought back to the project when it stopped ({why}). They are still in the sandbox: start it again to sync them."
+                        ));
+                    }
                 }
             }
             match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {

@@ -193,6 +193,10 @@ fn a_snapshot_shows_while_it_is_taken() {
     let app = App::new(S::Running);
     with_activity(&app, "web", Activity::Snapshot, || {
         assert_eq!(app.shown(), Some(S::Snapshotting));
+        // On hold only while the runtime says so.
+        app.list(vec![row(S::Held)]);
+        assert_eq!(app.shown(), Some(S::Held));
+        app.list(vec![row(S::Snapshotting)]);
         for what in [Activity::Pause, Activity::Resume, Activity::Snapshot] {
             let e = with_activity(&app, "web", what, || Ok(())).unwrap_err();
             assert!(
@@ -204,7 +208,11 @@ fn a_snapshot_shows_while_it_is_taken() {
         Ok(())
     })
     .unwrap();
-    assert_eq!(app.sent(), ["Snapshotting", "Running"]);
+    app.list(vec![row(S::Running)]);
+    assert_eq!(
+        app.sent(),
+        ["Snapshotting", "Held", "Snapshotting", "Running"]
+    );
     let r = with_activity(&app, "web", Activity::Snapshot, || {
         with_activity(&app, "web", Activity::Stop, || Ok(())).unwrap();
         assert_eq!(app.shown(), Some(S::Stopping));

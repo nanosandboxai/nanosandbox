@@ -294,6 +294,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::env::remove_var("NANOSB_BOOT_ENV");
     }
 
+    vm_log::set_disks(&config);
+
     // Parse extra mounts
     let extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
@@ -902,6 +904,19 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
+    // What the stop itself left undone (the workspace's last sync).
+    for n in guest_text::clean_all(
+        sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|sb| sb.boot_notices())
+            .unwrap_or_default(),
+    ) {
+        if !notices.contains(&n) {
+            notices.push(n);
+        }
+    }
 
     // Give the boot thread a moment to record the VM exit code, then read it.
     let mut vm_exit_code = None;
@@ -1212,14 +1227,17 @@ impl KillWatch {
     }
 
     fn of(pid: Option<i32>, force_stop: Arc<AtomicBool>) -> Self {
+        // Held by its start time: a process that gets the pid after the VM
+        // ended is never signalled.
+        let vm = pid.and_then(|p| nanosb_platform::process::ProcessHandle::open(p).ok());
         let done = Arc::new(AtomicBool::new(false));
         let over = done.clone();
         std::thread::spawn(move || {
             while !over.load(Ordering::SeqCst) {
                 if force_stop.load(Ordering::SeqCst) {
                     info!("killed during a graceful stop");
-                    if let Some(pid) = pid.filter(|p| *p > 0) {
-                        let _ = nanosb_platform::process::terminate(pid, StopKind::Force);
+                    if let Some(vm) = &vm {
+                        let _ = vm.terminate(StopKind::Force);
                     }
                     return;
                 }
@@ -1262,7 +1280,9 @@ fn drain_docker_if_needed(
     if force {
         return;
     }
-    let exec_available = ExecClient::new(sandbox_dir.join("exec.sock")).is_available();
+    // Asked for only where there is a daemon; and by the file alone, which
+    // never waits (the drain itself is limited).
+    let exec_available = sandbox_dir.join("exec.sock").exists();
     let drain = sandbox
         .lock()
         .unwrap()
@@ -1651,7 +1671,7 @@ fn now_ms() -> u64 {
 
 /// Files the host-side disk check leaves out: the guest's disks in disk
 /// mode; the writable one is fixed-size, so the quota is its size (WIN-31).
-const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
+const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "rw-damaged.ext4", "boot.ext4"];
 
 /// Recursive on-disk size of a directory tree, in bytes
 /// ([`nanosb_platform::sys::file_usage_bytes`] per file).

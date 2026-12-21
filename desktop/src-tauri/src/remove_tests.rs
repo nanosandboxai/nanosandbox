@@ -97,6 +97,77 @@ fn a_pane_names_its_clone_until_it_is_saved() {
     assert!(!linked() && !ws.has_clone(id));
 }
 
+/// A Kill whose save fails keeps the pane and its clone, says why and where,
+/// and another Kill saves it.
+#[test]
+fn a_kill_that_could_not_save_can_be_repeated() {
+    struct Down;
+    impl crate::agents::SandboxKiller for Down {
+        fn kill(&self, _: &str) -> Result<(), ApiError> {
+            Ok(())
+        }
+        fn wait_down(&self, _: &str, _: Duration) -> bool {
+            true
+        }
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let auto = sandbox::BranchStrategy::Auto;
+    let clone = pm
+        .setup_in(&tmp.path().join("clones"), "again001", &auto)
+        .unwrap();
+    std::fs::write(clone.join("work"), "w").unwrap();
+    let ws = Workspace::default();
+    let id = ws.add(NewPane::default(), None);
+    assert!(ws.set_project(id, Some(pm)).is_ok());
+    // The agent deleted its branch.
+    git(&clone, &["checkout", "-q", "-b", "other"]);
+    git(&clone, &["branch", "-D", "nanosb/again001"]);
+    let e = ws.kill_pane(id, &Down).unwrap_err();
+    let path = clone.display().to_string();
+    for part in ["was deleted", path.as_str(), "Kill it again"] {
+        assert!(e.message.contains(part), "{part}: {}", e.message);
+    }
+    assert!(ws.has_pane(id) && ws.has_clone(id) && clone.exists());
+    git(&clone, &["branch", "nanosb/again001"]);
+    ws.kill_pane(id, &Down).unwrap();
+    assert!(!ws.has_pane(id) && !clone.exists());
+}
+
+/// A Recreate that failed once the old sandbox was gone is retried as one, and
+/// its folder is never taken for a failed create's leftover.
+#[test]
+fn a_failed_recreate_keeps_its_request() {
+    use crate::commands::workspace::RecreateRetry;
+    let ws = Workspace::default();
+    let id = ws.add(NewPane::default(), None);
+    let retry = RecreateRetry {
+        clone: crate::new_agent::PaneClone::Git,
+        repos: Some(vec![("/p/a".into(), "nanosb/x-2".into())]),
+    };
+    ws.keep_recreate(id, crate::new_agent::NewAgentReq::default(), retry);
+    assert!(ws.failed_recreate(id).is_none(), "it did not fail");
+    ws.set_startup(id, crate::startup::StartupProgress::new(true, true, 1));
+    ws.fail_startup(id, "no".into(), 2);
+    ws.set_leftover(id, true);
+    let (_, record) = ws.retry_request(id).unwrap();
+    assert!(!record.leftover);
+    assert_eq!(ws.failed_recreate(id).unwrap().repos.unwrap().len(), 1);
+}
+
 const STOPPED_THEN_REMOVED: [&str; 6] = ["state", "stop", "wait 30s", "state", "save", "remove"];
 
 #[test]

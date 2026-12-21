@@ -489,15 +489,15 @@ depend on the runtime crate.
 
 - **`SandboxState`** — `starting` | `running` | `stopped` | `error`.
 - **`SandboxInfo`** — `{ name, state, image, pid?, exit_code?, started_at?,
-  config_hash?, detached, ephemeral, labels, paused?, snapshotting? }`. `paused` is `true`
+  config_hash?, detached, ephemeral, labels, paused?, snapshotting?, held? }`. `paused` is `true`
   after `pause` until `resume` (or a stop) and left out otherwise, also by a
   helper that does not report it; `state` stays `running` meanwhile (there is
   no `paused` state value, so older clients keep decoding `list` and `get`).
   `pause` on a paused sandbox is acknowledged and changes nothing: one
   `resume` is always enough. `paused` is read from the VM process itself (stopped by a signal, or every thread
   suspended on Windows), not remembered. `snapshotting` is `true` while a
-  snapshot of the running sandbox is being taken (its VM may be suspended for
-  the copy; `paused` is then left out), and `pause`, `resume` and another
+  snapshot of the running sandbox is being taken (`paused` is
+  then left out), `held` while its VM is suspended for the copy,, and `pause`, `resume` and another
   `snapshot_create` answer `invalid_state`; `stop`, `kill` and `restart` go
   ahead, and the snapshot fails. `config_hash` is the SHA-256
   of the sandbox's effective runtime config (boot env merged back into `env`,

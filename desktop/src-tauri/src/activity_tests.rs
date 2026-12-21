@@ -340,6 +340,7 @@ fn typed_commands_follow_the_buttons_rules() {
             "running" => S::Running,
             "paused" => S::Paused,
             "snapshotting" => S::Snapshotting,
+            "held" => S::Held,
             "stopped" => S::Stopped,
             "error" => S::Error,
             other => panic!("{other}"),

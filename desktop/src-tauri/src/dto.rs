@@ -121,8 +121,10 @@ pub enum SandboxRowState {
     Restarting,
     /// Stopped, and being removed.
     Removing,
-    /// A snapshot of it is being taken: its VM may be on hold for the copy.
+    /// A snapshot of it is being taken; it runs.
     Snapshotting,
+    /// The same, and its VM is on hold while its disks are copied.
+    Held,
 }
 
 /// One sandbox as the Sandboxes view renders it.

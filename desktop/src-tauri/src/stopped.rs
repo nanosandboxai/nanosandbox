@@ -1174,42 +1174,31 @@ mod tests {
         ));
     }
 
-    /// A damaged disk is replaced by a recreate, and only that: `state/`
-    /// (conversations, sign-ins) stays. A healthy one is kept.
+    /// What a recreate makes of the disk: a damaged one is replaced, a
+    /// healthy one kept.
     #[test]
     fn only_a_damaged_disk_is_replaced() {
         use crate::env_vars::{recreate_disk, RecreateDisk};
-        use nanosb_host::supervisor::{replace_damaged_disk, DISK_DAMAGED};
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
-        let disk = dir.join("rw.ext4");
-        let made = || {
-            std::fs::File::create(&disk)
-                .unwrap()
-                .set_len(16 << 30)
-                .unwrap()
-        };
-        made();
-        std::fs::create_dir(dir.join("state")).unwrap();
-        std::fs::write(dir.join("state/talk"), "t").unwrap();
+        let disk = std::fs::File::create(dir.join("rw.ext4")).unwrap();
+        disk.set_len(16 << 30).unwrap();
         let after = |reason: String| {
             let failure = StartFailure {
                 phase: "guest".into(),
                 reason,
             };
             let s = state(SandboxState::Error, Some(125), Some(failure));
-            std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
+            let json = serde_json::to_string(&s).unwrap();
+            std::fs::write(dir.join("state.json"), json).unwrap();
         };
         after("the shared disk of the sandbox's image is damaged".into());
         assert_eq!(recreate_disk(dir, false), RecreateDisk::Kept);
         assert_eq!(recreate_disk(dir, true), RecreateDisk::New);
-        assert!(!replace_damaged_disk(dir).unwrap() && disk.exists());
-        after(format!("{DISK_DAMAGED} (EXT4-fs error)"));
+        let damaged = nanosb_host::supervisor::DISK_DAMAGED;
+        after(format!("{damaged} (EXT4-fs error)"));
         assert_eq!(recreate_disk(dir, false), RecreateDisk::Replaced);
-        assert!(replace_damaged_disk(dir).unwrap() && !disk.exists());
-        assert!(dir.join("state/talk").exists());
         // Another size than its limit: the runtime makes a new one.
-        made();
         after("no".into());
         std::fs::write(dir.join("config.json"), r#"{"disk_quota_mb": 1024}"#).unwrap();
         assert_eq!(recreate_disk(dir, false), RecreateDisk::New);

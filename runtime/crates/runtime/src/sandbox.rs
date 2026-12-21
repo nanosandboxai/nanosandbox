@@ -97,7 +97,7 @@ fn use_disk_image_rootfs(
 /// disk quota is a hard limit and snapshots copy one file (WIN-31). Always
 /// on Windows; on macOS and Linux for the next runtime mode, unless
 /// `NANOSB_OCI_ROOTFS=dir` asks for the extracted directory root.
-fn disk_mode(config: &SandboxConfig) -> bool {
+pub fn disk_mode(config: &SandboxConfig) -> bool {
     if cfg!(windows) {
         return true;
     }
