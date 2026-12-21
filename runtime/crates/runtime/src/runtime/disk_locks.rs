@@ -9,9 +9,11 @@
 //! On macOS and Linux the lock (`flock`) is on the image file itself: it is
 //! advisory, so nothing else is kept from the file, and it holds for every
 //! path, hard link and nanosandbox home. The VM process inherits it, so it lasts
-//! exactly as long as the VM, also when its supervisor is killed. On Windows a
-//! lock keeps others from reading the file, the VM too, so it is on a file of its
-//! own under the nanosandbox home (`locks/disks`), named after the image's path.
+//! exactly as long as the VM, also when its supervisor is killed.
+//!
+//! On Windows, and on a Windows share (SMB) from any system, a lock keeps others from
+//! reading the file, the VM too, which opens it by itself. There the lock is on a file
+//! of its own under the nanosandbox home (`locks/disks`), named after the image's path.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -157,17 +159,69 @@ fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
         r => r,
     }
     .map_err(TryLockError::Error)?;
+    if keeps_others_out(&file) {
+        return lock_beside(path, exclusive);
+    }
     lock(file, exclusive)
+}
+
+/// Whether a lock on this file keeps every other descriptor from reading and writing it:
+/// SMB has no advisory locks. Linux passes `flock` on to the server since 5.5.
+#[cfg(target_os = "linux")]
+fn keeps_others_out(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: it only writes to `fs`, of which zeroed is a value.
+    let fs = unsafe {
+        libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr());
+        fs.assume_init()
+    };
+    is_smb(fs.f_type as u32)
+}
+
+/// `f_type` of the kernel's `cifs`, `smb2` and `smbfs`.
+#[cfg(target_os = "linux")]
+fn is_smb(magic: u32) -> bool {
+    matches!(magic, 0xFF53_4D42 | 0xFE53_4D42 | 0x517B)
+}
+
+/// The same for macOS, whose `smbfs` also asks the server for the lock.
+#[cfg(target_os = "macos")]
+fn keeps_others_out(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: it only writes to `fs`, of which zeroed is a value.
+    let fs = unsafe {
+        libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr());
+        fs.assume_init()
+    };
+    is_smb(&fs.f_fstypename)
+}
+
+#[cfg(target_os = "macos")]
+fn is_smb(name: &[libc::c_char]) -> bool {
+    name.iter().map(|c| *c as u8).take(6).eq(*b"smbfs\0")
 }
 
 #[cfg(windows)]
 fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
+    lock_beside(path, exclusive)
+}
+
+/// A lock on a file that stands for the image.
+fn lock_beside(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
+    let locks = nanosb_platform::sys::nanosb_home().join("locks");
+    lock_in(&locks.join("disks"), path, exclusive)
+}
+
+fn lock_in(dir: &Path, path: &Path, exclusive: bool) -> Result<File, TryLockError> {
     use sha2::Digest;
-    let dir = nanosb_platform::sys::nanosb_home()
-        .join("locks")
-        .join("disks");
-    std::fs::create_dir_all(&dir).map_err(TryLockError::Error)?;
-    let name = path.to_string_lossy().to_lowercase();
+    std::fs::create_dir_all(dir).map_err(TryLockError::Error)?;
+    let name = path.to_string_lossy();
+    let name = match cfg!(windows) {
+        true => name.to_lowercase(),
+        false => name.into_owned(),
+    };
     let id: String = sha2::Sha256::digest(name.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -293,6 +347,42 @@ mod tests {
         ] {
             assert!(get(&pair).unwrap_err().contains("twice"));
         }
+    }
+
+    /// As on a Windows share: the image itself is not locked, so the VM can use it.
+    #[test]
+    fn a_lock_beside_the_image_leaves_the_image_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (locks, raw) = (dir.path().join("locks"), dir.path().join("vol.raw"));
+        std::fs::write(&raw, "text").unwrap();
+        let writer = lock_in(&locks, &raw, true).unwrap();
+        for exclusive in [true, false] {
+            let e = lock_in(&locks, &raw, exclusive).unwrap_err();
+            assert!(matches!(e, TryLockError::WouldBlock));
+        }
+        lock(File::options().write(true).open(&raw).unwrap(), true).unwrap();
+        lock_in(&locks, &dir.path().join("other.raw"), true).unwrap();
+        drop(writer);
+        let _readers = [1, 2].map(|_| lock_in(&locks, &raw, false).unwrap());
+        assert!(lock_in(&locks, &raw, true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_shares_are_told_from_other_disks() {
+        #[cfg(target_os = "linux")]
+        for (magic, smb) in [(0xFF53_4D42, true), (0xFE53_4D42, true), (0xEF53, false)] {
+            assert_eq!(is_smb(magic), smb);
+        }
+        #[cfg(target_os = "macos")]
+        for (name, smb) in [("smbfs", true), ("apfs", false), ("smbfsx", false)] {
+            let mut field = [0; 16];
+            for (to, from) in field.iter_mut().zip(name.bytes()) {
+                *to = from as libc::c_char;
+            }
+            assert_eq!(is_smb(&field), smb, "{name}");
+        }
+        assert!(!keeps_others_out(&tempfile::tempfile().unwrap()));
     }
 
     #[test]

@@ -344,10 +344,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   readers. A start that finds one locked otherwise fails and names the other
   sandbox. (Up to v0.3.0 nothing kept two sandboxes from writing to one image,
   which destroys its file system.) A file system that cannot lock gives a notice,
-  and the start goes on. On macOS and Linux the lock is an advisory one on the
-  image file, held by the VM process. On Windows it is on a file under
-  `$NANOSB_HOME/locks/disks`, so another nanosandbox home, another computer or
-  another path to the same file is not seen there.
+  and the start goes on. On macOS and Linux the lock is an advisory one (`flock`)
+  on the image file, held by the VM process. On Windows, and for an image on a
+  Windows share (SMB/CIFS) from macOS or Linux, where a lock would keep the VM
+  itself out, it is on a file under `$NANOSB_HOME/locks/disks`: another nanosandbox
+  home, another computer or another path to the same file is not seen then.
 - **Read-only disk images after a forced stop.** An ext4 image whose sandbox was
   killed has a journal to recover, and a read-only device cannot take that. It is
   mounted without the journal (`noload`) then, with a notice: files or folders can
