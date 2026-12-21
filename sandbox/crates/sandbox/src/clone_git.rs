@@ -132,6 +132,8 @@ pub struct CloneGit {
     clone: PathBuf,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
+    /// Its index when it was read.
+    index: Option<IndexState>,
     /// What each of the clone's refs holds.
     refs: BTreeMap<String, Oid>,
     /// Refs whose name or content git would not write.
@@ -149,6 +151,20 @@ pub struct CloneGit {
     lfs: RefCell<Lfs>,
     /// Of a look that comes by itself.
     _turn: Option<Turn>,
+}
+
+/// What tells one state of a git index from another: its length, its time, and
+/// the sum at its end.
+type IndexState = (u64, Option<std::time::SystemTime>, [u8; 20]);
+
+fn index_state(git: &Dir) -> Option<IndexState> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = git.file("index").ok()?;
+    let meta = file.metadata().ok()?;
+    let mut sum = [0; 20];
+    file.seek(SeekFrom::End(-20)).ok()?;
+    file.read_exact(&mut sum).ok()?;
+    Some((meta.len(), meta.modified().ok(), sum))
 }
 
 /// What is known of a clone's contents in Git LFS.
@@ -337,6 +353,8 @@ impl CloneGit {
             Some(_) => up_to(INDEX_MAX),
             None => INDEX_MAX / 4,
         };
+        // (Before it is copied: one that changes meanwhile is another one then.)
+        let index = index_state(own);
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
@@ -364,6 +382,7 @@ impl CloneGit {
             git,
             clone: clone.to_path_buf(),
             head,
+            index,
             refs,
             odd_refs,
             taken,
@@ -461,6 +480,18 @@ impl CloneGit {
         name: &str,
         email: &str,
     ) -> Result<Option<Oid>, String> {
+        self.commit_all_or(message, name, email, &[])
+    }
+
+    /// [`CloneGit::commit_all`], but one of `known` if it is that very commit
+    /// but for its time: an earlier try made it, and could not save the rest.
+    pub(crate) fn commit_all_or(
+        &self,
+        message: &str,
+        name: &str,
+        email: &str,
+        known: &[Oid],
+    ) -> Result<Option<Oid>, String> {
         let by = &git2::Signature::now(name, email).map_err(|e| e.to_string())?;
         let repo = self.repo()?;
         let e = |what: &str| {
@@ -507,6 +538,21 @@ impl CloneGit {
         }
         let tree = repo.find_tree(tree).map_err(e("its tree"))?;
         let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        let before: Vec<Oid> = parents.iter().map(|p| p.id()).collect();
+        let same = known.iter().find(|id| {
+            repo.find_commit(**id).is_ok_and(|c| {
+                c.tree_id() == tree.id()
+                    && c.message().ok() == Some(message)
+                    && c.parent_ids().eq(before.iter().copied())
+            })
+        });
+        if let Some(id) = same {
+            let on = match self.head.strip_prefix("ref: ") {
+                Some(name) => repo.reference(name, *id, true, "").map(|_| ()),
+                None => repo.set_head_detached(*id),
+            };
+            return on.map(|()| Some(*id)).map_err(e("its HEAD"));
+        }
         repo.commit(Some("HEAD"), by, by, message, &tree, &parents)
             .map(Some)
             .map_err(e("the commit"))
@@ -557,8 +603,14 @@ impl CloneGit {
                     _ if exec && self.settings.file_mode => EXEC,
                     _ => FILE,
                 };
-                let file = dir.file(name).map_err(|e| failed(&e))?;
+                let mut file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
+                if !self.settings.symlinks && matches!(was, Some((LINK, _))) && size < SMALL {
+                    let mut to = Vec::new();
+                    std::io::Read::read_to_end(&mut file, &mut to).map_err(|e| failed(&e))?;
+                    let id = repo.blob(&to).map_err(|e| failed(&e))?;
+                    return add(index, path, LINK, id, None);
+                }
                 let lfs = is_lfs(repo, &rel);
                 if size > up_to(if lfs { PACK_MAX } else { FILE_MAX }) {
                     return Err(over_a_limit(format!(
@@ -961,43 +1013,68 @@ impl CloneGit {
         if let Some(store) = lfs {
             self.write_back_lfs(store).map_err(e)?;
         }
-        let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
-            let lock = format!("{name}.lock");
-            if down {
-                let _ = dir.remove(&lock);
+        // Its index is locked first, as its own git does: while that is at work,
+        // or after it was, nothing is changed.
+        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
+        const LOCK: &str = "index.lock";
+        if down {
+            let _ = self.git.remove(LOCK);
+        }
+        self.git.create(LOCK, &index).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                return "its git is at work".to_string();
             }
-            dir.create(&lock, bytes).map_err(e)?;
-            if !same() {
-                let _ = dir.remove(&lock);
-                return Err("the agent changed it meanwhile".to_string());
-            }
-            dir.rename(&lock, name).map_err(e)
-        };
+            e(err)
+        })?;
+        let done = self
+            .move_head(new, down)
+            .and_then(|()| self.git.rename(LOCK, "index").map_err(e));
+        if done.is_err() {
+            let _ = self.git.remove(LOCK);
+        }
+        done
+    }
+
+    /// Have the clone's branch, or its detached HEAD, hold `new`, if it is as it
+    /// was read, while the agent runs its index too.
+    fn move_head(&self, new: Oid, down: bool) -> Result<(), String> {
+        let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let head_same = || {
             let now = self.git.read("HEAD", SMALL).unwrap_or_default();
             let now = String::from_utf8_lossy(&now).trim().to_string();
             now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
+                && (down || index_state(&self.git) == self.index)
         };
-        let line = format!("{new}\n");
-        match self.head.strip_prefix("ref: ") {
-            None => locked(&self.git, "HEAD", line.as_bytes(), &head_same)?,
-            Some(name) => {
-                let mut dir = self.git.walk(Path::new("")).map_err(e)?;
-                let parts: Vec<&str> = name.split('/').collect();
-                let (last, folders) = parts.split_last().ok_or("its HEAD names no branch")?;
-                for f in folders {
-                    dir = dir.make_dir(f).map_err(e)?;
-                }
-                let same = || {
-                    head_same()
-                        && read_refs(&self.git, &Budget::save())
-                            .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
-                };
-                locked(&dir, last, line.as_bytes(), &same)?;
+        let locked = |dir: &Dir, name: &str, same: &dyn Fn() -> bool| {
+            let lock = format!("{name}.lock");
+            if down {
+                let _ = dir.remove(&lock);
             }
+            dir.create(&lock, format!("{new}\n").as_bytes())
+                .map_err(e)?;
+            let done = match same() {
+                true => dir.rename(&lock, name).map_err(e),
+                false => Err("the agent changed it meanwhile".to_string()),
+            };
+            if done.is_err() {
+                let _ = dir.remove(&lock);
+            }
+            done
+        };
+        let Some(name) = self.head.strip_prefix("ref: ") else {
+            return locked(&self.git, "HEAD", &head_same);
+        };
+        let mut dir = self.git.walk(Path::new("")).map_err(e)?;
+        let parts: Vec<&str> = name.split('/').collect();
+        let (last, folders) = parts.split_last().ok_or("its HEAD names no branch")?;
+        for f in folders {
+            dir = dir.make_dir(f).map_err(e)?;
         }
-        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        locked(&self.git, "index", &index, &|| true)
+        locked(&dir, last, &|| {
+            head_same()
+                && read_refs(&self.git, &Budget::save())
+                    .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
+        })
     }
 }
 
@@ -1154,6 +1231,8 @@ struct Settings {
     autocrlf: String,
     eol: Option<String>,
     file_mode: bool,
+    /// Off: a link is a file with its target in it.
+    symlinks: bool,
     /// Their global list of ignored files.
     excludes: Option<String>,
 }
@@ -1182,6 +1261,10 @@ impl Settings {
                     .as_ref()
                     .and_then(|c| c.get_bool("core.filemode").ok())
                     .unwrap_or(true),
+            symlinks: config
+                .as_ref()
+                .and_then(|c| c.get_bool("core.symlinks").ok())
+                .unwrap_or(true),
             excludes: config
                 .as_ref()
                 .and_then(|c| c.get_path("core.excludesfile").ok())
@@ -1216,12 +1299,13 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tautocrlf = {}\n\tlongpaths = true\n\tcheckStat = minimal\n\ttrustctime = false\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n\tcheckStat = minimal\n\ttrustctime = false\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
         user.file_mode,
         cfg!(target_os = "macos"),
+        user.symlinks,
         user.autocrlf,
     ))
 }

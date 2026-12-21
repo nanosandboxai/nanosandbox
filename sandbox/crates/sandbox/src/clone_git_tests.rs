@@ -1433,3 +1433,98 @@ fn a_history_with_repeats_is_saved_whole_without_git() {
     }
     crate::bring::WITHOUT_GIT.set(false);
 }
+
+/// A save that could not save everything leaves the clone, and the commit it
+/// made there: trying again adds no second copy of that work, and later work
+/// builds on it. So does a git worktree in the clone.
+#[test]
+fn trying_again_leaves_no_copies() {
+    for later in [false, true] {
+        let mut c = Case::new();
+        git(&c.clone, &["worktree", "add", "-q", "--detach", "tree"]);
+        std::fs::write(c.clone.join("tree/extra"), "extra").unwrap();
+        // Another branch lacks a file.
+        git(&c.clone, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(c.clone.join("lost"), "lost").unwrap();
+        git(&c.clone, &["add", "lost"]);
+        git(&c.clone, &["commit", "-qm", "lost"]);
+        let id = git(&c.clone, &["rev-parse", "HEAD:lost"]);
+        git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+        let object = c.dot("objects").join(&id[..2]).join(&id[2..]);
+        let aside = c._tmp.path().join("aside");
+        std::fs::rename(&object, &aside).unwrap();
+        let said = c.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains("saving its other branches failed"), "{said}");
+        let refs = || {
+            git(
+                &c.source,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/nanosb",
+                ],
+            )
+        };
+        let first = refs();
+        assert_eq!(first.lines().count(), 2, "it and the worktree: {first}");
+        assert!(c.mount.teardown_with_notes().is_err());
+        assert_eq!(refs(), first);
+        assert_eq!(git(&c.clone, &["status", "--porcelain", "work"]), "");
+        if later {
+            std::fs::write(c.clone.join("work"), "more").unwrap();
+        }
+        std::fs::rename(&aside, &object).unwrap();
+        c.mount.teardown_with_notes().unwrap();
+        // One more: the other branch.
+        let last = refs();
+        assert_eq!(last.lines().count(), 3, "{last}");
+        let commits = git(&c.source, &["rev-list", "--count", SAVED]);
+        assert_eq!(commits, if later { "3" } else { "2" });
+    }
+}
+
+/// While the agent's git is at work, or after it changed what is staged, Create
+/// PR takes nothing from it and leaves nothing behind.
+#[test]
+fn the_index_of_the_agents_git_is_its_own() {
+    let c = Case::new();
+    let own = c.own();
+    let lock = c.dot("index.lock");
+    for busy in [true, false] {
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+        let head = git(&c.clone, &["rev-parse", "HEAD"]);
+        if busy {
+            std::fs::write(&lock, "its own").unwrap();
+        } else {
+            std::fs::write(c.clone.join("staged"), "s").unwrap();
+            git(&c.clone, &["add", "staged"]);
+        }
+        let before = std::fs::read(c.dot("index")).unwrap();
+        assert!(mine.write_back(false).is_err());
+        assert_eq!(std::fs::read(c.dot("index")).unwrap(), before);
+        assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+        assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
+        assert_eq!(lock.exists(), busy);
+        let _ = std::fs::remove_file(&lock);
+    }
+}
+
+/// Where the user has links as files, a link stays one.
+#[test]
+fn links_as_files_stay_links() {
+    let mut c = Case::new();
+    symlink("file", c.clone.join("link")).unwrap();
+    git(&c.clone, &["add", "link"]);
+    git(&c.clone, &["commit", "-qm", "link"]);
+    git(&c.source, &["config", "core.symlinks", "false"]);
+    std::fs::remove_file(c.clone.join("link")).unwrap();
+    std::fs::write(c.clone.join("link"), "elsewhere").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    let entry = git(&c.source, &["ls-tree", SAVED, "link"]);
+    assert!(entry.starts_with("120000"), "{entry}");
+    assert_eq!(
+        git(&c.source, &["show", &format!("{SAVED}:link")]),
+        "elsewhere"
+    );
+}

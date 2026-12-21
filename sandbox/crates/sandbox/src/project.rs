@@ -1387,8 +1387,12 @@ fn branch_to_nanosb_ref(branch_name: &str) -> String {
 /// The commit that saves what the agent had not committed.
 const AUTO_SAVE: &str = "nanosb: auto-save on sandbox destroy";
 
-fn auto_save(git: &CloneGit) -> Result<(), String> {
-    git.commit_all(AUTO_SAVE, "nanosandbox", "nanosandbox@localhost")
+fn auto_save(git: &CloneGit, source: &git2::Repository) -> Result<(), String> {
+    let saved = source.references_glob("refs/nanosb/*");
+    let saved: Vec<git2::Oid> = saved
+        .map(|all| all.flatten().filter_map(|r| r.target()).collect())
+        .unwrap_or_default();
+    git.commit_all_or(AUTO_SAVE, "nanosandbox", "nanosandbox@localhost", &saved)
         .map(|_| ())
 }
 
@@ -1421,8 +1425,8 @@ pub(crate) fn commit_and_sync(
     let run = || {
         let own = UserRepo::of(source_repo_path, Some(clone_path))?;
         let git = CloneGit::open_to_save(clone_path, &own)?;
-        auto_save(&git)?;
         let source = own.open()?;
+        auto_save(&git, &source)?;
         let repo = git.repo()?;
         let tip = repo
             .refname_to_id(&format!("refs/heads/{branch_name}"))
@@ -1939,7 +1943,7 @@ fn save_worktrees(
                 ));
                 return Ok(());
             };
-            auto_save(&git)?;
+            auto_save(&git, source)?;
             let head = git.repo()?.head().ok().and_then(|h| h.target());
             if let Some(head) = head.filter(|h| in_a_ref(source, *h)) {
                 complete(source, &git, &[head], &[], None)?;
@@ -2397,16 +2401,16 @@ pub(crate) fn save_clone(
             Ok(g) => g,
             Err(e) => return problems.push(e),
         };
-        if let Err(e) = auto_save(&git) {
+        let source_repo = match own.open() {
+            Ok(r) => r,
+            Err(e) => return problems.push(e),
+        };
+        if let Err(e) = auto_save(&git, &source_repo) {
             problems.push(format!(
                 "its uncommitted changes could not be committed: {e}"
             ));
         }
         let mut clone_repo = match git.repo() {
-            Ok(r) => r,
-            Err(e) => return problems.push(e),
-        };
-        let source_repo = match own.open() {
             Ok(r) => r,
             Err(e) => return problems.push(e),
         };
@@ -2507,6 +2511,14 @@ pub(crate) fn save_clone(
             let head: Vec<_> = head.target().into_iter().collect();
             if let Err(e) = complete(&source_repo, &git, &head, &[], None) {
                 problems.push(format!("its work is not all in the project: {e}"));
+            }
+        }
+        // The clone stays, and goes on from what was committed here: trying
+        // again, and work that is done in it until then, build on it.
+        if !problems.is_empty() {
+            let store = Store::of(&source_repo);
+            if let Err(e) = git.write_back_with(true, Some(&store)) {
+                warn!("{} was not told of the commit: {e}", clone.display());
             }
         }
         let more = lfs_notes(&git, &nanosb_ref);
