@@ -17,6 +17,7 @@ use git2::{ObjectType, Oid, Repository};
 
 use crate::big_blob;
 use crate::clone_git::{slashes, CloneGit};
+use crate::lfs::{Pointer, Store, POINTER_MAX};
 
 /// Where fetched commits wait.
 const INCOMING: &str = "refs/nanosb-incoming/";
@@ -70,13 +71,18 @@ pub(crate) fn bring<'r>(
     let place = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let ids: Vec<Oid> = wanted.iter().map(|(_, id)| *id).collect();
     let side = Side::new(source, &place)?;
-    side.fill(clone, &ids, &in_time)?;
+    let pointers = side.fill(clone, &ids, &in_time)?;
     let alone = side.open(None)?;
     whole(&alone, &ids)?;
     git_reads(&alone, &ids)?;
     drop(alone);
     in_time()?;
-    side.hand_over()?;
+    let store = Store::of(source);
+    let taken = take_lfs(&store, clone, &pointers)?;
+    if let Err(e) = side.hand_over() {
+        taken.iter().for_each(|p| store.drop_again(p));
+        return Err(e);
+    }
     let mut incoming = Incoming {
         repo: source,
         refs: Vec::new(),
@@ -89,6 +95,52 @@ pub(crate) fn bring<'r>(
         incoming.refs.push(name);
     }
     Ok(incoming)
+}
+
+/// Put the contents that the new commits point to (Git LFS) into the user's
+/// `store`, but those it has. All of them or none; returns the new ones.
+fn take_lfs(
+    store: &Store,
+    clone: &CloneGit,
+    pointers: &[(Pointer, String)],
+) -> Result<Vec<Pointer>, String> {
+    // An empty file has none.
+    let wanted = pointers.iter().filter(|p| p.0.size > 0 && !store.has(&p.0));
+    let mut missing = Vec::new();
+    let mut files = Vec::new();
+    for (pointer, name) in wanted {
+        match clone.lfs_file(pointer) {
+            Ok(file) => files.push((file, pointer, name)),
+            Err(None) => missing.push(name.as_str()),
+            Err(Some(why)) => return Err(why),
+        }
+    }
+    if !missing.is_empty() {
+        let more = match missing.len() {
+            n if n > 3 => format!(" and {} more", n - 3),
+            _ => String::new(),
+        };
+        return Err(format!(
+            "the content (Git LFS) of {}{more} is neither in the clone nor in the project. If the project's remote has it, `git fetch` and `git lfs fetch --all` in the project get it; then try again",
+            missing[..missing.len().min(3)].join(", ")
+        ));
+    }
+    let total = files.iter().map(|f| f.1.size).fold(0, u64::saturating_add);
+    if total > TOTAL_MAX {
+        return Err(format!(
+            "its new files in Git LFS are too large ({} GB)",
+            total >> 30
+        ));
+    }
+    let mut taken: Vec<Pointer> = Vec::new();
+    for (file, pointer, name) in files {
+        if let Err(why) = store.take(file, pointer) {
+            taken.iter().for_each(|p| store.drop_again(p));
+            return Err(format!("the content (Git LFS) of {name} {why}"));
+        }
+        taken.push(pointer.clone());
+    }
+    Ok(taken)
 }
 
 /// A git directory of its own for what comes, in the user's `objects` folder
@@ -171,12 +223,13 @@ impl Side {
     }
 
     /// Put in here what `ids` reach in `clone` and the user's refs do not.
+    /// Returns the LFS pointers among it, with the names of their files.
     fn fill(
         &self,
         clone: &CloneGit,
         ids: &[Oid],
         in_time: &dyn Fn() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(Pointer, String)>, String> {
         let failed = |e: git2::Error| format!("it could not be copied: {e}");
         // It alone: libgit2 does not write what it sees somewhere else already.
         let own = Repository::open_bare(&self.dir).map_err(failed)?;
@@ -206,7 +259,15 @@ impl Side {
             pack.write(&self.dir.join("objects/pack"), 0)
                 .map_err(failed)?;
         }
-        Ok(())
+        let odb = repo.odb().map_err(failed)?;
+        let mut pointers = Vec::new();
+        for (id, size, name) in found.files {
+            if size < POINTER_MAX {
+                let object = odb.read(id).map_err(failed)?;
+                pointers.extend(Pointer::parse(object.data()).map(|p| (p, name)));
+            }
+        }
+        Ok(pointers)
     }
 
     /// Move its objects to the user's. Each file is whole there or not there

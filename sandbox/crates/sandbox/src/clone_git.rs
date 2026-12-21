@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
+use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
 
@@ -32,7 +33,8 @@ const REFS_MAX: u64 = 64 << 20;
 const INDEX_MAX: u64 = 1 << 30;
 /// The largest file whose line ends are converted.
 const TEXT_MAX: u64 = 100 << 20;
-/// The largest file that is committed, and the largest pack that is taken over.
+/// The largest file that is committed, and the largest pack that is taken over,
+/// or file that goes to Git LFS.
 const FILE_MAX: u64 = 4 << 30;
 const PACK_MAX: u64 = 64 << 30;
 
@@ -528,11 +530,16 @@ impl CloneGit {
                 };
                 let file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
-                if size > FILE_MAX {
+                let lfs = is_lfs(repo, &rel);
+                if size > if lfs { PACK_MAX } else { FILE_MAX } {
                     return Err(format!(
                         "{shown} is too large to commit ({} GB)",
                         size >> 30
                     ));
+                }
+                if lfs {
+                    let id = self.lfs_blob(repo, file, size).map_err(|e| failed(&e))?;
+                    return add(index, path, mode, id);
                 }
                 let id = self
                     .blob(repo, &rel, file, was.map(|w| w.1))
@@ -550,23 +557,57 @@ impl CloneGit {
             }
             Ok(Kind::Other) => return gone(index),
         };
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            id,
-            flags: 0,
-            flags_extended: 0,
-            path: path.strip_suffix(b"/").unwrap_or(path).to_vec(),
-        };
-        index
-            .add(&entry)
-            .map_err(|e| format!("adding {shown}: {e}"))
+        add(index, path, mode, id)
+    }
+
+    /// The pointer to `file`, which `.gitattributes` gives to Git LFS, as a
+    /// blob; its content goes to a store in the host's git directory. Nothing
+    /// is run for it, `git-lfs` neither.
+    fn lfs_blob(
+        &self,
+        repo: &git2::Repository,
+        mut file: std::fs::File,
+        size: u64,
+    ) -> Result<Oid, String> {
+        let e = |e: std::io::Error| e.to_string();
+        // It may be the pointer itself: nobody got the content.
+        if size < POINTER_MAX as u64 {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).map_err(e)?;
+            if bytes.is_empty() || Pointer::parse(&bytes).is_some() {
+                return repo.blob(&bytes).map_err(|e| e.to_string());
+            }
+            std::io::Seek::rewind(&mut file).map_err(e)?;
+        }
+        let pointer = Pointer::of(&mut file, &mut std::io::sink()).map_err(e)?;
+        if self.lfs_file(&pointer).is_err() {
+            std::io::Seek::rewind(&mut file).map_err(e)?;
+            self.lfs().take(file, &pointer).map_err(|why| match why {
+                Refused::Other => "it changed meanwhile".to_string(),
+                why => why.to_string(),
+            })?;
+        }
+        repo.blob(pointer.text().as_bytes())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Where [`CloneGit::lfs_blob`] puts contents.
+    fn lfs(&self) -> Store {
+        Store::at(self.dir.path().join("lfs"))
+    }
+
+    /// The content `pointer` stands for, unchecked: from the host's git
+    /// directory, or the clone's. `Err(None)`: it is in neither.
+    pub(crate) fn lfs_file(&self, pointer: &Pointer) -> Result<std::fs::File, Option<String>> {
+        if let Ok(file) = self.lfs().file(pointer) {
+            return Ok(file);
+        }
+        let dir = self.git.walk(&Path::new("lfs").join(pointer.folder()));
+        match dir.and_then(|d| d.file(&pointer.oid)) {
+            Ok(file) => Ok(file),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(None),
+            Err(e) => Err(Some(why("lfs", &e))),
+        }
     }
 
     /// `file` as a blob, its line ends as `.gitattributes` asks for.
@@ -754,6 +795,31 @@ impl CloneGit {
         }
     }
 
+    /// The contents of [`CloneGit::lfs_blob`] to the clone, for its new commit.
+    fn write_back_lfs(&self) -> std::io::Result<()> {
+        let from = self.dir.path().join("lfs/objects");
+        if !from.exists() {
+            return Ok(());
+        }
+        let objects = self.git.make_dir("lfs")?.make_dir("objects")?;
+        for one in std::fs::read_dir(from)? {
+            let one = one?;
+            let to = objects.make_dir(one.file_name())?;
+            for two in std::fs::read_dir(one.path())? {
+                let two = two?;
+                let to = to.make_dir(two.file_name())?;
+                for file in std::fs::read_dir(two.path())? {
+                    let file = file?;
+                    let tmp = format!("tmp_nanosb{}", std::process::id());
+                    let _ = to.remove(&tmp);
+                    to.copy_in(&file.path(), &tmp)?;
+                    to.rename(&tmp, file.file_name())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
     /// was read, so nothing the agent did since is lost. `down`: its VM is
@@ -786,6 +852,7 @@ impl CloneGit {
                 to.rename(&tmp, &rest).map_err(e)?;
             }
         }
+        self.write_back_lfs().map_err(e)?;
         let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
             let lock = format!("{name}.lock");
             if down {
@@ -824,6 +891,34 @@ impl CloneGit {
         let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
         locked(&self.git, "index", &index, &|| true)
     }
+}
+
+/// Put `path` in `index`.
+fn add(index: &mut git2::Index, path: &[u8], mode: u32, id: Oid) -> Result<(), String> {
+    let shown = String::from_utf8_lossy(path);
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.strip_suffix(b"/").unwrap_or(path).to_vec(),
+    };
+    index
+        .add(&entry)
+        .map_err(|e| format!("adding {shown}: {e}"))
+}
+
+/// Whether `.gitattributes` gives the file at `rel` to Git LFS.
+fn is_lfs(repo: &git2::Repository, rel: &Path) -> bool {
+    let filter = repo.get_attr_bytes(rel, "filter", git2::AttrCheckFlags::FILE_THEN_INDEX);
+    filter.ok().flatten() == Some(b"lfs")
 }
 
 #[cfg(unix)]

@@ -139,6 +139,12 @@ impl Dir {
         copy(from, &Dir::open(dir)?, name, max)
     }
 
+    /// Copy the host's file `from` to `name`, which must not exist.
+    pub fn copy_in(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
+        one(name.as_ref())?;
+        copy(File::open(from)?, self, name.as_ref(), u64::MAX - 1)
+    }
+
     /// Give the regular file `name` a content of its own: another name it may
     /// have, anywhere, is then another file. It is there, whole, at any time.
     /// `false`: it had no other name.

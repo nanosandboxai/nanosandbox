@@ -800,3 +800,152 @@ fn large_files_are_saved() {
     assert_eq!(saved, ids);
     assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
 }
+
+/// The files of an LFS store, with their contents.
+fn contents(lfs: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![lfs.join("objects")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.path().is_dir() {
+                true => todo.push(e.path()),
+                false => out.push((
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )),
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Commit a file as `git-lfs` does in the clone; its content's name.
+fn commit_lfs(c: &Case, name: &str, content: &[u8]) -> PathBuf {
+    let p = Pointer::of(&mut &content[..], &mut std::io::sink()).unwrap();
+    let at = c.dot("lfs").join(p.folder());
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join(&p.oid), content).unwrap();
+    std::fs::write(c.clone.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    std::fs::write(c.clone.join(name), p.text()).unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", name]);
+    at.join(&p.oid)
+}
+
+/// Git holds only a pointer to a file in Git LFS: its content comes too, also
+/// that of an earlier commit and of another branch, to where the user's
+/// settings put it.
+#[test]
+fn contents_in_git_lfs_are_saved() {
+    for storage in [None, Some("elsewhere"), Some("/")] {
+        let mut c = Case::new();
+        let store = match storage {
+            None => c.source.join(".git/lfs"),
+            Some("/") => {
+                let dir = c._tmp.path().join("store");
+                git(&c.source, &["config", "lfs.storage", dir.to_str().unwrap()]);
+                dir
+            }
+            Some(dir) => {
+                git(&c.source, &["config", "lfs.storage", dir]);
+                c.source.join(".git").join(dir)
+            }
+        };
+        commit_lfs(&c, "a.bin", b"first\r\n");
+        commit_lfs(&c, "a.bin", b"second");
+        git(&c.clone, &["checkout", "-q", "-b", "other"]);
+        commit_lfs(&c, "b.bin", b"other");
+        git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+        // The agent's settings have no say.
+        git(&c.clone, &["config", "lfs.storage", "/nowhere"]);
+        c.mount.teardown_with_notes().unwrap();
+        let mut got: Vec<_> = contents(&store).into_iter().map(|f| f.1).collect();
+        got.sort();
+        assert_eq!(got, [&b"first\r\n"[..], b"other", b"second"], "{storage:?}");
+        assert!(!c.clone.exists());
+        c.untouched();
+    }
+}
+
+/// What is not committed yet goes the same way: a pointer and its content. The
+/// clone that lives on has both too.
+#[test]
+fn an_uncommitted_file_goes_to_git_lfs() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"old");
+    let kept = std::fs::read(c.clone.join("a.bin")).unwrap();
+    std::fs::write(c.clone.join("new.bin"), "new \r\n content").unwrap();
+    std::fs::write(c.clone.join("empty.bin"), "").unwrap();
+    std::fs::write(c.clone.join("plain"), "plain").unwrap();
+    // As `git lfs pull` leaves one: the content, which is no change.
+    std::fs::write(c.clone.join("a.bin"), "old").unwrap();
+    c.mount.suspend().unwrap();
+    let show = |of: &Path, name: &str| {
+        let out = Command::new("git")
+            .args(["show", &format!("{SAVED}:{name}")])
+            .current_dir(of)
+            .output();
+        out.unwrap().stdout
+    };
+    let of_new = Pointer::of(&mut &b"new \r\n content"[..], &mut std::io::sink()).unwrap();
+    assert_eq!(show(&c.source, "new.bin"), of_new.text().as_bytes());
+    assert_eq!(show(&c.source, "a.bin"), kept);
+    assert_eq!(show(&c.source, "empty.bin"), b"");
+    assert_eq!(show(&c.source, "plain"), b"plain");
+    let both = contents(&c.source.join(".git/lfs"));
+    assert_eq!(both.len(), 2);
+    assert_eq!(contents(&c.dot("lfs")), both);
+    let head = git(&c.clone, &["rev-parse", "HEAD:new.bin"]);
+    assert_eq!(
+        head,
+        git(&c.source, &["rev-parse", &format!("{SAVED}:new.bin")])
+    );
+}
+
+/// A content that can't be had keeps the clone, and leaves the project as it
+/// was; once the project has it, the clone is saved.
+#[test]
+fn a_content_that_is_missing_or_wrong_keeps_the_clone() {
+    enum Is {
+        Gone,
+        Short,
+        Other,
+        Link,
+    }
+    for (is, why) in [
+        (
+            Is::Gone,
+            "of b.bin is neither in the clone nor in the project",
+        ),
+        (Is::Short, "of b.bin is not what its pointer says"),
+        (Is::Other, "of b.bin is not what its pointer says"),
+        (Is::Link, "lfs in its .git is a link"),
+    ] {
+        let mut c = Case::new();
+        let good = commit_lfs(&c, "a.bin", b"good");
+        let bad = commit_lfs(&c, "b.bin", b"content");
+        std::fs::remove_file(&bad).unwrap();
+        let secret = c.private.join("secret");
+        std::fs::write(&secret, "content").unwrap();
+        match is {
+            Is::Gone => {}
+            Is::Short => std::fs::write(&bad, "conten").unwrap(),
+            Is::Other => std::fs::write(&bad, "CONTENT").unwrap(),
+            Is::Link => symlink(&secret, &bad).unwrap(),
+        }
+        let before = all_files(&c.source);
+        let said = c.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(all_files(&c.source), before);
+        assert!(good.exists() && c.clone.exists());
+        // `git lfs fetch` in the project, say.
+        let name = bad.file_name().unwrap();
+        let there = bad.parent().unwrap().strip_prefix(c.dot("")).unwrap();
+        let there = c.source.join(".git").join(there);
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join(name), "content").unwrap();
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(contents(&c.source.join(".git/lfs")).len(), 2);
+    }
+}
