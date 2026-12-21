@@ -47,7 +47,8 @@ if touch /.nanosb-bin/x 2>/dev/null; then echo agent_share_write=allowed; else e
 printf "old_agent_path=%s\n" "$([ -e /agent/exec-agent ] && echo present || echo absent)"
 printf "env_file=%s\n" "$([ -e /agent/env ] && echo present || echo absent)"
 if wget -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null; then echo egress=allowed; else echo egress=denied; fi
-printf "env_reached=%s\n" "$(tr "\0" "\n" < /proc/1/environ 2>/dev/null | grep -c "^SPIKE_D_MARK=env-reached" || true)"
+w=$(pgrep -x sleep | head -1)
+printf "env_reached=%s\n" "$(tr "\0" "\n" < /proc/$w/environ 2>/dev/null | grep -c "^SPIKE_D_MARK=env-reached" || true)"
 ' > /tmp/spike-d.txt 2>&1 || true
 cat /tmp/spike-d.txt
 

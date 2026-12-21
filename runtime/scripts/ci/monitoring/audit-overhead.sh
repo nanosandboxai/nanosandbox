@@ -23,9 +23,13 @@ for n in "$MON" "$RAW"; do
   for _ in $(seq 1 60); do grep -q '"exec_ready": *true' "$HOME_DIR/sandboxes/$n/state.json" 2>/dev/null && break; sleep 1; done
 done
 
-# One timed run inside the guest (ms, measured in the guest).
+# One timed run (ms, host clock; the guest's busybox `date` has no %N).
 timed() {  # name script
-  "$BIN" exec "$1" --shell -- "s=\$(date +%s%N); $2 >/dev/null 2>&1; e=\$(date +%s%N); echo \$(( (e - s) / 1000000 ))" | tail -1
+  local s e
+  s=$(date +%s%N)
+  "$BIN" exec "$1" --shell -- "$2" >/dev/null 2>&1 || true
+  e=$(date +%s%N)
+  echo $(( (e - s) / 1000000 ))
 }
 STORM='i=0; while [ $i -lt 2000 ]; do /bin/true; i=$((i+1)); done'
 REAL='rm -rf /tmp/pyc && python3 -m compileall -q -j 1 -d /tmp/pyc -o 0 /usr/local/lib/python3.12/json /usr/local/lib/python3.12/email /usr/local/lib/python3.12/asyncio /usr/local/lib/python3.12/xml /usr/local/lib/python3.12/http -f && python3 -c "import subprocess; [subprocess.run([\"true\"]) for _ in range(100)]"'

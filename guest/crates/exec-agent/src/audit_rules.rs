@@ -118,9 +118,18 @@ pub const TAMPER: &[&str] = &[
     "finit_module",
     "delete_module",
 ];
-/// Directories off virtiofs whose writes are watched (write and attribute
-/// changes, any process).
-pub const WATCHED_DIRS: &[&str] = &["/tmp", "/dev/shm", "/run"];
+/// Directories whose writes are watched (write and attribute changes, any
+/// process): scratch space off virtiofs, and the persistence and credential
+/// targets of a disk-image rootfs, which the virtiofs file tap cannot see.
+/// Not `/home` or `/work`: project trees are large and on virtiofs shares.
+pub const WATCHED_DIRS: &[&str] = &[
+    "/tmp",
+    "/dev/shm",
+    "/run",
+    "/etc",
+    "/root",
+    "/usr/local/bin",
+];
 
 /// One `struct audit_rule_data` (`linux/audit.h`), native endian.
 #[derive(Debug, Clone, PartialEq, Eq)]

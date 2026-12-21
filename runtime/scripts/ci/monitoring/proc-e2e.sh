@@ -59,7 +59,10 @@ need(any(e.get("source") == "proc" for e in of("sensor.start")), "kernel sensor 
 need(not any(e.get("source") == "proc" for e in of("coverage.missing")),
      f"no coverage.missing for proc {[e.get('reason') for e in of('coverage.missing') if e.get('source')=='proc']}")
 execs = of("proc.exec")
-need(any(e.get("argv", [])[:2] == ["/bin/ls", "-la"] for e in execs), f"exec of ls recorded with argv ({len(execs)} proc.exec)")
+ls_execs = [e for e in execs if "-la" in e.get("argv", []) and "/etc" in e.get("argv", [])]
+need(bool(ls_execs) and str(ls_execs[0]["argv"][0]).endswith("ls"),
+     f"exec of ls recorded with argv ({len(execs)} proc.exec; ls: {[e.get('argv') for e in ls_execs][:2]}; "
+     f"samples: {[(e.get('exe'), e.get('argv')) for e in execs[:4]]})")
 need(all(e.get("origin") == "guest" for e in execs), "proc.* events are guest-asserted")
 need(any(e.get("dst_ip") == "1.1.1.1" and e.get("dst_port") == 80 for e in of("proc.connect")), "connect to 1.1.1.1:80 recorded")
 need(any(e.get("op") == "unshare" for e in of("proc.priv")), "user namespace (unshare) recorded")

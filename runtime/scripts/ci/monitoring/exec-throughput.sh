@@ -9,7 +9,7 @@
 set -euo pipefail
 BIN="${1:?usage: exec-throughput.sh <nanosb binary> [MiB] [runs]}"
 MIB="${2:-256}"
-RUNS="${3:-7}"
+RUNS="${3:-11}"
 BYTES=$((MIB * 1024 * 1024))
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 MON="tput-mon-$$"
