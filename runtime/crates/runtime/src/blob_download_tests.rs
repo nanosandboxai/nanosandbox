@@ -1,0 +1,304 @@
+//! Against a registry of our own on this computer: what a real one does when
+//! its connection breaks.
+use super::*;
+use crate::config::RegistryConfig;
+use crate::image::LayerProgress;
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const SIZE: usize = 2 << 20;
+
+/// What the registry does with the requests for one blob.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum How {
+    /// The first time: half of it, then nothing any more.
+    SilentOnce,
+    /// The same, every time.
+    Silent,
+    /// The first time: half of it, then the end.
+    BreaksOnce,
+    /// Not even an answer.
+    Mute,
+    /// 256 KB more each time, then the end.
+    Drops,
+    /// An answer that stays the same.
+    Status(u16),
+    /// Whole, and not what was asked for.
+    Wrong,
+    /// Its first half is not that of the rest.
+    WrongHalf,
+}
+
+struct Registry {
+    host: String,
+    asked: Arc<AtomicUsize>,
+}
+
+fn sha(bytes: &[u8]) -> String {
+    let hex = Sha256::digest(bytes);
+    let hex: String = hex.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+fn layer() -> Vec<u8> {
+    (0..SIZE).map(|i| (i * 31 / 7) as u8).collect()
+}
+
+/// A registry with one image: the layer comes as `how` says, in parts if
+/// `parts`.
+fn registry(how: How, parts: bool, config_too: bool) -> Registry {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let count = count.clone();
+            std::thread::spawn(move || serve(stream, how, parts, config_too, &count));
+        }
+    });
+    Registry { host, asked }
+}
+
+fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &AtomicUsize) {
+    let mut from = BufReader::new(stream.try_clone().unwrap());
+    let mut to = stream;
+    let (blob, config) = (layer(), b"{}".to_vec());
+    loop {
+        let mut request = String::new();
+        if from.read_line(&mut request).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut range = None;
+        loop {
+            let mut line = String::new();
+            from.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            let line = line.to_lowercase();
+            if let Some(r) = line.trim().strip_prefix("range: bytes=") {
+                range = r.trim_end_matches('-').parse::<usize>().ok();
+            }
+        }
+        let mut answer = |status: &str, more: &str, body: &[u8], len: usize| {
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {len}\r\n{more}\r\n");
+            to.write_all(head.as_bytes())
+                .and_then(|()| to.write_all(body))
+                .and_then(|()| to.flush())
+        };
+        let path = request.split(' ').nth(1).unwrap_or("").to_string();
+        let descriptor = |bytes: &[u8], kind: &str| {
+            let (digest, size) = (sha(bytes), bytes.len());
+            format!(r#"{{"mediaType":"{kind}","digest":"{digest}","size":{size}}}"#)
+        };
+        if path.contains("/manifests/") {
+            let kind = "application/vnd.oci.image.manifest.v1+json";
+            let manifest = format!(
+                r#"{{"schemaVersion":2,"mediaType":"{kind}","config":{},"layers":[{}]}}"#,
+                descriptor(&config, "application/vnd.oci.image.config.v1+json"),
+                descriptor(&blob, "application/vnd.oci.image.layer.v1.tar"),
+            );
+            let more = format!(
+                "Content-Type: {kind}\r\nDocker-Content-Digest: {}\r\n",
+                sha(manifest.as_bytes())
+            );
+            answer("200 OK", &more, manifest.as_bytes(), manifest.len()).ok();
+            continue;
+        }
+        let is_config = path.ends_with(&sha(&config));
+        if !path.contains("/blobs/") || (is_config && !config_too) {
+            let body: &[u8] = if is_config { &config } else { b"" };
+            answer("200 OK", "", body, body.len()).ok();
+            continue;
+        }
+        let whole = if is_config {
+            config.clone()
+        } else {
+            blob.clone()
+        };
+        let nth = asked.fetch_add(1, Ordering::SeqCst);
+        let start = range.filter(|_| parts).unwrap_or(0);
+        let (status, more) = match start {
+            0 => ("200 OK", String::new()),
+            n => (
+                "206 Partial Content",
+                format!(
+                    "Content-Range: bytes {n}-{}/{}\r\n",
+                    whole.len() - 1,
+                    whole.len()
+                ),
+            ),
+        };
+        let mut rest = whole[start..].to_vec();
+        let half = whole.len() / 2;
+        let silence = || std::thread::sleep(Duration::from_secs(20));
+        match how {
+            How::Silent | How::SilentOnce | How::BreaksOnce | How::WrongHalf
+                if nth == 0 || how == How::Silent =>
+            {
+                let part = half.saturating_sub(start);
+                if how == How::WrongHalf {
+                    rest[0] ^= 1;
+                }
+                answer(status, &more, &rest[..part], rest.len()).ok();
+                if matches!(how, How::Silent | How::SilentOnce) {
+                    silence();
+                }
+                return;
+            }
+            How::Drops => {
+                let part = rest.len().min(256 << 10);
+                answer(status, &more, &rest[..part], rest.len()).ok();
+                return;
+            }
+            How::Mute => {
+                silence();
+                return;
+            }
+            How::Status(code) => {
+                answer(&format!("{code} No"), "", b"{}", 2).ok();
+            }
+            How::Wrong => {
+                rest[0] ^= 1;
+                answer(status, &more, &rest, rest.len()).ok();
+            }
+            _ => {
+                answer(status, &more, &rest, rest.len()).ok();
+            }
+        }
+    }
+}
+
+type Seen = Vec<(u64, u64, bool)>;
+
+/// Pull the image; the answer, the layer's reports, and what is in the cache.
+async fn pull(r: &Registry, home: &Path) -> (Result<(), String>, Seen) {
+    READ_IN_TESTS.set(Some(Duration::from_millis(400)));
+    let manager = ImageManager::with_options(
+        home.to_path_buf(),
+        None,
+        vec![RegistryConfig {
+            host: r.host.clone(),
+            insecure: true,
+            skip_tls_verify: false,
+        }],
+    );
+    READ_IN_TESTS.set(None);
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let to = seen.clone();
+    let on: PullProgressFn = Arc::new(move |p: LayerProgress| {
+        to.lock().unwrap().push((p.current, p.total, p.done));
+    });
+    let image = format!("{}/test/image:v1", r.host);
+    let done = manager
+        .unwrap()
+        .pull_with_progress(&image, Some(on))
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    let seen = seen.lock().unwrap().clone();
+    let forward = seen.windows(2).all(|w| w[0].0 <= w[1].0);
+    let within = seen.iter().all(|s| s.0 <= s.1 && s.1 == SIZE as u64);
+    assert!(forward && within, "{seen:?}");
+    (done, seen)
+}
+
+fn blobs(home: &Path) -> Vec<String> {
+    let all = std::fs::read_dir(home.join("blobs/sha256")).unwrap();
+    let mut all: Vec<_> = all
+        .map(|e| format!("sha256:{}", e.unwrap().file_name().to_string_lossy()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[tokio::test]
+async fn a_layer_that_breaks_off_is_gone_on_with() {
+    for (how, parts, asked) in [
+        (How::SilentOnce, true, 2),
+        (How::SilentOnce, false, 2),
+        (How::BreaksOnce, true, 2),
+        (How::BreaksOnce, false, 2),
+        // More breaks than tries, each with something new.
+        (How::Drops, true, 8),
+        // Its first half was wrong: once more, whole.
+        (How::WrongHalf, true, 3),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, parts, false);
+        let (done, seen) = pull(&r, home.path()).await;
+        assert_eq!(done, Ok(()), "{how:?} {parts}");
+        assert_eq!(seen.last(), Some(&(SIZE as u64, SIZE as u64, true)));
+        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?} {parts}");
+        let mut both = vec![sha(b"{}"), sha(&layer())];
+        both.sort();
+        assert_eq!(blobs(home.path()), both);
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_stays_silent_says_so() {
+    for (how, parts) in [(How::Silent, true), (How::Silent, false), (How::Mute, true)] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, parts, false);
+        let t = std::time::Instant::now();
+        let (done, _) = pull(&r, home.path()).await;
+        let why = done.unwrap_err();
+        assert!(
+            why.contains("the download stalled: it went silent"),
+            "{why}"
+        );
+        assert!(
+            why.contains("goes on with the parts that are here"),
+            "{why}"
+        );
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert_eq!(blobs(home.path()), Vec::<String>::new(), "no half ones");
+        // The registry is back: the pull goes through.
+        let well = registry(How::BreaksOnce, true, false);
+        assert_eq!(pull(&well, home.path()).await.0, Ok(()));
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_stays_the_same_is_asked_for_once() {
+    for how in [
+        How::Status(401),
+        How::Status(403),
+        How::Status(404),
+        How::Wrong,
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let r = registry(how, true, false);
+        let (done, _) = pull(&r, home.path()).await;
+        let why = done.unwrap_err();
+        assert!(!why.contains("stalled"), "{how:?}: {why}");
+        assert_eq!(r.asked.load(Ordering::SeqCst), 1, "{how:?}: {why}");
+        assert_eq!(blobs(home.path()), Vec::<String>::new());
+    }
+}
+
+/// The config is a blob too; and the layers that came stay when it does not.
+#[tokio::test]
+async fn the_config_is_tried_again_too() {
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::Status(503), true, true);
+    let why = pull(&r, home.path()).await.0.unwrap_err();
+    assert!(why.contains("stalled"), "{why}");
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3);
+    let home = tempfile::tempdir().unwrap();
+    let r = registry(How::BreaksOnce, false, true);
+    assert_eq!(pull(&r, home.path()).await.0, Ok(()));
+    assert_eq!(r.asked.load(Ordering::SeqCst), 3, "the layer's two, and it");
+}
+
+#[test]
+fn every_client_has_timeouts() {
+    let config = with_timeouts(ClientConfig::default());
+    assert_eq!(config.connect_timeout, Some(CONNECT));
+    assert_eq!(config.read_timeout, Some(READ));
+}

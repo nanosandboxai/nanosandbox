@@ -4,11 +4,12 @@
 //! and extracting them to create container rootfs.
 
 use crate::auth::CredentialStore;
+use crate::blob_download;
 use crate::config::RegistryConfig;
 use crate::error::{Error, Result};
 use flate2::read::GzDecoder;
 use oci_client::client::{ClientConfig, ClientProtocol};
-use oci_client::manifest::ImageIndexEntry;
+use oci_client::manifest::{ImageIndexEntry, OciDescriptor};
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use tar::Archive;
-use tokio::io::AsyncWriteExt;
 use tracing::{debug, error, info, warn};
 
 /// OCI opaque-directory whiteout: hides everything lower layers put in the
@@ -624,59 +624,6 @@ pub struct LayerProgress {
 /// Callback receiving [`LayerProgress`] events. Called from download tasks.
 pub type PullProgressFn = Arc<dyn Fn(LayerProgress) + Send + Sync>;
 
-/// Report every this many bytes while a blob downloads.
-const PROGRESS_STEP: u64 = 256 * 1024;
-
-/// An `AsyncWrite` that counts bytes and reports progress.
-struct ProgressWriter<W> {
-    inner: W,
-    written: u64,
-    reported: u64,
-    digest: String,
-    total: u64,
-    on_progress: Option<PullProgressFn>,
-}
-
-impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for ProgressWriter<W> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        let this = &mut *self;
-        let poll = std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
-        if let std::task::Poll::Ready(Ok(n)) = &poll {
-            this.written += *n as u64;
-            if this.written - this.reported >= PROGRESS_STEP {
-                this.reported = this.written;
-                if let Some(cb) = &this.on_progress {
-                    cb(LayerProgress {
-                        digest: this.digest.clone(),
-                        current: this.written,
-                        total: this.total,
-                        done: false,
-                    });
-                }
-            }
-        }
-        poll
-    }
-
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 /// Removes a temp download file when dropped unless disarmed — so a pull that
 /// is cancelled (its future dropped) leaves no `.dl.` file behind.
 struct TempFileGuard {
@@ -733,7 +680,7 @@ fn try_lock_err(e: fs::TryLockError) -> std::io::Error {
     }
 }
 
-fn report(
+pub(crate) fn report(
     on_progress: &Option<PullProgressFn>,
     digest: &str,
     current: u64,
@@ -870,6 +817,44 @@ pub fn pull_task_error(e: &tokio::task::JoinError) -> String {
     }
 }
 
+/// Download the blob `what` of `reference` into `blobs_dir`, whole and checked
+/// or not at all ([`blob_download`]).
+async fn fetch_blob(
+    client: &Client,
+    reference: &Reference,
+    what: &OciDescriptor,
+    blobs_dir: &Path,
+    on_progress: &Option<PullProgressFn>,
+) -> Result<()> {
+    let digest = &what.digest;
+    let short = digest.strip_prefix("sha256:").unwrap_or(digest);
+    let failed = |why: String| {
+        error!("Failed to download {short} of {reference}: {why}");
+        Error::ImagePullFailed(format!("{reference}: {why}"))
+    };
+    debug!("Downloading {} ({} bytes)...", short, what.size);
+    // It may have been cleaned since the manager was made.
+    tokio::fs::create_dir_all(blobs_dir)
+        .await
+        .map_err(|e| failed(format!("Create blobs dir: {e}")))?;
+    let blob_path = blobs_dir.join(short);
+    let temp_path = blobs_dir.join(format!("{}.dl.{}", short, uuid::Uuid::new_v4()));
+    let mut guard = TempFileGuard::new(temp_path.clone());
+    let received = blob_download::download(client, reference, what, &temp_path, on_progress)
+        .await
+        .map_err(failed)?;
+    // Another pull may have brought it meanwhile.
+    if !blob_path.exists() {
+        tokio::fs::rename(&temp_path, &blob_path)
+            .await
+            .map_err(|e| failed(format!("Rename blob {short}: {e}")))?;
+        guard.disarm();
+    }
+    let total = what.size.max(0) as u64;
+    report(on_progress, digest, received.max(total), total, true);
+    Ok(())
+}
+
 /// Starts loading the registry TLS roots in the background (see
 /// `tls_roots`), so the first pull does not wait on the OS trust store.
 pub fn warm_registry_roots() {
@@ -877,11 +862,13 @@ pub fn warm_registry_roots() {
 }
 
 /// Builds an OCI client that verifies registries against the explicit trust
-/// store of [`crate::tls_roots`] (`tls_certs_only`), so `reqwest` never builds
+/// store of [`crate::tls_roots`] (`tls_certs_only`) and that gives up on a
+/// silent connection ([`blob_download::with_timeouts`]), so `reqwest` never builds
 /// its platform verifier. A config that cannot be built is an error, never
 /// `oci-client`'s silent fallback to a default client.
 fn build_client(config: ClientConfig) -> Result<Client> {
-    Client::try_from(with_explicit_roots(config))
+    let config = with_explicit_roots(blob_download::with_timeouts(config));
+    Client::try_from(config)
         .map_err(|e| Error::OciRegistry(format!("Could not set up the registry client: {e}")))
 }
 
@@ -1165,7 +1152,7 @@ impl ImageManager {
     /// Verify that a file's SHA256 matches the expected digest.
     ///
     /// `expected_digest` should be in the form "sha256:hex..." or just "hex...".
-    fn verify_blob_sha256(path: &Path, expected_digest: &str) -> Result<()> {
+    pub(crate) fn verify_blob_sha256(path: &Path, expected_digest: &str) -> Result<()> {
         let expected_hex = expected_digest
             .strip_prefix("sha256:")
             .unwrap_or(expected_digest);
@@ -1291,7 +1278,7 @@ impl ImageManager {
                     break;
                 }
                 Err(e) => {
-                    let err_msg = format!("{}", e);
+                    let err_msg = blob_download::said(&e);
                     if attempt < 3 {
                         debug!(
                             "Manifest fetch attempt {}/3 failed: {}, retrying...",
@@ -1373,108 +1360,28 @@ impl ImageManager {
                 let on_progress = on_progress.clone();
 
                 handles.push(tokio::spawn(async move {
-                    let digest = &layer_desc.digest;
-                    let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
-                    let blob_path = blobs_dir.join(digest_short);
-                    // Write to temp file first, then atomic rename for crash safety
-                    let temp_path =
-                        blobs_dir.join(format!("{}.dl.{}", digest_short, uuid::Uuid::new_v4()));
-
-                    debug!(
-                        "Downloading layer {} ({} bytes)...",
-                        digest_short, layer_desc.size
-                    );
-
-                    // Ensure blobs directory exists (defensive: may have been cleaned
-                    // between ImageManager::new() and this download task)
-                    tokio::fs::create_dir_all(&blobs_dir).await.map_err(|e| {
-                        error!("Failed to create blobs dir {:?}: {}", blobs_dir, e);
-                        Error::ImagePullFailed(format!("Create blobs dir: {}", e))
-                    })?;
-
-                    let mut guard = TempFileGuard::new(temp_path.clone());
-                    let file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
-                        error!("Failed to create temp download file {:?}: {}", temp_path, e);
-                        Error::ImagePullFailed(format!("Create temp file: {}", e))
-                    })?;
-                    let total = layer_desc.size.max(0) as u64;
-                    report(&on_progress, digest, 0, total, false);
-                    let mut file = ProgressWriter {
-                        inner: file,
-                        written: 0,
-                        reported: 0,
-                        digest: digest.to_string(),
-                        total,
-                        on_progress: on_progress.clone(),
-                    };
-
-                    client_clone
-                        .pull_blob(&reference_clone, &layer_desc, &mut file)
-                        .await
-                        .map_err(|e| {
-                            error!("Failed to download layer {}: {}", digest_short, e);
-                            Error::ImagePullFailed(format!(
-                                "Download layer {}: {}",
-                                digest_short, e
-                            ))
-                        })?;
-
-                    // Flush and sync to disk before rename (pull_blob doesn't flush)
-                    file.shutdown().await.map_err(|e| {
-                        error!("Failed to flush layer {} to disk: {}", digest_short, e);
-                        Error::ImagePullFailed(format!("Flush layer {}: {}", digest_short, e))
-                    })?;
-                    let received = file.written;
-                    drop(file);
-
-                    // Check if blob already exists (another concurrent pull may have completed)
-                    // This prevents race conditions when multiple sandboxes pull the same image.
-                    if !blob_path.exists() {
-                        // Atomic rename from temp to final path
-                        tokio::fs::rename(&temp_path, &blob_path)
-                            .await
-                            .map_err(|e| {
-                                let temp_exists = std::path::Path::new(&temp_path).exists();
-                                let dir_exists = std::path::Path::new(&blobs_dir).exists();
-                                error!(
-                                    "Failed to rename blob {} (temp_exists={}, dir_exists={}): {}",
-                                    digest_short, temp_exists, dir_exists, e
-                                );
-                                Error::ImagePullFailed(format!(
-                                    "Rename blob {}: {} (temp_exists={}, dir_exists={})",
-                                    digest_short, e, temp_exists, dir_exists
-                                ))
-                            })?;
-                        guard.disarm();
-                        debug!("Downloaded layer: {}", digest_short);
-                    } else {
-                        // Another concurrent download completed first, clean up our temp file
-                        let _ = tokio::fs::remove_file(&temp_path).await;
-                        debug!(
-                            "Layer {} already exists (concurrent download)",
-                            digest_short
-                        );
-                    }
-
-                    // Verify blob integrity against expected SHA256 digest
-                    let verify_path = blob_path.clone();
-                    let verify_digest = digest.to_string();
-                    tokio::task::spawn_blocking(move || {
-                        ImageManager::verify_blob_sha256(&verify_path, &verify_digest)
-                    })
+                    fetch_blob(
+                        &client_clone,
+                        &reference_clone,
+                        &layer_desc,
+                        &blobs_dir,
+                        &on_progress,
+                    )
                     .await
-                    .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
-                    report(&on_progress, digest, received.max(total), total, true);
-
-                    Ok::<_, Error>(())
                 }));
             }
 
-            // Await all parallel downloads
+            // Await all of them, also when one fails: the next pull goes on
+            // with those that came.
+            let mut failed = None;
             for handle in handles {
-                handle
+                let done = handle
                     .await
-                    .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
+                    .unwrap_or_else(|e| Err(Error::ImagePullFailed(pull_task_error(&e))));
+                failed = failed.or(done.err());
+            }
+            if let Some(e) = failed {
+                return Err(e);
             }
 
             info!("All layers downloaded in {:?}", download_start.elapsed());
@@ -1489,69 +1396,14 @@ impl ImageManager {
 
         if !config_path.exists() {
             debug!("Downloading config blob: {}", config_digest_short);
-            let temp_path = self.blobs_dir().join(format!(
-                "{}.dl.{}",
-                config_digest_short,
-                uuid::Uuid::new_v4()
-            ));
-            let mut guard = TempFileGuard::new(temp_path.clone());
-            let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
-                error!(
-                    "Failed to create temp config file for {}: {}",
-                    image_ref.full_ref(),
-                    e
-                );
-                Error::ImagePullFailed(format!("Create temp config file: {}", e))
-            })?;
-            client
-                .pull_blob(&reference, &manifest.config, &mut file)
-                .await
-                .map_err(|e| {
-                    error!(
-                        "Failed to pull config blob for {}: {}",
-                        image_ref.full_ref(),
-                        e
-                    );
-                    Error::ImagePullFailed(format!("Pull config: {}", e))
-                })?;
-            file.shutdown().await.map_err(|e| {
-                error!(
-                    "Failed to flush config blob for {}: {}",
-                    image_ref.full_ref(),
-                    e
-                );
-                Error::ImagePullFailed(format!("Flush config blob: {}", e))
-            })?;
-            drop(file);
-
-            if !config_path.exists() {
-                tokio::fs::rename(&temp_path, &config_path)
-                    .await
-                    .map_err(|e| {
-                        error!(
-                            "Failed to rename config blob {} for {}: {}",
-                            config_digest_short,
-                            image_ref.full_ref(),
-                            e
-                        );
-                        Error::ImagePullFailed(format!(
-                            "Rename config blob {}: {}",
-                            config_digest_short, e
-                        ))
-                    })?;
-                guard.disarm();
-            } else {
-                let _ = tokio::fs::remove_file(&temp_path).await;
-            }
-
-            // Verify config blob integrity
-            let verify_path = config_path.clone();
-            let verify_digest = config_digest.clone();
-            tokio::task::spawn_blocking(move || {
-                Self::verify_blob_sha256(&verify_path, &verify_digest)
-            })
-            .await
-            .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
+            fetch_blob(
+                client,
+                &reference,
+                &manifest.config,
+                &self.blobs_dir(),
+                &None,
+            )
+            .await?;
         }
 
         let total_size: u64 = manifest.layers.iter().map(|l| l.size as u64).sum();
@@ -3088,28 +2940,6 @@ mod tests {
             .try_lock_cache_exclusive(std::time::Duration::from_millis(100))
             .unwrap();
         assert!(held.is_some());
-    }
-
-    #[tokio::test]
-    async fn progress_writer_reports_bytes_received() {
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let s = Arc::clone(&seen);
-        let mut w = ProgressWriter {
-            inner: Vec::new(),
-            written: 0,
-            reported: 0,
-            digest: "sha256:l".into(),
-            total: PROGRESS_STEP * 2,
-            on_progress: Some(Arc::new(move |p: LayerProgress| s.lock().unwrap().push(p))),
-        };
-        w.write_all(&vec![0u8; (PROGRESS_STEP * 2) as usize])
-            .await
-            .unwrap();
-        assert_eq!(w.written, PROGRESS_STEP * 2);
-        let seen = seen.lock().unwrap();
-        assert!(!seen.is_empty());
-        assert!(seen.iter().all(|p| !p.done && p.total == PROGRESS_STEP * 2));
-        assert_eq!(seen.last().unwrap().current, PROGRESS_STEP * 2);
     }
 
     #[test]

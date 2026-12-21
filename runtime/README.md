@@ -90,6 +90,16 @@ desktop app). Pulls no longer use the macOS platform verifier, so revocation
 is not checked through the OS; a registry configured with `skip_tls_verify`
 still skips verification. See `crates/runtime/src/tls_roots.rs`.
 
+### Broken and silent downloads
+
+A registry connection must be made within 15 s and may not go 30 s without a
+byte. A layer or the config blob that breaks off is tried again, from where it
+stopped if the registry sends parts, until three tries in a row bring nothing
+new; the progress never runs backwards. Not tried again: an answer that will be
+the same the next time (401, 403, 404, a wrong digest). A pull that fails keeps
+the layers that came, and the next one goes on with them. See
+`crates/runtime/src/blob_download.rs`.
+
 ### Firmware library (`libkrunfw`)
 
 The VM boot child loads `libkrunfw` (`libkrunfw.5.dylib` / `libkrunfw.so.5`)
