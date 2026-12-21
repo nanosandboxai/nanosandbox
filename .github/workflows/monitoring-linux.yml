@@ -59,7 +59,7 @@ jobs:
           PY
 
   net-tap-linux:
-    name: Network tap live (Linux/KVM x86_64)
+    name: Live checks (Linux/KVM x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -141,6 +141,23 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           ./target/debug/nanosb doctor
           runtime/scripts/ci/monitoring/net-tap-e2e.sh "$PWD/target/debug/nanosb"
+
+      - name: "Spike B: audit in the guest kernel"
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/spike-b-audit.sh "$PWD/target/debug/nanosb" spike-b-report.md
+          cat spike-b-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload spike reports
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spike-reports
+          path: spike-*-report.md
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload sandbox logs on failure
         if: failure()
