@@ -707,7 +707,8 @@ Housekeeping: `/disk` shows state usage, `/gc` reclaims dead supervisor dirs
 clones.
 
 Other TUI commands: `/logs [n]` (console tail), `/activity [n]` (last n
-recorded activity events and detector findings), `/stop [n|name]` (stop a
+recorded activity events and detector findings; the sidebar shows a `⚑N`
+findings badge per sandbox), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
 `/reconnect` (re-attach the panel's terminal to its running agent session,
 replaying the buffered screen; if the sandbox stopped, redeploy it from its

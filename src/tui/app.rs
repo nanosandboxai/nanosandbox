@@ -358,6 +358,8 @@ pub struct AgentPanel {
     /// Per-panel sync override. Takes priority over global settings.
     /// None = use global, Some(true) = force on, Some(false) = force off.
     pub sync_override: Option<bool>,
+    /// Live detection findings for this panel's sandbox (sidebar badge).
+    pub findings: Option<FindingsBadge>,
     /// Animation tick counter for the loading border sweep.
     pub loading_tick: u16,
     /// Human-readable progress message shown below the logo during loading.
@@ -435,6 +437,7 @@ impl AgentPanel {
             last_known_head: None,
             base_commit: None,
             sync_override: None,
+            findings: None,
             loading_tick: 0,
             loading_message: None,
             loading_error: None,
@@ -642,6 +645,45 @@ pub struct CommitSyncResult {
 /// Compute the modified files list for a worktree without touching `App`.
 /// Returns (files, refusal message) where the refusal message is set when
 /// the clone's `.git` is not a real directory.
+/// How many findings the live detector stored for a sandbox, and the highest
+/// severity among them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingsBadge {
+    pub count: usize,
+    pub highest: String,
+}
+
+fn severity_rank(s: &str) -> u8 {
+    match s {
+        "critical" => 4,
+        "high" => 3,
+        "medium" => 2,
+        "low" => 1,
+        _ => 0,
+    }
+}
+
+/// Reads `<sandbox_dir>/activity/findings.jsonl`. `None` when there are no
+/// findings (or no file). Run off the event loop: it reads a file.
+pub fn read_findings_badge(sandbox_dir: &std::path::Path) -> Option<FindingsBadge> {
+    let text = std::fs::read_to_string(sandbox_dir.join("activity/findings.jsonl")).ok()?;
+    let mut count = 0;
+    let mut highest = String::new();
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let Some(sev) = v["finding"]["severity"].as_str() else {
+            continue;
+        };
+        count += 1;
+        if severity_rank(sev) > severity_rank(&highest) {
+            highest = sev.to_owned();
+        }
+    }
+    (count > 0).then_some(FindingsBadge { count, highest })
+}
+
 pub fn compute_sidebar_modified_files(
     worktree_path: Option<&std::path::Path>,
 ) -> (Vec<String>, Option<String>) {

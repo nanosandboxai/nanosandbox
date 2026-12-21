@@ -502,7 +502,9 @@ Every source reports health into the log:
   Documented in `docs/protocol/protocol.md`.
 - **TUI** (implemented 2026-12-21): `/activity [n]` shows the focused
   sandbox's last n events (sanitised) and the detector's findings against
-  the agent's baseline. A live findings badge in the sidebar is not built yet.
+  the agent's baseline. The sandbox sidebar shows a `⚑N` badge per panel
+  (count of live findings in `findings.jsonl`, red for high/critical, amber
+  for medium), refreshed with the sidebar every ~2 s off the event loop.
 
 ## 8. Secret and sensitive-data filtering (hard requirement)
 

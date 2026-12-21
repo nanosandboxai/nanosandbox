@@ -1283,6 +1283,15 @@ async fn handle_event_inner(
         AppEvent::CommitSyncResult(result) => {
             app.apply_commit_sync(result);
         }
+        AppEvent::FindingsUpdated(badges) => {
+            for (name, badge) in badges {
+                for p in app.panels.iter_mut() {
+                    if p.supervisor_name() == Some(name.as_str()) {
+                        p.findings = badge.clone();
+                    }
+                }
+            }
+        }
         AppEvent::Tick => {
             // Increment loading animation counter and tick down panel notifications.
             for panel in app.panels.iter_mut() {
@@ -1368,7 +1377,7 @@ async fn handle_event_inner(
                         let base = panel.and_then(|p| p.base_commit.clone());
                         (wt, base)
                     };
-                    let tx = tx.clone();
+                    let files_tx = tx.clone();
                     tokio::task::spawn_blocking(move || {
                         let (modified, refusal) =
                             super::app::compute_sidebar_modified_files(worktree.as_deref());
@@ -1376,12 +1385,31 @@ async fn handle_event_inner(
                             worktree.as_deref(),
                             base.as_deref(),
                         );
-                        let _ = tx.send(AppEvent::SidebarFilesUpdated {
+                        let _ = files_tx.send(AppEvent::SidebarFilesUpdated {
                             modified,
                             committed,
                             refusal,
                         });
                     });
+                    let names: Vec<String> = app
+                        .panels
+                        .iter()
+                        .filter_map(|p| p.supervisor_name().map(str::to_string))
+                        .collect();
+                    if !names.is_empty() {
+                        let tx = tx.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let root = nanosb_host::supervisor::sandboxes_root();
+                            let badges = names
+                                .into_iter()
+                                .map(|n| {
+                                    let b = super::app::read_findings_badge(&root.join(&n));
+                                    (n, b)
+                                })
+                                .collect();
+                            let _ = tx.send(AppEvent::FindingsUpdated(badges));
+                        });
+                    }
                 }
                 // Update the dedicated metrics poller's target list. The
                 // poller thread is sequential, so polls never overlap.

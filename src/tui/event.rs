@@ -127,6 +127,9 @@ pub enum AppEvent {
     },
     /// Commit auto-sync pass completed off the event loop.
     CommitSyncResult(super::app::CommitSyncResult),
+    /// Live detection findings re-read for each supervised panel, by
+    /// supervisor name.
+    FindingsUpdated(Vec<(String, Option<super::app::FindingsBadge>)>),
 }
 
 /// Fold a paste that arrived as key presses into one `Paste` event.
