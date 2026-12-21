@@ -34,6 +34,10 @@ sleep 3
 # Guest root kills the relay: the host must report the sensor dead.
 "$BIN" exec "$NAME" --shell -- 'kill -9 $(pgrep -f "exec-agent monitor") 2>/dev/null; echo killed' || true
 sleep 12
+# Spike B question 11: with no audit daemon the kernel prints records itself.
+# Does that path reach the console log, and is it redacted there?
+"$BIN" exec "$NAME" -- /bin/echo "after=$SECRET" >/dev/null || true
+sleep 2
 "$BIN" stop "$NAME" >/dev/null 2>&1 || true
 for _ in $(seq 1 30); do grep -q '"state": *"stopped"' "$SBX/state.json" 2>/dev/null && break; sleep 1; done
 
@@ -63,6 +67,14 @@ need(any(e.get("op") == "io_uring_setup" for e in of("proc.tamper")), "io_uring_
 need(any(e.get("source") == "proc" for e in of("sensor.dead")), "relay killed by guest root -> sensor.dead")
 for r in ["proc.tamper", "proc.privilege", "sensor.dead"]:
     need(r in rules, f"detection: {r}")
+console = open(os.path.join(sbx, "logs", "console.log"), "rb").read() if os.path.exists(os.path.join(sbx, "logs", "console.log")) else b""
+audit_lines = [l for l in console.split(b"\n") if b"audit" in l and (b"type=13" in l or b"syscall=" in l)]
+print(f"spike B Q11: {len(audit_lines)} kernel audit lines on the console after the relay died")
+need(secret.encode() not in console, "kernel audit lines on the console are redacted (secret absent from console.log)")
+with open("spike-b-q11.md", "w") as f:
+    f.write(f"| 11 | Kernel->console audit path as a cross-check | After the relay was killed, {len(audit_lines)} kernel audit records "
+            f"reached the console log ({'usable as a cross-check: they arrive without guest userspace' if audit_lines else 'none: the kernel console log level keeps them off the console'}); "
+            f"the console log is redacted (planted secret absent). |\n")
 act = os.path.join(sbx, "activity")
 leaked = [f for f in os.listdir(act) if secret.encode() in open(os.path.join(act, f), "rb").read()]
 need(not leaked, f"exec env secret absent from proc.exec argv and the log {leaked}")

@@ -238,7 +238,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: spike-reports
-          path: spike-*-report.md
+          path: |
+            spike-*-report.md
+            spike-b-q*.md
           if-no-files-found: ignore
           retention-days: 30
 

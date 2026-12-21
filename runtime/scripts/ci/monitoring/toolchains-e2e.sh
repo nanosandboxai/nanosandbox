@@ -64,6 +64,24 @@ for _ in $(seq 1 120); do
 done
 if [ "$ready" = 1 ]; then
   "$BIN" exec "$DK" -- docker run --rm docker.io/library/alpine:latest echo docker-ok > /tmp/tc-dk.txt 2>&1 || true
+  # Spike B question 6: write-watch volume during a Docker build.
+  B_START=$(date +%s%N)
+  "$BIN" exec "$DK" --shell -- 'mkdir -p /tmp/b && cd /tmp/b && printf "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache curl && for i in \$(seq 1 200); do echo \$i > /tmp/f\$i; done\n" > Dockerfile && docker build -q -t spike-b-q6 . && echo build-ok' >> /tmp/tc-dk.txt 2>&1 || true
+  B_MS=$(( ($(date +%s%N) - B_START) / 1000000 ))
+  "$BIN" activity show "$DK" --json > /tmp/tc-dk-events.jsonl 2>/dev/null || true
+  python3 - "$B_MS" <<'Q6'
+import json, sys
+ms = int(sys.argv[1])
+ev = [json.loads(l) for l in open("/tmp/tc-dk-events.jsonl")]
+local = [e for e in ev if e["kind"].startswith("fs.local.")]
+proc = [e for e in ev if e["kind"].startswith("proc.")]
+lost = sum(1 for e in ev if e["kind"] == "sensor.lost")
+with open("spike-b-q6.md", "w") as f:
+    f.write(f"| 6 | Write-watch volume during a Docker build | `docker build` (apk add + 200 file writes) took {ms} ms with the kernel sensor on; "
+            f"it produced {len(local)} fs.local.* and {len(proc)} proc.* events and {lost} loss reports "
+            f"(rule set v1: directory watches on /tmp, /dev/shm and /run, not /var/lib/docker). |\n")
+print(open("spike-b-q6.md").read())
+Q6
 else
   { echo "docker never ready"; tail -20 /tmp/tc-dk-apply.txt; "$BIN" describe "$DK" 2>&1 | tail -20; } > /tmp/tc-dk.txt
 fi
@@ -77,6 +95,7 @@ def need(c, what):
 need("python-ok" in open("/tmp/tc-py.txt").read(), "Python: asyncio, subprocess and file I/O work")
 need("rust-ok" in open("/tmp/tc-rs.txt").read(), "Rust: cargo build of a new crate works")
 need("docker-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: dockerd runs a container")
+need("build-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: docker build works with the kernel sensor on")
 raise SystemExit(1 if fail else 0)
 PYCHK
 echo "PASS: agent toolchains with guest hardening on Linux/KVM"
