@@ -405,6 +405,51 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A snapshot of a sandbox that writes all the time holds a sound disk, and
+/// the sandbox runs on. Where the host clones files (APFS) it never stops;
+/// elsewhere (Linux; on macOS with `$NANOSB_HOME/snapshots` a link to another
+/// volume) its VM is suspended for the copy.
+#[test]
+#[ignore = "boots microVMs"]
+fn a_snapshot_under_load_holds_a_sound_disk() {
+    e2fsck();
+    let d = start_daemon();
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let name = format!("ksnap{}", std::process::id());
+    let dir = nanosb_client::sandbox_dir(&name);
+    let sb = client
+        .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+        .expect("create");
+    sh(&sb, LOAD).unwrap();
+    sh(
+        &sb,
+        "dd if=/dev/urandom of=/fill bs=1M count=200 2>/dev/null; echo 1 > /synced; sync",
+    )
+    .unwrap();
+    let mut bad = Vec::new();
+    for round in 0..env("NANOSB_KILL_ROUNDS", 5) {
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        let snap = sb.snapshot_create(None).expect("snapshot");
+        let took = t.elapsed();
+        let disk = PathBuf::from(snap.path.as_ref().unwrap()).join("state/rw.ext4");
+        let found = check_disk(&disk);
+        eprintln!("round {round}: snapshot in {took:?}, disk {found:?}");
+        bad.extend(found.err());
+        sb.snapshot_remove(&snap.id).unwrap();
+        let lines = || sh(&sb, "wc -l < /load/log").unwrap();
+        let before = lines();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_ne!(before, lines(), "the guest runs on");
+    }
+    let _ = sb.stop(true);
+    let _ = sb.wait_until_stopped(Duration::from_secs(60));
+    let _ = sb.remove(true);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// What the disk costs: time to a first boot, host space, write speeds.
 #[test]
 #[ignore = "a measurement; boots microVMs"]
