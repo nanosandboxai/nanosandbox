@@ -122,6 +122,8 @@ pub(crate) enum Job {
         branch: String,
         /// Message, name and e-mail of a commit of what is not committed.
         commit: Option<(String, String, String)>,
+        /// See [`project::publish_branch_after`].
+        known: Option<String>,
     },
     /// See [`project::lfs_files`].
     LfsFiles {
@@ -224,12 +226,13 @@ impl Job {
                 clone,
                 branch,
                 commit,
+                known,
             } => UserRepo::of(&source, Some(&clone))
                 .and_then(|source| {
                     let commit = commit
                         .as_ref()
                         .map(|(m, n, e)| (m.as_str(), n.as_str(), e.as_str()));
-                    project::publish_here(&source, &clone, &branch, commit)
+                    project::publish_here(&source, &clone, &branch, commit, known.as_deref())
                 })
                 .map(|()| Vec::new())
                 .into(),

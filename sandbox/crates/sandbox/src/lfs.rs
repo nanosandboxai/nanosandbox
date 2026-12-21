@@ -18,6 +18,9 @@ const OLD: [&str; 2] = [
     "version http://git-media.io/v/2",
 ];
 
+/// What the names of our files that are not whole yet begin with.
+const TMP: &str = "nanosb-";
+
 /// What git holds in place of a file's content.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Pointer {
@@ -102,7 +105,7 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// The LFS store of the user's repository, or one of the host's.
+/// The LFS store of the user's repository.
 #[derive(Debug)]
 pub(crate) struct Store(PathBuf);
 
@@ -118,11 +121,8 @@ impl Store {
         })
     }
 
-    pub fn at(dir: PathBuf) -> Self {
-        Self(dir)
-    }
-
-    fn place(&self, what: &Pointer) -> PathBuf {
+    /// Where the content of `what` is, or would be.
+    pub fn place(&self, what: &Pointer) -> PathBuf {
         self.0.join(what.folder()).join(&what.oid)
     }
 
@@ -130,8 +130,18 @@ impl Store {
         std::fs::metadata(self.place(what)).is_ok_and(|m| m.is_file() && m.len() == what.size)
     }
 
-    pub fn file(&self, what: &Pointer) -> std::io::Result<File> {
-        File::open(self.place(what))
+    /// Whether it is there and is what `what` says.
+    pub fn has_good(&self, what: &Pointer) -> bool {
+        let same = || -> std::io::Result<bool> {
+            let mut file = File::open(self.place(what))?;
+            Ok(Pointer::of(&mut file, &mut std::io::sink())? == *what)
+        };
+        self.has(what) && same().unwrap_or(false)
+    }
+
+    /// Its folder for files that are not whole yet, which `git-lfs` has too.
+    fn tmp(&self) -> PathBuf {
+        self.0.join("tmp")
     }
 
     /// Put the content of `from` there if it is what `what` says; else nothing
@@ -140,13 +150,15 @@ impl Store {
         let to = self.place(what);
         let dir = to.parent().unwrap_or(&self.0);
         std::fs::create_dir_all(dir)?;
-        // In the same folder, so that it is there whole or not at all.
+        std::fs::create_dir_all(self.tmp())?;
+        // On the same disk, so that it is there whole or not at all.
         let mut new = tempfile::Builder::new();
-        new.prefix("tmp_nanosb_");
+        let name = format!("{TMP}{}-", std::process::id());
+        new.prefix(&name);
         // For whom the user's umask lets; by default it is only its owner's.
         #[cfg(unix)]
         new.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut tmp = new.tempfile_in(dir)?;
+        let mut tmp = new.tempfile_in(self.tmp())?;
         // One that is longer than it says is not read to its end.
         let mut from = from.take(what.size.saturating_add(1));
         if Pointer::of(&mut from, tmp.as_file_mut())? != *what {
@@ -155,6 +167,33 @@ impl Store {
         tmp.as_file().sync_all()?;
         tmp.persist(&to).map_err(|e| e.error)?;
         Ok(())
+    }
+
+    /// Have the names of `new` contents on the disk.
+    pub fn sync(&self, new: &[Pointer]) {
+        let mut folders = std::collections::HashSet::new();
+        for what in new {
+            let place = self.place(what);
+            // Up to the store itself: each of them may be new.
+            let up = place.ancestors().skip(1).take(4);
+            folders.extend(up.map(Path::to_path_buf));
+        }
+        folders.iter().for_each(|f| crate::bring::sync_folder(f));
+    }
+
+    /// Remove what a process that ended left half done; `runs` tells by a name
+    /// that begins with its id.
+    pub fn sweep(&self, runs: &dyn Fn(&str) -> bool) {
+        for entry in std::fs::read_dir(self.tmp())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.strip_prefix(TMP).is_some_and(|p| !runs(p)) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Take away again what [`Store::take`] put there.

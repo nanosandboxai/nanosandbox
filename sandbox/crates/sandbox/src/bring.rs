@@ -36,6 +36,14 @@ type Pointers = Vec<(Pointer, String)>;
 /// The largest folder listing taken (git's own are far below).
 const TREE_MAX: u64 = 64 << 20;
 
+/// A ref that a save wrote: its name, what it holds now and held before.
+#[derive(Debug, Clone)]
+pub(crate) struct Written {
+    pub name: String,
+    pub id: Oid,
+    pub was: Option<Oid>,
+}
+
 /// Commits that are in the user's repository, whole, until this is dropped:
 /// the refs that hold them go then.
 #[must_use]
@@ -48,10 +56,32 @@ pub(crate) struct Incoming<'r> {
 }
 
 impl Incoming<'_> {
-    /// Once the real refs are written, and before the clone may go: whether all
-    /// that came is still there. A clean-up of the user's (`git gc`) that began
-    /// before those refs were there knows nothing of them.
-    pub fn settled(self) -> Result<(), String> {
+    /// Once the real refs are `written`, and before the clone may go: whether
+    /// all that came is still there. A clean-up of the user's (`git gc`) that
+    /// began before those refs were there knows nothing of them. If something is
+    /// gone those refs are put back to what they were: one that stayed would
+    /// tell the next save that the work is there.
+    pub fn settled(self, written: &[Written]) -> Result<(), String> {
+        let there = self.is_there();
+        if there.is_err() {
+            for w in written {
+                let log = "nanosb: could not be saved";
+                // Only what this save wrote.
+                let _ = match w.was {
+                    Some(was) => self.repo.reference_matching(&w.name, was, true, w.id, log),
+                    None => self.repo.find_reference(&w.name).and_then(|mut r| {
+                        match r.target() == Some(w.id) {
+                            true => r.delete().map(|()| r),
+                            false => Ok(r),
+                        }
+                    }),
+                };
+            }
+        }
+        there
+    }
+
+    fn is_there(&self) -> Result<(), String> {
         let gone = |what: String| {
             format!("{what} is gone from the project again, maybe by a clean-up that ran (git gc)")
         };
@@ -93,34 +123,41 @@ pub(crate) fn bring<'r>(
     clone: &CloneGit,
     wanted: &[(String, Oid)],
 ) -> Result<Incoming<'r>, String> {
+    bring_but(source, clone, wanted, &|_| false, None)
+}
+
+/// [`bring`] where nothing is taken for the user's because a ref holds it whose
+/// name `not` says yes to, and where the contents in Git LFS of the commits up
+/// to `known` are not looked for.
+pub(crate) fn bring_but<'r>(
+    source: &'r Repository,
+    clone: &CloneGit,
+    wanted: &[(String, Oid)],
+    not: &dyn Fn(&str) -> bool,
+    known: Option<Oid>,
+) -> Result<Incoming<'r>, String> {
+    few_files();
     sweep(source);
     let place = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     let ids: Vec<Oid> = wanted.iter().map(|(_, id)| *id).collect();
-    let side = Side::new(source, &place)?;
-    let (objects, pointers) = side.fill(clone, &ids)?;
+    let side = Side::new(source, &place, not)?;
+    let (objects, pointers) = side.fill(clone, &ids, known)?;
     let alone = side.open(None)?;
     whole(&alone, &ids)?;
     git_reads(&alone, &ids)?;
     drop(alone);
     in_time()?;
     let store = Store::of(source);
-    let taken = take_lfs(&store, clone, &pointers)?;
+    let (taken, contents) = take_lfs(&store, clone, &pointers)?;
     if let Err(e) = side.hand_over() {
         taken.iter().for_each(|p| store.drop_again(p));
         return Err(e);
-    }
-    if !taken.is_empty() {
-        clone.set_lfs_came();
     }
     let mut incoming = Incoming {
         repo: source,
         refs: Vec::new(),
         objects,
-        contents: pointers
-            .into_iter()
-            .map(|p| p.0)
-            .filter(|p| p.size > 0)
-            .collect(),
+        contents,
     };
     for (n, id) in ids.iter().enumerate() {
         let name = format!("{INCOMING}{place}/{n}");
@@ -168,31 +205,86 @@ pub(crate) fn lfs_files(
     Ok(paths)
 }
 
+/// Make sure that everything the commits `ids` of `clone` need is in the user's
+/// repository, before the clone may go, or a save is skipped because a ref has
+/// them already: that ref may be of a save that went wrong, or of a version that
+/// left contents in Git LFS out. What is missing is brought. No ref that `not`
+/// names is taken for a proof, nor one of nanosandbox's own; for `known` see
+/// [`bring_but`].
+pub(crate) fn complete(
+    source: &Repository,
+    clone: &CloneGit,
+    ids: &[Oid],
+    not: &[&str],
+    known: Option<Oid>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    few_files();
+    let not = |name: &str| name.starts_with("refs/nanosb/") || not.contains(&name);
+    let there = || -> Result<bool, String> {
+        // Opened anew: `source` still reads packs that were deleted.
+        let failed = |e: git2::Error| format!("the project could not be read again: {e}");
+        let repo = Repository::open(source.path()).map_err(failed)?;
+        let mut theirs = commits_of(&repo, &not)?;
+        theirs.extend(known);
+        let found = whole_but(&repo, ids, &theirs)?;
+        let odb = repo.odb().map_err(failed)?;
+        let store = Store::of(&repo);
+        for (pointer, _) in pointers_in(&odb, found.files).map_err(failed)? {
+            if pointer.size > 0 && !clone.has_good(&store, &pointer) && clone.has_lfs(&pointer)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if there() == Ok(true) {
+        return Ok(());
+    }
+    let wanted: Vec<_> = ids.iter().map(|id| (id.to_string(), *id)).collect();
+    bring_but(source, clone, &wanted, &not, known)?.settled(&[])
+}
+
+/// libgit2 holds every pack open that it read, and an app that was started from
+/// the Finder may have 256 files open.
+pub(crate) fn few_files() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: a plain setting; libgit2 guards what it changes by its own lock.
+    ONCE.call_once(|| unsafe {
+        let _ = git2::opts::set_mwindow_file_limit(64);
+    });
+}
+
 /// Put the contents that the new commits point to (Git LFS) into the user's
-/// `store`, but those it has. All of them or none; returns the new ones.
-fn take_lfs(store: &Store, clone: &CloneGit, pointers: &Pointers) -> Result<Vec<Pointer>, String> {
-    // An empty file has none.
-    let wanted = pointers.iter().filter(|p| p.0.size > 0 && !store.has(&p.0));
-    let mut missing = Vec::new();
-    let mut files = Vec::new();
-    for (pointer, name) in wanted {
-        match clone.lfs_file(pointer) {
-            Ok(file) => files.push((file, pointer, name)),
-            Err(None) => missing.push(name.as_str()),
-            Err(Some(why)) => return Err(why),
+/// `store`, one after the other: all that are to be had, or none. Returns the
+/// new ones, and all that are there now. One that is neither in the clone nor in
+/// the project is no reason to keep the clone, which would not bring it back;
+/// [`CloneGit::lfs_missing`] knows them.
+fn take_lfs(
+    store: &Store,
+    clone: &CloneGit,
+    pointers: &Pointers,
+) -> Result<(Vec<Pointer>, Vec<Pointer>), String> {
+    let mut wanted = Vec::new();
+    let mut there = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total = 0u64;
+    for (pointer, path) in pointers {
+        // (An empty file has no content.)
+        if pointer.size == 0 || !seen.insert(pointer) {
+            continue;
+        }
+        in_time()?;
+        if clone.has_good(store, pointer) {
+            there.push(pointer.clone());
+        } else if clone.has_lfs(pointer)? {
+            total = total.saturating_add(pointer.size);
+            wanted.push((pointer, path));
+        } else {
+            clone.lfs_is_missing(path);
         }
     }
-    if !missing.is_empty() {
-        let more = match missing.len() {
-            n if n > 3 => format!(" and {} more", n - 3),
-            _ => String::new(),
-        };
-        return Err(format!(
-            "the content (Git LFS) of {}{more} is neither in the clone nor in the project. If the project's remote has it, `git fetch` and `git lfs fetch --all` in the project get it; then try again",
-            missing[..missing.len().min(3)].join(", ")
-        ));
-    }
-    let total = files.iter().map(|f| f.1.size).fold(0, u64::saturating_add);
     if total > up_to(TOTAL_MAX) {
         return Err(over_a_limit(format!(
             "its new files in Git LFS are {} GB",
@@ -200,15 +292,17 @@ fn take_lfs(store: &Store, clone: &CloneGit, pointers: &Pointers) -> Result<Vec<
         )));
     }
     let mut taken: Vec<Pointer> = Vec::new();
-    for (file, pointer, name) in files {
-        in_time()?;
-        if let Err(why) = store.take(file, pointer) {
+    for (pointer, path) in wanted {
+        let done = in_time().and_then(|()| clone.give_lfs(pointer, path, store));
+        if let Err(why) = done {
             taken.iter().for_each(|p| store.drop_again(p));
-            return Err(format!("the content (Git LFS) of {name} {why}"));
+            return Err(why);
         }
         taken.push(pointer.clone());
     }
-    Ok(taken)
+    store.sync(&taken);
+    there.extend(taken.iter().cloned());
+    Ok((taken, there))
 }
 
 /// A git directory of its own for what comes, in the user's `objects` folder
@@ -240,7 +334,7 @@ impl Drop for Side {
 }
 
 impl Side {
-    fn new(source: &Repository, place: &str) -> Result<Self, String> {
+    fn new(source: &Repository, place: &str, not: &dyn Fn(&str) -> bool) -> Result<Self, String> {
         let made = |e: std::io::Error| format!("a folder to check it in: {e}");
         let objects = source.commondir().join("objects");
         let side = Self {
@@ -261,7 +355,7 @@ impl Side {
             let name = String::from_utf8_lossy(r.name_bytes());
             // (One that leads nowhere holds nothing, and git stops at it.)
             let id = r.target().filter(|id| odb.exists(*id));
-            if let (Some(id), false) = (id, name.starts_with(INCOMING)) {
+            if let (Some(id), false) = (id, name.starts_with(INCOMING) || not(&name)) {
                 refs.push_str(&format!("{id} {name}\n"));
             }
         }
@@ -290,7 +384,12 @@ impl Side {
     /// Put in here what `ids` reach in `clone` and the user's refs do not.
     /// Returns all of it, and the LFS pointers in it with the names of their
     /// files.
-    fn fill(&self, clone: &CloneGit, ids: &[Oid]) -> Result<(Vec<Oid>, Pointers), String> {
+    fn fill(
+        &self,
+        clone: &CloneGit,
+        ids: &[Oid],
+        known: Option<Oid>,
+    ) -> Result<(Vec<Oid>, Pointers), String> {
         let failed = |e: git2::Error| format!("it could not be copied: {e}");
         // It alone: libgit2 does not write what it sees somewhere else already.
         let own = Repository::open_bare(&self.dir).map_err(failed)?;
@@ -331,7 +430,11 @@ impl Side {
         let odb = repo.odb().map_err(failed)?;
         let mut objects = found.others;
         objects.extend(found.files.iter().map(|f| f.id));
-        let pointers = pointers_in(&odb, found.files).map_err(failed)?;
+        let new = match known {
+            None => found.files,
+            Some(known) => whole_but(&repo, ids, &[known])?.files,
+        };
+        let pointers = pointers_in(&odb, new).map_err(failed)?;
         Ok((objects, pointers))
     }
 
@@ -424,7 +527,7 @@ fn renew(path: &Path) -> std::io::Result<()> {
 }
 
 /// Have the names in the folder `dir` on the disk. Not every file system can.
-fn sync_folder(dir: &Path) {
+pub(crate) fn sync_folder(dir: &Path) {
     let mut open = std::fs::OpenOptions::new();
     #[cfg(not(windows))]
     open.read(true);
@@ -453,6 +556,7 @@ fn sweep(source: &Repository) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+    Store::of(source).sweep(&still_runs);
     let Ok(all) = source.references_glob(&format!("{INCOMING}*")) else {
         return;
     };
@@ -484,14 +588,23 @@ struct NewFile {
 /// what git makes. What the user's own refs reach is theirs, and is not looked
 /// at. Returns the rest.
 fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
-    let missing = |e: git2::Error| format!("its history is not complete: {e}");
-    let mut theirs = Vec::new();
-    for r in source.references().map_err(missing)?.flatten() {
-        if !r.name_bytes().starts_with(INCOMING.as_bytes()) {
-            theirs.extend(r.peel_to_commit().ok().map(|c| c.id()));
+    whole_but(source, ids, &commits_of(source, &|_| false)?)
+}
+
+/// The commits the refs of `source` hold, but those of a save and those whose
+/// name `not` says yes to.
+fn commits_of(source: &Repository, not: &dyn Fn(&str) -> bool) -> Result<Vec<Oid>, String> {
+    let refs = source
+        .references()
+        .map_err(|e| format!("the project's branches could not be read: {e}"))?;
+    let mut out = Vec::new();
+    for r in refs.flatten() {
+        let name = String::from_utf8_lossy(r.name_bytes());
+        if !name.starts_with(INCOMING) && !not(&name) {
+            out.extend(r.peel_to_commit().ok().map(|c| c.id()));
         }
     }
-    whole_but(source, ids, &theirs)
+    Ok(out)
 }
 
 /// [`whole`], where the commits `theirs` are the user's.

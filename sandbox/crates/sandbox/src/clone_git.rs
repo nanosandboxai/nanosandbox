@@ -9,12 +9,16 @@
 //! directory of the host's own with settings the host wrote. Every host git,
 //! libgit2 or the command, works on that one.
 //!
+//! Attributes come from the `.gitattributes` files of the working tree alone:
+//! `.git/info/attributes` is not looked at, so a file that only that one gives
+//! to Git LFS is committed whole.
+//!
 //! Content that is saved is read by handle too, so a folder swapped for a
 //! link while the agent runs leads nowhere. What git itself reads by path
 //! (status, diff) is only shown to the user.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -105,6 +109,12 @@ impl Budget {
     }
 }
 
+/// A setting for a repository with files in Git LFS: git tells whether a file
+/// changed by its size and time alone, which are the same in the guest and on
+/// the host. Without `git-lfs` it would compare the content with the pointer
+/// otherwise, and the next `git add -A` would commit the whole file.
+pub(crate) const BY_SIZE_AND_TIME: &str = "[core]\n\tcheckStat = minimal\n\ttrustctime = false\n";
+
 /// Git's file modes.
 const FILE: u32 = 0o100_644;
 const EXEC: u32 = 0o100_755;
@@ -135,10 +145,23 @@ pub struct CloneGit {
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
-    /// Contents in Git LFS came from it to the project.
-    lfs_came: Cell<bool>,
+    /// Contents in Git LFS: see [`Lfs`].
+    lfs: RefCell<Lfs>,
     /// Of a look that comes by itself.
     _turn: Option<Turn>,
+}
+
+/// What is known of a clone's contents in Git LFS.
+#[derive(Debug, Default)]
+struct Lfs {
+    /// Of files that were committed here: where they are in the working tree.
+    new: HashMap<Pointer, PathBuf>,
+    /// The project has them, checked.
+    good: HashSet<Pointer>,
+    /// The files whose content is neither in the clone nor in the project.
+    missing: BTreeSet<String>,
+    /// Some came from the clone to the project.
+    came: bool,
 }
 
 fn why(what: &str, e: &std::io::Error) -> String {
@@ -348,7 +371,7 @@ impl CloneGit {
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
             worktrees,
-            lfs_came: Cell::new(false),
+            lfs: RefCell::default(),
             _turn: None,
         })
     }
@@ -365,6 +388,7 @@ impl CloneGit {
 
     /// libgit2 on the host's git directory.
     pub fn repo(&self) -> Result<git2::Repository, String> {
+        crate::bring::few_files();
         git2::Repository::open(self.dir.path())
             .map_err(|e| format!("the clone cannot be opened: {e}"))
     }
@@ -544,8 +568,13 @@ impl CloneGit {
                 }
                 in_time()?;
                 if lfs {
-                    let id = self.lfs_blob(repo, file, size).map_err(|e| failed(&e))?;
-                    return add(index, path, mode, id);
+                    let seen = file.metadata().map_err(|e| failed(&e))?;
+                    let id = self
+                        .lfs_blob(repo, file, size, &rel)
+                        .map_err(|e| failed(&e))?;
+                    // Git compares such a file by its size and time, or it would
+                    // be a change for ever where there is no `git-lfs`.
+                    return add(index, path, mode, id, Some(&seen));
                 }
                 let id = self
                     .blob(repo, &rel, file, was.map(|w| w.1))
@@ -563,17 +592,18 @@ impl CloneGit {
             }
             Ok(Kind::Other) => return gone(index),
         };
-        add(index, path, mode, id)
+        add(index, path, mode, id, None)
     }
 
-    /// The pointer to `file`, which `.gitattributes` gives to Git LFS, as a
-    /// blob; its content goes to a store in the host's git directory. Nothing
-    /// is run for it, `git-lfs` neither.
+    /// The pointer to `file` (at `rel`), which `.gitattributes` gives to Git LFS,
+    /// as a blob. Its content is taken from where it is when the commit is
+    /// saved ([`CloneGit::give_lfs`]). Nothing is run for it, `git-lfs` neither.
     fn lfs_blob(
         &self,
         repo: &git2::Repository,
         mut file: std::fs::File,
         size: u64,
+        rel: &Path,
     ) -> Result<Oid, String> {
         let e = |e: std::io::Error| e.to_string();
         // It may be the pointer itself: nobody got the content.
@@ -586,43 +616,88 @@ impl CloneGit {
             std::io::Seek::rewind(&mut file).map_err(e)?;
         }
         let pointer = Pointer::of(&mut file, &mut std::io::sink()).map_err(e)?;
-        if self.lfs_file(&pointer).is_err() {
-            std::io::Seek::rewind(&mut file).map_err(e)?;
-            self.lfs().take(file, &pointer).map_err(|why| match why {
-                Refused::Other => "it changed meanwhile".to_string(),
-                why => why.to_string(),
-            })?;
+        let text = pointer.text();
+        self.lfs.borrow_mut().new.insert(pointer, rel.to_path_buf());
+        repo.blob(text.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// Whether `store` has the content of `pointer`, checked once.
+    pub(crate) fn has_good(&self, store: &Store, pointer: &Pointer) -> bool {
+        if self.lfs.borrow().good.contains(pointer) {
+            return store.has(pointer);
         }
-        repo.blob(pointer.text().as_bytes())
-            .map_err(|e| e.to_string())
-    }
-
-    /// Whether contents in Git LFS came from it to the project.
-    pub(crate) fn lfs_came(&self) -> bool {
-        self.lfs_came.get()
-    }
-
-    pub(crate) fn set_lfs_came(&self) {
-        self.lfs_came.set(true);
-    }
-
-    /// Where [`CloneGit::lfs_blob`] puts contents.
-    fn lfs(&self) -> Store {
-        Store::at(self.dir.path().join("lfs"))
-    }
-
-    /// The content `pointer` stands for, unchecked: from the host's git
-    /// directory, or the clone's. `Err(None)`: it is in neither.
-    pub(crate) fn lfs_file(&self, pointer: &Pointer) -> Result<std::fs::File, Option<String>> {
-        if let Ok(file) = self.lfs().file(pointer) {
-            return Ok(file);
+        let good = store.has_good(pointer);
+        if good {
+            self.lfs.borrow_mut().good.insert(pointer.clone());
         }
+        good
+    }
+
+    /// Where the clone may have the content of `pointer`: its LFS store, and the
+    /// file that was committed here.
+    fn lfs_places(&self, pointer: &Pointer) -> Vec<std::io::Result<std::fs::File>> {
         let dir = self.git.walk(&Path::new("lfs").join(pointer.folder()));
-        match dir.and_then(|d| d.file(&pointer.oid)) {
-            Ok(file) => Ok(file),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(None),
-            Err(e) => Err(Some(why("lfs", &e))),
+        let mut out = vec![dir.and_then(|d| d.file(&pointer.oid))];
+        if let Some(rel) = self.lfs.borrow().new.get(pointer) {
+            out.push(self.tree.parent(rel).and_then(|(d, name)| d.file(name)));
         }
+        out
+    }
+
+    /// Whether the clone has a content for `pointer`, right or not. `Err`: it
+    /// can't be read.
+    pub(crate) fn has_lfs(&self, pointer: &Pointer) -> Result<bool, String> {
+        let mut found = false;
+        for place in self.lfs_places(pointer) {
+            match place {
+                Ok(_) => found = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(why("lfs", &e)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Put the content of `pointer`, that of the file at `path`, into `store`.
+    pub(crate) fn give_lfs(
+        &self,
+        pointer: &Pointer,
+        path: &str,
+        store: &Store,
+    ) -> Result<(), String> {
+        let mut refused = None;
+        for file in self.lfs_places(pointer).into_iter().flatten() {
+            match store.take(file, pointer) {
+                Ok(()) => {
+                    let mut lfs = self.lfs.borrow_mut();
+                    lfs.good.insert(pointer.clone());
+                    lfs.came = true;
+                    return Ok(());
+                }
+                Err(Refused::Other) => refused = Some(Refused::Other),
+                Err(e) => return Err(format!("the content (Git LFS) of {path} {e}")),
+            }
+        }
+        let place = Path::new(".git/lfs").join(pointer.folder());
+        let place = self.clone.join(place).join(&pointer.oid);
+        Err(match refused {
+            Some(why) => format!(
+                "the content (Git LFS) of {path} {why}: delete {} if nobody needs it",
+                place.display()
+            ),
+            None => format!("the content (Git LFS) of {path} went away meanwhile"),
+        })
+    }
+
+    pub(crate) fn lfs_is_missing(&self, path: &str) {
+        self.lfs.borrow_mut().missing.insert(path.to_string());
+    }
+
+    /// The files whose content is neither in the clone nor in the project; and
+    /// whether contents came from the clone to the project.
+    pub(crate) fn lfs_result(&self) -> (Vec<String>, bool) {
+        let lfs = self.lfs.borrow();
+        (lfs.missing.iter().cloned().collect(), lfs.came)
     }
 
     /// `file` as a blob, its line ends as `.gitattributes` asks for.
@@ -813,36 +888,49 @@ impl CloneGit {
         }
     }
 
-    /// The contents of [`CloneGit::lfs_blob`] to the clone, for its new commit.
-    fn write_back_lfs(&self) -> std::io::Result<()> {
-        let from = self.dir.path().join("lfs/objects");
-        if !from.exists() {
+    /// Give the clone the contents of its new files in Git LFS from the
+    /// project's `store`, and have git know those files by size and time.
+    fn write_back_lfs(&self, store: &Store) -> std::io::Result<()> {
+        let lfs = self.lfs.borrow();
+        if lfs.new.is_empty() {
             return Ok(());
         }
-        let objects = self.git.make_dir("lfs")?.make_dir("objects")?;
-        for one in std::fs::read_dir(from)? {
-            let one = one?;
-            let to = objects.make_dir(one.file_name())?;
-            for two in std::fs::read_dir(one.path())? {
-                let two = two?;
-                let to = to.make_dir(two.file_name())?;
-                for file in std::fs::read_dir(two.path())? {
-                    let file = file?;
-                    let tmp = format!("tmp_nanosb{}", std::process::id());
-                    let _ = to.remove(&tmp);
-                    to.copy_in(&file.path(), &tmp)?;
-                    to.rename(&tmp, file.file_name())?;
-                }
+        for pointer in lfs.new.keys().filter(|p| store.has(p)) {
+            let mut to = self.git.make_dir("lfs")?;
+            for part in pointer.folder().iter() {
+                to = to.make_dir(part)?;
             }
+            if to.kind(&pointer.oid).is_ok() {
+                continue;
+            }
+            let tmp = format!("tmp_nanosb{}", std::process::id());
+            let _ = to.remove(&tmp);
+            to.copy_in(&store.place(pointer), &tmp)?;
+            to.rename(&tmp, &pointer.oid)?;
+        }
+        let text = self.git.read("config", SMALL)?;
+        let mut text = String::from_utf8_lossy(&text).into_owned();
+        if !text.contains(BY_SIZE_AND_TIME) {
+            text.push_str(&format!("\n{BY_SIZE_AND_TIME}"));
+            let tmp = format!("config.nanosb{}", std::process::id());
+            let _ = self.git.remove(&tmp);
+            self.git.create(&tmp, text.as_bytes())?;
+            self.git.rename(&tmp, "config")?;
         }
         Ok(())
+    }
+
+    /// [`CloneGit::write_back_with`] where no file was committed.
+    pub fn write_back(&self, down: bool) -> Result<(), String> {
+        self.write_back_with(down, None)
     }
 
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
     /// was read, so nothing the agent did since is lost. `down`: its VM is
     /// gone, so a lock file that is there is stale.
-    pub fn write_back(&self, down: bool) -> Result<(), String> {
+    /// `lfs`: the project's store, which has the contents of new files in Git LFS.
+    pub(crate) fn write_back_with(&self, down: bool, lfs: Option<&Store>) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let Some(new) = self.host_head() else {
             return Ok(());
@@ -870,7 +958,9 @@ impl CloneGit {
                 to.rename(&tmp, &rest).map_err(e)?;
             }
         }
-        self.write_back_lfs().map_err(e)?;
+        if let Some(store) = lfs {
+            self.write_back_lfs(store).map_err(e)?;
+        }
         let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
             let lock = format!("{name}.lock");
             if down {
@@ -912,17 +1002,28 @@ impl CloneGit {
 }
 
 /// Put `path` in `index`.
-fn add(index: &mut git2::Index, path: &[u8], mode: u32, id: Oid) -> Result<(), String> {
+/// With the size and time of the file as `seen`, if git is not to look into it.
+fn add(
+    index: &mut git2::Index,
+    path: &[u8],
+    mode: u32,
+    id: Oid,
+    seen: Option<&std::fs::Metadata>,
+) -> Result<(), String> {
     let shown = String::from_utf8_lossy(path);
+    let time = seen
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| git2::IndexTime::new(t.as_secs() as i32, t.subsec_nanos()));
     let entry = git2::IndexEntry {
         ctime: git2::IndexTime::new(0, 0),
-        mtime: git2::IndexTime::new(0, 0),
+        mtime: time.unwrap_or(git2::IndexTime::new(0, 0)),
         dev: 0,
         ino: 0,
         mode,
         uid: 0,
         gid: 0,
-        file_size: 0,
+        file_size: seen.map_or(0, |m| m.len() as u32),
         id,
         flags: 0,
         flags_extended: 0,
@@ -1115,7 +1216,7 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tautocrlf = {}\n\tlongpaths = true\n\tcheckStat = minimal\n\ttrustctime = false\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",

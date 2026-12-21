@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::warn;
 
-use crate::bring::bring;
+use crate::bring::{bring, bring_but, complete, Written};
 use crate::clone_git::{self, CloneGit};
 use crate::clone_worker::{self, Answer, Job};
+use crate::lfs::Store;
 use crate::user_repo::UserRepo;
 
 /// Generic `.gitignore` written into a non-git source directory before the initial snapshot.
@@ -1283,7 +1284,7 @@ pub(crate) fn commit_and_sync(
         save_base(&source, &git, branch_name, tip, nanosb_ref)
             .map_err(|e| format!("git2 fetch from clone failed: {e}"))?;
         // Saved all the same: the clone would commit it again.
-        if let Err(e) = git.write_back(true) {
+        if let Err(e) = git.write_back_with(true, Some(&Store::of(&source))) {
             warn!("auto_commit_and_sync: {}: {e}", clone_path.display());
         }
         Ok(())
@@ -1486,13 +1487,18 @@ fn save_moved_head(
     for r in existing {
         let r = r.map_err(|e| e.to_string())?;
         if r.target() == Some(head) {
+            complete(source, clone, &[head], &[], None)?;
             return r.name().map(str::to_string).map_err(|e| e.to_string());
         }
     }
     let held = bring(source, clone, &[(src.to_string(), head)])?;
     let name = free_moved_ref(source, nanosb_ref)?;
     write_ref(source, &name, head, None)?;
-    held.settled()?;
+    held.settled(&[Written {
+        name: name.clone(),
+        id: head,
+        was: None,
+    }])?;
     Ok(name)
 }
 
@@ -1629,6 +1635,7 @@ fn save_other_refs(
             lost[..lost.len().min(5)].join(", ")
         ));
     }
+    let all: Vec<git2::Oid> = found.iter().map(|o| o.commit).collect();
     let unsaved = match only_in_clone(source, clone_repo, found) {
         Ok(u) => u,
         Err(e) => {
@@ -1660,6 +1667,14 @@ fn save_other_refs(
         }
     }
     let left = unsaved.len() - saved;
+    // Those that a ref of the project had already, too.
+    if left == 0 {
+        if let Err(e) = complete(source, clone, &all, &[], None) {
+            problems.push(format!(
+                "its other branches are not all in the project: {e}"
+            ));
+        }
+    }
     if left > 0 {
         problems.push(clone_worker::over_a_limit(format!(
             "{left} more of its branches, tags or stashes have work of their own, and trying again goes on with them"
@@ -1739,6 +1754,7 @@ fn save_all(
     }
     let held = bring(source, clone, &wanted)?;
     let mut names = Vec::new();
+    let mut written = Vec::new();
     for (_, id) in wanted {
         let name = loop {
             *n += 1;
@@ -1748,9 +1764,14 @@ fn save_all(
             }
         };
         write_ref(source, &name, id, None)?;
+        written.push(Written {
+            name: name.clone(),
+            id,
+            was: None,
+        });
         names.push(name);
     }
-    held.settled()?;
+    held.settled(&written)?;
     Ok(names)
 }
 
@@ -1774,13 +1795,16 @@ fn save_worktrees(
             };
             auto_save(&git)?;
             let head = git.repo()?.head().ok().and_then(|h| h.target());
-            if let Some(head) = head.filter(|h| !in_a_ref(source, *h)) {
+            if let Some(head) = head.filter(|h| in_a_ref(source, *h)) {
+                complete(source, &git, &[head], &[], None)?;
+            } else if let Some(head) = head {
                 let saved_as = save_moved_head(source, &git, nanosb_ref, head, "HEAD")?;
                 notes.push(format!(
                     "{label}: its git worktree {name} was saved as {saved_as}"
                 ));
-                notes.extend(lfs_note(&git).map(|n| format!("{label}: {n}")));
             }
+            let more = lfs_notes(&git, nanosb_ref);
+            notes.extend(more.iter().map(|n| format!("{label}: {n}")));
             Ok(())
         });
         if let Err(e) = saved {
@@ -1842,8 +1866,9 @@ fn save_leftover_base(
     let was = ref_id(source, nanosb_ref);
     let forward = match was {
         None => true,
-        Some(old) if old == tip => return Ok(None),
-        Some(old) if source.graph_descendant_of(old, tip).unwrap_or(false) => return Ok(None),
+        Some(old) if old == tip || source.graph_descendant_of(old, tip).unwrap_or(false) => {
+            return complete(source, clone, &[tip], &[], None).map(|()| None);
+        }
         // `old` is in the clone only if the clone has it in its history, which
         // may be cut short: then its work goes to a ref of its own.
         Some(old) => clone_repo.graph_descendant_of(tip, old).unwrap_or(false),
@@ -1852,7 +1877,11 @@ fn save_leftover_base(
     if forward {
         let held = bring(source, clone, &[(src, tip)])?;
         write_ref(source, nanosb_ref, tip, was)?;
-        held.settled()?;
+        held.settled(&[Written {
+            name: nanosb_ref.to_string(),
+            id: tip,
+            was,
+        }])?;
         return Ok(None);
     }
     save_moved_head(source, clone, nanosb_ref, tip, &src).map(Some)
@@ -1872,7 +1901,7 @@ fn save_base(
 ) -> Result<Option<String>, String> {
     let was = ref_id(source, nanosb_ref);
     if was == Some(tip) {
-        return Ok(None);
+        return complete(source, clone, &[tip], &[], None).map(|()| None);
     }
     let held = bring(source, clone, &[(format!("refs/heads/{base}"), tip)])?;
     // (In the project: the clone's history may be cut short.)
@@ -1889,7 +1918,11 @@ fn save_base(
         None => None,
     };
     write_ref(source, nanosb_ref, tip, was)?;
-    held.settled()?;
+    held.settled(&[Written {
+        name: nanosb_ref.to_string(),
+        id: tip,
+        was,
+    }])?;
     Ok(kept)
 }
 
@@ -1903,7 +1936,32 @@ pub fn publish_branch(
     branch: &str,
     commit: Option<(&str, &str, &str)>,
 ) -> Result<(), String> {
+    publish(source, clone, branch, commit, None)
+}
+
+/// [`publish_branch`] into a repository `to` that the app made for it and that
+/// has nothing of the clone's yet: all of the branch's history is brought and
+/// checked, but contents in Git LFS only for what is new after the commit
+/// `known` (its id), whose files are known elsewhere.
+pub fn publish_branch_after(
+    to: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    commit: Option<(&str, &str, &str)>,
+    known: &str,
+) -> Result<(), String> {
+    publish(to, clone, branch, commit, Some(known.to_string()))
+}
+
+fn publish(
+    source: &UserRepo,
+    clone: &Path,
+    branch: &str,
+    commit: Option<(&str, &str, &str)>,
+    known: Option<String>,
+) -> Result<(), String> {
     let job = Job::Publish {
+        known,
         source: source.path().to_path_buf(),
         clone: clone.to_path_buf(),
         branch: branch.to_string(),
@@ -1918,7 +1976,12 @@ pub(crate) fn publish_here(
     clone: &Path,
     branch: &str,
     commit: Option<(&str, &str, &str)>,
+    known: Option<&str>,
 ) -> Result<(), String> {
+    let known = known
+        .map(git2::Oid::from_str)
+        .transpose()
+        .map_err(|e| format!("the commit it began with is not known: {e}"))?;
     let git = CloneGit::open_to_save(clone, source)?;
     if let Some((message, name, email)) = commit {
         git.commit_all(message, name, email)
@@ -1935,7 +1998,8 @@ pub(crate) fn publish_here(
                 "{branch} is checked out in the project. Switch to another branch there first"
             ));
         }
-        let held = bring(&source, &git, &[(own.clone(), tip)])?;
+        let wanted = [(own.clone(), tip)];
+        let held = bring_but(&source, &git, &wanted, &|_| false, known)?;
         // In the project: the clone's history may be cut short.
         if was.is_some_and(|old| !source.graph_descendant_of(tip, old).unwrap_or(false)) {
             return Err(format!(
@@ -1943,12 +2007,18 @@ pub(crate) fn publish_here(
             ));
         }
         write_ref(&source, &own, tip, was)?;
-        held.settled()?;
+        held.settled(&[Written {
+            name: own.clone(),
+            id: tip,
+            was,
+        }])?;
+    } else {
+        complete(&source, &git, &[tip], &[&own], known)?;
     }
     // The agent goes on from that commit. If it changed the branch meanwhile
     // its own stands: what is pushed is in the project's repository.
     if commit.is_some() {
-        if let Err(e) = git.write_back(false) {
+        if let Err(e) = git.write_back_with(false, Some(&Store::of(&source))) {
             warn!("the clone was not told of the commit: {e}");
         }
     }
@@ -1999,12 +2069,27 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
     reached().unwrap_or(false)
 }
 
-/// What the user is told when contents in Git LFS came: `git lfs prune` keeps
-/// those of the branches and tags only.
-fn lfs_note(git: &CloneGit) -> Option<String> {
-    git.lfs_came().then(|| {
-        "it has files in Git LFS. Merge this work before you run `git lfs prune`, which removes their content otherwise".to_string()
-    })
+/// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
+/// branches and tags only, and one that nobody has can't be saved.
+fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
+    let (missing, came) = git.lfs_result();
+    let mut out = Vec::new();
+    if came {
+        out.push(format!(
+            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {nanosb_ref}`), before you run `git lfs prune`, which removes their content otherwise"
+        ));
+    }
+    if !missing.is_empty() {
+        let more = match missing.len() {
+            n if n > 3 => format!(" and {} more", n - 3),
+            _ => String::new(),
+        };
+        out.push(format!(
+            "{}{more}: only the pointer (Git LFS) was saved, the content is neither in the clone nor in the project. If the project's remote has it, `git lfs fetch origin {nanosb_ref}` in the project gets it",
+            missing[..missing.len().min(3)].join(", ")
+        ));
+    }
+    out
 }
 
 /// What the user is told when [`save_base`] kept earlier work.
@@ -2035,7 +2120,7 @@ pub(crate) fn sync_here(source: &Path, clone: &Path, branch: &str) -> Result<Vec
     let source = source.open()?;
     let kept = save_base(&source, &git, branch, tip, &nanosb_ref)?;
     let kept = kept.iter().map(|k| kept_earlier(&nanosb_ref, k));
-    Ok(kept.chain(lfs_note(&git)).collect())
+    Ok(kept.chain(lfs_notes(&git, &nanosb_ref)).collect())
 }
 
 /// [`teardown_clone`] with the [`BaseMode`] for `base`.
@@ -2114,7 +2199,7 @@ fn way_out(problems: &[String], clone: &Path) -> String {
     }
     let first_do = if has(&["git was not run on it", "points to another place"]) {
         return "Copy what you need from there by hand, then delete that folder".to_string();
-    } else if has(&["(Git LFS)"]) && has(&["try again"]) {
+    } else if has(&["(Git LFS)"]) {
         "Then"
     } else if has(&["is a pipe or a device"]) {
         "Delete that one, then"
@@ -2265,8 +2350,16 @@ pub(crate) fn save_clone(
             );
             out.notes.extend(more);
         }
+        // A HEAD that is on no branch is not among those.
+        if let (true, Some(head)) = (problems.is_empty(), clone_repo.head().ok()) {
+            let head: Vec<_> = head.target().into_iter().collect();
+            if let Err(e) = complete(&source_repo, &git, &head, &[], None) {
+                problems.push(format!("its work is not all in the project: {e}"));
+            }
+        }
+        let more = lfs_notes(&git, &nanosb_ref);
         out.notes
-            .extend(lfs_note(&git).map(|n| format!("{label}: {n}")));
+            .extend(more.iter().map(|n| format!("{label}: {n}")));
     })();
     out.problems = problems;
     out

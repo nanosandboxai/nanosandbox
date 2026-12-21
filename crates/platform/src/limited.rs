@@ -15,8 +15,8 @@ use crate::process::OwnedChildGuard;
 pub struct Limits {
     /// All in all.
     pub time: Duration,
-    /// Without it or what it started using any CPU: it waits for what never
-    /// comes.
+    /// Without it or what it started using any CPU, reading or writing: it waits
+    /// for what never comes.
     pub idle: Duration,
     /// Memory of its own, in bytes (files it maps don't count).
     pub memory: u64,
@@ -202,7 +202,8 @@ fn end_group(child: &mut Child) {
 }
 
 struct Used {
-    /// CPU time, in some unit that only grows.
+    /// CPU time, and bytes read and written, in some unit: another number means
+    /// that it works.
     cpu: u64,
     memory: u64,
 }
@@ -282,7 +283,11 @@ fn usage(pid: u32) -> Option<Used> {
         )
     };
     (got == 0).then(|| Used {
-        cpu: info.ri_user_time.wrapping_add(info.ri_system_time),
+        cpu: info
+            .ri_user_time
+            .wrapping_add(info.ri_system_time)
+            .wrapping_add(info.ri_diskio_bytesread)
+            .wrapping_add(info.ri_diskio_byteswritten),
         memory: info.ri_phys_footprint,
     })
 }
@@ -302,6 +307,11 @@ fn usage(pid: u32) -> Option<Used> {
         .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
         .sum::<u64>()
         * 1024;
+    let bytes = read("io").unwrap_or_default();
+    let bytes = bytes
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok());
+    let cpu = bytes.fold(cpu, u64::wrapping_add);
     Some(Used { cpu, memory })
 }
 
