@@ -63,6 +63,11 @@ pub struct BootVmRequest {
     /// Run agent processes as root inside guest.
     #[serde(default)]
     pub run_as_root: bool,
+    /// `network.enabled`. When false the VM gets no TSI either (the implicit
+    /// vsock device would proxy guest sockets through the host). Defaults to
+    /// true so an older request keeps its behaviour.
+    #[serde(default = "default_true")]
+    pub network_enabled: bool,
     /// User to run the PID 1 command as (`UID`, `UID:GID`, or username).
     #[serde(default)]
     pub user: Option<String>,
@@ -282,6 +287,10 @@ fn printable_cmdline(s: &str) -> String {
     s.chars()
         .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
         .collect()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_runtime_mode() -> String {
@@ -901,6 +910,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.rootfs_read_only,
             &config.disk_mounts,
             config.disk_boot.as_ref(),
+            config.network_enabled,
         ),
         _ => LibkrunRuntime::configure_and_start_vm(
             &config.rootfs_path,
@@ -1145,6 +1155,8 @@ struct BootConfig {
 }
 
 struct SandboxState {
+    /// `network.enabled` (false: no virtio-net and no TSI).
+    network_enabled: bool,
     /// Path to the rootfs directory (derived from bundle_path/rootfs)
     rootfs_path: PathBuf,
     /// Number of vCPUs
@@ -1405,6 +1417,7 @@ impl LibkrunRuntime {
         rootfs_read_only: bool,
         disk_mounts: &[(String, String, String, bool)],
         disk: Option<&DiskBootRequest>,
+        network_enabled: bool,
     ) -> std::result::Result<(), String> {
         // Create VM context
         let ctx = ffi::create_ctx()?;
@@ -1465,6 +1478,14 @@ impl LibkrunRuntime {
         // Add disk-image mounts as block devices
         for (block_id, path, format, read_only) in disk_mounts {
             ffi::add_disk(ctx, block_id, path, format, *read_only)?;
+        }
+
+        // Networking off: no virtio-net, and no TSI. Without this libkrun's
+        // implicit vsock device would proxy the guest's sockets through the
+        // host (activity-monitoring design §6.6). The exec and audit-relay
+        // ports below add an explicit vsock device without TSI features.
+        if !network_enabled {
+            ffi::disable_implicit_vsock(ctx).map_err(|e| format!("disable TSI: {e}"))?;
         }
 
         // Dedicated host↔guest exec channel: bridge a host unix socket to a
@@ -2070,6 +2091,7 @@ impl LibkrunRuntime {
             memory_mb: config.memory_mb,
             dns,
             network_scope: config.network.scope,
+            network_enabled: config.network.enabled,
             port_mappings,
             mounts,
             dns_zones: config.network.dns_zones.clone(),
@@ -2328,6 +2350,7 @@ impl LibkrunRuntime {
         exec_agent: Option<&str>,
         boot: BootConfig,
         exit_code_slot: Arc<Mutex<Option<i32>>>,
+        network_enabled: bool,
     ) -> std::result::Result<i32, String> {
         // Disk mode: rebuild the boot dir, make sure the writable disk is
         // there, and stage the patch sources the guest copies in.
@@ -2402,6 +2425,7 @@ impl LibkrunRuntime {
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
             run_as_root: false,
+            network_enabled,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
             workdir: workdir.map(|s| s.to_string()),
@@ -2592,6 +2616,7 @@ impl LibkrunRuntime {
             mounts: mounts.to_vec(),
             dns: dns.to_vec(),
             gvproxy_socket: gvproxy_socket.map(|s| s.to_string()),
+            network_enabled: true,
             run_as_root: false,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
@@ -2771,6 +2796,7 @@ impl LibkrunRuntime {
             exec_agent,
             boot,
             exit_code_slot,
+            network_enabled,
         ) = {
             let sandboxes = self.lock_sandboxes();
             let state = sandboxes
@@ -2797,6 +2823,7 @@ impl LibkrunRuntime {
                 state.exec_agent.clone(),
                 state.boot.clone(),
                 state.exit_code.clone(),
+                state.network_enabled,
             )
         };
 
@@ -2832,6 +2859,7 @@ impl LibkrunRuntime {
                 exec_agent.as_deref(),
                 boot,
                 exit_code_slot,
+                network_enabled,
             )
         })
         .await
@@ -3742,5 +3770,31 @@ mod guest_sysctl_tests {
         }
         // Well inside the x86 2048-byte command line.
         assert!(GUEST_SYSCTLS.iter().map(|s| s.len() + 1).sum::<usize>() < 256);
+    }
+}
+
+#[cfg(test)]
+mod network_flag_tests {
+    use super::BootVmRequest;
+
+    #[test]
+    fn an_older_boot_request_keeps_networking_on() {
+        let mut v = serde_json::to_value(BootVmRequest {
+            network_enabled: false,
+            ..serde_json::from_value(serde_json::json!({
+                "sandbox_id": "s", "rootfs_path": "/r", "cpus": 1, "memory_mb": 64,
+                "command": "/bin/true", "command_args": [], "network_scope": "public",
+                "port_mappings": [], "mounts": [], "dns": []
+            }))
+            .unwrap()
+        })
+        .unwrap();
+        assert_eq!(v["network_enabled"], false);
+        v.as_object_mut().unwrap().remove("network_enabled");
+        let older: BootVmRequest = serde_json::from_value(v).unwrap();
+        assert!(
+            older.network_enabled,
+            "absent means the old behaviour (TSI allowed)"
+        );
     }
 }

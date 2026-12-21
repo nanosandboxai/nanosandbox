@@ -46,6 +46,7 @@ if cp /bin/busybox /.nanosb-bin/exec-agent 2>/dev/null; then echo agent_replace=
 if touch /.nanosb-bin/x 2>/dev/null; then echo agent_share_write=allowed; else echo agent_share_write=denied; fi
 printf "old_agent_path=%s\n" "$([ -e /agent/exec-agent ] && echo present || echo absent)"
 printf "env_file=%s\n" "$([ -e /agent/env ] && echo present || echo absent)"
+if wget -q -T 3 -O /dev/null http://1.1.1.1/ 2>/dev/null; then echo egress=allowed; else echo egress=denied; fi
 printf "env_reached=%s\n" "$(tr "\0" "\n" < /proc/1/environ 2>/dev/null | grep -c "^SPIKE_D_MARK=env-reached" || true)"
 ' > /tmp/spike-d.txt 2>&1 || true
 cat /tmp/spike-d.txt
@@ -65,6 +66,7 @@ need(kv.get("agent_share_write") == "denied", "the agent binary share is read-on
 need(kv.get("old_agent_path") == "absent", "no binary left on the writable /agent share")
 need(kv.get("env_file") == "absent", "boot env file consumed and removed (spike D question 2)")
 need(kv.get("env_reached") == "1", "boot env reached the workload")
+need(kv.get("egress") == "denied", "networking disabled: no egress (TSI off), exec channel still works")
 sys.exit(1 if fail else 0)
 PY
 echo "PASS: spike D / plan 4 on Linux/KVM"

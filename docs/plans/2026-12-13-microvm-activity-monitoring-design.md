@@ -330,6 +330,7 @@ re-verify on Linux/KVM).
    - Item 1: in next mode (every supervised sandbox) init already starts the agent as root before it drops the workload's uid. An exec request that omits `workload_user` now runs as the workload user when the sandbox has one and Docker is off. The agent decides from its own startup state (the user file and `NANOSB_DOCKER`), never from the client, so clients' effective uids are unchanged.
    - Item 2: the binary moved to its own read-only share `agent-bin` at `/.nanosb-bin`. `/agent` stays writable for the boot env file, which init unlinks.
    - Item 3: the agent reads `/.nanosb_user.json` once at start. Init (fork branch `feat/audit-relay`) chowns it to 0:0, mode 0444, before the workload exists.
+   - TSI off when networking is disabled: the runtime disables libkrun's implicit vsock device (`krun_disable_implicit_vsock`), so a sandbox without networking has no TSI egress either. The exec channel and the audit relay run on an explicit vsock device without TSI. Capture records `coverage.not_applicable{source: net}` instead of "egress not proven off".
    - Verified by `runtime/scripts/ci/monitoring/spike-d-e2e.sh`.
 5. **Kernel attack-surface trim** in the same overlay as §6.7: turn off
    `DEVMEM`, `PROC_KCORE`, `MAGIC_SYSRQ` unless a spike shows something needs

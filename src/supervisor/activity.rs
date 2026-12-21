@@ -221,11 +221,12 @@ impl Capture {
             None
         };
         let net = if !config.network.enabled {
-            // Not "not applicable": libkrun may still offer the guest sockets.
-            missing(
-                &handle,
-                "net",
-                "networking is disabled; egress is not proven off",
+            // The VM gets neither virtio-net nor TSI (the runtime disables
+            // libkrun's implicit vsock), so there is no traffic to record.
+            handle.record(
+                RawEvent::new(Source::Sensor, kind::COVERAGE_NOT_APPLICABLE)
+                    .field("source", "net")
+                    .field("reason", "networking is disabled (no virtio-net, no TSI)"),
             );
             None
         } else if cfg!(unix) {
