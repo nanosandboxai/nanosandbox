@@ -2326,6 +2326,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "yaml_serde",
 ]
 
 [[package]]

@@ -701,6 +701,11 @@ profile from chosen runs; afterwards anything outside it raises a low-severity
 
 All additive; identical for local, node agent and shim.
 
+> **Status (2026-12-21):** the host policy floor (`crates/monitor/src/policy.rs`,
+> enforced in the supervisor's capture start for every front door) and
+> `--no-monitor` on `run`/`apply` are implemented. The `activity_host` /
+> `activity_audit` capabilities are not advertised yet.
+
 **Who may weaken monitoring.** `sandbox.yml` and specs are not trusted to
 lower it — the file usually lives in the repository the agent edits. A
 **host policy** (`~/.nanosandbox/monitor/policy.yml`, also settable by the

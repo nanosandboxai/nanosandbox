@@ -230,7 +230,7 @@ scripts/tui-smoke.sh
 ```bash
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
-nanosb run <image> [cmd]       # Run a command in a new sandbox
+nanosb run <image> [cmd]       # Run a command in a new sandbox (--no-monitor turns activity monitoring off)
 nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
@@ -241,7 +241,7 @@ nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running)
 nanosb rm [-f] <sandbox>       # Remove a sandbox
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
-nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
+nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune/--no-monitor
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones
@@ -291,6 +291,7 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 |---|---|
 | `NANOSANDBOX_HOME` | Base install directory (default: `~/.nanosandbox`) |
 | `NANOSB_MONITOR_EXPORT` | Path of the activity export configuration (default `~/.nanosandbox/monitor/export.yml`) |
+| `NANOSB_MONITOR_POLICY` | Path of the host monitor policy floor (default `~/.nanosandbox/monitor/policy.yml`) |
 | `INSTALL_DIR` | CLI binary directory (default: `$NANOSANDBOX_HOME/bin`) |
 | `NANOSB_VERSION` | Version to install (default: latest) |
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
@@ -309,6 +310,27 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
 | `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
 | `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
+
+### Host monitor policy
+
+`sandbox.yml` usually lives in the repository the agent edits, so it is not
+trusted to weaken monitoring. The host operator can set a floor in
+`~/.nanosandbox/monitor/policy.yml` (`chmod 600`; the node agent and shim can
+point `NANOSB_MONITOR_POLICY` at their own). A sandbox may only tighten within
+it; a request below the floor is refused when the sandbox starts.
+
+```yaml
+enabled: true                 # monitoring may not be turned off (refuses --no-monitor)
+pty: true                     # terminal recording may not be turned off
+require: [net]                # sources every sandbox must have (net | fs | proc)
+min_max_size_bytes: 67108864  # smallest log size a sandbox may ask for
+redact_patterns: []           # host redaction patterns, applied everywhere
+```
+
+With no policy file there is no floor, so `--no-monitor` (or `monitor.enabled:
+false`) turns monitoring off; the run is noted as unmonitored in the host log.
+A policy file that cannot be read, parsed or trusted stops the sandbox from
+starting rather than being ignored.
 
 ### Archiving activity to cloud storage
 

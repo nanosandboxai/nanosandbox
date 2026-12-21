@@ -173,6 +173,10 @@ mod cli {
             /// Apply only the named sandbox
             #[arg(long)]
             sandbox: Option<String>,
+            /// Turn activity monitoring off for the applied sandboxes (refused
+            /// if the host monitor policy requires it)
+            #[arg(long)]
+            no_monitor: bool,
         },
 
         /// Restart a sandbox from its saved config (recreate)
@@ -268,6 +272,11 @@ mod cli {
             /// Stream the sandbox console to stdout (like tail -f)
             #[arg(short, long)]
             follow: bool,
+
+            /// Turn activity monitoring off for this sandbox (refused if the
+            /// host monitor policy requires it)
+            #[arg(long)]
+            no_monitor: bool,
 
             /// Command to run
             #[arg(trailing_var_arg = true)]
@@ -727,6 +736,7 @@ mod cli {
                 force,
                 dry_run,
                 sandbox,
+                no_monitor,
             }) => {
                 cmd_apply(
                     &file,
@@ -734,6 +744,7 @@ mod cli {
                     force,
                     dry_run,
                     sandbox.as_deref(),
+                    no_monitor,
                     cli.format,
                     cli.verbose,
                 )
@@ -763,6 +774,7 @@ mod cli {
                 workdir,
                 exec,
                 follow,
+                no_monitor,
                 command,
             }) => {
                 let port_pairs = parse_port_specs(&ports)?;
@@ -783,6 +795,7 @@ mod cli {
                     workdir.as_deref(),
                     exec,
                     follow,
+                    no_monitor,
                     &command,
                     cli.format,
                     cli.verbose,
@@ -1155,12 +1168,29 @@ mod cli {
         nanosb_cli::deploy::materialize_plan(sandbox_dir, plan)
     }
 
+    /// The config with activity monitoring turned off when `--no-monitor` was
+    /// given. The host policy floor is enforced by the supervisor.
+    fn with_monitoring(
+        config: &sandbox::AgentSandboxConfig,
+        no_monitor: bool,
+    ) -> sandbox::AgentSandboxConfig {
+        let mut c = config.clone();
+        if no_monitor {
+            let mut m = c.sandbox.monitor.clone().unwrap_or_default();
+            m.enabled = false;
+            c.sandbox.monitor = Some(m);
+        }
+        c
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_apply(
         file: &str,
         prune: bool,
         force: bool,
         dry_run: bool,
         only: Option<&str>,
+        no_monitor: bool,
         format: OutputFormat,
         verbose: bool,
     ) -> anyhow::Result<()> {
@@ -1192,6 +1222,7 @@ mod cli {
         let mut any_error = false;
 
         for (_key, config) in &configs {
+            let config = &with_monitoring(config, no_monitor);
             let name = config.sandbox.name.clone();
             if let Some(only) = only {
                 if name != only {
@@ -1452,6 +1483,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        no_monitor: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1481,6 +1513,12 @@ mod cli {
             builder = builder.env(key, value);
         }
         let mut config = builder.build();
+        if no_monitor {
+            config.monitor = Some(runtime::config::MonitorConfig {
+                enabled: false,
+                ..Default::default()
+            });
+        }
         for (host, guest) in ports {
             config
                 .network
@@ -1652,6 +1690,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        no_monitor: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1678,6 +1717,7 @@ mod cli {
             workdir,
             exec,
             follow,
+            no_monitor,
             command,
             format,
             verbose,
@@ -3174,5 +3214,45 @@ mod cli_parse_tests {
 
         assert!(Cli::try_parse_from(["nanosb", "pause"]).is_err());
         assert!(Cli::try_parse_from(["nanosb", "resume"]).is_err());
+    }
+
+    #[test]
+    fn no_monitor_flag_parses_on_run_and_apply() {
+        let cli = Cli::try_parse_from(["nanosb", "run", "--no-monitor", "alpine", "true"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Run {
+                no_monitor: true,
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from(["nanosb", "run", "alpine", "true"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Run {
+                no_monitor: false,
+                ..
+            })
+        ));
+        let cli = Cli::try_parse_from(["nanosb", "apply", "--no-monitor"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Apply {
+                no_monitor: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn activity_commands_parse() {
+        for sub in ["show", "verify", "scan", "detect"] {
+            let cli = Cli::try_parse_from(["nanosb", "activity", sub, "box"]).unwrap();
+            assert!(
+                matches!(cli.command, Some(Commands::Activity { .. })),
+                "{sub}"
+            );
+        }
+        assert!(Cli::try_parse_from(["nanosb", "activity", "detect"]).is_err());
     }
 }

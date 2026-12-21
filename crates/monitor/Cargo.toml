@@ -23,6 +23,7 @@ percent-encoding = "2"
 hex = "0.4"
 getrandom = "0.4"
 regex = "1"
+serde_yaml = { package = "yaml_serde", version = "0.10" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -9,8 +9,9 @@
 //! file access. Both are reported as `coverage.missing`.
 
 use nanosb_monitor::{
-    kind, net::FlowTracker, ActivityWriter, PatternScope, PtyLogWriter, RawEvent, Recorder,
-    RecorderHandle, RecorderOptions, Redactor, Source, WriterOptions, DEFAULT_PTY_SESSION_BYTES,
+    kind, net::FlowTracker, ActivityWriter, MonitorPolicy, PatternScope, PtyLogWriter, RawEvent,
+    Recorder, RecorderHandle, RecorderOptions, Redactor, Requested, Source, WriterOptions,
+    DEFAULT_PTY_SESSION_BYTES,
 };
 use runtime::config::{FrontDoor, MonitorSource, SandboxConfig};
 use std::net::Ipv4Addr;
@@ -50,6 +51,20 @@ impl ConsoleTap {
     }
 }
 
+fn source_name(s: &MonitorSource) -> String {
+    match s {
+        MonitorSource::Net => "net",
+        MonitorSource::Fs => "fs",
+        MonitorSource::Proc => "proc",
+    }
+    .to_owned()
+}
+
+/// `$NANOSB_MONITOR_POLICY`, else `<NANOSB_HOME>/monitor/policy.yml`.
+fn policy_path() -> PathBuf {
+    MonitorPolicy::path(&nanosb_host::supervisor::nanosb_home().join("monitor"))
+}
+
 fn front_door() -> FrontDoor {
     match std::env::var(FRONT_DOOR_ENV).as_deref() {
         Ok("supervised") => FrontDoor::Supervised,
@@ -80,10 +95,40 @@ pub fn agent_type(image: &str) -> &str {
 impl Capture {
     /// Call before the VM boots. `Ok(None)` when monitoring is turned off.
     pub fn start(sandbox_dir: &Path, config: &SandboxConfig) -> anyhow::Result<Option<Self>> {
+        Self::start_with_policy(sandbox_dir, config, &policy_path())
+    }
+
+    /// As [`Capture::start`], with an explicit policy file location.
+    pub fn start_with_policy(
+        sandbox_dir: &Path,
+        config: &SandboxConfig,
+        policy_file: &Path,
+    ) -> anyhow::Result<Option<Self>> {
         let monitor = config.monitor_effective(front_door());
+        // A policy that cannot be read or trusted is an error: ignoring it
+        // would silently remove the host floor.
+        let policy = MonitorPolicy::load(policy_file).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let spec_require: Vec<String> = monitor.require.iter().map(source_name).collect();
+        if let Some(p) = &policy {
+            p.check(&Requested {
+                enabled: monitor.enabled,
+                pty: monitor.pty,
+                max_size_bytes: monitor.max_size_bytes,
+                require: &spec_require,
+            })
+            .map_err(|v| anyhow::anyhow!("{v}"))?;
+        }
         if !monitor.enabled {
+            warn!(
+                sandbox = %config.name,
+                "activity monitoring is turned off for this sandbox: the run is unmonitored"
+            );
             return Ok(None);
         }
+        let require = match &policy {
+            Some(p) => p.require_union(&spec_require),
+            None => spec_require,
+        };
         let redactor = Arc::new(Redactor::with_random_key());
         for (name, value) in &config.env {
             redactor.add_env(name, value);
@@ -91,6 +136,11 @@ impl Capture {
         redactor
             .set_extra_patterns(PatternScope::SpecPty, &monitor.redact_extra_patterns)
             .map_err(|e| anyhow::anyhow!("monitor.redact.extra_patterns: {e:?}"))?;
+        if let Some(p) = &policy {
+            redactor
+                .set_extra_patterns(PatternScope::Host, &p.redact_patterns)
+                .map_err(|e| anyhow::anyhow!("policy redact_patterns: {e:?}"))?;
+        }
 
         let dir = sandbox_dir.join("activity");
         let writer = ActivityWriter::open(
@@ -111,7 +161,9 @@ impl Capture {
             .field("image", config.image.as_str())
             .field("front_door", front_door_name())
             .field("pty", monitor.pty)
-            .field("max_size_bytes", monitor.max_size_bytes);
+            .field("max_size_bytes", monitor.max_size_bytes)
+            .field("policy", if policy.is_some() { "host" } else { "none" })
+            .field("require", require.clone());
         if let Some(u) = &config.user {
             cfg = cfg.field("user", u.as_str());
         }
@@ -160,13 +212,13 @@ impl Capture {
             console,
             net,
         };
-        for source in &monitor.require {
-            let available = match source {
-                MonitorSource::Net => capture.net.is_some(),
-                MonitorSource::Fs | MonitorSource::Proc => false,
+        for source in &require {
+            let available = match source.as_str() {
+                "net" => capture.net.is_some(),
+                _ => false, // fs and proc have no sensor yet
             };
             if !available {
-                anyhow::bail!("monitor.require: source {source:?} is not available");
+                anyhow::bail!("monitor.require: source {source} is not available");
             }
         }
         Ok(Some(capture))
@@ -437,7 +489,9 @@ mod tests {
         config.command = Some("agent".into());
         config.command_args = vec!["--key".into(), "canary-0123456789".into()];
         config.network.enabled = false;
-        let c = Capture::start(d.path(), &config).unwrap().unwrap();
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+            .unwrap()
+            .unwrap();
         c.workload_started(&config, Some(1));
         let tap = c.console().unwrap();
         tap.push(0, b"token is canary-0123");
@@ -487,7 +541,9 @@ mod tests {
             .build();
         config.network.enabled = false;
         config.labels.insert("model".into(), "deepseek".into());
-        let c = Capture::start(d.path(), &config).unwrap().unwrap();
+        let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+            .unwrap()
+            .unwrap();
         c.finish(0);
         let dir = d.path().join("activity");
         let first = ActivityReader::open(&dir)
@@ -503,6 +559,68 @@ mod tests {
         assert_eq!(first.fields["labels"]["model"], "deepseek");
     }
 
+    fn policy(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("policy.yml");
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        p
+    }
+
+    #[test]
+    fn host_policy_refuses_opting_out() {
+        let d = tempfile::tempdir().unwrap();
+        let p = policy(d.path(), "enabled: true\n");
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.monitor = Some(runtime::config::MonitorConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        let e = Capture::start_with_policy(d.path(), &config, &p)
+            .err()
+            .unwrap();
+        assert!(
+            e.to_string().contains("requires activity monitoring"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn host_policy_adds_required_sources_and_host_patterns() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        // `fs` has no sensor yet, so a policy requiring it refuses the start.
+        let p = policy(d.path(), "require: [fs]\n");
+        assert!(Capture::start_with_policy(d.path(), &config, &p).is_err());
+        // Host patterns redact even what no secret seeding knew about.
+        let p = policy(d.path(), "redact_patterns: ['internal-[0-9]{6}']\n");
+        let c = Capture::start_with_policy(d.path(), &config, &p)
+            .unwrap()
+            .unwrap();
+        let tap = c.console().unwrap();
+        tap.push(0, b"host internal-424242 reached\n");
+        drop(tap);
+        c.finish(0);
+        let log = std::fs::read_to_string(d.path().join("activity/pty-console.log")).unwrap();
+        assert!(!log.contains("internal-424242"), "{log}");
+        let first = ActivityReader::open(&d.path().join("activity"))
+            .unwrap()
+            .iter_from(0)
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.fields["policy"], "host");
+    }
+
+    #[test]
+    fn a_broken_policy_is_an_error_not_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        let p = policy(d.path(), "enabeld: true\n");
+        let config = SandboxConfig::builder().name("t").image("i").build();
+        assert!(Capture::start_with_policy(d.path(), &config, &p).is_err());
+    }
+
     #[test]
     fn disabled_monitoring_writes_nothing() {
         let d = tempfile::tempdir().unwrap();
@@ -511,7 +629,11 @@ mod tests {
             enabled: false,
             ..Default::default()
         });
-        assert!(Capture::start(d.path(), &config).unwrap().is_none());
+        assert!(
+            Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml"))
+                .unwrap()
+                .is_none()
+        );
         assert!(!d.path().join("activity").exists());
     }
 
@@ -523,6 +645,8 @@ mod tests {
             require: vec![MonitorSource::Proc],
             ..Default::default()
         });
-        assert!(Capture::start(d.path(), &config).is_err());
+        assert!(
+            Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml")).is_err()
+        );
     }
 }
