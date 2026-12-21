@@ -126,10 +126,8 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
       return { primary: open, secondary: null, icons: [restart, stop] };
     case "pausing":
       return { primary: off(open), secondary: kill, icons: [off(restart), off(stop)], busy: why ?? undefined };
-    case "snapshotting": {
-      const held = blocked("open", row);
-      return { primary: { ...open, disabled: held }, secondary: null, icons: [restart, stop], busy: held ?? undefined };
-    }
+    case "snapshotting":
+      return { primary: { ...open, disabled: blocked("open", row) }, secondary: null, icons: [restart, stop] };
     case "resuming":
       return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: kill, icons: [off(stop)], busy: why ?? undefined };
     case "stopping":
