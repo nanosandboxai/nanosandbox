@@ -653,7 +653,7 @@ fn start_detector(
 fn kernel_sensor_available() -> bool {
     #[cfg(unix)]
     {
-        runtime::firmware::activity_audit_supported()
+        runtime::firmware::kernel_sensor_supported()
     }
     #[cfg(not(unix))]
     {

@@ -113,8 +113,8 @@ fn capabilities() -> Vec<Capability> {
         runtime::firmware::docker_netfilter_supported(),
     ));
     all.push(Capability::ActivityHost);
-    if runtime::firmware::activity_audit_supported() {
-        all.push(Capability::ActivityAudit);
+    if runtime::firmware::kernel_sensor_supported() {
+        all.push(Capability::KernelSensor);
     }
     // Without a VM driver (a Windows host without WHP support files) no
     // sandbox can be created or run, so only capabilities whose verbs the

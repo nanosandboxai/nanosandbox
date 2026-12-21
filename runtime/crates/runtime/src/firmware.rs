@@ -13,16 +13,18 @@ use std::path::{Path, PathBuf};
 /// netfilter overlay. Its content is the kernel version.
 pub const NETFILTER_MARKER: &str = "libkrunfw.docker-netfilter";
 
-/// Written next to a libkrunfw built with the activity-monitoring overlay
-/// (`runtime/scripts/ci/enable-activity-audit.py`: audit on, attack surface
-/// off), after `check-activity-audit-config.py --built` passed. Gates the
-/// guest kernel sensor (activity-monitoring design §6.7).
-pub const ACTIVITY_AUDIT_MARKER: &str = "libkrunfw.activity-audit";
+/// Written next to a libkrunfw built with the eBPF kernel-sensor overlay
+/// (`runtime/scripts/ci/enable-activity-ebpf.py`: BPF LSM, BTF, tracepoints
+/// on; audit and attack surface off), after `check-activity-ebpf-config.py
+/// --built` passed. Gates the guest kernel sensor (the `proc` layer; eBPF
+/// sensor design §4.5). The marker of the replaced audit overlay
+/// (`libkrunfw.activity-audit`) enables nothing.
+pub const EBPF_MARKER: &str = "libkrunfw.activity-ebpf";
 
 /// True for a libkrunfw library file (`libkrunfw.5.dylib`, `libkrunfw.so.5`,
-/// ...) but not for the marker, which shares the `libkrunfw.` prefix.
+/// ...) but not for the markers, which share the `libkrunfw.` prefix.
 fn is_firmware_file(name: &str) -> bool {
-    name.starts_with("libkrunfw") && name != NETFILTER_MARKER
+    name.starts_with("libkrunfw") && name != NETFILTER_MARKER && name != EBPF_MARKER
 }
 
 fn dir_has_firmware(dir: &Path) -> bool {
@@ -128,14 +130,14 @@ pub fn named_marker_in(dirs: &[PathBuf], marker: &str) -> bool {
         .is_some_and(|d| d.join(marker).is_file())
 }
 
-/// Whether the installed libkrunfw carries the activity-monitoring overlay.
-pub fn activity_audit_supported() -> bool {
-    activity_audit_supported_in(&search_dirs())
+/// Whether the installed libkrunfw carries the eBPF kernel-sensor overlay.
+pub fn kernel_sensor_supported() -> bool {
+    kernel_sensor_supported_in(&search_dirs())
 }
 
-/// [`activity_audit_supported`] over an explicit directory list.
-pub fn activity_audit_supported_in(dirs: &[PathBuf]) -> bool {
-    named_marker_in(dirs, ACTIVITY_AUDIT_MARKER)
+/// [`kernel_sensor_supported`] over an explicit directory list.
+pub fn kernel_sensor_supported_in(dirs: &[PathBuf]) -> bool {
+    named_marker_in(dirs, EBPF_MARKER)
 }
 
 /// Whether the installed libkrunfw was built with the Docker netfilter overlay.
@@ -307,16 +309,40 @@ mod tests {
     }
 
     #[test]
-    fn activity_audit_marker_is_separate_from_netfilter() {
+    fn ebpf_marker_detected() {
         let a = tempfile::tempdir().unwrap();
         touch(a.path(), "libkrunfw.so.5");
         touch(a.path(), NETFILTER_MARKER);
         let dirs = vec![a.path().to_path_buf()];
-        assert!(!activity_audit_supported_in(&dirs));
-        touch(a.path(), ACTIVITY_AUDIT_MARKER);
-        assert!(activity_audit_supported_in(&dirs));
+        assert!(!kernel_sensor_supported_in(&dirs));
+        touch(a.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
+        assert_eq!(EBPF_MARKER, "libkrunfw.activity-ebpf");
         // Reads the real search path; only must not panic.
-        let _ = activity_audit_supported();
+        let _ = kernel_sensor_supported();
+    }
+
+    #[test]
+    fn audit_marker_alone_is_not_supported() {
+        // The replaced audit overlay's marker enables nothing any more.
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        touch(a.path(), "libkrunfw.activity-audit");
+        assert!(!kernel_sensor_supported_in(&[a.path().to_path_buf()]));
+    }
+
+    #[test]
+    fn a_marker_alone_is_not_firmware() {
+        // A stale marker without the library must not make its directory
+        // the firmware directory.
+        let markers_only = tempfile::tempdir().unwrap();
+        touch(markers_only.path(), EBPF_MARKER);
+        let fw = tempfile::tempdir().unwrap();
+        touch(fw.path(), "libkrunfw.so.5");
+        let dirs = vec![markers_only.path().to_path_buf(), fw.path().to_path_buf()];
+        assert!(!kernel_sensor_supported_in(&dirs));
+        touch(fw.path(), EBPF_MARKER);
+        assert!(kernel_sensor_supported_in(&dirs));
     }
 
     #[test]

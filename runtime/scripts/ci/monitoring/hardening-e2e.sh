@@ -31,6 +31,11 @@ printf "devport=%s\n" "$([ -e /dev/port ] && echo present || echo absent)"
 printf "sysrq=%s\n" "$([ -e /proc/sysrq-trigger ] && echo present || echo absent)"
 printf "debugfs=%s\n" "$(grep -qw debugfs /proc/filesystems && echo present || echo absent)"
 printf "audit=%s\n" "$([ -e /proc/self/loginuid ] && echo present || echo absent)"
+printf "modules=%s\n" "$([ -e /proc/modules ] && echo present || echo absent)"
+printf "kprobes=%s\n" "$([ -e /sys/bus/event_source/devices/kprobe ] && echo present || echo absent)"
+printf "btf=%s\n" "$([ -e /sys/kernel/btf/vmlinux ] && echo present || echo absent)"
+[ -e /sys/kernel/security/lsm ] || mount -t securityfs securityfs /sys/kernel/security 2>/dev/null || true
+printf "lsm=%s\n" "$(cat /sys/kernel/security/lsm 2>/dev/null || echo missing)"
 printf "init_env_sysctl=%s\n" "$(tr "\0" "\n" < /proc/1/environ 2>/dev/null | grep -c "^sysctl\." || true)"
 ' > /tmp/harden.txt
 cat /tmp/harden.txt
@@ -60,10 +65,12 @@ for k, want in [("kernel/unprivileged_bpf_disabled", {"1", "2"}),
                 ("kernel/io_uring_disabled", {"2"})]:
     need(vals.get(k) in want, f"{k} = {vals.get(k)} (want {'/'.join(sorted(want))})")
 need(vals.get("env_sysctl") == "0", "no sysctl.* variable in the workload environment")
-# Kernel overlay (enable-activity-audit.py), applied to this CI kernel.
-for k in ["kcore", "devmem", "devport", "sysrq", "debugfs"]:
+# Kernel overlay (enable-activity-ebpf.py), applied to this CI kernel.
+for k in ["kcore", "devmem", "devport", "sysrq", "debugfs", "modules", "kprobes"]:
     need(vals.get(k) == "absent", f"{k} is compiled out ({vals.get(k)})")
-need(vals.get("audit") == "present", "audit subsystem is built in")
+need(vals.get("audit") == "absent", "audit subsystem is compiled out (eBPF replaces it)")
+need(vals.get("btf") == "present", "kernel BTF is exposed (/sys/kernel/btf/vmlinux)")
+need("bpf" in vals.get("lsm", "").split(","), f"BPF LSM is active ({vals.get('lsm')})")
 need(vals.get("init_env_sysctl") == "0", "no sysctl.* variable in init's environment")
 need("node-ok" in open("/tmp/harden-node.txt").read(), "Node.js workload works with io_uring disabled")
 sys.exit(1 if fail else 0)

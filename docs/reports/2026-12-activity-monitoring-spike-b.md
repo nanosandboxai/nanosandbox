@@ -1,5 +1,10 @@
 # Spike B — Linux audit in the libkrunfw guest kernel (2026-12-21)
 
+> **Superseded by eBPF** (`docs/plans/2026-12-21-ebpf-kernel-sensor-design.md`):
+> the audit overlay measured here is removed; the firmware now carries the eBPF
+> sensor overlay (`enable-activity-ebpf.py`, marker `libkrunfw.activity-ebpf`).
+> Kept as history.
+
 Run on a GitHub-hosted `ubuntu-latest` runner (x86_64, KVM) by
 `.github/workflows/monitoring-linux.yml`, step "Spike B"
 (`runtime/scripts/ci/monitoring/spike-b-{audit,probe}.sh`), run 50797483228.

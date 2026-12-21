@@ -468,7 +468,7 @@ sandboxes:
       data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
       network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
       socket: /var/run/docker.sock  # must be under /run or /var/run
-    monitor:           # activity monitoring: console, exec channel, network (Unix), processes (firmware with the audit overlay)
+    monitor:           # activity monitoring: console, exec channel, network (Unix), processes (firmware with the eBPF sensor overlay, marker libkrunfw.activity-ebpf)
       enabled: true       # activity monitoring, master switch (default on)
       layers:             # which layers run; every layer defaults to on
         net: true

@@ -366,6 +366,13 @@ re-verify on Linux/KVM).
 
 ### 6.7 S5 — guest kernel sensor
 
+> **Superseded** by `2026-12-21-ebpf-kernel-sensor-design.md` §4.5: the audit
+> overlay, `check-activity-audit-config.py`, the `libkrunfw.activity-audit`
+> marker, `activity_audit_supported()` and the `activity_audit` capability are
+> replaced by `enable-activity-ebpf.py`, `check-activity-ebpf-config.py`, the
+> `libkrunfw.activity-ebpf` marker, `runtime::firmware::kernel_sensor_supported()`
+> and the `kernel_sensor` capability. The audit text below is kept as history.
+
 **Mechanism: the Linux audit subsystem**, compiled into our kernel. It needs no
 kprobes/BTF, has a stable record format, and supports an *immutable* mode in
 which rules cannot be changed until reboot — even by root.

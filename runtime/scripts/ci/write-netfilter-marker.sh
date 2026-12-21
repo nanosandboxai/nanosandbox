@@ -7,8 +7,9 @@
 # firmware.rs, NETFILTER_MARKER). Its content is the kernel version, taken from
 # the built `.config` header so it always matches what was actually compiled.
 #
-# Also writes the activity-audit marker (firmware.rs ACTIVITY_AUDIT_MARKER),
-# after check-activity-audit-config.py --built has passed: same content.
+# Also writes the eBPF kernel-sensor marker `libkrunfw.activity-ebpf`
+# (firmware.rs EBPF_MARKER), after check-activity-ebpf-config.py --built has
+# passed: same content.
 #
 # Usage: write-netfilter-marker.sh <built-kernel-.config> <marker-path>
 set -euo pipefail

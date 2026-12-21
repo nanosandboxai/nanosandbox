@@ -175,13 +175,15 @@ download_and_install() {
     # networking). Optional: older bundles lack it and bridge mode is then
     # reported as unsupported, so a stale marker from a previous install must
     # go with the firmware it described.
-    rm -f "$LIB_DIR/libkrunfw.docker-netfilter" "$LIB_DIR/libkrunfw.activity-audit"
+    # The audit overlay's marker (libkrunfw.activity-audit) is replaced by
+    # libkrunfw.activity-ebpf and enables nothing: removed, never installed.
+    rm -f "$LIB_DIR/libkrunfw.docker-netfilter" "$LIB_DIR/libkrunfw.activity-ebpf" "$LIB_DIR/libkrunfw.activity-audit"
     if [ -f "$tmpdir/lib/libkrunfw.docker-netfilter" ]; then
         cp "$tmpdir/lib/libkrunfw.docker-netfilter" "$LIB_DIR/"
     fi
-    # Same for the activity-monitoring audit overlay (kernel sensor).
-    if [ -f "$tmpdir/lib/libkrunfw.activity-audit" ]; then
-        cp "$tmpdir/lib/libkrunfw.activity-audit" "$LIB_DIR/"
+    # Same for the eBPF kernel-sensor overlay (the `proc` monitoring layer).
+    if [ -f "$tmpdir/lib/libkrunfw.activity-ebpf" ]; then
+        cp "$tmpdir/lib/libkrunfw.activity-ebpf" "$LIB_DIR/"
     fi
     success "Installed to ${LIB_DIR}/"
 

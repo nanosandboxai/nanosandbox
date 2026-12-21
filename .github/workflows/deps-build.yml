@@ -43,10 +43,10 @@ jobs:
             kernel-x86_64.c
             kernel-aarch64.c
             kernel-x86_64.docker-netfilter
-            kernel-x86_64.activity-audit
+            kernel-x86_64.activity-ebpf
             kernel-aarch64.docker-netfilter
-            kernel-aarch64.activity-audit
-          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py') }}
+            kernel-aarch64.activity-ebpf
+          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh', 'runtime/scripts/ci/enable-activity-ebpf.py', 'runtime/scripts/ci/check-activity-ebpf-config.py') }}
 
       - name: Install kernel build dependencies
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -56,22 +56,22 @@ jobs:
             build-essential curl ca-certificates git \
             python3 python3-pyelftools \
             bc flex bison libelf-dev cpio libssl-dev xz-utils \
-            gcc-aarch64-linux-gnu
+            dwarves gcc-aarch64-linux-gnu
 
       - name: Build x86_64 kernel bundle
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           cd runtime/deps/libkrunfw
           python3 ../../scripts/ci/enable-docker-netfilter.py --all
-          python3 ../../scripts/ci/enable-activity-audit.py --all
+          python3 ../../scripts/ci/enable-activity-ebpf.py --all
           python3 ../../scripts/ci/check-docker-netfilter-config.py --configs "$PWD"
-          python3 ../../scripts/ci/check-activity-audit-config.py --configs "$PWD"
+          python3 ../../scripts/ci/check-activity-ebpf-config.py --configs "$PWD"
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
-          python3 ../../scripts/ci/check-activity-audit-config.py --built linux-6.12.76/.config
+          python3 ../../scripts/ci/check-activity-ebpf-config.py --built linux-6.12.76/.config
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.docker-netfilter
-          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.activity-audit
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.activity-ebpf
           cp kernel.c ../../../kernel-x86_64.c
           echo "=== x86_64 kernel.c ==="
           ls -lh ../../../kernel-x86_64.c
@@ -82,15 +82,15 @@ jobs:
           cd runtime/deps/libkrunfw
           make clean
           python3 ../../scripts/ci/enable-docker-netfilter.py --all
-          python3 ../../scripts/ci/enable-activity-audit.py --all
+          python3 ../../scripts/ci/enable-activity-ebpf.py --all
           python3 ../../scripts/ci/check-docker-netfilter-config.py --configs "$PWD"
-          python3 ../../scripts/ci/check-activity-audit-config.py --configs "$PWD"
+          python3 ../../scripts/ci/check-activity-ebpf-config.py --configs "$PWD"
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
-          python3 ../../scripts/ci/check-activity-audit-config.py --built linux-6.12.76/.config
+          python3 ../../scripts/ci/check-activity-ebpf-config.py --built linux-6.12.76/.config
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.docker-netfilter
-          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.activity-audit
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.activity-ebpf
           cp kernel.c ../../../kernel-aarch64.c
           echo "=== aarch64 kernel.c ==="
           ls -lh ../../../kernel-aarch64.c
@@ -102,7 +102,7 @@ jobs:
           else
             echo "Kernel cache MISS — built from source"
           fi
-          ls -lh kernel-x86_64.c kernel-aarch64.c kernel-x86_64.docker-netfilter kernel-aarch64.docker-netfilter kernel-x86_64.activity-audit kernel-aarch64.activity-audit
+          ls -lh kernel-x86_64.c kernel-aarch64.c kernel-x86_64.docker-netfilter kernel-aarch64.docker-netfilter kernel-x86_64.activity-ebpf kernel-aarch64.activity-ebpf
 
       - name: Upload kernel bundles
         uses: actions/upload-artifact@v7
@@ -112,9 +112,9 @@ jobs:
             kernel-x86_64.c
             kernel-aarch64.c
             kernel-x86_64.docker-netfilter
-            kernel-x86_64.activity-audit
+            kernel-x86_64.activity-ebpf
             kernel-aarch64.docker-netfilter
-            kernel-aarch64.activity-audit
+            kernel-aarch64.activity-ebpf
           retention-days: 7
 
   # ─── Job 2: Multi-distro Linux builds ───
@@ -302,7 +302,7 @@ jobs:
           sudo mkdir -p /usr/local/lib
           sudo cp runtime/deps/libkrunfw/libkrunfw*.dylib /usr/local/lib/
           sudo cp kernel-aarch64.docker-netfilter /usr/local/lib/libkrunfw.docker-netfilter
-          sudo cp kernel-aarch64.activity-audit /usr/local/lib/libkrunfw.activity-audit
+          sudo cp kernel-aarch64.activity-ebpf /usr/local/lib/libkrunfw.activity-ebpf
           ls -la /usr/local/lib/libkrunfw*
 
       - name: Cache cargo

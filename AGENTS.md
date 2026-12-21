@@ -368,15 +368,25 @@ config overlay instead of a fork:
   `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
   bridge create-time check, and the guest pre-check on it. Keep the marker name
   in sync across the script, workflows, installer and `firmware.rs`.
-- The activity-monitoring overlay works the same way:
-  `runtime/scripts/ci/enable-activity-audit.py` (audit on; `DEVMEM`, `DEVPORT`,
-  `PROC_KCORE`, `MAGIC_SYSRQ`, `DEBUG_FS` off; aarch64 `COMPAT` off),
-  `check-activity-audit-config.py` (`--configs` / `--built`), and the
-  `libkrunfw.activity-audit` marker (written by `write-netfilter-marker.sh`
-  after `--built` passes). It runs next to the netfilter overlay in
-  `build-all.sh` and the kernel-bundle steps of both workflows. The installers
-  and the runtime bundle ship the marker, and `runtime::firmware::activity_audit_supported()`
-  gates the kernel sensor on it.
+- The activity-monitoring (eBPF kernel sensor) overlay works the same way:
+  `runtime/scripts/ci/enable-activity-ebpf.py` (on: `SECURITY`, `BPF_LSM` with
+  `bpf` appended to `CONFIG_LSM`, `BPF_JIT` + `BPF_JIT_ALWAYS_ON`, uprobe/BPF
+  events, tracepoints, ftrace with direct calls (arm64 via call ops), DWARF
+  `DEBUG_INFO` + `DEBUG_INFO_BTF`; off: `AUDIT`, `AUDITSYSCALL`; kept off:
+  `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`, `MAGIC_SYSRQ`,
+  `DEBUG_FS`, `KPROBES`, aarch64 `COMPAT`), `check-activity-ebpf-config.py`
+  (`--configs` / `--built`; `--built` catches an option `olddefconfig` dropped
+  for a missing dependency), its tests `test_activity_ebpf.py`
+  (`python3 -m unittest discover -s runtime/scripts/ci -p 'test_activity_ebpf.py'`),
+  and the `libkrunfw.activity-ebpf` marker (written by `write-netfilter-marker.sh`
+  after `--built` passes). BTF needs `pahole` (the `dwarves` package) in every
+  kernel build: the `install-deps-*.sh` scripts, both workflows and the macOS
+  builder install it. It runs next to the netfilter overlay in `build-all.sh`
+  and the kernel-bundle steps of both workflows. The installers and the runtime
+  bundle ship the marker, and `runtime::firmware::kernel_sensor_supported()`
+  gates the `kernel_sensor` capability and the `proc` layer on it. It replaced
+  the audit overlay; the old `libkrunfw.activity-audit` marker enables nothing
+  and the installers remove it.
 - The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
   script change invalidates cached kernels.
 - Windows: `libkrunfw.dll` is built in `nanosanbox-win` (`deps/libkrunfw/build-dll.sh`)
@@ -473,8 +483,8 @@ provisioner to download, verify, and install it. Rules:
    attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
    `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
-   netfilter overlay), `libs/libkrunfw.activity-audit` (when it carries the
-   activity-monitoring audit overlay), `guest-bin/exec-agent`, and
+   netfilter overlay), `libs/libkrunfw.activity-ebpf` (when it carries the
+   eBPF kernel-sensor overlay), `guest-bin/exec-agent`, and
    `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the

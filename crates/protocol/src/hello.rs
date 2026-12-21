@@ -57,10 +57,11 @@ pub enum Capability {
     /// block (including `monitor.require`, refusing a sandbox whose required
     /// sources are unavailable) and the host policy floor. Protocol 1.1.0.
     ActivityHost,
-    /// Guest kernel sensor: the installed firmware carries the audit overlay
-    /// (`libkrunfw.activity-audit`), so monitored sandboxes record `proc.*`
-    /// events from the in-guest audit relay. Protocol 1.1.0.
-    ActivityAudit,
+    /// Guest kernel sensor: the installed firmware carries the eBPF sensor
+    /// overlay (`libkrunfw.activity-ebpf`), so monitored sandboxes can run
+    /// the `proc` layer (`proc.*` events from the in-guest eBPF sensor).
+    /// Replaces `activity_audit`. Protocol 1.1.0.
+    KernelSensor,
     /// A capability this protocol version does not know (sent by a newer
     /// helper). Deserialization maps any unrecognized string here so older
     /// clients still complete the handshake. Never advertised, not in
@@ -93,7 +94,7 @@ impl Capability {
             Capability::Docker,
             Capability::DockerBridge,
             Capability::ActivityHost,
-            Capability::ActivityAudit,
+            Capability::KernelSensor,
         ]
     }
 
@@ -119,7 +120,7 @@ impl Capability {
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
             Capability::ActivityHost => "activity_host",
-            Capability::ActivityAudit => "activity_audit",
+            Capability::KernelSensor => "kernel_sensor",
             Capability::Unknown => "unknown",
         }
     }
@@ -197,7 +198,7 @@ impl HelloResponse {
 /// The capabilities a helper advertises for a `negotiated` protocol version.
 ///
 /// Below 1.1.0 ([`PROTOCOL_VERSION_MAX`]) the `docker`, `docker_bridge` and
-/// `activity_host` / `activity_audit` values are dropped: a 1.0.0 consumer parses `Capability`
+/// `activity_host` / `kernel_sensor` values are dropped: a 1.0.0 consumer parses `Capability`
 /// strictly and would fail the handshake on them. `Unknown` is never advertised.
 pub fn capabilities_for(negotiated: &str, caps: Vec<Capability>) -> Vec<Capability> {
     let docker_ok = cmp_version(negotiated, PROTOCOL_VERSION_MAX) != std::cmp::Ordering::Less;
@@ -206,7 +207,7 @@ pub fn capabilities_for(negotiated: &str, caps: Vec<Capability>) -> Vec<Capabili
             Capability::Docker
             | Capability::DockerBridge
             | Capability::ActivityHost
-            | Capability::ActivityAudit => docker_ok,
+            | Capability::KernelSensor => docker_ok,
             Capability::Unknown => false,
             _ => true,
         })
@@ -356,18 +357,26 @@ mod tests {
     }
 
     #[test]
-    fn activity_audit_is_1_1_only_and_round_trips() {
-        let caps = vec![Capability::Lifecycle, Capability::ActivityAudit];
+    fn kernel_sensor_capability_only_on_1_1_0() {
+        let caps = vec![Capability::Lifecycle, Capability::KernelSensor];
         assert_eq!(
             capabilities_for("1.0.0", caps.clone()),
             vec![Capability::Lifecycle]
         );
         assert_eq!(capabilities_for("1.1.0", caps.clone()), caps);
+        let json = serde_json::to_string(&Capability::KernelSensor).unwrap();
+        assert_eq!(json, "\"kernel_sensor\"");
+        assert_eq!(Capability::KernelSensor.as_str(), "kernel_sensor");
         assert_eq!(
-            serde_json::to_string(&Capability::ActivityAudit).unwrap(),
-            "\"activity_audit\""
+            serde_json::from_str::<Capability>(&json).unwrap(),
+            Capability::KernelSensor
         );
-        assert!(Capability::all().contains(&Capability::ActivityAudit));
+        assert!(Capability::all().contains(&Capability::KernelSensor));
+        // The replaced audit capability is no longer known.
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"activity_audit\"").unwrap(),
+            Capability::Unknown
+        );
     }
 
     #[test]

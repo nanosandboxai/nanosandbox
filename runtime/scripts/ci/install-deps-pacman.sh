@@ -11,6 +11,7 @@ pacman -Sy --noconfirm \
     python-pyelftools \
     bc \
     flex \
+    pahole \
     bison \
     pkg-config \
     openssl \
