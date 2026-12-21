@@ -439,6 +439,10 @@ Every source reports health into the log:
 - **Pause awareness:** heartbeat and gap timers stop while the VM is paused
   (`SIGSTOP`) and are re-based after the host wakes from sleep, so a paused
   sandbox or a closed laptop lid does not raise `sensor.gap`.
+  The tracker is `nanosb_monitor::Health` (monotonic clock, explicit
+  `pause`/`resume`, gap open/closed transitions, frame-sequence jumps).
+  No host source sends heartbeats yet; it is wired when the guest audit relay
+  (plan 5) lands.
 
 ## 7. Event log
 
