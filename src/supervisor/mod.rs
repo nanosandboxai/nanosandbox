@@ -344,6 +344,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let console_tap = capture.as_ref().and_then(|c| c.console());
+    // Redacts every persisted copy of workload output, monitored or not.
+    let log_redactor = match &capture {
+        Some(c) => c.redactor(),
+        None => activity::seeded_redactor(&config),
+    };
 
     let config_disk_quota_mb = (config.disk_quota_mb > 0).then_some(config.disk_quota_mb);
 
@@ -454,6 +459,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             subscribers.clone(),
             nanosb_protocol::LogSource::Stdout,
             console_tap.clone(),
+            log_redactor.clone(),
         ),
         spawn_output_reader(
             booted.stderr_read,
@@ -465,6 +471,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             subscribers.clone(),
             nanosb_protocol::LogSource::Stderr,
             console_tap.clone(),
+            log_redactor.clone(),
         ),
     ];
 
@@ -558,6 +565,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stdout,
                             console_tap.clone(),
+                            log_redactor.clone(),
                         ),
                         spawn_output_reader(
                             booted.stderr_read,
@@ -569,6 +577,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             subscribers.clone(),
                             nanosb_protocol::LogSource::Stderr,
                             console_tap.clone(),
+                            log_redactor.clone(),
                         ),
                     ];
                     let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
@@ -1203,8 +1212,13 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     subscribers: Subscribers,
     source: nanosb_protocol::LogSource,
     activity: Option<activity::ConsoleTap>,
+    log_redactor: Arc<nanosb_monitor::Redactor>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
+        // Every persisted copy of workload output is redacted (design §8.9).
+        // The live attach stream and the in-memory scrollback stay raw: they
+        // only go to the sandbox owner and never touch disk.
+        let mut redact = log_redactor.stream();
         let source_name = log_source_str(source);
         let mut source_file = std::fs::OpenOptions::new()
             .create(true)
@@ -1241,13 +1255,15 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         sb.push(data);
                     }
 
+                    let safe = redact.push(data).into_inner();
                     if let Some(f) = source_file.as_mut() {
-                        let _ = f.write_all(data);
+                        let _ = f.write_all(&safe);
                         let _ = f.flush();
                     }
 
                     let text = carry.decode(data);
-                    pending.push_str(&text);
+                    let safe_text = String::from_utf8_lossy(&safe);
+                    pending.push_str(&safe_text);
                     while let Some(idx) = pending.find('\n') {
                         let line: String = pending.drain(..=idx).collect();
                         let line = line.trim_end_matches(['\n', '\r']);
@@ -1287,7 +1303,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                                 drop(size);
                                 drop(lf);
                                 if let Ok(mut lf2) = log_file.lock() {
-                                    let _ = lf2.write_all(data);
+                                    let _ = lf2.write_all(&safe);
                                     let _ = lf2.flush();
                                 }
                             }
@@ -1299,6 +1315,36 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
+        }
+
+        // The stream ended: release what the redactor still holds.
+        let tail = redact.finish().into_inner();
+        if !tail.is_empty() {
+            if let Some(f) = source_file.as_mut() {
+                let _ = f.write_all(&tail);
+                let _ = f.flush();
+            }
+            if let Ok(mut lf) = log_file.lock() {
+                let _ = lf.write_all(&tail);
+                let _ = lf.flush();
+            }
+            pending.push_str(&String::from_utf8_lossy(&tail));
+        }
+        let mut lines: Vec<String> = pending.split('\n').map(str::to_owned).collect();
+        if lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        if let Some(j) = jsonl_file.as_mut() {
+            for line in lines {
+                let rec = serde_json::json!({
+                    "cursor": line_cursor,
+                    "source": source_name,
+                    "data": line.trim_end_matches(['\n', '\r']),
+                });
+                let _ = writeln!(j, "{}", rec);
+                line_cursor += 1;
+            }
+            let _ = j.flush();
         }
     })
 }
@@ -1943,6 +1989,62 @@ exit 0
             deadline_for(300).is_some(),
             "explicit timeouts must still produce a deadline"
         );
+    }
+
+    /// Yields one chunk per read, so a secret can straddle two reads.
+    struct ChunkReader(std::collections::VecDeque<Vec<u8>>);
+    impl Read for ChunkReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                Some(c) => {
+                    buf[..c.len()].copy_from_slice(&c);
+                    Ok(c.len())
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn persisted_raw_logs_are_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().to_path_buf();
+        let console = std::fs::File::create(logs.join("console.log")).unwrap();
+        let redactor = Arc::new(nanosb_monitor::Redactor::with_random_key());
+        redactor.add_env("API_TOKEN", "SuperSecretValue123456");
+        let reader = ChunkReader(
+            [
+                b"token=SuperSecret".to_vec(),
+                b"Value123456 done\nnext line\npartial".to_vec(),
+            ]
+            .into(),
+        );
+        spawn_output_reader(
+            reader,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(Mutex::new(ScrollbackRing::new(4096))),
+            Arc::new(Mutex::new(console)),
+            Arc::new(Mutex::new(0)),
+            logs.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            nanosb_protocol::LogSource::Stdout,
+            None,
+            redactor,
+        )
+        .join()
+        .unwrap();
+        for f in ["console.log", "stdout.log", "console.jsonl"] {
+            let body = std::fs::read_to_string(logs.join(f)).unwrap();
+            assert!(!body.contains("SuperSecret"), "{f} leaked: {body}");
+            assert!(body.contains("[REDACTED:"), "{f}: {body}");
+            assert!(
+                body.contains("next line") && body.contains("partial"),
+                "{f}: {body}"
+            );
+        }
+        // jsonl keeps one record per line, including the final partial line.
+        let jsonl = std::fs::read_to_string(logs.join("console.jsonl")).unwrap();
+        assert_eq!(jsonl.lines().count(), 3, "{jsonl}");
     }
 
     #[test]

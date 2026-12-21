@@ -172,6 +172,11 @@ impl Capture {
         Ok(Some(capture))
     }
 
+    /// The redactor seeded for this sandbox; shared with the raw-log writers.
+    pub fn redactor(&self) -> Arc<Redactor> {
+        self.handle.redactor().clone()
+    }
+
     pub fn console(&self) -> Option<ConsoleTap> {
         self.console.as_ref().map(|(tap, _)| tap.clone())
     }
@@ -231,6 +236,16 @@ fn resolvers(config: &SandboxConfig) -> Vec<Ipv4Addr> {
     }
     let dns = config.network.dns.iter();
     dns.filter_map(|d| d.to_string().parse().ok()).collect()
+}
+
+/// A redactor knowing this sandbox's secrets, for when monitoring is off: the
+/// raw logs are redacted either way (design §8.9).
+pub fn seeded_redactor(config: &SandboxConfig) -> Arc<Redactor> {
+    let r = Arc::new(Redactor::with_random_key());
+    for (name, value) in &config.env {
+        r.add_env(name, value);
+    }
+    r
 }
 
 fn started(handle: &RecorderHandle, source: &str) {

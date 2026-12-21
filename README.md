@@ -317,6 +317,10 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 > sample log with
 > `cargo run -p nanosb-monitor-export --example sample_log -- <dir>`.
 
+Workload output persisted under a sandbox's `logs/` (`console.log`,
+`console.jsonl`, `stdout.log`, `stderr.log`) is redacted with the same
+redactor, so `nanosb logs` shows `[REDACTED:…]` in place of known secrets.
+
 `nanosb monitor` uploads the redacted activity log to AWS S3 (and S3-compatible
 stores), Google Cloud Storage or Azure Blob Storage. The destination is set on
 the host in `~/.nanosandbox/monitor/export.yml` (`chmod 600`); a `sandbox.yml`

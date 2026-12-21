@@ -617,6 +617,15 @@ All of them pass through the same redactor (known-secret and known-format
 layers) from plan 2 on — the earlier decision O2 named only `console.log`.
 The host tracing log must never receive raw events or exec arguments.
 
+> **Status (2026-12-21):** implemented. The supervisor's output readers pass
+> every chunk through a `StreamRedactor` seeded with the sandbox's secrets
+> before writing `console.log`, `console.jsonl` and `{stdout,stderr}.log`,
+> whether or not activity monitoring is enabled. The redactor holds back at
+> least 256 bytes until more output arrives or the stream ends, so a follower
+> of `console.log` sees the tail at exit. The live attach stream and the
+> in-memory scrollback stay raw: they reach only the sandbox owner and never
+> touch disk.
+
 ## 9. Detection
 
 > **Status (2026-12-21):** the single-event **signature** rules and the
