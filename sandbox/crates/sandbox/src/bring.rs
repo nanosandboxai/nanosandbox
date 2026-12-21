@@ -132,6 +132,42 @@ pub(crate) fn bring<'r>(
     Ok(incoming)
 }
 
+/// Those of `files` that are pointers of Git LFS.
+fn pointers_in(odb: &git2::Odb<'_>, files: Vec<NewFile>) -> Result<Pointers, git2::Error> {
+    let mut out = Vec::new();
+    for file in files {
+        if file.size < POINTER_MAX {
+            let object = odb.read(file.id)?;
+            out.extend(Pointer::parse(object.data()).map(|p| (p, file.path)));
+        }
+    }
+    Ok(out)
+}
+
+/// The paths of the files in Git LFS that the commits up to `branch` of `repo`
+/// have and those up to `base` have not, also those of a commit in between that
+/// are gone later: a push has to send the content of all of them.
+pub(crate) fn lfs_files(
+    repo: &Repository,
+    branch: &str,
+    base: &str,
+) -> Result<Vec<String>, String> {
+    let commit = |name: &str| {
+        repo.revparse_single(name)
+            .and_then(|o| o.peel_to_commit())
+            .map(|c| c.id())
+            .map_err(|e| format!("{name} could not be read: {e}"))
+    };
+    let found = whole_but(repo, &[commit(branch)?], &[commit(base)?])?;
+    let read = |e: git2::Error| format!("the files of {branch} could not be read: {e}");
+    let odb = repo.odb().map_err(read)?;
+    let pointers = pointers_in(&odb, found.files).map_err(read)?;
+    let mut paths: Vec<String> = pointers.into_iter().map(|p| p.1).collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Put the contents that the new commits point to (Git LFS) into the user's
 /// `store`, but those it has. All of them or none; returns the new ones.
 fn take_lfs(store: &Store, clone: &CloneGit, pointers: &Pointers) -> Result<Vec<Pointer>, String> {
@@ -261,7 +297,7 @@ impl Side {
         let own = own.odb().map_err(failed)?;
         let repo = self.open(Some(clone))?;
         let found = whole(&repo, ids)?;
-        let sizes = found.files.iter().map(|f| f.1 as u64);
+        let sizes = found.files.iter().map(|f| f.size as u64);
         let total = sizes.fold(0, u64::saturating_add);
         if total > up_to(TOTAL_MAX) {
             return Err(over_a_limit(format!(
@@ -274,7 +310,7 @@ impl Side {
         for id in &found.others {
             pack.insert_object(*id, None).map_err(failed)?;
         }
-        for (id, size, name) in &found.files {
+        for NewFile { id, size, path, .. } in &found.files {
             if *size >= big_blob::BIG {
                 in_time()?;
                 // (The clone's view has only what the user has not.)
@@ -285,7 +321,7 @@ impl Side {
                     continue;
                 }
             }
-            pack.insert_object(*id, Some(name)).map_err(failed)?;
+            pack.insert_object(*id, Some(path)).map_err(failed)?;
         }
         in_time()?;
         if pack.object_count() > 0 {
@@ -294,14 +330,8 @@ impl Side {
         }
         let odb = repo.odb().map_err(failed)?;
         let mut objects = found.others;
-        let mut pointers = Vec::new();
-        for (id, size, name) in found.files {
-            objects.push(id);
-            if size < POINTER_MAX {
-                let object = odb.read(id).map_err(failed)?;
-                pointers.extend(Pointer::parse(object.data()).map(|p| (p, name)));
-            }
-        }
+        objects.extend(found.files.iter().map(|f| f.id));
+        let pointers = pointers_in(&odb, found.files).map_err(failed)?;
         Ok((objects, pointers))
     }
 
@@ -439,14 +469,33 @@ fn sweep(source: &Repository) {
 struct Found {
     /// Tags, commits, folders.
     others: Vec<Oid>,
-    /// With their sizes and names.
-    files: Vec<(Oid, usize, String)>,
+    files: Vec<NewFile>,
+}
+
+#[derive(Debug)]
+struct NewFile {
+    id: Oid,
+    size: usize,
+    /// Where one of the commits has it.
+    path: String,
 }
 
 /// Whether everything the commits `ids` reach is in `source` itself, and is
 /// what git makes. What the user's own refs reach is theirs, and is not looked
 /// at. Returns the rest.
 fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
+    let missing = |e: git2::Error| format!("its history is not complete: {e}");
+    let mut theirs = Vec::new();
+    for r in source.references().map_err(missing)?.flatten() {
+        if !r.name_bytes().starts_with(INCOMING.as_bytes()) {
+            theirs.extend(r.peel_to_commit().ok().map(|c| c.id()));
+        }
+    }
+    whole_but(source, ids, &theirs)
+}
+
+/// [`whole`], where the commits `theirs` are the user's.
+fn whole_but(source: &Repository, ids: &[Oid], theirs: &[Oid]) -> Result<Found, String> {
     let missing = |e: git2::Error| format!("its history is not complete: {e}");
     let mut walk = source.revwalk().map_err(missing)?;
     let mut others = Vec::new();
@@ -459,12 +508,8 @@ fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
         let commit = object.peel_to_commit().map_err(missing)?;
         walk.push(commit.id()).map_err(missing)?;
     }
-    for r in source.references().map_err(missing)?.flatten() {
-        if !r.name_bytes().starts_with(INCOMING.as_bytes()) {
-            if let Ok(c) = r.peel_to_commit() {
-                walk.hide(c.id()).map_err(missing)?;
-            }
-        }
+    for id in theirs {
+        walk.hide(*id).map_err(missing)?;
     }
     let odb = source.odb().map_err(missing)?;
     let mut trees = Trees {
@@ -487,11 +532,11 @@ fn whole(source: &Repository, ids: &[Oid]) -> Result<Found, String> {
         trees.check(commit.tree_id(), before)?;
         others.push(commit.id());
     }
-    others.extend(trees.seen);
-    let files = trees.files.into_iter();
+    let folders: HashSet<Oid> = trees.seen.iter().map(|s| s.0).collect();
+    others.extend(folders);
     Ok(Found {
         others,
-        files: files.map(|(id, (size, name))| (id, size, name)).collect(),
+        files: trees.files.into_values().collect(),
     })
 }
 
@@ -551,17 +596,19 @@ fn git_reads(source: &Repository, ids: &[Oid]) -> Result<(), String> {
 
 struct Trees<'r> {
     odb: git2::Odb<'r>,
-    seen: HashSet<Oid>,
-    /// Size and name.
-    files: HashMap<Oid, (usize, String)>,
+    /// Folders, each with the one it was compared with: against another one,
+    /// other things in it are new (a revert has the same folder again).
+    seen: HashSet<(Oid, Option<Oid>)>,
+    files: HashMap<Oid, NewFile>,
 }
 
 impl Trees<'_> {
+    /// Look at the folder `new`, but for what `old` has too.
     fn check(&mut self, new: Oid, old: Option<Oid>) -> Result<(), String> {
         let missing = |e: git2::Error| format!("its history is not complete: a file: {e}");
-        let mut todo = vec![(new, old)];
-        while let Some((new, old)) = todo.pop() {
-            if Some(new) == old || !self.seen.insert(new) {
+        let mut todo = vec![(String::new(), new, old)];
+        while let Some((at, new, old)) = todo.pop() {
+            if Some(new) == old || !self.seen.insert((new, old)) {
                 continue;
             }
             let was: HashMap<Vec<u8>, (Vec<u8>, Oid)> = match old {
@@ -585,9 +632,10 @@ impl Trees<'_> {
                 match &*mode {
                     // A folder.
                     TREE => {
+                        let at = format!("{at}{}/", String::from_utf8_lossy(&name));
                         // (Some old programs wrote `040000`.)
                         let old = before.filter(|b| b.0.ends_with(TREE)).map(|b| b.1);
-                        todo.push((id, old));
+                        todo.push((at, id, old));
                     }
                     // A submodule's commit: it is in no repository but its own.
                     GITLINK => {}
@@ -599,8 +647,9 @@ impl Trees<'_> {
                         if kind != ObjectType::Blob {
                             return Err(odd_entry(&name));
                         }
-                        let name = String::from_utf8_lossy(&name).into_owned();
-                        self.files.insert(id, (size, name));
+                        let path = format!("{at}{}", String::from_utf8_lossy(&name));
+                        let new = NewFile { id, size, path };
+                        self.files.insert(id, new);
                     }
                     _ => return Err(odd_entry(&name)),
                 }
@@ -724,6 +773,51 @@ mod tests {
                 assert!(why.contains("git says"), "{mode}: {why}");
             }
         }
+    }
+
+    /// A folder that comes again, as after a revert: what it had new the first
+    /// time is found all the same.
+    #[test]
+    fn a_folder_that_comes_again_hides_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = Repository::init(tmp.path()).unwrap();
+        let odb = repo.odb().unwrap();
+        let blob = |text: &str| odb.write(ObjectType::Blob, text.as_bytes()).unwrap();
+        let tree = |entries: &[(&str, Oid)]| {
+            let mut bytes = Vec::new();
+            for (name, id) in entries {
+                bytes.extend(format!("100644 {name}\0").into_bytes());
+                bytes.extend(id.as_bytes());
+            }
+            odb.write(ObjectType::Tree, &bytes).unwrap()
+        };
+        let commit = |tree: Oid, parent: Option<Oid>, n: u32| {
+            let who = format!("t <t@t> {n} +0000");
+            let parent = parent.map_or(String::new(), |p| format!("parent {p}\n"));
+            let raw = format!("tree {tree}\n{parent}author {who}\ncommitter {who}\n\nm");
+            odb.write(ObjectType::Commit, raw.as_bytes()).unwrap()
+        };
+        let (old, f, g) = (blob("old"), blob("f"), blob("g"));
+        let first = commit(tree(&[("a", old)]), None, 1);
+        repo.reference("refs/heads/main", first, false, "").unwrap();
+        let with_f = tree(&[("a", old), ("f", f)]);
+        let second = commit(with_f, Some(first), 2);
+        let third = commit(tree(&[("a", old), ("f", f), ("g", g)]), Some(second), 3);
+        let reverted = commit(with_f, Some(third), 4);
+        let found = whole(&repo, &[reverted]).unwrap();
+        let mut files: Vec<_> = found.files.iter().map(|n| &*n.path).collect();
+        files.sort();
+        assert_eq!(files, ["f", "g"]);
+        // And it is missed when it is not there.
+        let gone = f.to_string();
+        let gone = tmp
+            .path()
+            .join(".git/objects")
+            .join(&gone[..2])
+            .join(&gone[2..]);
+        std::fs::remove_file(gone).unwrap();
+        let repo = Repository::open(tmp.path()).unwrap();
+        assert!(whole(&repo, &[reverted]).is_err());
     }
 
     /// What is in the user's own history is theirs, also what no git of today

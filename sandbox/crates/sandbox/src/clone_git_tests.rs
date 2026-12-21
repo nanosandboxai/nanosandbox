@@ -1070,3 +1070,51 @@ fn a_shallow_history_is_saved_when_the_project_has_the_rest() {
     );
     assert_eq!(all_files(&c.source), before);
 }
+
+/// Which files in Git LFS a branch adds, in a repository of the user's or of the
+/// app's; none that the base has, wherever the branch has them.
+#[test]
+fn the_lfs_files_of_a_branch_are_known() {
+    let c = Case::new();
+    let files = |branch: &str, base: &str| {
+        crate::project::lfs_files(&c.own(), branch, base).map_err(|e| e.to_string())
+    };
+    let write = |name: &str, text: &str| {
+        let at = c.source.join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+        git(&c.source, &["add", "-A"]);
+        git(&c.source, &["commit", "-qm", name]);
+    };
+    let pointer = |text: &str| {
+        let p = Pointer::of(&mut text.as_bytes(), &mut std::io::sink());
+        p.unwrap().text()
+    };
+    write("old.bin", &pointer("old"));
+    git(&c.source, &["checkout", "-q", "-b", "work"]);
+    write("plain", "plain");
+    assert_eq!(files("refs/heads/work", "refs/heads/main"), Ok(Vec::new()));
+    write("a/b/new.bin", &pointer("new"));
+    write("gone.bin", &pointer("gone"));
+    git(&c.source, &["rm", "-q", "gone.bin"]);
+    git(&c.source, &["commit", "-qm", "rm"]);
+    let both = vec!["a/b/new.bin".to_string(), "gone.bin".to_string()];
+    assert_eq!(
+        files("refs/heads/work", "refs/heads/main"),
+        Ok(both.clone())
+    );
+    assert_eq!(files("work", &c.main).unwrap().len(), 3);
+    assert_eq!(files("refs/heads/main", "refs/heads/work"), Ok(Vec::new()));
+    let why = files("refs/heads/none", "refs/heads/main").unwrap_err();
+    assert!(why.contains("refs/heads/none could not be read"), "{why}");
+    // One of the app's own, without a working folder.
+    let bare = c._tmp.path().join("own.git");
+    let from = c.source.display().to_string();
+    git(
+        &c.source,
+        &["clone", "-q", "--bare", &from, bare.to_str().unwrap()],
+    );
+    let own = UserRepo::of(&bare, None).unwrap();
+    let got = crate::project::lfs_files(&own, "refs/heads/work", "refs/heads/main");
+    assert_eq!(got, Ok(both));
+}

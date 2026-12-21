@@ -1955,6 +1955,19 @@ pub(crate) fn publish_here(
     Ok(())
 }
 
+/// The paths of the files in Git LFS that the branch `branch` of `repo` has and
+/// `base` has not, in any of its commits (both as git names them, full names are
+/// safest: `refs/heads/…`). `repo` is the user's or one the app made, never a
+/// sandbox's clone. `git push` alone sends their pointers, not their content.
+pub fn lfs_files(repo: &UserRepo, branch: &str, base: &str) -> Result<Vec<String>, String> {
+    let job = Job::LfsFiles {
+        repo: repo.path().to_path_buf(),
+        branch: branch.to_string(),
+        base: base.to_string(),
+    };
+    job.done().into_result()
+}
+
 /// Whether `source` or a git worktree of it is on the branch `name`.
 fn is_checked_out(source: &git2::Repository, name: &str) -> bool {
     let on = |repo: &git2::Repository| {

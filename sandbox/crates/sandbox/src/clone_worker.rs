@@ -123,6 +123,12 @@ pub(crate) enum Job {
         /// Message, name and e-mail of a commit of what is not committed.
         commit: Option<(String, String, String)>,
     },
+    /// See [`project::lfs_files`].
+    LfsFiles {
+        repo: PathBuf,
+        branch: String,
+        base: String,
+    },
 }
 
 /// What it answers.
@@ -184,6 +190,7 @@ impl Job {
             | Job::Suspend { clone, .. }
             | Job::Sync { clone, .. }
             | Job::Publish { clone, .. } => clone,
+            Job::LfsFiles { repo, .. } => repo,
         }
     }
 
@@ -209,6 +216,9 @@ impl Job {
                 clone,
                 branch,
             } => project::sync_here(&source, &clone, &branch).into(),
+            Job::LfsFiles { repo, branch, base } => UserRepo::of(&repo, None)
+                .and_then(|repo| crate::bring::lfs_files(&repo.open()?, &branch, &base))
+                .into(),
             Job::Publish {
                 source,
                 clone,
