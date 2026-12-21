@@ -138,6 +138,12 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
     reason
 }
 
+/// [`exit_reason`] when the lines name a damaged disk, else `None`.
+pub fn damage(lines: &[String], exit_code: i32) -> Option<String> {
+    let named = lines.iter().any(|l| damaged_disk(l).is_some());
+    named.then(|| exit_reason(lines, Some(exit_code)))
+}
+
 /// Name a damaged disk first, with the way out: the sandbox's own before any
 /// other the lines mention.
 fn say_damaged(reason: &mut String, lines: &[String]) {

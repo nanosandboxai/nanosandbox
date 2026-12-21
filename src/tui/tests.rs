@@ -1477,6 +1477,30 @@ async fn handler_kill_removes_panel() {
     assert!(app.panels.is_empty(), "all panels should be removed");
 }
 
+/// `/kill` on a sandbox that does not stop: its agent may still write to the
+/// clone, so the panel and the clone stay and the message says so.
+#[tokio::test]
+async fn a_kill_keeps_the_clone_while_the_sandbox_still_runs() {
+    ensure_fake_running_supervisor();
+    let clone = tempfile::tempdir().unwrap();
+    std::fs::write(clone.path().join("work"), "w").unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let mut app = App::new();
+    let mut panel = panel_with_review(src.path(), clone.path(), "sbx", "base");
+    panel.set_supervisor("sbox-1".into());
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+    assert!(app.panels[0].project_mount.is_some());
+    assert!(clone.path().join("work").exists());
+    let said = &app.system_messages.last().unwrap().content;
+    assert!(
+        said.contains("still stopping") && said.contains("were kept"),
+        "{said}"
+    );
+}
+
 /// `/kill` on a panel whose clone the agent moved off its branch: the
 /// teardown saves that HEAD under a `-moved-` ref and the kill message says
 /// where; a kill with nothing to report keeps the plain message.

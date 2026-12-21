@@ -959,7 +959,24 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             notices,
             exec_ready: false,
         };
-        write_state(&sandbox_dir, &final_state);
+        // A sandbox without an exec channel is not waited for at its start, nor
+        // is an in-place restart failed by it: a boot that ended on a damaged
+        // disk is told here.
+        let damaged = (vm_exited_on_its_own && !workload_ended && exit_code == GUEST_BOOT_FAILED)
+            .then(|| vm_log::damage(&vm_log::tail(), exit_code))
+            .flatten();
+        match damaged {
+            Some(reason) => {
+                error!(
+                    "Sandbox '{}' failed to start: {}",
+                    args.sandbox_name, reason
+                );
+                let phase = boot::GUEST.to_string();
+                let failure = StartFailure { phase, reason };
+                write_failed_start(&sandbox_dir, &final_state, failure, exit_code);
+            }
+            None => write_state(&sandbox_dir, &final_state),
+        }
     }
 
     // Drain in-flight `wait` handlers so a blocking wait receives its terminal
@@ -1602,6 +1619,9 @@ fn write_failed_start(
     };
     write_state(sandbox_dir, &state);
 }
+
+/// The guest's exit code when its boot failed before the workload.
+const GUEST_BOOT_FAILED: i32 = 125;
 
 /// Unix epoch milliseconds.
 fn now_ms() -> u64 {

@@ -1576,7 +1576,11 @@ type KilledPanel = (
 
 /// How long a kill waits for the sandbox to stop before it leaves the panel
 /// and its clone as they are.
-const DOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+const DOWN_WAIT: std::time::Duration = if cfg!(test) {
+    std::time::Duration::from_millis(200)
+} else {
+    std::time::Duration::from_secs(15)
+};
 
 /// Kill the supervised sandbox `name` and wait until it is down: its agent
 /// writes to the clone until then, and what it writes must be saved too.
