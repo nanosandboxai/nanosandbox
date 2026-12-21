@@ -362,6 +362,9 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
   a shell can say "File exists". For a single mounted file (`file: true`),
   `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  What the host moves out of the share is gone for the guest, unless a program has
+  it open. A network drive shared from macOS may give the number of a deleted file to
+  a new one, and the guest can then take the one for the other.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
   the one case in which a boot does so, because the spec asks for it. On a
