@@ -779,6 +779,10 @@ fn handle_wait(
 /// Pausing a paused VM changes nothing: Windows counts suspends, so a second
 /// one would need a second resume.
 fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
+    // Not while a snapshot has the VM suspended: it resumes it afterwards.
+    let Some(_hold) = snapshot_hold(stream, ctx) else {
+        return Ok(());
+    };
     control_vm(stream, ctx, |pid| {
         if process_is_stopped(pid) {
             return Ok(());
@@ -788,7 +792,24 @@ fn pause_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
 }
 
 fn resume_vm(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
+    // The guest would write to the disks while they are copied.
+    let Some(_hold) = snapshot_hold(stream, ctx) else {
+        return Ok(());
+    };
     control_vm(stream, ctx, process::resume)
+}
+
+/// The sandbox's snapshot hold; while a snapshot has it, `None` and the
+/// client is told.
+fn snapshot_hold(stream: &mut LocalStream, ctx: &Ctx) -> Option<super::snapshots::Hold> {
+    match super::snapshots::hold(ctx.sandbox_dir) {
+        Ok(hold) => Some(hold),
+        Err(e) => {
+            let e = e.to_protocol();
+            send_error(stream, e.code, e.message);
+            None
+        }
+    }
 }
 
 /// Apply `op` to the VM pid from the persisted state. Like the previous raw
@@ -1125,7 +1146,10 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         labels: std::collections::HashMap::new(),
-        paused: live && state.pid.is_some_and(process_is_stopped),
+        paused: live
+            && state.pid.is_some_and(process_is_stopped)
+            && !super::snapshots::being_taken(ctx.sandbox_dir),
+        snapshotting: live && super::snapshots::being_taken(ctx.sandbox_dir),
     }
 }
 

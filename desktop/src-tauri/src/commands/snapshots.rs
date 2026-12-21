@@ -326,6 +326,7 @@ mod tests {
             ephemeral: false,
             labels: Default::default(),
             paused: false,
+            snapshotting: false,
         })
     }
 

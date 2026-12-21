@@ -806,13 +806,6 @@ fn snapshot_create(
     if !dir.exists() {
         return send(writer, &Response::Error(not_found(&name)));
     }
-    // Disk mode: the sandbox's writes live on its disk (`rw.ext4`); flush
-    // the guest's page cache first so a running sandbox's disk is consistent
-    // on the host (best effort; a stopped one has no channel).
-    let exec_sock = dir.join("exec.sock");
-    if dir.join("rw.ext4").exists() && exec_sock.exists() {
-        let _ = runtime::exec::sync_guest(&exec_sock, std::time::Duration::from_secs(10));
-    }
     let image = std::fs::read_to_string(dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -1225,7 +1218,8 @@ fn list_sandboxes(
         .collect();
     let paused = nanosb_platform::process::suspended_among(&pids).unwrap_or_default();
     for info in &mut page {
-        info.paused = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
+        let suspended = !info.detached && info.pid.is_some_and(|p| paused.contains(&p));
+        tell_suspended(info, &sandboxes_dir().join(&info.name), suspended);
     }
     let next_cursor = match limit {
         Some(n) if page.len() > n => {
@@ -1255,11 +1249,19 @@ fn sandbox_info(name: &str) -> Option<SandboxInfo> {
 /// What the sandbox folder `dir` of `name` says about it.
 fn sandbox_info_in(dir: &Path, name: &str) -> Option<SandboxInfo> {
     let mut info = sandbox_info_unpaused(dir, name)?;
-    info.paused = !info.detached
+    let suspended = !info.detached
         && info
             .pid
             .is_some_and(nanosb_cli::supervisor::proto::process_is_stopped);
+    tell_suspended(&mut info, dir, suspended);
     Some(info)
+}
+
+/// Whether the sandbox in `dir` is paused, or suspended for a snapshot that
+/// is being taken (nobody may resume it then).
+fn tell_suspended(info: &mut SandboxInfo, dir: &Path, suspended: bool) {
+    info.snapshotting = !info.detached && nanosb_cli::supervisor::snapshots::being_taken(dir);
+    info.paused = suspended && !info.snapshotting;
 }
 
 /// [`sandbox_info_in`] without looking whether its VM is paused.
@@ -1315,6 +1317,7 @@ fn sandbox_info_unpaused(dir: &Path, name: &str) -> Option<SandboxInfo> {
             .unwrap_or(false),
         labels,
         paused: false,
+        snapshotting: false,
     })
 }
 

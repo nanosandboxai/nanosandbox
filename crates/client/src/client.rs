@@ -1369,9 +1369,13 @@ impl Sandbox {
 
     // ── snapshots ──────────────────────────────────────────────────────
 
+    /// Copies the sandbox's disks, which can take minutes on a host that can't
+    /// clone files: waited for up to 30 minutes, not the client's timeout.
     pub fn snapshot_create(&self, dest: Option<&str>) -> Result<SnapshotInfo> {
         match self
             .client
+            .clone()
+            .with_timeout(Duration::from_secs(30 * 60))
             .call(&SnapshotCreate(nanosb_protocol::SnapshotCreateSpec {
                 name: self.name_arg()?,
                 dest: dest.map(String::from),

@@ -165,6 +165,15 @@ pub fn try_lock_exclusive(path: &Path) -> io::Result<Option<std::fs::File>> {
     }
 }
 
+/// Whether someone holds the exclusive lock on `path` ([`lock_exclusive`],
+/// [`try_lock_exclusive`]) now. The file is not created.
+pub fn is_locked(path: &Path) -> bool {
+    let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) else {
+        return false;
+    };
+    matches!(f.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 /// Restrict a file or directory to the current user (0600 / 0700 on Unix;
 /// no-op on Windows).
 #[cfg(unix)]
@@ -700,6 +709,7 @@ pub(crate) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert!(try_lock_exclusive(&path).unwrap().is_none(), "held");
+        assert!(is_locked(&path) && !is_locked(&dir.path().join("none")));
         // A shared lock waits for the exclusive holder.
         let (tx, rx) = std::sync::mpsc::channel();
         let p2 = path.clone();

@@ -682,6 +682,7 @@ mod tests {
             ephemeral: false,
             labels: HashMap::new(),
             paused: false,
+            snapshotting: false,
         }
     }
 

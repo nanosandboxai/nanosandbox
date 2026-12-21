@@ -40,9 +40,15 @@ impl Drop for Daemon {
 }
 
 fn start_daemon() -> Daemon {
+    start_daemon_at("nsbk")
+}
+
+fn start_daemon_at(tag: &str) -> Daemon {
     let bin = std::env::var_os("NANOSB_RUNTIME_BIN").expect("NANOSB_RUNTIME_BIN");
     // Short: the helper socket path must fit a sockaddr_un.
-    let dir = PathBuf::from("/tmp").join(format!("nsbk-{}", std::process::id()));
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let dir = PathBuf::from("/tmp").join(format!("{tag}{n}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
     let child = Command::new(&bin)
@@ -491,6 +497,111 @@ fn a_snapshot_under_load_holds_a_sound_disk() {
     let _ = sb.remove(true);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// While a snapshot copies the disks (byte for byte: `$NANOSB_HOME/snapshots`
+/// is a link to another volume on macOS, or the host is Linux), nobody else
+/// moves the VM: Pause, Resume and a second snapshot are refused, the sandbox
+/// is listed as being snapshotted, not paused. A Kill goes ahead and the
+/// snapshot is discarded. A helper that dies leaves the sandbox paused, and
+/// Resume works.
+#[test]
+#[ignore = "boots microVMs; needs a host that copies, about 3 GiB free"]
+fn a_snapshot_holds_the_sandbox_still() {
+    let d = start_daemon();
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
+    let name = format!("khold{}", std::process::id());
+    let dir = nanosb_client::sandbox_dir(&name);
+    let sb = client
+        .create_with(SandboxBuilder::new(&image).memory_mb(512).name(&name))
+        .expect("create");
+    sh(
+        &sb,
+        "dd if=/dev/urandom of=/fill bs=1M count=1000 2>/dev/null; sync",
+    )
+    .unwrap();
+    let snapshots = || {
+        let all = client.snapshots().unwrap();
+        all.iter().filter(|s| s.sandbox == name).count()
+    };
+    // Taken on a connection of its own; returns once the VM is held.
+    let start = |d: &Daemon| {
+        let (socket, of) = (d.socket.clone(), name.clone());
+        let t = std::thread::spawn(move || {
+            let client = SandboxClient::connect(&socket).unwrap();
+            client.sandbox(&of).snapshot_create(None)
+        });
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let info = client.get(&name).unwrap();
+            if info.snapshotting {
+                assert!(!info.paused);
+                let pid = info.pid.unwrap();
+                if nanosb_platform::process::is_suspended(pid).unwrap() {
+                    return t;
+                }
+            }
+            assert!(Instant::now() < until, "never held");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let busy = |r: Result<(), nanosb_client::Error>| {
+        let e = r.expect_err("not refused").to_string();
+        assert!(e.contains("is being taken"), "{e}");
+    };
+    let t = start(&d);
+    // At once: each waits a moment for its turn.
+    let refused: Vec<_> = std::thread::scope(|s| {
+        let other = || SandboxClient::connect(&d.socket).unwrap().sandbox(&name);
+        let asked = [
+            s.spawn(move || other().pause()),
+            s.spawn(move || other().resume()),
+            s.spawn(move || other().snapshot_create(None).map(|_| ())),
+        ];
+        asked.map(|t| t.join().unwrap()).into_iter().collect()
+    });
+    refused.into_iter().for_each(busy);
+    let snap = t.join().unwrap().expect("the snapshot itself");
+    sb.snapshot_remove(&snap.id).unwrap();
+    assert!(sh(&sb, "echo on").is_ok(), "the guest runs on");
+
+    // Paused by the user before: it stays so.
+    sb.pause().unwrap();
+    let snap = sb.snapshot_create(None).unwrap();
+    sb.snapshot_remove(&snap.id).unwrap();
+    assert!(client.get(&name).unwrap().paused, "the Pause was lost");
+    sb.resume().unwrap();
+
+    // The helper dies: paused, and Resume works.
+    let mut d2 = start_daemon_at("nsbk2");
+    let t = start(&d2);
+    d2.child.kill().unwrap();
+    assert!(t.join().unwrap().is_err());
+    let info = client.get(&name).unwrap();
+    assert!(info.paused && !info.snapshotting, "{info:?}");
+    sb.resume().unwrap();
+    assert!(sh(&sb, "echo on").is_ok());
+
+    // A Kill goes ahead; its snapshot is gone.
+    let t = start(&d);
+    let at = Instant::now();
+    sb.kill().unwrap();
+    sb.wait_until_stopped(Duration::from_secs(60)).unwrap();
+    let took = at.elapsed();
+    let e = t
+        .join()
+        .unwrap()
+        .expect_err("a torn copy was kept")
+        .to_string();
+    eprintln!("killed in {took:?}; {e}");
+    assert!(
+        took < Duration::from_secs(3) && e.contains("discarded"),
+        "{took:?} {e}"
+    );
+    assert_eq!(snapshots(), 0);
+    sb.remove(true).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// What the disk costs: time to a first boot, host space, write speeds.

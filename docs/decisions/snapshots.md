@@ -26,6 +26,17 @@ directly by the helper daemon:
   in one step (APFS) a running sandbox goes on; elsewhere its VM is suspended
   while its disks are copied, so the copy is one state of them (as after a
   kill: the journal is replayed at the fork's first boot).
+- The helper holds a lock on `<sandbox dir>/snapshot.lock` for the whole copy
+  (`flock`; `LockFileEx` on Windows), which ends with the helper. Meanwhile
+  Pause, Resume and a second snapshot answer `invalid_state` "a snapshot of
+  '…' is being taken", and `list` / `get` say `snapshotting`, not `paused`.
+- Stop, Kill, a restart and a timeout go ahead. The copy looks before and after
+  each disk whether the sandbox is still the same run and its VM still
+  suspended (a stopped one: still stopped); if not, the snapshot fails and is
+  deleted. A sandbox that is starting, or whose VM does not stand still within
+  2 s, has no snapshot taken.
+- A helper that dies leaves the sandbox paused: Resume works, and what it had
+  copied is deleted by the next snapshot of that sandbox.
 - `snapshot_list` / `get` / `remove` manage the store.
 - `snapshot_restore` / `snapshot_fork` **materialise a new, independent sandbox
   directory** from a snapshot's captured state.
@@ -44,5 +55,5 @@ The helper advertises `Capability::Snapshots`.
 - A restored sandbox directory is materialised from the snapshot; booting a VM
   **on** the restored writable layer (continuous execution state) remains a
   runtime-integration step and is not part of this disk-only cut.
-- No partial resources: `create` validates the id and captures atomically into a
-  fresh directory; unsupported operations return typed errors.
+- No partial resources: `create` validates the id and captures into a
+  fresh directory that is no snapshot until its manifest is written; unsupported operations return typed errors.

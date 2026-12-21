@@ -44,6 +44,11 @@ pub struct SandboxInfo {
     /// by a helper that does not report it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
+    /// A snapshot of the running sandbox is being taken: its VM may be
+    /// suspended for the copy (`paused` is then false: `pause` and `resume`
+    /// are refused). Left out when false, and by an older helper.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snapshotting: bool,
 }
 
 /// Result of a buffered command execution.
