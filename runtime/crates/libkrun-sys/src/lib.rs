@@ -188,7 +188,7 @@ extern "C" {
     ) -> c_int;
     #[cfg(unix)]
     pub fn krun_set_net_audit_fd(ctx_id: c_uint, fd: c_int) -> c_int;
-    #[cfg(all(unix, feature = "fs-audit"))]
+    #[cfg(unix)]
     pub fn krun_set_fs_audit_fd(ctx_id: c_uint, fd: c_int) -> c_int;
     pub fn krun_add_net_tap(
         ctx_id: c_uint,
@@ -627,7 +627,7 @@ pub fn safe_set_net_audit_fd(ctx_id: u32, fd: std::os::fd::OwnedFd) -> Result<()
 
 /// Send virtiofs file activity records to a datagram socket. libkrun owns
 /// `fd` afterwards.
-#[cfg(all(unix, feature = "fs-audit"))]
+#[cfg(unix)]
 pub fn safe_set_fs_audit_fd(ctx_id: u32, fd: std::os::fd::OwnedFd) -> Result<(), String> {
     use std::os::fd::IntoRawFd;
     let ret = unsafe { krun_set_fs_audit_fd(ctx_id as c_uint, fd.into_raw_fd()) };

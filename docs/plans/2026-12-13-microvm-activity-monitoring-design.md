@@ -305,7 +305,7 @@ Docker data disk — those come from the kernel sensor (§6.7).
   - Share tags map to guest paths: `/dev/root` is `/`, `mount<N>` the virtiofs mounts, extra mounts their own tag.
   - Read-only opens of non-sensitive paths are counted in `sensor.stop{source: fs}` rather than stored.
 - Runtime: `NANOSB_FS_AUDIT_SOCKET`, connected before confinement.
-- The binding sits behind the `fs-audit` feature until the fork commit is pinned.
+- The fork branch was merged into `nanosandbox` and pinned (`318bec16`), so the file tap is on for every Unix build; the `fs-audit` feature is a no-op.
 - Live check `fs-e2e.sh`, which also answers spike C. Fuzz target `fs_records`.
 
 Follows the mandatory fork procedure in `AGENTS.md` (check fork for newer

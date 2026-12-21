@@ -65,9 +65,7 @@ jobs:
     timeout-minutes: 120
     env:
       # The tap lives on a fork branch until it is merged into `nanosandbox`.
-      # The audit-relay init hook (KRUN_MONITOR) is on this fork branch until
-      # it is verified here and merged into `nanosandbox`.
-      LIBKRUN_TAG: feat/audit-relay
+      LIBKRUN_TAG: nanosandbox
       LIBKRUN_SHA: 318bec16d744bde3e11309ed352df126ab6a6e71
       NANOSB_HOME: /home/runner/.nanosandbox
     steps:
@@ -177,7 +175,7 @@ jobs:
           key: monitoring-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: "Build nanosb (default features; the network tap is on for Unix)"
-        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli --features fs-audit
+        run: LIBKRUN_LIB_DIR="$PWD/krun-out" cargo build -p nanosb-cli
 
       - name: Network tap live check
         run: |

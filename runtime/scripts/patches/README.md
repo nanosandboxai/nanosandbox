@@ -16,10 +16,17 @@
   first, keeps them
 - `be8be873` — virtio-net activity tap, `krun_set_net_audit_fd` (see "Network
   activity tap" below)
+- `45d236e3` — start the activity-monitoring audit relay from init
+  (`KRUN_MONITOR="<path>:<port>"`, `<path> monitor <port> <ready-fd>`; init
+  waits for the ready byte before the workload)
+- `4fb8691a` — make the workload-user file (`KRUN_CONFIG`) root-owned 0444
+  before the workload runs
+- `318bec16` — virtiofs file activity records, `krun_set_fs_audit_fd`
+  (`src/devices/src/virtio/fs/audit.rs`)
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`be8be873`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`
-and `9fbc8426`)
+(`318bec16`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`,
+`9fbc8426` and `be8be873`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 

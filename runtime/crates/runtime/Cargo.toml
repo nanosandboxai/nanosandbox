@@ -16,7 +16,7 @@ path = "src/lib.rs"
 [features]
 default = []
 net-audit = ["libkrun-sys/net-audit"]  # no-op: the tap is on for every Unix build
-fs-audit = ["libkrun-sys/fs-audit"]  # virtiofs file activity (libkrun fork feat/audit-relay)
+fs-audit = ["libkrun-sys/fs-audit"]  # no-op: the file tap is on for every Unix build
 integration-tests = []  # Enable integration/e2e test compilation (requires runtime + KVM/HVF)
 
 [dependencies]

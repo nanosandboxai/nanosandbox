@@ -670,11 +670,11 @@ fn connect_net_audit() {
 /// Opens the supervisor's file activity socket and hands it to libkrun
 /// (before the VM starts; every virtiofs share takes a copy). Failing to
 /// record must not stop the VM.
-#[cfg(all(unix, feature = "fs-audit"))]
+#[cfg(unix)]
 static FS_AUDIT: Mutex<Option<std::os::fd::OwnedFd>> = Mutex::new(None);
 
 /// Connected before confinement, which would deny it.
-#[cfg(all(unix, feature = "fs-audit"))]
+#[cfg(unix)]
 fn connect_fs_audit() {
     let Some(path) = std::env::var_os(crate::FS_AUDIT_SOCKET_ENV) else {
         return;
@@ -687,7 +687,7 @@ fn connect_fs_audit() {
     }
 }
 
-#[cfg(all(unix, feature = "fs-audit"))]
+#[cfg(unix)]
 fn attach_fs_audit(ctx: u32) {
     if let Some(fd) = FS_AUDIT.lock().unwrap().take() {
         if let Err(e) = libkrun_sys::safe_set_fs_audit_fd(ctx, fd) {
@@ -735,7 +735,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Connected before confinement, which would deny it.
     #[cfg(unix)]
     connect_net_audit();
-    #[cfg(all(unix, feature = "fs-audit"))]
+    #[cfg(unix)]
     connect_fs_audit();
 
     // Confine the in-process virtiofs server (defense-in-depth): the guest is
@@ -1453,7 +1453,7 @@ impl LibkrunRuntime {
         // Create VM context
         let ctx = ffi::create_ctx()?;
         // Every virtiofs share added below takes a copy (design §6.5).
-        #[cfg(all(unix, feature = "fs-audit"))]
+        #[cfg(unix)]
         attach_fs_audit(ctx);
 
         // Configure VM resources

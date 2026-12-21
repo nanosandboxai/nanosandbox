@@ -11,8 +11,7 @@ net = []
 blk = []
 # The linked libkrun provides `krun_set_net_audit_fd`.
 net-audit = []  # no-op: krun_set_net_audit_fd is linked on every Unix build
-# krun_set_fs_audit_fd: only until the fork commit is pinned (LIBKRUN_SHA).
-fs-audit = []
+fs-audit = []  # no-op: krun_set_fs_audit_fd is linked on every Unix build
 
 [dependencies]
 libc = "0.2"

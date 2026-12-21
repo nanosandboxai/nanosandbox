@@ -246,7 +246,7 @@ impl Capture {
             None
         };
         #[cfg(unix)]
-        let proc = if runtime::firmware::activity_audit_supported() {
+        let proc = if proc_sensor_available() {
             let root_run = config.run_as_root || config.docker.as_ref().is_some_and(|d| d.enabled);
             match ProcCollector::start(sandbox_dir, handle.clone(), root_run) {
                 Ok(p) => Some(p),
@@ -263,7 +263,7 @@ impl Capture {
         #[cfg(not(unix))]
         missing(&handle, "proc", "no kernel sensor");
         #[cfg(unix)]
-        let fs = if cfg!(feature = "fs-audit") {
+        let fs = if cfg!(unix) {
             match FsCollector::start(sandbox_dir, fs_mounts(config), handle.clone()) {
                 Ok(f) => Some(f),
                 Err(e) => {
@@ -514,6 +514,19 @@ fn start_detector(
                 let _ = writeln!(file, "{}", serde_json::json!({ "suppressed": suppressed }));
             }
         })
+}
+
+/// Whether the installed firmware has the audit overlay. Tests never look at
+/// the host's firmware, so they do not depend on the machine they run on;
+/// the collector itself is tested directly.
+#[cfg(all(unix, not(test)))]
+fn proc_sensor_available() -> bool {
+    runtime::firmware::activity_audit_supported()
+}
+
+#[cfg(all(unix, test))]
+fn proc_sensor_available() -> bool {
+    false
 }
 
 /// The DNS servers the runtime gives this sandbox.
@@ -1377,8 +1390,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut config = SandboxConfig::builder().name("t").image("i").build();
         config.network.enabled = false;
-        // `fs` has no sensor yet, so a policy requiring it refuses the start.
-        let p = policy(d.path(), "require: [fs]\n");
+        // No kernel sensor in tests, so a policy requiring `proc` refuses the start.
+        let p = policy(d.path(), "require: [proc]\n");
         assert!(Capture::start_with_policy(d.path(), &config, &p).is_err());
         // Host patterns redact even what no secret seeding knew about.
         let p = policy(d.path(), "redact_patterns: ['internal-[0-9]{6}']\n");
