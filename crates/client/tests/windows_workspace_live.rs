@@ -202,7 +202,9 @@ fn isolated_workspace_lives_on_the_guest_disk_and_auto_syncs() {
     assert_eq!(c, 0, "{err}");
     assert_eq!(out, format!("host one\n{branch}\n0\n"), "{err}");
 
-    // Guest -> host: a guest commit reaches the project repository.
+    // Guest -> host: a guest commit reaches the project repository, in
+    // `refs/nanosb/`, never a branch of the user's.
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
     let (c, guest_head, err) = sh(
         &name,
         "cd /work && echo guest > g.txt && git add g.txt && \
@@ -211,14 +213,10 @@ fn isolated_workspace_lives_on_the_guest_disk_and_auto_syncs() {
     assert_eq!(c, 0, "{err}");
     let guest_head = guest_head.trim().to_string();
     let synced = retry(30, || {
-        try_git(
-            &repo,
-            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-        )
-        .filter(|h| *h == guest_head)
+        try_git(&repo, &["rev-parse", "--verify", &review]).filter(|h| *h == guest_head)
     });
     assert!(synced.is_some(), "the guest commit never reached the host");
-    assert_eq!(git(&repo, &["show", &format!("{branch}:g.txt")]), "guest");
+    assert_eq!(git(&repo, &["show", &format!("{review}:g.txt")]), "guest");
 
     // Host -> guest: a new host commit shows up as refs/remotes/host/main.
     std::fs::write(repo.join("h.txt"), "host two\n").unwrap();
@@ -239,10 +237,10 @@ fn isolated_workspace_lives_on_the_guest_disk_and_auto_syncs() {
     );
     assert_eq!(c, 0, "{err}");
     sb.stop();
-    assert_eq!(
-        git(&repo, &["rev-parse", &format!("refs/heads/{branch}")]),
-        last.trim()
-    );
+    assert_eq!(git(&repo, &["rev-parse", &review]), last.trim());
+
+    let own = format!("refs/heads/{branch}");
+    assert!(try_git(&repo, &["rev-parse", "-q", "--verify", &own]).is_none());
 
     // The clone survives a restart (it is on the sandbox's disk).
     sb.up();

@@ -320,35 +320,26 @@ impl Workspace {
         Ok(())
     }
 
-    /// Guest -> host: fetch the sandbox branch into the project repository
-    /// (into `refs/nanosb/<branch>` when the project has that branch checked
-    /// out, which git will not overwrite). Returns the ref written.
+    /// Guest -> host: fetch the sandbox branch into the project repository's
+    /// `refs/nanosb/<id>`, never a branch of the user's (they merge it, with
+    /// `/apply` or git). Returns the ref written.
     pub fn pull_guest(&self, client: &ExecClient) -> Result<String> {
         let head = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
         let r = format!("refs/heads/{}", self.branch);
         let args = guest_git(&self.target, &["bundle", "create", "-q", &out, &r]);
         Self::exec(client, &args, "guest bundle")?;
-        let bundle = self.dir.join(OUT);
-        let mut dest = r.clone();
-        let mut c = self.repo.git();
-        c.arg("fetch")
-            .arg("-q")
-            .arg(&bundle)
-            .arg(format!("+{r}:{dest}"));
-        if let Err(e) = run(c, "fetch the sandbox branch") {
-            if !e.to_string().contains("checked out") {
-                return Err(e);
-            }
-            dest = format!("refs/nanosb/{}", self.branch);
-            let mut c = self.repo.git();
-            c.arg("fetch")
-                .arg("-q")
-                .arg(&bundle)
-                .arg(format!("+{r}:{dest}"));
-            run(c, "fetch the sandbox branch")?;
-        }
-        let _ = std::fs::remove_file(&bundle);
+        let private = self.dir.with_file_name("ws-host");
+        let git = || self.repo.git();
+        let dest = super::super::workspace_fetch::fetch_bundle(
+            &git,
+            &self.dir,
+            OUT,
+            &private,
+            &self.branch,
+        )
+        .map_err(ws_error)?;
+        let _ = std::fs::remove_file(self.dir.join(OUT));
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.0 = Some(head);
         Ok(dest)
