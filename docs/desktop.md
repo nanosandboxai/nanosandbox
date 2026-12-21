@@ -4649,8 +4649,8 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`
   written before the app recorded which agents it created count as attached,
   so `/destroy` keeps them (use `/kill`).
-- **An import cannot be cancelled** once Apply starts (each entry waits up
-  to 5 minutes for its sandbox to run).
+- **An import cannot be cancelled** once Apply starts (each entry waits for
+  its sandbox to run, until the start gets no further for 5 minutes).
 - **Not notarized.** The macOS build is signed with a self-signed
   certificate (ad-hoc without the secrets) and not notarized: a `.dmg`
   downloaded in a browser needs *Open Anyway* once (see [Install](#install)).

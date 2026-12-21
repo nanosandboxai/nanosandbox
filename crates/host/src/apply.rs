@@ -436,13 +436,18 @@ impl ApplyBackend for SupervisorBackend {
             Some(exe) => exe.clone(),
             None => crate::agent::supervisor_exe_default()?,
         };
+        // What an earlier run ended with is not how this one goes. (Before the
+        // state that names it goes: the VM a killed supervisor left.)
+        crate::supervisor::vm::end_orphan(&sp.sandbox_dir).map_err(anyhow::Error::msg)?;
+        let _ = std::fs::remove_file(sp.sandbox_dir.join("state.json"));
         crate::agent::spawn_supervisor_with_pid(&exe, sp)
     }
 
     fn wait_running(&self, _name: &str, dir: &Path) -> anyhow::Result<()> {
-        wait_running(
+        crate::deploy::wait_for_running_at(
             &SupervisorClient::at(dir.to_path_buf()),
-            SUPERVISOR_START_TIMEOUT_SECS,
+            Duration::from_secs(SUPERVISOR_START_TIMEOUT_SECS),
+            &mut |_| {},
         )
     }
 
@@ -465,25 +470,6 @@ pub fn wait_stopped(client: &SupervisorClient, timeout_secs: u64) {
         }
         if Instant::now() > deadline {
             return;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-/// Poll until the supervisor reports `Running` (ok) or `Error` (fails), or
-/// the timeout elapses (fails).
-pub fn wait_running(client: &SupervisorClient, timeout_secs: u64) -> anyhow::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-    loop {
-        if let Some(state) = client.read_state() {
-            match state.state {
-                SandboxState::Running => return Ok(()),
-                SandboxState::Error => anyhow::bail!("{}", state.start_failure_message()),
-                _ => {}
-            }
-        }
-        if Instant::now() > deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
         }
         std::thread::sleep(Duration::from_millis(200));
     }

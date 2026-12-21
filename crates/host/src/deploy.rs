@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 /// Guest vsock port the exec agent listens on (bridged to a host socket).
 pub const EXEC_VSOCK_PORT: u32 = 1024;
 
-/// Default budget for a sandbox to reach `Running` and for its exec channel to
-/// come up. A cold start includes the image pull and rootfs extraction, which
-/// can exceed one minute for large agent images, so allow five.
+/// How long a start may go without getting any further ([`StartWatch`]) before
+/// it is given up, and how long its exec channel may take to come up. The start
+/// as a whole has no limit: a large image on a slow connection takes its time.
 pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
@@ -741,7 +741,90 @@ pub fn add_docker_data_mount(
     Ok(())
 }
 
-/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`/timeout.
+/// Follows a start by the state its supervisor writes: every wait for one uses
+/// it, so all of them end alike.
+#[derive(Debug)]
+pub struct StartWatch {
+    last: Option<crate::supervisor::BootProgress>,
+    /// The most bytes seen in this phase.
+    bytes: u64,
+    /// When it last got further.
+    moved: std::time::Instant,
+    quiet: std::time::Duration,
+}
+
+impl StartWatch {
+    /// `quiet`: how long the start may go without getting any further.
+    pub fn new(quiet: std::time::Duration) -> Self {
+        Self {
+            last: None,
+            bytes: 0,
+            moved: std::time::Instant::now(),
+            quiet,
+        }
+    }
+
+    /// Look at `state` (`None`: none is written yet), calling `on_boot` when
+    /// the recorded phase or detail is another one. `Ok(true)` once the sandbox
+    /// runs, or ran to its end. `Err` when the start ended ([`start_ended`]),
+    /// with its reason, or got no further for too long, with where it is: a new
+    /// phase, more bytes, or in a phase without bytes another detail is
+    /// further.
+    pub fn look(
+        &mut self,
+        state: Option<&crate::supervisor::SupervisorState>,
+        on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+    ) -> anyhow::Result<bool> {
+        let now = std::time::Instant::now();
+        if let Some(state) = state {
+            let boot = state.boot.as_ref();
+            if let Some(boot) = boot.filter(|b| self.last.as_ref() != Some(*b)) {
+                let same = self.last.as_ref().filter(|l| l.phase == boot.phase);
+                if same.is_none() {
+                    self.bytes = 0;
+                }
+                let done = boot.bytes_done.unwrap_or(0);
+                let further = match same {
+                    None => true,
+                    Some(_) if boot.bytes_done.is_some() => done > self.bytes,
+                    Some(last) => last.detail != boot.detail,
+                };
+                self.bytes = self.bytes.max(done);
+                if further {
+                    self.moved = now;
+                }
+                on_boot(boot);
+                self.last = Some(boot.clone());
+            }
+            if state.state == crate::supervisor::SandboxState::Running || state.workload_ended {
+                return Ok(true);
+            }
+            if let Some(why) = start_ended(state) {
+                anyhow::bail!("{why}");
+            }
+        }
+        if now.duration_since(self.moved) >= self.quiet {
+            let at = match &self.last {
+                None => "its supervisor reported nothing".to_string(),
+                Some(b) => {
+                    let label = crate::supervisor::boot::phase_label(&b.phase).unwrap_or(&b.phase);
+                    match &b.detail {
+                        Some(detail) => format!("it stayed at \"{label}\" ({detail})"),
+                        None => format!("it stayed at \"{label}\""),
+                    }
+                }
+            };
+            anyhow::bail!(
+                "the sandbox did not get any further with its start for {} s: {at}",
+                self.quiet.as_secs()
+            );
+        }
+        Ok(false)
+    }
+}
+
+/// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`, or
+/// when the start gets no further for `timeout_secs` ([`StartWatch`]).
 pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
     wait_for_running_progress(name, timeout_secs, &mut |_| {})
 }
@@ -767,33 +850,19 @@ pub fn wait_for_running_progress(
 /// [`wait_for_running_progress`] for the sandbox `client` reads.
 pub fn wait_for_running_at(
     client: &crate::supervisor::client::SupervisorClient,
-    timeout: std::time::Duration,
+    quiet: std::time::Duration,
     on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
 ) -> anyhow::Result<()> {
-    use crate::supervisor::SandboxState;
-    let deadline = std::time::Instant::now() + timeout;
-    let mut last: Option<crate::supervisor::BootProgress> = None;
+    let mut watch = StartWatch::new(quiet);
     let mut seen = false;
     loop {
         let state = client.read_state();
         if state.is_none() && seen && !client.sandbox_dir().exists() {
             anyhow::bail!("the sandbox was removed while it started");
         }
-        if let Some(state) = state {
-            seen = true;
-            if let Some(boot) = state.boot.clone().filter(|b| last.as_ref() != Some(b)) {
-                on_boot(&boot);
-                last = Some(boot);
-            }
-            if state.state == SandboxState::Running || state.workload_ended {
-                return Ok(());
-            }
-            if let Some(why) = start_ended(&state) {
-                anyhow::bail!("{why}");
-            }
-        }
-        if std::time::Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
+        seen |= state.is_some();
+        if watch.look(state.as_ref(), on_boot)? {
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -962,6 +1031,59 @@ mod tests {
         assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         assert!(err.contains("libkrunfw.5.dylib"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A start that gets further has all the time it needs; one that does not
+    /// ends with where it is. Bytes that only go back and forth are no progress.
+    #[test]
+    fn a_start_is_given_up_only_when_it_gets_no_further() {
+        use crate::supervisor::BootProgress;
+        let quiet = std::time::Duration::from_millis(200);
+        let nap = || std::thread::sleep(quiet * 3 / 5);
+        let at = |phase: &str, detail: Option<&str>, bytes: Option<u64>| {
+            let me = Some(std::process::id() as i32);
+            let mut state = st(SandboxState::Starting, me, None);
+            state.boot = Some(BootProgress {
+                phase: phase.into(),
+                detail: detail.map(str::to_string),
+                phase_started_at: "t".into(),
+                bytes_done: bytes,
+                bytes_total: bytes.map(|_| 100),
+            });
+            state
+        };
+        let mut watch = StartWatch::new(quiet);
+        let mut told = 0;
+        let mut look = |s: &SupervisorState| watch.look(Some(s), &mut |_| told += 1);
+        // Five times as long as it may be quiet.
+        for state in [
+            at("image", None, None),
+            at("image", Some("pulling x 10/100 MB"), Some(10)),
+            at("image", Some("pulling x 20/100 MB"), Some(20)),
+            at("rootfs", None, None),
+            at("rootfs", Some("copying 1"), None),
+            at("rootfs", Some("copying 2"), None),
+            at("image", Some("pulling x 45/100 MB"), Some(45)),
+        ] {
+            assert!(!look(&state).unwrap());
+            nap();
+        }
+        let less = at("image", Some("pulling x 30/100 MB"), Some(30));
+        assert!(!look(&less).unwrap());
+        nap();
+        let back = at("image", Some("pulling x 45/100 MB"), Some(45));
+        let why = look(&back).unwrap_err().to_string();
+        assert!(
+            why.ends_with("it stayed at \"Image\" (pulling x 45/100 MB)"),
+            "{why}"
+        );
+        assert_eq!(told, 9);
+
+        let mut watch = StartWatch::new(quiet);
+        assert!(!watch.look(None, &mut |_| {}).unwrap());
+        std::thread::sleep(quiet);
+        let why = watch.look(None, &mut |_| {}).unwrap_err().to_string();
+        assert!(why.ends_with("its supervisor reported nothing"), "{why}");
     }
 
     /// A workload that is over before anyone looked has started. A sandbox that

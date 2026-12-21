@@ -231,8 +231,11 @@ anyway); `NANOSB_GUEST_WAIT_SECS` (whole seconds, > 0; an invalid value is
 logged and ignored) in the supervisor's environment overrides it. The
 supervisor logs how long the agent took to answer ("the guest agent
 answered after N ms"). The host restart waits (`nanosb restart`, the
-helper's `start` / `restart` of a stopped sandbox) now wait up to the
-create's 300 s, not 60 s, so they outlast the cap. Cloud / shim impact: a
+helper's `start` / `restart` of a stopped sandbox) wait as a create does, so
+they outlast the cap: a start is given up after 300 s **without getting any
+further** (a new boot phase, more image bytes, or in a phase without bytes
+another detail; `nanosb_host::deploy::StartWatch`), however long it takes in
+all, and the error names the phase and how far it got. Cloud / shim impact: a
 guest that needs longer than 90 s fails the start unless the node agent /
 shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
 with no exec channel (no `vsock_socket`) has nothing to wait for.
