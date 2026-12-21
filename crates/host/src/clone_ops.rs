@@ -271,18 +271,22 @@ pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
 }
 
 /// The sandbox under `sandboxes_root` that still runs in `clone`, if any (its
-/// saved config names it): its agent is writing there.
+/// saved config names it): its agent is writing there. One that runs and
+/// whose config can't be read counts: nobody knows what it works in.
 pub fn running_user_of(sandboxes_root: &Path, clone: &Path) -> Option<String> {
     let needle = path_key(&clone.to_string_lossy());
     std::fs::read_dir(sandboxes_root)
         .ok()?
         .flatten()
         .find(|e| {
+            let mut read = 0;
             let names = ["config.json", "deploy.json"].iter().any(|f| {
-                std::fs::read_to_string(e.path().join(f))
-                    .is_ok_and(|text| config_names_path(&text, &needle))
+                std::fs::read_to_string(e.path().join(f)).is_ok_and(|text| {
+                    read += usize::from(serde_json::from_str::<serde_json::Value>(&text).is_ok());
+                    config_names_path(&text, &needle)
+                })
             });
-            names
+            (names || read == 0)
                 && !crate::supervisor::client::SupervisorClient::at(e.path())
                     .wait_down(std::time::Duration::ZERO)
         })

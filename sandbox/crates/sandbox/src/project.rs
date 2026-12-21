@@ -1428,40 +1428,61 @@ pub fn is_removed_clone(dir: &Path) -> bool {
         .is_some_and(|n| n.to_string_lossy().starts_with(REMOVED_PREFIX))
 }
 
-/// The clone directories in `clones`, one project's clones directory.
-/// Leftovers of a deletion that was cut short are deleted, not returned.
+/// The clone directories in `clones`, one project's clones directory, without
+/// what a deletion that was cut short left ([`sweep_removed`]).
 pub fn clones_in(clones: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(clones)?.flatten() {
-        let path = entry.path();
-        if is_removed_clone(&path) {
-            let _ = std::fs::remove_dir_all(&path);
-        } else if path.is_dir() {
-            out.push(path);
-        }
-    }
+    let mut out: Vec<PathBuf> = std::fs::read_dir(clones)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !is_removed_clone(p))
+        .collect();
     out.sort();
     Ok(out)
 }
 
-/// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
-/// short (the app is closed) never leaves half of it under its own name.
-fn remove_clone(clone: &Path) {
-    let aside = clone.file_name().map(|n| {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        clone.with_file_name(format!("{REMOVED_PREFIX}{}-{stamp}", n.to_string_lossy()))
-    });
-    let dir = match aside {
-        Some(aside) if std::fs::rename(clone, &aside).is_ok() => aside,
-        _ => clone.to_path_buf(),
-    };
-    if let Err(e) = std::fs::remove_dir_all(&dir) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            warn!("could not delete the clone {}: {e}", dir.display());
+/// Finish the deletions in `clones` that were cut short.
+pub fn sweep_removed(clones: &Path) {
+    for entry in std::fs::read_dir(clones).into_iter().flatten().flatten() {
+        if is_removed_clone(&entry.path()) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// Delete `clone`, whose work is saved. It is renamed first: whoever is cut
+/// short (the app is closed) never leaves half of it under its own name. If
+/// it can't be renamed it stays, and `Err` says why.
+fn remove_clone(clone: &Path) -> Result<(), String> {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let aside = clone.with_file_name(format!("{REMOVED_PREFIX}{name}-{stamp}"));
+    match std::fs::rename(clone, &aside) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(format!(
+                "its work was saved, but it could not be moved away to delete it: {e}"
+            ))
+        }
+    }
+    if let Err(e) = std::fs::remove_dir_all(&aside) {
+        warn!("could not delete all of {}: {e}", aside.display());
+    }
+    Ok(())
+}
+
+/// [`remove_clone`] for a multi-repo base; `Some` when it was kept.
+fn remove_base(base: &Path) -> Option<CloneTeardown> {
+    let why = remove_clone(base).err()?;
+    Some(CloneTeardown {
+        notes: vec![format!(
+            "the clone was kept at {} because {why}",
+            base.display()
+        )],
+        kept: true,
+    })
 }
 
 /// Remove the lock files a git command of the sandbox left when its VM was
@@ -1722,8 +1743,9 @@ fn teardown_clone_with(
         }
     })();
     if problems.is_empty() {
-        remove_clone(clone);
-    } else {
+        problems.extend(remove_clone(clone).err());
+    }
+    if !problems.is_empty() {
         warn!(
             "teardown: clone kept (source={}, clone={}, branch={}): {}",
             source.display(),
@@ -1810,7 +1832,7 @@ pub fn save_leftover_clone(
                 ));
             }
             if !results.iter().any(|r| r.kept) {
-                remove_clone(clone_dir);
+                results.extend(remove_base(clone_dir));
             }
         }
         ProjectLayout::NoGit => {
@@ -2723,7 +2745,7 @@ impl ProjectMount {
                 // to files outside the repositories are not carried back), unless
                 // a sub-clone in it was kept.
                 if !results.iter().any(|r| r.kept) {
-                    remove_clone(&clone_base);
+                    results.extend(remove_base(&clone_base));
                 }
             }
 
@@ -4612,9 +4634,43 @@ mod tests {
             std::fs::create_dir_all(clones.join(d).join(".git")).unwrap();
         }
         assert_eq!(clones_in(&clones).unwrap(), [clones.join("abc")]);
+        assert!(
+            clones.join(".removed-old-1").exists(),
+            "listing deletes nothing"
+        );
+        sweep_removed(&clones);
         assert!(!clones.join(".removed-old-1").exists());
-        remove_clone(&clones.join("abc"));
+        remove_clone(&clones.join("abc")).unwrap();
         assert_eq!(std::fs::read_dir(&clones).unwrap().count(), 0);
+    }
+
+    /// A clone that can't be renamed is not deleted in place: it stays whole,
+    /// its work is saved, and the reason names it.
+    #[cfg(unix)]
+    #[test]
+    fn a_clone_that_cannot_be_renamed_stays_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        git_init(&src);
+        let clones = tmp.path().join("clones");
+        let mut pm = ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(&clones, "stays001", &BranchStrategy::Auto)
+            .unwrap();
+        std::fs::write(clone.join("work.txt"), "w").unwrap();
+        let mode = |m| std::fs::set_permissions(&clones, PermissionsExt::from_mode(m)).unwrap();
+        mode(0o500);
+        let why = pm.teardown_with_notes().unwrap_err();
+        assert!(
+            why.contains(&clone.display().to_string()) && why.contains("was saved"),
+            "{why}"
+        );
+        assert!(clone.join("work.txt").exists() && clone.join(".git/HEAD").exists());
+        assert!(rev(&src, "refs/nanosb/stays001:work.txt").is_some());
+        mode(0o700);
+        assert!(pm.teardown_with_notes().is_ok() && !clone.exists());
     }
 
     #[test]

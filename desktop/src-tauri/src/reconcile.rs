@@ -398,6 +398,7 @@ pub fn reconcile_orphans(
         if !seen_projects.insert(source.clone()) {
             continue;
         }
+        sandbox::project::sweep_removed(&clones_dir(&source));
         let Ok(clones) = sandbox::project::clones_in(&clones_dir(&source)) else {
             continue;
         };
