@@ -1108,12 +1108,23 @@ fn a_disk_image_has_one_writer() {
             .mount_spec(m);
         client.create_with(b)
     };
+    // The sandboxes go also when the test fails.
+    struct Remove<'a>(&'a SandboxClient, u32);
+    impl Drop for Remove<'_> {
+        fn drop(&mut self) {
+            for tag in ["a", "b", "r1", "r2"] {
+                let name = format!("udisk-l{tag}-{}", self.1);
+                let _ = self.0.sandbox(&name).remove(true);
+            }
+        }
+    }
+    let _remove = Remove(&client, pid);
     let a = start("a", &vol, false).expect("the first writer");
     for (path, ro) in [(&vol, false), (&vol, true), (&link, false)] {
         let e = start("b", path, ro).expect_err("a second one").to_string();
         assert!(e.contains("is in use by "), "{e}");
-        // By the hard link the other's name is not known, only that there is one.
-        assert!(path == &link || e.contains(a.name()), "{e}");
+        // Also by the hard link.
+        assert!(e.contains(a.name()), "{e}");
         let _ = client.sandbox(format!("udisk-lb-{pid}")).remove(true);
     }
     // In place, and stopped by force: the next one gets it at once.
@@ -1121,7 +1132,8 @@ fn a_disk_image_has_one_writer() {
     a.stop(true).unwrap();
     let r1 = start("r1", &vol, true).expect("a reader");
     let r2 = start("r2", &vol, true).expect("another reader");
-    assert!(a.start().is_err(), "a writer beside readers");
+    let e = a.start().expect_err("a writer beside readers").to_string();
+    assert!(e.contains("is in use by "), "{e}");
     r1.remove(true).unwrap();
     r2.remove(true).unwrap();
     a.start().expect("alone again");

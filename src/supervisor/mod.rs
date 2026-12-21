@@ -686,7 +686,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
-            next_boot();
             resume_vm_for_stop(&sandbox);
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
@@ -1346,11 +1345,13 @@ fn current_boot() -> u64 {
     live_notices().boot
 }
 
-/// The VM restarts in place: its live mounts, and what was said of them, are gone.
-fn next_boot() {
+/// The VM restarts in place: its live mounts, and what was said of them, are gone. In
+/// one step with the state that says so, or a late notice could bring back the old one.
+fn next_boot(sandbox_dir: &Path, starting: &SupervisorState) {
     let mut live = live_notices();
     live.boot += 1;
     live.texts.clear();
+    write_state(sandbox_dir, starting);
 }
 
 /// Add a notice about `boot` to the running sandbox's state, unless that boot is
@@ -3333,7 +3334,10 @@ exit 0
         assert_eq!(read_current_state(&dir).state, SandboxState::Stopped);
         assert_eq!(read_current_state(&dir).notices, ["boot"]);
         // Nor one of the boot before a restart in place.
-        next_boot();
+        state.state = SandboxState::Starting;
+        next_boot(&dir, &state);
+        add_notice(&dir, boot, "of the boot before");
+        assert_eq!(read_current_state(&dir).state, SandboxState::Starting);
         state.state = SandboxState::Running;
         write_state(&dir, &state);
         add_notice(&dir, boot, "of the boot before");

@@ -41,7 +41,7 @@ pub struct DiskLocks {
     pub notices: Vec<String>,
 }
 
-/// Lock the images of the sandbox whose directory is `own_dir`, or say which one
+/// Lock the images of the sandbox whose directory is `own_dir`, or has it, or say which one
 /// is in use, and by whom.
 pub fn acquire(images: &[Image], own_dir: Option<&Path>) -> Result<DiskLocks, String> {
     acquire_within(images, own_dir, WAIT)
@@ -53,16 +53,20 @@ fn acquire_within(
     wait: Duration,
 ) -> Result<DiskLocks, String> {
     let mut wanted: Vec<(PathBuf, bool)> = Vec::new();
+    let mut seen = Vec::new();
     for image in images {
         for (n, path) in chain(&image.path, &image.format).into_iter().enumerate() {
             // Only the image itself is written, not what it is based on.
             let exclusive = n == 0 && !image.readonly;
             let path = path.canonicalize().unwrap_or(path);
-            match wanted.iter_mut().find(|(p, _)| *p == path) {
-                Some((_, true)) => return Err(twice(&path)),
-                Some((_, false)) if exclusive => return Err(twice(&path)),
+            let id = identity(&path);
+            match seen.iter().position(|s| *s == id) {
+                Some(n) if exclusive || wanted[n].1 => return Err(twice(&path)),
                 Some(_) => {}
-                None => wanted.push((path, exclusive)),
+                None => {
+                    seen.push(id);
+                    wanted.push((path, exclusive));
+                }
             }
         }
     }
@@ -87,6 +91,23 @@ fn acquire_within(
         }
     }
     Ok(locks)
+}
+
+/// What tells one file from another: not its path, as a file can have several names.
+#[derive(Debug, PartialEq, Eq)]
+enum Identity {
+    #[cfg(unix)]
+    Inode(u64, u64),
+    Path(PathBuf),
+}
+
+fn identity(path: &Path) -> Identity {
+    #[cfg(unix)]
+    if let Ok(m) = std::fs::metadata(path) {
+        use std::os::unix::fs::MetadataExt;
+        return Identity::Inode(m.dev(), m.ino());
+    }
+    Identity::Path(path.to_path_buf())
 }
 
 fn twice(path: &Path) -> String {
@@ -118,12 +139,17 @@ fn users_of(sandboxes: &Path, image: &Path, own_dir: Option<&Path>) -> Vec<Strin
     let json = |p: PathBuf| -> Option<serde_json::Value> {
         serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()
     };
+    let image = identity(image);
+    let own_dir = own_dir.and_then(|d| d.canonicalize().ok());
     let mut names: Vec<String> = std::fs::read_dir(sandboxes)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|dir| Some(dir.as_path()) != own_dir)
+        .filter(|dir| {
+            let own = own_dir.as_ref().zip(dir.canonicalize().ok());
+            !own.is_some_and(|(own, dir)| own.starts_with(dir))
+        })
         .filter(|dir| {
             let state = json(dir.join("state.json"));
             let state = state.as_ref().and_then(|s| s["state"].as_str());
@@ -133,15 +159,22 @@ fn users_of(sandboxes: &Path, image: &Path, own_dir: Option<&Path>) -> Vec<Strin
             let Some(config) = json(dir.join("config.json")) else {
                 return false;
             };
-            let mounts = config["mounts"].as_array().cloned().unwrap_or_default();
-            mounts.iter().any(|m| {
-                let Some(format) = m["disk_image"].as_str() else {
+            let mounts = config["mounts"].as_array().into_iter().flatten();
+            let mut disks: Vec<_> = mounts
+                .map(|m| (&m["host_path"], &m["disk_image"]))
+                .collect();
+            let root = &config["rootfs"];
+            let raw = "raw".into();
+            if root["source"] == "disk_image" {
+                let format = Some(&root["format"]).filter(|f| f.is_string());
+                disks.push((&root["path"], format.unwrap_or(&raw)));
+            }
+            disks.iter().any(|(path, format)| {
+                let (Some(path), Some(format)) = (path.as_str(), format.as_str()) else {
                     return false;
                 };
-                let path = m["host_path"].as_str().unwrap_or_default();
-                chain(Path::new(path), format)
-                    .into_iter()
-                    .any(|p| p.canonicalize().is_ok_and(|p| p == image))
+                let mut files = chain(Path::new(path), format).into_iter();
+                files.any(|p| identity(&p.canonicalize().unwrap_or(p)) == image)
             })
         })
         .filter_map(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
@@ -154,15 +187,38 @@ fn users_of(sandboxes: &Path, image: &Path, own_dir: Option<&Path>) -> Vec<Strin
 fn try_lock(path: &Path, exclusive: bool) -> Result<File, TryLockError> {
     // For writing where it can be: some network file systems grant an exclusive
     // lock only then.
-    let file = match File::options().read(true).write(exclusive).open(path) {
-        Err(_) if exclusive => File::open(path),
+    // Without waiting, as a FIFO would.
+    let open = |write| {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = File::options();
+        options.read(true).write(write);
+        options.custom_flags(libc::O_NONBLOCK).open(path)
+    };
+    let file = match open(exclusive) {
+        Err(_) if exclusive => open(false),
         r => r,
     }
     .map_err(TryLockError::Error)?;
+    let kind = file.metadata().map_err(TryLockError::Error)?.file_type();
+    if !is_disk(kind) {
+        let e = "it is neither a file nor a disk";
+        return Err(TryLockError::Error(std::io::Error::other(e)));
+    }
     if keeps_others_out(&file) {
         return lock_beside(path, exclusive);
     }
     lock(file, exclusive)
+}
+
+#[cfg(unix)]
+fn is_disk(kind: std::fs::FileType) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    kind.is_file() || kind.is_block_device()
+}
+
+#[cfg(windows)]
+fn is_disk(kind: std::fs::FileType) -> bool {
+    kind.is_file()
 }
 
 /// Whether a lock on this file keeps every other descriptor from reading and writing it:
@@ -274,8 +330,11 @@ fn references(path: &Path, format: &str) -> Vec<PathBuf> {
         file.take(len as u64).read_to_end(&mut buf).ok()?;
         Some(buf)
     };
-    let Some((mut file, start)) = File::open(path)
-        .ok()
+    // Nothing that an open waits for.
+    let disk = std::fs::metadata(path).is_ok_and(|m| is_disk(m.file_type()));
+    let Some((mut file, start)) = disk
+        .then(|| File::open(path).ok())
+        .flatten()
         .and_then(|mut f| head(&mut f, 0, 64 * 1024).map(|h| (f, h)))
     else {
         return Vec::new();
@@ -400,6 +459,32 @@ mod tests {
         t.join().unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn one_file_by_two_names_is_used_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a.raw"), dir.path().join("b.raw"));
+        std::fs::write(&a, "").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        let pair = |ro| [image(&a, "raw", true), image(&b, "raw", ro)];
+        assert!(get(&pair(false)).unwrap_err().contains("used twice"));
+        assert_eq!(get(&pair(true)).unwrap().files.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_disk_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        for (format, readonly) in [("raw", false), ("qcow2", true)] {
+            let locks = get(&[image(&fifo, format, readonly)]).unwrap();
+            assert!(locks.notices[0].contains("neither a file nor a disk"));
+        }
+    }
+
     #[test]
     fn files_behind_an_image_are_locked_as_well() {
         let dir = tempfile::tempdir().unwrap();
@@ -445,18 +530,26 @@ mod tests {
             ("old", "stopped", true),
             ("web", "running", false),
             ("me", "starting", true),
+            ("root", "running", true),
         ] {
             let d = boxes.join(name);
             std::fs::create_dir_all(&d).unwrap();
             let format = disk.then_some("raw");
             let mounts = serde_json::json!([{ "host_path": raw, "disk_image": format }]);
-            let config = serde_json::json!({ "mounts": mounts });
+            let config = match name {
+                "root" => serde_json::json!({ "rootfs": { "source": "disk_image", "path": raw } }),
+                _ => serde_json::json!({ "mounts": mounts }),
+            };
             std::fs::write(d.join("config.json"), config.to_string()).unwrap();
             let state = serde_json::json!({ "state": state });
             std::fs::write(d.join("state.json"), state.to_string()).unwrap();
         }
         let me = boxes.join("me");
-        assert_eq!(users_of(&boxes, &raw, Some(&me)), ["db"]);
+        assert_eq!(users_of(&boxes, &raw, Some(&me)), ["db", "root"]);
+        // A folder in it names the sandbox as well.
+        std::fs::create_dir(me.join("disk")).unwrap();
+        let own = me.join("disk");
+        assert_eq!(users_of(&boxes, &raw, Some(&own)), ["db", "root"]);
     }
 
     /// No such file, or a file system without locks: the VM may still start.

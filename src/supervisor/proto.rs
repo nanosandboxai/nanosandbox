@@ -931,7 +931,7 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
 
     // Starting is written before the flag so an in-flight `wait` never observes
     // a terminal state during the re-boot.
-    super::write_state(
+    super::next_boot(
         ctx.sandbox_dir,
         &crate::supervisor::SupervisorState {
             sandbox_name: ctx.sandbox_name.to_string(),

@@ -342,7 +342,8 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   (`disk_image`, and what a VMDK or qcow2 refers to) for the life of the VM: a
   writable one for that sandbox alone, a read-only one together with other
   readers. A start that finds one locked otherwise fails and names the other
-  sandbox. (Up to v0.3.0 nothing kept two sandboxes from writing to one image,
+  sandbox. So a fork, or a restored snapshot, of a sandbox with a writable disk
+  volume cannot run beside its source. (Up to v0.3.0 nothing kept two sandboxes from writing to one image,
   which destroys its file system.) A file system that cannot lock gives a notice,
   and the start goes on. On macOS and Linux the lock is an advisory one (`flock`)
   on the image file, held by the VM process. On Windows, and for an image on a

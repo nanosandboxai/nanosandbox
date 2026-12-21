@@ -16,7 +16,7 @@ pub fn raise() -> Option<u64> {
     imp::raise()
 }
 
-/// What [`raise`] can reach here.
+/// What [`raise`] reaches here, tried out and put back.
 pub fn most() -> Option<u64> {
     imp::most()
 }
@@ -89,8 +89,11 @@ mod imp {
     }
 
     pub fn most() -> Option<u64> {
-        let limit = get().ok()?;
-        Some(reachable(&limit).max(limit.rlim_cur))
+        let before = get().ok()?;
+        let most = raise();
+        // SAFETY: it only reads `before`, which was the limit.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &before) };
+        most
     }
 
     pub fn raise() -> Option<u64> {
@@ -130,6 +133,7 @@ mod imp {
                 let hard: u64 = hard.to_str().unwrap().parse().unwrap();
                 assert_eq!(super::get().unwrap().rlim_cur, 256);
                 assert_eq!(super::most(), Some(hard));
+                assert_eq!(super::get().unwrap().rlim_cur, 256);
                 assert_eq!(super::raise(), Some(hard));
                 assert_eq!(super::get().unwrap().rlim_cur, hard);
                 assert_eq!(super::raise(), Some(hard));

@@ -2413,7 +2413,11 @@ impl LibkrunRuntime {
         // Before anything reads or prepares them; the VM process inherits these.
         let locks = super::disk_locks::acquire(
             &user_images(&boot, rootfs_path),
-            boot.disk.as_ref().map(|d| d.disk_dir.as_path()),
+            // The exec socket is in the sandbox's folder in every mode.
+            boot.disk
+                .as_ref()
+                .map(|d| d.disk_dir.as_path())
+                .or_else(|| Path::new(vsock_socket?).parent()),
         )?;
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;

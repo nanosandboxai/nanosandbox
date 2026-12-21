@@ -640,7 +640,10 @@ def tell(what, f):
     except OSError as e: r = os.strerror(e.errno)
     print(what, r, flush=True)
 def wait(name):
-    while not os.path.lexists(name): time.sleep(0.005)
+    end = time.time() + 60
+    while not os.path.lexists(name):
+        if time.time() > end: sys.exit("timed out waiting for " + name)
+        time.sleep(0.005)
 by_fd = [
     ("fstat", lambda fd: os.fstat(fd)),
     ("fchmod", lambda fd: os.fchmod(fd, 0o640)),
@@ -721,6 +724,9 @@ for name, f in by_path:
                     std::fs::remove_file(p.join(n)).unwrap();
                 } else {
                     std::fs::write(p.join("next"), LONG).unwrap();
+                    // Whatever the umask is here.
+                    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o604);
+                    std::fs::set_permissions(p.join("next"), mode).unwrap();
                     std::fs::rename(p.join("next"), p.join(n)).unwrap();
                 }
                 std::fs::write(p.join(format!("{n}.done")), "").unwrap();
@@ -743,7 +749,7 @@ for name, f in by_path:
     std::thread::sleep(Duration::from_secs(6));
     let mode = sh(&sb, "stat -c %a /p/host-rename /p/path-chmod");
     assert_eq!(mode.split_whitespace().last(), Some("640"), "{mode}");
-    assert_ne!(mode.split_whitespace().next(), Some("640"), "{mode}");
+    assert_eq!(mode.split_whitespace().next(), Some("604"), "{mode}");
     // Those by path reached the new file.
     let new = std::fs::read_to_string(p.join("path-truncate")).unwrap();
     assert_eq!(new, "o");
@@ -957,16 +963,16 @@ print(mode, n, {k: len(v) for k, v in bad.items()}, 'of', rounds)
             let deadline = Instant::now() + Duration::from_secs(300);
             loop {
                 let out = std::fs::read_to_string(p.join(format!("out-{mode}"))).unwrap();
-                if out.contains(&format!("of {rounds}")) || Instant::now() > deadline {
+                if out.contains(&format!("of {rounds}")) {
                     break out;
                 }
+                // Not a wrong read: the guest did not get to the end.
+                assert!(Instant::now() < deadline, "{mode} timed out: {out}");
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
         println!("RESULT concurrent {out}");
-        short |= out.contains("SHORT")
-            || out.contains("OLDSIZE")
-            || !out.contains(&format!("of {rounds}"));
+        short |= out.contains("SHORT") || out.contains("OLDSIZE");
     }
     assert!(!short, "a process got part of the file, or its old size");
 }

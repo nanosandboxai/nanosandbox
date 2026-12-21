@@ -1229,11 +1229,12 @@ impl super::VmDriver for WhpRuntime {
     async fn stop(&self, id: &str) -> Result<()> {
         // Blocks for the guest sync and the grace period, as the libkrun
         // driver's stop does; callers run it on a blocking context.
-        let stopped = self.stop_impl(id);
+        self.stop_impl(id)?;
+        // Not after a failure: the VM may still have the disks.
         if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
             sb.disk_locks.clear();
         }
-        stopped
+        Ok(())
     }
 
     async fn destroy(&self, id: &str) -> Result<()> {
