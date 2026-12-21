@@ -95,7 +95,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: fw-out
-          key: libkrunfw-x86_64-audit-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py') }}
+          key: libkrunfw-x86_64-audit-${{ hashFiles('runtime/deps/libkrunfw/Makefile', 'runtime/deps/libkrunfw/config-libkrunfw_x86_64', 'runtime/deps/libkrunfw/patches/**', 'runtime/scripts/ci/enable-activity-audit.py', 'runtime/scripts/ci/check-activity-audit-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
 
       - name: Build libkrunfw (guest kernel)
         if: steps.fw-cache.outputs.cache-hit != 'true'
@@ -107,6 +107,8 @@ jobs:
           python3 runtime/scripts/ci/check-activity-audit-config.py --configs runtime/deps/libkrunfw/config-libkrunfw_x86_64
           cd runtime/deps/libkrunfw && make -j"$(nproc)"
           python3 ../../scripts/ci/check-activity-audit-config.py --built linux-6.12.76/.config
+          mkdir -p ../../../fw-out
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.activity-audit
           mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
 
       - name: Cache libkrun build
@@ -135,6 +137,7 @@ jobs:
           cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent "$NANOSB_HOME/guest-bin/"
           mkdir -p "$NANOSB_HOME/libs" "$NANOSB_HOME/bin"
           cp -a fw-out/libkrunfw.so* "$NANOSB_HOME/libs/"
+          cp -a fw-out/libkrunfw.activity-audit "$NANOSB_HOME/libs/"
           ( cd "$NANOSB_HOME/libs" && f=$(ls libkrunfw.so.5.* | head -1) && ln -sf "$f" libkrunfw.so.5 )
           ls -l "$NANOSB_HOME/libs"
           export PATH="/usr/local/go/bin:$PATH"

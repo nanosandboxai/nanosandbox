@@ -13,6 +13,12 @@ use std::path::{Path, PathBuf};
 /// netfilter overlay. Its content is the kernel version.
 pub const NETFILTER_MARKER: &str = "libkrunfw.docker-netfilter";
 
+/// Written next to a libkrunfw built with the activity-monitoring overlay
+/// (`runtime/scripts/ci/enable-activity-audit.py`: audit on, attack surface
+/// off), after `check-activity-audit-config.py --built` passed. Gates the
+/// guest kernel sensor (activity-monitoring design §6.7).
+pub const ACTIVITY_AUDIT_MARKER: &str = "libkrunfw.activity-audit";
+
 /// True for a libkrunfw library file (`libkrunfw.5.dylib`, `libkrunfw.so.5`,
 /// ...) but not for the marker, which shares the `libkrunfw.` prefix.
 fn is_firmware_file(name: &str) -> bool {
@@ -112,9 +118,24 @@ pub fn firmware_read_dirs(dir: &Path, file: &str) -> Vec<PathBuf> {
 /// Whether the marker sits in the first directory of `dirs` that contains a
 /// libkrunfw library. A stale marker in a lower-priority directory is ignored.
 pub fn marker_in(dirs: &[PathBuf]) -> bool {
+    named_marker_in(dirs, NETFILTER_MARKER)
+}
+
+/// As [`marker_in`], for any marker file name.
+pub fn named_marker_in(dirs: &[PathBuf], marker: &str) -> bool {
     dirs.iter()
         .find(|d| dir_has_firmware(d))
-        .is_some_and(|d| d.join(NETFILTER_MARKER).is_file())
+        .is_some_and(|d| d.join(marker).is_file())
+}
+
+/// Whether the installed libkrunfw carries the activity-monitoring overlay.
+pub fn activity_audit_supported() -> bool {
+    activity_audit_supported_in(&search_dirs())
+}
+
+/// [`activity_audit_supported`] over an explicit directory list.
+pub fn activity_audit_supported_in(dirs: &[PathBuf]) -> bool {
+    named_marker_in(dirs, ACTIVITY_AUDIT_MARKER)
 }
 
 /// Whether the installed libkrunfw was built with the Docker netfilter overlay.
@@ -283,6 +304,19 @@ mod tests {
         assert!(!docker_netfilter_supported_in(&dirs));
         touch(a.path(), NETFILTER_MARKER);
         assert!(docker_netfilter_supported_in(&dirs));
+    }
+
+    #[test]
+    fn activity_audit_marker_is_separate_from_netfilter() {
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        touch(a.path(), NETFILTER_MARKER);
+        let dirs = vec![a.path().to_path_buf()];
+        assert!(!activity_audit_supported_in(&dirs));
+        touch(a.path(), ACTIVITY_AUDIT_MARKER);
+        assert!(activity_audit_supported_in(&dirs));
+        // Reads the real search path; only must not panic.
+        let _ = activity_audit_supported();
     }
 
     #[test]

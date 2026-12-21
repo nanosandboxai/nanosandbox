@@ -359,7 +359,11 @@ which rules cannot be changed until reboot — even by root.
   `libkrunfw.activity-audit` written by the same marker mechanism as the
   Docker netfilter overlay. `runtime::firmware` gains
   `activity_audit_supported()`. Wired into `build-all.sh`, both workflows and
-  the CI cache key exactly like the netfilter overlay.
+  the CI cache key exactly like the netfilter overlay. **Status (2026-12-21):** the overlay, its check
+  script, the marker and `runtime::firmware::activity_audit_supported()` are
+  implemented; the monitoring workflow builds its test kernel with them.
+  Wiring into `build-all.sh` and the release/deps workflows is **OPEN**
+  until spike B question 7 passes (nothing supported breaks with the trims).
 - **Relay:** new subcommand `exec-agent monitor <port>` (same binary, already
   cross-compiled and staged). Spawned as root by init **before** the workload
   via a new init hook `KRUN_MONITOR=<path>:<port>`. Init does **not** respawn
