@@ -1,0 +1,339 @@
+# eBPF kernel sensor and per-layer monitoring settings — design
+
+Status: **decisions recorded, awaiting final approval** (2026-12-21). Supersedes the Linux-audit
+kernel sensor of the activity-monitoring design
+([2026-12-13-microvm-activity-monitoring-design.md](2026-12-13-microvm-activity-monitoring-design.md),
+§6 "guest kernel sensor") once implemented. Epic #371.
+
+## 1. Why
+
+The guest kernel sensor records what agents do inside the microVM: exec with
+argv, outbound connections, privilege changes, tamper attempts, and file
+changes in sensitive guest-local directories. Today it is built on Linux audit.
+Measured cost (2026-12, aarch64 + Linux/KVM CI):
+
+| Configuration | Realistic workload | Exec storm |
+|---|---|---|
+| Kernel sensor off | +1.1 % | +6.8 % |
+| Audit, full rules | +16.1 % | +21 % |
+| Audit, no rules at all | +14.5 % | +32 % |
+
+Linux exec throughput drops 13 %. The budgets are 5 % (overhead) and 3 %
+(throughput). The cost comes from enabling audit itself, not from the rules,
+so audit cannot meet them.
+
+The user decided:
+
+1. **The kernel layer moves to eBPF, using kernel security (LSM) hooks plus
+   scheduler tracepoints.** Audit is removed. There is no fallback: eBPF is
+   the only collector for this layer.
+2. **Every monitoring layer is configurable.** The person who launches the
+   sandbox decides which layers run, in the sandbox's own settings
+   (`sandbox.yml` locally, the `SandboxSpec` in the cloud). The host policy
+   file can no longer force layers on; it only supplies defaults.
+
+## 2. Goals, non-goals, anti-goals
+
+Goals
+- **Full parity with the audit sensor** (user decision 2026-12-21): every
+  syscall the audit rule set v1 covers (`audit_rules.rs`) is still recorded,
+  failed attempts included, each with its result (`success`, `exit`). Where
+  a hook runs before the action, an `fexit` program (or the matching
+  `sched`/`sys_exit` point) supplies the result. If one hook alone breaks the
+  overhead budget, the user is asked; it is never dropped silently.
+- Same events as today (`proc.exec`, `proc.exit`, `proc.connect`,
+  `proc.priv`, `proc.tamper`, `fs.local.*`, `sensor.*`), same fields, same
+  log, so detection rules, export (OCSF, Prometheus, cloud archive) and the ML
+  data do not change.
+- Overhead gate ≤ 5 % on the realistic workload and exec-throughput loss
+  ≤ 3 %, measured by the existing `audit-overhead.sh` / `exec-throughput`
+  checks (renamed for the sensor) on Linux/KVM x86_64, aarch64 and Windows.
+- **Platforms** (user decision 2026-12-21): Linux/KVM x86_64, macOS aarch64
+  and Windows (WHP, Linux 7.3 kernel built in `nanosanbox-win`) must PASS on
+  real runs. The SEV, TDX and riscv64 firmware variants must build with the
+  overlay and pass the `--built` config check (no hardware to run them).
+  Because two kernel versions are in scope (6.12 and 7.3), the programs use
+  CO-RE relocations against the kernel's own BTF rather than one fixed
+  kernel's layouts.
+- Guest root (Docker mode) cannot detach, blind or kill the sensor; every
+  attempt is denied and recorded.
+- Each layer can be turned on or off per sandbox, identically through all
+  three front doors (local CLI, node agent, containerd shim).
+
+Non-goals
+- Per-event-kind switches inside a layer (for example "proc but not
+  connect"). Layers are the unit. (Can be added later as an additive field.)
+- Monitoring host processes. Only the guest.
+- Supporting firmware without the eBPF overlay for the kernel layer.
+
+Anti-goals (a failure even if it works)
+- A sandbox silently getting less monitoring than its settings ask for.
+- Reading syscall arguments from process memory where the process could
+  change them after the read (time-of-check/time-of-use swap).
+- Breaking Docker inside the guest (runc uses cgroup-device BPF programs).
+- Any change to the log format or the event schema that breaks existing
+  consumers.
+
+## 3. Approaches considered
+
+| | Approach | Trade-off | Decision |
+|---|---|---|---|
+| 1 | **LSM hooks + scheduler tracepoints** | Only the recorded actions pay; arguments are the kernel's own copies; the same hooks give tamper protection. Needs `CONFIG_BPF_LSM` and BTF in the firmware (adds `pahole` to the build). | **Chosen** |
+| 2 | One raw tracepoint on every syscall | No BTF; but every syscall runs the program (cost close to audit) and tamper protection needs another mechanism. | Rejected |
+| 3 | Per-syscall tracepoints | Cheaper than 2, no BTF; but arguments read from user memory (swap race) and no tamper protection. | Rejected |
+
+Also rejected earlier: keeping audit (cannot meet the budget), a built-in
+kernel module (kernel patch carry), seccomp user-notify (argument race),
+proc connector (loses data).
+
+## 4. Design: the eBPF sensor
+
+### 4.1 Where it runs
+
+Unchanged process model: libkrun init starts `exec-agent monitor <port>
+<ready-fd>` as root (the `KRUN_MONITOR` hook, fork commit `45d236e3`) before
+the workload. The relay now loads and attaches the eBPF programs instead of
+configuring audit, then writes the ready byte. Init starts the workload only
+after that, so nothing the workload does is unrecorded. Disk mode: watched
+directory inodes are resolved after the root switch, in
+`exec-agent boot` (`finalize_after_root_switch`), as today.
+
+### 4.2 Programs (written in Rust with `aya` / `aya-ebpf`)
+
+The eBPF crate lives next to the relay in `guest/crates/` and is built for
+`bpfel-unknown-none` (nightly + `rust-src` + `bpf-linker`); the relay embeds
+the object with `include_bytes_aligned!`. Programs use CO-RE relocations, so
+one object runs on both kernels in scope (6.12 on Linux and macOS, 7.3 on
+Windows) and is tested on each.
+
+| Event | Hook | What it records |
+|---|---|---|
+| `proc.exec` | `tp_btf/sched_process_exec` | pid, ppid, uid/euid, exe, comm, argv (from the new mm, before the new image runs), cwd |
+| `proc.exit` | `tp_btf/sched_process_exit` | pid, exit code |
+| fork (internal, for ppid/lineage) | `tp_btf/sched_process_fork` | parent/child pid |
+| `proc.connect` | `lsm/socket_connect` (attempt, destination) + `fexit` on the connect path for the result; UDP destinations through a sendto/sendmsg hook that returns at once without a destination address (exact attach point: builder's call, held to the overhead gate, since `socket_sendmsg` runs on every socket write) | family, dst ip, dst port, result |
+| `proc.priv` | `lsm/task_fix_setuid`, `lsm/task_fix_setgid`, `lsm/capset` | old/new ids, gained root |
+| `proc.tamper` | `lsm/bpf`, `lsm/perf_event_open`, `lsm/ptrace_access_check`, `lsm/sb_mount`, `lsm/move_mount`, `lsm/sb_umount`, `lsm/task_kill` (target = relay or init), `lsm/userns_create`, `lsm/task_alloc` (namespace flags passed to `clone`/`clone3`), `fentry` on `ksys_unshare`, `fentry` on the arch syscall wrapper `__{x64,arm64}_sys_io_uring_setup` (records the attempt; `kernel.io_uring_disabled=2` still refuses it) | operation, target, denied or allowed |
+| `fs.local.write/unlink/rename` | `lsm/path_unlink`, `lsm/path_rename`, `lsm/path_mknod`, `lsm/path_mkdir`, `lsm/path_rmdir`, `lsm/path_link`, `lsm/path_symlink`, `lsm/path_truncate`, `lsm/path_chmod`, `lsm/path_chown`, `lsm/inode_setxattr`/`inode_removexattr`, `lsm/inode_create`, `lsm/file_open` with write access | op, paths, result |
+| remaining audit v1 syscalls | `lsm/socket_bind`, `lsm/socket_accept`, `fentry`/`fexit` on the `setns`, `memfd_create`, `chroot`, `pivot_root`, `reboot` paths (LSM hooks where they exist, e.g. `sb_pivotroot`) | same fields as today's audit events, with result |
+
+- **Watched directories** (same list as audit rule set v1: `/tmp`,
+  `/dev/shm`, `/run`, `/etc`, `/root`, `/usr/local/bin`): the relay puts the
+  directory inodes into a hash map; file hooks walk the dentry's parents up to
+  a fixed bound (builder's call, about 16 levels) and record only when one is
+  in the map. Everything else returns at once.
+- **The relay's own actions** are skipped by tgid, as audit skipped
+  `relay_pid`.
+- **Hooks never deny** except the tamper rules in 4.4; all other LSM programs
+  return 0 (allow).
+- `fentry` is used only where there is no LSM hook, and records only scalar
+  arguments or the attempt itself, so there is no user-memory race.
+- `exe` and `cwd` at `sched_process_exec` are built by a bounded manual dentry
+  walk (`bpf_d_path` is not allowed in that hook), with a `truncated` flag.
+
+### 4.3 Transport and loss accounting
+
+- Programs write fixed-layout records to one `BPF_MAP_TYPE_RINGBUF`
+  (size: builder's call, start at 8 MiB, tuned by the flood test).
+- A reserve failure increments a per-CPU `lost` counter; the relay reports it
+  in every heartbeat, and the host emits `sensor.lost` as today.
+- Relay → host stays vsock port 1025 with the same framing
+  (`nanosb_protocol::activity_relay`). The hello moves to `{"v":2,...}`; the
+  `Record` payload becomes `[frame u64][record type u16][fixed binary
+  record]` instead of audit text. The host refuses v1 relays (no fallback).
+- Host: `nanosb_monitor::audit::AuditParser` is replaced by
+  `nanosb_monitor::ksensor` (binary record → the same `RawEvent`s). The
+  "degraded after first root gain" marking is dropped: guest root can no
+  longer blind the sensor or forge its records, so root gain alone no longer
+  makes later events untrustworthy. `proc.priv` with gained root stays for
+  detection. *My call.* The fuzz target
+  `audit_records` becomes `ksensor_records`.
+- One connection per boot, heartbeats every 2 s, `sensor.dead` on
+  disconnect: unchanged.
+
+### 4.4 Tamper protection (replaces audit's lock)
+
+LSM programs deny, for every process except the relay (tgid in a map set
+once at load; the map itself is write-protected by the same rules):
+
+- `bpf()`: program detach / link detach / link update on the sensor's links;
+  `BPF_PROG_GET_FD_BY_ID`, `BPF_LINK_GET_FD_BY_ID`, `BPF_MAP_GET_FD_BY_ID` for
+  the sensor's objects; any access to the sensor's maps; loading LSM, tracing
+  (`fentry`/`fexit`, `tp_btf`, kprobe), `BPF_PROG_TYPE_EXT` (freplace) or
+  perf-event program types. **Allowed:** everything
+  else, in particular `BPF_PROG_TYPE_CGROUP_DEVICE` and other cgroup
+  programs that runc/Docker use.
+- `task_kill` and `ptrace_access_check` targeting the relay.
+- `perf_event_open` for kernel tracing.
+- Writes to `/sys/fs/bpf` and the relay's `/proc/<pid>/` control files.
+
+Each denial is recorded as `proc.tamper` with `denied: true`.
+
+Disk mode: only the relay writes the sensor maps, so `exec-agent boot` does
+not fill the watched-inode map itself. After the root switch it sends the
+new root's directory fd to the relay over an inherited unix socket, and the
+relay resolves the watched paths relative to it and fills the map. The relay sets
+its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
+the firmware; `/dev/mem`, `/dev/port`, `/proc/kcore`, debugfs stay off.
+If the relay still dies, the links close and the host records
+`sensor.dead` as today.
+
+### 4.5 Firmware overlay
+
+`enable-activity-audit.py` / `check-activity-audit-config.py` are replaced by
+`enable-activity-ebpf.py` / `check-activity-ebpf-config.py` (and the marker
+`libkrunfw.activity-audit` by `libkrunfw.activity-ebpf`;
+`runtime::firmware::activity_audit_supported()` becomes
+`kernel_sensor_supported()`).
+
+Turned on (with their Kconfig dependencies, which the `--built` check
+verifies survived `olddefconfig`): `SECURITY` (off on aarch64 today),
+`BPF_LSM`, `bpf` added to `CONFIG_LSM`, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`,
+`PERF_EVENTS`, `UPROBES` + `UPROBE_EVENTS` (because `BPF_EVENTS` needs kprobe
+or uprobe events and `KPROBES` stays off), `BPF_EVENTS`, `TRACEPOINTS`,
+`FTRACE`, `FUNCTION_TRACER`, `DYNAMIC_FTRACE` with direct calls
+(`DYNAMIC_FTRACE_WITH_DIRECT_CALLS`; on arm64 via
+`DYNAMIC_FTRACE_WITH_CALL_OPS`) for `fentry`/`fexit`, `DEBUG_INFO` (DWARF,
+not `DEBUG_INFO_REDUCED`) and `DEBUG_INFO_BTF` with `SYSFS` so
+`/sys/kernel/btf/vmlinux` exists. BTF needs `pahole` in every firmware
+build: CI images, `build-all.sh`, the macOS builder, and the Windows build
+in `nanosanbox-win`.
+Turned off: `AUDIT`, `AUDITSYSCALL` (no longer needed).
+Kept off: `MODULES`, `KEXEC`, `DEVMEM`, `DEVPORT`, `PROC_KCORE`,
+`MAGIC_SYSRQ`, `DEBUG_FS`, aarch64 `COMPAT`, `KPROBES` (not needed).
+The `--built` check fails if any of these is wrong. The firmware size growth
+from BTF is measured and recorded in the report.
+
+Firmware without the new marker has no kernel layer. A sandbox with `proc`
+on (the default) refuses to start, with a message naming the layer, the
+missing firmware marker and the fix (update the runtime, or set
+`monitor.layers.proc: false`).
+
+`GUEST_SYSCTLS` keeps `kernel.unprivileged_bpf_disabled=1`.
+
+## 5. Design: per-layer settings
+
+### 5.1 The layers
+
+| Layer | What it records | Collected by |
+|---|---|---|
+| `net` | network flows | host virtio-net tap |
+| `fs` | shared-folder file activity | host virtiofs tap |
+| `proc` | processes, connections, privilege, tamper, guest-local file changes | the eBPF sensor |
+| `exec` | exec requests and their results through the exec channel | host recording proxy |
+| `pty` | terminal input/output (redacted) | host recording proxy |
+| `console` | guest console output (redacted) | supervisor |
+
+### 5.2 Settings
+
+`sandbox.yml`:
+
+```yaml
+monitor:
+  enabled: true            # master switch, unchanged
+  layers:                  # new; every layer defaults to on
+    net: true
+    fs: true
+    proc: true
+    exec: true
+    pty: true
+    console: true
+```
+
+**A layer that is on must run** (user decision 2026-12-21): if any layer
+that is on cannot run (old firmware, missing tap, sensor failed to load),
+the sandbox refuses to start and the error names the layer and why. Nothing
+ever runs with less monitoring than its settings say. `require` therefore
+has no purpose and is removed; files, specs and policies that still contain
+it keep loading, it is ignored, and a deprecation warning is logged once.
+
+- `layers` is added to `MonitorDef` (sandbox), `runtime::config::MonitorConfig`
+  and the protocol `MonitorConfig` (`SandboxSpec`), with serde defaults so
+  existing files and specs keep working unchanged.
+- The existing `pty` field stays as an alias for `layers.pty` (a conflict
+  between the two is a config error). Its front-door default rule (`None` =
+  decided by the front door) moves to `layers.pty`.
+- A layer that is off is **not collected at all** (the tap is not attached,
+  the sensor is not loaded, the proxy does not record), so turning it off
+  also removes its cost.
+- The first event, `monitor.config`, records which layers are on and off, so
+  a reader of the log can tell "nothing happened" from "not recorded".
+- The hash chain, redaction and the log itself are not layers: they always
+  apply while `enabled` is true.
+
+### 5.3 Who decides
+
+The person launching the sandbox decides, through the sandbox's own
+settings. The host policy file (`NANOSB_MONITOR_POLICY`) becomes defaults
+only:
+
+- `enabled`, `pty`, `require` and `min_max_size_bytes` as **floors** are
+  removed. A policy may instead set default `layers` and `max_size_bytes`,
+  which apply only where the sandbox does not set them.
+- `redact_patterns` stays additive (it only removes secrets from the log; it
+  never turns monitoring on or off). *My call — the user can overrule.*
+- A policy file that still contains the old floor fields keeps loading:
+  those fields are read as defaults and the supervisor logs a deprecation
+  warning once.
+
+### 5.4 Front doors
+
+- Local: `sandbox.yml` and the `SandboxConfig` defaults.
+- Node agent and shim: the `SandboxSpec` `monitor.layers` field.
+  `docs/protocol/sandbox-spec.md` and `sandbox-spec.schema.json` gain it; the
+  cloud and shim repositories need no change to keep working (all layers
+  default to on) and can expose the field later.
+- No new CLI flag. `nanosb activity status` (or the existing status output)
+  shows which layers ran.
+
+## 6. What is removed
+
+- Guest: `audit_rules.rs`, the audit-netlink code in `monitor.rs`, the
+  audit-lock step in `exec-agent boot`.
+- Host: `crates/monitor/src/audit.rs`, the audit fuzz target, the
+  `activity_audit` capability name (replaced by `kernel_sensor`, advertised
+  on the same hello version rules).
+- Firmware: the audit overlay, its check script and marker, in this repo, in
+  both workflows, both installers, the runtime bundle, the provisioner and
+  its 7 embeds, and the copies in `nanosanbox-win`.
+- Docs: the audit sections of the design, the spike B/C reports get a
+  "superseded by eBPF" note (kept as history).
+
+## 7. Verification (definition of done)
+
+Every item PASS on Linux/KVM x86_64 (CI `monitoring-linux.yml`), on
+aarch64 (Apple Silicon) and on Windows (the test VM, run as the normal
+user); SEV, TDX and riscv64 firmware build and pass `--built`:
+
+0. Parity: a test drives every syscall in audit rule set v1, successful
+   and failing, and checks one event each with the right result.
+1. `proc-e2e`: the same 13 checks (exec argv, connect, unshare, io_uring,
+   redaction, relay kill → `sensor.dead`, …) against the eBPF sensor.
+2. New `ksensor-tamper-e2e`: as guest root, try to detach the programs, read
+   or write the sensor maps, load a tracing program, kill and ptrace the
+   relay, mount over `/sys/fs/bpf` — every attempt denied and recorded.
+3. Docker run and build inside the guest still work (`toolchains-e2e`).
+4. Evasion suite, flood accounting (`sensor.lost` equals the kernel's lost
+   counter), 32-bit binaries.
+5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %.
+6. Layer settings: one sandbox per layer turned off proves no events of that
+   layer, no cost from it, and `monitor.config` shows it off; a layer
+   that is on but unable to run refuses the start with the layer named; old
+   `sandbox.yml` / spec / policy files (with `require`, `pty`, policy
+   floors) load unchanged.
+7. Unit, fuzz (`ksensor_records`, `relay_frames`), clippy, fmt, the guest
+   agent's own tests.
+8. Docs: this design, the main design §6, roadmap, `README.md`,
+   `runtime/README.md`, `AGENTS.md` (overlay section), protocol docs, and the
+   web docs (`content/docs/cli/configuration.md` for `monitor.layers`, the
+   architecture page for the sensor).
+
+## 8. Left to the builder
+
+- Ring-buffer size, parent-walk depth, record layouts (fixed, versioned,
+  little-endian), exact `aya` version.
+- How the relay reads argv safely within verifier limits (bounded copy, e.g.
+  the first 32 arguments / 4 KiB, with a `truncated` flag as today's
+  `MAX_ARGS`).
+- Whether `exec` and `pty` share the proxy switch internally.
+- The order of the work and how it is split into commits.
