@@ -117,6 +117,16 @@ jobs:
           bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../fw-out/libkrunfw.docker-netfilter
           mkdir -p ../../../fw-out && cp -a libkrunfw.so* ../../../fw-out/
 
+      # Saved right away: the cache action only saves at the end of a job
+      # that succeeded, and a failing live check must not cost the next run
+      # a 20-minute kernel build.
+      - name: Save libkrunfw build
+        if: steps.fw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: fw-out
+          key: ${{ steps.fw-cache.outputs.cache-primary-key }}
+
       - name: Cache libkrun build
         id: krun-cache
         uses: actions/cache@v6
@@ -129,6 +139,13 @@ jobs:
         run: |
           export PATH="/usr/local/go/bin:$PATH"
           LIBKRUN_OUTPUT_DIR="$PWD/krun-out" runtime/scripts/build-libkrun.sh
+
+      - name: Save libkrun build
+        if: steps.krun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: krun-out
+          key: ${{ steps.krun-cache.outputs.cache-primary-key }}
 
       # Disk-mode boots copy the guest exec agent into every VM, so it must be
       # staged even for runs that do not use `--exec`.
