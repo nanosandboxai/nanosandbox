@@ -1,38 +1,63 @@
 //! The supervisor's exec tap (v1 JSON frames, the v1 -> v2 switch, v2 frames,
 //! PTY output) on both directions of one connection, compiled from its real
-//! source. Input: `[mode u8]` then `[dir+len u8][bytes]` chunks.
+//! source and decoded in this thread (`SyncConn`), so a crash points at the
+//! input that caused it. Input: `[mode u8]` then `[dir+len u8][bytes]` chunks.
 #![no_main]
 #[allow(dead_code)]
 #[path = "../../src/supervisor/exec_tap.rs"]
 mod exec_tap;
 
-use exec_tap::Dir;
+use exec_tap::{Dir, SyncConn};
 use libfuzzer_sys::fuzz_target;
-use nanosb_monitor::{ActivityWriter, Recorder, RecorderOptions, Redactor, WriterOptions};
-use std::sync::Arc;
+use nanosb_monitor::{
+    ActivityWriter, Recorder, RecorderHandle, RecorderOptions, Redactor, WriterOptions,
+};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+/// One recorder for the whole run: building it per input made the target
+/// too slow to explore anything.
+fn env() -> &'static (RecorderHandle, PathBuf) {
+    static ENV: OnceLock<(RecorderHandle, PathBuf)> = OnceLock::new();
+    ENV.get_or_init(|| {
+        let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()))
+            .path()
+            .to_path_buf();
+        let writer = ActivityWriter::open(
+            &dir.join("activity"),
+            WriterOptions {
+                max_total_bytes: 64 << 20,
+                ..WriterOptions::default()
+            },
+        )
+        .unwrap();
+        let (recorder, handle) = Recorder::start(
+            writer,
+            Arc::new(Redactor::with_random_key()),
+            RecorderOptions::default(),
+        );
+        Box::leak(Box::new(recorder));
+        (handle, dir.join("activity"))
+    })
+}
 
 fuzz_target!(|data: &[u8]| {
     let Some((&mode, mut rest)) = data.split_first() else {
         return;
     };
-    let d = tempfile::tempdir().unwrap();
-    let writer = ActivityWriter::open(&d.path().join("activity"), WriterOptions::default()).unwrap();
-    let (recorder, handle) = Recorder::start(
-        writer,
-        Arc::new(Redactor::with_random_key()),
-        RecorderOptions::default(),
-    );
-    let pty = (mode & 1 == 1).then(|| d.path().join("activity"));
-    let (tap, thread) = exec_tap::start(handle, pty);
-    tap.open(1, None);
+    let (handle, dir) = env();
+    // A few fixed connection ids, so PTY logs append to a bounded set of files.
+    let pty = (mode & 1 == 1).then(|| dir.clone());
+    let mut c = SyncConn::open(u64::from(mode >> 6), handle, pty);
     while let Some((&head, body)) = rest.split_first() {
         let n = usize::from(head & 0x7f).min(body.len());
-        let dir = if head & 0x80 == 0 { Dir::ToGuest } else { Dir::ToHost };
-        tap.data(1, dir, &body[..n]);
+        let dir = if head & 0x80 == 0 {
+            Dir::ToGuest
+        } else {
+            Dir::ToHost
+        };
+        c.data(dir, &body[..n], handle);
         rest = &body[n..];
     }
-    tap.close(1);
-    drop(tap);
-    thread.join().unwrap();
-    recorder.shutdown().unwrap();
+    c.close(handle);
 });

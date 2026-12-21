@@ -119,6 +119,59 @@ struct Conn {
     session: String,
 }
 
+fn new_conn(conn: u64) -> Conn {
+    Conn {
+        to_guest: Stream::default(),
+        to_host: Stream::default(),
+        v2: false,
+        desync: false,
+        tty: false,
+        stdin_bytes: 0,
+        stdout_bytes: 0,
+        stderr_bytes: 0,
+        started: Instant::now(),
+        pty: None,
+        pty_pending: 0,
+        session: format!("exec-{conn}"),
+    }
+}
+
+/// One connection decoded in the caller's thread, by the same code the tap
+/// thread runs (used by the parser fuzz target, `fuzz/fuzz_targets/exec_tap.rs`).
+pub struct SyncConn {
+    c: Conn,
+    conn: u64,
+    pty_dir: Option<PathBuf>,
+}
+
+impl SyncConn {
+    pub fn open(conn: u64, recorder: &RecorderHandle, pty_dir: Option<PathBuf>) -> Self {
+        recorder.record(ev(kind::EXEC_SESSION_OPEN, conn));
+        Self {
+            c: new_conn(conn),
+            conn,
+            pty_dir,
+        }
+    }
+
+    pub fn data(&mut self, dir: Dir, bytes: &[u8], recorder: &RecorderHandle) {
+        if !self.c.desync && !bytes.is_empty() {
+            feed(
+                &mut self.c,
+                self.conn,
+                dir,
+                bytes,
+                recorder,
+                self.pty_dir.as_deref(),
+            );
+        }
+    }
+
+    pub fn close(self, recorder: &RecorderHandle) {
+        finish(self.c, self.conn, recorder);
+    }
+}
+
 fn ev(k: &'static str, conn: u64) -> RawEvent {
     RawEvent::new(Source::Exec, k).field("conn", conn)
 }
@@ -142,23 +195,7 @@ fn run(
                     e = e.field("client_pid", pid);
                 }
                 recorder.record(e);
-                conns.insert(
-                    conn,
-                    Conn {
-                        to_guest: Stream::default(),
-                        to_host: Stream::default(),
-                        v2: false,
-                        desync: false,
-                        tty: false,
-                        stdin_bytes: 0,
-                        stdout_bytes: 0,
-                        stderr_bytes: 0,
-                        started: Instant::now(),
-                        pty: None,
-                        pty_pending: 0,
-                        session: format!("exec-{conn}"),
-                    },
-                );
+                conns.insert(conn, new_conn(conn));
             }
             Ok(Msg::Data { conn, dir, bytes }) => {
                 let Some(c) = conns.get_mut(&conn) else {
@@ -756,6 +793,42 @@ mod tests {
         let (kinds, _, _) = h.finish();
         assert!(kinds.contains(&"sensor.lost".to_string()));
         assert!(!kinds.contains(&"exec.request".to_string()));
+    }
+
+    #[test]
+    fn sync_conn_decodes_like_the_tap_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (recorder, handle) = Recorder::start(
+            ActivityWriter::open(dir.path(), WriterOptions::default()).unwrap(),
+            Arc::new(Redactor::with_random_key()),
+            RecorderOptions::default(),
+        );
+        let req = v1(json!({"command":"ls","args":["-la"],"shell":false,"tty":false}));
+        let mut c = SyncConn::open(9, &handle, None);
+        c.data(Dir::ToGuest, &req[..5], &handle);
+        c.data(Dir::ToGuest, &req[5..], &handle);
+        c.data(Dir::ToHost, &v1(json!({"type":"exit","code":2})), &handle);
+        c.close(&handle);
+        drop(handle);
+        recorder.shutdown().unwrap();
+        let evs: Vec<_> = ActivityReader::open(dir.path())
+            .unwrap()
+            .iter_from(0)
+            .map(Result::unwrap)
+            .filter(|e| e.kind.starts_with("exec."))
+            .collect();
+        let kinds: Vec<&str> = evs.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "exec.session.open",
+                "exec.request",
+                "exec.exit",
+                "exec.session.close"
+            ]
+        );
+        assert_eq!(evs[1].fields["argv"], json!(["ls", "-la"]));
+        assert_eq!(evs[2].fields["code"], 2);
     }
 
     #[test]

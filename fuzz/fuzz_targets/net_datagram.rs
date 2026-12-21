@@ -17,7 +17,7 @@ fuzz_target!(|data: &[u8]| {
         t.datagram(&rest[2..2 + n], now, &mut out);
         rest = &rest[2 + n..];
         i += 1;
-        if i % 8 == 0 {
+        if i.is_multiple_of(8) {
             t.tick(now, &mut out);
         }
     }

@@ -12,11 +12,6 @@ fuzz_target!(|data: &[u8]| {
     let mut d = Decoder::new();
     for chunk in body.chunks(step) {
         d.push(chunk);
-        loop {
-            match d.next_frame() {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => break,
-            }
-        }
+        while let Ok(Some(_)) = d.next_frame() {}
     }
 });
