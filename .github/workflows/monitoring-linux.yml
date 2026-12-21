@@ -176,6 +176,13 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/hardening-e2e.sh "$PWD/target/debug/nanosb"
 
+      - name: Agent toolchains with hardening (spike B Q9)
+        if: success() || failure()
+        run: |
+          export PATH="$NANOSB_HOME/bin:$PATH"
+          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
+          runtime/scripts/ci/monitoring/toolchains-e2e.sh "$PWD/target/debug/nanosb"
+
       - name: Evasion suite
         if: success() || failure()
         run: |
