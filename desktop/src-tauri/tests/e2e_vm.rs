@@ -766,16 +766,17 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
     }
 
     // Create PR: what is not committed too; the clone has the commit then.
-    let source = nanosb_host::gitcmd::UserRepo::of(&src, Some(&clone)).unwrap();
+    let target = nanosb_desktop::repos::target(&ws, state.path(), pane, "").unwrap();
     let req = pull_request::PrRequest {
         title: "Two".into(),
         body: String::new(),
         base: "main".into(),
         draft: false,
         commit_first: true,
+        branch: branch.clone(),
     };
     let t = Instant::now();
-    pull_request::create(&clone, &source, &branch, 2, &req, None).unwrap();
+    pull_request::create(&target, 2, &req, None, &|_| {}).unwrap();
     eprintln!("create PR: {:?}", t.elapsed());
     let pushed = git(
         &remote,

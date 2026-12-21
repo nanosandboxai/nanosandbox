@@ -34,9 +34,11 @@ pub mod preflight;
 pub mod project_setup;
 pub mod pty_bridge;
 pub mod pull_request;
+pub mod pushed;
 pub mod recent;
 pub mod reconcile;
 pub mod remove;
+pub mod repos;
 pub mod restart;
 pub mod resume;
 pub mod runtime_mgr;
@@ -223,6 +225,7 @@ pub fn run() {
             commands::workspace::pane_changed_files,
             commands::workspace::pane_diff,
             commands::workspace::pane_file_diff,
+            commands::branch::pane_repos,
             commands::branch::pane_branch,
             commands::branch::pane_branch_changes,
             commands::branch::pane_earlier_files,
@@ -230,6 +233,7 @@ pub fn run() {
             commands::branch::pane_branch_open,
             commands::branch::pane_pr_info,
             commands::branch::pane_pr_create,
+            commands::branch::pane_push_branch,
             commands::workspace::project_branches,
             commands::workspace::pane_env_list,
             commands::workspace::pane_env_set,

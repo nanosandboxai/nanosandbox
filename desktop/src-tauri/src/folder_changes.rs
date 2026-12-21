@@ -69,8 +69,9 @@ pub struct Baseline {
 }
 
 /// Record `folder`'s files: regular files and symlinks (never followed),
-/// [`SKIP_DIRS`] left out at any depth, at most [`MAX_FILES`].
-pub fn scan(folder: &Path) -> Scan {
+/// [`SKIP_DIRS`] left out at any depth, and the top-level folders `skip`, at
+/// most [`MAX_FILES`].
+pub fn scan(folder: &Path, skip: &[String]) -> Scan {
     let mut out = Scan::default();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
@@ -86,7 +87,8 @@ pub fn scan(folder: &Path) -> Scan {
             };
             let child = rel.join(&name);
             if meta.is_dir() {
-                if !SKIP_DIRS.iter().any(|s| name == *s) {
+                let left_out = rel.as_os_str().is_empty() && skip.iter().any(|s| name == **s);
+                if !left_out && !SKIP_DIRS.iter().any(|s| name == *s) {
                     stack.push(child);
                 }
                 continue;
@@ -144,8 +146,14 @@ fn baseline_path(desktop_dir: &Path, sandbox: &str) -> PathBuf {
 /// The baseline of `sandbox` on `folder`: the saved one (whatever run it
 /// was taken in), else a new [`scan`] recorded as taken in `run`, saved
 /// (0600, written atomically). A save that fails still answers the new
-/// baseline.
-pub fn baseline(desktop_dir: &Path, sandbox: &str, folder: &Path, run: &str) -> Baseline {
+/// baseline. `skip`: top-level folders to leave out of a new one.
+pub fn baseline(
+    desktop_dir: &Path,
+    sandbox: &str,
+    folder: &Path,
+    run: &str,
+    skip: &[String],
+) -> Baseline {
     let path = baseline_path(desktop_dir, sandbox);
     if let Some(saved) = std::fs::read(&path)
         .ok()
@@ -158,7 +166,7 @@ pub fn baseline(desktop_dir: &Path, sandbox: &str, folder: &Path, run: &str) -> 
         version: 1,
         folder: folder.to_path_buf(),
         run: run.to_string(),
-        scan: scan(folder),
+        scan: scan(folder, skip),
     };
     if let Err(e) = save(&path, &taken) {
         eprintln!("nanosb-desktop: folder baseline of {sandbox} not saved: {e}");
@@ -194,11 +202,20 @@ pub fn forget(desktop_dir: &Path, sandbox: &str) {
     let _ = std::fs::remove_file(baseline_path(desktop_dir, sandbox));
 }
 
+/// [`compare`] with what is there now, but for the top-level folders `skip`.
+fn differences(base: &Baseline, skip: &[String]) -> Vec<(&'static str, String)> {
+    let mut all = compare(&base.scan, &scan(&base.folder, skip));
+    all.retain(|(_, path)| {
+        let top = path.split_once('/').map(|(top, _)| top);
+        !top.is_some_and(|top| skip.iter().any(|s| s == top))
+    });
+    all
+}
+
 /// The panel's list for a Folder pane: what changed since `base`, a new
-/// text file with its line count.
-pub fn changed_files(base: &Baseline) -> Vec<ChangedFile> {
-    let now = scan(&base.folder);
-    compare(&base.scan, &now)
+/// text file with its line count. `skip`: top-level folders to leave out.
+pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
+    differences(base, skip)
         .into_iter()
         .map(|(status, path)| {
             let added = (status == "A")
@@ -216,9 +233,8 @@ pub fn changed_files(base: &Baseline) -> Vec<ChangedFile> {
 }
 
 /// The preview of one changed file of a Folder pane (only a listed path is read).
-pub fn file_diff(base: &Baseline, path: &str) -> Result<FileDiff, ApiError> {
-    let now = scan(&base.folder);
-    let status = compare(&base.scan, &now)
+pub fn file_diff(base: &Baseline, path: &str, skip: &[String]) -> Result<FileDiff, ApiError> {
+    let status = differences(base, skip)
         .into_iter()
         .find(|(_, p)| p == path)
         .map(|(s, _)| s)

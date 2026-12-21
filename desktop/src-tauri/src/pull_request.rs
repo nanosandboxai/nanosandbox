@@ -1,4 +1,4 @@
-//! Create PR for a Git repo pane's branch.
+//! Create PR for the branch of a pane's repository, and Push without one.
 //!
 //! [`info`] fills the dialog: a title and description from the branch's
 //! commits, the project repo's branches to merge into, the `origin` remote,
@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
+use crate::pushed::Pushed;
+use crate::repos::BranchTarget;
 
 /// What the Create PR dialog shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -59,6 +61,9 @@ pub struct PrRequest {
     pub draft: bool,
     /// Commit the uncommitted files first.
     pub commit_first: bool,
+    /// The branch the dialog showed ([`PrInfo::branch`]): another one is not
+    /// pushed in its place.
+    pub branch: String,
 }
 
 /// What [`create`] did.
@@ -70,6 +75,23 @@ pub struct PrResult {
     /// `true`: `gh` opened the pull request; `false`: the branch was pushed
     /// and `url` is the compare page.
     pub created: bool,
+}
+
+const NO_ORIGIN: &str = "The project's repo has no origin remote to push to.";
+const NOT_GITHUB: &str = "The project's origin remote is not on GitHub.";
+
+/// Why no pull request can be made with a remote at `address`.
+pub fn problem(address: Option<&str>) -> Option<String> {
+    match address.map(github_slug) {
+        None => Some(NO_ORIGIN.to_string()),
+        Some(None) => Some(NOT_GITHUB.to_string()),
+        Some(Some(_)) => None,
+    }
+}
+
+/// The address of the project repo's `origin`.
+pub fn origin(source: &UserRepo) -> Option<String> {
+    hgit(source, &["remote", "get-url", "origin"])
 }
 
 fn conflict(msg: impl Into<String>) -> ApiError {
@@ -205,27 +227,16 @@ pub fn title_and_body(
     (title, body)
 }
 
-/// The dialog's contents for `branch` of `clone` (from `base`, in `source`).
-pub fn info(
-    clone: &Path,
-    source: &UserRepo,
-    base: &str,
-    branch: &str,
-    uncommitted: u32,
-    gh: Option<&Path>,
-) -> PrInfo {
-    let base_name = crate::branch_changes::base_name(source, base);
-    let url = hgit(source, &["remote", "get-url", "origin"]);
+/// The dialog's contents for the branch of `t`.
+pub fn info(t: &BranchTarget, uncommitted: u32, gh: Option<&Path>) -> PrInfo {
+    let base_name = t.base_name();
+    let url = t.address();
     let slug = url.as_deref().and_then(github_slug);
-    let problem = match (&url, &slug) {
-        (None, _) => Some("The project's repo has no origin remote to push to.".to_string()),
-        (Some(_), None) => Some("The project's origin remote is not on GitHub.".to_string()),
-        _ => None,
-    };
-    let (title, body) = title_and_body(clone, source, base, branch);
+    let problem = problem(url.as_deref());
+    let (title, body) = title_and_body(&t.place.tree, &t.source, &t.base, &t.branch);
     PrInfo {
-        branch: branch.to_string(),
-        bases: bases(source, &base_name),
+        branch: t.branch.clone(),
+        bases: bases(&t.source, &base_name),
         base_name,
         remote: slug
             .as_ref()
@@ -257,47 +268,73 @@ fn identity(source: &UserRepo) -> (String, String) {
     )
 }
 
-/// Steps 2–4 of the module doc; `gh` when it is there and signed in.
-pub fn create(
-    clone: &Path,
-    source: &UserRepo,
-    branch: &str,
-    uncommitted: u32,
-    req: &PrRequest,
-    gh: Option<&Path>,
-) -> Result<PrResult, ApiError> {
-    let title = req.title.trim();
-    if title.is_empty() {
-        return Err(conflict("Title: Enter a title"));
+/// Steps 1–3 of the module doc for the branch `shown`: `title`, when what is
+/// not committed is to be, is that commit's message.
+pub fn push(t: &BranchTarget, shown: &str, title: Option<&str>) -> Result<Pushed, ApiError> {
+    if shown != t.branch {
+        return Err(conflict(format!(
+            "The sandbox's branch is {} now",
+            t.branch
+        )));
     }
-    if !is_branch_name(branch) || !is_branch_name(&req.base) {
+    if !is_branch_name(shown) {
         return Err(conflict("Not a valid branch name"));
     }
-    let url = hgit(source, &["remote", "get-url", "origin"])
-        .ok_or_else(|| conflict("The project's repo has no origin remote to push to."))?;
-    let (owner, repo) = github_slug(&url)
-        .ok_or_else(|| conflict("The project's origin remote is not on GitHub."))?;
-    let (name, email) = identity(source);
-    let commit = (req.commit_first && uncommitted > 0).then_some((title, &*name, &*email));
-    sandbox::project::publish_branch(source, clone, branch, commit)
+    let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
+    let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
+    let (name, email) = identity(&t.source);
+    let commit = title.map(|title| (title, &*name, &*email));
+    sandbox::project::publish_branch(&t.source, &t.place.tree, shown, commit)
         .map_err(|e| conflict(format!("Not pushed: {e}.")))?;
-    let mut push = as_the_user("git", source);
+    let mut push = as_the_user("git", &t.source);
     push.args([
         "push",
         "-q",
         "--set-upstream",
         "origin",
-        &format!("refs/heads/{branch}:refs/heads/{branch}"),
+        &format!("refs/heads/{shown}:refs/heads/{shown}"),
     ])
     .env("GIT_TERMINAL_PROMPT", "0");
     run(push, "git push")?;
+    Ok(Pushed {
+        repo: t.repo.clone(),
+        on: shown.to_string(),
+        branch: shown.to_string(),
+        slug: format!("{owner}/{repo}"),
+    })
+}
+
+/// [`push`], then step 4 of the module doc; `gh` when it is there and signed in.
+/// `pushed` is told what was pushed, also when no pull request follows.
+pub fn create(
+    t: &BranchTarget,
+    uncommitted: u32,
+    req: &PrRequest,
+    gh: Option<&Path>,
+    pushed: &dyn Fn(&Pushed),
+) -> Result<PrResult, ApiError> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(conflict("Title: Enter a title"));
+    }
+    if !is_branch_name(&req.base) {
+        return Err(conflict("Not a valid branch name"));
+    }
+    let commit = (req.commit_first && uncommitted > 0).then_some(title);
+    let done = push(t, &req.branch, commit)?;
+    pushed(&done);
     if let Some(gh) = gh.filter(|g| gh_ready(g)) {
-        let mut cmd = as_the_user(gh, source);
-        cmd.args([
-            "pr", "create", "--base", &req.base, "--head", branch, "--title", title, "--body",
-            &req.body,
-        ])
-        .env("GH_PROMPT_DISABLED", "1");
+        let mut cmd = as_the_user(gh, &t.source);
+        cmd.args(["pr", "create", "--base", &req.base])
+            .args([
+                "--head",
+                &done.branch,
+                "--title",
+                title,
+                "--body",
+                &req.body,
+            ])
+            .env("GH_PROMPT_DISABLED", "1");
         if req.draft {
             cmd.arg("--draft");
         }
@@ -307,18 +344,18 @@ pub fn create(
             .rev()
             .find(|l| l.trim_start().starts_with("https://"))
             .map(|l| l.trim().to_string())
-            .unwrap_or_else(|| format!("https://github.com/{owner}/{repo}/pulls"));
+            .unwrap_or_else(|| format!("https://github.com/{}/pulls", done.slug));
         return Ok(PrResult { url, created: true });
     }
     Ok(PrResult {
-        url: compare_url(&owner, &repo, &req.base, branch),
+        url: compare_url(&done.slug, &req.base, &done.branch),
         created: false,
     })
 }
 
 /// The GitHub page that opens a pull request from `branch` into `base`.
-pub fn compare_url(owner: &str, repo: &str, base: &str, branch: &str) -> String {
-    format!("https://github.com/{owner}/{repo}/compare/{base}...{branch}?expand=1")
+pub fn compare_url(slug: &str, base: &str, branch: &str) -> String {
+    format!("https://github.com/{slug}/compare/{base}...{branch}?expand=1")
 }
 
 #[cfg(test)]

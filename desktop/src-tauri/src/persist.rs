@@ -338,6 +338,10 @@ pub struct PersistedClone {
     /// Clone `HEAD` when the pane was created (`/diff` base).
     #[serde(default)]
     pub base: Option<String>,
+    /// The same for each repository of a project with several, by its path in
+    /// the project. Additive: files without it still load as version 1.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bases: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,6 +395,7 @@ impl PersistedClone {
             created_branches: mount.created_branches.clone(),
             deferred_branch: mount.deferred_branch.clone(),
             base,
+            bases: Default::default(),
         }
     }
 

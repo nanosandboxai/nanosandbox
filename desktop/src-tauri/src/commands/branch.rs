@@ -1,14 +1,20 @@
-//! The sandbox panel's branch row, Changes screen and Create PR
-//! (`branch_changes`, `pull_request`), for a Git repo pane.
+//! The sandbox panel's changes for each repository, the Changes screen and
+//! Create PR (`repos`, `branch_changes`, `pull_request`). `repo` in each command
+//! is a repository's path in the project, `""` for a project that is one
+//! ([`RepoChanges::repo`]); one the pane does not have is refused.
 
-use tauri::{AppHandle, Manager};
+use std::path::PathBuf;
+
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use super::workspace::{branch_target, BranchTarget, ChangedFile, FileDiff, Workspace};
+use super::workspace::{ChangedFile, FileDiff, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult};
+use crate::pushed::{self, OpenPr, Pushed};
+use crate::repos::{self, BranchTarget, Group, RepoChanges};
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -18,33 +24,64 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-fn target(app: &AppHandle, id: u32) -> Result<Option<BranchTarget>, ApiError> {
-    branch_target(&app.state::<Workspace>(), id)
+/// The app's data folder.
+fn desktop() -> PathBuf {
+    crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home())
 }
 
-fn need(app: &AppHandle, id: u32) -> Result<BranchTarget, ApiError> {
-    target(app, id)?.ok_or_else(|| {
-        ApiError::new(
-            ApiErrorCode::NotFound,
-            "this pane has no branch: it is not a Git repo sandbox",
-        )
-    })
+fn need(app: &AppHandle, id: u32, repo: &str) -> Result<BranchTarget, ApiError> {
+    repos::target(&app.state::<Workspace>(), &desktop(), id, repo)
 }
 
-/// The pane's branch row (`None`: a Folder pane, or no clone or start commit).
+/// The changes of a pane, one group for each repository with some
+/// ([`repos::changes`]); none for a pane with no project. `now`: also what is
+/// left alone for a while ([`sandbox::looks`]).
+#[tauri::command]
+pub async fn pane_repos(
+    app: AppHandle,
+    id: u32,
+    now: Option<bool>,
+) -> Result<Vec<RepoChanges>, ApiError> {
+    static LOOKS: Looks<Vec<RepoChanges>> = Looks::new();
+    LOOKS
+        .look(id, "", move || {
+            let desktop = desktop();
+            let groups = repos::groups(&app.state::<Workspace>(), &desktop, id)?;
+            if now == Some(true) {
+                for g in &groups {
+                    if let Group::Repo(t) = g {
+                        sandbox::looks::no_wait(&t.place.tree);
+                    }
+                }
+            }
+            let gh = pr::find_gh();
+            Ok(repos::changes(&groups, &|t, on| {
+                let pushed = pushed::from(&desktop, &t.sandbox, &t.repo, on)?;
+                let app = app.clone();
+                pushed::open_pr(&pushed, &t.source, gh.clone(), move || {
+                    let _ = app.emit(crate::files_watch::FILES_EVENT, id);
+                })
+            }))
+        })
+        .await
+}
+
+/// The pane's branch row (`None`: a Folder pane, a project with several
+/// repositories, or no clone or start commit).
 pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
-    let Some(t) = target(app, id)? else {
-        return Ok(None);
-    };
-    let files = bc::branch_files(&t.clone, &t.base)?;
-    bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files).map(Some)
+    match need(app, id, "") {
+        Ok(t) => t.read().map(|(s, _)| Some(s)),
+        Err(e) if e.code == ApiErrorCode::NotFound => {
+            app.state::<Workspace>().sandbox_of(id).map(|_| None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
-/// The Changes screen of the pane's branch.
-pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
-    let t = need(app, id)?;
-    let files = bc::branch_files(&t.clone, &t.base)?;
-    let summary = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
+/// The Changes screen of the branch of `repo`.
+pub fn changes(app: &AppHandle, id: u32, repo: &str) -> Result<BranchChanges, ApiError> {
+    let t = need(app, id, repo)?;
+    let (summary, files) = t.read()?;
     let earlier = bc::earlier(&t.source, &summary.base_name, t.review_ref.as_deref());
     let (files, truncated) = bc::capped(files);
     Ok(BranchChanges {
@@ -58,13 +95,18 @@ pub fn changes(app: &AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
 #[tauri::command]
 pub async fn pane_branch(app: AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
     static LOOKS: Looks<Option<BranchSummary>> = Looks::new();
-    LOOKS.look(id, move || branch(&app, id)).await
+    LOOKS.look(id, "", move || branch(&app, id)).await
 }
 
 #[tauri::command]
-pub async fn pane_branch_changes(app: AppHandle, id: u32) -> Result<BranchChanges, ApiError> {
+pub async fn pane_branch_changes(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+) -> Result<BranchChanges, ApiError> {
     static LOOKS: Looks<BranchChanges> = Looks::new();
-    LOOKS.look(id, move || changes(&app, id)).await
+    let key = repo.clone();
+    LOOKS.look(id, &key, move || changes(&app, id, &repo)).await
 }
 
 /// The files of an earlier branch of the pane's project (`refs/nanosb/<id>`).
@@ -72,35 +114,41 @@ pub async fn pane_branch_changes(app: AppHandle, id: u32) -> Result<BranchChange
 pub async fn pane_earlier_files(
     app: AppHandle,
     id: u32,
+    repo: String,
     reference: String,
 ) -> Result<Vec<ChangedFile>, ApiError> {
     blocking(move || {
-        let t = need(&app, id)?;
-        let name = bc::base_name(&t.source, &t.base);
+        let t = need(&app, id, &repo)?;
+        let name = t.base_name();
         let (_, files) = bc::earlier_files(&t.source, &reference, &name)?;
         Ok(bc::capped(files).0)
     })
     .await
 }
 
-/// One file's diff on the Changes screen: the branch against its start, or
+/// One file's diff on the Changes screen: the branch of `repo` against its
+/// start (a file with no repository: as the panel shows it), or
 /// (with `reference`) an earlier branch against where it left the project.
 #[tauri::command]
 pub async fn pane_branch_file_diff(
     app: AppHandle,
     id: u32,
+    repo: String,
     path: String,
     reference: Option<String>,
 ) -> Result<FileDiff, ApiError> {
     blocking(move || {
-        let t = need(&app, id)?;
-        match reference {
-            None => {
-                let files = bc::branch_files(&t.clone, &t.base)?;
-                bc::file_diff(bc::DiffOf::Clone(&t.clone), &t.base, &files, &path)
-            }
-            Some(reference) => {
-                let name = bc::base_name(&t.source, &t.base);
+        let desktop = desktop();
+        let group = repos::group(&app.state::<Workspace>(), &desktop, id, &repo)?;
+        match (group, reference) {
+            (Group::Repo(t), None) => t.file_diff(&path),
+            (Group::Files(f), None) => f.file_diff(&path),
+            (Group::Files(_), Some(_)) => Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                "these files have no branch",
+            )),
+            (Group::Repo(t), Some(reference)) => {
+                let name = t.base_name();
                 let (fork, files) = bc::earlier_files(&t.source, &reference, &name)?;
                 bc::file_diff(
                     bc::DiffOf::Earlier(&t.source),
@@ -120,13 +168,18 @@ pub async fn pane_branch_file_diff(
 pub async fn pane_branch_open(
     app: AppHandle,
     id: u32,
+    repo: String,
     path: String,
     reveal: bool,
 ) -> Result<(), ApiError> {
     let handle = app.clone();
     let full = blocking(move || {
-        let t = need(&handle, id)?;
-        let full = bc::path_in(&t.clone, &path)?;
+        let group = repos::group(&handle.state::<Workspace>(), &desktop(), id, &repo)?;
+        let folder = match &group {
+            Group::Repo(t) => &t.place.tree,
+            Group::Files(f) => &f.folder,
+        };
+        let full = bc::path_in(folder, &path)?;
         if full.symlink_metadata().is_err() {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,
@@ -145,42 +198,41 @@ pub async fn pane_branch_open(
     done.map_err(|e| ApiError::internal(format!("could not open {}: {e}", full.display())))
 }
 
-/// The Create PR dialog's contents.
+/// The Create PR dialog's contents for `repo`.
 #[tauri::command]
-pub async fn pane_pr_info(app: AppHandle, id: u32) -> Result<PrInfo, ApiError> {
+pub async fn pane_pr_info(app: AppHandle, id: u32, repo: String) -> Result<PrInfo, ApiError> {
     blocking(move || {
-        let t = need(&app, id)?;
-        let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
-        Ok(pr::info(
-            &t.clone,
-            &t.source,
-            &t.base,
-            &t.branch,
-            s.uncommitted,
-            pr::find_gh().as_deref(),
-        ))
+        let t = need(&app, id, &repo)?;
+        let (s, _) = t.read()?;
+        Ok(pr::info(&t, s.uncommitted, pr::find_gh().as_deref()))
     })
     .await
 }
 
-/// Create the pull request (or push and answer the compare page, which is
-/// opened in the browser here).
+/// Create the pull request of `repo` (or push and answer the compare page, which
+/// is opened in the browser here).
 #[tauri::command]
-pub async fn pane_pr_create(app: AppHandle, id: u32, req: PrRequest) -> Result<PrResult, ApiError> {
+pub async fn pane_pr_create(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    req: PrRequest,
+) -> Result<PrResult, ApiError> {
     let handle = app.clone();
     let result = blocking(move || {
-        let t = need(&handle, id)?;
-        let files = bc::branch_files(&t.clone, &t.base)?;
-        let s = bc::summary(&t.clone, &t.source, &t.base, &t.branch, &files)?;
-        pr::create(
-            &t.clone,
-            &t.source,
-            &t.branch,
-            s.uncommitted,
-            &req,
-            pr::find_gh().as_deref(),
-        )
+        let t = need(&handle, id, &repo)?;
+        let (s, _) = t.read()?;
+        let note = |what: &Pushed, pr| pushed::note(&desktop(), &t.sandbox, what, pr);
+        let last = std::cell::RefCell::new(None);
+        let gh = pr::find_gh();
+        let result = pr::create(&t, s.uncommitted, &req, gh.as_deref(), &|what| {
+            note(what, None);
+            last.replace(Some(what.clone()));
+        })?;
+        if let (Some(what), Some(open)) = (last.take(), OpenPr::at(&result.url)) {
+            note(&what, Some(open));
+        }
+        Ok(result)
     })
     .await?;
     if !result.created {
@@ -189,4 +241,18 @@ pub async fn pane_pr_create(app: AppHandle, id: u32, req: PrRequest) -> Result<P
             .map_err(|e| ApiError::internal(format!("could not open the browser: {e}")))?;
     }
     Ok(result)
+}
+
+/// The push of Create PR without the pull request: what is committed on the
+/// branch of `repo`. Returns the name of the branch on GitHub.
+#[tauri::command]
+pub async fn pane_push_branch(app: AppHandle, id: u32, repo: String) -> Result<String, ApiError> {
+    blocking(move || {
+        let t = need(&app, id, &repo)?;
+        let done = pr::push(&t, &t.branch, None)?;
+        pushed::note(&desktop(), &t.sandbox, &done, None);
+        let _ = app.emit(crate::files_watch::FILES_EVENT, id);
+        Ok(done.branch)
+    })
+    .await
 }

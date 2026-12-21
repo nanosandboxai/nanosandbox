@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use nanosb_host::gitcmd::{At, CloneGit, UserRepo, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, Place, UserRepo, NO_SUBMODULES};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -205,7 +205,7 @@ fn untracked(git: &CloneGit) -> Result<Vec<ChangedFile>, ApiError> {
 
 /// Every file of the clone's branch against `base`: tracked changes
 /// (committed or not) and untracked files, sorted by path.
-pub fn branch_files(clone: &Path, base: &str) -> Result<Vec<ChangedFile>, ApiError> {
+pub fn branch_files(clone: &Place, base: &str) -> Result<Vec<ChangedFile>, ApiError> {
     let git = crate::commands::workspace::open_clone(clone)?;
     let mut files = diff_files(At::Clone(&git), base)?;
     files.extend(untracked(&git)?);
@@ -214,7 +214,7 @@ pub fn branch_files(clone: &Path, base: &str) -> Result<Vec<ChangedFile>, ApiErr
     Ok(files)
 }
 
-fn totals(files: &[ChangedFile]) -> (u64, u64) {
+pub fn totals(files: &[ChangedFile]) -> (u64, u64) {
     files.iter().fold((0, 0), |(a, r), f| {
         (
             a + u64::from(f.added.unwrap_or(0)),
@@ -223,15 +223,16 @@ fn totals(files: &[ChangedFile]) -> (u64, u64) {
     })
 }
 
-fn is_large(files: usize, added: u64, removed: u64) -> bool {
+pub fn is_large(files: usize, added: u64, removed: u64) -> bool {
     files > LARGE_FILES || added + removed > LARGE_LINES
 }
 
 /// The summary of the clone's branch. `Err` when git can't say what is not
 /// committed: Create PR would leave it out.
 pub fn summary(
-    clone: &Path,
-    source: &UserRepo,
+    clone: &Place,
+    project: &str,
+    base_name: &str,
     base: &str,
     branch: &str,
     files: &[ChangedFile],
@@ -245,13 +246,9 @@ pub fn summary(
     let uncommitted = crate::commands::workspace::parse_porcelain(&status).len();
     let (added, removed) = totals(files);
     Ok(BranchSummary {
-        project: source
-            .path()
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        project: project.to_string(),
         branch: branch.to_string(),
-        base_name: base_name(source, base),
+        base_name: base_name.to_string(),
         commits,
         uncommitted: u32::try_from(uncommitted).unwrap_or(u32::MAX),
         files: u32::try_from(files.len()).unwrap_or(u32::MAX),
@@ -360,7 +357,7 @@ fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
 #[derive(Clone, Copy)]
 pub enum DiffOf<'a> {
     /// The clone, untracked files included.
-    Clone(&'a Path),
+    Clone(&'a Place),
     /// Earlier work in the project's repository.
     Earlier(&'a UserRepo),
 }
@@ -393,7 +390,7 @@ pub fn file_diff(
     if let DiffOf::Clone(root) = of {
         let tracked = git_out(at, &["ls-files", "--error-unmatch", "--", path]).is_some();
         if !tracked {
-            return Ok(match read_untracked(root, path) {
+            return Ok(match read_untracked(&root.tree, path) {
                 Some(text) => {
                     let mut lines: Vec<String> = text
                         .lines()

@@ -7,4 +7,9 @@ export type PrRequest = { title: string, body: string, base: string, draft: bool
 /**
  * Commit the uncommitted files first.
  */
-commit_first: boolean, };
+commit_first: boolean, 
+/**
+ * The branch the dialog showed ([`PrInfo::branch`]): another one is not
+ * pushed in its place.
+ */
+branch: string, };

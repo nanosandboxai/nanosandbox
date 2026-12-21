@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::{At, CloneGit, HostGit, UserRepo, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, HostGit, Place, UserRepo, NO_SUBMODULES};
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -41,6 +41,33 @@ pub struct PaneProject {
     pub mount: ProjectMount,
     /// Clone `HEAD` when the pane was created (`/diff` base).
     pub base: Option<String>,
+    /// The same for each repository of a project with several, by its path in
+    /// the project.
+    pub bases: BTreeMap<String, String>,
+}
+
+impl PaneProject {
+    /// A clone that was just made (it is read here: not under the lock).
+    fn new(mount: ProjectMount) -> Self {
+        let bases = match &mount.layout {
+            sandbox::ProjectLayout::MultiRepo { repos, .. } => repos
+                .iter()
+                .zip(mount.clone_targets())
+                .filter_map(|(r, t)| {
+                    Some((
+                        crate::repos::key_of(&r.relative_path),
+                        clone_head(&t.clone)?,
+                    ))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        Self {
+            base: mount.worktree_base.as_deref().and_then(clone_head),
+            bases,
+            mount,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -185,10 +212,7 @@ impl Workspace {
     /// Add a pane (with its project clone, if the creator made one).
     pub fn add(&self, pane: NewPane, project: Option<ProjectMount>) -> u32 {
         // Read the clone's HEAD before taking the lock (it runs git).
-        let project = project.map(|mount| {
-            let base = mount.worktree_base.as_deref().and_then(clone_head);
-            PaneProject { mount, base }
-        });
+        let project = project.map(PaneProject::new);
         let mut inner = self.lock();
         let id = inner.store.add(pane);
         if let Some(project) = project {
@@ -250,16 +274,16 @@ impl Workspace {
         let Some(mount) = project else {
             return if self.has_pane(id) { Ok(()) } else { Err(None) };
         };
-        let base = mount.worktree_base.as_deref().and_then(clone_head);
         let branch = nanosb_host::agent::mount_branch(&mount);
+        let project = PaneProject::new(mount);
         let mut inner = self.lock();
         let Some(pane) = inner.store.panes.iter_mut().find(|p| p.id == id) else {
-            return Err(Some(Box::new(mount)));
+            return Err(Some(Box::new(project.mount)));
         };
         if branch.is_some() {
             pane.branch = branch;
         }
-        inner.projects.insert(id, PaneProject { mount, base });
+        inner.projects.insert(id, project);
         Ok(())
     }
 
@@ -282,10 +306,10 @@ impl Workspace {
                     project: p.project.clone(),
                     branch: p.branch.clone(),
                     folder: p.folder,
-                    project_clone: inner
-                        .projects
-                        .get(&p.id)
-                        .map(|pp| PersistedClone::from_mount(&pp.mount, pp.base.clone())),
+                    project_clone: inner.projects.get(&p.id).map(|pp| PersistedClone {
+                        bases: pp.bases.clone(),
+                        ..PersistedClone::from_mount(&pp.mount, pp.base.clone())
+                    }),
                     created: inner.created.contains(&p.id),
                 })
                 .collect(),
@@ -368,6 +392,7 @@ impl Workspace {
                     PaneProject {
                         mount: clone.to_mount(),
                         base: clone.base.clone(),
+                        bases: clone.bases.clone(),
                     },
                 );
             }
@@ -1309,6 +1334,23 @@ impl Workspace {
         self.lock().store.panes.clone()
     }
 
+    /// What pane `id` works on.
+    pub(crate) fn work_of(&self, id: u32) -> Result<crate::repos::PaneWork, ApiError> {
+        let inner = self.lock();
+        let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
+        Ok(crate::repos::PaneWork {
+            sandbox: pane.sandbox.clone(),
+            folder: match pane.folder {
+                true => pane.project.as_ref().map(PathBuf::from),
+                false => None,
+            },
+            project: match pane.folder {
+                true => None,
+                false => inner.projects.get(&id).cloned(),
+            },
+        })
+    }
+
     /// The commit poller's input: every pane with a project clone.
     pub(crate) fn commit_inputs(&self) -> Vec<(u32, nanosb_host::clone_ops::CommitSyncInput)> {
         let inner = self.lock();
@@ -1962,47 +2004,6 @@ fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
     })
 }
 
-/// What a pane's branch work needs: its clone, the commit it started from,
-/// the project repo and the clone's branch (`None` for a Folder pane, a pane
-/// with no clone or no recorded base).
-pub(crate) struct BranchTarget {
-    pub clone: PathBuf,
-    pub base: String,
-    pub source: UserRepo,
-    pub branch: String,
-    /// The project repo's ref the clone's work is fetched to (`refs/nanosb/<id>`).
-    pub review_ref: Option<String>,
-}
-
-pub(crate) fn branch_target(ws: &Workspace, id: u32) -> Result<Option<BranchTarget>, ApiError> {
-    let inner = ws.lock();
-    let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
-    if pane.folder {
-        return Ok(None);
-    }
-    let Some(project) = inner.projects.get(&id) else {
-        return Ok(None);
-    };
-    let (Some(clone), Some(base), Some((source, branch))) = (
-        project.mount.worktree_base.clone(),
-        project.base.clone(),
-        project.mount.created_branches.first().cloned(),
-    ) else {
-        return Ok(None);
-    };
-    // A copied folder has no repository but the clone.
-    let Ok(source) = UserRepo::of(&source, Some(&clone)) else {
-        return Ok(None);
-    };
-    Ok(Some(BranchTarget {
-        clone,
-        base,
-        source,
-        branch,
-        review_ref: project.mount.review_target().map(|(_, r)| r),
-    }))
-}
-
 /// A Folder pane's baseline (what its folder held when its sandbox was
 /// started, `folder_changes`); `None` for any other pane.
 fn folder_baseline(
@@ -2017,20 +2018,21 @@ fn folder_baseline(
             _ => return Ok(None),
         }
     };
-    let run = nanosb_host::supervisor::client::SupervisorClient::new(&sandbox)
-        .read_state()
-        .map(|s| s.started_at)
-        .unwrap_or_default();
+    let run = crate::repos::run_of(&sandbox);
     let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
     Ok(Some(crate::folder_changes::baseline(
-        &desktop, &sandbox, &folder, &run,
+        &desktop,
+        &sandbox,
+        &folder,
+        &run,
+        &[],
     )))
 }
 
 /// The host's view of a clone, or why git is not run on it (one that has too
 /// much in it is left alone for a while, [`sandbox::looks`]).
-pub(crate) fn open_clone(clone: &Path) -> Result<CloneGit, ApiError> {
-    CloneGit::look(clone)
+pub(crate) fn open_clone(clone: &Place) -> Result<CloneGit, ApiError> {
+    CloneGit::look_at(clone)
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, format!("Refused: {e}.")))
 }
 
@@ -2074,10 +2076,10 @@ fn diff_head(clone: &CloneGit) -> HostGit {
 /// null: the list itself never fails on them.
 pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
     if let Some(base) = folder_baseline(ws, id)? {
-        return Ok(crate::folder_changes::changed_files(&base));
+        return Ok(crate::folder_changes::changed_files(&base, &[]));
     }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
+    let git = open_clone(&clone.as_path().into())?;
     let mut files = status_in(&git)?;
     let counts = diff_head(&git)
         .args(["--numstat", "-z", "HEAD"])
@@ -2105,10 +2107,10 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
 /// most [`PREVIEW_LINES`]. Only a path `git status` lists is read.
 pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiError> {
     if let Some(base) = folder_baseline(ws, id)? {
-        return crate::folder_changes::file_diff(&base, path);
+        return crate::folder_changes::file_diff(&base, path, &[]);
     }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
+    let git = open_clone(&clone.as_path().into())?;
     let files = status_in(&git)?;
     let file = files.iter().find(|f| f.path == path).ok_or_else(|| {
         ApiError::new(
@@ -2162,7 +2164,7 @@ pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
         base,
         review,
     } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
+    let git = open_clone(&clone.as_path().into())?;
     let base = base.ok_or_else(|| {
         ApiError::new(
             ApiErrorCode::Conflict,
@@ -2764,7 +2766,7 @@ pub async fn pane_changed_files(
         }
     }
     LOOKS
-        .look(id, move || changed_files(&app.state::<Workspace>(), id))
+        .look(id, "", move || changed_files(&app.state::<Workspace>(), id))
         .await
 }
 

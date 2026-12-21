@@ -1571,6 +1571,9 @@ pub fn finish_create(
         .map(|p| p.skipped_loose_items())
         .filter(|s| !s.is_empty())
         .map(|s| format!("{name}: {}", sandbox::project::skipped_loose_note(s)));
+    if let (Some(project), Some(desktop)) = (&project, env.recent_file.parent()) {
+        crate::repos::note_other_files(project, &name, desktop);
+    }
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
             project.map(|p| *p),

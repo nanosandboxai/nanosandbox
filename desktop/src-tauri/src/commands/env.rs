@@ -160,11 +160,10 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
             e.message
         );
     }
-    // A Folder pane's record of what its folder held at the start.
-    crate::folder_changes::forget(
-        &crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home()),
-        sandbox,
-    );
+    // The record of what its folder held at the start, and what it pushed.
+    let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    crate::folder_changes::forget(&desktop, sandbox);
+    crate::pushed::forget(&desktop, sandbox);
 }
 
 // ── Store pages ───────────────────────────────────────────────────────────
