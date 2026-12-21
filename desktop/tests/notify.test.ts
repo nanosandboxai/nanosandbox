@@ -299,9 +299,20 @@ describe("a start the VM ended", () => {
       plainFailure(
         "sandbox failed to start: the sandbox's disk is damaged: give it a new one with `nanosb restart --new-disk <sandbox>` (installed packages are lost) (the VM exited (code 125) before its guest agent answered: [x ERROR init_or_kernel] EXT4-fs error (device vdc): ext4_lookup:1821: inode #2: deleted inode referenced)"
       )
-    ).toBe("Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost.");
+    ).toBe("Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost. Where Recreate is not offered, run nanosb restart --new-disk with its name.");
     expect(plainFailure("the VM exited (code 137): killed")).toBe("The VM stopped (exit code 137).");
     expect(plainFailure("sandbox failed to start: its supervisor exited (see supervisor.log)")).toBe("The sandbox stopped while it was starting.");
+  });
+});
+
+describe("a kill whose save failed", () => {
+  it("says_why_and_where_in_the_message", () => {
+    noticeStore.reset();
+    notifyError("Could not kill the pane", {
+      code: "Conflict",
+      message: "web is stopped, but its project work could not be saved: its branch nanosb/a was deleted in the sandbox. Its pane and its clone (/clones/a) were kept. Kill it again to try once more."
+    });
+    expect(noticeStore.items[0].detail).toMatch(/was deleted in the sandbox.*\/clones\/a.*Kill it again/);
   });
 });
 

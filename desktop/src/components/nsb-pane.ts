@@ -32,7 +32,7 @@ import {
   pullPercent,
   shortId,
   showsPaused,
-  showsSnapshot,
+  showsHeld,
   showsStartup,
   showsStateView,
   stateHeadline,
@@ -108,7 +108,6 @@ export class NsbPane extends LitElement {
     bootLog: { state: true },
     now: { state: true },
     recreateBlocked: { state: true },
-    snapshotHeld: { state: true },
     confirm: { state: true },
     busy: { state: true },
     agentWait: { state: true },
@@ -133,12 +132,6 @@ export class NsbPane extends LitElement {
    * once the new sandbox attaches.
    */
   private recreating = false;
-  /**
-   * A snapshot of its sandbox takes longer than a moment: the pane says so
-   * and its terminal takes no input (the VM is on hold for the copy).
-   */
-  private snapshotHeld = false;
-  private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
   /** Its sandbox was paused when last seen. */
   private wasPaused = false;
   /** Show log: the boot log under the start-up steps is expanded. */
@@ -613,7 +606,6 @@ export class NsbPane extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.syncTicker(false);
-    this.syncSnapshot(false);
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -625,7 +617,6 @@ export class NsbPane extends LitElement {
       if (pane) this.setAttribute("aria-label", `${pane.display_name ?? pane.agent ?? pane.sandbox} ${shortId(pane)}`);
       else this.removeAttribute("aria-label");
     }
-    if (changed.has("row") || changed.has("pane")) this.syncSnapshot(pane !== null && showsSnapshot(pane, this.row));
     if (changed.has("row") && pane && this.row?.state === "running" && this.wasPaused) {
       // Resumed: a terminal that could not open while it was paused opens now.
       this.wasPaused = false;
@@ -638,18 +629,9 @@ export class NsbPane extends LitElement {
     }
   }
 
-  /** Say that a snapshot is being taken once it takes longer than half a second (a clone does not). */
-  private syncSnapshot(on: boolean): void {
-    if (on && !this.snapshotHeld && this.snapshotTimer === null) {
-      this.snapshotTimer = setTimeout(() => {
-        this.snapshotTimer = null;
-        this.snapshotHeld = this.pane !== null && showsSnapshot(this.pane, this.row);
-      }, 500);
-    }
-    if (on) return;
-    if (this.snapshotTimer !== null) clearTimeout(this.snapshotTimer);
-    this.snapshotTimer = null;
-    this.snapshotHeld = false;
+  /** Its VM is on hold while its disks are copied for a snapshot: the terminal takes no input. */
+  private get held(): boolean {
+    return this.pane !== null && showsHeld(this.pane, this.row);
   }
 
   /** Tick the running step's time (and refresh an open boot log) while starting. */
@@ -705,7 +687,7 @@ export class NsbPane extends LitElement {
    */
   async start(freshConversation = false, sessionId: string | null = null): Promise<void> {
     const pane = this.pane;
-    if (!pane || !canStart(pane) || this.busy || this.ending() !== null) return;
+    if (!pane || !this.startable(pane) || this.busy || this.ending() !== null) return;
     this.menuOpen = false;
     this.busy = true;
     try {
@@ -743,6 +725,11 @@ export class NsbPane extends LitElement {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Whether Start is offered. A sandbox with a damaged disk starts no more: Recreate replaces it. */
+  private startable(pane: Pane): boolean {
+    return canStart(pane) && this.recreateKeeps?.disk !== "Replaced";
   }
 
   /** Resume the paused sandbox; its terminal goes on where it was. */
@@ -840,8 +827,8 @@ export class NsbPane extends LitElement {
       notify({
         tone: "info",
         title: `${pane.sandbox} is not running`,
-        detail: canStart(pane) ? "Start it to open its terminal again." : "Recreate it to open a terminal again.",
-        action: canStart(pane) ? { label: "Start", run: () => void this.start() } : undefined,
+        detail: this.startable(pane) ? "Start it to open its terminal again." : "Recreate it to open a terminal again.",
+        action: this.startable(pane) ? { label: "Start", run: () => void this.start() } : undefined,
         source: "pane"
       });
       return Promise.resolve();
@@ -851,7 +838,7 @@ export class NsbPane extends LitElement {
       notify({ tone: "info", title: `${name} is paused`, detail: "Resume it to use its terminal.", action: { label: "Resume", run: () => void this.resume() }, source: "pane" });
       return Promise.resolve();
     }
-    if (this.row?.state === "snapshotting") {
+    if (this.row?.state === "held") {
       this.saySnapshot();
       return Promise.resolve();
     }
@@ -952,7 +939,7 @@ export class NsbPane extends LitElement {
       void this.reconnect();
       return;
     }
-    if (this.snapshotHeld) {
+    if (this.held) {
       this.saySnapshot();
       return;
     }
@@ -1019,7 +1006,7 @@ export class NsbPane extends LitElement {
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
       ${stopped && !settling
-        ? pane !== null && canStart(pane)
+        ? pane !== null && this.startable(pane)
           ? html`<button role="menuitem" @click=${() => void this.start()}>${barIcon("play")}Start</button>`
           : nothing
         : failed || settling
@@ -1046,9 +1033,7 @@ export class NsbPane extends LitElement {
         ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
         ${headless ? html`<span class="chip">headless</span>` : nothing}
         <span class="chip state" title="The sandbox is paused">${this.row?.state === "resuming" ? "Resuming" : "Paused"}</span>`;
-    if (this.snapshotHeld)
-      return html`${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
-        <span class="chip state" title="A snapshot of the sandbox is being taken">Snapshotting</span>`;
+    const snapshot = this.row?.state === "snapshotting" || this.row?.state === "held" ? html`<span class="chip state" title="A snapshot of the sandbox is being taken">Snapshotting</span>` : nothing;
     // Short state words only; the detail is in the body and the chip's tooltip.
     if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status)))
       return html`<span class="chip state" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`;
@@ -1062,7 +1047,7 @@ export class NsbPane extends LitElement {
       ${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
       ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
       ${headless ? html`<span class="chip">headless</span>` : nothing}
-      ${status}
+      ${status} ${snapshot}
     `;
   }
 
@@ -1114,8 +1099,7 @@ export class NsbPane extends LitElement {
     // Close pane is a Kill: a starting sandbox takes it.
     const noClose = this.row?.state === "starting" ? null : off;
     const failedCreate = createFailed(pane);
-    // A damaged disk starts no more: Recreate replaces it.
-    const start = stateView && canStart(pane) && this.recreateKeeps?.disk !== "Replaced";
+    const start = stateView && this.startable(pane);
     const recreate = stateView && !failedCreate && this.recreateBlocked === null;
     return html`<div class="foot">
       ${start
@@ -1264,7 +1248,7 @@ export class NsbPane extends LitElement {
   }
 
   private renderSteps(pane: Pane) {
-    if (this.snapshotHeld) return this.renderSnapshot(pane);
+    if (this.held) return this.renderSnapshot(pane);
     if (showsPaused(pane, this.row)) return this.renderPaused(pane);
     if (inTransition(pane.status)) return this.renderTransition(pane);
     if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
@@ -1296,7 +1280,7 @@ export class NsbPane extends LitElement {
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
         ${this.tabbed
           ? nothing
-          : html`<span class="dot ${paused || this.snapshotHeld ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
+          : html`<span class="dot ${paused || this.held ? "w" : pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
               <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
               <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)}
@@ -1315,8 +1299,8 @@ export class NsbPane extends LitElement {
           : html`<nsb-terminal
           .sandbox=${pane.sandbox}
           .paneId=${pane.id}
-          .active=${canOpenTerminal(pane.status) && !createFailed(pane) && !paused && !showsSnapshot(pane, this.row)}
-          .paused=${paused || this.snapshotHeld}
+          .active=${canOpenTerminal(pane.status) && !createFailed(pane) && !paused && !this.held}
+          .paused=${paused || this.held}
           @focusin=${() => !this.focused && this.act("focus")}
           @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}

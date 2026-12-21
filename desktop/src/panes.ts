@@ -110,9 +110,9 @@ export function showsPaused(pane: Pick<Pane, "status" | "startup">, row: Pick<Sa
   return !createFailed(pane) && (pane.status.kind === "Connected" || pane.status.kind === "Exited" || pane.status.kind === "Error" || isAttaching(pane.status));
 }
 
-/** Whether a snapshot of the sandbox is taken under the pane's live terminal: its VM is on hold for the copy. */
-export function showsSnapshot(pane: Pick<Pane, "status" | "startup">, row: Pick<SandboxRow, "state"> | null): boolean {
-  return row?.state === "snapshotting" && showsPaused(pane, { state: "paused" });
+/** Whether the sandbox's VM is on hold for a snapshot's copy, under the pane's live terminal. */
+export function showsHeld(pane: Pick<Pane, "status" | "startup">, row: Pick<SandboxRow, "state"> | null): boolean {
+  return row?.state === "held" && showsPaused(pane, { state: "paused" });
 }
 
 /** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */

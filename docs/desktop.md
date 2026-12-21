@@ -1694,7 +1694,8 @@ from what the core knows of this sandbox (`SandboxEnv.recreate_keeps`):
 - its disk (`rw.ext4`): kept, with installed packages and other files; made
   anew when the sandbox has none (`NANOSB_OCI_ROOTFS=dir`) or its `disk` limit
   changed; replaced when its last start failed because the guest found it
-  damaged (`supervisor::replace_damaged_disk`, only then). Its `state/`
+  damaged (`supervisor::disk_swap`, only then: the damaged one is kept as
+  `rw-damaged.ext4` until the sandbox runs, and put back if it does not). Its `state/`
   (conversations, sign-ins) stays in every case. The pane of a sandbox with a
   damaged disk offers Recreate, not Start.
 
@@ -4009,7 +4010,7 @@ answer, when the pressed button shows its spinner and the others are off.
 | Pausing | Open terminal, Pause (spinner), Kill: all off | Open terminal, Restart, Stop: all off |
 | Paused | Resume, Kill | Resume, Stop |
 | Resuming | Resume (spinner), Kill: all off | Resume (spinner), Stop: all off |
-| Snapshotting (a Snapshot or Fork, also one from elsewhere) | Open terminal, Pause: off; Kill | Open terminal: off; Restart, Stop |
+| Snapshotting (a Snapshot or Fork, also one from elsewhere) | Open terminal, Kill; Pause: off (Open terminal too while its VM is on hold) | Open terminal (off while on hold), Restart, Stop |
 | Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
 | Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
 | Stopping or Restarting for over 30 s | Kill | the same, and Kill; the status line adds "taking longer than usual" |
@@ -4076,14 +4077,16 @@ row goes out at once, without waiting for a list:
   it starts). Restart now and Recreate in
   the Skills, MCP servers and Env panels are off meanwhile too.
 
-**Snapshotting.** Where the host can't clone files the runtime suspends the VM
-while it copies the disks, and reports `SandboxInfo.snapshotting`. The app
-records its own (`Activity::Snapshot`) until it returned, which can take
-minutes (the client waits up to 30). Pause, Resume, another snapshot and what
-the guest answers are refused with that reason; Stop, Kill, Restart and Remove
-go ahead, and the runtime discards the snapshot. After half a second the pane
-says *Taking a snapshot* over its terminal, which takes no input until it is
-done.
+**Snapshotting.** The app records its own snapshot (`Activity::Snapshot`) until
+it returned, which can take minutes (the client waits up to 30); one from
+elsewhere shows from `SandboxInfo.snapshotting`. Pause, Resume and another
+snapshot are refused with that reason; Stop, Kill, Restart and Remove go
+ahead, their confirms say that the snapshot is discarded, and the runtime
+discards it. The sandbox runs meanwhile and its pane only has the
+*Snapshotting* chip. Where the host can't clone files its VM is suspended for
+the copy (`SandboxInfo.held`, row state `held`, shown as *snapshotting* too):
+only then the pane says *Taking a snapshot* over its terminal, which takes no
+input until the copy is done, and what the guest answers is refused.
 
 **Paused.** `pause` suspends the VM process; the protocol reports it as the
 additive `SandboxInfo.paused` (the state stays `running`,

@@ -30,8 +30,7 @@ import {
   filterRows,
   isStopped,
   runningCount,
-  type SandboxFilter
-} from "../sandboxes";
+  type SandboxFilter, snapshotLost, snapshotted } from "../sandboxes";
 import {
   ACTION_DOING,
   ACTION_ICON,
@@ -642,7 +641,7 @@ export class NsbSandboxes extends LitElement {
     }
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
-      body: "The sandbox is stopped immediately without a graceful shutdown.",
+      body: `The sandbox is stopped immediately without a graceful shutdown.${snapshotLost(this.rows.find((r) => r.name === name))}`,
       label: ACTION_LABEL[action],
       run: () => {
         this.focusAfterConfirm(name, drawer);
@@ -668,7 +667,7 @@ export class NsbSandboxes extends LitElement {
       title: `Remove ${name}?`,
       body: [
         "It is removed with its state.",
-        ...(running ? ["It is stopped first."] : []),
+        ...(running ? [`It is stopped first.${snapshotLost(row)}`] : []),
         ...(work.includes(name) ? ["Project work is saved to its branch first."] : []),
         "This cannot be undone."
       ].join(" "),
@@ -795,10 +794,10 @@ export class NsbSandboxes extends LitElement {
     const m = this.metrics[row.name];
     const live = row.state === "running";
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
-    const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : row.state;
+    const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : snapshotted(row) ? "snapshotting" : row.state;
     const spinning = SPINNING[row.state];
     const asked = this.inflight[row.name]?.action;
-    const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming" || row.state === "snapshotting") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
+    const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming" || snapshotted(row)) && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
     const picked = this.picked.includes(row.name);
     return html`<tr
       class="pickable ${row.name === this.selected ? "sel" : ""} ${picked ? "picked" : ""}"

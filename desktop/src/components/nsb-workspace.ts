@@ -28,6 +28,7 @@ import {
 } from "../ipc/client";
 import { gridLayout } from "../grid";
 import { isMac } from "../keymap";
+import { snapshotLost } from "../sandboxes";
 import { settings } from "../settings";
 import type { AppAction } from "../palette";
 import {
@@ -671,12 +672,17 @@ export class NsbWorkspace extends LitElement {
     </div>`;
   }
 
+  private rowOf(id: number): SandboxRow | undefined {
+    const sandbox = this.snapshot.panes.find((p) => p.id === id)?.sandbox;
+    return this.sandboxes.find((r) => r.name === sandbox);
+  }
+
   private renderConfirm() {
     const c = this.confirmKill;
     const ask: Confirm | null = c
       ? {
           title: `Kill ${c.label}?`,
-          body: "The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the project before the clone is deleted.",
+          body: `The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the project before the clone is deleted.${snapshotLost(this.rowOf(c.id))}`,
           label: "Kill",
           run: () => this.kill(c.id)
         }

@@ -6,4 +6,4 @@
  * from `SandboxInfo.paused`, being snapshotted from `.snapshotting`), or what the app is doing to it meanwhile
  * ([`crate::activity`]).
  */
-export type SandboxRowState = "starting" | "running" | "stopped" | "error" | "paused" | "pausing" | "resuming" | "stopping" | "restarting" | "removing" | "snapshotting";
+export type SandboxRowState = "starting" | "running" | "stopped" | "error" | "paused" | "pausing" | "resuming" | "stopping" | "restarting" | "removing" | "snapshotting" | "held";

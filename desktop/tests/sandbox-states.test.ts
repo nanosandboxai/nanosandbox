@@ -119,7 +119,8 @@ const TABLE: [string, Partial<SandboxRow>, string, boolean, string[], string[]][
   ["pausing", { overdue: true }, "pausing", false, ["Open terminal (off)", "Pausing (busy)", "Kill"], ["Open terminal (off)", "Kill", "icon (off)", "icon (off)", "••• (off)"]],
   ["paused", {}, "paused", false, ["Resume", "Kill"], ["Resume", "icon", "•••"]],
   ["resuming", {}, "resuming", false, ["Resuming (busy)", "Kill (off)"], ["Resuming (busy)", "icon (off)", "••• (off)"]],
-  ["snapshotting", {}, "snapshotting", false, ["Open terminal (off)", "Pause (off)", "Kill"], ["Open terminal (off)", "icon", "icon", "•••"]],
+  ["snapshotting", {}, "snapshotting", false, ["Open terminal", "Pause (off)", "Kill"], ["Open terminal", "icon", "icon", "•••"]],
+  ["held", {}, "snapshotting", false, ["Open terminal (off)", "Pause (off)", "Kill"], ["Open terminal (off)", "icon", "icon", "•••"]],
   ["stopping", {}, "Stopping", true, [], ["Open terminal (off)", "icon (off)", "Stopping (busy)", "••• (off)"]],
   ["stopping", { overdue: true }, "Stopping", true, ["Kill"], ["Open terminal (off)", "Kill", "icon (off)", "Stopping (busy)", "••• (off)"]],
   ["restarting", {}, "Restarting", true, [], ["Open terminal (off)", "Restarting (busy)", "icon (off)", "••• (off)"]],
@@ -139,9 +140,8 @@ describe("sandbox states", () => {
     expect(headerButtons(el)).toEqual(inHeader);
     // A button that is off says why.
     const busy = busyReason(row(state as State));
-    const off = busy ?? blocked("guest", row(state as State));
     for (const b of el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button[disabled]") ?? []) {
-      expect(b.title).toBe(b.getAttribute("aria-busy") === "true" ? b.getAttribute("aria-label") : off);
+      expect(b.title).toBe(b.getAttribute("aria-busy") === "true" ? b.getAttribute("aria-label") : (busy ?? blocked(b.getAttribute("aria-label")?.startsWith("Open") ? "open" : "pause", row(state as State))));
     }
     const more = el.shadowRoot?.querySelector("nsb-sandbox-drawer")?.shadowRoot?.querySelector('nsb-icon-button[slot="trigger"]');
     expect(more?.getAttribute("label")).toBe(busy ?? "More actions");
@@ -289,11 +289,16 @@ describe("sandbox states", () => {
     el.row = row("snapshotting");
     await el.updateComplete;
     const head = () => el.shadowRoot!.querySelector(".loading .head")?.textContent?.trim();
-    // A clone is over in a moment: nothing flashes.
-    expect(head()).toBeUndefined();
-    await vi.waitFor(() => expect(head()).toBe("Taking a snapshot"));
+    // It runs: only the chip says so, and typing goes on.
+    const chip = () => el.shadowRoot!.querySelector(".chip.state")?.textContent?.trim();
+    const terminal = () => el.shadowRoot!.querySelector("nsb-terminal") as unknown as { paused: boolean };
+    expect([head(), chip(), terminal().paused]).toEqual([undefined, "Snapshotting", false]);
+    // On hold for the copy.
+    el.row = row("held");
+    await el.updateComplete;
+    expect([head(), chip()]).toEqual(["Taking a snapshot", "Snapshotting"]);
     expect(el.shadowRoot!.querySelector(".loading .msg")?.textContent).toMatch(/Input is off until then/);
-    expect((el.shadowRoot!.querySelector("nsb-terminal") as unknown as { paused: boolean }).paused).toBe(true);
+    expect(terminal().paused).toBe(true);
     // Text sent from the palette is not dropped silently.
     el.sendText("hello");
     expect(noticeStore.items[0]).toMatchObject({ title: "A snapshot of web is being taken" });
@@ -301,6 +306,14 @@ describe("sandbox states", () => {
     await el.updateComplete;
     await el.updateComplete;
     expect(head()).not.toBe("Taking a snapshot");
+  });
+
+  it("a_confirm_that_stops_it_says_that_the_snapshot_is_lost", async () => {
+    const el = await mount([row("snapshotting"), row("running", { name: "b" })]);
+    el.requestAction("web", "kill");
+    expect(el.confirm?.body).toMatch(/The snapshot being taken of it is discarded\.$/);
+    el.requestAction("b", "kill");
+    expect((el.confirm as { body?: string } | null)?.body).not.toContain("snapshot");
   });
 
   it("counts_and_the_running_filter_agree", () => {

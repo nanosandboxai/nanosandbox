@@ -13,7 +13,7 @@ import type { SandboxSkillsView } from "./ipc/bindings/SandboxSkillsView";
 import { count } from "./bulk";
 import { logTime } from "./drawer";
 import { needsAction } from "./mcp-check";
-import { blocked, busyReason } from "./sandboxes";
+import { blocked, busyReason, snapshotted } from "./sandboxes";
 import { unappliedText } from "./skill-picks";
 
 // ── width ────────────────────────────────────────────────────────────────
@@ -127,6 +127,7 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
     case "pausing":
       return { primary: off(open), secondary: kill, icons: [off(restart), off(stop)], busy: why ?? undefined };
     case "snapshotting":
+    case "held":
       return { primary: { ...open, disabled: blocked("open", row) }, secondary: null, icons: [restart, stop] };
     case "resuming":
       return { primary: off(capped("resume", "Resume", "Resuming", "play", caps, "pause"), true), secondary: kill, icons: [off(stop)], busy: why ?? undefined };
@@ -179,6 +180,7 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "pausing":
       return [{ text: "Pausing" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "snapshotting":
+    case "held":
       return [{ text: "Taking a snapshot" }];
     case "resuming":
       return [{ text: "Resuming" }, ...(row.overdue ? [{ text: SLOW }] : [])];
@@ -219,7 +221,8 @@ export type DrawerMenuEntry = { value: MenuAction; label: string; icon: "snapsho
  */
 export function drawerMenu(row: SandboxRow, caps: readonly string[], canRecreate: boolean): DrawerMenuEntry[] {
   const snaps = caps.includes("snapshots");
-  const held = row.state === "paused" || row.state === "snapshotting" ? { disabled: true, title: blocked("guest", row) ?? "" } : {};
+  const why = snapshotted(row) ? blocked("pause", row) : row.state === "paused" ? blocked("guest", row) : null;
+  const held = why ? { disabled: true, title: why } : {};
   return [
     ...(snaps
       ? [

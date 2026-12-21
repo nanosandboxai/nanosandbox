@@ -27,7 +27,7 @@ import { bytes, duration } from "../format";
 import { deltaParts, fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
-import { blocked, busyReason, isStopped, type Control } from "../sandboxes";
+import { blocked, busyReason, isStopped, type Control, snapshotLost, snapshotted } from "../sandboxes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
@@ -550,7 +550,7 @@ export class NsbWsDrawer extends LitElement {
       case "stop":
         this.confirm = {
           title: `Stop ${name}?`,
-          body: "The sandbox shuts down and its terminal session ends. Its project clone and branch are kept; Start it again from Sandboxes.",
+          body: `The sandbox shuts down and its terminal session ends. Its project clone and branch are kept; Start it again from Sandboxes.${snapshotLost(this.row)}`,
           label: "Stop",
           run: async () => {
             await sandboxAction(name, "stop");
@@ -684,7 +684,7 @@ export class NsbWsDrawer extends LitElement {
     const row = this.row;
     if (!row) return null;
     // What it is doing instead of an uptime.
-    if (row.state === "paused" || row.state === "snapshotting" || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
+    if (row.state === "paused" || snapshotted(row) || busyReason(row)) return statusLine(row, null, 0)[0]?.text ?? null;
     if (row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
     return `up ${duration((this.now || Date.now()) - row.started_at_ms)}`;
   }

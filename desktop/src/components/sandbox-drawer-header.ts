@@ -29,6 +29,7 @@ export function stateTone(state: SandboxRow["state"]): StatusTone {
     case "pausing":
     case "resuming":
     case "snapshotting":
+    case "held":
     case "stopping":
     case "restarting":
     case "removing":

@@ -110,8 +110,10 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
     case "starting":
       return control === "open" || control === "stop" || control === "kill" || control === "remove" ? null : `${name} is starting`;
     case "snapshotting":
-      // Its VM may be on hold for the copy. A stop or a restart goes ahead, and the snapshot is discarded.
-      return control === "stop" || control === "kill" || control === "restart" || control === "remove" ? null : `${name} is being snapshotted`;
+    case "held":
+      // A stop or a restart goes ahead, and the snapshot is discarded. Its guest answers until its VM is on hold for the copy.
+      if (control === "open" || control === "guest") return row.state === "held" ? `${name} is on hold while its disk is copied` : null;
+      return control === "pause" || control === "resume" ? `${name} is being snapshotted` : null;
     case "paused":
       return control === "open" || control === "guest" ? `${name} is paused. Resume it first` : control === "pause" ? `${name} is already paused` : null;
     default:
@@ -119,9 +121,19 @@ export function blocked(control: Control, row: Pick<SandboxRow, "name" | "state"
   }
 }
 
+/** Whether a snapshot of it is being taken. */
+export function snapshotted(row: Pick<SandboxRow, "state"> | null | undefined): boolean {
+  return row?.state === "snapshotting" || row?.state === "held";
+}
+
+/** What a confirm that stops `row` adds while a snapshot of it is taken. */
+export function snapshotLost(row: Pick<SandboxRow, "state"> | null | undefined): string {
+  return snapshotted(row) ? " The snapshot being taken of it is discarded." : "";
+}
+
 export function runningCount(rows: readonly SandboxRow[]): number {
   // One being paused or snapshotted still runs; a paused, stopping or restarting one does not.
-  return rows.filter((r) => r.state === "running" || r.state === "pausing" || r.state === "snapshotting").length;
+  return rows.filter((r) => r.state === "running" || r.state === "pausing" || snapshotted(r)).length;
 }
 
 export function startingCount(rows: readonly SandboxRow[]): number {

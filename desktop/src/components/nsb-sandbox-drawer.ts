@@ -7,7 +7,7 @@ import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { sandboxBootPhase, sandboxFork, sandboxLastRun, sandboxRevealProject, snapshotCreate } from "../ipc/client";
 import { modHeld } from "../keymap";
-import { blocked, busyReason } from "../sandboxes";
+import { blocked, busyReason, snapshotted } from "../sandboxes";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import { recreateBody } from "../env-vars";
 import type { RecreateKeeps } from "../ipc/bindings/RecreateKeeps";
@@ -59,6 +59,7 @@ export function dotClass(state: SandboxRow["state"]): string {
     case "pausing":
     case "resuming":
     case "snapshotting":
+    case "held":
     case "stopping":
     case "restarting":
     case "removing":
@@ -130,6 +131,7 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
     case "starting":
       return [kill];
     case "snapshotting":
+    case "held":
       return [{ ...needsCap("pause", capabilities, "pause"), disabled: blocked("pause", row) }, kill];
     case "paused":
       return [needsCap("resume", capabilities, "pause"), kill];
@@ -153,7 +155,7 @@ export function primaryActions(row: SandboxRow, capabilities: readonly string[])
  * for the boot and attaches once it runs), then the primary actions.
  */
 export function rowActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
-  const open = row.state === "running" || row.state === "starting" ? [OPEN] : row.state === "snapshotting" ? [{ ...OPEN, disabled: blocked("open", row) }] : row.state === "pausing" ? [{ ...OPEN, disabled: busyReason(row) }] : [];
+  const open = row.state === "running" || row.state === "starting" ? [OPEN] : snapshotted(row) ? [{ ...OPEN, disabled: blocked("open", row) }] : row.state === "pausing" ? [{ ...OPEN, disabled: busyReason(row) }] : [];
   return [...open, ...primaryActions(row, capabilities)];
 }
 
@@ -554,7 +556,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
-        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || row.state === "snapshotting" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
+        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities} .blocked=${row.state === "paused" || row.state === "held" || busyReason(row) ? blocked("guest", row) : null}></nsb-drawer-files>`;
       case "snapshots":
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
       case "env":

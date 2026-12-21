@@ -602,6 +602,10 @@ describe("a stopped sandbox", () => {
     ipc.recreateKeeps = { work: "Clone", disk: "Replaced", headless: false };
     const el = await mount(stopped());
     await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Recreate", "Show log", "Close pane"]));
+    (el as unknown as { menuOpen: boolean }).menuOpen = true;
+    await el.updateComplete;
+    const items = [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+    expect(items).not.toContain("Start");
     ipc.recreateKeeps = null;
   });
 

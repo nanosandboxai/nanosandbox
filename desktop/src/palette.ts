@@ -4,7 +4,7 @@ import type { PaletteItem } from "./ipc/bindings/PaletteItem";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import { duration } from "./format";
 import { shortId } from "./panes";
-import { blocked, busyReason, isStopped, type Control } from "./sandboxes";
+import { blocked, busyReason, isStopped, type Control, snapshotted } from "./sandboxes";
 import { keyHint } from "./key-hints";
 
 /** An app action the palette offers (not a slash command). */
@@ -67,7 +67,7 @@ export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRo
   if (!pane) return `panel ${index}`;
   let state: string;
   // The core's state for its sandbox, when that is not just running.
-  if (row && (row.state === "paused" || row.state === "snapshotting" || busyReason(row))) return `panel ${index} · ${row.state}`;
+  if (row && (row.state === "paused" || snapshotted(row) || busyReason(row))) return `panel ${index} · ${snapshotted(row) ? "snapshotting" : row.state}`;
   switch (pane.status.kind) {
     case "Loading":
       state = "starting";

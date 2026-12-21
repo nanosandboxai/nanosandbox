@@ -99,7 +99,7 @@ export function runtimeFilesSentence(message: string): string | null {
  */
 export function vmFailureSentence(message: string): string | null {
   // The guest found it (vm_log.rs, `DISK_DAMAGED`).
-  if (/the sandbox's disk is damaged/.test(message)) return "Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost.";
+  if (/the sandbox's disk is damaged/.test(message)) return "Its disk is damaged. Recreate gives it a new one; conversations and sign-ins stay, installed packages are lost. Where Recreate is not offered, run nanosb restart --new-disk with its name.";
   if (/the shared disk of the sandbox's image is damaged/.test(message)) return "The disk of its image is damaged, not its own. Stop every sandbox and delete the ext4 folder in the nanosandbox home; it is built again.";
   if (/a disk mounted in the sandbox \(\w+\) is damaged/.test(message)) return "A disk mounted in it is damaged, not its own: Docker's data disk or a mounted disk image.";
   const lib = message.match(/Couldn't find or load ([\w.+-]+)/);
