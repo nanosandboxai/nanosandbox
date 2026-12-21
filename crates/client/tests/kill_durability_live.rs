@@ -460,7 +460,9 @@ fn an_old_disk_boots_and_a_damaged_one_says_so() {
     let (ok, said) = new_disk();
     assert!(!ok && said.contains("is not damaged"), "{said}");
     std::fs::remove_file(dir.join("rw-damaged.ext4")).unwrap();
-    // The swap was cut short right after the disk was set aside.
+    // The swap was cut short right after the disk was set aside. (Without its
+    // journal: the next mount would replay the inode from it.)
+    tool("tune2fs", &["-f", "-O", "^has_journal"], &disk);
     tool("debugfs", &["-w", "-R", "clri <2>"], &disk);
     sb.start().expect_err("a damaged disk starts");
     std::fs::rename(&disk, dir.join("rw-damaged.ext4")).unwrap();
