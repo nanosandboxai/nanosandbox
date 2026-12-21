@@ -655,6 +655,9 @@ mod linux {
         };
         // Before the workload exists: exec sessions use this identity only.
         crate::process::load_identity(docker.as_ref().is_some_and(|d| d.enabled));
+        // The image's root is `/` now: the audit relay's directory watches
+        // can be added, then audit is locked (activity monitoring §6.7).
+        crate::monitor::finalize_after_root_switch();
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
                 crate::start_docker(docker);

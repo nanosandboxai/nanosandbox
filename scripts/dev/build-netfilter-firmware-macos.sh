@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build the Docker-netfilter guest firmware (libkrunfw.5.dylib) on macOS and
-# install it, with its `libkrunfw.docker-netfilter` marker, into
+# Build the Docker-netfilter guest firmware (libkrunfw.5.dylib) on macOS, with
+# the activity-monitoring audit overlay, and install it, with its
+# `libkrunfw.docker-netfilter` and `libkrunfw.activity-audit` markers, into
 # $NANOSB_HOME/libs.
 #
 # The upstream macOS path (build_on_krunvm.sh) needs krunvm and a
@@ -77,6 +78,7 @@ NANOSB_HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 INSTALL_DIR="${INSTALL_DIR:-$NANOSB_HOME_DIR/libs}"
 FIRMWARE="libkrunfw.5.dylib"
 MARKER="libkrunfw.docker-netfilter"
+AUDIT_MARKER="libkrunfw.activity-audit"
 CONTAINER="nanosb-fw-build"
 
 log() { echo "==> $*" >&2; }
@@ -148,6 +150,9 @@ trap 'exit 130' INT TERM
 log "applying the Docker netfilter overlay to the libkrunfw configs"
 python3 "$CI_DIR/enable-docker-netfilter.py" --all >&2
 python3 "$CI_DIR/check-docker-netfilter-config.py" --configs "$LIBKRUNFW_DIR" >&2
+# The activity-monitoring overlay, as in the release kernel.
+python3 "$CI_DIR/enable-activity-audit.py" --all >&2
+python3 "$CI_DIR/check-activity-audit-config.py" --configs "$LIBKRUNFW_DIR" >&2
 bash "$CI_DIR/fetch-kernel-tarball.sh" "$LIBKRUNFW_DIR" >&2
 
 # Outputs of an earlier build must not survive a failed one.
@@ -290,16 +295,19 @@ cp "$WORK_DIR/out/built.config" "$LIBKRUNFW_DIR/built.config"
 # --- 3. host: built-config check, marker, dylib -----------------------------
 python3 "$CI_DIR/check-docker-netfilter-config.py" --built "$LIBKRUNFW_DIR/built.config" >&2
 bash "$CI_DIR/write-netfilter-marker.sh" "$LIBKRUNFW_DIR/built.config" "$WORK_DIR/$MARKER" >&2
+python3 "$CI_DIR/check-activity-audit-config.py" --built "$LIBKRUNFW_DIR/built.config" >&2
+bash "$CI_DIR/write-netfilter-marker.sh" "$LIBKRUNFW_DIR/built.config" "$WORK_DIR/$AUDIT_MARKER" >&2
 log "linking $FIRMWARE"
 make -C "$LIBKRUNFW_DIR" >&2
 [ -s "$LIBKRUNFW_DIR/$FIRMWARE" ] || die "make produced no $FIRMWARE"
 
 # --- 4. install: rm then cp (never overwrite a signed dylib in place) -------
 mkdir -p "$INSTALL_DIR"
-rm -f "$INSTALL_DIR/$MARKER"
+rm -f "$INSTALL_DIR/$MARKER" "$INSTALL_DIR/$AUDIT_MARKER"
 rm -f "$INSTALL_DIR/$FIRMWARE"
 cp "$LIBKRUNFW_DIR/$FIRMWARE" "$INSTALL_DIR/$FIRMWARE"
 cp "$WORK_DIR/$MARKER" "$INSTALL_DIR/$MARKER"
+cp "$WORK_DIR/$AUDIT_MARKER" "$INSTALL_DIR/$AUDIT_MARKER"
 
 log "installed $INSTALL_DIR/$FIRMWARE ($(shasum -a 256 "$INSTALL_DIR/$FIRMWARE" | cut -d' ' -f1))"
 log "installed $INSTALL_DIR/$MARKER (kernel $(cat "$INSTALL_DIR/$MARKER"))"

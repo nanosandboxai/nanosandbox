@@ -30,7 +30,8 @@ echo hello > /agent/fse/a.txt
 mv /agent/fse/a.txt /agent/fse/b.txt
 chmod 600 /agent/fse/b.txt
 rm /agent/fse/b.txt
-cat /etc/shadow > /dev/null
+echo TOKEN=x > /agent/fse/.env
+cat /agent/fse/.env > /dev/null
 ' > /tmp/fs-shell.txt
 cat /tmp/fs-shell.txt
 START=$(date +%s%N)
@@ -61,7 +62,7 @@ need(bool(find("fs.create", "/agent/fse/a.txt", write=True)), "create of /agent/
 need(bool(find("fs.rename", "/agent/fse/a.txt", path2="/agent/fse/b.txt")), "rename a.txt -> b.txt recorded")
 need(bool(find("fs.setattr", "/agent/fse/b.txt")), "chmod recorded as setattr")
 need(bool(find("fs.unlink", "/agent/fse/b.txt")), "unlink recorded")
-need(bool(find("fs.open", "/etc/shadow")), "read of a sensitive file recorded")
+need(bool(find("fs.open", "/agent/fse/.env")), "read of a sensitive file (.env) recorded")
 need(any(e["kind"] == "fs.release" and e.get("path") == "/agent/fse/a.txt" and e.get("written_bytes", 0) > 0
          for e in fs) or any(e["kind"] == "fs.release" and e.get("written_bytes", 0) > 0 for e in fs),
      "release carries bytes written")

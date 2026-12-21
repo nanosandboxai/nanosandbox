@@ -146,6 +146,26 @@ impl Netlink {
     }
 }
 
+impl Netlink {
+    /// The kernel's audit status (`AUDIT_GET`).
+    fn status(&mut self) -> Option<Status> {
+        self.send(rules::AUDIT_GET, &[]).ok()?;
+        let mut buf = vec![0u8; 16 * 1024];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let Ok(Some(n)) = self.recv(&mut buf, Duration::from_millis(200)) else {
+                continue;
+            };
+            for (t, body) in rules::parse_nlmsgs(&buf[..n]) {
+                if t == rules::AUDIT_GET {
+                    return Status::decode(body);
+                }
+            }
+        }
+        None
+    }
+}
+
 impl Drop for Netlink {
     fn drop(&mut self) {
         unsafe { libc::close(self.fd) };
@@ -239,6 +259,13 @@ fn run(port: u32, ready: Option<RawFd>) -> Result<(), String> {
     let setup_err =
         |msg: String, out: &mut Vec<u8>| out.extend(wire::encode(Kind::Error, msg.as_bytes()));
 
+    // Disk mode: init's root is the boot disk, and `exec-agent boot` switches
+    // into the image's root afterwards. Watch paths would resolve in the wrong
+    // root, so boot adds them and locks (`finalize_after_root_switch`); only
+    // trusted root code runs until then.
+    let defer = std::env::current_exe()
+        .map(|p| p == std::path::Path::new(DISK_MODE_AGENT))
+        .unwrap_or(false);
     let pid = std::process::id();
     let mut pending: Vec<(u16, Vec<u8>)> = Vec::new();
     if let Err(e) = nl.request(rules::AUDIT_SET, &Status::register(pid).encode(), |t, b| {
@@ -246,7 +273,12 @@ fn run(port: u32, ready: Option<RawFd>) -> Result<(), String> {
     }) {
         setup_err(format!("register as audit daemon: {e}"), &mut out);
     }
-    for r in rules::rule_set(arch) {
+    let rule_list = if defer {
+        rules::syscall_rules(arch)
+    } else {
+        rules::rule_set(arch)
+    };
+    for r in rule_list {
         match nl.request(rules::AUDIT_ADD_RULE, &r.encode(), |t, b| {
             pending.push((t, b.to_vec()))
         }) {
@@ -255,10 +287,12 @@ fn run(port: u32, ready: Option<RawFd>) -> Result<(), String> {
             Err(e) => setup_err(format!("add rule: {e}"), &mut out),
         }
     }
-    if let Err(e) = nl.request(rules::AUDIT_SET, &Status::lock().encode(), |t, b| {
-        pending.push((t, b.to_vec()))
-    }) {
-        setup_err(format!("lock audit: {e}"), &mut out);
+    if !defer {
+        if let Err(e) = nl.request(rules::AUDIT_SET, &Status::lock().encode(), |t, b| {
+            pending.push((t, b.to_vec()))
+        }) {
+            setup_err(format!("lock audit: {e}"), &mut out);
+        }
     }
     for (t, b) in pending.drain(..) {
         queue(t, &b, &mut frame, &mut out);
@@ -300,6 +334,26 @@ fn run(port: u32, ready: Option<RawFd>) -> Result<(), String> {
             out.clear();
         }
     }
+}
+
+/// Where the exec agent runs from in disk mode (`runtime::disk_boot::GUEST_AGENT`).
+const DISK_MODE_AGENT: &str = "/.nanosb/exec-agent";
+
+/// Disk mode, called by `exec-agent boot` in the image's root and before the
+/// workload exists: add the directory watches (their paths now resolve in the
+/// right root) and lock audit. A no-op unless the relay registered and left
+/// audit enabled but unlocked (no monitoring: audit stays off).
+pub fn finalize_after_root_switch() {
+    let Some(arch) = Arch::current() else { return };
+    let Ok(mut nl) = Netlink::open() else { return };
+    match nl.status() {
+        Some(s) if s.enabled == 1 => {}
+        _ => return,
+    }
+    for r in rules::watch_rules(arch) {
+        let _ = nl.request(rules::AUDIT_ADD_RULE, &r.encode(), |_, _| {});
+    }
+    let _ = nl.request(rules::AUDIT_SET, &Status::lock().encode(), |_, _| {});
 }
 
 fn trim_nul(b: &[u8]) -> &[u8] {

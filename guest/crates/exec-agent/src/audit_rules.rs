@@ -118,6 +118,40 @@ pub const TAMPER: &[&str] = &[
     "finit_module",
     "delete_module",
 ];
+/// Syscalls that can change a file; directory watches apply to these only. A
+/// watch on every syscall makes the kernel evaluate it at each syscall exit
+/// (every read and write), which spike B measured as most of the cost.
+pub const FILE_CHANGE: &[&str] = &[
+    "open",
+    "openat",
+    "openat2",
+    "creat",
+    "truncate",
+    "ftruncate",
+    "rename",
+    "renameat",
+    "renameat2",
+    "unlink",
+    "unlinkat",
+    "mkdir",
+    "mkdirat",
+    "rmdir",
+    "link",
+    "linkat",
+    "symlink",
+    "symlinkat",
+    "chmod",
+    "fchmod",
+    "fchmodat",
+    "chown",
+    "fchown",
+    "lchown",
+    "fchownat",
+    "setxattr",
+    "lsetxattr",
+    "fsetxattr",
+];
+
 /// Directories whose writes are watched (write and attribute changes, any
 /// process): scratch space off virtiofs, and the persistence and credential
 /// targets of a disk-image rootfs, which the virtiofs file tap cannot see.
@@ -159,9 +193,9 @@ impl Rule {
 
     /// A directory watch: writes and attribute changes under `dir`.
     pub fn dir_watch(arch: Arch, dir: &str) -> Self {
-        let mut r = Self::exit(arch);
-        // A watch rule applies to every syscall.
-        r.mask = [u32::MAX; AUDIT_BITMASK_SIZE];
+        // Only on file-changing syscalls (`FILE_CHANGE`); `perm` then keeps
+        // the writes and attribute changes.
+        let mut r = Self::syscalls(arch, FILE_CHANGE);
         r.fields.push((AUDIT_DIR, AUDIT_EQUAL, dir.len() as u32));
         r.fields
             .push((AUDIT_PERM, AUDIT_EQUAL, AUDIT_PERM_WRITE | AUDIT_PERM_ATTR));
@@ -201,16 +235,29 @@ impl Rule {
 
 /// Every rule of set v1 for `arch`.
 pub fn rule_set(arch: Arch) -> Vec<Rule> {
-    let mut rules = vec![
+    let mut rules = syscall_rules(arch);
+    rules.extend(watch_rules(arch));
+    rules
+}
+
+/// The syscall rules of set v1 (path-independent).
+pub fn syscall_rules(arch: Arch) -> Vec<Rule> {
+    vec![
         Rule::syscalls(arch, PROCESS),
         Rule::syscalls(arch, NETWORK),
         Rule::syscalls(arch, PRIVILEGE),
         Rule::syscalls(arch, TAMPER),
-    ];
-    for d in WATCHED_DIRS {
-        rules.push(Rule::dir_watch(arch, d));
-    }
-    rules
+    ]
+}
+
+/// The directory watches of set v1. Paths resolve in the root of the
+/// process that adds them, so in disk mode they are added after
+/// `exec-agent boot` switched into the image's root.
+pub fn watch_rules(arch: Arch) -> Vec<Rule> {
+    WATCHED_DIRS
+        .iter()
+        .map(|d| Rule::dir_watch(arch, d))
+        .collect()
 }
 
 /// One `struct audit_status` for `AUDIT_SET` (44 bytes, native endian).
@@ -413,6 +460,18 @@ mod tests {
         assert_eq!(rules.len(), 4 + WATCHED_DIRS.len());
         assert!(rules[0].has_syscall(59));
         assert!(rules[3].has_syscall(425), "io_uring_setup is a tamper rule");
+        let watch = rules.last().unwrap();
+        assert!(
+            watch.has_syscall(257) && watch.has_syscall(82),
+            "openat and rename are watched"
+        );
+        assert!(
+            !watch.has_syscall(0) && !watch.has_syscall(1),
+            "read and write are not"
+        );
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            assert!(arch.syscall("openat").is_some() && arch.syscall("fchmodat").is_some());
+        }
     }
 
     #[test]

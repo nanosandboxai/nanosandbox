@@ -466,6 +466,8 @@ which rules cannot be changed until reboot — even by root.
   - **Rules left out of v1 for cost.** `exit_group` and `clone` are omitted (spike B: the bulk of the overhead).
   - **`sendto` / `sendmsg` left out.** "Unconnected sockets only" needs a filter on `dest_addr`, which audit cannot express. Unconnected UDP is recorded by the network tap.
   - **`kill` / `tgkill` / `tkill`** become `proc.tamper` only when the target is PID 1 or the relay.
+  - **Directory watches apply to file-changing syscalls only.** A watch on every syscall is evaluated at every syscall exit, which made reads and writes pay for it.
+  - **Disk mode.** The relay starts in the boot disk's root, so it loads only the syscall rules. `exec-agent boot` adds the watches and locks audit after switching into the image's root and before the workload exists.
   - **`fs.local.*`** come from directory watches on `/tmp`, `/dev/shm`, `/run`, `/etc`, `/root` and `/usr/local/bin`. The last three are there because `nanosb run` boots images from a disk-image rootfs, whose writes the virtiofs file tap cannot see; persistence and credential targets must still be recorded.
 - **Without the marker** (older firmware): the runtime boots without layer B
   and emits `coverage.missing{source: proc}`; `monitor.require: [proc]` makes
