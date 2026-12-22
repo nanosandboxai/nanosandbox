@@ -21,7 +21,7 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use tracing::warn;
+use tracing::{info, warn};
 
 /// Set by `nanosb supervise`: the spec came from the node agent or the shim.
 pub const FRONT_DOOR_ENV: &str = "NANOSB_FRONT_DOOR";
@@ -502,6 +502,31 @@ impl Capture {
         if let Some(p) = &self.proc {
             p.vm_rebooting();
         }
+    }
+
+    /// The VM ended on its own with [`runtime::MONITOR_STOP_EXIT`]: with the
+    /// `proc` layer on, the guest init stopped it because the kernel-sensor
+    /// relay was not running (never ready, exited, or did not drain at the
+    /// workload's end). Records the cause unless one is recorded already and
+    /// returns the failure; `None` when the `proc` layer is off (the code is
+    /// then the workload's own).
+    pub fn guest_stopped_for_monitoring(&self) -> Option<StartError> {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            p.send(VmEvent::InitStopped);
+            let start = Instant::now();
+            while p.failure().is_none() && start.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Some(unavailable(
+                MonitorSource::Proc,
+                p.failure().unwrap_or_else(|| {
+                    "the guest init stopped the VM: the kernel-sensor relay was not running"
+                        .to_string()
+                }),
+            ));
+        }
+        None
     }
 
     /// A layer that is on stopped running: the sandbox must stop (fail
@@ -998,6 +1023,9 @@ enum VmEvent {
     Stopping,
     /// The VM is about to boot again: accept the new boot's relay.
     Rebooting,
+    /// The guest init stopped the VM because the relay was not running
+    /// (exit code [`runtime::MONITOR_STOP_EXIT`]).
+    InitStopped,
 }
 
 /// The proc collector's timers (design §4.3, `docs/protocol/activity-relay.md`).
@@ -1206,6 +1234,36 @@ impl RelayState {
         self.next_frame = 1;
         self.programs = 0;
         self.eof_at = None;
+    }
+
+    /// The guest init stopped the VM because the relay was not running
+    /// (its exit code). The first recorded cause stands; otherwise this is
+    /// the cause, whether or not the VM is already gone.
+    fn init_stopped(&mut self, out: &mut Vec<RawEvent>) {
+        if self.failure.is_some() {
+            return;
+        }
+        self.end_stream(out);
+        self.health.forget("proc");
+        let (kind, reason) = if self.running {
+            (
+                kind::SENSOR_DEAD,
+                "the guest init stopped the VM: the kernel-sensor relay exited, \
+                 or did not drain its records at the workload's end",
+            )
+        } else {
+            (
+                kind::COVERAGE_MISSING,
+                "the guest init stopped the VM before the workload started: \
+                 the kernel-sensor relay did not become ready",
+            )
+        };
+        out.push(
+            RawEvent::new(Source::Sensor, kind)
+                .field("source", "proc")
+                .field("reason", reason),
+        );
+        self.failure = Some(reason.to_string());
     }
 
     /// The VM process ended on its own: as when the supervisor stops it,
@@ -1601,6 +1659,7 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
                     decoder = wire::Decoder::new();
                     state.reboot(&mut out);
                 }
+                VmEvent::InitStopped => state.init_stopped(&mut out),
             }
         }
         // One relay per boot; anyone else dialling the port is refused.
@@ -1624,6 +1683,7 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
             let mut close = false;
             match s.read(&mut buf) {
                 Ok(0) => {
+                    info!("kernel-sensor relay stream ended");
                     state.eof(Instant::now(), &mut out);
                     close = true;
                 }
@@ -2467,6 +2527,74 @@ mod tests {
         assert!(evs
             .iter()
             .any(|e| e.kind == "sensor.dead" && e.fields["source"] == "proc"));
+    }
+
+    /// The guest init stopped the VM (exit code `MONITOR_STOP_EXIT`) after
+    /// the relay ran: the VM's end does not excuse the relay's, and the
+    /// cause is recorded even though the supervisor is already stopping.
+    #[cfg(unix)]
+    #[test]
+    fn init_stop_after_the_relay_ran_is_sensor_dead() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(s); // the relay exits; init stops the VM at once
+        r.collector.vm_stopping();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(r.collector.failure(), None, "a stop explains the EOF");
+        r.collector.send(VmEvent::InitStopped);
+        let failure = r.wait_failure().expect("init's stop is a failure");
+        assert!(failure.contains("relay exited"), "{failure}");
+        let evs = r.finish();
+        let dead: Vec<_> = evs.iter().filter(|e| e.kind == "sensor.dead").collect();
+        assert_eq!(dead.len(), 1, "{dead:?}");
+        assert_eq!(dead[0].fields["source"], "proc");
+    }
+
+    /// Init stopped the VM before the relay was ready: coverage.missing,
+    /// and the first recorded cause (here a relay Error frame) stands.
+    #[cfg(unix)]
+    #[test]
+    fn init_stop_before_ready_is_coverage_missing_and_a_first_cause_stands() {
+        use relay::*;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        r.collector.vm_stopping();
+        r.collector.send(VmEvent::InitStopped);
+        let failure = r.wait_failure().expect("init's stop is a failure");
+        assert!(failure.contains("did not become ready"), "{failure}");
+        let evs = r.finish();
+        assert!(evs
+            .iter()
+            .any(|e| e.kind == "coverage.missing" && e.fields["source"] == "proc"));
+        assert!(!evs.iter().any(|e| e.kind == "sensor.dead"));
+
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&nanosb_protocol::activity_relay::encode(
+            nanosb_protocol::activity_relay::Kind::Error,
+            b"sensor start: KOFF unresolved",
+        ))
+        .unwrap();
+        let first = r.wait_failure().expect("Error frame");
+        r.collector.send(VmEvent::InitStopped);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(r.collector.failure().as_deref(), Some(first.as_str()));
+        let evs = r.finish();
+        assert_eq!(
+            evs.iter().filter(|e| e.kind == "sensor.dead").count(),
+            1,
+            "recorded once"
+        );
+        assert!(!evs.iter().any(|e| e.kind == "coverage.missing"));
     }
 
     #[cfg(unix)]

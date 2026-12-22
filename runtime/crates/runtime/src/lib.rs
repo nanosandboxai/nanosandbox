@@ -58,6 +58,14 @@ pub const FS_AUDIT_SOCKET_ENV: &str = "NANOSB_FS_AUDIT_SOCKET";
 /// Guest vsock port the audit relay dials (`activity_relay::PORT`).
 pub const AUDIT_RELAY_PORT: u32 = 1025;
 
+/// The VM's exit code when the guest init stopped it because the
+/// kernel-sensor relay (`KRUN_MONITOR`) is not running: it never became
+/// ready, it exited while the VM ran, or it did not drain its records at the
+/// workload's end (libkrun fork `init.c`, `MONITOR_STOP_EXIT`; keep both in
+/// sync). With the `proc` layer on, the supervisor reads it as a monitoring
+/// failure, never as the workload's status.
+pub const MONITOR_STOP_EXIT: i32 = 122;
+
 pub mod auth;
 pub use runtime_config as config;
 pub mod disk_image;
