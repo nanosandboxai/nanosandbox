@@ -1492,10 +1492,13 @@ fn relay_error_meaning(text: &str) -> &'static str {
 }
 
 /// Whether the VM process `pid` still runs (exited or a zombie: no).
+///
+/// Fails closed: only a positive answer that the process is gone (no such
+/// process, or a zombie) counts as "not running". A probe that itself fails
+/// (permission, a short read) counts as "running", so it can never suppress
+/// a monitoring failure of a live VM.
 #[cfg(target_os = "macos")]
 fn vm_process_running(pid: i32) -> bool {
-    // `SZOMB` from <sys/proc.h>; not exported by the libc crate.
-    const SZOMB: u32 = 5;
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is a valid, writable buffer of `size` bytes.
@@ -1508,20 +1511,51 @@ fn vm_process_running(pid: i32) -> bool {
             size,
         )
     };
-    n == size && info.pbi_status != SZOMB
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    bsdinfo_says_running(n, size, errno, info.pbi_status)
+}
+
+/// The decision of [`vm_process_running`] on macOS, from `proc_pidinfo`'s
+/// return value `n`, the expected `size`, `errno` and the status read.
+#[cfg(target_os = "macos")]
+fn bsdinfo_says_running(n: libc::c_int, size: libc::c_int, errno: i32, status: u32) -> bool {
+    // `SZOMB` from <sys/proc.h>; not exported by the libc crate.
+    const SZOMB: u32 = 5;
+    if n == size {
+        status != SZOMB
+    } else {
+        // Only "no such process" proves the VM is gone.
+        !(n <= 0 && errno == libc::ESRCH)
+    }
 }
 
 /// Whether the VM process `pid` still runs (exited or a zombie: no).
+///
+/// Fails closed as on macOS: only a missing `/proc/<pid>` or a `Z`/`X`
+/// state counts as "not running"; an unreadable or unparsable stat file
+/// counts as "running".
 #[cfg(all(unix, not(target_os = "macos")))]
 fn vm_process_running(pid: i32) -> bool {
-    // /proc/<pid>/stat: "pid (comm) S ..."; comm may contain spaces/parens.
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|s| {
-            s.rsplit_once(')')
-                .and_then(|(_, rest)| rest.trim_start().chars().next())
-        })
-        .is_some_and(|c| c != 'Z' && c != 'X')
+    stat_says_running(std::fs::read_to_string(format!("/proc/{pid}/stat")))
+}
+
+/// The decision of [`vm_process_running`] on Linux from the read of
+/// `/proc/<pid>/stat`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn stat_says_running(read: std::io::Result<String>) -> bool {
+    match read {
+        Err(e) => {
+            !(e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH))
+        }
+        // "pid (comm) S ..."; comm may contain spaces/parens.
+        Ok(s) => match s
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.trim_start().chars().next())
+        {
+            Some(c) => c != 'Z' && c != 'X',
+            None => true,
+        },
+    }
 }
 
 /// The proc collector thread's ends.
@@ -2791,6 +2825,43 @@ mod tests {
             assert!(!evs.iter().any(|e| e.kind == "sensor.dead"));
         }
         drop(zombie);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_vm_liveness_probe_counts_as_running() {
+        let size = 100;
+        // A full read decides by the status: a zombie (SZOMB = 5) is gone.
+        assert!(bsdinfo_says_running(size, size, 0, 2));
+        assert!(!bsdinfo_says_running(size, size, 0, 5));
+        // No such process: gone.
+        assert!(!bsdinfo_says_running(0, size, libc::ESRCH, 0));
+        // The probe failed (permission, short read): never "gone".
+        assert!(bsdinfo_says_running(0, size, libc::EPERM, 0));
+        assert!(bsdinfo_says_running(-1, size, libc::EINVAL, 0));
+        assert!(bsdinfo_says_running(size - 8, size, 0, 0));
+        assert!(bsdinfo_says_running(size - 8, size, libc::ESRCH, 5));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_failed_vm_liveness_probe_counts_as_running() {
+        use std::io::{Error, ErrorKind};
+        assert!(stat_says_running(Ok("12 (krun vm) S 1 2".into())));
+        assert!(stat_says_running(Ok("12 (a) b) R 1".into())));
+        assert!(!stat_says_running(Ok("12 (vm) Z 1".into())));
+        assert!(!stat_says_running(Ok("12 (vm) X 1".into())));
+        assert!(!stat_says_running(Err(Error::from(ErrorKind::NotFound))));
+        assert!(!stat_says_running(Err(Error::from_raw_os_error(
+            libc::ESRCH
+        ))));
+        // The probe failed: never "gone".
+        assert!(stat_says_running(Err(Error::from_raw_os_error(
+            libc::EACCES
+        ))));
+        assert!(stat_says_running(Err(Error::from(ErrorKind::InvalidData))));
+        assert!(stat_says_running(Ok("garbage".into())));
+        assert!(stat_says_running(Ok(String::new())));
     }
 
     #[cfg(unix)]
