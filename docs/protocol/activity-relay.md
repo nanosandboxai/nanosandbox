@@ -41,13 +41,15 @@ Record or Heartbeat frames after an Error frame, and the connection closes.
 A ready byte that init no longer waits for (it gives up after 10 s) is an
 Error frame (`late start: init stopped waiting`) and an exit as well.
 
-In disk mode the relay also takes the image's root from `exec-agent boot`
-after the root switch. A failed handoff (the connecting peer is not boot, or
-the handoff itself fails) or no handoff within 60 s of the ready byte is an
-Error frame (`disk-mode root: …`) followed by the relay's exit (links
-detached, `sensor.dead`). Boot does not start the workload without the
-relay's ack when the relay is configured, so these end in a failed sandbox
-start, never in an unrecorded workload.
+In disk mode the relay also takes the image's root from `exec-agent boot`:
+boot connects first thing (the relay checks the peer then) and sends the
+root after its root switch. A rejected peer, no connection within 30 s of
+the ready byte, a connection closed before the root, or a failed handoff is
+an Error frame (`disk-mode root: …`) followed by the relay's exit (links
+detached, `sensor.dead`). Boot's setup may take as long as it needs between
+the two. Boot does not start the workload without the relay's ack when the
+relay is configured, so these end in a failed sandbox start, never in an
+unrecorded workload.
 
 ## Hello versions
 

@@ -610,12 +610,21 @@ mod linux {
         docker: Option<runtime_config::DockerConfig>,
     }
 
-    fn setup(a: &BootArgs) -> Result<Setup, String> {
+    fn setup(a: &BootArgs, relay: Option<crate::monitor::RelayConn>) -> Result<Setup, String> {
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             let sys = std::path::Path::new("/sys/block");
             let lower = super::resolve_device(lower, sys)?;
             let rw = super::resolve_device(rw, sys)?;
             overlay_root(&lower, &rw)?;
+        }
+        // The image's root is `/` now: hand it to the relay, which watches
+        // its directories, before anything else is written in it. The
+        // workload starts only after the ack.
+        if let Some(r) = relay {
+            r.hand_root()
+                .map_err(|e| format!("kernel-sensor relay: {e}; not starting the workload"))?;
+        }
+        if a.lower.is_some() && a.rw.is_some() {
             runtime_dir();
             write_scripts()?;
         }
@@ -646,7 +655,20 @@ mod linux {
                 std::process::exit(2);
             }
         };
-        let Setup { user, docker } = match setup(&a) {
+        // First thing: reach the kernel-sensor relay, which verifies boot
+        // now; the root follows after the switch, on this connection (eBPF
+        // sensor design §4.4, rulings R16/R17). With the relay configured,
+        // not reaching it fails the start.
+        let relay = match crate::monitor::connect_relay() {
+            Ok(r) => r,
+            Err(e) => {
+                diag(&format!(
+                    "exec-agent boot: kernel-sensor relay: {e}; not starting the workload"
+                ));
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        };
+        let Setup { user, docker } = match setup(&a, relay) {
             Ok(s) => s,
             Err(e) => {
                 diag(&format!("exec-agent boot: {e}"));
@@ -655,16 +677,6 @@ mod linux {
         };
         // Before the workload exists: exec sessions use this identity only.
         crate::process::load_identity(docker.as_ref().is_some_and(|d| d.enabled));
-        // The image's root is `/` now: hand it to the kernel-sensor relay,
-        // which watches its directories. With the relay configured the
-        // workload starts only after its ack; otherwise the start fails
-        // (eBPF sensor design §4.4, ruling R16).
-        if let Err(e) = crate::monitor::hand_root_to_relay() {
-            diag(&format!(
-                "exec-agent boot: kernel-sensor relay: {e}; not starting the workload"
-            ));
-            std::process::exit(EXIT_SETUP_FAILED);
-        }
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
                 crate::start_docker(docker);

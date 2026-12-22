@@ -27,15 +27,17 @@
 //!
 //! Disk mode (the relay runs as `/.nanosb/exec-agent`): init's root is the
 //! boot dir, and `exec-agent boot` switches into the image's root later.
-//! After the switch boot hands the relay the new root's directory fd
-//! (`SCM_RIGHTS`, one byte) and waits for its ack byte before starting the
-//! workload; with the relay configured it refuses to start the workload
-//! without the ack (ruling R16). The relay resolves the watched directories
-//! in that root, enters it (`chroot`) and tags the mounts inside watched
-//! directories there. It fails closed too: the first connection decides
-//! (a peer that is not a root process running the relay's executable, or a
-//! handoff that fails, is an Error frame and an exit), and no handoff within
-//! 60 s of the ready byte is one as well.
+//! Boot connects first thing (ruling R17); after the switch it hands the
+//! relay the new root's directory fd on that connection (`SCM_RIGHTS`, one
+//! byte) and waits for its ack byte; with the relay configured it refuses
+//! to start the workload without the ack (ruling R16). The relay resolves
+//! the watched directories in that root, enters it (`chroot`) and tags the
+//! mounts inside watched directories there. It fails closed too: the first
+//! connection decides and must arrive within 30 s of the ready byte (a peer
+//! that is not a root process running the relay's executable is an Error
+//! frame and an exit); a verified boot may take as long as its setup needs,
+//! but a connection closed before the root, or a failed handoff, is an
+//! Error frame and an exit as well.
 //!
 //! `exec-agent monitor --to-file <path> [ready-fd]` runs the same relay
 //! but writes the frame stream (hello v2 first) to `path` instead of the
@@ -72,17 +74,18 @@ const DISK_MODE_AGENT: &str = "/.nanosb/exec-agent";
 const HANDOFF_BYTE: u8 = b'R';
 const ACK_BYTE: u8 = b'A';
 
-/// How long boot waits for the relay's ack once connected (the relay may
-/// still be loading the sensor: the socket exists from its start).
+/// How long boot waits for the relay's ack after sending the root (the
+/// relay only resolves the watched directories and tags the mounts).
 const ACK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long boot retries connecting to a configured relay that does not
 /// listen yet.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(60);
 
-/// How long a disk-mode relay waits for boot's handoff after its ready
-/// byte before it gives up (R16).
-const HANDOFF_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a disk-mode relay waits, after its ready byte, for boot's
+/// connection to arrive (R17: boot connects first thing; the root itself
+/// follows after boot's setup, with no deadline).
+const CONNECT_WINDOW: Duration = Duration::from_secs(30);
 
 /// Longest error text sent (verifier logs are long; the end says why).
 const MAX_ERROR: usize = 4096;
@@ -705,18 +708,33 @@ fn push_record(item: &[u8], frame: &mut u64, out: &mut Vec<u8>) {
 /// Flush `buf` to the host when it is this large.
 const FLUSH_AT: usize = 256 * 1024;
 
-/// Whether the disk-mode root handoff is overdue (R16): `waited` since
-/// the ready byte.
-fn handoff_overdue(waited: Duration) -> bool {
-    waited >= HANDOFF_DEADLINE
+/// Whether boot's connection is overdue (R17): `waited` since the ready
+/// byte without it.
+fn connect_overdue(waited: Duration) -> bool {
+    waited >= CONNECT_WINDOW
+}
+
+/// Where the disk-mode root handoff stands.
+enum RootHandoff {
+    /// Not disk mode, or done.
+    None,
+    /// Waiting for boot's connection (deadline: [`CONNECT_WINDOW`]).
+    Listening(Handoff),
+    /// Boot connected and was verified; waiting for the root (no deadline:
+    /// boot sends it after its setup and fails closed itself).
+    Verified(OwnedFd),
 }
 
 fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
     let Started {
         mut sensor,
         events: mut rb,
-        mut handoff,
+        handoff,
     } = started;
+    let mut handoff = match handoff {
+        Some(h) => RootHandoff::Listening(h),
+        None => RootHandoff::None,
+    };
     let ready_at = Instant::now();
     let mut frame: u64 = 0;
     let mut buf: Vec<u8> = Vec::new();
@@ -745,12 +763,12 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             buf.extend(wire::sensor_heartbeat(frame, &status));
         }
         send(out, &mut buf)?;
-        if handoff.is_some() && handoff_overdue(ready_at.elapsed()) {
+        if matches!(handoff, RootHandoff::Listening(_)) && connect_overdue(ready_at.elapsed()) {
             return Err(fail(
                 out,
                 format!(
-                    "disk-mode root: no handoff from boot within {} s",
-                    HANDOFF_DEADLINE.as_secs()
+                    "disk-mode root: boot did not connect within {} s",
+                    CONNECT_WINDOW.as_secs()
                 ),
             ));
         }
@@ -763,12 +781,18 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             events: libc::POLLIN,
             revents: 0,
         }];
-        if let Some(h) = &handoff {
-            fds.push(libc::pollfd {
+        match &handoff {
+            RootHandoff::Listening(h) => fds.push(libc::pollfd {
                 fd: h.listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
-            });
+            }),
+            RootHandoff::Verified(c) => fds.push(libc::pollfd {
+                fd: c.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }),
+            RootHandoff::None => {}
         }
         let r = unsafe {
             libc::poll(
@@ -784,18 +808,25 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             }
             continue;
         }
-        if fds.get(1).is_some_and(|p| p.revents != 0) {
-            // One connection decides: a handoff that fails, or a peer that
-            // is not boot, ends the relay (R16); the listener closes.
-            let h = handoff.take().expect("polled");
-            let taken = h.accept().and_then(|(conn, root)| {
-                sensor.take_root(root.as_fd())?;
-                write_byte(conn.as_fd(), ACK_BYTE).map_err(|e| format!("ack: {e}"))
-            });
-            if let Err(err) = taken {
-                send(out, &mut buf)?;
-                return Err(fail(out, format!("disk-mode root: {err}")));
-            }
+        if fds.get(1).is_none_or(|p| p.revents == 0) {
+            continue;
+        }
+        // The first connection decides (R16): a peer that is not boot, a
+        // connection closed before the root, or a failed handoff ends the
+        // relay; the listener closes at the first connection.
+        let step = match std::mem::replace(&mut handoff, RootHandoff::None) {
+            RootHandoff::Listening(h) => h.accept().map(|conn| {
+                handoff = RootHandoff::Verified(conn);
+            }),
+            RootHandoff::Verified(conn) => recv_root(conn.as_fd())
+                .map_err(|e| format!("receive root: {e}"))
+                .and_then(|root| sensor.take_root(root.as_fd()))
+                .and_then(|()| write_byte(conn.as_fd(), ACK_BYTE).map_err(|e| format!("ack: {e}"))),
+            RootHandoff::None => Ok(()),
+        };
+        if let Err(err) = step {
+            send(out, &mut buf)?;
+            return Err(fail(out, format!("disk-mode root: {err}")));
         }
     }
 }
@@ -856,9 +887,9 @@ impl Handoff {
         })
     }
 
-    /// Accept one connection and take the root it hands over. An error
-    /// when the peer is not a root process running the relay's executable.
-    fn accept(&self) -> Result<(OwnedFd, OwnedFd), String> {
+    /// Accept one connection: boot's, verified. An error when the peer is
+    /// not a root process running the relay's executable.
+    fn accept(&self) -> Result<OwnedFd, String> {
         let fd = unsafe {
             libc::accept4(
                 self.listener.as_raw_fd(),
@@ -877,10 +908,11 @@ impl Handoff {
             |pid| stat_at(self.proc.as_fd(), &format!("{pid}/exe")),
             self.exe,
         )?;
+        // The root comes later; once the connection is readable it is
+        // all there (or closed), so a short timeout only guards the read.
         set_timeout(conn.as_fd(), libc::SO_RCVTIMEO, Duration::from_secs(5))
             .map_err(|e| format!("timeout: {e}"))?;
-        let root = recv_root(conn.as_fd()).map_err(|e| format!("receive root: {e}"))?;
-        Ok((conn, root))
+        Ok(conn)
     }
 }
 
@@ -1012,7 +1044,13 @@ pub fn recv_root(sock: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     if n < 0 {
         return Err(io::Error::last_os_error());
     }
-    if n != 1 || byte != HANDOFF_BYTE {
+    if n == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "connection closed before the root arrived",
+        ));
+    }
+    if byte != HANDOFF_BYTE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "not a root handoff",
@@ -1037,19 +1075,19 @@ pub fn recv_root(sock: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     got.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no fd in the root handoff"))
 }
 
-/// One attempt to hand the root over.
+/// One attempt to reach the relay.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Attempt {
+pub enum Attempt<T> {
     /// Nobody listens (yet).
     NoListener,
-    /// The relay took the root and acked.
-    Acked,
-    /// The relay took the connection but the handoff failed.
+    /// Connected.
+    Connected(T),
+    /// Connecting failed otherwise.
     Failed(String),
 }
 
-/// One handoff attempt on the abstract socket `name`.
-fn try_hand_root(name: &str, ack_timeout: Duration) -> Attempt {
+/// One connection attempt to the abstract socket `name`.
+fn try_connect(name: &str) -> Attempt<OwnedFd> {
     let s = match unix_socket() {
         Ok(s) => s,
         Err(e) => return Attempt::Failed(format!("socket: {e}")),
@@ -1069,42 +1107,27 @@ fn try_hand_root(name: &str, ack_timeout: Duration) -> Attempt {
             _ => Attempt::Failed(format!("connect: {err}")),
         };
     }
-    let root = match open_dir_path(libc::AT_FDCWD, "/") {
-        Ok(r) => r,
-        Err(e) => return Attempt::Failed(e),
-    };
-    if let Err(e) = send_root(s.as_fd(), root.as_fd()) {
-        return Attempt::Failed(format!("send root: {e}"));
-    }
-    if let Err(e) = set_timeout(s.as_fd(), libc::SO_RCVTIMEO, ack_timeout) {
-        return Attempt::Failed(format!("timeout: {e}"));
-    }
-    match read_byte(s.as_fd()) {
-        Ok(ACK_BYTE) => Attempt::Acked,
-        Ok(b) => Attempt::Failed(format!("unexpected ack byte {b:#x}")),
-        Err(e) => Attempt::Failed(format!("no ack: {e}")),
-    }
+    Attempt::Connected(s)
 }
 
-/// The boot side's decision (R16). With the sensor configured
-/// (`relay_configured`), the workload may start only after an ack: a relay
-/// that does not listen yet (still starting) is retried with backoff until
-/// `deadline`, then the start fails. Without it, a relay that listens all
-/// the same still gets the root; nobody listening is fine. `Ok(true)` when
-/// the relay acked.
-pub fn hand_root_with(
+/// The boot side's decision (R16, R17). With the relay configured
+/// (`relay_configured`) boot must reach it: a relay that does not listen
+/// yet (still starting) is retried with backoff until `deadline`, then the
+/// start fails. Without it, a relay that listens all the same is used;
+/// nobody listening is fine (`Ok(None)`).
+pub fn connect_with<T>(
     relay_configured: bool,
     deadline: Duration,
-    mut attempt: impl FnMut() -> Attempt,
+    mut attempt: impl FnMut() -> Attempt<T>,
     mut sleep: impl FnMut(Duration),
     elapsed: impl Fn() -> Duration,
-) -> Result<bool, String> {
+) -> Result<Option<T>, String> {
     let mut pause = Duration::from_millis(50);
     loop {
         match attempt() {
-            Attempt::Acked => return Ok(true),
+            Attempt::Connected(c) => return Ok(Some(c)),
             Attempt::Failed(e) => return Err(e),
-            Attempt::NoListener if !relay_configured => return Ok(false),
+            Attempt::NoListener if !relay_configured => return Ok(None),
             Attempt::NoListener if elapsed() >= deadline => {
                 return Err(format!(
                     "the sensor relay is configured but did not listen within {} s",
@@ -1116,6 +1139,32 @@ pub fn hand_root_with(
                 pause = (pause * 2).min(Duration::from_secs(1));
             }
         }
+    }
+}
+
+/// Boot's connection to the relay, made first thing (R17): the relay
+/// verifies boot when it arrives, then waits for the root.
+pub struct RelayConn(OwnedFd);
+
+impl RelayConn {
+    /// After the root switch: send the new root and wait for the ack.
+    pub fn hand_root(self) -> Result<(), String> {
+        let root = open_dir_path(libc::AT_FDCWD, "/")?;
+        hand_root_on(self.0.as_fd(), root.as_fd(), ACK_TIMEOUT)
+    }
+}
+
+fn hand_root_on(
+    conn: BorrowedFd<'_>,
+    root: BorrowedFd<'_>,
+    ack_timeout: Duration,
+) -> Result<(), String> {
+    send_root(conn, root).map_err(|e| format!("send root: {e}"))?;
+    set_timeout(conn, libc::SO_RCVTIMEO, ack_timeout).map_err(|e| format!("timeout: {e}"))?;
+    match read_byte(conn) {
+        Ok(ACK_BYTE) => Ok(()),
+        Ok(b) => Err(format!("unexpected ack byte {b:#x}")),
+        Err(e) => Err(format!("no ack: {e}")),
     }
 }
 
@@ -1133,21 +1182,23 @@ pub fn relay_configured(cmdline: &str) -> bool {
         .any(|t| t.starts_with(KEY) && t.len() > KEY.len())
 }
 
-/// Disk mode, called by `exec-agent boot` after the root switch and before
-/// the workload exists: hand the new root to the sensor relay and wait for
-/// its ack. An error means the workload must not start (R16).
-pub fn hand_root_to_relay() -> Result<bool, String> {
+/// Disk mode, called by `exec-agent boot` first thing: connect to the
+/// sensor relay, which verifies boot now. `Ok(None)` only when the relay is
+/// not configured and nobody listens. An error means the workload must not
+/// start (R16).
+pub fn connect_relay() -> Result<Option<RelayConn>, String> {
     let configured = std::fs::read_to_string("/proc/cmdline")
         .map(|c| relay_configured(&c))
         .map_err(|e| format!("/proc/cmdline: {e}"))?;
     let t0 = Instant::now();
-    hand_root_with(
+    connect_with(
         configured,
         CONNECT_DEADLINE,
-        || try_hand_root(ROOT_SOCKET, ACK_TIMEOUT),
+        || try_connect(ROOT_SOCKET),
         std::thread::sleep,
         || t0.elapsed(),
     )
+    .map(|c| c.map(RelayConn))
 }
 
 #[cfg(test)]
@@ -1260,7 +1311,7 @@ mod tests {
     #[test]
     fn boot_without_a_configured_relay_goes_on_when_nobody_listens() {
         let mut tries = 0;
-        let r = hand_root_with(
+        let r = connect_with::<()>(
             false,
             Duration::from_secs(60),
             || {
@@ -1270,20 +1321,20 @@ mod tests {
             |_| panic!("no retry"),
             || Duration::ZERO,
         );
-        assert_eq!((r, tries), (Ok(false), 1));
+        assert_eq!((r, tries), (Ok(None), 1));
         // Nobody listens on an unused name: a real attempt says so.
-        assert_eq!(
-            try_hand_root("nanosb-test-nobody", Duration::from_secs(1)),
+        assert!(matches!(
+            try_connect("nanosb-test-nobody"),
             Attempt::NoListener
-        );
+        ));
     }
 
     #[test]
     fn boot_waits_for_a_late_relay_then_fails_closed() {
-        // A configured relay that listens on the third try: acked.
+        // A configured relay that listens on the third try: connected.
         let mut n = 0;
         let mut slept = Vec::new();
-        let r = hand_root_with(
+        let r = connect_with(
             true,
             Duration::from_secs(60),
             || {
@@ -1291,20 +1342,20 @@ mod tests {
                 if n < 3 {
                     Attempt::NoListener
                 } else {
-                    Attempt::Acked
+                    Attempt::Connected(7)
                 }
             },
             |d| slept.push(d),
             || Duration::ZERO,
         );
-        assert_eq!(r, Ok(true));
+        assert_eq!(r, Ok(Some(7)));
         assert_eq!(
             slept,
             [Duration::from_millis(50), Duration::from_millis(100)]
         );
-        // Never listening: an error at the deadline, never Ok(false).
+        // Never listening: an error at the deadline, never Ok(None).
         let clock = std::cell::Cell::new(Duration::ZERO);
-        let r = hand_root_with(
+        let r = connect_with::<()>(
             true,
             Duration::from_secs(60),
             || Attempt::NoListener,
@@ -1314,17 +1365,16 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.contains("did not listen within 60 s"), "{e}");
         assert!(clock.get() >= Duration::from_secs(60));
-        // A failed handoff (peer rejected, no ack) is an error at once,
-        // configured or not.
+        // A failed connect is an error at once, configured or not.
         for configured in [true, false] {
-            let r = hand_root_with(
+            let r = connect_with::<()>(
                 configured,
                 Duration::from_secs(60),
-                || Attempt::Failed("no ack: eof".into()),
+                || Attempt::Failed("connect: EACCES".into()),
                 |_| panic!("no retry"),
                 || Duration::ZERO,
             );
-            assert_eq!(r, Err("no ack: eof".into()));
+            assert_eq!(r, Err("connect: EACCES".into()));
         }
     }
 
@@ -1367,33 +1417,88 @@ mod tests {
     }
 
     #[test]
-    fn handoff_accept_over_a_real_socket() {
-        // The test binary is both sides: as root the peer check passes and
-        // the root arrives; as another user the peer is rejected.
+    fn handoff_connect_first_root_later_over_a_real_socket() {
+        // R17: boot connects (and is verified) first; the root comes later
+        // on the same connection. The test binary is both sides: as root the
+        // peer check passes; as another user the peer is rejected at once.
         let name = format!("nanosb-test-handoff-{}", std::process::id());
         let h = Handoff::listen(&name).unwrap();
-        let boot = std::thread::spawn({
-            let name = name.clone();
-            move || try_hand_root(&name, Duration::from_secs(5))
-        });
-        let got = h.accept();
-        if unsafe { libc::geteuid() } == 0 {
-            let (conn, root) = got.unwrap();
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            assert_eq!(unsafe { libc::fstat(root.as_raw_fd(), &mut st) }, 0);
-            write_byte(conn.as_fd(), ACK_BYTE).unwrap();
-            assert_eq!(boot.join().unwrap(), Attempt::Acked);
-        } else {
-            assert!(got.unwrap_err().contains("not root"));
-            drop(h);
-            assert!(matches!(boot.join().unwrap(), Attempt::Failed(_)));
+        let Attempt::Connected(boot) = try_connect(&name) else {
+            panic!("listening")
+        };
+        let verified = h.accept();
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(verified.unwrap_err().contains("not root"));
+            return;
         }
+        let conn = verified.unwrap();
+        drop(h); // the listener closes after the first connection
+        assert!(matches!(try_connect(&name), Attempt::NoListener));
+        // Boot's setup takes as long as it takes; then the root and the ack.
+        let dir = tempdir("r17");
+        let sender = std::thread::spawn({
+            let dir = dir.clone();
+            move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let root = open_dir_path(libc::AT_FDCWD, dir.to_str().unwrap()).unwrap();
+                hand_root_on(boot.as_fd(), root.as_fd(), Duration::from_secs(5))
+            }
+        });
+        let root = recv_root(conn.as_fd()).unwrap();
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::fstat(root.as_raw_fd(), &mut st) }, 0);
+        assert_eq!(
+            decide::watch_key(decide::kernel_dev(st.st_dev), st.st_ino),
+            key_of(&dir)
+        );
+        write_byte(conn.as_fd(), ACK_BYTE).unwrap();
+        assert_eq!(sender.join().unwrap(), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn handoff_deadline() {
-        assert!(!handoff_overdue(Duration::from_secs(59)));
-        assert!(handoff_overdue(HANDOFF_DEADLINE));
+    fn a_connection_closed_before_the_root_is_an_error() {
+        let mut sv = [0; 2];
+        assert_eq!(
+            unsafe {
+                libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                    0,
+                    sv.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        let (a, b) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
+        drop(a);
+        let e = recv_root(b.as_fd()).unwrap_err();
+        assert!(e.to_string().contains("closed before the root"), "{e}");
+        // Boot's side: no ack (the relay went away) is an error.
+        let mut sv = [0; 2];
+        unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_CLOEXEC,
+                0,
+                sv.as_mut_ptr(),
+            )
+        };
+        let (a, b) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
+        let relay = std::thread::spawn(move || {
+            let _ = recv_root(b.as_fd());
+            drop(b);
+        });
+        let root = open_dir_path(libc::AT_FDCWD, "/").unwrap();
+        let e = hand_root_on(a.as_fd(), root.as_fd(), Duration::from_secs(5)).unwrap_err();
+        assert!(e.starts_with("no ack"), "{e}");
+        relay.join().unwrap();
+    }
+
+    #[test]
+    fn connect_window_only() {
+        assert!(!connect_overdue(Duration::from_secs(29)));
+        assert!(connect_overdue(CONNECT_WINDOW));
     }
 
     fn pipe() -> (OwnedFd, RawFd) {
@@ -1474,12 +1579,16 @@ mod tests {
 
     #[test]
     fn error_frames_are_cut_at_a_character_boundary() {
-        let msg = format!("x{}", "é".repeat(MAX_ERROR));
+        // 2-byte chars at odd offsets and an even total length: the plain
+        // byte cut (len - MAX_ERROR) falls inside a character, so the cut
+        // must move forward one byte.
+        let msg = format!("x{}y", "é".repeat(MAX_ERROR / 2 + 8));
+        assert!(!msg.is_char_boundary(msg.len() - MAX_ERROR));
         let f = error_frame(&msg);
         let len = u32::from_le_bytes([f[1], f[2], f[3], f[4]]) as usize;
-        assert!(len <= MAX_ERROR);
-        assert!(std::str::from_utf8(&f[5..]).is_ok());
-        assert!(msg.ends_with(std::str::from_utf8(&f[5..]).unwrap()));
+        assert_eq!(len, MAX_ERROR - 1);
+        let text = std::str::from_utf8(&f[5..]).expect("valid UTF-8");
+        assert!(msg.ends_with(text));
     }
 
     #[test]

@@ -305,31 +305,43 @@ without a syscall of their own use the denial-only ops `protected_write`
 `setpriority`, `ioprio_set` and `fcntl` (`ksensor_common::op::DENIAL_ONLY`).
 
 Disk mode: only the relay writes the sensor maps, so `exec-agent boot` does
-not fill the watched-inode map itself. After the root switch it sends the
-new root's directory fd to the relay (`SCM_RIGHTS`, one byte) and waits for
-the relay's one-byte ack before it starts the workload. The relay resolves
-the watched paths inside that fd (`openat2` with `RESOLVE_IN_ROOT`), refills
-the map, enters the new root and tags the mounts inside watched directories
-there. *Implementation (Task 6):* init (libkrun fork) starts the relay and
-boot as siblings and passes no socket between them, so the relay listens on
-the abstract unix socket `@nanosb-ksensor-root`, as its first step (before
-the host's Ack and the sensor load, so boot reaches a late relay sooner);
-only init and the relay run until its ready byte. Both sides fail closed
-(ruling R16):
+not fill the watched-inode map itself. Boot connects to the relay first
+thing, before its setup (ruling R17); right after the root switch it sends
+the new root's directory fd on that connection (`SCM_RIGHTS`, one byte) and
+waits for the relay's one-byte ack before anything else in the new root,
+and before the workload. The relay resolves the watched paths inside that
+fd (`openat2` with `RESOLVE_IN_ROOT`), refills the map, enters the new root
+and tags the mounts inside watched directories there. *Implementation
+(Task 6):* init (libkrun fork) starts the relay and boot as siblings and
+passes no socket between them, so the relay listens on the abstract unix
+socket `@nanosb-ksensor-root`, as its first step (before the host's Ack and
+the sensor load, so boot reaches a late relay sooner); only init and the
+relay run until its ready byte. Both sides fail closed (rulings R16, R17):
 
-- *Relay:* the first connection decides. A peer that is not a root process
-  running the relay's own executable (`SO_PEERCRED` uid 0 and the peer's
-  `/proc/<pid>/exe` is the relay's file, checked through a `/proc` fd
-  opened before boot moves `/proc`), or a handoff that fails, is an Error
-  frame and the relay's exit. No handoff within 60 s of the ready byte is
-  one too, and so is a ready byte init no longer waits for (`EPIPE`: init
-  gave up after 10 s, so the workload may already run).
+- *Relay:* the first connection decides, and it must arrive within 30 s of
+  the ready byte. A peer that is not a root process running the relay's
+  own executable (`SO_PEERCRED` uid 0 and the peer's `/proc/<pid>/exe` is
+  the relay's file, checked through a `/proc` fd opened before boot moves
+  `/proc`) is an Error frame and the relay's exit; the listener closes
+  after that first connection. Once boot is verified the relay waits for
+  the root without a deadline, however long boot's setup takes (overlay,
+  users, shares, workspace clone); the connection closing before the root,
+  or a failed handoff, is an Error frame and an exit. So is a ready byte
+  init no longer waits for (`EPIPE`: init gave up after 10 s, so the
+  workload may already run).
 - *Boot:* when the relay is configured (`KRUN_MONITOR` on the kernel
   command line) the workload starts only after the relay's ack. A relay
   that does not listen yet is retried with backoff for up to 60 s; then,
-  or on any failed handoff (rejected, no ack within 60 s), boot exits and
-  the sandbox start fails. Only when the relay is not configured may boot
-  go on without a handoff.
+  or on any failed handoff (rejected, no ack within 60 s of sending the
+  root), boot exits and the sandbox start fails. Only when the relay is not
+  configured may boot go on without a handoff.
+
+Measured on macOS (aarch64, 6.12.76, 5 runs): exec to ready byte 0.72 s
+(host Ack 1 ms, BTF read and `KOFF` 25 ms, object load 37 ms, program
+loads and verification 0.59 s, attaches 0.06 s for 120 programs, watched
+dirs and start-up tags 2 ms), well inside init's 10 s wait. Detaching the
+programs when a relay exits takes about 20 s; the Error frame is sent
+before.
 
 The relay sets its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
 the firmware; `/dev/mem`, `/dev/port`, `/proc/kcore`, debugfs stay off.
