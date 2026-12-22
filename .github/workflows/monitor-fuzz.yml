@@ -3,7 +3,8 @@
 # =============================================================================
 #
 # The supervisor parses bytes the guest controls: network tap records, exec
-# channel frames (v1 JSON and v2), PTY output through the redactor. Each parser
+# channel frames (v1 JSON and v2), PTY output through the redactor, kernel-sensor
+# records and relay frames. Each parser
 # has a cargo-fuzz target in fuzz/ (design §11); this runs every target for a
 # fixed time on each change to them. A crash fails the job and uploads the
 # reproducer.
@@ -18,6 +19,7 @@ on:
       - "fuzz/**"
       - "crates/monitor/**"
       - "crates/protocol/**"
+      - "guest/crates/ksensor-common/**"
       - "src/supervisor/exec_tap.rs"
   pull_request:
     paths:
@@ -25,6 +27,7 @@ on:
       - "fuzz/**"
       - "crates/monitor/**"
       - "crates/protocol/**"
+      - "guest/crates/ksensor-common/**"
       - "src/supervisor/exec_tap.rs"
   workflow_dispatch:
     inputs:
@@ -43,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [net_datagram, exec_v2_decoder, exec_tap, redact_stream, audit_records, relay_frames, fs_records]
+        target: [net_datagram, exec_v2_decoder, exec_tap, redact_stream, audit_records, ksensor_records, relay_frames, fs_records]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

@@ -36,6 +36,9 @@ exclude = [
     # Guest-only exec agent: linux/aarch64, cross-compiled separately (its
     # sources are gated to linux, so it must not build for the host).
     "guest/crates/exec-agent",
+    # Kernel-sensor record ABI (`#![no_std]`, also built for bpfel by the
+    # eBPF crate); tested from its own directory. `crates/monitor` uses it.
+    "guest/crates/ksensor-common",
     # cargo-fuzz targets (nightly, libFuzzer); their own workspace.
     "fuzz",
 ]

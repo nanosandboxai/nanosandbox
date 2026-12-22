@@ -467,6 +467,10 @@ which rules cannot be changed until reboot — even by root.
   - Init hook: `spawn_monitor_relay` on the fork branch `feat/audit-relay`.
   - Capability `activity_audit`.
   - Fuzz targets: `audit_records`, `relay_frames`.
+  - eBPF sensor (in progress, design `2026-12-21-ebpf-kernel-sensor-design.md`):
+    record ABI `guest/crates/ksensor-common`, host parser
+    `nanosb_monitor::ksensor`, hello v2 and records in
+    `docs/protocol/activity-relay.md`, fuzz target `ksensor_records`.
 
   **Deviations, decided while building:**
   - **No nonce.** Init starts the relay first and waits (at most 10 s) until the relay is accepted by the host and has locked audit. Only then does init start the exec agent or the workload. The host accepts exactly one connection per boot, so no guest process can be first on the port. A per-boot nonce adds nothing over this ordering, and it would need a host→init secret channel that does not exist.

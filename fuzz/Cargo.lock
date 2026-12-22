@@ -278,6 +278,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ksensor-common"
+version = "0.0.0"
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -321,6 +325,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "nanosb-fuzz"
 version = "0.0.0"
 dependencies = [
+ "ksensor-common",
  "libc",
  "libfuzzer-sys",
  "nanosb-monitor",
@@ -338,10 +343,12 @@ dependencies = [
  "chrono",
  "getrandom",
  "hex",
+ "ksensor-common",
  "libc",
  "nanosb-protocol",
  "percent-encoding",
  "regex",
+ "runtime-config",
  "serde",
  "serde_json",
  "sha2",
@@ -435,6 +442,14 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "runtime-config"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "rustix"

@@ -25,6 +25,7 @@ pub mod event;
 pub mod fsaudit;
 pub mod health;
 mod hmac;
+pub mod ksensor;
 pub mod net;
 pub mod policy;
 pub mod profile;

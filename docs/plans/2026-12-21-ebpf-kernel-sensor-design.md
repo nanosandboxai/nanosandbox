@@ -150,6 +150,10 @@ Windows) and is tested on each.
   `audit_records` becomes `ksensor_records`.
 - One connection per boot, heartbeats every 2 s, `sensor.dead` on
   disconnect: unchanged.
+- Record layouts (ABI 1): `guest/crates/ksensor-common` crate docs; wire
+  and event mapping: `docs/protocol/activity-relay.md`. The hello is
+  `{"v":2,"arch":..,"pid":<relay tgid>,"abi":1}`; the heartbeat status is
+  `SensorStatus { lost: u64, ringbuf_bytes: u32, programs: u32 }`.
 
 ### 4.4 Tamper protection (replaces audit's lock)
 

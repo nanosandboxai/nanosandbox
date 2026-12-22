@@ -53,6 +53,7 @@ and "known limitation" never count as done.
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
+| `guest/crates/ksensor-common` | Kernel-sensor binary record ABI (`#![no_std]`, no deps; shared by the eBPF programs, the relay and `crates/monitor`; own workspace, test from its directory) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Shell-based CLI/config integration tests |
@@ -102,6 +103,9 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
   guest/crates/exec-agent/src/workload_user.rs \
   runtime/crates/runtime/src/firmware.rs
 
+# Kernel-sensor record ABI (own workspace, no_std)
+(cd guest/crates/ksensor-common && cargo test)
+
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
 # so run from its own directory). Needs both musl targets via rustup.
 (cd guest/crates/exec-agent && cargo test --lib --bins)
@@ -114,7 +118,9 @@ NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
 
 # Fuzz the supervisor's guest-input parsers (nightly + cargo-fuzz; CI runs
 # each for 60 s in .github/workflows/monitor-fuzz.yml). Targets: net_datagram,
-# exec_v2_decoder, exec_tap, redact_stream.
+# exec_v2_decoder, exec_tap, redact_stream, audit_records, ksensor_records,
+# relay_frames, fs_records. cargo-fuzz runs the `cargo` on PATH: put the
+# nightly toolchain's first if `cargo` is not rustup's proxy.
 (cd fuzz && cargo +nightly fuzz run exec_tap -- -max_total_time=60)
 
 # Protocol conformance harness
@@ -447,6 +453,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
+| Guest sensor relay channel (vsock 1025, hello v1/v2, kernel-sensor records) | `docs/protocol/activity-relay.md` + `crates/protocol/src/activity_relay.rs` + `guest/crates/ksensor-common` + host parser `crates/monitor/src/ksensor.rs` |
 | Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` + recording proxy `src/supervisor/{exec_proxy,exec_tap}.rs` |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh`, `crates/monitor/src/policy.rs` (`NANOSB_MONITOR_POLICY`), `crates/monitor-export/src/config.rs` (`NANOSB_MONITOR_EXPORT`) |

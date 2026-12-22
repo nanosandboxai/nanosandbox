@@ -33,6 +33,7 @@ desktop/
 
 # Cross-compiled guest binaries (built on demand)
 guest/crates/exec-agent/target/
+guest/crates/ksensor-common/target/
 
 # Python
 __pycache__/
