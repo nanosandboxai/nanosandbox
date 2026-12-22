@@ -9,10 +9,10 @@
 //! only), with the result.
 
 use aya_ebpf::{macros::lsm, programs::LsmContext};
-use ksensor_common::op;
+use ksensor_common::{kern, op};
 
 use crate::{
-    kern::{current_op, is_relay},
+    kern::{arg, current_op, is_relay},
     record::pending,
 };
 
@@ -23,8 +23,11 @@ pub fn path_chroot(_ctx: LsmContext) -> i32 {
     root_change(op::CHROOT)
 }
 
+/// `pivot_root` also tags the new root when it is (or may be) under a
+/// watched directory (ruling R14, `tamper::tag_pivot`).
 #[lsm(hook = "sb_pivotroot")]
-pub fn sb_pivotroot(_ctx: LsmContext) -> i32 {
+pub fn sb_pivotroot(ctx: LsmContext) -> i32 {
+    crate::tamper::tag_pivot(arg(&ctx, kern::A_PIVOT_NEW));
     root_change(op::PIVOT_ROOT)
 }
 

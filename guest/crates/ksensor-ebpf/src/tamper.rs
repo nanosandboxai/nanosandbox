@@ -19,7 +19,7 @@ use ksensor_common::{
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
     maps::SENSOR_IDS,
-    maps::{OVERFLOW, RELAY_CRED, WATCHED, WATCHED_SB},
+    maps::{OVERFLOW, RELAY_CRED, TAGGED, TAG_REQ, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -401,29 +401,22 @@ pub fn task_setioprio(ctx: LsmContext) -> i32 {
     deny_against_relay(op::IOPRIO_SET, 0)
 }
 
-/// The watched index a mount point is (or may be, R8) under.
-#[inline(always)]
-fn watched_index(dentry: u64, mnt: u64) -> Option<u8> {
-    let w = crate::path::ks_watched_walk(dentry, mnt);
-    if w == u64::MAX {
-        return None;
-    }
-    let idx = (w & 0xff) as usize;
-    Some(if idx < decide::WATCHED_DIRS.len() {
-        idx as u8
-    } else {
-        0
-    })
-}
-
 /// Note that a tag could not be stored: sticky overflow (every walk that
-/// would say "not watched" becomes undecided) and one record.
+/// would say "not watched" becomes undecided) and exactly one record (the
+/// flag is set with an atomic exchange, so of two CPUs only one sees 0).
 #[inline(always)]
 fn overflow() {
-    if OVERFLOW.get(0).copied().unwrap_or(0) != 0 {
+    let Some(p) = OVERFLOW.get_ptr_mut(0) else {
+        return;
+    };
+    // SAFETY: entry 0 of an array map, a valid aligned u64 for the life of
+    // the program.
+    let was = unsafe {
+        core::intrinsics::atomic_xchg::<u64, { core::intrinsics::AtomicOrdering::SeqCst }>(p, 1)
+    };
+    if was != 0 {
         return;
     }
-    let _ = OVERFLOW.set(0, &1, 0);
     // `arg` all ones: the watched-mount table is full (not a denial).
     let mut r = Tamper {
         hdr: crate::kern::header(kind::TAMPER, 0),
@@ -437,49 +430,113 @@ fn overflow() {
     crate::record::emit_rec(&r);
 }
 
-/// `fentry/attach_recursive_mnt`: every mount that gets attached (a new
-/// filesystem, a bind, a move, `move_mount`; propagation and `pivot_root`
-/// excepted). When the place it lands on is (or may be) under a watched
-/// directory, tag it (R12): a whole filesystem by its superblock, a bind of
-/// a subtree by its root dentry.
-#[fentry(function = "attach_recursive_mnt")]
-pub fn attach_recursive_mnt(ctx: FEntryContext) -> i32 {
-    // pivot_root re-attaches the old root under the new one; that is not a
-    // filesystem placed into a watched directory.
-    if current_op() == op::PIVOT_ROOT {
-        return 0;
+const S_IFMT: u16 = 0o170000;
+const S_IFDIR: u16 = 0o040000;
+
+/// Tag the mount root `root` with watched index `idx` (or
+/// `decide::TAG_UNDECIDED`), ruling R14: a whole filesystem in
+/// `WATCHED_SB` by its superblock, a subtree root directory in `TAGGED`.
+#[inline(always)]
+pub fn tag_root(root: u64, idx: u8) {
+    if root == 0 {
+        return;
     }
-    let source = arg(&ctx, kern::ATTACH_SOURCE);
-    let top = arg(&ctx, kern::ATTACH_TOP);
-    let mp = arg(&ctx, kern::ATTACH_DEST_MP);
-    let dest: u64 = field(mp, kern::MOUNTPOINT_DENTRY);
-    let mnt_off = crate::kern::off(kern::MOUNT_MNT);
-    let Some(idx) = watched_index(dest, top.wrapping_add(mnt_off)) else {
-        return 0;
-    };
-    let vfsmnt = source.wrapping_add(mnt_off);
-    let root: u64 = field(vfsmnt, kern::VFSMOUNT_ROOT);
-    let sb: u64 = field(vfsmnt, kern::VFSMOUNT_SB);
-    let dev: u32 = field(sb, kern::SB_DEV);
+    let sb: u64 = field(root, kern::DENTRY_SB);
     let sb_root: u64 = field(sb, kern::SB_ROOT);
     let stored = if root == sb_root {
-        WATCHED_SB.insert(&(dev as u64), &idx, 0).is_ok()
+        WATCHED_SB.insert(&sb, &idx, 0).is_ok()
     } else {
+        // Only a directory can become a root (and only directory tags are
+        // removed by `inode_free_security`); a bind of a file is reached
+        // through the root of the tree it is mounted in.
         let inode: u64 = field(root, kern::DENTRY_INODE);
-        let key = decide::watch_key(dev, field(inode, kern::INODE_INO));
-        WATCHED.insert(&key, &idx, 0).is_ok()
+        let mode: u16 = field(inode, kern::INODE_MODE);
+        if mode & S_IFMT != S_IFDIR {
+            return;
+        }
+        let key = decide::tag_key(sb, field(inode, kern::INODE_INO));
+        TAGGED.insert(&key, &idx, 0).is_ok()
     };
     if !stored {
         overflow();
     }
+}
+
+/// Ruling R14: the new root of a `pivot_root`, decided in the view before
+/// the pivot (afterwards it is the namespace root and nothing above it can
+/// be walked to). When it is (or may be) under a watched directory, its
+/// mount root is tagged. This covers whatever got the tree there: a new
+/// mount, `--bind` / `--rbind` (with their submounts), `--move` of a tree,
+/// an `open_tree` clone moved in, a propagation copy, since before the
+/// pivot their ancestry is intact.
+#[inline(always)]
+pub fn tag_pivot(new_path: u64) {
+    let dentry: u64 = field(new_path, kern::PATH_DENTRY);
+    let vfsmnt: u64 = field(new_path, kern::PATH_MNT);
+    let w = crate::path::ks_watched_walk(dentry, vfsmnt);
+    if w == u64::MAX {
+        return;
+    }
+    let idx = if w & crate::path::UNDECIDED != 0 {
+        decide::TAG_UNDECIDED
+    } else {
+        let i = (w & 0xff) as usize;
+        if i < decide::WATCHED_DIRS.len() {
+            i as u8
+        } else {
+            decide::TAG_UNDECIDED
+        }
+    };
+    // pivot_root refuses a new root that is not a mount root; tag the
+    // mount's root either way (a refused call only leaves a harmless tag).
+    tag_root(field(vfsmnt, kern::VFSMOUNT_ROOT), idx);
+}
+
+/// `lsm/sb_statfs`: the relay's start-up tagging (R14). While the relay
+/// has a request in `TAG_REQ` (watched index + 1), its `statfs(2)` of a
+/// mount point tags that mount's root, with the superblock address only
+/// the kernel side knows.
+#[lsm(hook = "sb_statfs")]
+pub fn sb_statfs(ctx: LsmContext) -> i32 {
+    if !is_relay() {
+        return 0;
+    }
+    let req = TAG_REQ.get(0).copied().unwrap_or(0);
+    if req == 0 {
+        return 0;
+    }
+    let idx = if req as usize <= decide::WATCHED_DIRS.len() {
+        (req - 1) as u8
+    } else {
+        decide::TAG_UNDECIDED
+    };
+    // One tag per request: a stacking filesystem's statfs calls statfs on
+    // its layer (overlayfs: the upper directory), which is not the mount.
+    let _ = TAG_REQ.set(0, &0, 0);
+    tag_root(arg(&ctx, kern::A_STATFS_DENTRY), idx);
     0
 }
 
-/// `lsm/sb_free_security`: a superblock goes away; drop its tag.
+/// `lsm/sb_free_security`: a superblock goes away; drop its own tag (the
+/// key is its address, so a tag of a newer superblock is never removed).
 #[lsm(hook = "sb_free_security")]
 pub fn sb_free_security(ctx: LsmContext) -> i32 {
     let sb = arg(&ctx, kern::A_SB_FREE_SB);
-    let dev: u32 = field(sb, kern::SB_DEV);
-    let _ = WATCHED_SB.remove(&(dev as u64));
+    let _ = WATCHED_SB.remove(&sb);
+    0
+}
+
+/// `lsm/inode_free_security`: a directory inode goes away; drop its
+/// subtree tag, if any (tags are only put on directories).
+#[lsm(hook = "inode_free_security")]
+pub fn inode_free_security(ctx: LsmContext) -> i32 {
+    let inode = arg(&ctx, kern::A_INODE_FREE);
+    let mode: u16 = field(inode, kern::INODE_MODE);
+    if mode & S_IFMT != S_IFDIR {
+        return 0;
+    }
+    let sb: u64 = field(inode, kern::INODE_SB);
+    let key = decide::tag_key(sb, field(inode, kern::INODE_INO));
+    let _ = TAGGED.remove(&key);
     0
 }

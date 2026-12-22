@@ -9,6 +9,10 @@
 //! points are `ksensor_common::programs`.
 #![no_std]
 #![no_main]
+// `atomic_xchg` for the one-time overflow record (no atomic types with
+// compare-and-swap on the bpf target).
+#![allow(internal_features)]
+#![feature(core_intrinsics)]
 
 mod exec;
 mod files;

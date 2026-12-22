@@ -101,6 +101,19 @@ pub const fn watch_key(kernel_dev: u32, ino: u64) -> [u64; 2] {
     [ino, kernel_dev as u64]
 }
 
+/// Key of the sensor's `TAGGED` map (ruling R14): the root directory of a
+/// mount that is not a whole filesystem, by inode number and the address of
+/// its `struct super_block` (unlike a device number, an address cannot be
+/// reused while the superblock exists, so a tag can only ever be removed
+/// for its own filesystem).
+pub const fn tag_key(sb: u64, ino: u64) -> [u64; 2] {
+    [ino, sb]
+}
+
+/// Value of a `WATCHED_SB` / `TAGGED` entry whose place could not be
+/// decided when it was tagged: a walk that reaches it is undecided (R8).
+pub const TAG_UNDECIDED: u8 = 0xff;
+
 /// `CLONE_NEW*` flags (and `CLONE_NEWTIME`), the namespace part of
 /// `clone` / `clone3` / `unshare` flags.
 pub const CLONE_NEW_MASK: u64 = 0x0000_0080 // CLONE_NEWTIME

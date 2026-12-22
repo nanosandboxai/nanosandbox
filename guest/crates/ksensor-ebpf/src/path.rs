@@ -21,8 +21,8 @@ use aya_ebpf::helpers::generated::bpf_probe_read_kernel;
 use ksensor_common::{decide::WATCHED_DIRS, kern, PATH_LEN};
 
 use crate::{
-    kern::{current_task, field, off},
-    maps::{SCRATCH, WATCHED, WATCHED_SB},
+    kern::{current_task, field, off, rd},
+    maps::{SCRATCH, TAGGED, WATCHED, WATCHED_SB},
 };
 
 /// Most path components kept (a power of two: indexes are masked).
@@ -228,7 +228,7 @@ const WALK_MAX: usize = 48;
 /// Result bit of [`ks_watched_walk`]: the walk could not decide (too deep,
 /// or an inode-only hook reached the root of a filesystem other than the
 /// task's root); the caller records with `TRUNC_PATH`.
-const UNDECIDED: u64 = 1 << 32;
+pub const UNDECIDED: u64 = 1 << 32;
 /// Result bit: more components than `DEPTH` were passed (path cut).
 const CUT: u64 = 1 << 16;
 
@@ -306,14 +306,12 @@ pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
         }
         let parent: u64 = field(d, kern::DENTRY_PARENT);
         if parent == d {
-            // A filesystem mounted inside a watched directory (R12): under
-            // it, wherever the task sees it now (where below the watched
+            // The root of a filesystem that became a namespace root by a
+            // pivot_root from under a watched directory (R14): under it,
+            // wherever the task sees it now (where below the watched
             // directory is not known: cut).
-            let sb: u64 = field(d, kern::DENTRY_SB);
-            let dev: u32 = field(sb, kern::SB_DEV);
-            // SAFETY: plain value read.
-            if let Some(idx) = unsafe { WATCHED_SB.get(&(dev as u64)) } {
-                return found(s, *idx) | CUT;
+            if let Some(t) = root_tag(d, true) {
+                return tagged(s, t);
             }
             s.walk_root = d;
             return FS_ROOT;
@@ -327,7 +325,8 @@ pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
 /// Global function: the walk the task sees, crossing mount points up to
 /// the root of its mount namespace (past the task's own root: a chroot
 /// does not hide a watched directory above it). Returns a found result,
-/// `NONE` (namespace root reached) or `UNDECIDED`.
+/// `NONE` (the root of a real mount namespace reached, R14) or
+/// `UNDECIDED`.
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
@@ -351,10 +350,23 @@ pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
         }
         let mroot: u64 = field(m, kern::VFSMOUNT_ROOT);
         if d == mroot {
+            // A root tagged at a pivot_root (R14): the ancestry above it
+            // was lost there.
+            let dparent: u64 = field(d, kern::DENTRY_PARENT);
+            if let Some(t) = root_tag(d, dparent == d) {
+                return tagged(s, t);
+            }
             let mount = m.wrapping_sub(mnt_off);
             let parent: u64 = field(mount, kern::MOUNT_PARENT);
             if parent == mount {
-                return NONE;
+                // Decided "not watched" only at the root of a real mount
+                // namespace; a detached tree (`umount -l`) or an anonymous
+                // one (`open_tree` clone, `fsmount`) has lost where it was
+                // (R14).
+                if real_ns_root(mount) {
+                    return NONE;
+                }
+                return undecided(s);
             }
             d = field(mount, kern::MOUNT_MOUNTPOINT);
             m = parent.wrapping_add(mnt_off);
@@ -368,6 +380,70 @@ pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
         d = parent;
     }
     undecided(s)
+}
+
+/// The R14 tag of the mount root `d`: by superblock when `d` is the root
+/// of its filesystem (`WATCHED_SB`), else by (superblock, inode)
+/// (`TAGGED`).
+#[inline(always)]
+fn root_tag(d: u64, fs_root: bool) -> Option<u8> {
+    let sb: u64 = field(d, kern::DENTRY_SB);
+    if fs_root {
+        // SAFETY: plain value read.
+        return unsafe { WATCHED_SB.get(&sb) }.copied();
+    }
+    let inode: u64 = field(d, kern::DENTRY_INODE);
+    let key = ksensor_common::decide::tag_key(sb, field(inode, kern::INODE_INO));
+    // SAFETY: plain value read.
+    unsafe { TAGGED.get(&key) }.copied()
+}
+
+/// A walk result for a tag: under the tagged watched directory (cut), or
+/// undecided when the tag itself was undecided.
+#[inline(always)]
+fn tagged(s: &crate::maps::Scratch, t: u8) -> u64 {
+    if t == ksensor_common::decide::TAG_UNDECIDED {
+        return undecided(s);
+    }
+    found(s, t) | CUT
+}
+
+/// `MNT_NS_INTERNAL` (`ERR_PTR(-EINVAL)`, 6.12 and 7.x): the `mnt_ns` of
+/// a kernel-internal mount (`kern_mount`, and the private layer clones of
+/// overlayfs from `clone_private_mount`).
+const MNT_NS_INTERNAL: u64 = -22i64 as u64;
+
+/// Whether `mount` (a `struct mount *` whose parent is itself) is the root
+/// of a real mount namespace: attached (`mnt_ns` set), that namespace's
+/// root, and the namespace not anonymous. A kernel-internal mount also
+/// ends a walk decided: no task's tree contains it, and a call that reaches
+/// it (overlayfs opening or creating the upper-layer file of a write) was
+/// already decided on the path the task used (the overlay's).
+#[inline(always)]
+fn real_ns_root(mount: u64) -> bool {
+    let ns: u64 = field(mount, kern::MOUNT_NS);
+    if ns == MNT_NS_INTERNAL {
+        return true;
+    }
+    if ns == 0 {
+        return false;
+    }
+    let root: u64 = field(ns, kern::MNT_NS_ROOT);
+    if root != mount {
+        return false;
+    }
+    let missing = u32::MAX as u64;
+    let a = off(kern::MNT_NS_IS_ANON);
+    if a != missing {
+        let v: u8 = rd(ns.wrapping_add(a));
+        return v == 0;
+    }
+    let q = off(kern::MNT_NS_SEQ);
+    if q != missing {
+        let v: u64 = rd(ns.wrapping_add(q));
+        return v != 0;
+    }
+    false
 }
 
 /// The root dentry of the current task's mount namespace.

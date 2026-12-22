@@ -556,11 +556,11 @@ fn failed_names(want: &[u16], ret: i64, a: Option<(i64, u64)>, b: Option<(i64, u
     if v1 != NONE {
         r.path_len = (v1 & 0xffff) as u16;
     }
+    if b.is_some() && (v2 == NONE || v2 >> 16 & 3 != 0) {
+        r.hdr.flags |= flags::TRUNC_PATH2;
+    }
     if v2 != NONE {
         r.path2_len = (v2 & 0xffff) as u16;
-        if v2 >> 16 & 3 != 0 {
-            r.hdr.flags |= flags::TRUNC_PATH2;
-        }
     }
     r.mode = mode;
 }

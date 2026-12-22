@@ -239,9 +239,17 @@ specs! {
     MAY_OPEN_RET = FR("may_open");
     SYS_BPF_RET = FR("__sys_bpf");
     SYS_BPF_CMD = FA("__sys_bpf", "cmd");
-    ATTACH_SOURCE = FA("attach_recursive_mnt", "source_mnt");
-    ATTACH_TOP = FA("attach_recursive_mnt", "top_mnt");
-    ATTACH_DEST_MP = FA("attach_recursive_mnt", "dest_mp");
+    MOUNT_NS = F("mount", "mnt_ns");
+    // Anonymous mount namespaces (open_tree clones, fsmount): 6.12 marks
+    // them with `seq == 0`, 7.x with `is_anon`. One of the two resolves;
+    // with neither, every namespace root counts as anonymous (undecided).
+    MNT_NS_SEQ = O("mnt_namespace", "seq");
+    MNT_NS_IS_ANON = O("mnt_namespace", "is_anon");
+    INODE_MODE = F("inode", "i_mode");
+    INODE_SB = F("inode", "i_sb");
+    A_PIVOT_NEW = A("sb_pivotroot", "new_path");
+    A_STATFS_DENTRY = A("sb_statfs", "dentry");
+    A_INODE_FREE = A("inode_free_security", "inode");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

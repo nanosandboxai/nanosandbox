@@ -27,27 +27,47 @@ pub static RELAY_TGID: Array<u32> = Array::with_max_entries(1, 0);
 pub static RELAY_CRED: Array<u64> = Array::with_max_entries(1, 0);
 
 /// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`
-/// (written by the relay), plus roots of subtrees bind-mounted into one
-/// (tagged by the sensor, R12).
+/// (written by the relay only).
 /// Key: `ksensor_common::decide::watch_key(kernel dev, inode)` (inode
 /// numbers alone repeat across filesystems).
 #[map]
-pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(4096, 0);
+pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(64, 0);
 
-/// Filesystems attached inside a watched directory (kernel dev of the
-/// superblock → watched index), tagged when the mount is attached (new,
-/// bind or move; ruling R12) and untagged when the superblock is freed: a
-/// walk that reaches the root of such a filesystem is under that watched
-/// directory, wherever the task sees it later (pivot_root, bind mounts).
-/// A bind of a subtree is tagged in `WATCHED` by its root dentry instead.
+/// Ruling R14: tags put where mount ancestry is lost. A `pivot_root` makes
+/// the new root the namespace root, so no walk can climb above it any
+/// more; `lsm/sb_pivotroot` therefore decides the new root in the view
+/// before the pivot and, when it is (or may be) under a watched directory,
+/// tags it (and the relay tags, at start-up, the mounts already inside
+/// watched directories, through `lsm/sb_statfs`).
+///
+/// `WATCHED_SB`: a new root that is a whole filesystem. Key: the address
+/// of its `struct super_block`; value: the watched index, or
+/// `decide::TAG_UNDECIDED`. Removed by `lsm/sb_free_security` of that very
+/// superblock (a device number would be released before the superblock is
+/// freed and could be reused by a new, tagged one in between).
 #[map]
 pub static WATCHED_SB: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
 
-/// Entry 0: set (sticky) when a tag could not be stored (`WATCHED` or
-/// `WATCHED_SB` full); every walk that would decide "not watched" is then
-/// undecided and recorded (R8).
+/// A new root that is a subtree of a filesystem (a bind): key
+/// `decide::tag_key(super_block address, inode)` of its root directory,
+/// value as in `WATCHED_SB`. Removed by `lsm/inode_free_security` of that
+/// inode (every inode of a filesystem is freed before its superblock, and
+/// the root of a mount is pinned while it is mounted).
 #[map]
-pub static OVERFLOW: Array<u32> = Array::with_max_entries(1, 0);
+pub static TAGGED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(1024, 0);
+
+/// Entry 0: set (sticky, once, atomically) when a tag could not be stored
+/// (`WATCHED_SB` or `TAGGED` full); every walk that would decide "not
+/// watched" is then undecided and recorded (R8).
+#[map]
+pub static OVERFLOW: Array<u64> = Array::with_max_entries(1, 0);
+
+/// Entry 0, written by the relay only: `watched index + 1` while it tags a
+/// mount at start-up with `statfs(2)` on its mount point (0: no request).
+/// `lsm/sb_statfs` consumes it (sets it back to 0), so a stacking
+/// filesystem's nested statfs of its layer is not tagged as well.
+#[map]
+pub static TAG_REQ: Array<u32> = Array::with_max_entries(1, 0);
 
 /// Thread id → `op | DECIDED`: the current file call reached a decision
 /// on its resolved object (an LSM path hook or `may_open`), so a failure
