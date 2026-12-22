@@ -3201,7 +3201,12 @@ splitter's 260–560 px:
   is copied there as a folder of its name (the loose files as
   "<sandbox> files"). Each file is read whole through `FsRead` after an
   `FsStat` that refuses a link or a folder, and stat'ed again: one that
-  changed meanwhile is left out and named. Files are written with the
+  changed meanwhile is left out and named. Each file is asked for by its
+  exact size (a guest agent from before 0.4.0, which a sandbox keeps until
+  it restarts, answers nothing to a longer range); one that still doesn't
+  come whole is not saved, and the notification names it and says to
+  restart the sandbox. A save with files missing is never reported as
+  saved. Files are written with the
   `beneath` `Dir` (no link followed) into a folder
   beside the destination that is moved into place at the end (never
   executable: the user decides that), so a stop

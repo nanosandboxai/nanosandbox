@@ -10,6 +10,9 @@ struct Fake {
     links: Vec<String>,
     grows: Option<String>,
     stats: Cell<u32>,
+    /// Answers short reads, as an older guest agent did.
+    old: bool,
+    short: bool,
 }
 
 impl Fake {
@@ -44,8 +47,17 @@ impl Source for Fake {
             exec: *exec,
         })
     }
-    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        Ok(self.files.get(path).ok_or("missing")?.0.clone())
+    fn read(&self, path: &str, size: u64) -> Result<Vec<u8>, String> {
+        let mut b = self.files.get(path).ok_or("missing")?.0.clone();
+        // An older agent: nothing for a range past the end.
+        if self.old && size > b.len() as u64 {
+            b.clear();
+        }
+        // One that sends less than asked.
+        if self.short {
+            b.truncate(b.len() / 2);
+        }
+        Ok(b)
     }
 }
 
@@ -469,7 +481,7 @@ impl Source for Big {
             exec: false,
         })
     }
-    fn read(&self, _: &str) -> Result<Vec<u8>, String> {
+    fn read(&self, _: &str, _: u64) -> Result<Vec<u8>, String> {
         Ok(vec![b'x'; self.size as usize])
     }
 }
@@ -565,4 +577,35 @@ fn a_full_disk_stops_a_save_and_leaves_nothing() {
         after + (8 << 20) >= free,
         "its space is back: {after} of {free}"
     );
+}
+
+/// Each file is asked for by its exact size (an older guest agent answers
+/// nothing past the end), and one that doesn't come whole is not saved and
+/// says to restart the sandbox.
+#[test]
+fn a_file_that_does_not_come_whole_is_named_and_not_saved() {
+    let t = tempfile::tempdir().unwrap();
+    let mut fake = Fake::with(&[("app/a.txt", "one\n"), ("app/b.txt", "two\n")]);
+    fake.old = true;
+    let r = run(
+        &fake,
+        &found(&["app/a.txt", "app/b.txt"]),
+        "app",
+        t.path(),
+        ASK,
+    )
+    .unwrap();
+    assert_eq!((r.saved, r.skipped.len()), (2, 0), "{r:?}");
+    let t = tempfile::tempdir().unwrap();
+    fake.short = true;
+    let r = run(
+        &fake,
+        &found(&["app/a.txt", "app/b.txt"]),
+        "app",
+        t.path(),
+        ASK,
+    )
+    .unwrap();
+    assert_eq!(r.saved, 0);
+    assert!(r.skipped.iter().all(|s| s.why == OLD_AGENT), "{r:?}");
 }

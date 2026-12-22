@@ -1590,6 +1590,16 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         assert_eq!(listing.files[1].lines, Some(2), "{image}");
         assert!(!listing.partial, "{image}");
 
+        // The file view reads it whole, also from an older guest agent.
+        let view = guest_files::file_view(&client, &name, "todo-app/README.md").unwrap();
+        let nanosb_desktop::file_view::FileContent::Text { lines, .. } = view.content else {
+            panic!("{image}: {view:?}")
+        };
+        let shown: Vec<String> = lines
+            .iter()
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect();
+        assert_eq!(shown, ["+line one", "+line two"], "{image}");
         // Save to a folder: byte by byte, nothing hidden, nothing executable.
         let out = tempfile::tempdir().unwrap();
         let files = save_out::of_group(&listing, "todo-app");
