@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
-
 use super::*;
 use crate::branch_changes::tests::{git, write};
 use crate::commands::workspace::Workspace;
@@ -132,7 +130,9 @@ fn tools(gh: Option<&Path>) -> pr::Tools {
     }
 }
 
+#[cfg(unix)]
 fn script(at: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(at.parent().unwrap()).unwrap();
     std::fs::write(at, format!("#!/bin/sh\n{text}\n")).unwrap();
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -176,8 +176,12 @@ fn a_folder_that_is_a_repository_shows_its_branch_against_the_default_one() {
     let one = &c.changes()[0];
     assert_eq!((&*one.branch, one.on_default), ("main", true));
     assert_eq!(paths(one), Vec::<&str>::new());
-    let mode = file(&c.desktop(), "sb").metadata().unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o600);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file(&c.desktop(), "sb").metadata().unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o600);
+    }
 }
 
 #[test]
@@ -233,6 +237,10 @@ fn a_folder_with_two_repositories_and_other_files() {
 
 /// What the folder's `.git` says after the start has no say in what runs and
 /// where the commits go.
+/// Unix only: the program it watches for and the `gh` stand-in are shell
+/// scripts the test runs as commands; on Windows `gh` would have to be a
+/// `.cmd`. The code it checks is the same on Windows.
+#[cfg(unix)]
 #[test]
 fn the_folders_settings_and_hooks_have_no_effect() {
     let c = Case::app();
@@ -478,7 +486,11 @@ fn a_repository_that_is_gone_or_replaced_hides_no_other() {
     let private = c.tmp.path().join("private");
     repository(&private);
     std::fs::remove_dir_all(c.folder.join("api")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&private, c.folder.join("api")).unwrap();
+    // (A junction: a folder link Windows makes without a privilege.)
+    #[cfg(windows)]
+    crate::test_links::junction(&private, &c.folder.join("api"));
     let all = c.changes();
     assert_eq!(&*all[0].repo, "api");
     assert!(all[0].error.is_some() && all[0].files.is_empty());

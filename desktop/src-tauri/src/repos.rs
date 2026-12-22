@@ -612,6 +612,6 @@ pub fn changes(groups: &[Group], open_pr: &OpenPrOf<'_>) -> Vec<RepoChanges> {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "repos_tests.rs"]
 pub(crate) mod tests;

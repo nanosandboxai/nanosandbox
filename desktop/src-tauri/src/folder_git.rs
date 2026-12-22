@@ -342,6 +342,6 @@ impl FolderRepo {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "folder_git_tests.rs"]
 pub(crate) mod tests;

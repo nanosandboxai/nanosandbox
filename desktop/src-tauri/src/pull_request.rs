@@ -823,6 +823,8 @@ pub fn compare_url(slug: &str, base: &str, branch: &str) -> String {
 #[path = "pull_request_tests.rs"]
 pub(crate) mod tests;
 
+// Unix only: the git-lfs and hook stand-ins they run are shell scripts
+// with an executable bit; the push code is the same on Windows.
 #[cfg(all(test, unix))]
 #[path = "push_lfs_tests.rs"]
 mod lfs_tests;
