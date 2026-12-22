@@ -69,6 +69,10 @@ jobs:
       - name: Set version from tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: bash scripts/set-version.sh "${GITHUB_REF#refs/tags/v}"
+      # The agent embeds the eBPF kernel sensor (built by its build.rs).
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       - name: Build
         working-directory: guest/crates/exec-agent
         env:

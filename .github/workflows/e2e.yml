@@ -144,6 +144,10 @@ jobs:
             --entitlements runtime/entitlements.plist \
             target/release/nanosb-runtime
 
+      # The agent embeds the eBPF kernel sensor (built by its build.rs).
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       - name: Build and stage exec-agent (aarch64 musl)
         run: |
           rustup target add aarch64-unknown-linux-musl
