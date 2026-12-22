@@ -167,8 +167,8 @@ pub fn bases(source: &UserRepo, first: &str) -> Vec<String> {
 /// first): the first subject, then each as a list item; else the branch.
 ///
 /// The title may become the message of a commit the clone gets, so the
-/// commits are read from what is taken over from the clone, not in it: nothing
-/// the agent swaps meanwhile comes back to it.
+/// commits are read from the project's copy of the branch, never in the clone:
+/// nothing the agent swaps meanwhile comes back to it.
 pub fn title_and_body(
     clone: &Path,
     source: &UserRepo,
