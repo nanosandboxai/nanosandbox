@@ -469,7 +469,7 @@ impl Workspace {
             .collect();
         args.extend(places.iter().map(String::as_str));
         let shared = self.dir.join("lfs");
-        let mut left = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
+        let left = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
             Ok(_) => take_lfs(git, &shared, private, files, LFS_TOTAL_MAX, &self.progress),
             Err(_) => LfsLeft {
                 missing: files.iter().map(|f| f.0.clone()).collect(),

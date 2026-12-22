@@ -491,6 +491,7 @@ pub(super) type LfsFile = (String, String, u64);
 const POINTER_MAX: u64 = 1024;
 
 /// What the pointers at `paths` of `dest` say (`Err`: they could not be read).
+#[cfg(test)]
 pub(super) fn lfs_files(
     git: &dyn Fn() -> Command,
     dest: &str,

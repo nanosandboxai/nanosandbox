@@ -105,7 +105,11 @@ pub fn run_in(
 
     let ended = watch(&mut child, guard.as_ref().ok(), &limits, &too_much, stop);
     end_group(&mut child);
+    // Ended here (Unix: it ends the group and removes the folder); Windows has none.
+    #[cfg(unix)]
     drop(heir);
+    #[cfg(windows)]
+    let _ = heir;
     drop(guard);
     let (stdout, stderr) = (out.join(), err.join());
     let cut = too_much.load(Ordering::SeqCst);
