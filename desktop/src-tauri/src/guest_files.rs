@@ -357,10 +357,8 @@ fn minutes_since_created(sandbox: &str) -> u64 {
 /// Ask the running `sandbox` for its files.
 pub fn list(client: &SandboxClient, sandbox: &str) -> Result<Listing, ApiError> {
     let Some(_one) = one_listing(sandbox) else {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            "The sandbox is being asked for its files already.",
-        ));
+        // One is under way (a poll, say): its answer is this one's too.
+        return answer_of_the_running_one(sandbox);
     };
     let script = script(minutes_since_created(sandbox));
     let out = run(client, sandbox, script, Duration::from_secs(WALK_SECS + 10)).map_err(|e| {
@@ -374,6 +372,30 @@ pub fn list(client: &SandboxClient, sandbox: &str) -> Result<Listing, ApiError> 
         .unwrap_or_else(|e| e.into_inner())
         .insert(sandbox.to_string(), listing.clone());
     Ok(listing)
+}
+
+/// Wait for the listing of `sandbox` that runs now, at most as long as one
+/// may take, and answer what it found.
+fn answer_of_the_running_one(sandbox: &str) -> Result<Listing, ApiError> {
+    let until = std::time::Instant::now() + Duration::from_secs(WALK_SECS + 12);
+    while LISTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(sandbox)
+    {
+        if std::time::Instant::now() > until {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "The sandbox didn't list its files in time.",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    LAST.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(sandbox)
+        .cloned()
+        .ok_or_else(|| ApiError::new(ApiErrorCode::Conflict, "The sandbox didn't list its files."))
 }
 
 /// The full guest path of a listed `path` of `sandbox`, or why not.

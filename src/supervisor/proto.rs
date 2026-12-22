@@ -1481,6 +1481,40 @@ fn exec_output_loop(handle: &mut ExecHandle, out: &Mutex<LocalStream>) -> std::i
     send_locked(out, &Response::Guest(exit))
 }
 
+/// How long a guest has to answer a Kill with its exit once the client is gone.
+const EXIT_GRACE: Duration = Duration::from_millis(1500);
+
+/// What ends an exec whose client went away.
+trait EndExec {
+    fn kill(&mut self);
+    /// Close the exec socket: the output loop then reads its end.
+    fn shutdown(&mut self);
+}
+
+impl EndExec for runtime::exec::ExecWriter {
+    fn kill(&mut self) {
+        let _ = runtime::exec::ExecWriter::kill(self);
+    }
+    fn shutdown(&mut self) {
+        let _ = runtime::exec::ExecWriter::shutdown(self);
+    }
+}
+
+/// The client is gone: Kill the guest's process, give it `grace` to say it
+/// exited (`done`: the output loop ended), else close the exec socket, so no
+/// thread or connection waits on a guest that stays silent.
+fn end_after_client_left(exec: &mut impl EndExec, done: &AtomicBool, grace: Duration) {
+    exec.kill();
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        if done.load(Ordering::SeqCst) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    exec.shutdown();
+}
+
 /// Forward `exec_input`/`exec_resize` frames from the shared control reader to
 /// the exec handle while [`exec_output_loop`] streams. Acks only a successful
 /// write; a failed write errors the client instead of a false `ok`.
@@ -1501,9 +1535,10 @@ fn exec_input_reader(
             super::transport::MAX_CONTROL_LINE,
         ) {
             // Client gone (exec-scoped kill or timeout): stop the guest process
-            // so the single-threaded agent can serve the next exec.
+            // so the single-threaded agent can serve the next exec, and end
+            // the stream even if the guest never says it exited.
             Ok(0) => {
-                let _ = writer.kill();
+                end_after_client_left(&mut writer, done, EXIT_GRACE);
                 break;
             }
             Ok(_) => {
@@ -2042,6 +2077,32 @@ fn send_agent_error(stream: &mut LocalStream, e: runtime::exec::ExecError) -> st
 
 #[cfg(test)]
 mod tests {
+    /// A guest that ignores the Kill: its socket is closed after the grace;
+    /// one that exits in time keeps it.
+    #[test]
+    fn a_guest_that_stays_silent_after_its_client_left_is_closed() {
+        #[derive(Default)]
+        struct Seen(Vec<&'static str>);
+        impl super::EndExec for Seen {
+            fn kill(&mut self) {
+                self.0.push("kill");
+            }
+            fn shutdown(&mut self) {
+                self.0.push("shutdown");
+            }
+        }
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let mut seen = Seen::default();
+        let t = std::time::Instant::now();
+        super::end_after_client_left(&mut seen, &done, std::time::Duration::from_millis(100));
+        assert_eq!(seen.0, ["kill", "shutdown"]);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut honest = Seen::default();
+        super::end_after_client_left(&mut honest, &done, std::time::Duration::from_secs(5));
+        assert_eq!(honest.0, ["kill"]);
+    }
+
     use super::*;
     use std::io::BufRead;
 

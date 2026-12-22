@@ -195,3 +195,22 @@ fn one_listing_of_a_sandbox_at_a_time() {
     drop(first);
     assert!(one_listing("sb-one").is_some());
 }
+
+#[test]
+fn a_second_ask_waits_for_the_running_listing_and_shares_its_answer() {
+    let one = one_listing("sb-wait").unwrap();
+    let asker = std::thread::spawn(|| answer_of_the_running_one("sb-wait"));
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(!asker.is_finished(), "it waits");
+    let listing = Listing {
+        home: "/home/dev".into(),
+        files: Vec::new(),
+        partial: false,
+        refused: 0,
+    };
+    LAST.lock()
+        .unwrap()
+        .insert("sb-wait".into(), listing.clone());
+    drop(one);
+    assert_eq!(asker.join().unwrap().unwrap(), listing);
+}

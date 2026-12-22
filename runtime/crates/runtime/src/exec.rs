@@ -1907,6 +1907,38 @@ mod tests {
         h.join().unwrap();
     }
 
+    /// A guest that ignores Kill and stays silent: closing the exec socket
+    /// from the writer half ends the reader's wait, so its thread returns.
+    #[test]
+    fn closing_the_exec_socket_ends_a_silent_guests_stream() {
+        let (path, guest) = fake_agent(|s| {
+            let _req = read_frame(s);
+            // Reads what comes (the Kill) and never answers.
+            let mut buf = [0u8; 4096];
+            while matches!(std::io::Read::read(s, &mut buf), Ok(n) if n > 0) {}
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client
+            .start("sleep", &["1000"], ExecOptions::default())
+            .unwrap();
+        let mut writer = handle.try_clone_writer().unwrap();
+        let reader = std::thread::spawn(move || while let Ok(Some(_)) = handle.next_event(None) {});
+        writer.kill().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !reader.is_finished(),
+            "a silent guest keeps the reader waiting"
+        );
+        writer.shutdown().unwrap();
+        let t = Instant::now();
+        while !reader.is_finished() && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(reader.is_finished(), "the reader still waits");
+        reader.join().unwrap();
+        guest.join().unwrap();
+    }
+
     #[test]
     fn buffered_output_has_a_limit() {
         let (path, h) = fake_agent(|s| {
