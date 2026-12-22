@@ -19,7 +19,7 @@ use ksensor_common::{
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
     maps::SENSOR_IDS,
-    maps::{OVERFLOW, RELAY_CRED, TAGGED, TAG_REQ, WATCHED_SB},
+    maps::{OVERFLOW, RELAY_CRED, TAGGED, TAGGED_SB, TAG_REQ, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -430,12 +430,11 @@ fn overflow() {
     crate::record::emit_rec(&r);
 }
 
-const S_IFMT: u16 = 0o170000;
-const S_IFDIR: u16 = 0o040000;
-
 /// Tag the mount root `root` with watched index `idx` (or
-/// `decide::TAG_UNDECIDED`), ruling R14: a whole filesystem in
-/// `WATCHED_SB` by its superblock, a subtree root directory in `TAGGED`.
+/// `decide::TAG_UNDECIDED`), rulings R14 and R15: a whole filesystem in
+/// `WATCHED_SB` by its superblock; the root of a bind (a directory or a
+/// file) in `TAGGED` by its inode address, with its superblock noted in
+/// `TAGGED_SB` so the physical walks on that filesystem look for it.
 #[inline(always)]
 pub fn tag_root(root: u64, idx: u8) {
     if root == 0 {
@@ -446,16 +445,12 @@ pub fn tag_root(root: u64, idx: u8) {
     let stored = if root == sb_root {
         WATCHED_SB.insert(&sb, &idx, 0).is_ok()
     } else {
-        // Only a directory can become a root (and only directory tags are
-        // removed by `inode_free_security`); a bind of a file is reached
-        // through the root of the tree it is mounted in.
         let inode: u64 = field(root, kern::DENTRY_INODE);
-        let mode: u16 = field(inode, kern::INODE_MODE);
-        if mode & S_IFMT != S_IFDIR {
+        if inode == 0 {
             return;
         }
-        let key = decide::tag_key(sb, field(inode, kern::INODE_INO));
-        TAGGED.insert(&key, &idx, 0).is_ok()
+        // The superblock first: a tag no walk would look for is useless.
+        TAGGED_SB.insert(&sb, &1, 0).is_ok() && TAGGED.insert(&inode, &idx, 0).is_ok()
     };
     if !stored {
         overflow();
@@ -517,26 +512,21 @@ pub fn sb_statfs(ctx: LsmContext) -> i32 {
     0
 }
 
-/// `lsm/sb_free_security`: a superblock goes away; drop its own tag (the
+/// `lsm/sb_free_security`: a superblock goes away; drop its own tags (the
 /// key is its address, so a tag of a newer superblock is never removed).
 #[lsm(hook = "sb_free_security")]
 pub fn sb_free_security(ctx: LsmContext) -> i32 {
     let sb = arg(&ctx, kern::A_SB_FREE_SB);
     let _ = WATCHED_SB.remove(&sb);
+    let _ = TAGGED_SB.remove(&sb);
     0
 }
 
-/// `lsm/inode_free_security`: a directory inode goes away; drop its
-/// subtree tag, if any (tags are only put on directories).
+/// `lsm/inode_free_security`: an inode goes away; drop its bind-root tag,
+/// if any (R15: exact, by address, whatever the inode's type).
 #[lsm(hook = "inode_free_security")]
 pub fn inode_free_security(ctx: LsmContext) -> i32 {
     let inode = arg(&ctx, kern::A_INODE_FREE);
-    let mode: u16 = field(inode, kern::INODE_MODE);
-    if mode & S_IFMT != S_IFDIR {
-        return 0;
-    }
-    let sb: u64 = field(inode, kern::INODE_SB);
-    let key = decide::tag_key(sb, field(inode, kern::INODE_INO));
-    let _ = TAGGED.remove(&key);
+    let _ = TAGGED.remove(&inode);
     0
 }

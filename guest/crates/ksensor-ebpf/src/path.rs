@@ -22,7 +22,7 @@ use ksensor_common::{decide::WATCHED_DIRS, kern, PATH_LEN};
 
 use crate::{
     kern::{current_task, field, off, rd},
-    maps::{SCRATCH, TAGGED, WATCHED, WATCHED_SB},
+    maps::{SCRATCH, TAGGED, TAGGED_SB, WATCHED, WATCHED_SB},
 };
 
 /// Most path components kept (a power of two: indexes are masked).
@@ -295,6 +295,11 @@ pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
     // SAFETY: a field of the per-CPU scratch.
     unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(s.walk_n), 0) };
     let mut d = dentry;
+    // A walk stays on one filesystem: one lookup says whether any of its
+    // inodes is the tagged root of a bind (R15).
+    let sb: u64 = field(dentry, kern::DENTRY_SB);
+    // SAFETY: plain value read.
+    let subtree_tags = sb != 0 && unsafe { TAGGED_SB.get(&sb) }.is_some();
     let mut step = 0;
     while step < WALK_MAX {
         step += 1;
@@ -303,6 +308,19 @@ pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
         }
         if let Some(idx) = watched_idx(d) {
             return found(s, idx);
+        }
+        if subtree_tags {
+            // The root of a bind tagged at start-up or at a pivot_root
+            // (R14, R15): the object is under it however the task reached
+            // it (the bind's source path included).
+            let inode: u64 = field(d, kern::DENTRY_INODE);
+            // SAFETY: plain value read.
+            if let Some(t) = (inode != 0)
+                .then(|| unsafe { TAGGED.get(&inode) }.copied())
+                .flatten()
+            {
+                return tagged(s, t);
+            }
         }
         let parent: u64 = field(d, kern::DENTRY_PARENT);
         if parent == d {
@@ -383,19 +401,20 @@ pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
 }
 
 /// The R14 tag of the mount root `d`: by superblock when `d` is the root
-/// of its filesystem (`WATCHED_SB`), else by (superblock, inode)
-/// (`TAGGED`).
+/// of its filesystem (`WATCHED_SB`), else by inode address (`TAGGED`).
 #[inline(always)]
 fn root_tag(d: u64, fs_root: bool) -> Option<u8> {
-    let sb: u64 = field(d, kern::DENTRY_SB);
     if fs_root {
+        let sb: u64 = field(d, kern::DENTRY_SB);
         // SAFETY: plain value read.
         return unsafe { WATCHED_SB.get(&sb) }.copied();
     }
     let inode: u64 = field(d, kern::DENTRY_INODE);
-    let key = ksensor_common::decide::tag_key(sb, field(inode, kern::INODE_INO));
+    if inode == 0 {
+        return None;
+    }
     // SAFETY: plain value read.
-    unsafe { TAGGED.get(&key) }.copied()
+    unsafe { TAGGED.get(&inode) }.copied()
 }
 
 /// A walk result for a tag: under the tagged watched directory (cut), or

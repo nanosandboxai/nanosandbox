@@ -48,13 +48,23 @@ pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(64, 0);
 #[map]
 pub static WATCHED_SB: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
 
-/// A new root that is a subtree of a filesystem (a bind): key
-/// `decide::tag_key(super_block address, inode)` of its root directory,
-/// value as in `WATCHED_SB`. Removed by `lsm/inode_free_security` of that
-/// inode (every inode of a filesystem is freed before its superblock, and
-/// the root of a mount is pinned while it is mounted).
+/// The root of a mount that is not a whole filesystem (a bind of a
+/// directory or of a file, ruling R15): key the address of its `struct
+/// inode`, value as in `WATCHED_SB`. An address cannot be reused while the
+/// inode exists, and `lsm/inode_free_security` of that very inode removes
+/// the entry (every inode of a filesystem is freed before its superblock,
+/// and the root of a mount is pinned while it is mounted). The physical
+/// walk checks every component of a filesystem listed in `TAGGED_SB`, so a
+/// write through any other path to the tagged tree (the bind's source) is
+/// found as well.
 #[map]
-pub static TAGGED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(1024, 0);
+pub static TAGGED: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
+
+/// Superblocks (by address) that hold at least one `TAGGED` inode: only
+/// their walks pay a `TAGGED` lookup per component. Removed by
+/// `lsm/sb_free_security`.
+#[map]
+pub static TAGGED_SB: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
 
 /// Entry 0: set (sticky, once, atomically) when a tag could not be stored
 /// (`WATCHED_SB` or `TAGGED` full); every walk that would decide "not

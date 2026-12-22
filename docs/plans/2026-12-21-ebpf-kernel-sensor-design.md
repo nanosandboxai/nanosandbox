@@ -191,29 +191,35 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   used to drop one. The decision is kept per thread (`CALL_STATE`) and
   cleared at the call's exit. One record per call: the first program that
   finds the call starts its record, the syscall's exit adds the result.
-- **Mounts inside watched directories (rulings R12, R14).** Tags go where
+- **Mounts inside watched directories (rulings R12, R14, R15).** Tags go where
   mount ancestry is lost, not where mounts attach. Ancestry is lost at a
   `pivot_root`: the new root becomes the namespace root and nothing above
   it can be walked to. `lsm/sb_pivotroot` decides the new root (dentry and
   mount) in the view before the pivot, with the same walks; when it is (or
   may be) under a watched directory it tags the root of the new root's
   mount: a whole filesystem in `WATCHED_SB`, keyed by the address of its
-  `struct super_block`; a subtree (a bind) in `TAGGED`, keyed by
-  (superblock address, inode) of its root directory. The value is the
+  `struct super_block`; a subtree (a bind of a directory, or of a file) in
+  `TAGGED`, keyed by the address of its root's `struct inode`, with its
+  superblock noted in `TAGGED_SB`. The value is the
   watched index, or undecided. This covers however the tree got there (a
   new mount, `--bind`, `--rbind` with its submounts, `--move` of a tree, an
   `open_tree(OPEN_TREE_CLONE | AT_RECURSIVE)` clone moved in with
   `move_mount`, a propagation copy at a peer or slave mount), because before
   the pivot its ancestry is intact; there is one tag per pivot. A walk that
-  reaches a tagged root (the physical walk at a filesystem root, the mount
-  walk at any mount root) counts as under that directory (cut path), or as
-  undecided. Untagging is by identity, so a tag can only be removed for its
-  own filesystem: `lsm/sb_free_security` removes the `WATCHED_SB` entry of
+  reaches a tagged root counts as under that directory (cut path), or as
+  undecided: the physical walk checks `WATCHED_SB` at a filesystem root and,
+  on a filesystem listed in `TAGGED_SB` (one lookup per walk), `TAGGED` at
+  every component, so a write through any other path to a tagged tree (the
+  bind's source, ruling R15: audit's tree watches recorded it too) is found;
+  the mount walk checks both at every mount root. Untagging is by
+  identity, so a tag can only be removed for its own filesystem: `lsm/sb_free_security` removes the `WATCHED_SB` entry of
   that superblock address (a device number would be released by
   `kill_anon_super` before the RCU-delayed free and could already belong to
-  a new, tagged superblock), and `lsm/inode_free_security` removes the
-  `TAGGED` entry of a freed directory inode (a filesystem's inodes are all
-  freed before its superblock; a mount's root is pinned while mounted). If
+  a new, tagged superblock; it also drops the superblock's `TAGGED_SB`
+  entry), and `lsm/inode_free_security` removes the `TAGGED` entry of the
+  freed inode by its address, whatever its type (a filesystem's inodes are
+  all freed before its superblock; a mount's root is pinned while mounted,
+  so an address is never reused under a live tag). If
   a tag cannot be stored (a table is full), a sticky overflow flag, set once
   with an atomic exchange, makes every "not watched" answer undecided
   (recorded), and exactly one `proc.tamper` record (`op` mount, `arg` all
@@ -222,7 +228,7 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   started keep a tag through the same superblock); only the kernel knows
   the superblock address, so it does so by `statfs(2)` of each mount point
   while `TAG_REQ` holds the watched index + 1 (`lsm/sb_statfs` tags that
-  mount's root and consumes the request).
+  mount's root, a directory or a file, and consumes the request).
 - **Syscall exits that never run.** On the 6.12 aarch64 guest an `fexit` on
   `__arm64_sys_bpf`, `__arm64_sys_finit_module` and
   `__arm64_sys_delete_module` attaches but never runs: arm64 keeps ftrace
