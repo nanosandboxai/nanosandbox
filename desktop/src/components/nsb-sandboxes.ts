@@ -692,11 +692,36 @@ export class NsbSandboxes extends LitElement {
           await this.track(name, "remove", () => sandboxStopAndRemove(name));
         } catch (err) {
           const e = toApiError(err);
-          if (e.code !== "SaveFailed") throw err;
-          this.confirm = this.keepClone(name, drawer, e.message);
+          if (e.code === "UnsavedWork") this.confirm = this.loseWork(name, drawer, e.message);
+          else if (e.code === "SaveFailed") this.confirm = this.keepClone(name, drawer, e.message);
+          else throw err;
         } finally {
           this.focusAfterConfirm(name, drawer, at);
         }
+      }
+    };
+  }
+
+  /**
+   * Its work is on its own disk alone (Windows, `why`): Start it to save it,
+   * or remove it and lose that work.
+   */
+  private loseWork(name: string, drawer: boolean, why: string): Confirm {
+    return {
+      title: `${name}'s work is only on its disk`,
+      body: why,
+      label: "Remove and lose its work",
+      stay: true,
+      alt: {
+        label: "Start",
+        plain: true,
+        run: () => this.track(name, "restart", () => sandboxAction(name, "restart"))
+      },
+      run: async (progress) => {
+        progress?.("Removing…");
+        const at = this.visibleRows.findIndex((r) => r.name === name);
+        await this.track(name, "remove", () => sandboxStopAndRemove(name, true));
+        this.focusAfterConfirm(name, drawer, at);
       }
     };
   }
@@ -882,11 +907,13 @@ export class NsbSandboxes extends LitElement {
     return renderConfirmDialog(
       this,
       this.confirm,
-      (ok) => {
+      (ok, value) => {
+        const alt = this.confirm?.alt;
         if (ok) void this.confirmed();
         else {
           this.confirm = null;
           this.confirmRun = CONFIRM_IDLE;
+          if (value === "alt" && alt) void this.run(`Could not ${alt.label.toLowerCase()}`, alt.run);
         }
       },
       this.confirmRun

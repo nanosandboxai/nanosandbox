@@ -337,8 +337,8 @@ mod cli {
             #[arg(short, long)]
             force: bool,
 
-            /// Remove it also when its last stop could not bring all its work
-            /// to the project (Windows), which is then lost
+            /// Remove it also with work that only the sandbox's disk holds
+            /// (Windows): that work is lost
             #[arg(long)]
             discard_unsaved: bool,
         },
@@ -2923,6 +2923,9 @@ mod cli {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
+        if let Some(line) = nanosb_host::disk::kept_line(&scan.kept) {
+            println!("{line}");
+        }
         let mut removed_dirs = 0usize;
         let mut failed_dirs = 0usize;
         if dry_run {

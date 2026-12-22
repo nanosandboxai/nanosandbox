@@ -46,6 +46,12 @@ pub(super) fn review_ref(branch: &str) -> String {
     format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"))
 }
 
+/// Where a sandbox's other work is saved: its own namespace, apart from every
+/// sandbox's `refs/nanosb/<id>`.
+pub(super) fn more_refs(branch: &str) -> String {
+    format!("refs/nanosb-more/{}", branch.trim_start_matches("nanosb/"))
+}
+
 /// What git may use for a guest's bundle, as for a clone elsewhere.
 const LIMITS: Limits = Limits {
     time: Duration::from_secs(15 * 60),
@@ -105,7 +111,7 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
         let tip = run(g(&["rev-parse", "-q", "--verify", &main]), "")
             .map_err(|_| format!("the sandbox has no branch {branch}"))?;
         write_ref(&g, &dest, &tip)?;
-        Ok(others(&g, &incoming, &main, &dest))
+        Ok(others(&g, &incoming, &main, &more_refs(branch)))
     });
     for r in run(g(&["for-each-ref", "--format=%(refname)", &incoming]), "")
         .unwrap_or_default()
@@ -113,12 +119,13 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
     {
         let _ = run(g(&["update-ref", "-d", r]), "");
     }
-    let others = written?;
+    let (others, refused) = written?;
     let pointers = pointers(&g, &dest);
     Ok(Fetched {
         dest,
         pointers,
         others,
+        refused,
     })
 }
 
@@ -142,26 +149,26 @@ fn write_ref(g: &dyn Fn(&[&str]) -> Command, dest: &str, tip: &str) -> Result<St
 
 /// The sandbox's other work that came in under `incoming`, besides `main`:
 /// its other branches, a detached HEAD, stashes and other worktrees. Each with
-/// commits no branch or tag of the project, nor `refs/nanosb/*`, has is kept as
-/// `<dest>-<what>`; returns those refs.
-fn others(g: &dyn Fn(&[&str]) -> Command, incoming: &str, main: &str, dest: &str) -> Vec<String> {
+/// commits no branch or tag of the project, nor `refs/nanosb*`, has is kept
+/// under `more` (`<more>/branch/<name>`, `<more>/stash-<n>`, …). Returns those
+/// refs, and the names of work that could not be kept under a ref of that name.
+fn others(
+    g: &dyn Fn(&[&str]) -> Command,
+    incoming: &str,
+    main: &str,
+    more: &str,
+) -> (Vec<String>, Vec<String>) {
     let list = run(g(&["for-each-ref", "--format=%(refname)", incoming]), "").unwrap_or_default();
-    let mut out = Vec::new();
+    let (mut out, mut refused) = (Vec::new(), Vec::new());
     for r in list.lines().filter(|r| *r != main) {
         let Some(rest) = r.strip_prefix(incoming).and_then(|r| r.strip_prefix('/')) else {
             continue;
         };
         let what = match rest.split_once('/') {
-            Some(("heads", b)) => format!("branch-{}", b.replace('/', "-")),
-            Some(("out", x)) => x.replace('/', "-"),
+            Some(("heads", b)) => format!("branch/{b}"),
+            Some(("out", x)) => x.to_string(),
             _ => continue,
         };
-        let name = format!("{dest}-{what}");
-        let mut check = g(&["check-ref-format"]);
-        check.arg(&name);
-        if run(check, "").is_err() {
-            continue;
-        }
         let own = run(
             g(&[
                 "rev-list",
@@ -171,17 +178,23 @@ fn others(g: &dyn Fn(&[&str]) -> Command, incoming: &str, main: &str, dest: &str
                 "--branches",
                 "--tags",
                 "--glob=refs/nanosb/*",
+                "--glob=refs/nanosb-more/*",
             ]),
             "",
         );
-        let Ok(tip) = run(g(&["rev-parse", "--verify", r]), "") else {
+        if !own.is_ok_and(|o| !o.is_empty()) {
             continue;
-        };
-        if own.is_ok_and(|o| !o.is_empty()) && write_ref(g, &name, &tip).is_ok() {
-            out.push(name);
+        }
+        let name = format!("{more}/{what}");
+        let mut check = g(&["check-ref-format"]);
+        check.arg(&name);
+        let tip = run(g(&["rev-parse", "--verify", r]), "");
+        match (run(check, ""), tip) {
+            (Ok(_), Ok(tip)) if write_ref(g, &name, &tip).is_ok() => out.push(name),
+            _ => refused.push(what),
         }
     }
-    out
+    (out, refused)
 }
 
 /// What came of a fetch.
@@ -194,6 +207,9 @@ pub(super) struct Fetched {
     pub pointers: Vec<String>,
     /// The refs of the sandbox's other work (see [`others`]).
     pub others: Vec<String>,
+    /// Its other work that has no ref now (see [`others`]): only the sandbox
+    /// has it.
+    pub refused: Vec<String>,
 }
 
 impl Fetched {
@@ -208,10 +224,24 @@ impl Fetched {
         };
         let mut notes = Vec::new();
         if !self.others.is_empty() {
+            let all = match self.others.len() {
+                n if n > 3 => {
+                    let at = self.others[0]
+                        .splitn(4, '/')
+                        .take(3)
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    format!(" (`git for-each-ref {at}` lists all {n})")
+                }
+                _ => String::new(),
+            };
             notes.push(format!(
-                "The sandbox's work beside its branch was saved as {}.",
+                "The sandbox's work beside its branch was saved as {}{all}.",
                 few(&self.others)
             ));
+        }
+        if let Some(why) = self.unsaved() {
+            notes.push(format!("{why}."));
         }
         if !self.pointers.is_empty() {
             notes.push(format!(
@@ -221,6 +251,16 @@ impl Fetched {
             ));
         }
         (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    /// What only the sandbox has after this fetch: work no ref could take.
+    pub fn unsaved(&self) -> Option<String> {
+        (!self.refused.is_empty()).then(|| {
+            format!(
+                "Work of the sandbox under names git can't take as refs stayed in it: {}",
+                self.refused.join(", ")
+            )
+        })
     }
 
     /// What [`take_lfs`] left out: those over the limit are said apart.
@@ -664,6 +704,7 @@ mod tests {
             dest: "refs/nanosb/x".into(),
             pointers: Vec::new(),
             others: Vec::new(),
+            refused: Vec::new(),
         };
         let note = done.left_lfs(left).unwrap();
         assert!(
@@ -692,6 +733,10 @@ mod tests {
         git_in(&guest, &["add", "g"]);
         git_in(&guest, &["commit", "-qm", "side"]);
         git_in(&guest, &["branch", "plain", "main"]);
+        // Names that differ only in `/` and `-` stay apart.
+        git_in(&guest, &["checkout", "-q", "-b", "side-one", "main"]);
+        git_in(&guest, &["commit", "-q", "--allow-empty", "-m", "dash"]);
+        git_in(&guest, &["checkout", "-q", "side/one"]);
         std::fs::write(guest.join("g"), "stashed").unwrap();
         git_in(&guest, &["stash", "-q"]);
         let stash = git_in(&guest, &["rev-parse", "refs/stash"]);
@@ -717,10 +762,15 @@ mod tests {
         let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
         assert_eq!(
             done.others,
-            ["refs/nanosb/x-branch-side-one", "refs/nanosb/x-stash-0"]
+            [
+                "refs/nanosb-more/x/branch/side-one",
+                "refs/nanosb-more/x/branch/side/one",
+                "refs/nanosb-more/x/stash-0"
+            ]
         );
+        assert!(done.refused.is_empty());
         let note = done.note().unwrap();
-        assert!(note.contains("refs/nanosb/x-stash-0"), "{note}");
+        assert!(note.contains("refs/nanosb-more/x/stash-0"), "{note}");
         let incoming = git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]);
         assert!(incoming.is_empty());
     }

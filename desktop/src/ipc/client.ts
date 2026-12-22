@@ -71,6 +71,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "NotFound",
   "Conflict",
   "SaveFailed",
+  "UnsavedWork",
   "Unsupported",
   "Internal"
 ];

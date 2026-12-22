@@ -45,6 +45,8 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// how long in all, at a stop or a kill.
 const WORKSPACE_IDLE: Duration = Duration::from_secs(20);
 const WORKSPACE_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long a kill's save may take in all: then the VM ends.
+const KILL_SAVE: Duration = Duration::from_secs(30);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
@@ -66,8 +68,10 @@ struct WhpSandbox {
     ws_stop: Arc<AtomicBool>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
-    /// Why its work is not all in the project after the last save.
-    unsaved: Option<String>,
+    /// What its last save came to.
+    work: Option<super::WorkState>,
+    /// Saved for the stop under way already ([`WhpRuntime::save_workspace`]).
+    saved_for_stop: bool,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
     /// Held while the VM has the user's disk images. The VM ends with this
@@ -773,7 +777,8 @@ impl WhpRuntime {
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
-                unsaved: None,
+                work: None,
+                saved_for_stop: false,
                 ran_sign: None,
                 disk_locks: Vec::new(),
             },
@@ -876,6 +881,9 @@ impl WhpRuntime {
         let staged = super::file_mounts::stage(&config.mounts, &files)
             .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices = staged.notices;
+        // A new run: its work is saved anew.
+        sb.work = None;
+        sb.saved_for_stop = false;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         sb.disk_locks.clear();
         let locks =
@@ -1034,37 +1042,51 @@ impl WhpRuntime {
     /// Graceful stop: flush the guest's file systems over the exec channel
     /// (best effort), then ask the boot process to stop (exit 143).
     /// What is not committed yet, and the last commits, reach the project: the
-    /// sandbox may be removed next. As long as it moves on; a save that stalls
-    /// is ended, and waited for, before the VM goes. What is left is recorded.
-    fn save_workspace(&self, id: &str, ws: &Arc<Workspace>, sock: &str) {
+    /// sandbox may be removed next. A stop goes on as long as the host moves
+    /// on ([`Workspace::moved`]); a kill has [`KILL_SAVE`] in all; `cancel`
+    /// (a second kill) ends it at once. A save that ends early is waited for
+    /// before the VM goes. What it came to is recorded.
+    fn save_workspace(
+        &self,
+        id: &str,
+        ws: &Arc<Workspace>,
+        sock: &str,
+        kill: bool,
+        cancel: &dyn Fn() -> bool,
+    ) {
         let saving = ws.clone();
         let moving = ws.clone();
+        let max = if kill { KILL_SAVE } else { WORKSPACE_MAX };
         let saved = crate::exec::ExecClient::new(sock).while_moving(
             WORKSPACE_IDLE,
-            WORKSPACE_MAX,
+            max,
             move || moving.moved(),
-            move |client| Ok(saving.save(client)),
+            cancel,
+            move |client| Ok(saving.save(client, kill)),
         );
-        let failed = match saved {
-            Ok(Ok(())) => ws.left_behind(),
-            Ok(Err(e)) => Some(e.to_string()),
+        let state = match saved {
+            Ok(Ok((head, left))) if left.is_empty() && !head.is_empty() => {
+                super::WorkState::Saved { head }
+            }
+            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Unsaved(left.join("; ")),
+            Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
+            Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {
                 ws.give_up();
-                Some(e.to_string())
+                super::WorkState::Unsaved(e.to_string())
             }
         };
-        if let Some(why) = &failed {
+        let mut map = lock(&self.sandboxes);
+        let Some(sb) = map.get_mut(id) else { return };
+        if let super::WorkState::Unsaved(why) = &state {
             warn!("workspace save: {why}");
+            // Told with the sandbox's state.
+            sb.boot_notices.push(format!(
+                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: start it, then stop it, to save them before you remove it."
+            ));
         }
-        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-            if let Some(why) = &failed {
-                // Told with the sandbox's state.
-                sb.boot_notices.push(format!(
-                    "The sandbox's last changes to its workspace were not all brought back to the project when it stopped ({why}). They are still in the sandbox: start it again to sync them before you remove it."
-                ));
-            }
-            sb.unsaved = failed;
-        }
+        sb.work = Some(state);
+        sb.saved_for_stop = true;
     }
 
     fn stop_impl(&self, id: &str) -> Result<()> {
@@ -1109,8 +1131,12 @@ impl WhpRuntime {
         if let Some(sock) = sock {
             // Each limited in all: the guest decides how long it takes to
             // answer, and a stop must not wait for ever.
-            if let Some(ws) = ws {
-                self.save_workspace(id, &ws, &sock);
+            // Saved for this stop already (`save_work`), or now.
+            let done = lock(&self.sandboxes)
+                .get_mut(id)
+                .is_some_and(|sb| std::mem::take(&mut sb.saved_for_stop));
+            if let Some(ws) = ws.filter(|_| !done) {
+                self.save_workspace(id, &ws, &sock, false, &|| false);
             }
             match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {
                 Ok(()) => debug!("guest file systems synced before stop"),
@@ -1250,7 +1276,7 @@ impl super::VmDriver for WhpRuntime {
         }
     }
 
-    fn save_work(&self, id: &str) {
+    fn save_work(&self, id: &str, kill: bool, cancel: &dyn Fn() -> bool) {
         let (ws, sock) = {
             let map = lock(&self.sandboxes);
             let Some(sb) = map.get(id) else { return };
@@ -1263,13 +1289,17 @@ impl super::VmDriver for WhpRuntime {
                 _ => return,
             }
         };
-        self.save_workspace(id, &ws, &sock);
+        self.save_workspace(id, &ws, &sock, kill, cancel);
     }
 
-    fn unsaved_work(&self, id: &str) -> Option<String> {
-        lock(&self.sandboxes)
-            .get(id)
-            .and_then(|sb| sb.unsaved.clone())
+    fn work_state(&self, id: &str) -> Option<super::WorkState> {
+        let map = lock(&self.sandboxes);
+        let sb = map.get(id)?;
+        sb.workspace.as_ref()?;
+        // A workspace that was never saved since it ran.
+        Some(sb.work.clone().unwrap_or_else(|| {
+            super::WorkState::Unsaved("its work was not saved when it ended".into())
+        }))
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

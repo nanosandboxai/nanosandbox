@@ -863,6 +863,7 @@ impl ExecClient {
         idle: Duration,
         max: Duration,
         moved: impl Fn() -> u64,
+        cancel: &dyn Fn() -> bool,
         f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
     ) -> ExecResultT<T> {
         let cut = std::sync::Arc::new(Cut::default());
@@ -874,24 +875,35 @@ impl ExecClient {
             .spawn(move || {
                 let _ = tx.send(f(&self));
             })?;
-        let until = std::time::Instant::now() + max;
-        let mut last = moved();
+        let start = std::time::Instant::now();
+        let (mut last, mut since) = (moved(), start);
+        let tick = idle.min(Duration::from_millis(200));
         let out = loop {
-            match rx.recv_timeout(idle) {
+            match rx.recv_timeout(tick) {
                 Ok(out) => break out,
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     break Err(ExecError::NotAvailable("it ended without an answer".into()))
                 }
                 Err(_) => {}
             }
+            if cancel() {
+                break Err(ExecError::NotAvailable("it was ended".into()));
+            }
+            if start.elapsed() > max {
+                break Err(ExecError::NotAvailable(format!(
+                    "it took longer than {} s",
+                    max.as_secs()
+                )));
+            }
             let now = moved();
-            if now == last || std::time::Instant::now() > until {
+            if now != last {
+                (last, since) = (now, std::time::Instant::now());
+            } else if since.elapsed() >= idle {
                 break Err(ExecError::NotAvailable(format!(
                     "no progress for {} s",
                     idle.as_secs()
                 )));
             }
-            last = now;
         };
         cut.cut();
         out
@@ -1538,6 +1550,7 @@ mod tests {
             Duration::from_millis(100),
             Duration::from_secs(10),
             || moved.load(Ordering::SeqCst),
+            &|| false,
             move |_| {
                 for _ in 0..6 {
                     std::thread::sleep(Duration::from_millis(50));
@@ -1551,12 +1564,44 @@ mod tests {
             Duration::from_millis(100),
             Duration::from_secs(10),
             || 0,
+            &|| false,
             |_| {
                 std::thread::sleep(Duration::from_millis(600));
                 Ok(())
             },
         );
         assert!(stalled.is_err());
+        // Ended from outside at once, whatever it does.
+        let t = std::time::Instant::now();
+        let ended = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            || 0,
+            &|| t.elapsed() > Duration::from_millis(300),
+            |_| {
+                std::thread::sleep(Duration::from_secs(3));
+                Ok(())
+            },
+        );
+        assert!(ended.is_err() && t.elapsed() < Duration::from_secs(2));
+        // And within its time in all, though it moves on.
+        let busy = std::sync::Arc::new(AtomicU64::new(0));
+        let ticks = busy.clone();
+        let t = std::time::Instant::now();
+        let long = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_millis(500),
+            || busy.load(Ordering::SeqCst),
+            &|| false,
+            move |_| {
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+        );
+        assert!(long.is_err() && t.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

@@ -897,6 +897,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force || restart_failed);
+    // On Windows the work is on the guest's disk alone: it goes to the
+    // project first, as the host's clone does elsewhere. Without the
+    // sandbox's lock, so that status and the like answer meanwhile. A Kill has
+    // little time for it, and a second Kill ends it; a Kill ends a Stop's.
+    if !restart_failed {
+        let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+        if let Some(saver) = saver {
+            let kills = KILLS.load(Ordering::SeqCst);
+            match force {
+                true => saver.save(true, &|| KILLS.load(Ordering::SeqCst) > kills),
+                false => saver.save(false, &|| force_stop.load(Ordering::SeqCst)),
+            }
+        }
+    }
     if force && !restart_failed {
         sync_guest_before_kill(&sandbox_dir);
     }
@@ -904,11 +918,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
             if force {
-                // On Windows the work is on the guest's disk alone: it goes
-                // to the project first, as the host's clone does elsewhere.
-                if !restart_failed {
-                    sb.save_work();
-                }
                 if let Some(runtime) = sb.runtime_ref() {
                     if let Err(e) = runtime.stop_vm(sb.id(), StopKind::Force) {
                         tracing::warn!("force kill failed for '{}': {e}", args.sandbox_name);
@@ -922,14 +931,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
-    // Work only the sandbox has now: a remove asks first.
-    let unsaved = sandbox
+    // Whether its work is all in the project: a remove asks first otherwise.
+    let work = sandbox
         .lock()
         .unwrap()
         .as_ref()
-        .and_then(|sb| sb.unsaved_work());
-    if let Err(e) = nanosb_host::deploy::record_unsaved_work(&sandbox_dir, unsaved.as_deref()) {
-        warn!("recording the sandbox's unsaved work: {e}");
+        .and_then(|sb| sb.work_state())
+        .map(|w| match w {
+            runtime::runtime::WorkState::Saved { head } => Ok(head),
+            runtime::runtime::WorkState::Unsaved(why) => Err(why),
+        });
+    if let Some(work) = work {
+        if let Err(e) = nanosb_host::deploy::record_work(&sandbox_dir, &started_at, work) {
+            warn!("recording whether the sandbox's work was saved: {e}");
+        }
     }
     // What the stop itself left undone (the workspace's last sync).
     for n in guest_text::clean_all(
@@ -1295,6 +1310,9 @@ const KILL_SYNC: Duration = Duration::from_secs(1);
 /// minute of it. Ask it to write first, for [`KILL_SYNC`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
 /// Not to be called with the sandbox locked.
+/// Kills asked for so far: a second one ends what the first lets finish.
+pub(crate) static KILLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn sync_guest_before_kill(sandbox_dir: &Path) {
     let exec = sandbox_dir.join("exec.sock");
     if sandbox_dir.join("rw.ext4").exists() && exec.exists() {
@@ -2340,6 +2358,7 @@ fn handle_connection(
                     }
                     ControlRequest::Stop { force } => {
                         if force.unwrap_or(false) {
+                            KILLS.fetch_add(1, Ordering::SeqCst);
                             force_stop.store(true, Ordering::SeqCst);
                         }
                         stop_requested.store(true, Ordering::SeqCst);

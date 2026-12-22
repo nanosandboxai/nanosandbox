@@ -3781,10 +3781,11 @@ fn handle_gc(app: &mut App, dry_run: bool) {
 
     // Clones are only reclaimed conservatively by the CLI `nanosb gc`, which can
     // cross-check saved sessions; the TUI removes only dead supervisor dirs here.
-    push_panel_message(
-        app,
-        nanosb_host::disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, dry_run),
-    );
+    let mut said = nanosb_host::disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, dry_run);
+    if let Some(line) = nanosb_host::disk::kept_line(&scan.kept) {
+        said = format!("{said} {line}");
+    }
+    push_panel_message(app, said);
 }
 
 /// Focused panel's project clone + base commit, if usable for host git.

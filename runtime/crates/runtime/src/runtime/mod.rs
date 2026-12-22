@@ -37,7 +37,7 @@ pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime
 #[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
 
-pub use self::driver::{detect_driver, VmDriver};
+pub use self::driver::{detect_driver, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
@@ -83,13 +83,30 @@ use std::path::Path;
 /// The runtime manages VM lifecycle (create, start, stop, exec).
 /// Gateway communication, SSH, and orchestration belong in the sandbox layer.
 pub struct Runtime {
-    backend: Box<dyn VmDriver>,
+    backend: std::sync::Arc<dyn VmDriver>,
+}
+
+/// Saves one sandbox's work ([`VmDriver::save_work`]) without its owner's
+/// lock: status and other requests answer meanwhile.
+#[derive(Clone)]
+pub struct WorkSaver {
+    backend: std::sync::Arc<dyn VmDriver>,
+    id: String,
+}
+
+impl WorkSaver {
+    /// See [`VmDriver::save_work`]; blocks.
+    pub fn save(&self, kill: bool, cancel: &dyn Fn() -> bool) {
+        self.backend.save_work(&self.id, kill, cancel)
+    }
 }
 
 impl Runtime {
     pub async fn new() -> Result<Self> {
         let backend = detect_driver().await?;
-        Ok(Self { backend })
+        Ok(Self {
+            backend: backend.into(),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -168,14 +185,17 @@ impl Runtime {
         self.backend.vm_exit_code(id)
     }
 
-    /// See [`VmDriver::save_work`]; blocks.
-    pub fn save_work(&self, id: &str) {
-        self.backend.save_work(id)
+    /// A [`WorkSaver`] for sandbox `id`.
+    pub fn saver(&self, id: &str) -> WorkSaver {
+        WorkSaver {
+            backend: self.backend.clone(),
+            id: id.to_string(),
+        }
     }
 
-    /// See [`VmDriver::unsaved_work`].
-    pub fn unsaved_work(&self, id: &str) -> Option<String> {
-        self.backend.unsaved_work(id)
+    /// See [`VmDriver::work_state`].
+    pub fn work_state(&self, id: &str) -> Option<WorkState> {
+        self.backend.work_state(id)
     }
 
     /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.

@@ -33,6 +33,8 @@ pub struct GcCandidates {
     /// Proven-stopped sandbox dirs the desktop did not create, or whose
     /// fingerprint does not match (left alone).
     pub others: usize,
+    /// What gc says of stopped sandboxes kept for their work, if any.
+    pub kept: Option<String>,
     /// Clone trees under `<root>/clones` (never removed by `/gc`).
     pub clone_trees: usize,
 }
@@ -67,7 +69,16 @@ pub fn candidates(
     GcCandidates {
         mine,
         others: theirs.len(),
+        kept: disk::kept_line(&scan.kept),
         clone_trees: scan.clone_trees,
+    }
+}
+
+/// What every `/gc` output says of the sandboxes it leaves alone.
+pub fn alone(c: &GcCandidates) -> String {
+    match &c.kept {
+        Some(kept) => format!("{} {kept}", others_line(c.others)),
+        None => others_line(c.others),
     }
 }
 
@@ -102,7 +113,7 @@ pub fn dry_run(
         note: Some(format!(
             "{} stopped sandbox(es) created by this app would be removed.\n{}\n{}\nNothing was removed.",
             c.mine.len(),
-            others_line(c.others),
+            alone(&c),
             clones_line(c.clone_trees),
         )),
     }
@@ -131,7 +142,7 @@ pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
     if c.mine.is_empty() {
         return message(format!(
             "Nothing to collect: no stopped sandbox created by this app.\n{}",
-            others_line(c.others)
+            alone(&c)
         ));
     }
     let names: Vec<String> = c.mine.iter().map(|d| name_of(d)).collect();
@@ -168,7 +179,7 @@ pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
         ),
         body: format!(
             "Each stopped sandbox below was created by this app; its state directory (logs and saved spec) is deleted, so it cannot be restarted. Each is checked again just before removal and kept if it is no longer proven stopped. A pane still open on one closes and its project clone is torn down (work committed and fetched back first). {}",
-            others_line(c.others)
+            alone(&c)
         ),
         items,
         confirm: "Remove".into(),
@@ -280,7 +291,7 @@ pub fn run_confirmed(
         },
         columns: vec!["Sandbox".into(), "Directory".into(), "Result".into()],
         rows,
-        note: Some(others_line(c.others)),
+        note: Some(alone(&c)),
     }
 }
 

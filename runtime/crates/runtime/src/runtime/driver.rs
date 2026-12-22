@@ -5,6 +5,15 @@ use crate::error::Result;
 use std::path::Path;
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
+/// What the last save of a sandbox's work that only its guest holds came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkState {
+    /// All of it is in the project, the sandbox's branch at commit `head`.
+    Saved { head: String },
+    /// Not all of it: why, and what stayed in the sandbox.
+    Unsaved(String),
+}
+
 #[async_trait::async_trait]
 pub trait VmDriver: Send + Sync {
     fn name(&self) -> &'static str;
@@ -42,11 +51,13 @@ pub trait VmDriver: Send + Sync {
     /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
     /// killed.
     fn killed(&self, _id: &str) {}
-    /// Before a kill: bring the sandbox's work that only its guest has to the
-    /// project (Windows' isolated workspace). Elsewhere the host has it.
-    fn save_work(&self, _id: &str) {}
-    /// Why the sandbox has work the project lacks, after its last stop.
-    fn unsaved_work(&self, _id: &str) -> Option<String> {
+    /// Before a stop or kill: bring the sandbox's work that only its guest has
+    /// to the project (Windows' isolated workspace). Elsewhere the host has it.
+    /// A `kill` gives it little time; `cancel` ends it at once.
+    fn save_work(&self, _id: &str, _kill: bool, _cancel: &dyn Fn() -> bool) {}
+    /// What the last save of the sandbox's work came to; `None` where only
+    /// the guest never holds work (no isolated workspace).
+    fn work_state(&self, _id: &str) -> Option<WorkState> {
         None
     }
     async fn stop(&self, id: &str) -> Result<()>;

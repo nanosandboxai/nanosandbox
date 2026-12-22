@@ -691,6 +691,16 @@ pub(crate) fn settle_in_background(
 /// pane's clone, or the clones its saved config names: auto-commit, fetch
 /// back, remove), then remove it; close its panes and forget its env. On a
 /// stop that times out, a failed stop or a failed save nothing is removed.
+/// Remove refused: `name`'s work is on its disk alone (`why`).
+pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
+    let why = why.strip_prefix("its ").unwrap_or(why);
+    let why = why.split(". Start it").next().unwrap_or(why);
+    ApiError::new(
+        ApiErrorCode::UnsavedWork,
+        format!("{name} was not removed: its {why}. Start it, then stop it to save its work."),
+    )
+}
+
 pub(crate) fn remove_sandbox(
     app: &AppHandle,
     client: &SandboxClient,
@@ -718,6 +728,7 @@ pub(crate) fn remove_sandbox(
     // Work the agents had left elsewhere, saved under `-moved-` refs: one
     // notice per remove.
     let mut notes = Vec::new();
+    let mut unsaved = None;
     let mut save = || -> Result<(), String> {
         let keep = |clones: Vec<String>, notes: &mut Vec<String>| {
             notes.extend(clones.iter().map(|c| {
@@ -733,9 +744,12 @@ pub(crate) fn remove_sandbox(
         } else {
             // Work its stop could not bring to the project (Windows): only
             // the user decides to remove it anyway.
+            // Work its stop could not bring to the project (Windows): only
+            // the user decides to remove it anyway.
             let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
             if let Some(why) = nanosb_host::deploy::unsaved_work(dir.sandbox_dir()) {
-                return Err(why);
+                unsaved = Some(why);
+                return Err(String::new());
             }
             save_pane_work(&ws, &pane_ids, &mut notes)?;
         }
@@ -771,6 +785,10 @@ pub(crate) fn remove_sandbox(
         let telling = TellingOps { ops: &ops, taken };
         stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
+    let removed = match (removed, unsaved) {
+        (Err(e), Some(why)) if e.code == ApiErrorCode::SaveFailed => Err(unsaved_work(name, &why)),
+        (r, _) => r,
+    };
     if ops.forced.get() {
         super::app::notify(app, crate::force_stop::forced_notice(name));
     }
