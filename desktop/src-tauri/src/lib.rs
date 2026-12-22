@@ -221,6 +221,7 @@ pub fn run() {
             commands::workspace::command_run,
             commands::workflow::command_confirm,
             commands::workspace::pane_changed_files,
+            commands::workspace::pane_look_now,
             commands::workspace::pane_diff,
             commands::workspace::pane_file_diff,
             commands::branch::pane_branch,

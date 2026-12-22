@@ -1251,6 +1251,8 @@ class StubBackend {
         return this.deleteSession(id, args.sessionId);
       case "pane_retry":
         return this.retry(id);
+      case "pane_look_now":
+        return null;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
       case "pane_mcp":

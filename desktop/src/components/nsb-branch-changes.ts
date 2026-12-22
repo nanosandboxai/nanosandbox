@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { onPaneFiles, toApiError } from "../ipc/client";
+import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
 import { paneBranchChanges, paneBranchFileDiff, paneBranchOpen, paneEarlierFiles } from "../ipc/branch";
 import type { BranchChanges } from "../ipc/bindings/BranchChanges";
 import type { BranchSummary } from "../ipc/bindings/BranchSummary";
@@ -241,6 +241,7 @@ export class NsbBranchChanges extends LitElement {
       this.previews = new Map();
     }
     try {
+      if (!keep) await paneLookNow(id);
       const data = await paneBranchChanges(id);
       if (gen !== this.gen) return;
       this.data = data;
@@ -286,6 +287,7 @@ export class NsbBranchChanges extends LitElement {
     const reference = this.viewing?.reference ?? null;
     this.setPreview(path, { kind: "loading" });
     try {
+      await paneLookNow(this.paneId);
       const diff = await paneBranchFileDiff(this.paneId, path, reference);
       if (gen === this.gen) this.setPreview(path, { kind: "diff", diff });
     } catch (err) {

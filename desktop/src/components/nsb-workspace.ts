@@ -89,7 +89,9 @@ export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
         tone: "success",
         title: "Killed",
         subject: sandbox,
-        detail: ["Work committed and fetched back to the project; clone removed.", ...t.notes.map((n) => `${n}.`)].join(" "),
+        // Many refs: the first few, and all of them under Show details.
+        detail: ["Work committed and fetched back to the project; clone removed.", ...t.notes.slice(0, 3).map((n) => `${n}.`), ...(t.notes.length > 3 ? [`And ${t.notes.length - 3} more (\`git for-each-ref refs/nanosb\` lists them).`] : [])].join(" "),
+        raw: t.notes.length > 3 ? t.notes.join("\n") : undefined,
         source: "workspace"
       };
     case "Kept":
@@ -447,7 +449,10 @@ export class NsbWorkspace extends LitElement {
       else notifyText(res.message, res.teardown.kind === "Failed" ? "error" : "success");
     } catch (err) {
       const e = toApiError(err);
-      if (e.code === "SaveFailed") this.confirmKill = { id, label, unsaved: e.message };
+      // (Gone meanwhile: the user kept its clone while it was saved.)
+      const there = this.snapshot.panes.some((p) => p.id === id);
+      if (e.code === "SaveFailed" && there) this.confirmKill = { id, label, unsaved: e.message };
+      else if (e.code === "SaveFailed") return;
       else this.report("Could not kill the pane", err);
     }
   }

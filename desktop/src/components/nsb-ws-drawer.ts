@@ -17,6 +17,7 @@ import {
   onPaneFiles,
   onUpload,
   paneChangedFiles,
+  paneLookNow,
   paneDiff,
   paneFileDiff,
   sandboxAction,
@@ -519,6 +520,7 @@ export class NsbWsDrawer extends LitElement {
     const current = () => this.still(id) && this.filesGen === gen;
     this.setPreview(path, { kind: "loading" });
     try {
+      await paneLookNow(id);
       const diff = await paneFileDiff(id, path);
       if (current()) this.setPreview(path, { kind: "diff", diff });
     } catch (err) {

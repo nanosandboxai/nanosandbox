@@ -440,6 +440,11 @@ export function paneChangedFiles(id: number, now = false): Promise<ChangedFile[]
   return call<ChangedFile[]>("pane_changed_files", { id, now });
 }
 
+/** The user asks for something of pane `id`'s clone: the app reads it now, also after one that took too long (never fails). */
+export function paneLookNow(id: number): Promise<void> {
+  return call<void>("pane_look_now", { id }).catch(() => undefined);
+}
+
 /** The first lines of one changed file's diff (the panel's inline preview). */
 export function paneFileDiff(id: number, path: string): Promise<FileDiff> {
   return call<FileDiff>("pane_file_diff", { id, path });
