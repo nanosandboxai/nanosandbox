@@ -120,7 +120,9 @@ const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
 const TEST_AFTER: Duration = Duration::from_secs(10);
 
 pub fn main(args: &[String]) -> ! {
-    // A panic ends the relay as well: init must hear of it first.
+    // A fatal signal or a panic ends the relay as well: init must hear of
+    // it first.
+    end_ctl_on_fatal_signals();
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         end_ctl();
@@ -151,6 +153,47 @@ fn end_ctl() {
         // SAFETY: shutdown(2) on an fd this process holds open; it is not
         // closed here (its owner closes it).
         unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+    }
+}
+
+/// Signals whose default action ends the process: their handler shuts
+/// the control socket down ([`end_ctl`]), then the signal ends the relay
+/// as it would have. (SIGKILL cannot be caught; the sensor refuses it to
+/// every guest process, and the relay is never the OOM killer's choice.)
+const FATAL_SIGNALS: [libc::c_int; 11] = [
+    libc::SIGSEGV,
+    libc::SIGBUS,
+    libc::SIGILL,
+    libc::SIGFPE,
+    libc::SIGABRT,
+    libc::SIGTRAP,
+    libc::SIGSYS,
+    libc::SIGTERM,
+    libc::SIGINT,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+];
+
+extern "C" fn on_fatal_signal(sig: libc::c_int) {
+    end_ctl(); // an atomic swap and shutdown(2): async-signal-safe
+               // SAFETY: restore the default action and re-raise: the process ends
+               // with the signal's own status.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+fn end_ctl_on_fatal_signals() {
+    for sig in FATAL_SIGNALS {
+        // SAFETY: installs a handler that only calls async-signal-safe code.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_fatal_signal as extern "C" fn(libc::c_int) as usize;
+            sa.sa_flags = libc::SA_RESETHAND;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
     }
 }
 
@@ -1971,6 +2014,34 @@ mod tests {
             revents: 0,
         };
         assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0, "no DRAINED_BYTE");
+    }
+
+    #[test]
+    fn a_fatal_signal_shuts_the_control_socket_down_first() {
+        // The child holds one end; the parent keeps a dup of it, so the
+        // parent's end reads EOF only if the child shut the socket down
+        // (its exit alone would leave the socket open through the dup).
+        let mut sv = [0; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            0
+        );
+        let keep = unsafe { libc::dup(sv[1]) };
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0);
+        if pid == 0 {
+            CTL_FD.store(sv[1], std::sync::atomic::Ordering::SeqCst);
+            end_ctl_on_fatal_signals();
+            unsafe { libc::raise(libc::SIGSEGV) };
+            unsafe { libc::_exit(0) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGSEGV);
+        let init = unsafe { OwnedFd::from_raw_fd(sv[0]) };
+        let err = read_byte(init.as_fd()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        unsafe { libc::close(keep) };
     }
 
     #[test]
