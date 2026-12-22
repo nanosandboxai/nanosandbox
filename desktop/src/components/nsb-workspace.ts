@@ -655,15 +655,15 @@ export class NsbWorkspace extends LitElement {
       .max=${panes}
       ?cover=${cover}
       @nsb-file-width=${(e: CustomEvent<number>) => (this.fileWidth = e.detail)}
-      @nsb-file-close=${() => this.closeFile()}
+      @nsb-file-close=${(e: CustomEvent<{ refocus: boolean }>) => this.closeFile(e.detail.refocus)}
     ></nsb-file-view>`;
   }
 
-  /** Close the file view; the focus goes back to its row. */
-  private closeFile(): void {
+  /** Close the file view; `refocus`: the focus goes back to its row (it was in the view). */
+  private closeFile(refocus: boolean): void {
     const f = this.file;
     this.file = null;
-    if (!f) return;
+    if (!f || !refocus) return;
     void this.updateComplete.then(() => {
       const drawer = this.renderRoot.querySelector("nsb-ws-drawer");
       drawer?.focusFile(f.repo, f.path);

@@ -141,6 +141,10 @@ declare global {
     __NSB_PR_CREATES__?: PrRequest[];
     /** `pane_pr_info` says gh is not installed (Create is Push and open on GitHub). */
     __NSB_NO_GH__?: boolean;
+    /** Every byte sent to a terminal (`pty_input`), in order. */
+    __NSB_PTY_INPUT__?: number[];
+    /** The claude pane works directly in a Git worktree on feat/retry (sketch 3p). */
+    __NSB_FOLDER_GIT__?: boolean;
     /** The claude pane's project holds two repositories (sketch 3o). */
     __NSB_REPOS__?: boolean;
     /** `pane_pr_info` of a folder on its default branch, with what to be sure of (sketch 3j′). */
@@ -330,7 +334,7 @@ function workspace(screen: StubScreen): WorkspaceSnapshot {
   return withDims({
     panes: [
       // `__NSB_FOLDER_PANE__`: its project is a folder (no clone, nothing a kill saves).
-      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1", ...(typeof window !== "undefined" && window.__NSB_FOLDER_PANE__ ? { folder: true, branch: null } : {}) }),
+      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1", ...(typeof window !== "undefined" && (window.__NSB_FOLDER_PANE__ || window.__NSB_FOLDER_GIT__) ? { folder: true, branch: null } : {}) }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
       // The sketch's starting pane: mid-pull, its start-up steps listed.
       pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: "Image" }, startup: sketchStartup(Date.now()) }),
@@ -432,6 +436,7 @@ function prInfo(): PrInfo {
     bases: ["main", "release"],
     remote: "github.com/acme/nanosandbox",
     gh: !window.__NSB_NO_GH__,
+    gh_account: window.__NSB_NO_GH__ ? null : "jan",
     title: "Retry the supervisor connect",
     body: "- Retry the supervisor connect\n- Add retry tests\n- Drop the old retry helper",
     uncommitted: 3,
@@ -527,8 +532,30 @@ function repos(id: number): RepoChanges[] {
     pr: null,
     pr_off: null,
     github: "acme/nanosandbox",
+    push_off: null,
+    unpushed: false,
     ...over
   });
+  if (window.__NSB_FOLDER_GIT__) {
+    return [
+      group({
+        kind: "Worktree",
+        branch: "feat/retry",
+        commits: 1,
+        uncommitted: 2,
+        added: 60,
+        removed: 5,
+        pr_off: "The project's repo has no origin remote to push to. Add one with `git remote add origin <url>`.",
+        push_off: "The project's repo has no origin remote to push to. Add one with `git remote add origin <url>`.",
+        github: null,
+        files: [
+          { status: "M", path: "crates/host/src/client.rs", added: 18, removed: 2 },
+          { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0 },
+          { status: "M", path: "Cargo.lock", added: 0, removed: 3 }
+        ]
+      })
+    ];
+  }
   if (window.__NSB_FOLDER_PANE__) return [group({ kind: "Files", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, files: FILES, added: 61, removed: 2, github: null, pr_off: "This folder is not a Git repository." })];
   if (window.__NSB_REPOS__) {
     return [
@@ -1387,6 +1414,8 @@ class StubBackend {
         return null;
       case "view_visibility":
       case "pty_input":
+        (window.__NSB_PTY_INPUT__ ??= []).push(...((args.data as number[]) ?? []));
+        return null;
       case "pty_resize":
       case "pty_ack":
       case "pty_close":

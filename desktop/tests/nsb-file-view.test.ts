@@ -6,7 +6,7 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import type { FileView } from "../src/ipc/bindings/FileView";
 import { changeStarts, savedWhole, savedWidth, sizeText, FILE_VIEW_DEFAULT, type NsbFileView } from "../src/components/nsb-file-view";
 import "../src/components/nsb-file-view";
-import { prMenu, prOff, groupTitle, branchUrl } from "../src/changed-files";
+import { prMenu, prOff, groupTitle, branchUrl, rowNote } from "../src/changed-files";
 import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
 
 const TEXT: FileView = {
@@ -95,7 +95,10 @@ describe("nsb-file-view", () => {
     const el = await mount(() => TEXT);
     let closed = 0;
     el.addEventListener("nsb-file-close", () => closed++);
+    // An Esc from elsewhere (an agent's terminal) is not the view's.
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(closed).toBe(0);
+    root(el).querySelector(".code")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
     root(el).querySelector<HTMLElement>('nsb-icon-button[label="Close"]')!.click();
     expect(closed).toBe(2);
     expect(ipcCalls.filter((c) => c === "pane_file_view")).toHaveLength(1);
@@ -128,14 +131,19 @@ describe("changed-files", () => {
     error: null,
     pr: null,
     pr_off: null,
-    github: "acme/api"
+    github: "acme/api",
+    push_off: null,
+    unpushed: false
   };
   it("offers_what_fits_the_branch", () => {
     expect(prMenu(g).map((i) => i.value)).toEqual(["draft", "push", "github", "copy"]);
     expect(prMenu({ ...g, pr: { number: 7, url: "u" } }).map((i) => i.value)).toEqual(["push", "github", "copy"]);
-    expect(prMenu({ ...g, github: null, pr_off: "not on GitHub" }).map((i) => i.value)).toEqual(["copy"]);
+    // Any remote takes a push; only the pull request needs GitHub.
+    expect(prMenu({ ...g, github: null, pr_off: "not on GitHub" }).map((i) => i.value)).toEqual(["push", "copy"]);
+    expect(prMenu({ ...g, github: null, pr_off: "x", push_off: "no origin" })[0]).toMatchObject({ label: "Push branch only (no origin remote)", disabled: true });
+    expect(rowNote({ ...g, pr: { number: 7, url: "u" }, unpushed: true })).toContain("Push new changes sends them");
     expect(prOff({ ...g, commits: 0 })).toBe("There are no commits or changes to push yet.");
-    expect(prMenu({ ...g, commits: 0 })[0]).toMatchObject({ disabled: true, title: "There are no commits or changes to push yet." });
+    expect(prMenu({ ...g, commits: 0 })[0]).toMatchObject({ label: "Create draft PR (nothing yet)", disabled: true, title: "There are no commits or changes to push yet." });
     expect(groupTitle(g)).toBe("api: nanosb/a → main · 1 commit");
     expect(branchUrl(g, "nanosb/a")).toBe("https://github.com/acme/api/tree/nanosb/a");
   });

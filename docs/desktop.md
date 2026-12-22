@@ -3011,8 +3011,16 @@ splitter's 260–560 px:
   below), or **Open PR #n** once one is open, and a menu: *Create draft
   PR*, *Push branch only* (`pane_push_branch`, with the commit the panel
   showed), *Open branch on GitHub*, *Copy branch name*; with a pull
-  request open, *Push new changes*. A repository not on GitHub has *Copy
-  branch name* only, and Create PR is off with the reason as its tooltip.
+  request open, *Push new changes*, and a note under the row when the
+  branch has commits the pull request doesn't have yet (`unpushed`). A push
+  works for any remote (GitLab and others); only a pull request needs
+  GitHub, so a repository not on GitHub keeps *Push branch only*. Why
+  Create PR or a push is off is a note under the row with what to do ("Add
+  one with `git remote add origin <url>`", `pr_off` / `push_off`), and a
+  menu item that is off says why in its own text. On a narrow panel the
+  actions move to a line of their own. With several repositories the
+  summary says "<project> · N repositories"; a Folder pane on Git shows
+  `folder` or `worktree` and its branch.
   Every file row, in every group, shows its added lines in green and
   removed ones in red (`+18 −2`; a changed file both numbers whenever they
   are known), and its status letter is named in its tooltip and for a
@@ -3037,15 +3045,24 @@ splitter's 260–560 px:
   file in a drawer beside the panel, over the terminal, which keeps its
   size; the row is marked, and a second click, Close or Esc closes it and
   the focus goes back to the row. Its lines carry their old and new
-  numbers, added ones green and removed ones red where they were
+  numbers, added ones green and removed ones red where they were (across
+  the whole width of a long line)
   (`git diff -U<all>` against the start, or, for an earlier branch,
   between its fork point and the ref); *Whole file* / *Changes only*
   (three lines around each change) is remembered, and so is the width (its
   left edge drags, 320 px up to the terminal's width). Previous and Next
-  change, Open in editor, More (Copy path, Show in Finder). Up to 5 MB or
+  change (Alt+↓ / Alt+↑ inside the view; "Change 2 of 5", the last one
+  said so), Open in editor, More (Copy path, Show in Finder); the lines
+  left out between changes are a row that names how many and shows the
+  whole file. Esc closes the view only when it comes from inside it or
+  from its file's row: an Esc in a terminal stays the agent's (it
+  interrupts Claude Code). The opened file and its number of changes are
+  announced to a screen reader. A path keeps the file's name whole and
+  shortens its folders from the left (the full path is the tooltip), in the
+  view, the panel, the Changes screen and the dialog. Up to 5 MB or
   20,000 lines are drawn whole; past that it opens on the changes and says
   so. A new file is all green; a deleted one shows its old lines in red. A
-  PNG, JPEG, GIF or WebP up to 10 MB is shown as a picture, known by its
+  PNG, JPEG, GIF or WebP up to 10 MB (text up to 5 MB) is shown as a picture, known by its
   first bytes and drawn from them (never SVG as markup); another binary
   file says its type and size. In a folder without Git, a changed file is
   shown as it is now with "No earlier copy to compare with." and a deleted
@@ -3054,14 +3071,20 @@ splitter's 260–560 px:
   keeps its place. On a window too narrow for both, it covers the panel
   and has a back arrow. The list no longer unfolds a preview under a row.
 - **Create PR** (`nsb-pr-dialog`, sketch 3j / 3j′; `pull_request.rs`) — a kit
-  dialog for one repository: what the app has to be sure of comes first,
-  each with a tick and its old and new value side by side (`PrInfo.confirm`:
+  dialog for one repository. The line under the heading says where it
+  goes (not naming an address that changed: the ticks show it) and that
+  git pushes with the user's own credentials and `gh` opens the pull
+  request as its account (`PrInfo.gh_account`, from `gh auth status`).
+  What the app has to be sure of comes first, each with a tick and its
+  old and new value side by side, "Tick each to go on." while one is
+  missing (`PrInfo.confirm`:
   another address than when the first sandbox had the folder, another
   server for files in Git LFS, another default branch, a folder that had a
   sandbox before the app noted anything, a branch of that name on GitHub
   that the app did not push, a clone of a repository in such a folder);
   Create stays off until each is ticked. The LFS server is named when it is
-  not the remote's own (`lfs_server`), and a remote that moved since the
+  not the remote's own (`lfs_server`; once: in its tick when it changed),
+  and a remote that moved since the
   sandbox was created is said (`other_remote`). On the default branch of a
   folder the dialog asks for the new branch's name (rule `git-ref`; only
   the pushed branch gets it, the folder stays on its branch). Then Title

@@ -99,6 +99,8 @@ function repo(files: ChangedFile[], over: Partial<RepoChanges> = {}): RepoChange
     pr: null,
     pr_off: null,
     github: "acme/examples",
+    push_off: null,
+    unpushed: false,
     ...over
   };
 }
@@ -342,7 +344,8 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     const create = r.querySelector<HTMLElement & { disabled: boolean }>(".share nsb-button")!;
     expect([text(create), create.disabled, create.getAttribute("title")]).toEqual(["Create PR", true, "origin is not on GitHub."]);
-    expect(r.querySelector<NsbMenu>(".share nsb-menu")!.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Copy branch name"]);
+    expect(r.querySelector<NsbMenu>(".share nsb-menu")!.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Push branch only", "Copy branch name"]);
+    expect(text(r.querySelector(".note.why"))).toBe("origin is not on GitHub.");
     // Draft opens the dialog as a draft for that repository.
     stubIpc(handlers());
     await el.refreshFiles();

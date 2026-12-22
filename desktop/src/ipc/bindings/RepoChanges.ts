@@ -52,4 +52,12 @@ pr_off: string | null,
 /**
  * `owner/repo` on GitHub, where it is pushed to.
  */
-github: string | null, };
+github: string | null, 
+/**
+ * Why the branch can't be pushed at all (no `origin`).
+ */
+push_off: string | null, 
+/**
+ * A pull request is open and the branch has commits it doesn't have yet.
+ */
+unpushed: boolean, };

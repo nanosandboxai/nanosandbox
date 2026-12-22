@@ -43,6 +43,7 @@ test("create_pr_shows_what_is_pushed_and_sends_the_dialogs_answers", async ({ pa
   await expect(dialog.locator(".cm")).toHaveCount(3);
   await expect(dialog.locator(".f").first()).toContainText("+18 −2");
   await expect(dialog).toContainText("Commit 3 uncommitted files first");
+  await expect(dialog).toContainText("gh opens it as jan.");
   await expect(dialog).toContainText("As Jan Vaca <jan@example.com>: crates/host/src/lib.rs, notes.md, src/new.rs.");
   await dialog.getByRole("switch", { name: "Draft" }).click();
   await dialog.getByRole("button", { name: "Create PR" }).click();
@@ -75,16 +76,20 @@ test("create_pr_asks_to_tick_each_doubt_and_for_a_branch_name", async ({ page })
   await expect(dialog.locator(".confirm .c")).toHaveCount(2);
   await expect(dialog.locator(".confirm .c").first()).toContainText("was github.com/acme/notes");
   await expect(dialog.locator(".confirm .c").first()).toContainText("now github.com/someone-else/notes");
-  await expect(dialog.locator(".lfs")).toContainText("https://lfs.example.com/notes");
+  // The LFS server is said once: in its tick.
+  await expect(dialog.locator(".lfs")).toHaveCount(0);
+  await expect(dialog).toContainText("Tick each to go on.");
+  await expect(dialog.locator("p.lead")).not.toContainText("someone-else");
   await expect(dialog).toContainText("1 commit is from before the sandbox and not on main yet");
   await expect(dialog).toContainText("Only in the history: .env.");
   // Commit first is off in a folder of yours.
   await expect(dialog.getByRole("checkbox", { name: "Commit 1 uncommitted file first" })).not.toBeChecked();
   await expect(create).toBeDisabled();
-  await dialog.getByRole("checkbox", { name: "Push to another address than at first" }).click();
+  await dialog.getByRole("checkbox", { name: "The push address changed since the first sandbox" }).click();
   await expect(create).toBeDisabled();
-  await dialog.getByRole("checkbox", { name: "Files in Git LFS go to another server than at first" }).click();
+  await dialog.getByRole("checkbox", { name: "The server for files in Git LFS changed since the first sandbox" }).click();
   await expect(create).toBeEnabled();
+  await expect(dialog).not.toContainText("Tick each to go on.");
   // No name: off again.
   await dialog.getByRole("textbox", { name: "Branch name" }).fill("");
   await expect(create).toBeDisabled();
@@ -147,4 +152,16 @@ test("the_panel_at_260_px_keeps_the_row_whole", async ({ page }) => {
   await expect(share).toBeVisible();
   const [r, s] = await Promise.all([row.boundingBox(), share.boundingBox()]);
   expect(s!.x + s!.width).toBeLessThanOrEqual(r!.x + r!.width + 0.5);
+});
+
+test("a_remote_without_github_can_still_be_pushed_and_says_why_no_pr", async ({ page }) => {
+  await page.addInitScript(() => (window.__NSB_FOLDER_GIT__ = true));
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-ws-drawer");
+  await expect(drawer.locator(".summary .where")).toContainText("worktree");
+  await expect(drawer.locator(".summary .where")).toContainText("feat/retry");
+  await expect(drawer.locator(".note.why")).toContainText("git remote add origin <url>");
+  await expect(drawer.locator(".brow").getByRole("button", { name: "Create PR" })).toBeDisabled();
+  await drawer.getByRole("button", { name: "More ways to share this branch" }).click();
+  await expect(page.getByRole("menuitem", { name: "Push branch only (no origin remote)" })).toBeDisabled();
 });

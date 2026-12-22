@@ -22,7 +22,11 @@ remote: string | null,
  * `gh` is installed and signed in: Create PR opens the pull request;
  * else the button pushes and opens the remote's compare page.
  */
-gh: boolean, title: string, body: string, 
+gh: boolean, 
+/**
+ * The GitHub account `gh` opens the pull request as, when it says.
+ */
+gh_account: string | null, title: string, body: string, 
 /**
  * What the push would hold.
  */

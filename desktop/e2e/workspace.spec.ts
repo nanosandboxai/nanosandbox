@@ -185,6 +185,12 @@ test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   // Changes only is remembered.
   await view.getByRole("radio", { name: "Changes only" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1))).toEqual({ path: "crates/host/src/supervisor/client.rs", whole: false });
+  // Esc in the terminal is the agent's: it reaches it and the view stays.
+  await page.locator("nsb-pane[data-id=\"1\"] .xterm").click({ position: { x: 40, y: 40 } });
+  await page.evaluate(() => (window.__NSB_PTY_INPUT__ = []));
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => window.__NSB_PTY_INPUT__)).toEqual([27]);
+  await expect(view).toHaveCount(1);
   // A second click closes it.
   await row.click();
   await expect(view).toHaveCount(0);

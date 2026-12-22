@@ -9,6 +9,8 @@ import type { ViewLine } from "../ipc/bindings/ViewLine";
 import { counts, statusName } from "../changed-files";
 import { barIcon, barIconStyles } from "./icons";
 import { boxSizing } from "../styles/shared";
+import { shortPath } from "../path-parts";
+import { pathStyles } from "./path.styles";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
@@ -51,6 +53,19 @@ export function changeStarts(lines: ViewLine[]): number[] {
     if (changed && !before) out.push(i);
   });
   return out;
+}
+
+/** How many lines are left out at the gap `at` (null: not known). */
+export function skipped(lines: ViewLine[], at: number): number | null {
+  const before = lines.slice(0, at).reverse().find((l) => l.new !== null)?.new ?? null;
+  const after = lines.slice(at + 1).find((l) => l.new !== null)?.new ?? null;
+  return before !== null && after !== null ? Math.max(0, after - before - 1) : null;
+}
+
+/** Where Previous / Next stand: "Change 2 of 5", the last one said so. */
+export function changeText(at: number, of: number): string {
+  if (at < 0) return `${of} ${of === 1 ? "change" : "changes"}`;
+  return at === of - 1 ? `Change ${at + 1} of ${of}, the last` : `Change ${at + 1} of ${of}`;
 }
 
 /** A size in words. */
@@ -96,16 +111,30 @@ export class NsbFileView extends LitElement {
   at = -1;
   private gen = 0;
   private unlisten: UnlistenFn | null = null;
+  /**
+   * Esc closes it only when it comes from inside the view or from the row of
+   * its file: an Esc in a terminal is the agent's (it interrupts Claude Code).
+   */
   private readonly onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("nsb-dialog[open], nsb-sheet[open]")) {
-      e.preventDefault();
-      this.close();
-    }
+    if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("nsb-dialog[open], nsb-sheet[open]")) return;
+    const path = e.composedPath();
+    const inView = path.includes(this);
+    const onRow = path.some((n) => n instanceof HTMLElement && n.matches("button.file.on"));
+    if (!inView && !onRow) return;
+    e.preventDefault();
+    this.close(true);
+  };
+  /** Alt+↓ / Alt+↑ inside the view: the next / previous change. */
+  private readonly onOwnKey = (e: KeyboardEvent) => {
+    if (!e.altKey || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+    e.preventDefault();
+    this.go(e.key === "ArrowDown" ? 1 : -1);
   };
 
   static styles = css`
     ${boxSizing}
     ${barIconStyles}
+    ${pathStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -113,7 +142,7 @@ export class NsbFileView extends LitElement {
       min-height: 0;
       background: var(--bg-surface);
       border-left: 1px solid var(--border-subtle);
-      box-shadow: -12px 0 32px rgba(0, 0, 0, 0.35);
+      box-shadow: var(--shadow-2);
       position: relative;
       font-size: 12px;
     }
@@ -149,13 +178,18 @@ export class NsbFileView extends LitElement {
     .st.D {
       color: var(--err);
     }
-    .head .p {
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    .head .path {
+      flex: 0 1 auto;
     }
-    .head .p b {
+    /* Covering the panel, the path gets its own line: the name stays whole. */
+    :host([cover]) .head {
+      flex-wrap: wrap;
+    }
+    :host([cover]) .head .path {
+      order: 9;
+      flex: 1 0 100%;
+    }
+    .head .path b {
       color: var(--text);
       font-weight: 600;
     }
@@ -172,8 +206,9 @@ export class NsbFileView extends LitElement {
     .bar {
       flex: none;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 6px 10px;
       padding: 8px 14px;
       color: var(--text-muted);
     }
@@ -182,6 +217,13 @@ export class NsbFileView extends LitElement {
     }
     .bar span {
       white-space: nowrap;
+    }
+    .live {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
     .note {
       margin: 0;
@@ -198,6 +240,10 @@ export class NsbFileView extends LitElement {
       font: 12px/18px var(--mono);
       background: var(--bg-term);
       color: var(--text-subtle);
+    }
+    .rows {
+      width: max-content;
+      min-width: 100%;
     }
     .block {
       content-visibility: auto;
@@ -220,14 +266,14 @@ export class NsbFileView extends LitElement {
       user-select: none;
     }
     .l.p {
-      background: rgba(74, 222, 128, 0.1);
+      background: rgba(var(--ok-rgb), 0.12);
       color: var(--text);
     }
     .l.p b {
       color: var(--ok);
     }
     .l.m {
-      background: rgba(241, 76, 76, 0.1);
+      background: rgba(var(--err-rgb), 0.12);
       color: var(--text);
     }
     .l.m b {
@@ -236,6 +282,17 @@ export class NsbFileView extends LitElement {
     .l.gap {
       color: var(--text-muted);
       background: rgba(var(--accent-rgb), 0.05);
+      border: 0;
+      width: 100%;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      padding: 0;
+    }
+    .l.gap:hover,
+    .l.gap:focus-visible {
+      background: rgba(var(--accent-rgb), 0.1);
+      outline: none;
     }
     .pic {
       flex: 1;
@@ -257,6 +314,7 @@ export class NsbFileView extends LitElement {
     super.connectedCallback();
     // Before the Changes screen's own Esc (which goes back).
     window.addEventListener("keydown", this.onKey, true);
+    this.addEventListener("keydown", this.onOwnKey);
     void onPaneFiles((id) => {
       if (id === this.target?.paneId && this.target.reference === null) void this.load(true);
     })
@@ -270,6 +328,7 @@ export class NsbFileView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
+    this.removeEventListener("keydown", this.onOwnKey);
     this.unlisten?.();
     this.unlisten = null;
   }
@@ -311,8 +370,9 @@ export class NsbFileView extends LitElement {
     }
   }
 
-  close(): void {
-    this.dispatchEvent(new CustomEvent("nsb-file-close", { bubbles: true, composed: true }));
+  /** Close; `refocus`: the focus goes back to the file's row. */
+  close(refocus = true): void {
+    this.dispatchEvent(new CustomEvent<{ refocus: boolean }>("nsb-file-close", { detail: { refocus }, bubbles: true, composed: true }));
   }
 
   private setWhole(whole: boolean): void {
@@ -368,7 +428,6 @@ export class NsbFileView extends LitElement {
     const t = this.target;
     const v = this.view;
     const path = t?.path ?? "";
-    const cut = path.lastIndexOf("/");
     const { add, del } = v ? counts(v) : { add: null, del: null };
     const status = v?.status ?? "";
     const own = t?.reference === null && status !== "D";
@@ -376,7 +435,7 @@ export class NsbFileView extends LitElement {
     return html`<div class="head">
       ${this.cover ? html`<nsb-icon-button label="Back to the sandbox panel" title="Back to the sandbox panel (Esc)" @click=${() => this.close()}>${barIcon("back")}</nsb-icon-button>` : nothing}
       ${status ? html`<span class="st ${status === "?" ? "Q" : status}" title=${statusName(status)} aria-label=${statusName(status)}>${status}</span>` : nothing}
-      <span class="p" title=${path}>${cut >= 0 ? path.slice(0, cut + 1) : ""}<b>${path.slice(cut + 1)}</b></span>
+      ${shortPath(path, true)}
       <span class="r">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>
       <nsb-icon-button label="Previous change" title="Previous change" ?disabled=${this.lines().length === 0} @click=${() => this.go(-1)}>${barIcon("chevUp")}</nsb-icon-button>
       <nsb-icon-button label="Next change" title="Next change" ?disabled=${this.lines().length === 0} @click=${() => this.go(1)}>${barIcon("chev")}</nsb-icon-button>
@@ -392,6 +451,7 @@ export class NsbFileView extends LitElement {
     const c = this.view?.content;
     const text = c?.type === "text";
     const n = text ? c.lines.filter((l) => l.kind !== "@").length : 0;
+    const starts = text ? changeStarts(c.lines) : [];
     return html`<div class="bar">
       <nsb-segmented
         label="Show"
@@ -403,25 +463,34 @@ export class NsbFileView extends LitElement {
         @change=${(e: CustomEvent<{ value: string }>) => this.setWhole(e.detail.value === "whole")}
       ></nsb-segmented>
       ${text ? html`<span>${n} ${n === 1 ? "line" : "lines"}</span>` : nothing}
-    </div>`;
+      ${starts.length > 0 ? html`<span class="at" title="Next and previous change: Alt+↓ and Alt+↑">${changeText(this.at, starts.length)}</span>` : nothing}
+    </div>
+    <p class="live" role="status" aria-live="polite">${this.view ? `${this.view.path}, ${starts.length} ${starts.length === 1 ? "change" : "changes"}` : ""}</p>`;
   }
 
   private renderText(lines: ViewLine[]) {
     const blocks: ViewLine[][] = [];
     for (let i = 0; i < lines.length; i += BLOCK) blocks.push(lines.slice(i, i + BLOCK));
-    return html`<div class="code" role="region" aria-label="Lines of ${this.target?.path ?? "the file"}" tabindex="0">
+    return html`<div class="code" role="region" aria-label="Lines of ${this.target?.path ?? "the file"}" tabindex="0"><div class="rows">
       ${blocks.map(
         (b, n) => html`<div class="block" style="contain-intrinsic-size: auto ${b.length * 18}px">
           ${b.map((l, i) =>
             l.kind === "@"
-              ? html`<div class="l gap"><i></i><i></i><b></b><span>${barIcon("more")}</span></div>`
+              ? this.renderGap(lines, n * BLOCK + i)
               : html`<div class="l ${l.kind === "+" ? "p" : l.kind === "-" ? "m" : ""}" data-line=${n * BLOCK + i}>
                   <i>${l.old ?? ""}</i><i>${l.new ?? ""}</i><b>${l.kind === " " ? "" : l.kind === "-" ? "−" : "+"}</b><span>${l.text}</span>
                 </div>`
           )}
         </div>`
       )}
-    </div>`;
+    </div></div>`;
+  }
+
+  /** The lines left out between two changes: named, and a click shows the whole file. */
+  private renderGap(lines: ViewLine[], at: number) {
+    const left = skipped(lines, at);
+    const label = left === null ? "Lines left out: show the whole file" : `${left} ${left === 1 ? "line" : "lines"} left out: show the whole file`;
+    return html`<button class="l gap" aria-label=${label} title=${label} @click=${() => this.setWhole(true)}><i></i><i></i><b></b><span>${barIcon("more")}</span></button>`;
   }
 
   private renderContent() {

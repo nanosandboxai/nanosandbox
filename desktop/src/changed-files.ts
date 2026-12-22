@@ -42,25 +42,47 @@ export function groupTitle(r: RepoChanges): string {
   return `${r.name}: ${r.branch} → ${r.base_name} · ${what.join(", ")}${pr}`;
 }
 
-/** Why Create PR is off for a group, or null. */
-export function prOff(r: RepoChanges): string | null {
+/** Nothing on the branch yet. */
+export const NOTHING_YET = "There are no commits or changes to push yet.";
+
+/** Why nothing can be pushed from a group, or null. */
+export function pushOff(r: RepoChanges): string | null {
   if (r.error) return r.error;
-  if (r.pr_off) return r.pr_off;
-  if (r.commits === 0 && r.files.length === 0) return "There are no commits or changes to push yet.";
+  if (r.push_off) return r.push_off;
+  if (r.commits === 0 && r.files.length === 0) return NOTHING_YET;
   return null;
 }
 
-/** The items of a group's split-button menu. */
+/** Why Create PR is off for a group, or null. */
+export function prOff(r: RepoChanges): string | null {
+  return pushOff(r) ?? r.pr_off;
+}
+
+/** A menu item's short reason when it is off: said in its text, not only a tooltip. */
+function offItem(label: string, why: string | null, short: string) {
+  return why ? { label: `${label} (${short})`, disabled: true, title: why } : { label };
+}
+
+/** What a group's row says under it: why Create PR or a push is off, or that an open pull request lacks commits. */
+export function rowNote(r: RepoChanges): string | null {
+  if (r.error) return null;
+  if (r.pr && r.unpushed) return "New commits are not in the pull request yet: Push new changes sends them.";
+  if (r.push_off) return r.push_off;
+  return r.pr_off;
+}
+
+/** The items of a group's split-button menu: a push works for any remote; a pull request needs GitHub. */
 export function prMenu(r: RepoChanges): { value: string; label: string; disabled?: boolean; title?: string }[] {
-  const off = prOff(r);
-  const github = r.github !== null && r.pr_off === null;
+  const push = pushOff(r);
+  const pr = prOff(r);
+  const short = (why: string | null) => (why === NOTHING_YET ? "nothing yet" : why === r.push_off ? "no origin remote" : "not on GitHub");
   const items: { value: string; label: string; disabled?: boolean; title?: string }[] = [];
-  if (r.pr) items.push({ value: "push", label: "Push new changes", ...(off ? { disabled: true, title: off } : {}) });
-  else if (github) {
-    items.push({ value: "draft", label: "Create draft PR", ...(off ? { disabled: true, title: off } : {}) });
-    items.push({ value: "push", label: "Push branch only", ...(off ? { disabled: true, title: off } : {}) });
+  if (r.pr) items.push({ value: "push", ...offItem("Push new changes", push, short(push)) });
+  else {
+    if (r.github !== null) items.push({ value: "draft", ...offItem("Create draft PR", pr, short(pr)) });
+    items.push({ value: "push", ...offItem("Push branch only", push, short(push)) });
   }
-  if (github) items.push({ value: "github", label: "Open branch on GitHub" });
+  if (r.github !== null) items.push({ value: "github", label: "Open branch on GitHub" });
   items.push({ value: "copy", label: "Copy branch name" });
   return items;
 }

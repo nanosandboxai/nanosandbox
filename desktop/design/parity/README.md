@@ -217,14 +217,15 @@ sketch too): re-captured `new-env-sketch.png` and `new-env-app.png`.
 Sketch 3q (a changed file in a drawer beside the panel, instead of the
 preview that unfolded under its row) was drawn as `panel-file-sketch.png`;
 the app's side is `panel-file-app.png` at 1180 px and
-`panel-file-narrow-app.png` at 640 px, where it covers the panel.
+`panel-file-narrow-app.png` at 640 px, where it covers the panel and the
+path gets a line of its own.
 
 Sketches 3l to 3p (Changed files of a sandbox with no project, saved, and
 its Remove confirm; a row per Git repository; a folder with Git) were drawn
 as `panel-nofolder-sketch.png`, `panel-nofolder-saved-sketch.png`,
 `panel-nofolder-remove-sketch.png`, `panel-repos-sketch.png` and
 `panel-folder-git-sketch.png`. The app's side of 3o and 3p is
-`panel-repos-app.png`, `panel-repos-narrow-app.png` (900 px) and
+`panel-repos-app.png`, `panel-repos-narrow-app.png` (the panel at 260 px) and
 `panel-folder-git-app.png`; 3l to 3n follow with the sandbox without a
 project.
 
@@ -375,6 +376,9 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Sandbox panel, changed files | `+18 −2` | `+18 −2`, a long path ends in "…" (full path in its tooltip) | Counts from `git diff --numstat HEAD` in the clone; the sketch's paths are short. |
 | File view (3q) | opens on line 38, the first lines of the window | opens with its first change in the middle | The sketch draws the part around the change; the app scrolls to the first change of the whole file. |
 | Create PR (3j, 3j′), What is pushed | "What is pushed" in sentence case, its counts at the right | the kit disclosure's caps heading with the counts in it ("WHAT IS PUSHED · 2 COMMITS · 3 FILES") | The kit's `nsb-disclosure` takes a heading and one number; the dialog keeps the kit control. A dialog taller than the window scrolls its body, the heading and the buttons stay (kit `nsb-dialog`). |
+| Create PR (3j′) | no Description and no Draft rows; the ticks' headings "Push to another address than at first" | Description and Draft as in 3j (the folder has `gh`); the headings say what changed: "The push address changed since the first sandbox"; "Tick each to go on." under the list while a tick is missing; the lead names the `gh` account | The sketch leaves out rows that are the same as 3j; the wording follows the UI review. |
+| Changed files, a narrow panel (260 px) | not drawn | the row's actions on a line of their own under the name and totals (`panel-repos-narrow-app.png`) | Nothing is cut: the totals stay whole. |
+| Light theme | not drawn for 3o / 3q | `panel-repos-light-app.png`, `panel-file-light-app.png`; the terminal keeps the theme it started with in the capture (the theme is switched after it opened) | One check of the tokens in light. |
 | Create PR (3j′) | the folder's repository is `notes` | the stub's claude pane, `nanosandbox` in the panel behind | The stub has one project; the dialog's contents are the sketch's. |
 | Sandbox panel, Env sheet (3d) | *Changed since start* with "An entry it uses was edited after it started."; Apply and recreate a neutral `.btn` | not shown in `panel-env-app.png`; Apply and recreate the kit's tonal `nsb-button` (sm) | The stub never edits an entry after a sandbox started (`changed_since_start` false); `tests/nsb-panel-env.test.ts` checks the chip. The tonal button is the one action of the strip. |
 | Sandbox panel, Env sheet (3d) | Env file row with the path `~/devdone-labs/nanosandbox/.env` + Remove | Env file row with its help + *Load .env file* | The stub's claude-a3f9c1 has no env file; Load .env file sets one (`sandbox_env_file_set`). |

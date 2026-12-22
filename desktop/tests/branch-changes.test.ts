@@ -10,6 +10,7 @@ const info = (over: Partial<PrInfo> = {}): PrInfo => ({
   bases: ["main"],
   remote: "github.com/acme/app",
   gh: true,
+  gh_account: null,
   title: "t",
   body: "",
   uncommitted: 0,
@@ -50,7 +51,10 @@ describe("create pr", () => {
     expect(prButton(null)).toBe("Create PR");
     expect(prButton(info())).toBe("Create PR");
     expect(prButton(info({ gh: false }))).toBe("Push and open on GitHub");
-    expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh.");
+    expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh. git pushes with your own credentials.");
+    expect(prLead(info({ gh_account: "jan" }))).toContain("gh opens it as jan.");
+    // A changed address is not named before the ticks show it.
+    expect(prLead(info({ confirm: [{ kind: "Address", before: "github.com/acme/app", now: "github.com/someone-else/app" }] }))).toContain("to origin and opens");
     expect(prLead(info({ gh: false }))).toContain("opens GitHub's page for a new pull request");
     expect(commitFirstLabel(1)).toBe("Commit 1 uncommitted file first");
     expect(commitFirstLabel(3)).toBe("Commit 3 uncommitted files first");

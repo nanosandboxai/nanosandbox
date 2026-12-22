@@ -201,11 +201,24 @@ export const wsDrawerStyles = css`
   .path {
     font-family: var(--mono);
     font-size: 12px;
+    display: flex;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     min-width: 0;
     flex: 1;
+  }
+  .path .pdir {
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    text-align: left;
+  }
+  .path .pname {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .delta {
     flex: none;
@@ -251,6 +264,7 @@ export const wsDrawerStyles = css`
     white-space: nowrap;
   }
   .brow .tot {
+    flex: none;
     margin-left: auto;
     font: 11.5px var(--mono);
     white-space: nowrap;
@@ -271,10 +285,24 @@ export const wsDrawerStyles = css`
   .brow .nm {
     color: var(--text);
     font-weight: 600;
-    min-width: 0;
+    min-width: 4ch;
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* A narrow panel: the actions go to a line of their own rather than cut the totals. */
+  .brow.narrow {
+    flex-wrap: wrap;
+  }
+  .brow.narrow .bmain {
+    flex: 1 0 auto;
+  }
+  .brow.narrow .share {
+    margin-left: auto;
+  }
+  .brow .bmain {
+    overflow: hidden;
   }
   .brow .on {
     color: var(--text-muted);
@@ -283,13 +311,25 @@ export const wsDrawerStyles = css`
   .brow span.bmain {
     cursor: default;
   }
+  /* One split button, as the sketch: the action and its menu joined. */
   .share {
     flex: none;
     display: inline-flex;
     align-items: center;
+    margin-left: 8px;
   }
-  .share {
-    gap: 2px;
+  .share nsb-button.join::part(control) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .share nsb-icon-button.join::part(control) {
+    border: 1px solid var(--border);
+    border-left: 0;
+    border-radius: 0 6px 6px 0;
+  }
+  .note.why {
+    margin: 2px 0 6px 28px;
+    font-size: 11.5px;
   }
   .delta .add,
   .add {

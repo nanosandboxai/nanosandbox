@@ -8,6 +8,8 @@ import { panePrCreate, panePrInfo } from "../ipc/branch";
 import type { Doubt } from "../ipc/bindings/Doubt";
 import type { PrInfo } from "../ipc/bindings/PrInfo";
 import { counts, statusName } from "../changed-files";
+import { shortPath } from "../path-parts";
+import { pathStyles } from "./path.styles";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/dialog";
@@ -22,15 +24,20 @@ export function prButton(info: PrInfo | null): string {
   return info && !info.gh ? "Push and open on GitHub" : "Create PR";
 }
 
-/** The line under the heading: what Create does. */
+/** The line under the heading: what Create does, and as whom. A changed address is not named here: the ticks below show it. */
 export function prLead(info: PrInfo): string {
-  const where = info.remote ? `origin (${info.remote})` : "origin";
+  const moved = info.confirm.some((d) => d.kind === "Address");
+  const where = info.remote && !moved ? `origin (${info.remote})` : "origin";
   const what = info.on_default ? `${info.branch} as a new branch` : info.branch;
   const stays = info.on_default ? ` The folder stays on ${info.branch}.` : "";
+  const who = info.gh_account ? ` git pushes with your own credentials; gh opens it as ${info.gh_account}.` : " git pushes with your own credentials.";
   return info.gh
-    ? `Pushes ${what} to ${where} and opens a pull request with gh.${stays}`
-    : `Pushes ${what} to ${where} and opens GitHub's page for a new pull request. Install the GitHub CLI (gh) and sign in to create it from here.${stays}`;
+    ? `Pushes ${what} to ${where} and opens a pull request with gh.${stays}${who}`
+    : `Pushes ${what} to ${where} and opens GitHub's page for a new pull request. Install the GitHub CLI (gh) and sign in to create it from here.${stays}${who}`;
 }
+
+/** Said while Create waits for the ticks. */
+export const TICK_EACH = "Tick each to go on.";
 
 /** The checkbox's label for the uncommitted files. */
 export function commitFirstLabel(n: number): string {
@@ -51,11 +58,11 @@ export function doubtText(d: Doubt): { heading: string; was: string | null; now:
   const now = d.now;
   switch (d.kind) {
     case "Address":
-      return { heading: "Push to another address than at first", was: `was ${d.before ?? "none"}`, now: `now ${now ?? "none"}` };
+      return { heading: "The push address changed since the first sandbox", was: `was ${d.before ?? "none"}`, now: `now ${now ?? "none"}` };
     case "LfsServer":
-      return { heading: "Files in Git LFS go to another server than at first", was: `was ${d.before ?? "the remote's own"}`, now: `now ${now ?? "the remote's own"}` };
+      return { heading: "The server for files in Git LFS changed since the first sandbox", was: `was ${d.before ?? "the remote's own"}`, now: `now ${now ?? "the remote's own"}` };
     case "DefaultBranch":
-      return { heading: "Another default branch than at first", was: `was ${d.before ?? "none"}`, now: `now ${now ?? "none"}` };
+      return { heading: "The default branch changed since the first sandbox", was: `was ${d.before ?? "none"}`, now: `now ${now ?? "none"}` };
     case "NoEarlierRecord":
       return { heading: "This folder had a sandbox before the app noted where it pushes to", was: null, now: now ? `pushes to ${now}` : null };
     case "BranchExists":
@@ -116,7 +123,9 @@ export class NsbPrDialog extends LitElement {
   tried = false;
   private seq = 0;
 
-  static styles = css`
+  static styles = [
+    pathStyles,
+    css`
     nsb-dialog {
       --dialog-width: 560px;
     }
@@ -130,11 +139,11 @@ export class NsbPrDialog extends LitElement {
       white-space: pre-wrap;
     }
     .notice.err {
-      background: rgba(241, 76, 76, 0.08);
+      background: rgba(var(--err-rgb), 0.08);
       color: var(--err);
     }
     .notice.warn {
-      background: rgba(252, 211, 77, 0.08);
+      background: rgba(var(--warn-rgb), 0.08);
       color: var(--warn);
     }
     .lead {
@@ -144,7 +153,7 @@ export class NsbPrDialog extends LitElement {
       margin: 0 0 8px;
       padding: 8px 10px;
       border-radius: 6px;
-      background: rgba(252, 211, 77, 0.08);
+      background: rgba(var(--warn-rgb), 0.08);
       font-size: 12px;
     }
     .confirm .t {
@@ -220,10 +229,9 @@ export class NsbPrDialog extends LitElement {
     .st.D {
       color: var(--err);
     }
-    .f .p {
-      overflow: hidden;
-      text-overflow: ellipsis;
+    .f .path {
       color: var(--text);
+      flex: 0 1 auto;
     }
     .f .r {
       margin-left: auto;
@@ -243,7 +251,8 @@ export class NsbPrDialog extends LitElement {
     .small.warn {
       color: var(--warn);
     }
-  `;
+  `
+  ];
 
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("open") && this.open) void this.load();
@@ -373,7 +382,7 @@ export class NsbPrDialog extends LitElement {
         ${r.files.map((f) => {
           const { add, del } = counts(f);
           return html`<div class="f">
-            <span class="st ${f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span><span class="p" title=${f.path}>${f.path}</span
+            <span class="st ${f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>${shortPath(f.path)}<span class="sp"></span
             ><span class="r">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>
           </div>`;
         })}
@@ -390,7 +399,7 @@ export class NsbPrDialog extends LitElement {
     const f = this.form;
     return html`<div slot="body">
       ${this.renderConfirm(info)}
-      ${info.lfs_server ? html`<div class="lfs">Files in Git LFS go to <code>${info.lfs_server}</code></div>` : nothing}
+      ${info.lfs_server && !info.confirm.some((d) => d.kind === "LfsServer") ? html`<div class="lfs">Files in Git LFS go to <code>${info.lfs_server}</code></div>` : nothing}
       ${info.other_remote ? html`<p class="notice warn" role="note">The folder's origin is ${info.other_remote} now. This goes to ${info.remote}, which it was when the sandbox was created.</p>` : nothing}
       ${info.on_default
         ? html`<nsb-row label="Branch name" help="On ${info.branch}: the new branch on GitHub">
@@ -448,6 +457,7 @@ export class NsbPrDialog extends LitElement {
             ></nsb-checkbox>
           </nsb-row>`
         : nothing}
+      ${info.confirm.length > 0 && this.form.ticked.size < info.confirm.length ? html`<p class="small warn" role="note">${TICK_EACH}</p>` : nothing}
       ${info.problem ? html`<p class="notice warn" role="note">${info.problem}</p>` : nothing}
       ${this.error ? html`<p class="notice err" role="alert">${this.error}</p>` : nothing}
     </div>`;

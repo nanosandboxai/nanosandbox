@@ -13,6 +13,7 @@ import type { OpenFileDetail } from "./nsb-ws-drawer";
 import { barIcon, kitIcon } from "./icons";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 import { counts, statusName } from "../changed-files";
+import { shortPath } from "../path-parts";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
@@ -308,7 +309,7 @@ export class NsbBranchChanges extends LitElement {
     return html`<div class="row ${open ? "on" : ""}">
         <button class="file ${open ? "on" : ""}" aria-pressed=${open ? "true" : "false"} data-path=${f.path} @click=${() => this.show(f.path)}>
           <span class="st ${f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
-          <span class="path" title=${f.path}>${f.path}</span>
+          ${shortPath(f.path)}
           ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
         </button>
         <span class="ra">

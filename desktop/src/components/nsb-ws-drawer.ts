@@ -51,7 +51,8 @@ import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
 import "./nsb-branch-changes";
 import "./nsb-pr-dialog";
 import { panePushBranch, paneRepos } from "../ipc/branch";
-import { branchUrl, counts, foldKey, groupTitle, prMenu, prOff, statusName, totals } from "../changed-files";
+import { branchUrl, counts, foldKey, groupTitle, prMenu, prOff, rowNote, statusName, totals } from "../changed-files";
+import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-file-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
 import { RESTART_BODY, RESTART_TO_LOAD, unappliedText } from "../skill-picks";
@@ -809,12 +810,27 @@ export class NsbWsDrawer extends LitElement {
       </div>
       <div class="line where">
         ${project ? html`<span class="proj" title=${pane.project ?? ""}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
-        ${pane.branch ? html`<span aria-hidden="true">·</span><nsb-chip tone="info" title=${pane.branch}>⎇ ${pane.branch}</nsb-chip>` : nothing}
-        ${pane.folder ? html`<span aria-hidden="true">·</span><nsb-chip title="Works directly in ${pane.project ?? "the folder"} (no clone, no branch)">folder</nsb-chip>` : nothing}
+        ${this.renderWhere(pane)}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
       </div>
       ${this.renderMeters()}
     </section>`;
+  }
+
+  /** The summary's second line after the project: its repositories, or its branch and what kind of place it is. */
+  private renderWhere(pane: Pane) {
+    const repos = (this.groups ?? []).filter((g) => g.kind !== "Files");
+    if (repos.length > 1) return html`<span aria-hidden="true">·</span><span>${repos.length} repositories</span>`;
+    const one = repos[0];
+    if (pane.folder) {
+      const kind = one?.kind === "Worktree" ? "worktree" : "folder";
+      const title = one
+        ? `Works directly in this Git ${kind === "worktree" ? "worktree" : "repository"}, ${pane.project ?? "the folder"}`
+        : `Works directly in ${pane.project ?? "the folder"} (no clone, no branch)`;
+      return html`<span aria-hidden="true">·</span><nsb-chip title=${title}>${kind}</nsb-chip>
+        ${one?.branch ? html`<nsb-chip tone="info" title=${one.branch}>⎇ ${one.branch}</nsb-chip>` : nothing}`;
+    }
+    return pane.branch ? html`<span aria-hidden="true">·</span><nsb-chip tone="info" title=${pane.branch}>⎇ ${pane.branch}</nsb-chip>` : nothing;
   }
 
   /** A file's row: a click shows it beside the panel (sketch 3q). */
@@ -824,7 +840,7 @@ export class NsbWsDrawer extends LitElement {
     const st = f.status === "?" ? "Q" : f.status;
     return html`<button class="file ${on ? "on" : ""}" aria-pressed=${on ? "true" : "false"} data-repo=${repo} data-path=${f.path} @click=${() => this.openOne(repo, f.path)}>
       <span class="st ${st}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
-      <span class="path" title=${f.path}>${f.path}</span>
+      ${shortPath(f.path)}
       ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
     </button>`;
   }
@@ -854,7 +870,7 @@ export class NsbWsDrawer extends LitElement {
     const repo = r.kind !== "Files";
     const tot = html`<span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span>`;
     return html`<div class="group">
-      <div class="brow repo">
+      <div class="brow repo ${this.width < NARROW_PANEL ? "narrow" : ""}">
         <nsb-icon-button class="fold" size="sm" label=${folded ? `Show the files of ${r.name}` : `Fold the files of ${r.name}`} aria-expanded=${folded ? "false" : "true"} @click=${() => this.fold(r.repo)}
           >${barIcon(folded ? "chevRight" : "chev")}</nsb-icon-button
         >
@@ -866,6 +882,7 @@ export class NsbWsDrawer extends LitElement {
         ${repo && !r.error ? this.renderShare(r) : nothing}
       </div>
       ${r.error ? html`<p class="note" role="alert">${r.error}</p>` : nothing}
+      ${repo && rowNote(r) ? html`<p class="note why">${rowNote(r)}</p>` : nothing}
       ${folded || r.error
         ? nothing
         : r.files.length === 0
@@ -894,7 +911,7 @@ export class NsbWsDrawer extends LitElement {
         const { add, del } = counts(f);
         return html`<div class="file plain">
           <span class="st ${f.status === "?" ? "Q" : f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
-          <span class="path" title=${f.path}>${f.path}</span>
+          ${shortPath(f.path)}
           ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
         </div>`;
       })}

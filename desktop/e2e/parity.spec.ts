@@ -792,31 +792,42 @@ test.describe("parity", () => {
   });
 
   // Changed files per repository (3o, 3p) and the file view (3q), at 1180 px and narrow.
-  for (const [file, width, repos] of [
-    ["panel-repos-app.png", 1180, true],
-    ["panel-folder-git-app.png", 1180, false],
-    ["panel-repos-narrow-app.png", 900, true]
+  for (const [file, width, flag, panel] of [
+    ["panel-repos-app.png", 1180, "repos", 0],
+    ["panel-folder-git-app.png", 1180, "folder-git", 0],
+    ["panel-repos-narrow-app.png", 1180, "repos", 260],
+    ["panel-repos-light-app.png", 1180, "repos", 0]
   ] as const) {
     test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
-      if (repos) await page.addInitScript(() => (window.__NSB_REPOS__ = true));
+      if (flag === "repos") await page.addInitScript(() => (window.__NSB_REPOS__ = true));
+      if (flag === "folder-git") await page.addInitScript(() => (window.__NSB_FOLDER_GIT__ = true));
       // As the sketch: Sessions, Skills and MCP servers folded.
       await page.addInitScript(() => ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed")));
       await page.setViewportSize({ width, height: 720 });
       await openScreen(page, "ws");
       await page.locator("nsb-workspace nsb-ws-drawer .brow").first().waitFor();
+      if (panel) {
+        const split = page.getByRole("separator", { name: "Resize the sandbox panel" });
+        await split.focus();
+        await page.keyboard.press("Home");
+      }
+      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+      await page.mouse.move(0, 0);
       await page.waitForTimeout(800);
       await page.screenshot({ path: `design/parity/${file}` });
     });
   }
   for (const [file, width] of [
     ["panel-file-app.png", 1180],
-    ["panel-file-narrow-app.png", 640]
+    ["panel-file-narrow-app.png", 640],
+    ["panel-file-light-app.png", 1180]
   ] as const) {
     test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 720 });
       await openScreen(page, "ws");
       await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /client\.rs/ }).click();
       await page.locator("nsb-workspace nsb-file-view .l.p").first().waitFor();
+      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
       await page.waitForTimeout(800);
       await page.screenshot({ path: `design/parity/${file}` });
     });
