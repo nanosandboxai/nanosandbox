@@ -24,6 +24,34 @@
 - `318bec16` — virtiofs file activity records, `krun_set_fs_audit_fd`
   (`src/devices/src/virtio/fs/audit.rs`)
 
+Pending on fork branch `feat/init-wait-relay` (off `nanosandbox@318bec16`,
+not merged, `LIBKRUN_SHA` not bumped yet; build it with
+`LIBKRUN_SHA=00aebabc… LIBKRUN_CACHE_DIR=<checkout>`):
+
+- `2570970f` — init fails closed on the kernel-sensor relay. With
+  `KRUN_MONITOR` set (the host's `proc` layer is on; no new env var), the
+  relay gets one end of a unix socket pair as `<ctl-fd>` (was a pipe).
+  Init waits at most 30 s (the host's own deadline) for the ready byte and
+  starts nothing if the relay exits first or the byte does not come; the
+  relay is PID 1's child, and its end while the VM runs stops the VM at
+  once; at the workload's end init kills every other process, sends `E`
+  and waits at most 5 s for the relay's `D` (ring drained, last heartbeat
+  sent) before it powers off. Each such stop is exit code **122**
+  (`MONITOR_STOP_EXIT`; host: `runtime::MONITOR_STOP_EXIT`), which the
+  supervisor reads as a `proc` monitoring failure. `KRUN_INIT_PID1` is
+  ignored while the relay runs. Without `KRUN_MONITOR` nothing changes.
+- `00aebabc` — while the relay runs, PID 1 polls the control socket with a
+  signalfd for SIGCHLD and stops the VM when the socket ends: a dying relay
+  is unreapable for seconds (its ~120 eBPF link detaches each wait for an
+  RCU grace period), so the relay shuts the socket down on every exit path
+  (`exec-agent monitor`, `end_ctl`: its exit, a panic, a fatal signal).
+
+The relay side (`guest/crates/exec-agent/src/monitor.rs`) and init must
+match: an init from this branch with an older exec agent (which closes the
+ready pipe after the byte) stops every monitored sandbox at its end
+(exit 122, no `D`); an older init with this exec agent behaves as before
+(the relay sees a pipe and closes it).
+
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
 (`318bec16`, the `nanosandbox` tip as of 2026-12-21; it contains `78c8c5b7`,
 `9fbc8426` and `be8be873`)

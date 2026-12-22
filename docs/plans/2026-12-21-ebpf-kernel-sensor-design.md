@@ -92,10 +92,44 @@ proc connector (loses data).
 ### 4.1 Where it runs
 
 Unchanged process model: libkrun init starts `exec-agent monitor <port>
-<ready-fd>` as root (the `KRUN_MONITOR` hook, fork commit `45d236e3`) before
+<ctl-fd>` as root (the `KRUN_MONITOR` hook, fork commit `45d236e3`) before
 the workload. The relay now loads and attaches the eBPF programs instead of
 configuring audit, then writes the ready byte. Init starts the workload only
-after that, so nothing the workload does is unrecorded. Disk mode: watched
+after that, so nothing the workload does is unrecorded.
+
+Init fails closed (fork branch `feat/init-wait-relay`, commits `2570970f`
+and `00aebabc`; user decision D4, 2026-12-22). `KRUN_MONITOR` set means the
+`proc` layer is on; the env contract is unchanged:
+
+- `<ctl-fd>` is the relay's end of a unix socket pair. Init waits at most
+  **30 s** for the ready byte (the host's own deadline). If the relay exits
+  first or the byte does not come, init starts neither the exec agent nor
+  the workload and stops the VM (was: a warning after 10 s, then the
+  workload ran unmonitored until the host's deadline).
+- While the VM runs, the relay's end stops the VM at once: PID 1 polls the
+  control socket and a signalfd for SIGCHLD, kills every process and powers
+  off (was: the workload ran on until the host's 6 s heartbeat check). A
+  dying relay is unreapable for seconds (each of its ~120 eBPF link
+  detaches waits for an RCU grace period, and its files are released
+  last-opened first), so the relay shuts the socket down itself on every
+  exit path (`end_ctl`: `main`, a panic hook, handlers for every signal
+  whose default action ends the process, the test hooks; SIGKILL is
+  refused to guest processes by the sensor). Measured
+  (relay test hook `exit`, aarch64): about 30 ms from init's message to
+  the VM process's end.
+- At the workload's end init kills every other process, sends `E` on the
+  socket and waits at most 5 s for `D`: the relay drains its ring buffer,
+  sends a last heartbeat (its `lost` read after the drain) and answers.
+  Only then does init power off, so the workload's last actions are in the
+  log (review I3: with batched wake-ups up to 20 ms or 1 MiB of records
+  wait in the ring).
+- Every such stop reports exit code **122** (`MONITOR_STOP_EXIT` in init,
+  `runtime::MONITOR_STOP_EXIT` on the host). With the `proc` layer on, the
+  supervisor reads it as a monitoring failure (state `error`, exit 1): it
+  records `sensor.dead` when the relay had run, `coverage.missing` when it
+  never became ready, unless a cause is recorded already. A workload that
+  exits with 122 itself is reported the same way (a false alarm, never a
+  missed one). Disk mode: watched
 directory inodes are resolved after the root switch: `exec-agent boot` hands
 the new root to the relay and waits for its ack (§4.4).
 
@@ -356,8 +390,8 @@ relay run until its ready byte. Both sides fail closed (rulings R16, R17):
   the root without a deadline, however long boot's setup takes (overlay,
   users, shares, workspace clone); the connection closing before the root,
   or a failed handoff, is an Error frame and an exit. So is a ready byte
-  init no longer waits for (`EPIPE`: init gave up after 10 s, so the
-  workload may already run).
+  init no longer waits for (`EPIPE`: init gave up after its 30 s wait and
+  stopped the VM; with an older init the workload may already run).
 - *Boot:* when the relay is configured (`KRUN_MONITOR` on the kernel
   command line) the workload starts only after the relay's ack. A relay
   that does not listen yet is retried with backoff for up to 60 s; then,
@@ -368,14 +402,19 @@ relay run until its ready byte. Both sides fail closed (rulings R16, R17):
 Measured on macOS (aarch64, 6.12.76, 5 runs): exec to ready byte 0.72 s
 (host Ack 1 ms, BTF read and `KOFF` 25 ms, object load 37 ms, program
 loads and verification 0.59 s, attaches 0.06 s for 120 programs, watched
-dirs and start-up tags 2 ms), well inside init's 10 s wait. Detaching the
+dirs and start-up tags 2 ms), well inside init's 30 s wait. Detaching the
 programs when a relay exits takes about 20 s; the Error frame is sent
 before.
 
 The relay sets its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
 the firmware; `/dev/mem`, `/dev/port`, `/proc/kcore`, debugfs stay off.
-If the relay still dies, the links close and the host records
-`sensor.dead` as today.
+If the relay still dies, init stops the VM (§4.1) and the host records
+`sensor.dead`.
+
+Every relay fail path (`connect_overdue`, a `poll` error, a failed root
+handoff, the `error` test hook) first sends the records still in the ring,
+then the Error frame; a drain that cannot be sent still ends in the Error
+frame (its text says the records were not sent).
 
 ### 4.5 Firmware overlay
 
@@ -515,7 +554,8 @@ those layers off on Windows.
   path (the same parsers); `nanosb-win-vmm` gains the attach calls; the
   `cfg(unix)` gates on the taps become `cfg(any(unix, windows))`.
 - **Kernel sensor on Windows** needs the `KRUN_MONITOR` hook, which comes
-  with the fork switch, plus the eBPF firmware overlay in the Windows
+  with the fork switch (including the fail-closed init of §4.1, fork branch
+  `feat/init-wait-relay`), plus the eBPF firmware overlay in the Windows
   `libkrunfw` build (§4.5).
 - **Verification:** the network-tap and file-tap live checks, ported to the
   Windows test VM (normal user), must PASS, next to the sensor checks in §7.
@@ -554,7 +594,13 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    programs). A detach itself is then unreachable and not attempted.
 3. Docker run and build inside the guest still work (`toolchains-e2e`).
 4. Evasion suite, flood accounting (`sensor.lost` equals the kernel's lost
-   counter), 32-bit binaries.
+   counter), 32-bit binaries. Relay failures (`relay-failure-e2e`): every
+   test hook ends in state `error` with the cause recorded; a relay that
+   never becomes ready (`nohello`, `early`, and `initwait`, where the
+   frozen supervisor leaves only init's own 30 s deadline) means the
+   workload never runs; a relay that exits stops the VM within 1 s. The
+   end-of-workload drain (`drain-e2e`, 20 runs per rootfs mode): the last
+   write before `exit` is in the log.
 5. Overhead ≤ 5 % on the realistic workload and exec-throughput loss ≤ 3 %.
 6. Layer settings: one sandbox per layer turned off proves no events of that
    layer, no cost from it, and `monitor.config` shows it off; a layer

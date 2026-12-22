@@ -42,8 +42,18 @@ of these steps fails (an unresolved layout entry, a field of another size, a
 program that does not load or attach), the relay sends **one Error frame**
 naming the failure and exits **without** the ready byte: there are no
 Record or Heartbeat frames after an Error frame, and the connection closes.
-A ready byte that init no longer waits for (it gives up after 10 s) is an
-Error frame (`late start: init stopped waiting`) and an exit as well.
+A ready byte that init no longer waits for (it gives up after 30 s and stops
+the VM) is an Error frame (`late start: init stopped waiting`) and an exit as
+well. Every later fail path sends the records still in the ring before its
+Error frame.
+
+The ready fd is the relay's end of a unix socket pair with init (fork init,
+branch `feat/init-wait-relay`; a pipe from an older init is closed after the
+byte, as before). The relay keeps it open and shuts it down when it ends, on
+every exit path; init stops the VM (exit code 122) when it ends. At the
+workload's end init sends `E`; the relay sends every record left in the ring
+and a last heartbeat on the host stream, then answers `D`, and only then does
+init power off (no `D` within 5 s: exit code 122).
 
 In disk mode the relay also takes the image's root from `exec-agent boot`:
 boot connects first thing (the relay checks the peer then) and sends the
@@ -72,10 +82,11 @@ from it, and the sandbox is stopped (below).
 
 ## Host behaviour: the `proc` layer fails closed
 
-A layer that is on must run. Directory mode has no guest-side hold-back
-(init starts the workload after 10 s whether or not the relay is ready), so
-the host is the last line: with the `proc` layer on, the supervisor
-**stops the sandbox** when the sensor is not running. The collector records
+A layer that is on must run. The guest init holds the workload back until
+the relay is ready and stops the VM when the relay ends (exit code 122,
+`runtime::MONITOR_STOP_EXIT`); the host is the second line: with the `proc`
+layer on, the supervisor **stops the sandbox** when the sensor is not
+running. The collector records
 the cause in the activity log first; the supervisor then tears the VM down
 without a Docker drain, logs `ERROR Stopping sandbox '<name>': monitoring
 layer 'proc' is on but cannot run: <cause>; turn it off with
@@ -95,6 +106,7 @@ boot or after an in-place restart) is never reported as `running`.
 | A `frame` number other than the one due (a gap, a repeat): over a reliable stream only a misbehaving relay does that | `sensor.spoof` (`reason: "frame N where M was due"`) | at once |
 | Another connection on the relay port during a boot (the first dialler is accepted, so a second one means something else got there, first or now) | `sensor.spoof` (`reason: "another connection on the relay port"`, `connections: 1`; further ones summed at the end) | at once |
 | A heartbeat with `programs` 0 or lower than before | `sensor.dead` (`reason`) | at once |
+| The VM ended on its own with exit code **122**: the guest init stopped it (relay never ready, ended, or no `D` at the workload's end) | `sensor.dead` when the relay had run, else `coverage.missing` (`reason: "the guest init stopped the VM…"`), unless a cause is already recorded | at the VM's exit (init stops the VM about 30 ms after the relay's end) |
 
 **Real bounds.** The collector checks its deadlines every **250 ms** and the
 supervisor polls every 25 ms, so a deadline failure stops the VM at most
@@ -104,8 +116,8 @@ kernel-sensor relay for 6.2 s (limit 6 s)`, `… stream ended while the VM
 runs (5.1 s ago; grace 5 s)`). Frame-driven causes (Error frame, spoof) are
 seen within the 100 ms read timeout.
 
-**The VM's own exit wins.** A VM process that has exited (or is a zombie)
-explains the relay's end: the collector does not fail on the end of the
+**The VM's own exit wins**, unless its exit code is 122 (above). A VM
+process that has exited (or is a zombie) explains the relay's end: the collector does not fail on the end of the
 stream, silence or the boot deadline once the VM process is gone, and the
 supervisor checks for the VM's exit before it acts on a failure, so a
 workload that ends never turns into an `error` state.
