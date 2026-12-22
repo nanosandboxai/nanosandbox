@@ -281,6 +281,10 @@ jobs:
         working-directory: guest/crates/exec-agent
         run: cargo test --lib --bins
 
+      - name: Kernel-sensor record ABI (ksensor-common, own workspace)
+        working-directory: guest/crates/ksensor-common
+        run: cargo test && cargo clippy --all-targets -- -D warnings
+
       - name: Build release (aarch64-unknown-linux-musl)
         working-directory: guest/crates/exec-agent
         env:
