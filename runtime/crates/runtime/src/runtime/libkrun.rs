@@ -3424,10 +3424,14 @@ mod tests {
     }
 
     fn unique_nonce() -> u128 {
-        std::time::SystemTime::now()
+        // The clock alone repeats on macOS (microseconds) for tests run at once.
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u128;
+        let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
-            .unwrap_or(0)
+            .unwrap_or(0);
+        now * 1000 + seq
     }
 
     const PASSWD: &str =
