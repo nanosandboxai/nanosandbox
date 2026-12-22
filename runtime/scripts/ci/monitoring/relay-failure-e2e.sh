@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
-# The supervisor fails closed on a broken kernel-sensor relay (design
-# 2026-12-21 §4.3, rulings R16/R17, Task 7): test builds of the exec agent
-# make the relay fail on cue 10 s after its ready byte (NANOSB_RELAY_TEST,
-# compiled in only for these builds), while the workload keeps writing to
-# /tmp. Each sandbox must be stopped by the supervisor (state error, exit
-# code 1) with the cause recorded first, and its log chain intact:
+# The sandbox fails closed on a broken kernel-sensor relay (design
+# 2026-12-21 §4.3–4.4, rulings R16/R17, Task 7): test builds of the exec
+# agent make the relay fail on cue (NANOSB_RELAY_TEST, compiled in only for
+# these builds), 10 s after its ready byte or before it, while the workload
+# writes /agent/ran first and then keeps writing to /tmp. Each sandbox must
+# end in state error, exit code 1, with the cause recorded first and its log
+# chain intact:
 #   error        an Error frame          -> sensor.dead (relay error)
-#   exit         the relay exits         -> sensor.gap or sensor.dead
+#   exit         the relay exits         -> sensor.gap or sensor.dead; the
+#                guest init stops the VM within 1 s of the relay's end
+#                (measured: stream end -> VM exit in supervisor.log)
 #   hang         no more frames          -> sensor.gap (heartbeat)
 #   noheartbeat  records, no heartbeats  -> sensor.gap (heartbeat)
-#   nohello      dials the host too late -> coverage.missing (no relay)
+#   nohello      dials the host too late -> coverage.missing (no relay); the
+#                workload never runs (no /agent/ran)
+#   early        exits before ready      -> coverage.missing; the guest init
+#                stops the VM at once, the workload never runs
+# Then init's own 30 s ready deadline (fork init, KRUN_MONITOR): a nohello
+# sandbox whose supervisor is frozen (SIGSTOP) is still stopped by the guest
+# init about 30 s after the VM's start; once thawed, the supervisor reads
+# exit code 122 as a monitoring failure (coverage.missing).
 # Runs in the rootfs mode of NANOSB_OCI_ROOTFS.
 #
 # The test agents come from RELAY_TEST_AGENTS (a directory with
@@ -23,9 +33,13 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/lib-ksensor.sh"
 ROOT="$(cd "$HERE/../../../.." && pwd)"
 HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-MODES="error exit hang noheartbeat nohello"
+MODES="error exit hang noheartbeat nohello early"
 WORK="$(mktemp -d)"
-cleanup() { for m in $MODES; do "$BIN" rm -f "relayfail-$m-$$" >/dev/null 2>&1 || true; done; rm -rf "$WORK"; }
+cleanup() {
+  [ -n "${SUP:-}" ] && kill -CONT "$SUP" 2>/dev/null || true
+  for m in $MODES initwait; do "$BIN" rm -f "relayfail-$m-$$" >/dev/null 2>&1 || true; done
+  rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 AGENTS="${RELAY_TEST_AGENTS:-}"
@@ -44,7 +58,7 @@ for m in $MODES; do
   mkdir -p "$WORK/bin-$m"
   cp "$AGENTS/exec-agent.$m" "$WORK/bin-$m/exec-agent"
   NANOSB_GUEST_BIN_DIR="$WORK/bin-$m" "$BIN" run --name "relayfail-$m-$$" --exec --detach --memory 1024 --timeout 300 \
-    docker.io/library/alpine:latest /bin/sh -c 'while :; do echo x > /tmp/loop; sleep 0.3; done' > "$WORK/$m.run" 2>&1 || true
+    docker.io/library/alpine:latest /bin/sh -c 'echo ran > /agent/ran; while :; do echo x > /tmp/loop; sleep 0.3; done' > "$WORK/$m.run" 2>&1 || true
 done
 for m in $MODES; do
   st="$HOME_DIR/sandboxes/relayfail-$m-$$/state.json"
@@ -55,18 +69,64 @@ for m in $MODES; do
   sed 's/\x1b\[[0-9;]*m//g' "$HOME_DIR/sandboxes/relayfail-$m-$$/logs/supervisor.log" > "$WORK/$m.log" 2>/dev/null || true
   "$BIN" activity show "relayfail-$m-$$" --json > "$WORK/$m.jsonl" 2>/dev/null || : > "$WORK/$m.jsonl"
   if "$BIN" activity verify "relayfail-$m-$$" >/dev/null 2>&1; then echo ok > "$WORK/$m.verify"; else echo bad > "$WORK/$m.verify"; fi
+  if [ -e "$HOME_DIR/sandboxes/relayfail-$m-$$/agent/ran" ]; then echo yes > "$WORK/$m.ran"; else echo no > "$WORK/$m.ran"; fi
 done
 
+# Init's own ready deadline: freeze the supervisor so only the guest init can
+# act, and time the VM process's end (a zombie of the frozen supervisor).
+m=initwait
+mkdir -p "$WORK/bin-$m"
+cp "$AGENTS/exec-agent.nohello" "$WORK/bin-$m/exec-agent"
+NANOSB_GUEST_BIN_DIR="$WORK/bin-$m" "$BIN" run --name "relayfail-$m-$$" --exec --detach --memory 1024 --timeout 300 \
+  docker.io/library/alpine:latest /bin/sh -c 'echo ran > /agent/ran; sleep 280' > "$WORK/$m.run" 2>&1 &
+RUNNER=$!
+# The VM process (internal-boot-vm) and its parent, the supervisor; frozen
+# only once the VM runs (image pull and rootfs set-up are done by then).
+SUP=""; VM=""; deadline=$(( $(date +%s) + 180 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  read -r VM SUP < <(ps -axo pid=,ppid=,command= | awk -v n="relayfail-$m-$$" '
+    $3 ~ /nanosb$/ && $4 == "__supervise" && $5 == n { sup[$1] = 1 }
+    $4 == "internal-boot-vm" { vm[$1] = $2 }
+    END { for (p in vm) if (vm[p] in sup) print p, vm[p] }') || true
+  [ -n "$VM" ] && break
+  sleep 0.1
+done
+[ -n "$VM" ] || { echo "FAIL initwait: the VM process never appeared" >&2; exit 1; }
+kill -STOP "$SUP"
+T0=$(python3 -c 'import time; print(time.time())')
+VM_END=""
+for _ in $(seq 1 900); do
+  st="$(ps -o stat= -p "$VM" 2>/dev/null | tr -d ' ' || true)"
+  case "$st" in "" | Z*) VM_END=$(python3 -c 'import time; print(time.time())'); break ;; esac
+  sleep 0.1
+done
+kill -CONT "$SUP"; SUP=""
+wait "$RUNNER" 2>/dev/null || true
+st="$HOME_DIR/sandboxes/relayfail-$m-$$/state.json"
+for _ in $(seq 1 90); do grep -q '"state": *"\(error\|stopped\)"' "$st" 2>/dev/null && break; sleep 1; done
+cp "$st" "$WORK/$m.state" 2>/dev/null || echo '{}' > "$WORK/$m.state"
+sed 's/\x1b\[[0-9;]*m//g' "$HOME_DIR/sandboxes/relayfail-$m-$$/logs/supervisor.log" > "$WORK/$m.log" 2>/dev/null || true
+"$BIN" activity show "relayfail-$m-$$" --json > "$WORK/$m.jsonl" 2>/dev/null || : > "$WORK/$m.jsonl"
+if "$BIN" activity verify "relayfail-$m-$$" >/dev/null 2>&1; then echo ok > "$WORK/$m.verify"; else echo bad > "$WORK/$m.verify"; fi
+if [ -e "$HOME_DIR/sandboxes/relayfail-$m-$$/agent/ran" ]; then echo yes > "$WORK/$m.ran"; else echo no > "$WORK/$m.ran"; fi
+if [ -n "$VM_END" ]; then python3 -c "print(round($VM_END - $T0, 2))" > "$WORK/$m.vmend"; else echo none > "$WORK/$m.vmend"; fi
+
 python3 - "$WORK" "$MODES" "$(ks_mode)" <<'PY'
-import json, os, sys
+import datetime, json, os, re, sys
 work, modes, mode = sys.argv[1], sys.argv[2].split(), sys.argv[3]
 fail = []
 def need(c, what):
     print(("PASS " if c else "FAIL ") + what)
     if not c: fail.append(what)
 want = {"error": ("sensor.dead",), "exit": ("sensor.gap", "sensor.dead"), "hang": ("sensor.gap",),
-        "noheartbeat": ("sensor.gap",), "nohello": ("coverage.missing",)}
-for m in modes:
+        "noheartbeat": ("sensor.gap",), "nohello": ("coverage.missing",),
+        "early": ("coverage.missing",), "initwait": ("coverage.missing",)}
+never_ready = ("nohello", "early", "initwait")
+def at(log, text):
+    for line in log.splitlines():
+        if text in line:
+            return datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00"))
+for m in modes + ["initwait"]:
     st = json.load(open(os.path.join(work, f"{m}.state")))
     ev = [json.loads(l) for l in open(os.path.join(work, f"{m}.jsonl")) if l.strip()]
     log = open(os.path.join(work, f"{m}.log")).read()
@@ -76,9 +136,24 @@ for m in modes:
     need(bool(cause), f"{m}: the cause is recorded ({[(e['kind'], e.get('reason')) for e in cause][:2]})")
     need("monitoring layer 'proc' is on but cannot run" in log, f"{m}: the supervisor names the proc layer")
     need(open(os.path.join(work, f"{m}.verify")).read().strip() == "ok", f"{m}: log chain intact")
-    if m != "nohello":
+    ran = open(os.path.join(work, f"{m}.ran")).read().strip() == "yes"
+    if m in never_ready:
+        need(not ran, f"{m}: the workload never ran (no /agent/ran)")
+    else:
+        need(ran, f"{m}: the workload ran (/agent/ran)")
         loops = [e for e in ev if e["kind"] == "fs.local.write" and "/tmp/loop" in e.get("paths", [])]
         need(bool(loops), f"{m}: the workload's writes were recorded until the failure ({len(loops)})")
+    if m in ("exit", "early"):
+        need("stopped by the guest init" in log, f"{m}: the guest init stopped the VM (exit code 122)")
+    if m == "exit":
+        end, gone = at(log, "kernel-sensor relay stream ended"), at(log, "VM exited for sandbox")
+        lat = (gone - end).total_seconds() if end and gone else None
+        need(lat is not None and lat <= 1.0, f"exit: VM stopped {lat} s after the relay's stream ended (limit 1.0 s)")
+    if m == "initwait":
+        vmend = open(os.path.join(work, "initwait.vmend")).read().strip()
+        need(vmend != "none" and 25 <= float(vmend) <= 40,
+             f"initwait: with the supervisor frozen, the guest init stopped the VM {vmend} s after its start (30 s deadline)")
+        need("stopped by the guest init" in log, "initwait: the thawed supervisor reads exit code 122 as a monitoring failure")
 print(f"mode: {mode}")
 if fail:
     print(f"{len(fail)} FAILED:"); [print("  " + f) for f in fail]

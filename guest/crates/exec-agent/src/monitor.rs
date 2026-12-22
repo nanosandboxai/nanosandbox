@@ -113,8 +113,9 @@ unsafe impl Pod for Koff {}
 /// A relay failure on cue, for the live check `relay-failure-e2e.sh` only:
 /// compiled in when the build sets `NANOSB_RELAY_TEST` to `error` (an Error
 /// frame), `exit`, `hang` (no more frames), `noheartbeat` (records keep
-/// flowing, heartbeats stop) or `nohello` (dials the host 120 s late), each
-/// [`TEST_AFTER`] after the ready byte. `None` in every normal build.
+/// flowing, heartbeats stop), each [`TEST_AFTER`] after the ready byte, or
+/// before it: `nohello` (dials the host 120 s late) and `early` (exits
+/// without the ready byte). `None` in every normal build.
 const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
 const TEST_AFTER: Duration = Duration::from_secs(10);
 
@@ -182,6 +183,9 @@ fn run(args: &[String]) -> Result<(), String> {
         // Also the marker release builds are checked for (release.yml,
         // build-runtime-bundle.sh): this text is only in hook builds.
         eprintln!("exec-agent monitor: relay test hook '{mode}' compiled in (NANOSB_RELAY_TEST)");
+    }
+    if TEST_FAILURE == Some("early") {
+        return Err("relay test hook: exit before the ready byte".into());
     }
     if TEST_FAILURE == Some("nohello") {
         std::thread::sleep(Duration::from_secs(120));
