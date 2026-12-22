@@ -744,7 +744,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             let ended_run = started_at.clone();
             // A new run: its workload's end is waited for anew.
             workload_saved = None;
-            keep_alive = None;
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
@@ -758,6 +757,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = t.join();
             }
             drop(cut);
+            // Its own save is over and its VM gone: no more keep-alive.
+            keep_alive = None;
             record_work_of(&sandbox, &sandbox_dir, &ended_run, false);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.

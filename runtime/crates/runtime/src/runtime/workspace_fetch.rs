@@ -537,7 +537,11 @@ fn lfs_files_of(
             else {
                 continue;
             };
-            if size.parse::<u64>().is_ok_and(|n| n <= POINTER_MAX) {
+            // A pointer is over 100 bytes: its version line and the hash.
+            if size
+                .parse::<u64>()
+                .is_ok_and(|n| (100..=POINTER_MAX).contains(&n))
+            {
                 small.push((p, id.to_string()));
             }
         }
@@ -714,23 +718,9 @@ fn copy_checked(
 }
 
 /// The files in Git LFS the sandbox's branch changed (see
-/// [`Fetched::pointers`]); `Err` when that could not be found out. Only where
-/// Git LFS is in use: a `.gitattributes` of the branch gives files to it, or
-/// a file of it is a pointer (attributes from elsewhere, or after an untrack).
+/// [`Fetched::pointers`]); `Err` when that could not be found out (then the
+/// save is complete but for their contents, which count as left).
 fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, String> {
-    let attributes = finds(g(&[
-        "grep",
-        "-q",
-        "-F",
-        "filter=lfs",
-        dest,
-        "--",
-        ":(glob)**/.gitattributes",
-    ]))?;
-    let version = "version https://git-lfs.github.com/spec/v1";
-    if !attributes && !finds(g(&["grep", "-q", "-F", version, dest, "--"]))? {
-        return Ok(Vec::new());
-    }
     let range = format!("HEAD...{dest}");
     let changed = run_bytes_up_to(
         g(&["diff", "--name-only", "-z", "--no-renames", &range]),
@@ -745,26 +735,11 @@ fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, 
     if paths.len() > PATHS_MAX {
         return Err(format!("it changed more than {PATHS_MAX} files"));
     }
+    // Whatever the attributes say (they may come from elsewhere, or a file
+    // stay a pointer after an untrack): only what is small enough to be one
+    // is read.
     let git = || g(&[]);
     lfs_files_of(&git, dest, &paths)
-}
-
-/// Whether `git grep -q` found something: its exit status 0, and 1 for
-/// nothing; anything else is an error.
-fn finds(c: Command) -> Result<bool, String> {
-    let never = std::sync::atomic::AtomicBool::new(false);
-    let stop = STOP.with(|s| s.borrow().clone());
-    let flag = stop.as_deref().unwrap_or(&never);
-    let out =
-        limited::run_in(c, Vec::new(), LIMITS, None, flag).map_err(|e| format!("git grep: {e}"))?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(format!(
-            "git grep: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )),
-    }
 }
 
 /// The most changed files looked at for pointers.

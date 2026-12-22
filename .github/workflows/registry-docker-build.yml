@@ -383,7 +383,7 @@ jobs:
     needs: [setup-matrix, build-agent]
     # The images whose every architecture was built (the others are left out,
     # and the run fails with their build).
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build-agent.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -393,12 +393,18 @@ jobs:
         include: ${{ fromJSON(needs.setup-matrix.outputs.images) }}
       fail-fast: false
     steps:
-      - name: Download the digests
+      # By exact name: a pattern for `claude` would also take `claude-docker`'s.
+      - name: Download the amd64 digest
         uses: actions/download-artifact@v4
         with:
+          name: digests-agent-${{ matrix.name }}-amd64
           path: ${{ runner.temp }}/digests
-          pattern: digests-agent-${{ matrix.name }}-*
-          merge-multiple: true
+
+      - name: Download the arm64 digest
+        uses: actions/download-artifact@v4
+        with:
+          name: digests-agent-${{ matrix.name }}-arm64
+          path: ${{ runner.temp }}/digests
 
       - name: Every architecture was built
         working-directory: ${{ runner.temp }}/digests
