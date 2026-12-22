@@ -1528,3 +1528,43 @@ fn links_as_files_stay_links() {
         "elsewhere"
     );
 }
+
+/// The sandbox's own commits may hold links where the contents of a new clone
+/// are put, or be one: nothing is written where they point.
+#[test]
+fn a_new_clone_writes_through_no_link() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"content");
+    let outside = c._tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("there"), "theirs").unwrap();
+    let pointer = std::fs::read_to_string(c.clone.join("a.bin")).unwrap();
+    // A link whose target reads as a pointer, and links where files are made.
+    symlink(&pointer, c.clone.join("link.bin")).unwrap();
+    symlink(outside.join("new"), c.clone.join(".nanosb-lfs-content")).unwrap();
+    symlink(outside.join("there"), c.clone.join("there")).unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "links"]);
+    c.mount.teardown_with_notes().unwrap();
+    let mut next = ProjectMount::detect(&c.source).unwrap();
+    let resume = BranchStrategy::Resume("nanosb/safe0001".into());
+    let clones = c._tmp.path().join("clones2");
+    let clone = next.setup_in(&clones, "safe0002", &resume).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clone.join("a.bin")).unwrap(),
+        "content"
+    );
+    assert!(next.skipped_loose_items().is_empty());
+    let link = std::fs::read_link(clone.join("link.bin")).unwrap();
+    assert_eq!(link.to_string_lossy(), pointer);
+    let names: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(names, ["there"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("there")).unwrap(),
+        "theirs"
+    );
+}

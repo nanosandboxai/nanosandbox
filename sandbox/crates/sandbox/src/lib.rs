@@ -17,10 +17,8 @@
 //! says so.
 //!
 //! ```no_run
-//! fn main() {
-//!     sandbox::clone_worker::run_if_asked();
-//!     // Your program.
-//! }
+//! // First in `main`:
+//! sandbox::clone_worker::run_if_asked();
 //! ```
 
 #![allow(missing_docs)]

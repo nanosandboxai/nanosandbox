@@ -692,7 +692,12 @@ fn give_lfs_contents(
         let Some(path) = clone_git::path_of(&entry.path) else {
             continue;
         };
-        if entry.file_size as usize >= lfs::POINTER_MAX || !clone_git::is_lfs(cloned, &path) {
+        // A file, not a link, nor a repository.
+        let file = matches!(entry.mode, 0o100_644 | 0o100_755);
+        if !file
+            || entry.file_size as usize >= lfs::POINTER_MAX
+            || !clone_git::is_lfs(cloned, &path)
+        {
             continue;
         }
         let Ok(blob) = cloned.find_blob(entry.id) else {
@@ -710,55 +715,68 @@ fn give_lfs_contents(
         return Ok(Vec::new());
     }
     files.sort_by(|a, b| (a.0, a.1, &a.3).cmp(&(b.0, b.1, &b.3)));
-    let root = cloned
-        .workdir()
-        .ok_or("the clone has no working folder")?
-        .to_path_buf();
+    let root = cloned.workdir().ok_or("the clone has no working folder")?;
+    let root = nanosb_platform::beneath::Dir::open(root)
+        .map_err(|e| format!("the clone could not be opened: {e}"))?;
     let mut left = may_copy;
     let mut skipped = Vec::new();
     for (_, size, pointer, path, entry) in files {
         let from = store.place(&pointer);
+        // A name nothing in the clone has: its files are the sandbox's work.
+        let tmp = format!(".nanosb-lfs-{}", uuid::Uuid::new_v4().simple());
         // `false`: no space is left for it.
-        let mut put = |to: &Path| -> std::io::Result<bool> {
-            let at = to.parent().zip(to.file_name());
-            let (dir, name) = at.ok_or(std::io::ErrorKind::InvalidInput)?;
-            std::fs::create_dir_all(dir)?;
-            if share && nanosb_platform::beneath::Dir::open(dir)?.share_in(&from, name)? {
+        let mut put = |dir: &nanosb_platform::beneath::Dir| -> std::io::Result<bool> {
+            if share && dir.share_in(&from, &tmp)? {
                 return Ok(true);
             }
             let Some(rest) = left.checked_sub(size) else {
                 return Ok(false);
             };
             left = rest;
-            std::fs::copy(&from, to).map(|_| true)
+            dir.copy_in(&from, &tmp).map(|()| true)
         };
         let mut give = || -> std::io::Result<bool> {
-            let file = root.join(&path);
-            let tmp = file.with_file_name(".nanosb-lfs-content");
-            if !put(&tmp)? {
+            // By handle: a link in the clone leads nowhere.
+            let (dir, name) = root.parent(&path)?;
+            let mode = dir.file(name)?.metadata()?.permissions();
+            if !put(&dir)? {
                 return Ok(false);
             }
-            std::fs::set_permissions(&tmp, std::fs::metadata(&file)?.permissions())?;
-            // Older than git's list, or git would look into it.
-            let time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-            let new = std::fs::OpenOptions::new().write(true).open(&tmp)?;
-            new.set_modified(time)?;
-            drop(new);
-            std::fs::rename(&tmp, &file)?;
-            let seen = std::fs::metadata(&file)?;
+            let done = (|| {
+                let new = dir.file(&tmp)?;
+                new.set_permissions(mode)?;
+                // Older than git's list, or git would look into it.
+                let time = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+                new.set_modified(time)?;
+                dir.rename(&tmp, name)
+            })();
+            if done.is_err() {
+                let _ = dir.remove(&tmp);
+            }
+            done?;
+            let seen = dir.file(name)?.metadata()?;
             clone_git::add(&mut index, &entry.path, entry.mode, entry.id, Some(&seen))
                 .map_err(std::io::Error::other)?;
             // For its `git-lfs`; without space the file itself will do.
-            let place = cloned.path().join("lfs").join(pointer.folder());
-            if put(&place.join(&pointer.oid))? {
-                let place = place.join(&pointer.oid);
-                let mut mode = std::fs::metadata(&place)?.permissions();
+            let mut at = root.dir(".git")?.make_dir("lfs")?;
+            for part in pointer.folder().iter() {
+                at = at.make_dir(part)?;
+            }
+            if at.kind(&pointer.oid).is_err() && put(&at)? {
+                let new = at.file(&tmp)?;
+                let mut mode = new.metadata()?.permissions();
                 #[cfg(unix)]
                 std::os::unix::fs::PermissionsExt::set_mode(&mut mode, 0o644);
                 #[cfg(not(unix))]
                 #[allow(clippy::permissions_set_readonly_false)]
                 mode.set_readonly(false);
-                std::fs::set_permissions(place, mode)?;
+                let done = new
+                    .set_permissions(mode)
+                    .and_then(|()| at.rename(&tmp, &pointer.oid));
+                if done.is_err() {
+                    let _ = at.remove(&tmp);
+                }
+                done?;
             }
             Ok(true)
         };
@@ -768,14 +786,10 @@ fn give_lfs_contents(
                 path,
                 reason: LooseSkipReason::LfsContent,
             }),
-            Err(e) => {
-                let _ =
-                    std::fs::remove_file(root.join(&path).with_file_name(".nanosb-lfs-content"));
-                skipped.push(SkippedLooseItem {
-                    path,
-                    reason: LooseSkipReason::CopyFailed(e.to_string()),
-                });
-            }
+            Err(e) => skipped.push(SkippedLooseItem {
+                path,
+                reason: LooseSkipReason::CopyFailed(e.to_string()),
+            }),
         }
     }
     index.write().map_err(failed)?;
