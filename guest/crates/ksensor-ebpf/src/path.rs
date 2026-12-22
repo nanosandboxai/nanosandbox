@@ -98,7 +98,10 @@ pub extern "C" fn ks_path_finish(dst: *mut PathField, n: u64, pos: u64, cut: u64
     }
     let n = (n as usize) & (DEPTH * 2 - 1);
     let mut pos = (pos as usize) & (PATH_LEN - 1);
-    let mut cut = cut != 0;
+    // `cut` says the walk was already cut (it only sets the result's bit);
+    // `stop` is set when the text itself does not fit.
+    let cut = cut != 0;
+    let mut stop = false;
     let Some(s) = SCRATCH.get_ptr_mut(0) else {
         return NONE;
     };
@@ -106,11 +109,11 @@ pub extern "C" fn ks_path_finish(dst: *mut PathField, n: u64, pos: u64, cut: u64
     let s = unsafe { &mut *s };
     let mut i = 0;
     while i < DEPTH {
-        if i >= n || cut {
+        if i >= n || stop {
             break;
         }
         if pos >= PATH_LEN - 1 {
-            cut = true;
+            stop = true;
             break;
         }
         let d = s.dentries[(n - 1 - i) & (DEPTH - 1)];
@@ -122,7 +125,7 @@ pub extern "C" fn ks_path_finish(dst: *mut PathField, n: u64, pos: u64, cut: u64
         let mut take = len as usize;
         if take > room {
             take = room;
-            cut = true;
+            stop = true;
         }
         let take = take & (PATH_LEN - 1);
         if take > 0 {
@@ -146,7 +149,7 @@ pub extern "C" fn ks_path_finish(dst: *mut PathField, n: u64, pos: u64, cut: u64
             bpf_probe_read_kernel(dst as *mut _, len as u32, s.buf.as_ptr() as *const _);
         }
     }
-    len as u64 | if cut { TRUNC_BIT } else { 0 }
+    len as u64 | if cut || stop { TRUNC_BIT } else { 0 }
 }
 
 /// Global function: walk from `dentry` on `vfsmnt` up to the task's root,
@@ -218,63 +221,124 @@ pub extern "C" fn ks_full_walk(dentry: u64, vfsmnt: u64) -> u64 {
     v
 }
 
-/// Global function: the index of the nearest watched directory at or above
-/// `dentry` (collecting the dentries below it), or `NONE`.
+/// Most steps of a watched walk (components plus mount crossings) before
+/// it gives up and the caller records the call anyway (ruling R8: over-
+/// record, never under-record).
+const WALK_MAX: usize = 48;
+/// Result bit of [`ks_watched_walk`]: the walk could not decide (too deep,
+/// or an inode-only hook reached the root of a filesystem other than the
+/// task's root); the caller records with `TRUNC_PATH`.
+const UNDECIDED: u64 = 1 << 32;
+/// Result bit: more components than `DEPTH` were passed (path cut).
+const CUT: u64 = 1 << 16;
+
+/// Global function: walk up from `dentry` (on `vfsmnt`, 0 when the hook has
+/// no mount), crossing mount points, to the nearest watched directory.
+/// Returns its index (bits 0..8), the component count (8..16), `CUT`, or
+/// `NONE` (the task's root was reached: not watched), or `UNDECIDED`.
 #[inline(never)]
 #[unsafe(no_mangle)]
-pub extern "C" fn ks_watched_walk(dentry: u64) -> u64 {
+pub extern "C" fn ks_watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
     let Some(s) = SCRATCH.get_ptr_mut(0) else {
         return NONE;
     };
     // SAFETY: per-CPU scratch.
     let s = unsafe { &mut *s };
-    let mut d = dentry;
-    let mut n = 0u64;
-    while n < DEPTH as u64 {
+    let fs: u64 = field(current_task(), kern::TASK_FS);
+    let root = if fs == 0 { 0 } else { fs + off(kern::FS_ROOT) };
+    let root_dentry: u64 = field(root, kern::PATH_DENTRY);
+    let root_mnt: u64 = field(root, kern::PATH_MNT);
+    let mnt_off = off(kern::MOUNT_MNT);
+    // The count lives in map memory (see `ks_full_walk`).
+    let n_ptr = core::ptr::addr_of_mut!(s.walk_n);
+    // SAFETY: a field of the per-CPU scratch.
+    unsafe { core::ptr::write_volatile(n_ptr, 0) };
+    let (mut d, mut m) = (dentry, vfsmnt);
+    let mut step = 0;
+    while step < WALK_MAX {
+        step += 1;
         if d == 0 {
-            return NONE;
+            break;
         }
+        // SAFETY: as above.
+        let n = unsafe { core::ptr::read_volatile(n_ptr) };
         let key = watch_key(d);
         if key[0] != 0 {
             // SAFETY: plain value read.
             if let Some(idx) = unsafe { WATCHED.get(&key) } {
-                // index in bits 0..8, component count in 8..16
-                return (*idx as u64 & 0xff) | (n << 8);
+                return (*idx as u64 & 0xff) | (n & 0xff) << 8 | (n >> 8 & 1) * CUT;
             }
         }
-        s.dentries[(n as usize) & (DEPTH - 1)] = d;
-        n += 1;
+        if d == root_dentry && (m == 0 || m == root_mnt) {
+            return NONE;
+        }
+        if m != 0 {
+            let mroot: u64 = field(m, kern::VFSMOUNT_ROOT);
+            if d == mroot {
+                let mount = m.wrapping_sub(mnt_off);
+                let parent: u64 = field(mount, kern::MOUNT_PARENT);
+                if parent == mount {
+                    // The global root, above the task's root: not watched.
+                    return NONE;
+                }
+                d = field(mount, kern::MOUNT_MOUNTPOINT);
+                m = parent.wrapping_add(mnt_off);
+                continue;
+            }
+        }
         let parent: u64 = field(d, kern::DENTRY_PARENT);
         if parent == d {
-            return NONE;
+            // Root of a filesystem that is not the task's root, and no
+            // mount to cross (inode-only hook): cannot decide.
+            break;
+        }
+        if n < DEPTH as u64 {
+            s.dentries[(n as usize) & (DEPTH - 1)] = d;
+            // SAFETY: as above.
+            unsafe { core::ptr::write_volatile(n_ptr, n + 1) };
+        } else {
+            // SAFETY: as above.
+            unsafe { core::ptr::write_volatile(n_ptr, DEPTH as u64 | 1 << 8) };
         }
         d = parent;
     }
-    NONE
+    // SAFETY: as above.
+    let n = unsafe { core::ptr::read_volatile(n_ptr) };
+    UNDECIDED | 0xff | (n & 0xff) << 8 | CUT
 }
 
-/// Global function: the watched-relative path of `dentry` into `dst`, or
-/// `NONE` when no watched directory is above it.
+/// Global function: the path of `dentry` (on `vfsmnt`, 0 if unknown) into
+/// `dst` when it is under a watched directory (prefix + components), or the
+/// components it collected with the cut bit when the walk could not decide;
+/// `NONE` when it is not under a watched directory.
 #[inline(never)]
 #[unsafe(no_mangle)]
-pub extern "C" fn ks_watched_path(dentry: u64, dst: *mut PathField) -> u64 {
+pub extern "C" fn ks_watched_path(dentry: u64, vfsmnt: u64, dst: *mut PathField) -> u64 {
     if dst.is_null() {
         return NONE;
     }
-    let w = ks_watched_walk(dentry);
+    let w = ks_watched_walk(dentry, vfsmnt);
     if w == NONE {
         return NONE;
+    }
+    let n = ((w >> 8) & 0xff) as u64;
+    let cut = (w & CUT != 0) as u64;
+    let Some(s) = SCRATCH.get_ptr_mut(0) else {
+        return NONE;
+    };
+    // SAFETY: per-CPU scratch.
+    let s = unsafe { &mut *s };
+    if w & UNDECIDED != 0 {
+        if n == 0 {
+            s.buf[0] = b'/';
+            return ks_path_finish(dst, 0, 1, 1);
+        }
+        return ks_path_finish(dst, n, 0, 1);
     }
     let idx = (w & 0xff) as usize;
     if idx >= WATCHED_DIRS.len() {
         return NONE;
     }
-    let n = ((w >> 8) & 0xff) as usize;
-    let Some(s) = SCRATCH.get_ptr_mut(0) else {
-        return NONE;
-    };
-    // SAFETY: per-CPU scratch.
-    let s = unsafe { &mut *s };
     let pre = &PREFIX[idx & (PREFIXES - 1)];
     s.buf[..PREFIX_LEN].copy_from_slice(pre);
     let mut plen = 0;
@@ -284,7 +348,7 @@ pub extern "C" fn ks_watched_path(dentry: u64, dst: *mut PathField) -> u64 {
         }
         plen += 1;
     }
-    ks_path_finish(dst, n as u64, plen as u64, 0)
+    ks_path_finish(dst, n, plen as u64, cut)
 }
 
 /// Absolute path (relative to the current task's root) of `dentry` on the
@@ -316,16 +380,34 @@ pub fn full_path(dentry: u64, vfsmnt: u64, dst: *mut [u8; PATH_LEN]) -> Built {
     unpack(v)
 }
 
-/// Whether `dentry` is a watched directory or below one (within `DEPTH`).
-#[inline(always)]
-pub fn is_watched(dentry: u64) -> bool {
-    ks_watched_walk(dentry) != NONE
+/// What a watched walk decided.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Watch {
+    Yes,
+    No,
+    /// Could not decide: record anyway, path cut (ruling R8).
+    Unknown,
 }
 
-/// Path of `dentry` if it is in (or is) a watched directory, into `dst`.
+/// Whether `dentry` (on `vfsmnt`, 0 if unknown) is under a watched
+/// directory.
 #[inline(always)]
-pub fn watched_path(dentry: u64, dst: *mut [u8; PATH_LEN]) -> Option<Built> {
-    let v = ks_watched_path(dentry, dst as *mut PathField);
+pub fn watched(dentry: u64, vfsmnt: u64) -> Watch {
+    let w = ks_watched_walk(dentry, vfsmnt);
+    if w == NONE {
+        Watch::No
+    } else if w & UNDECIDED != 0 {
+        Watch::Unknown
+    } else {
+        Watch::Yes
+    }
+}
+
+/// Path of `dentry` if it is (or may be) under a watched directory, into
+/// `dst` (`truncated` when cut or undecided).
+#[inline(always)]
+pub fn watched_path(dentry: u64, vfsmnt: u64, dst: *mut [u8; PATH_LEN]) -> Option<Built> {
+    let v = ks_watched_path(dentry, vfsmnt, dst as *mut PathField);
     (v != NONE).then(|| unpack(v))
 }
 

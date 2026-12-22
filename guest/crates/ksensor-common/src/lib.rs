@@ -202,6 +202,39 @@ pub mod op {
     pub const INIT_MODULE: u16 = 51;
     pub const FINIT_MODULE: u16 = 52;
     pub const DELETE_MODULE: u16 = 53;
+    // Denial-only tamper ops (design §4.4): not recorded per call, only
+    // when the sensor refuses an action against the relay or its files.
+    /// `prlimit64` on the relay.
+    pub const PRLIMIT64: u16 = 54;
+    /// `sched_setscheduler` / `sched_setparam` / `sched_setattr` /
+    /// `sched_setaffinity` on the relay (`arg` = the syscall number).
+    pub const SCHED_SETSCHEDULER: u16 = 55;
+    /// `setpriority` on the relay.
+    pub const SETPRIORITY: u16 = 56;
+    /// `ioprio_set` on the relay.
+    pub const IOPRIO_SET: u16 = 57;
+    /// A `SIGIO`/`SIGURG` owner signal (`fcntl(F_SETOWN/F_SETSIG)`) to the
+    /// relay (`arg` = the signal).
+    pub const FCNTL: u16 = 58;
+    /// A write, create or remove in the BPF filesystem or in
+    /// `/proc/<relay>/` (`arg` = the file op of the call, 0 if none).
+    pub const PROTECTED_WRITE: u16 = 59;
+
+    /// Ops that never stand for a recorded syscall: no syscall table entry
+    /// and no `sys_exit_*` program.
+    pub const DENIAL_ONLY: &[u16] = &[
+        PRLIMIT64,
+        SCHED_SETSCHEDULER,
+        SETPRIORITY,
+        IOPRIO_SET,
+        FCNTL,
+        PROTECTED_WRITE,
+    ];
+
+    /// Whether `o` is a recorded syscall (not a denial-only op).
+    pub fn is_syscall(o: u16) -> bool {
+        name(o).is_some() && !DENIAL_ONLY.contains(&o)
+    }
 
     pub const MEMFD_CREATE: u16 = 60;
     pub const CHROOT: u16 = 61;
@@ -281,6 +314,12 @@ pub mod op {
         (INIT_MODULE, "init_module"),
         (FINIT_MODULE, "finit_module"),
         (DELETE_MODULE, "delete_module"),
+        (PRLIMIT64, "prlimit64"),
+        (SCHED_SETSCHEDULER, "sched_setscheduler"),
+        (SETPRIORITY, "setpriority"),
+        (IOPRIO_SET, "ioprio_set"),
+        (FCNTL, "fcntl"),
+        (PROTECTED_WRITE, "protected_write"),
         (MEMFD_CREATE, "memfd_create"),
         (CHROOT, "chroot"),
         (PIVOT_ROOT, "pivot_root"),
@@ -349,7 +388,7 @@ pub fn op_allowed(k: u16, o: u16) -> bool {
         kind::ACCEPT => matches!(o, ACCEPT | ACCEPT4),
         kind::PRIV => (SETUID..=CAPSET).contains(&o),
         kind::NS => (UNSHARE..=CLONE3).contains(&o),
-        kind::TAMPER => (PTRACE..=DELETE_MODULE).contains(&o),
+        kind::TAMPER => (PTRACE..=PROTECTED_WRITE).contains(&o),
         kind::MEMFD => o == MEMFD_CREATE,
         kind::CHROOT => matches!(o, CHROOT | PIVOT_ROOT),
         kind::REBOOT => o == REBOOT,
@@ -369,7 +408,7 @@ pub const fn kind_of(o: u16) -> u16 {
         ACCEPT | ACCEPT4 => kind::ACCEPT,
         SETUID..=CAPSET => kind::PRIV,
         UNSHARE..=CLONE3 => kind::NS,
-        PTRACE..=DELETE_MODULE => kind::TAMPER,
+        PTRACE..=PROTECTED_WRITE => kind::TAMPER,
         MEMFD_CREATE => kind::MEMFD,
         CHROOT | PIVOT_ROOT => kind::CHROOT,
         REBOOT => kind::REBOOT,
@@ -440,6 +479,7 @@ pub mod bpf {
         pub const RAW_TRACEPOINT_WRITABLE: u32 = 24;
         pub const CGROUP_SOCKOPT: u32 = 25;
         pub const TRACING: u32 = 26;
+        pub const STRUCT_OPS: u32 = 27;
         pub const EXT: u32 = 28;
         pub const LSM: u32 = 29;
     }
@@ -455,7 +495,8 @@ pub mod bpf {
     /// Program types nobody but the relay may load: everything that could
     /// observe or override the kernel (and so blind or replace the sensor):
     /// kprobe, tracepoint, perf-event, raw tracepoint, tracing
-    /// (`fentry`/`fexit`/`tp_btf`/iterators), `EXT` (freplace) and LSM.
+    /// (`fentry`/`fexit`/`tp_btf`/iterators), `EXT` (freplace), LSM, and
+    /// `STRUCT_OPS` (sched_ext could starve the relay; runc does not use it).
     pub const fn prog_type_denied(prog_type: u32) -> bool {
         matches!(
             prog_type,
@@ -467,6 +508,7 @@ pub mod bpf {
                 | prog::TRACING
                 | prog::EXT
                 | prog::LSM
+                | prog::STRUCT_OPS
         )
     }
 
@@ -821,6 +863,18 @@ mod tests {
     }
 
     #[test]
+    fn denial_only_ops_are_tamper_ops_without_a_syscall_program() {
+        for o in op::DENIAL_ONLY {
+            assert_eq!(kind_of(*o), kind::TAMPER, "{o}");
+            assert!(op::name(*o).is_some());
+            assert!(!op::is_syscall(*o));
+        }
+        assert!(op::is_syscall(op::OPENAT));
+        assert!(op::DENIAL_ONLY.contains(&op::PROTECTED_WRITE));
+        assert!(op::DENIAL_ONLY.contains(&op::PRLIMIT64));
+    }
+
+    #[test]
     fn kind_of_is_the_one_kind_op_allowed_accepts() {
         for (o, name) in op::NAMES {
             let k = kind_of(*o);
@@ -892,30 +946,29 @@ mod tests {
 
     #[test]
     fn detach_or_get_fd_of_sensor_object_denied() {
-        use bpf::cmd;
-        for c in [
-            cmd::PROG_GET_FD_BY_ID,
-            cmd::MAP_GET_FD_BY_ID,
-            cmd::LINK_GET_FD_BY_ID,
-            cmd::LINK_DETACH,
-            cmd::LINK_UPDATE,
-            cmd::PROG_DETACH,
-            cmd::MAP_LOOKUP_ELEM,
-            cmd::MAP_UPDATE_ELEM,
-            cmd::MAP_DELETE_ELEM,
-            cmd::MAP_GET_NEXT_KEY,
-            cmd::MAP_FREEZE,
-            cmd::MAP_LOOKUP_BATCH,
-            cmd::MAP_UPDATE_BATCH,
-            cmd::MAP_DELETE_BATCH,
-            cmd::MAP_LOOKUP_AND_DELETE_ELEM,
-            cmd::OBJ_GET_INFO_BY_FD,
+        use bpf::{cmd, id_kind_of, sensor_id};
+        // What `lsm/bpf` enforces: a `*_GET_FD_BY_ID` naming a sensor
+        // object (the only way to get a handle on one; detach, link update
+        // and map access all need that handle) is refused.
+        for (c, k) in [
+            (cmd::PROG_GET_FD_BY_ID, sensor_id::PROG),
+            (cmd::MAP_GET_FD_BY_ID, sensor_id::MAP),
+            (cmd::LINK_GET_FD_BY_ID, sensor_id::LINK),
         ] {
+            assert_eq!(id_kind_of(c), k, "cmd {c}");
             assert!(!bpf_cmd_allowed(c, 0, true, false), "cmd {c}");
+            assert!(bpf_cmd_allowed(c, 0, false, false), "cmd {c}, other object");
         }
-        // The same commands on someone else's objects are fine.
-        assert!(bpf_cmd_allowed(cmd::PROG_GET_FD_BY_ID, 0, false, false));
-        assert!(bpf_cmd_allowed(cmd::LINK_DETACH, 0, false, false));
+        // No other command names an object by id: the program never sets
+        // `target_is_sensor` for them.
+        for c in (0..=40).filter(|c| {
+            !matches!(
+                *c,
+                cmd::PROG_GET_FD_BY_ID | cmd::MAP_GET_FD_BY_ID | cmd::LINK_GET_FD_BY_ID
+            )
+        }) {
+            assert_eq!(id_kind_of(c), 0, "cmd {c}");
+        }
     }
 
     #[test]

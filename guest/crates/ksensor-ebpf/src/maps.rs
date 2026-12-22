@@ -20,6 +20,12 @@ pub static LOST: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 pub static RELAY_TGID: Array<u32> = Array::with_max_entries(1, 0);
 
+/// The relay's credentials (`struct cred *`, entry 0), noted by `lsm/bpf`
+/// whenever the relay calls `bpf()`: `task_prlimit` names its target only
+/// by credentials.
+#[map]
+pub static RELAY_CRED: Array<u64> = Array::with_max_entries(1, 0);
+
 /// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`.
 /// Key: `ksensor_common::decide::watch_key(kernel dev, inode)` (inode
 /// numbers alone repeat across filesystems).
@@ -59,6 +65,10 @@ pub struct Scratch {
     pub walk_n: u64,
     /// Decimal digits of the relay's tgid.
     pub digits: [u8; 16],
+    /// A directory path (`files::ks_dir_of_dfd`).
+    pub base: crate::path::PathField,
+    /// A directory and a name joined (`files::ks_name_record`).
+    pub join: [u8; ksensor_common::decide::NAME_BUF],
     /// All zero: copied over an `Exec` ring-buffer reservation.
     pub zero_exec: [u64; core::mem::size_of::<ksensor_common::Exec>() / 8],
 }

@@ -17,6 +17,69 @@ pub const WATCHED_DIRS: [&str; 6] = [
     "/usr/local/bin",
 ];
 
+/// Size of the buffer a failed call's name is joined into (dir + "/" +
+/// name), and that [`mentions_watched`] scans.
+pub const NAME_BUF: usize = 512;
+
+/// Each watched dir as (first 8 bytes, mask, next 8 bytes, mask, length),
+/// little-endian, for the word compares of [`mentions_watched`].
+const PATTERNS: [[u64; 5]; WATCHED_DIRS.len()] = {
+    let mut out = [[0u64; 5]; WATCHED_DIRS.len()];
+    let mut i = 0;
+    while i < WATCHED_DIRS.len() {
+        let b = WATCHED_DIRS[i].as_bytes();
+        assert!(b.len() <= 16);
+        let mut j = 0;
+        while j < b.len() {
+            let (w, m) = if j < 8 { (0, 1) } else { (2, 3) };
+            out[i][w] |= (b[j] as u64) << (8 * (j % 8));
+            out[i][m] |= 0xff << (8 * (j % 8));
+            j += 1;
+        }
+        out[i][4] = b.len() as u64;
+        i += 1;
+    }
+    out
+};
+
+/// Whether the first `len` bytes of `buf` contain any watched directory
+/// (`/etc`, `/tmp`, ...) anywhere. Used for calls that fail before any LSM
+/// hook, where only the name the caller passed is known: a substring match
+/// over-records (`/x/etc/y`, `/var/run`) but never misses `//etc`,
+/// `/./etc` or `a/../../etc` (ruling R8). A name that reaches a watched
+/// directory only through a symlink is not matched.
+///
+/// Branch-free (masks behind `black_box`), so the verifier walks the scan
+/// once.
+pub fn mentions_watched(buf: &[u8; NAME_BUF], len: usize) -> bool {
+    let len = if len > NAME_BUF { NAME_BUF } else { len } as u64;
+    let mask = NAME_BUF as u64 - 1;
+    let mut found = 0u64;
+    let mut i = 0u64;
+    while i < NAME_BUF as u64 {
+        let (mut w0, mut w1) = (0u64, 0u64);
+        let mut k = 0u64;
+        while k < 8 {
+            w0 |= (buf[((i + k) & mask) as usize] as u64) << (8 * k);
+            w1 |= (buf[((i + 8 + k) & mask) as usize] as u64) << (8 * k);
+            k += 1;
+        }
+        let mut p = 0;
+        while p < PATTERNS.len() {
+            let [p0, m0, p1, m1, plen] = PATTERNS[p];
+            let miss = bb(((w0 ^ p0) & m0) | ((w1 ^ p1) & m1));
+            // Shift results go through `black_box` too: a bare sign shift
+            // becomes a compare and a branch again.
+            let hit = 1 ^ bb((miss | miss.wrapping_neg()) >> 63);
+            let fits = bb(bb((i + plen).wrapping_sub(len + 1)) >> 63); // i + plen <= len
+            found |= hit & fits;
+            p += 1;
+        }
+        i += 1;
+    }
+    found != 0
+}
+
 /// The kernel's device number (`MKDEV(major, minor)`, `sb->s_dev`) of a
 /// user-space `st_dev` (`new_encode_dev` / glibc `makedev`).
 pub const fn kernel_dev(st_dev: u64) -> u32 {
@@ -262,6 +325,49 @@ mod tests {
             watch_key(kernel_dev(0x802), 2)
         );
         assert_eq!(watch_key(5, 9), [9, 5]);
+    }
+
+    fn mentions(p: &str) -> bool {
+        let mut b = [0u8; NAME_BUF];
+        b[..p.len()].copy_from_slice(p.as_bytes());
+        mentions_watched(&b, p.len())
+    }
+
+    #[test]
+    fn failed_call_names_are_matched_by_watched_dir_substrings() {
+        for yes in [
+            "/etc/passwd",
+            "//etc/passwd",
+            "/./etc/x",
+            "/home/u/../../etc/shadow",
+            "/tmp",
+            "/tmp/a/b",
+            "/dev/shm/x",
+            "/run/x",
+            "/root/.ssh/authorized_keys",
+            "/usr/local/bin/tool",
+        ] {
+            assert!(mentions(yes), "{yes}");
+        }
+        for no in [
+            "/home/u/x",
+            "/usr/local/sbin/x",
+            "/et",
+            "relative/name",
+            "",
+            "/dev/sh",
+        ] {
+            assert!(!mentions(no), "{no}");
+        }
+        // Only the first `len` bytes count.
+        let mut b = [0u8; NAME_BUF];
+        b[..11].copy_from_slice(b"/home/x/etc");
+        assert!(!mentions_watched(&b, 4));
+        assert!(mentions_watched(&b, 11));
+        // A match at the very end of a full buffer.
+        let mut b = [b'a'; NAME_BUF];
+        b[NAME_BUF - 4..].copy_from_slice(b"/etc");
+        assert!(mentions_watched(&b, NAME_BUF));
     }
 
     #[test]

@@ -1,10 +1,15 @@
 //! The sensor's programs and where the relay attaches them (design §4.2).
 //! The names are the function names in `guest/crates/ksensor-ebpf`.
 //!
-//! The relay loads every program, after writing `KOFF` (see [`crate::kern`])
-//! and the relay's tgid into `RELAY_TGID` (before `lsm/bpf` is attached;
-//! otherwise the tamper rules refuse the relay's own later loads), then
-//! attaches each; any failure fails the start.
+//! The relay loads every program, after writing `KOFF` (see [`crate::kern`];
+//! the load must be refused if any entry is unresolved) and the relay's tgid
+//! into `RELAY_TGID` (before `lsm/bpf` is attached; otherwise the tamper
+//! rules refuse the relay's own later loads). It attaches the `sys_exit_*`
+//! programs first, then [`HOOKS`] (so no hook starts a record whose exit is
+//! not watched yet). Any failure fails the start. The only program it may
+//! skip is a `sys_exit_*` whose syscall the guest arch does not have
+//! ([`crate::sysno::nr_of`] is `None`, the legacy x86_64-only ones on
+//! aarch64); any other missing attach point is an error.
 
 use crate::op;
 
@@ -17,6 +22,8 @@ pub enum Attach {
     TpBtf(&'static str),
     /// `fentry/<kernel function>`.
     FEntry(&'static str),
+    /// `fexit/<kernel function>` (not a syscall wrapper).
+    FExit(&'static str),
 }
 
 /// LSM, tracepoint and fentry programs: (program name, attach point).
@@ -58,9 +65,27 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("file_truncate", Attach::Lsm("file_truncate")),
     ("path_chroot", Attach::Lsm("path_chroot")),
     ("sb_pivotroot", Attach::Lsm("sb_pivotroot")),
+    ("file_send_sigiotask", Attach::Lsm("file_send_sigiotask")),
+    ("task_prlimit", Attach::Lsm("task_prlimit")),
+    ("task_setscheduler", Attach::Lsm("task_setscheduler")),
+    ("task_setnice", Attach::Lsm("task_setnice")),
+    ("task_setioprio", Attach::Lsm("task_setioprio")),
+    // File calls that fail before any LSM hook (ruling R7).
+    ("do_filp_open", Attach::FExit("do_filp_open")),
+    ("do_unlinkat", Attach::FExit("do_unlinkat")),
+    ("do_rmdir", Attach::FExit("do_rmdir")),
+    ("do_mkdirat", Attach::FExit("do_mkdirat")),
+    ("do_mknodat", Attach::FExit("do_mknodat")),
+    ("do_renameat2", Attach::FExit("do_renameat2")),
+    ("do_linkat", Attach::FExit("do_linkat")),
+    ("do_symlinkat", Attach::FExit("do_symlinkat")),
+    ("filename_lookup", Attach::FExit("filename_lookup")),
+    ("vfs_truncate", Attach::FExit("vfs_truncate")),
+    ("vfs_setxattr", Attach::FExit("vfs_setxattr")),
+    ("vfs_removexattr", Attach::FExit("vfs_removexattr")),
 ];
 
-/// Every operation has a `sys_exit_<op::name>` `fexit` program, attached to
+/// Every syscall operation ([`op::is_syscall`]) has a `sys_exit_<op::name>` `fexit` program, attached to
 /// the syscall's wrapper: [`crate::sysno::Arch::wrapper_prefix`] +
 /// [`syscall_fn`]. A syscall the guest arch does not have (the legacy
 /// x86_64-only ones on aarch64) has no wrapper and is skipped: nothing can
@@ -170,11 +195,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_op_has_a_sys_exit_program_named_after_it() {
-        assert_eq!(SYS_EXIT_NAMES.len(), op::NAMES.len());
-        for (o, name) in op::NAMES {
+    fn every_syscall_op_has_a_sys_exit_program_named_after_it() {
+        let syscalls: Vec<_> = op::NAMES
+            .iter()
+            .filter(|(o, _)| op::is_syscall(*o))
+            .collect();
+        assert_eq!(SYS_EXIT_NAMES.len(), syscalls.len());
+        for (o, name) in syscalls {
             let p = sys_exit_program(*o).unwrap();
             assert_eq!(p, format!("sys_exit_{name}"), "{name}");
+        }
+        for o in op::DENIAL_ONLY {
+            assert_eq!(sys_exit_program(*o), None);
         }
         assert_eq!(sys_exit_program(0), None);
     }
@@ -191,7 +223,9 @@ mod tests {
         for (i, (n, a)) in HOOKS.iter().enumerate() {
             assert!(HOOKS[i + 1..].iter().all(|(m, _)| m != n), "{n}");
             match a {
-                Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) => assert_eq!(n, h),
+                Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) | Attach::FExit(h) => {
+                    assert_eq!(n, h)
+                }
             }
         }
     }

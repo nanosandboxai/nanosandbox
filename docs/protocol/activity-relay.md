@@ -62,7 +62,7 @@ euid u32, ktime_ns u64, result i64` (`>= 0` success, `-errno` failure).
 | 5 | `Bind` (`Sock`) | 192 | `proc.connect` (`bind`) |
 | 6 | `Accept` (`Sock`) | 192 | `proc.connect` (`accept`, `accept4`) |
 | 7 | `Priv` | 120 | `proc.priv` (setuid/setgid family, `capset`) |
-| 8 | `Tamper` | 72 | `proc.tamper` (`ptrace`, `process_vm_writev`, `kill`/`tgkill`/`tkill` of init or the relay, `mount`, `umount2`, `move_mount`, `bpf`, `perf_event_open`, `io_uring_setup`, module calls) |
+| 8 | `Tamper` | 72 | `proc.tamper` (`ptrace`, `process_vm_writev`, `kill`/`tgkill`/`tkill` of init or the relay, `mount`, `umount2`, `move_mount`, `bpf`, `perf_event_open`, `io_uring_setup`, module calls; and the denial-only ops `protected_write`, `prlimit64`, `sched_setscheduler`, `setpriority`, `ioprio_set`, `fcntl`, always with `denied: true`) |
 | 9 | `FileChange` | 584 | `fs.local.write` / `fs.local.unlink` / `fs.local.rename` |
 | 10 | `Ns` | 72 | `proc.priv` (`unshare`, `setns`); `proc.tamper` (`clone`/`clone3` with namespace flags) |
 | 11 | `Memfd` | 64 | `proc.tamper` (`memfd_create`) |

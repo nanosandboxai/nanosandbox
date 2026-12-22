@@ -831,6 +831,44 @@ mod tests {
     }
 
     #[test]
+    fn sensor_protection_denials_are_denied_tamper_events() {
+        // Denial-only ops (design §4.4): writes into bpffs or the relay's
+        // /proc files, and resource/priority/signal actions on the relay.
+        let mut p = parser();
+        let mut recs = Vec::new();
+        for o in [
+            op::PROTECTED_WRITE,
+            op::PRLIMIT64,
+            op::SCHED_SETSCHEDULER,
+            op::SETPRIORITY,
+            op::IOPRIO_SET,
+            op::FCNTL,
+        ] {
+            recs.extend(one(&tamper(11, o, RELAY, -1, true)));
+        }
+        let ev = run(&mut p, &recs);
+        let ops: Vec<_> = ev.iter().map(|e| e["op"].as_str().unwrap()).collect();
+        assert_eq!(
+            ops,
+            [
+                "protected_write",
+                "prlimit64",
+                "sched_setscheduler",
+                "setpriority",
+                "ioprio_set",
+                "fcntl"
+            ]
+        );
+        for e in &ev {
+            assert_eq!(e["kind"], "proc.tamper");
+            assert_eq!(e["denied"], true);
+            assert_eq!(e["success"], false);
+            assert_eq!(e["exit"], "-1");
+            assert_eq!(e["target_pid"], RELAY);
+        }
+    }
+
+    #[test]
     fn tamper_denied_flag() {
         let mut p = parser();
         let mut memfd = abi::Memfd::zeroed();

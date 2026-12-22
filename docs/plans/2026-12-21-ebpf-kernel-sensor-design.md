@@ -161,6 +161,22 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
 - **Watched directories** are keyed by (kernel device number, inode)
   (`ksensor_common::decide::watch_key`): inode numbers alone repeat across
   filesystems (every tmpfs/devtmpfs root is a small number).
+- **Never under-record (ruling R8).** The watched walk crosses mount points
+  (in hooks that have a mount) up to the task's root. When it cannot
+  decide (deeper than its bound, or an inode-only hook reaching the root of
+  another filesystem) the call is recorded anyway with `truncated`.
+- **Failures before any LSM hook (ruling R7).** A file call refused before a
+  hook runs (DAC on the target, a missing parent) is recorded by `fexit`
+  programs on the helpers that hold the caller's name as a kernel copy
+  (`struct filename`): `do_filp_open` (write intent), `do_unlinkat`,
+  `do_rmdir`, `do_mkdirat`, `do_mknodat`, `do_renameat2`, `do_linkat`,
+  `do_symlinkat`, and `filename_lookup` for chmod/chown/truncate/xattr; plus
+  `vfs_truncate`, `vfs_setxattr`, `vfs_removexattr` (refused after the
+  lookup) and the fd-based calls from their `fexit`. The name is joined to
+  its directory (cwd or `dfd`) and recorded when it mentions a watched
+  directory anywhere (`decide::mentions_watched`, a substring match that
+  over-records). A name that reaches a watched directory only through a
+  symlink is not matched.
 - **Program list and attach points:** `ksensor_common::programs`.
 
 ### 4.3 Transport and loss accounting
@@ -200,11 +216,18 @@ write-protected by the same rules):
   perf-event program types. **Allowed:** everything
   else, in particular `BPF_PROG_TYPE_CGROUP_DEVICE` and other cgroup
   programs that runc/Docker use.
-- `task_kill` and `ptrace_access_check` targeting the relay.
+- `task_kill` and `ptrace_access_check` targeting the relay; also
+  `file_send_sigiotask` (a SIGIO owner signal such as `F_SETSIG=SIGKILL`),
+  `task_prlimit` (`RLIMIT_CPU`), `task_setscheduler`, `task_setnice` and
+  `task_setioprio` aimed at the relay (ruling R9).
+- Loading `STRUCT_OPS` programs (sched_ext could starve the relay).
 - `perf_event_open` for kernel tracing.
 - Writes to `/sys/fs/bpf` and the relay's `/proc/<pid>/` control files.
 
-Each denial is recorded as `proc.tamper` with `denied: true`.
+Each denial is recorded as `proc.tamper` with `denied: true`. Denials
+without a syscall of their own use the denial-only ops `protected_write`
+(bpffs or `/proc/<relay>/` writes), `prlimit64`, `sched_setscheduler`,
+`setpriority`, `ioprio_set` and `fcntl` (`ksensor_common::op::DENIAL_ONLY`).
 
 Disk mode: only the relay writes the sensor maps, so `exec-agent boot` does
 not fill the watched-inode map itself. After the root switch it sends the

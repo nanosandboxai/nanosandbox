@@ -18,8 +18,9 @@ use ksensor_common::{
 
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
+    maps::RELAY_CRED,
     maps::SENSOR_IDS,
-    record::{emit_denied_tamper, pending, set_flag},
+    record::{emit_denied_tamper, pending},
 };
 
 const EPERM: i32 = -1;
@@ -46,6 +47,9 @@ fn deny(r: &mut Tamper) -> i32 {
 #[lsm(hook = "bpf")]
 pub fn bpf(ctx: LsmContext) -> i32 {
     if is_relay() {
+        // Note the relay's credentials for `task_prlimit`.
+        let cred: u64 = field(crate::kern::current_task(), kern::TASK_CRED);
+        let _ = RELAY_CRED.set(0, &cred, 0);
         return 0;
     }
     let cmd = arg(&ctx, kern::A_BPF_CMD) as u32;
@@ -303,15 +307,94 @@ pub fn ksys_unshare(ctx: FEntryContext) -> i32 {
     0
 }
 
-/// Mark a denial on the current call's pending record (used by the file
-/// hooks for writes into `/sys/fs/bpf` and the relay's `/proc` files).
+/// Whether `task` belongs to the relay.
 #[inline(always)]
-pub fn denied_in_call() {
-    let o = current_op();
-    if kind_of(o) == 0 {
-        return;
+fn is_relay_task(task: u64) -> bool {
+    let r = relay_tgid();
+    r != 0 && task_tgid(task) == r
+}
+
+/// Refuse an action against the relay and record it (`proc.tamper`,
+/// `denied`), unless the caller is the relay.
+#[inline(always)]
+fn deny_against_relay(o: u16, a: u64) -> i32 {
+    emit_denied_tamper(o, relay_tgid(), a);
+    EPERM
+}
+
+/// `lsm/file_send_sigiotask`: a SIGIO/SIGURG owner signal
+/// (`fcntl(F_SETOWN, F_SETSIG)`) to the relay is not delivered.
+#[lsm(hook = "file_send_sigiotask")]
+pub fn file_send_sigiotask(ctx: LsmContext) -> i32 {
+    if is_relay() || !is_relay_task(arg(&ctx, kern::A_SIGIO_TASK)) {
+        return 0;
     }
-    if let Some((p, _)) = pending(o) {
-        set_flag(p, flags::DENIED);
+    deny_against_relay(op::FCNTL, arg(&ctx, kern::A_SIGIO_SIG) as u32 as u64)
+}
+
+/// `lsm/task_prlimit`: resource limits of the relay (`RLIMIT_CPU` would kill
+/// it). The hook names the target by credentials: the relay's (noted by
+/// `lsm/bpf`), or the pid `prlimit64` was given.
+#[lsm(hook = "task_prlimit")]
+pub fn task_prlimit(ctx: LsmContext) -> i32 {
+    if is_relay() {
+        return 0;
     }
+    let r = relay_tgid();
+    if r == 0 {
+        return 0;
+    }
+    let tcred = arg(&ctx, kern::A_PRLIMIT_TCRED);
+    let relay_cred = RELAY_CRED.get(0).copied().unwrap_or(0);
+    let by_cred = relay_cred != 0 && tcred == relay_cred;
+    let by_pid = current_op_is_prlimit_on(r);
+    if !(by_cred || by_pid) {
+        return 0;
+    }
+    deny_against_relay(op::PRLIMIT64, 0)
+}
+
+/// Whether the current syscall is `prlimit64(relay, ...)`.
+#[inline(always)]
+fn current_op_is_prlimit_on(relay: u32) -> bool {
+    // SAFETY: helper on the BTF task pointer.
+    let regs = unsafe {
+        aya_ebpf::helpers::generated::bpf_task_pt_regs(
+            aya_ebpf::helpers::generated::bpf_get_current_task_btf(),
+        )
+    } as u64;
+    let nr = crate::kern::regs_nr(regs);
+    let prlimit = match crate::kern::ARCH {
+        ksensor_common::sysno::Arch::X86_64 => 302,
+        ksensor_common::sysno::Arch::Aarch64 => 261,
+    };
+    nr == prlimit && crate::kern::regs_arg(regs, 0) as i32 as i64 == relay as i64
+}
+
+/// `lsm/task_setscheduler`: scheduling policy, priority or affinity of the
+/// relay (`arg` = the syscall number).
+#[lsm(hook = "task_setscheduler")]
+pub fn task_setscheduler(ctx: LsmContext) -> i32 {
+    if is_relay() || !is_relay_task(arg(&ctx, kern::A_SETSCHED_TASK)) {
+        return 0;
+    }
+    deny_against_relay(op::SCHED_SETSCHEDULER, crate::kern::syscall_nr())
+}
+
+/// `lsm/task_setnice`: the relay's nice value.
+#[lsm(hook = "task_setnice")]
+pub fn task_setnice(ctx: LsmContext) -> i32 {
+    if is_relay() || !is_relay_task(arg(&ctx, kern::A_SETNICE_TASK)) {
+        return 0;
+    }
+    deny_against_relay(op::SETPRIORITY, 0)
+}
+
+/// `lsm/task_setioprio`: the relay's I/O priority.
+#[lsm(hook = "task_setioprio")]
+pub fn task_setioprio(ctx: LsmContext) -> i32 {
+    if is_relay() || !is_relay_task(arg(&ctx, kern::A_SETIOPRIO_TASK)) {
+        return 0;
+    }
+    deny_against_relay(op::IOPRIO_SET, 0)
 }

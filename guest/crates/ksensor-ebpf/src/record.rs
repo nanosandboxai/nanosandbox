@@ -89,6 +89,18 @@ pub fn pending(o: u16) -> Option<(*mut u8, bool)> {
         // SAFETY: map value of PENDING_LEN bytes.
         let (pk, po) = unsafe { (*(p as *const u16), *(p.add(OP_OFF) as *const u16)) };
         if pk == k && po == o {
+            // Refresh the header (ids, parent, time) but keep the flags:
+            // the entry may be left from an earlier call whose exit was
+            // not seen (a program attached between its entry and exit).
+            // The credentials are still the pre-call ones: every hook runs
+            // before the call commits new ones.
+            // SAFETY: as above.
+            unsafe {
+                let h = p as *mut RecordHeader;
+                let f = (*h).flags;
+                *h = header(k, ksensor_common::RESULT_PENDING);
+                (*h).flags = f;
+            }
             return Some((p, false));
         }
     }
@@ -154,11 +166,12 @@ pub fn sys_exit(ctx: &FExitContext, o: u16) -> i32 {
     let regs = arg_at(ctx, 0);
     let ret = arg_at(ctx, 1) as i64;
     let k = kind_of(o);
+    let t = tid();
     if k == kind::EXEC {
+        let _ = PENDING.remove(&t);
         crate::exec::exec_exit(o, regs, ret);
         return 0;
     }
-    let t = tid();
     if let Some(p) = PENDING.get_ptr_mut(&t) {
         let p = p as *mut u8;
         // SAFETY: map value of PENDING_LEN bytes, header first.
@@ -252,8 +265,19 @@ fn fallback(k: u16, o: u16, regs: u64, ret: i64) {
     match k {
         // Without a watched path, or without a destination (sendto on a
         // connected socket), or without namespace flags (clone), there is
-        // nothing to record.
-        kind::FILE_CHANGE => return,
+        // nothing to record. Fd-based file calls that failed before any
+        // hook are recorded when the fd's file is watched.
+        kind::FILE_CHANGE => {
+            if ret < 0
+                && matches!(
+                    o,
+                    op::FTRUNCATE | op::FCHMOD | op::FCHOWN | op::FSETXATTR | op::FREMOVEXATTR
+                )
+            {
+                fd_file_failure(o, regs, ret);
+            }
+            return;
+        }
         kind::CONNECT if o != op::CONNECT => return,
         kind::NS if matches!(o, op::CLONE | op::CLONE3) => return,
         _ => {}
@@ -278,6 +302,24 @@ fn fallback(k: u16, o: u16, regs: u64, ret: i64) {
         scalars(p, k, o, regs);
     }
     emit(p, record_size(k).unwrap_or(0));
+    let _ = PENDING.remove(&tid());
+}
+
+/// An fd-based file call that failed before any hook (e.g. `ftruncate` on
+/// a descriptor not open for writing), on a watched file.
+#[inline(always)]
+fn fd_file_failure(o: u16, regs: u64, ret: i64) {
+    let fd = regs_arg(regs, 0) as i32 as i64;
+    let Some((p, _)) = pending(o) else {
+        return;
+    };
+    // SAFETY: a fresh pending FileChange record.
+    let watched = unsafe { crate::files::fd_target(p as *mut FileChange, fd) };
+    if watched {
+        // SAFETY: as above.
+        unsafe { (*(p as *mut RecordHeader)).result = ret };
+        emit(p, record_size(kind::FILE_CHANGE).unwrap_or(0));
+    }
     let _ = PENDING.remove(&tid());
 }
 

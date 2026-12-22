@@ -252,18 +252,22 @@ mod tests {
 
     #[test]
     fn every_op_has_a_syscall_on_x86_64_and_the_aarch64_ones_are_the_generic_set() {
-        for (o, name) in NAMES {
+        let ops = || NAMES.iter().filter(|(o, _)| is_syscall(*o));
+        for (o, name) in ops() {
             assert!(nr_of(Arch::X86_64, *o).is_some(), "x86_64 {name}");
         }
         let legacy = [
             OPEN, CREAT, RENAME, UNLINK, MKDIR, RMDIR, LINK, SYMLINK, CHMOD, CHOWN, LCHOWN, MKNOD,
         ];
-        for (o, name) in NAMES {
+        for (o, name) in ops() {
             assert_eq!(
                 nr_of(Arch::Aarch64, *o).is_none(),
                 legacy.contains(o),
                 "aarch64 {name}"
             );
+        }
+        for o in DENIAL_ONLY {
+            assert_eq!(nr_of(Arch::X86_64, *o), None);
         }
     }
 

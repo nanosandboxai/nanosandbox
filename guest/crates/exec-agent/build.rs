@@ -72,7 +72,7 @@ fn main() {
     let cargo = which(&toolchain, "cargo");
     let rustc = which(&toolchain, "rustc");
     let mut cmd = Command::new(&cargo);
-    cmd.args(["build", "--release"])
+    cmd.args(["build", "--release", "--locked"])
         .args(["--target", "bpfel-unknown-none", "-Z", "build-std=core"])
         .arg("--manifest-path")
         .arg(ebpf.join("Cargo.toml"))

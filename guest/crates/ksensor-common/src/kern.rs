@@ -40,6 +40,11 @@ pub enum Spec {
     LsmArg(&'static str, &'static str),
     /// Like [`Spec::Field`], but the field may be missing (then `u32::MAX`).
     OptField(&'static str, &'static str),
+    /// Position of parameter `param` of kernel function `func` (`fexit`).
+    FnArg(&'static str, &'static str),
+    /// Position of the return value in an `fexit` of `func` (its argument
+    /// count).
+    FnRet(&'static str),
 }
 
 macro_rules! specs {
@@ -53,7 +58,7 @@ macro_rules! specs {
     };
 }
 
-use Spec::{Field as F, LsmArg as A, OptField as O};
+use Spec::{Field as F, FnArg as FA, FnRet as FR, LsmArg as A, OptField as O};
 
 specs! {
     TASK_PID = F("task_struct", "pid");
@@ -106,6 +111,12 @@ specs! {
     SK_V6_DADDR = O("sock_common", "skc_v6_daddr");
     MSGHDR_NAME = F("msghdr", "msg_name");
     MSGHDR_NAMELEN = F("msghdr", "msg_namelen");
+    FILENAME_NAME = F("filename", "name");
+    OPEN_FLAGS_FLAG = F("open_flags", "open_flag");
+    TASK_FILES = F("task_struct", "files");
+    FILES_FDT = F("files_struct", "fdt");
+    FDT_MAX_FDS = F("fdtable", "max_fds");
+    FDT_FD = F("fdtable", "fd");
 
     A_BPF_CMD = A("bpf", "cmd");
     A_BPF_ATTR = A("bpf", "attr");
@@ -121,13 +132,18 @@ specs! {
     A_KILL_TASK = A("task_kill", "p");
     A_KILL_SIG = A("task_kill", "sig");
     A_ALLOC_FLAGS = A("task_alloc", "clone_flags");
+    A_UNLINK_DIR = A("path_unlink", "dir");
     A_UNLINK_DENTRY = A("path_unlink", "dentry");
+    A_MKDIR_DIR = A("path_mkdir", "dir");
     A_MKDIR_DENTRY = A("path_mkdir", "dentry");
     A_MKDIR_MODE = A("path_mkdir", "mode");
+    A_RMDIR_DIR = A("path_rmdir", "dir");
     A_RMDIR_DENTRY = A("path_rmdir", "dentry");
+    A_MKNOD_DIR = A("path_mknod", "dir");
     A_MKNOD_DENTRY = A("path_mknod", "dentry");
     A_MKNOD_MODE = A("path_mknod", "mode");
     A_TRUNCATE_PATH = A("path_truncate", "path");
+    A_SYMLINK_DIR = A("path_symlink", "dir");
     A_SYMLINK_DENTRY = A("path_symlink", "dentry");
     A_SYMLINK_OLD = A("path_symlink", "old_name");
     A_LINK_OLD = A("path_link", "old_dentry");
@@ -158,6 +174,54 @@ specs! {
     A_CAPSET_EFFECTIVE = A("capset", "effective");
     A_CAPSET_INHERITABLE = A("capset", "inheritable");
     A_CAPSET_PERMITTED = A("capset", "permitted");
+    A_SIGIO_TASK = A("file_send_sigiotask", "tsk");
+    A_SIGIO_SIG = A("file_send_sigiotask", "sig");
+    A_PRLIMIT_TCRED = A("task_prlimit", "tcred");
+    A_SETSCHED_TASK = A("task_setscheduler", "p");
+    A_SETNICE_TASK = A("task_setnice", "p");
+    A_SETIOPRIO_TASK = A("task_setioprio", "p");
+
+    // Kernel helpers whose `fexit` records file calls that fail before any
+    // LSM hook (their names are kernel copies, `struct filename`).
+    FILP_OPEN_DFD = FA("do_filp_open", "dfd");
+    FILP_OPEN_NAME = FA("do_filp_open", "pathname");
+    FILP_OPEN_OP = FA("do_filp_open", "op");
+    FILP_OPEN_RET = FR("do_filp_open");
+    UNLINKAT_DFD = FA("do_unlinkat", "dfd");
+    UNLINKAT_NAME = FA("do_unlinkat", "name");
+    UNLINKAT_RET = FR("do_unlinkat");
+    RMDIR_DFD = FA("do_rmdir", "dfd");
+    RMDIR_NAME = FA("do_rmdir", "name");
+    RMDIR_RET = FR("do_rmdir");
+    MKDIRAT_DFD = FA("do_mkdirat", "dfd");
+    MKDIRAT_NAME = FA("do_mkdirat", "name");
+    MKDIRAT_RET = FR("do_mkdirat");
+    MKNODAT_DFD = FA("do_mknodat", "dfd");
+    MKNODAT_NAME = FA("do_mknodat", "name");
+    MKNODAT_RET = FR("do_mknodat");
+    RENAMEAT2_OLDDFD = FA("do_renameat2", "olddfd");
+    RENAMEAT2_FROM = FA("do_renameat2", "from");
+    RENAMEAT2_NEWDFD = FA("do_renameat2", "newdfd");
+    RENAMEAT2_TO = FA("do_renameat2", "to");
+    RENAMEAT2_RET = FR("do_renameat2");
+    LINKAT_OLDDFD = FA("do_linkat", "olddfd");
+    LINKAT_OLD = FA("do_linkat", "old");
+    LINKAT_NEWDFD = FA("do_linkat", "newdfd");
+    LINKAT_NEW = FA("do_linkat", "new");
+    LINKAT_RET = FR("do_linkat");
+    SYMLINKAT_FROM = FA("do_symlinkat", "from");
+    SYMLINKAT_NEWDFD = FA("do_symlinkat", "newdfd");
+    SYMLINKAT_TO = FA("do_symlinkat", "to");
+    SYMLINKAT_RET = FR("do_symlinkat");
+    LOOKUP_DFD = FA("filename_lookup", "dfd");
+    LOOKUP_NAME = FA("filename_lookup", "name");
+    LOOKUP_RET = FR("filename_lookup");
+    VFS_TRUNCATE_PATH = FA("vfs_truncate", "path");
+    VFS_TRUNCATE_RET = FR("vfs_truncate");
+    VFS_SETXATTR_DENTRY = FA("vfs_setxattr", "dentry");
+    VFS_SETXATTR_RET = FR("vfs_setxattr");
+    VFS_REMOVEXATTR_DENTRY = FA("vfs_removexattr", "dentry");
+    VFS_REMOVEXATTR_RET = FR("vfs_removexattr");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

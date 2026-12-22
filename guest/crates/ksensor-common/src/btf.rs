@@ -247,17 +247,33 @@ impl<'a> Btf<'a> {
         Ok(Some(bits / 8))
     }
 
-    fn lsm_arg(&self, hook: &str, param: &str) -> Option<u32> {
-        let (_, f) = self.find(KIND_FUNC, &["bpf_lsm_", hook])?;
+    fn proto(&self, name: &[&str]) -> Option<Ty> {
+        let (_, f) = self.find(KIND_FUNC, name)?;
         let (_, proto) = self.skip_mods(f.st)?;
-        if proto.kind != KIND_FUNC_PROTO {
-            return None;
-        }
+        (proto.kind == KIND_FUNC_PROTO).then_some(proto)
+    }
+
+    fn param(&self, proto: &Ty, param: &str) -> Option<u32> {
         (0..proto.vlen).find_map(|i| {
             let p = proto.data + 8 * i;
             let n = u32_at(self.s.types, p)?;
             self.name_is(n, &[param]).then_some(i as u32)
         })
+    }
+
+    fn lsm_arg(&self, hook: &str, param: &str) -> Option<u32> {
+        self.param(&self.proto(&["bpf_lsm_", hook])?, param)
+    }
+
+    /// Position of parameter `param` of kernel function `func`.
+    fn fn_arg(&self, func: &str, param: &str) -> Option<u32> {
+        self.param(&self.proto(&[func])?, param)
+    }
+
+    /// Position of the return value in an `fexit` context of `func` (its
+    /// argument count).
+    fn fn_ret(&self, func: &str) -> Option<u32> {
+        self.proto(&[func]).map(|p| p.vlen as u32)
     }
 }
 
@@ -274,6 +290,16 @@ fn entry(btf: &Btf, i: usize) -> Result<u32, Error> {
             Err(()) => Err(Error::Unusable(i)),
         },
         Spec::LsmArg(h, p) => match btf.lsm_arg(h, p) {
+            Some(v) if v <= MAX_ARG => Ok(v),
+            Some(_) => Err(Error::Unusable(i)),
+            None => Err(Error::Missing(i)),
+        },
+        Spec::FnArg(f, p) => match btf.fn_arg(f, p) {
+            Some(v) if v <= MAX_ARG => Ok(v),
+            Some(_) => Err(Error::Unusable(i)),
+            None => Err(Error::Missing(i)),
+        },
+        Spec::FnRet(f) => match btf.fn_ret(f) {
             Some(v) if v <= MAX_ARG => Ok(v),
             Some(_) => Err(Error::Unusable(i)),
             None => Err(Error::Missing(i)),
@@ -442,6 +468,7 @@ pub(crate) mod tests {
         );
         let dptr = b.ptr(dentry);
         b.func("bpf_lsm_path_unlink", &[("dir", dptr), ("dentry", dptr)]);
+        b.func("do_unlinkat", &[("dfd", int), ("name", dptr)]);
         b.func(
             "bpf_lsm_inode_setxattr",
             &[("idmap", dptr), ("dentry", dptr), ("name", dptr)],
@@ -479,6 +506,26 @@ pub(crate) mod tests {
             assert_eq!(btf.lsm_arg("inode_setxattr", "name"), Some(2));
             assert_eq!(btf.lsm_arg("path_unlink", "nope"), None);
             assert_eq!(btf.lsm_arg("path_unlin", "dir"), None, "whole name only");
+        });
+    }
+
+    #[test]
+    fn kernel_function_argument_and_return_positions() {
+        let blob = sample();
+        with(&blob, |btf| {
+            assert_eq!(btf.fn_arg("do_unlinkat", "name"), Some(1));
+            assert_eq!(btf.fn_arg("do_unlinkat", "nope"), None);
+            assert_eq!(
+                btf.fn_ret("do_unlinkat"),
+                Some(2),
+                "fexit: ret after the args"
+            );
+            assert_eq!(btf.fn_ret("do_unlinka"), None);
+            assert_eq!(
+                btf.fn_arg("path_unlink", "dir"),
+                None,
+                "not the bpf_lsm_ name"
+            );
         });
     }
 
