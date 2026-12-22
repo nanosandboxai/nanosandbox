@@ -226,8 +226,13 @@ as `panel-nofolder-sketch.png`, `panel-nofolder-saved-sketch.png`,
 `panel-nofolder-remove-sketch.png`, `panel-repos-sketch.png` and
 `panel-folder-git-sketch.png`. The app's side of 3o and 3p is
 `panel-repos-app.png`, `panel-repos-narrow-app.png` (the panel at 260 px) and
-`panel-folder-git-app.png`; 3l to 3n follow with the sandbox without a
-project.
+`panel-folder-git-app.png`. The app's side of 3l and 3m is
+`panel-nofolder-app.png` and `panel-nofolder-saved-app.png` (the stub's
+claude pane with no project, under All projects; the save goes to the
+stub's folder `~/code/new-project`, the sketch's to `~/Projects`). 3n′,
+removing several sandboxes with files only in them, was drawn as
+`sb-remove-unsaved-sketch.png`; 3n and 3n′ follow with the Remove
+confirm.
 
 Sketch 3j (Create PR) now lists what is pushed, and 3j′ (a folder on its
 default branch: the ticks with old and new side by side, the LFS server,

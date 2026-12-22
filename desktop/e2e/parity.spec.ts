@@ -463,6 +463,7 @@ test.describe("parity", () => {
     ["panel-nofolder", "panel-nofolder-sketch.png"],
     ["panel-nofolder-saved", "panel-nofolder-saved-sketch.png"],
     ["panel-nofolder-remove", "panel-nofolder-remove-sketch.png"],
+    ["sb-remove-unsaved", "sb-remove-unsaved-sketch.png"],
     ["panel-repos", "panel-repos-sketch.png"],
     ["panel-folder-git", "panel-folder-git-sketch.png"],
     ["panel-file", "panel-file-sketch.png"],
