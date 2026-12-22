@@ -504,7 +504,10 @@ depend on the runtime crate.
   serialized with sorted keys); `nanosb apply` compares it to decide
   `unchanged`/`started` versus `recreated`. Sandboxes started by an older
   release recorded a different hash and are `recreated` once on the first apply.
-- **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`.
+- **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`. The
+  supervisor buffers at most 64 MB of `stdout` and `stderr` together for
+  `exec` and `shell`; past that the call answers an error (use
+  `exec_stream` for more).
 - **`Stream`** — `stdout` | `stderr`.
 - **`FsEntry`** — `{ name, path, is_dir, is_symlink, size, mode? }`.
 - **`FsStat`** — `{ path, is_dir, is_symlink, size, mode?, modified_ms? }`.
