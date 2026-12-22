@@ -726,3 +726,169 @@ fn measure_disk_cost() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// What the guest wrote, changed and deleted just before a Restart, a Stop, a Kill or a
+/// snapshot is there afterwards, also in an image without a  program; and a
+/// program that writes while the sandbox stops loses nothing it was told is written.
+///
+///   NANOSB_FLUSH_ROUNDS (default 5) rounds of each.
+#[test]
+#[ignore = "boots microVMs"]
+fn the_last_writes_are_kept_on_every_stop() {
+    use nanosb_client::protocol;
+    let daemon = start_daemon();
+    let mut bad = 0;
+    let client = SandboxClient::connect(&daemon.socket).unwrap();
+    let n: usize = env("NANOSB_FLUSH_ROUNDS", 5);
+    let pid = std::process::id();
+    for (tag, image) in [
+        ("sync", "library/alpine:latest"),
+        ("nosync", "library/alpine:latest"),
+        ("distroless", "gcr.io/distroless/static-debian12:latest"),
+    ] {
+        let name = format!("fl{tag}-{pid}");
+        let mut b = SandboxBuilder::new(image).memory_mb(512).name(&name);
+        let share = daemon.dir.join(format!("share-{tag}"));
+        std::fs::create_dir_all(&share).unwrap();
+        if !tag.starts_with("distro") {
+            b = b
+                .command("sleep", &["36000"])
+                .mount(share.to_string_lossy(), "/p");
+        }
+        let sb = client.create_with(b).unwrap();
+        let wait = |sb: &Sandbox| {
+            for _ in 0..200 {
+                if sb.fs_exists("/").is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("no agent");
+        };
+        wait(&sb);
+        if tag == "nosync" {
+            let mut req = protocol::ExecRequest::new("rm");
+            req.args = vec!["/bin/sync".into()];
+            req.name = Some(name.clone());
+            sb.exec_with(req).unwrap();
+        }
+        for how in ["restart", "stop", "kill", "snapshot"] {
+            let mut wrong = 0;
+            let mut first = String::new();
+            for r in 0..n {
+                let w = format!("/w-{how}-{r}");
+                sb.fs_mkdir(&format!("{w}/dd"), true).unwrap();
+                for (f, t) in [
+                    ("keep", "keep"),
+                    ("chg", "old"),
+                    ("del", "x"),
+                    ("dd/f", "y"),
+                ] {
+                    sb.fs_write(&format!("{w}/{f}"), t.as_bytes()).unwrap();
+                }
+                sb.fs_remove(&format!("{w}/del")).unwrap();
+                sb.fs_remove_dir(&format!("{w}/dd"), true).unwrap();
+                sb.fs_write(&format!("{w}/chg"), b"changed").unwrap();
+                sb.fs_write(&format!("{w}/new"), &vec![b'n'; 300_000])
+                    .unwrap();
+                sb.fs_rename(&format!("{w}/keep"), &format!("{w}/moved"))
+                    .unwrap();
+                match how {
+                    "restart" => {
+                        sb.restart().unwrap();
+                    }
+                    "stop" => {
+                        sb.stop(false).unwrap();
+                        sb.wait_until_stopped(std::time::Duration::from_secs(60))
+                            .unwrap();
+                        sb.start().unwrap();
+                    }
+                    "kill" => {
+                        sb.stop(true).unwrap();
+                        sb.wait_until_stopped(std::time::Duration::from_secs(60))
+                            .unwrap();
+                        sb.start().unwrap();
+                    }
+                    _ => {
+                        let snap = format!("s{tag}{r}-{pid}");
+                        let info = sb.snapshot_create(Some(&snap)).unwrap();
+                        assert!(info.notice.is_none(), "{:?}", info.notice);
+                    }
+                }
+                let target = if how == "snapshot" {
+                    let fork = format!("f{tag}{r}-{pid}");
+                    sb.snapshot_fork(&format!("s{tag}{r}-{pid}"), &fork)
+                        .unwrap();
+                    let f = client.sandbox(&fork);
+                    let _ = f.start();
+                    f
+                } else {
+                    client.sandbox(&name)
+                };
+                wait(&target);
+                let mut list: Vec<String> = target
+                    .fs_list(&w)
+                    .map(|l| l.into_iter().map(|e| e.name).collect())
+                    .unwrap_or_default();
+                list.sort();
+                let chg = target
+                    .fs_read_to_string(&format!("{w}/chg"))
+                    .unwrap_or_default();
+                let len = target
+                    .fs_read(&format!("{w}/new"))
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+                let got = format!("{} {chg} {len}", list.join(","));
+                if got != "chg,moved,new changed 300000" {
+                    wrong += 1;
+                    if first.is_empty() {
+                        first = got;
+                    }
+                }
+                if how == "snapshot" {
+                    let _ = target.remove(true);
+                    let _ = sb.snapshot_remove(&format!("s{tag}{r}-{pid}"));
+                }
+            }
+            println!("RESULT {tag} {how}: {wrong} of {n} wrong {first:?}");
+            bad += wrong;
+        }
+        if !tag.starts_with("distro") {
+            // A program that writes while the sandbox stops: what it was told is written
+            // (it says so in the share, after each file) must be on the disk.
+            let mut lost = 0;
+            let mut said = String::new();
+            for r in 0..n.min(10) {
+                let script = format!("mkdir -p /run{r}; i=0; while :; do echo $i > /run{r}/f$i; echo $i > /p/count{r}; i=$((i+1)); done");
+                let mut req = protocol::ExecRequest::new("sh");
+                req.args = vec!["-c".into(), format!("({script}) >/dev/null 2>&1 &")];
+                req.name = Some(name.clone());
+                sb.exec_with(req).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                sb.stop(false).unwrap();
+                sb.wait_until_stopped(std::time::Duration::from_secs(60))
+                    .unwrap();
+                let count =
+                    std::fs::read_to_string(share.join(format!("count{r}"))).unwrap_or_default();
+                sb.start().unwrap();
+                wait(&sb);
+                let there = sb
+                    .fs_read_to_string(&format!("/run{r}/f{}", count.trim()))
+                    .unwrap_or_default();
+                if there.trim() != count.trim() || count.trim().is_empty() {
+                    lost += 1;
+                    if said.is_empty() {
+                        said = format!("count {:?} file {:?}", count.trim(), there.trim());
+                    }
+                }
+            }
+            println!(
+                "RESULT {tag} writer during stop: {lost} of {} lost {said:?}",
+                n.min(10)
+            );
+            bad += lost;
+        }
+        sb.remove(true).unwrap();
+    }
+    assert_eq!(bad, 0, "see the RESULT lines");
+}

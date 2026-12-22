@@ -543,7 +543,8 @@ depend on the runtime crate.
 - **`SecretEntry`** — `{ key, value? }`. Values are never returned in responses
   and never persisted.
 - **`SnapshotInfo`** — `{ id, sandbox, image?, path?, hash?, created_at_ms,
-  includes_memory }`.
+  includes_memory, notice? }`. `notice` says that the last changes before the
+  snapshot may be missing, and why.
 - **`ImageInfo`** — `{ reference, digest, size_bytes, pulled_at_ms, used_by,
   used_by_unknown? }`. `reference` is fully qualified
   (`docker.io/library/alpine:3.20`); `used_by` names every sandbox (running or

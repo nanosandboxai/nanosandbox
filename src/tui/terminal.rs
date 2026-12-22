@@ -526,7 +526,8 @@ pub async fn connect_exec_pty_resume(
                 }
                 Ok(Some(RawExecEvent::Started { .. }))
                 | Ok(Some(RawExecEvent::SessionInfo(_)))
-                | Ok(Some(RawExecEvent::SessionList(_))) => continue,
+                | Ok(Some(RawExecEvent::SessionList(_)))
+                | Ok(Some(RawExecEvent::Flushed(_))) => continue,
                 Ok(Some(RawExecEvent::Exit { code })) => {
                     (code != 0).then(|| format!("agent exited with code {}", code))
                 }

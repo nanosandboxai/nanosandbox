@@ -102,8 +102,16 @@ impl SnapshotStore {
         // Disk mode: the sandbox's writes live on its disk; flush the guest's
         // page cache first (best effort; a stopped or paused one can't).
         let exec = sandbox_dir.join("exec.sock");
-        if sandbox_dir.join("rw.ext4").exists() && exec.exists() && !vm_paused(sandbox_dir) {
-            let _ = runtime::exec::sync_guest(&exec, GUEST_SYNC);
+        let mut notice = None;
+        if exec.exists() && !vm_paused(sandbox_dir) {
+            // The sandbox goes on, so nothing is held.
+            let flushed = runtime::exec::flush_guest(&exec, false, runtime::exec::FLUSH_WITHIN);
+            notice = flushed
+                .err()
+                .map(|e| runtime::exec::flush_notice("snapshot", &e));
+            if let Some(n) = &notice {
+                tracing::warn!("{n}");
+            }
         }
         std::fs::create_dir_all(&dir).map_err(SnapshotError::Io)?;
         std::fs::write(dir.join(PARTIAL_FILE), sandbox).map_err(SnapshotError::Io)?;
@@ -129,6 +137,7 @@ impl SnapshotStore {
             "created_at_ms": created_at_ms,
             "includes_memory": false,
             "hash": hash,
+            "notice": notice,
         });
         std::fs::write(
             dir.join("manifest.json"),
@@ -145,6 +154,7 @@ impl SnapshotStore {
             hash: Some(hash),
             created_at_ms,
             includes_memory: false,
+            notice,
         })
     }
 
@@ -210,6 +220,10 @@ impl SnapshotStore {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
             includes_memory: false,
+            notice: manifest
+                .get("notice")
+                .and_then(|v| v.as_str())
+                .map(String::from),
         })
     }
 
@@ -431,9 +445,6 @@ impl Drop for Frozen<'_> {
         }
     }
 }
-
-/// How long a snapshot waits for the guest to write its disk.
-const GUEST_SYNC: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn vm_paused(dir: &Path) -> bool {
     nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf())

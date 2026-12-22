@@ -120,6 +120,8 @@ reserved and set to 0. The header and payload are always written with a single
 | `SESSION_CLOSE` | `0x24` | h→g | JSON `{id}` (reply `SESSION_INFO`) |
 | `SESSION_INFO` | `0x25` | g→h | JSON `SessionInfo {id, pid, offset, ring_start, exited?, attached}` |
 | `SESSION_LIST_RESP` | `0x26` | g→h | JSON `{sessions: [SessionInfo]}` |
+| `FLUSH` | `0x30` | h→g | JSON `{hold}` (reply `FLUSHED`) |
+| `FLUSHED` | `0x31` | g→h | JSON `{errors: [string], held}` |
 
 There are three payload limits:
 
@@ -134,6 +136,24 @@ skips unknown kinds it receives. These codes are pinned by
 
 Host filesystem calls (`fs_*`, uploads) still use v1 framing. `FS_REQ` exists
 so a v2 connection can make them, and streamed `FS_DATA` is reserved for later.
+
+## Writing the disks before a stop (v2)
+
+Before a stop, a kill, a restart or a snapshot the host sends `FLUSH`. The
+agent writes what the guest keeps in memory to its file systems itself
+(`syncfs` on each writable disk, the overlay root and the shares, then `sync`),
+so the image need not have a `sync` program, and answers `FLUSHED` when it is
+done: `errors` names what could not be written. With `hold: true` (a stop, a
+kill, a restart: the VM ends right after) it also freezes each disk
+(`FIFREEZE`): a program that writes after that waits until the VM ends, and is
+never told that something is written which is then lost. `held` says whether
+every disk could be frozen.
+
+The host waits 15 s for the answer (`exec::FLUSH_WITHIN`; 1 s for a kill).
+After that, or with an error, the VM still stops, and the sandbox's notices say
+that the last changes may be missing. An agent without `FLUSH` answers with an
+`ERROR`; the host then runs the image's `sync` program as before, which holds
+nothing and fails where there is none.
 
 ## Persistent sessions (v2)
 

@@ -1089,9 +1089,13 @@ impl WhpRuntime {
                     }
                 }
             }
-            match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {
-                Ok(()) => debug!("guest file systems synced before stop"),
-                Err(e) => debug!("guest sync before stop skipped: {e}"),
+            let within = crate::exec::FLUSH_WITHIN;
+            if let Err(e) = crate::exec::flush_guest(Path::new(&sock), true, within) {
+                let notice = crate::exec::flush_notice("stop", &e);
+                warn!("{notice}");
+                if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+                    sb.boot_notices.push(notice);
+                }
             }
         }
         let code = lock(&vm)

@@ -392,6 +392,9 @@ pub struct SnapshotInfo {
     /// Whether memory/process state was captured (currently always false).
     #[serde(default)]
     pub includes_memory: bool,
+    /// What the user should know: the last changes may be missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 /// A cached OCI image (`images` capability, helper-only).

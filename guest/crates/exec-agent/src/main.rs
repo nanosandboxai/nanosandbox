@@ -17,6 +17,7 @@
 mod boot;
 mod conn_limit;
 mod docker;
+mod flush;
 mod fs;
 #[cfg(target_os = "linux")]
 mod home;

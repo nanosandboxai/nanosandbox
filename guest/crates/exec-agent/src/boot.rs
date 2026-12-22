@@ -253,6 +253,12 @@ mod linux {
             &format!("mount {rw} on {RW}"),
             mount(rw, RW, Some("ext4"), 0, None),
         )?;
+        // No path leads to it later on.
+        // Opened for reading: a descriptor of the path alone can neither sync nor hold it.
+        match std::fs::File::open(RW) {
+            Ok(file) => crate::flush::keep_disk(file.into()),
+            Err(e) => diag(&format!("exec-agent: open {RW}: {e}")),
+        }
         for d in ["upper", "work"] {
             step(&format!("mkdir {RW}/{d}"), mkdir_p(&format!("{RW}/{d}")))?;
         }

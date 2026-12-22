@@ -512,8 +512,11 @@ overridable via the `NANOSB_*` environment variables above.
   crashes, starts again with a sound disk; what the guest wrote in the last
   seconds and had not synced may be missing, as after a power cut. A VM never
   outlives its supervisor: if that is killed, the VM ends within a second, in
-  the same way. `stop` syncs first (5 s at
-  most), `kill` tries to for a second. If the guest finds its disk damaged
+  the same way. `stop`, `restart` and a snapshot have the guest agent write
+  the disks first (15 s at most; a stop also holds them, so what a program
+  was told is written is kept), `kill` tries to for a second; when that is
+  not enough, the sandbox's notices say so. The image needs no `sync`
+  program for it. If the guest finds its disk damaged
   the start fails and says so; `nanosb restart --new-disk <sandbox>` (or
   Recreate in the desktop app) gives it a new one: installed packages and
   other files on the disk are lost, its `state/` (conversations, sign-ins)

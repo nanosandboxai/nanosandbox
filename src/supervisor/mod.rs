@@ -726,6 +726,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = t.join();
             }
             drop(cut);
+            let undone = left_undone(&sandbox, &notices);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.
                 continue;
@@ -771,7 +772,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             },
                         );
                         let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-                        notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
+                        notices = undone;
+                        notices.extend(boot_notices(&sandbox, &sandbox_dir, exec_ready));
                         let state = SupervisorState {
                             sandbox_name: args.sandbox_name.clone(),
                             state: SandboxState::Running,
@@ -893,7 +895,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force || restart_failed);
     if force && !restart_failed {
-        sync_guest_before_kill(&sandbox_dir);
+        notices.extend(flush_guest_before_kill(&sandbox_dir));
     }
     {
         let mut guard = sandbox.lock().unwrap();
@@ -912,19 +914,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
-    // What the stop itself left undone (the workspace's last sync).
-    for n in guest_text::clean_all(
-        sandbox
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|sb| sb.boot_notices())
-            .unwrap_or_default(),
-    ) {
-        if !notices.contains(&n) {
-            notices.push(n);
-        }
-    }
+    // The disk's last writes, or the workspace's last sync.
+    notices.extend(left_undone(&sandbox, &notices));
 
     // Give the boot thread a moment to record the VM exit code, then read it.
     let mut vm_exit_code = None;
@@ -1265,19 +1256,30 @@ impl Drop for KillWatch {
 }
 
 /// How long a kill waits for the guest to write its disk.
-const KILL_SYNC: Duration = Duration::from_secs(1);
+const KILL_FLUSH: Duration = Duration::from_secs(1);
 
 /// A kill drops what the guest has not written to its disk yet, up to half a
-/// minute of it. Ask it to write first, for [`KILL_SYNC`] in all, whatever it
+/// minute of it. Ask it to write first, for [`KILL_FLUSH`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
-/// Not to be called with the sandbox locked.
-fn sync_guest_before_kill(sandbox_dir: &Path) {
+/// Returns what to tell the user. Not to be called with the sandbox locked.
+fn flush_guest_before_kill(sandbox_dir: &Path) -> Option<String> {
     let exec = sandbox_dir.join("exec.sock");
-    if sandbox_dir.join("rw.ext4").exists() && exec.exists() {
-        if let Err(e) = runtime::exec::sync_guest(&exec, KILL_SYNC) {
-            tracing::debug!("guest sync before the kill skipped: {e}");
-        }
+    if !exec.exists() {
+        return None;
     }
+    let e = runtime::exec::flush_guest(&exec, true, KILL_FLUSH).err()?;
+    let notice = runtime::exec::flush_notice("kill", &e);
+    warn!("{notice}");
+    Some(notice)
+}
+
+/// What a stop of the VM left undone, for the user: the notices that its boot did not have.
+fn left_undone(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>, known: &[String]) -> Vec<String> {
+    let now = sandbox.lock().unwrap();
+    let now = now.as_ref().map(|sb| sb.boot_notices()).unwrap_or_default();
+    let mut new = guest_text::clean_all(now);
+    new.retain(|n| !known.contains(n));
+    new
 }
 
 /// Drain dockerd when [`should_drain_docker`] says so. The sandbox lock is only

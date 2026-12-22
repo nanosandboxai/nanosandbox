@@ -74,6 +74,10 @@ pub mod kind {
     pub const SESSION_INFO: u8 = 0x25;
     /// guest -> host: JSON `{"sessions": [SessionInfo]}`.
     pub const SESSION_LIST_RESP: u8 = 0x26;
+    /// host -> guest: JSON [`super::Flush`]; write everything to the disks.
+    pub const FLUSH: u8 = 0x30;
+    /// guest -> host: JSON [`super::Flushed`].
+    pub const FLUSHED: u8 = 0x31;
 
     /// True for kinds whose payload is raw bytes rather than JSON.
     pub fn is_data(k: u8) -> bool {
@@ -122,6 +126,26 @@ impl HelloAck {
             version: EXEC_CHANNEL_VERSION,
         }
     }
+}
+
+/// Write everything the guest still keeps in memory to its disks.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Flush {
+    /// The VM ends right after this: also hold the disks, so that a write waits
+    /// instead of being lost.
+    #[serde(default)]
+    pub hold: bool,
+}
+
+/// The answer to [`Flush`], once it is done.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Flushed {
+    /// Where something could not be written, and why.
+    #[serde(default)]
+    pub errors: Vec<String>,
+    /// Every disk is held.
+    #[serde(default)]
+    pub held: bool,
 }
 
 /// What happens to a persistent session when its connection goes away.
@@ -378,6 +402,8 @@ mod tests {
             (kind::SESSION_CLOSE, 0x24),
             (kind::SESSION_INFO, 0x25),
             (kind::SESSION_LIST_RESP, 0x26),
+            (kind::FLUSH, 0x30),
+            (kind::FLUSHED, 0x31),
         ];
         for (k, v) in pinned {
             assert_eq!(k, v);

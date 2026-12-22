@@ -191,6 +191,16 @@ in older files. Cloud / shim impact: additive only; the node agent and the
 shim see the same exit code 1 they see for any boot error, only sooner, and
 may read `failure` to report why.
 
+**What a stop keeps.** A Stop, a Restart and a Kill first ask the guest agent to
+write everything to the disks and to hold them (exec channel `FLUSH`; see
+`docs/protocol/exec-channel.md`). What a program had written by then is on the
+disk afterwards; a program that writes later waits until the VM ends. A snapshot
+writes the disks the same way and holds nothing. A Stop waits up to 15 s for it,
+a Kill 1 s; when that is not enough, the sandbox's notices (and a snapshot's
+`notice`) say that the last changes may be missing. Up to v0.3.0 the host ran the
+image's `sync` program, and an image without one lost what had been written in
+the last half minute. Cloud / shim impact: none; `nanosb supervise` does it.
+
 **A VM ends with its supervisor.** The process that boots the VM watches the
 supervisor that started it (`NANOSB_VM_OWNER`; on Windows a job object) and
 ends itself within a second once that is gone, however it ended. What the

@@ -316,6 +316,7 @@ mod tests {
             hash: None,
             created_at_ms: at,
             includes_memory: false,
+            notice: None,
         }
     }
 

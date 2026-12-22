@@ -3089,14 +3089,13 @@ impl LibkrunRuntime {
                 Some(s) => s,
                 None => return Ok(()),
             };
-            // Disk mode: the guest's writes sit in its page cache until
-            // written back; flush them to the writable disk before the VM
-            // goes (a directory root writes through to the host).
+            // The guest keeps its writes in memory until they go to a disk; what is in a
+            // share is with the host at once.
+            let on_disk = state.boot.disk.is_some() || !state.boot.disk_mounts.is_empty();
             let sync_sock = state
-                .boot
-                .disk
-                .as_ref()
-                .and(state.vsock_socket.clone())
+                .vsock_socket
+                .clone()
+                .filter(|s| on_disk && Path::new(s).exists())
                 .filter(|_| !state.killed && state.exit_code.lock().is_ok_and(|c| c.is_none()));
             (state.vm_pid, state.exit_code.clone(), sync_sock)
         };
@@ -3104,14 +3103,23 @@ impl LibkrunRuntime {
         if let Some(pid) = vm_pid {
             info!("Stopping VM for sandbox '{}' (pid: {})", id, pid);
             if let Some(sock) = sync_sock {
-                let _ = tokio::task::spawn_blocking(move || {
-                    let within = std::time::Duration::from_secs(5);
-                    match crate::exec::sync_guest(Path::new(&sock), within) {
-                        Ok(()) => debug!("guest file systems synced before stop"),
-                        Err(e) => debug!("guest sync before stop skipped: {e}"),
-                    }
+                let flushed = tokio::task::spawn_blocking(move || {
+                    let sock = Path::new(&sock);
+                    crate::exec::flush_guest(sock, true, crate::exec::FLUSH_WITHIN)
                 })
                 .await;
+                // One that ended by itself has written everything.
+                let ended = exit_slot.lock().is_ok_and(|c| c.is_some());
+                match flushed {
+                    Ok(Err(e)) if !ended => {
+                        let notice = crate::exec::flush_notice("stop", &e);
+                        warn!("{notice}");
+                        if let Some(state) = self.lock_sandboxes().get_mut(id) {
+                            state.boot_notices.push(notice);
+                        }
+                    }
+                    _ => debug!("the guest's disks are written"),
+                }
             }
 
             // Kill the VM process group and wait for exit (with timeout).
