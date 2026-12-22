@@ -584,14 +584,45 @@ impl Source for ProtoSource {
 
     fn metrics(&self, name: &str) -> Result<MetricsEvent, ApiError> {
         let m = self.metrics.sandbox(name).metrics()?;
-        Ok(MetricsEvent {
-            name: name.to_string(),
-            cpu_pct: m.cpu_percent,
-            mem_bytes: m.memory_used_bytes,
-            mem_total_bytes: m.memory_total_bytes,
-            disk_bytes: m.disk_used_bytes,
-        })
+        Ok(metrics_event(name, m, || size_of(name)))
     }
+}
+
+/// What the meters show of a sample. `size` is asked for the sandbox's vCPUs
+/// and memory when a supervisor from before 0.4.0 does not say them.
+fn metrics_event(
+    name: &str,
+    mut m: nanosb_protocol::Metrics,
+    size: impl FnOnce() -> (u32, u64),
+) -> MetricsEvent {
+    if m.cpus == 0 || m.memory_total_bytes == 0 {
+        let (cpus, memory) = size();
+        m.cpus = if m.cpus == 0 { cpus } else { m.cpus };
+        if m.memory_total_bytes == 0 {
+            m.memory_total_bytes = memory;
+        }
+    }
+    MetricsEvent {
+        name: name.to_string(),
+        cpu_pct: m.cpu_share(),
+        cpus: m.cpus,
+        mem_bytes: m.guest_memory_used_bytes.unwrap_or(m.memory_used_bytes),
+        host_mem_bytes: m.memory_used_bytes,
+        mem_total_bytes: m.memory_total_bytes,
+        disk_bytes: m.disk_used_bytes,
+    }
+}
+
+/// The vCPUs and memory in bytes of sandbox `name` from its saved config.
+fn size_of(name: &str) -> (u32, u64) {
+    let dir = nanosb_client::sandbox_dir(name);
+    let details = dir
+        .parent()
+        .and_then(|root| crate::commands::sandboxes::details(root, name).ok());
+    details.map_or((0, 0), |d| {
+        let memory = u64::from(d.memory_mb.unwrap_or(0)).saturating_mul(1024 * 1024);
+        (d.cpus.unwrap_or(0), memory)
+    })
 }
 
 /// List → diff → emit forever (until `stop`). Idles while the runtime is
@@ -752,6 +783,41 @@ mod tests {
         let start = std::time::Instant::now();
         w.wait_next();
         assert!(start.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn the_meters_show_the_share_of_the_vcpus_and_the_guests_memory() {
+        let sample = nanosb_protocol::Metrics {
+            cpu_percent: 110.0,
+            cpus: 2,
+            memory_used_bytes: 900,
+            guest_memory_used_bytes: Some(400),
+            memory_total_bytes: 2048,
+            ..Default::default()
+        };
+        let e = metrics_event("a", sample.clone(), || panic!("all is said"));
+        assert_eq!((e.cpu_pct, e.cpus), (55.0, 2));
+        assert_eq!(
+            (e.mem_bytes, e.host_mem_bytes, e.mem_total_bytes),
+            (400, 900, 2048)
+        );
+        // The devices' work on top of two busy vCPUs.
+        let busy = nanosb_protocol::Metrics {
+            cpu_percent: 230.0,
+            ..sample
+        };
+        assert_eq!(metrics_event("a", busy, || (0, 0)).cpu_pct, 100.0);
+        // A supervisor from before these fields.
+        let old = nanosb_protocol::Metrics {
+            cpu_percent: 110.0,
+            memory_used_bytes: 900,
+            ..Default::default()
+        };
+        let e = metrics_event("a", old.clone(), || (4, 4096));
+        assert_eq!((e.cpu_pct, e.cpus, e.mem_bytes), (27.5, 4, 900));
+        assert_eq!(e.mem_total_bytes, 4096);
+        // Nothing says how many vCPUs: never over 100.
+        assert_eq!(metrics_event("a", old, || (0, 0)).cpu_pct, 100.0);
     }
 
     #[test]
@@ -1002,7 +1068,9 @@ mod tests {
             Ok(MetricsEvent {
                 name: name.into(),
                 cpu_pct: 1.0,
+                cpus: 2,
                 mem_bytes: 1,
+                host_mem_bytes: 2,
                 mem_total_bytes: 4,
                 disk_bytes: 1,
             })

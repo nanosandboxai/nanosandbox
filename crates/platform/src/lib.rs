@@ -4,12 +4,14 @@ pub mod beneath;
 pub mod fs;
 pub mod limited;
 pub mod local;
+pub mod open_files;
 pub mod path;
 pub mod pipe;
 pub mod process;
 pub mod sparse;
 pub mod stdio;
 pub mod sys;
+pub mod usage;
 
 #[cfg(unix)]
 mod fs_unix;

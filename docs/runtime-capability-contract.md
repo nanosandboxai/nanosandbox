@@ -356,6 +356,35 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   copied as of the boot when the mount is read-only, with a notice. When it is
   writable, a mount with `file: true` fails the start and says why; a plain one
   is left out, with a notice, and the start goes on.
+- **One writer for each disk image.** The host locks the user's disk images
+  (`disk_image`, and what a VMDK or qcow2 refers to) for the life of the VM: a
+  writable one for that sandbox alone, a read-only one together with other
+  readers. A start that finds one locked otherwise fails and names the other
+  sandbox. So a fork, or a restored snapshot, of a sandbox with a writable disk
+  volume cannot run beside its source. (Up to v0.3.0 nothing kept two sandboxes from writing to one image,
+  which destroys its file system.) A file system that cannot lock gives a notice,
+  and the start goes on. On macOS and Linux the lock is an advisory one (`flock`)
+  on the image file, held by the VM process. On Windows, and for an image on a
+  Windows share (SMB/CIFS) from macOS or Linux, where a lock would keep the VM
+  itself out, it is on a file under `$NANOSB_HOME/locks/disks`: another nanosandbox
+  home, another computer or another path to the same file is not seen then.
+- **Read-only disk images after a forced stop.** An ext4 image whose sandbox was
+  killed has a journal to recover, and a read-only device cannot take that. It is
+  mounted without the journal (`noload`) then, with a notice: files or folders can
+  be damaged, and the last writes missing. Mounted writable, once no other sandbox
+  uses it, it is repaired.
+- **Open files.** Each file that a program has open in a share is an open file of
+  the VM process, on Linux each file that the guest knows. The helper, the
+  supervisor and the VM process raise their soft limit (`ulimit -n`; 256 for an app
+  that macOS starts) to the hard one, on macOS at most `kern.maxfilesperproc`. A
+  low hard limit gives a notice with the number, also in `nanosb doctor`.
+- **What the host changes in a share.** The guest can go by what it knows for up
+  to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
+  a shell can say "File exists". For a single mounted file (`file: true`),
+  `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  What the host moves out of the share is gone for the guest, unless a program has
+  it open. A network drive shared from macOS may give the number of a deleted file to
+  a new one, and the guest can then take the one for the other.
 - **Owners set by the spec.** `MountSpec.uid` / `gid` change the owner of the
   mounted folder or file itself, also on the host when that is a share. This is
   the one case in which a boot does so, because the spec asks for it. On a

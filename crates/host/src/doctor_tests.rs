@@ -272,6 +272,42 @@ fn checks_serialize_with_lowercase_status() {
 }
 
 #[test]
+fn few_open_files_are_a_warning_with_the_number() {
+    struct Few(Option<u64>);
+    impl Probe for Few {
+        fn os(&self) -> String {
+            "linux".into()
+        }
+        fn arch(&self) -> String {
+            "x86_64".into()
+        }
+        fn os_version(&self) -> Option<String> {
+            None
+        }
+        fn hv_support(&self) -> Option<bool> {
+            None
+        }
+        fn kvm(&self) -> Kvm {
+            Kvm::Usable
+        }
+        fn hypervisor_entitlement(&self, _exe: &Path) -> Option<bool> {
+            None
+        }
+        fn open_files(&self) -> Option<u64> {
+            self.0
+        }
+    }
+    let check = open_files(&Few(Some(4096))).unwrap();
+    assert_eq!(
+        (check.id.as_str(), check.status),
+        ("open_files", Status::Warn)
+    );
+    assert!(check.message.contains(" 4096 files"));
+    assert!(open_files(&Few(None)).is_none());
+    assert!(open_files(&Few(Some(1 << 20))).is_none());
+}
+
+#[test]
 fn cli_checks_list_the_host_the_files_and_the_entitlement() {
     let tmp = tempfile::tempdir().unwrap();
     let rt = tmp.path().join("rt");

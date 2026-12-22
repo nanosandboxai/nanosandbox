@@ -171,7 +171,7 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("summarises_the_sandbox", async () => {
-    const el = await mount({ metrics: { name: "claude-3cf31efa", cpu_pct: 38.4, mem_bytes: 1.2 * 1024 ** 3, mem_total_bytes: 4 * 1024 ** 3, disk_bytes: 0 } });
+    const el = await mount({ metrics: { name: "claude-3cf31efa", cpu_pct: 38.4, cpus: 2, host_mem_bytes: 2 * 1024 ** 3, mem_bytes: 1.2 * 1024 ** 3, mem_total_bytes: 4 * 1024 ** 3, disk_bytes: 0 } });
     const r = root(el);
     expect(text(r.querySelector(".summary .line"))).toBe("claude opus-4 up 14m");
     expect(r.querySelector("nsb-status-dot")?.getAttribute("tone")).toBe("ok");
@@ -179,6 +179,9 @@ describe("nsb-ws-drawer", () => {
     expect(text(r.querySelector(".meters"))).toBe("CPU 38 % RAM 1.2 GB / 4.0 GB");
     const bars = [...r.querySelectorAll<HTMLElement & { value: number }>(".meters nsb-progress")].map((p) => Math.round(p.value));
     expect(bars).toEqual([38, 30]);
+    // What the numbers are of.
+    const titles = [...r.querySelectorAll(".meters span")].map((s) => s.getAttribute("title"));
+    expect(titles).toEqual(["Of its 2 vCPUs together", "In use: 1.2 GB of 4.0 GB. With its file cache it takes 2.0 GB of this computer's memory."]);
     // The More menu: Restart, Stop, Kill, Snapshots, Open in Sandboxes, Copy name (no "…").
     const menu = r.querySelector<NsbMenu>("nsb-menu");
     expect(menu?.items.flatMap((i) => ("label" in i ? [i.label] : []))).toEqual(["Restart", "Stop", "Kill", "Snapshots", "Open in Sandboxes", "Copy name"]);
@@ -390,7 +393,7 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("works_before_the_sandbox_row_is_loaded", async () => {
-    const el = await mount({ row: null, metrics: { name: "claude-3cf31efa", cpu_pct: 20, mem_bytes: 1024 ** 3, mem_total_bytes: 0, disk_bytes: 0 } });
+    const el = await mount({ row: null, metrics: { name: "claude-3cf31efa", cpu_pct: 20, cpus: 2, host_mem_bytes: 0, mem_bytes: 1024 ** 3, mem_total_bytes: 0, disk_bytes: 0 } });
     const r = root(el);
     expect(text(r.querySelector(".meters"))).toBe("CPU 20 % RAM 1.0 GB");
     el.sheet = "snapshots";

@@ -460,6 +460,12 @@ test.describe("parity", () => {
     ["panel-skills", "panel-skills-sketch.png"],
     ["panel-skills-restart", "panel-skills-restart-sketch.png"],
     ["panel-sessions", "panel-sessions-sketch.png"],
+    ["panel-nofolder", "panel-nofolder-sketch.png"],
+    ["panel-nofolder-saved", "panel-nofolder-saved-sketch.png"],
+    ["panel-nofolder-remove", "panel-nofolder-remove-sketch.png"],
+    ["panel-repos", "panel-repos-sketch.png"],
+    ["panel-folder-git", "panel-folder-git-sketch.png"],
+    ["panel-file", "panel-file-sketch.png"],
     ["pal", "pal-sketch.png"],
     ["save-failed", "save-failed-sketch.png"],
     ["first", "first-sketch.png"]

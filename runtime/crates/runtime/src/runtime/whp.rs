@@ -66,6 +66,9 @@ struct WhpSandbox {
     boot_notices: Vec<String>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
+    /// Held while the VM has the user's disk images. The VM ends with this
+    /// process (its job), so they never outlast each other.
+    disk_locks: Vec<std::fs::File>,
 }
 
 /// The Windows driver.
@@ -317,6 +320,20 @@ fn plan(
         }
     }
     o
+}
+
+/// The user's disk images among the mounts.
+fn user_images(mounts: &[Mount]) -> Vec<super::disk_locks::Image> {
+    mounts
+        .iter()
+        .filter_map(|m| {
+            Some(super::disk_locks::Image {
+                path: m.host_path.clone(),
+                format: m.disk_image.clone()?,
+                readonly: m.readonly,
+            })
+        })
+        .collect()
 }
 
 /// Map the config's mounts and the host layer's extra shares (all but the
@@ -753,6 +770,7 @@ impl WhpRuntime {
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
                 ran_sign: None,
+                disk_locks: Vec::new(),
             },
         );
         Ok(())
@@ -854,6 +872,12 @@ impl WhpRuntime {
             .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices = staged.notices;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
+        sb.disk_locks.clear();
+        let locks =
+            super::disk_locks::acquire(&user_images(&staged.mounts), config.disk_dir.as_deref())
+                .map_err(Error::SandboxCreationFailed)?;
+        sb.boot_notices.extend(locks.notices);
+        sb.disk_locks = locks.files;
         spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
         spec.shares = layout.shares;
@@ -1228,7 +1252,12 @@ impl super::VmDriver for WhpRuntime {
     async fn stop(&self, id: &str) -> Result<()> {
         // Blocks for the guest sync and the grace period, as the libkrun
         // driver's stop does; callers run it on a blocking context.
-        self.stop_impl(id)
+        self.stop_impl(id)?;
+        // Not after a failure: the VM may still have the disks.
+        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            sb.disk_locks.clear();
+        }
+        Ok(())
     }
 
     async fn destroy(&self, id: &str) -> Result<()> {

@@ -508,8 +508,23 @@ depend on the runtime crate.
 - **`Stream`** — `stdout` | `stderr`.
 - **`FsEntry`** — `{ name, path, is_dir, is_symlink, size, mode? }`.
 - **`FsStat`** — `{ path, is_dir, is_symlink, size, mode?, modified_ms? }`.
-- **`Metrics`** — `{ cpu_percent, memory_used_bytes, memory_total_bytes,
-  disk_used_bytes, disk_total_bytes, net_rx_bytes, net_tx_bytes, timestamp_ms }`.
+- **`Metrics`** — `{ cpu_percent, cpus?, memory_used_bytes,
+  guest_memory_used_bytes?, memory_total_bytes, disk_used_bytes,
+  disk_total_bytes, net_rx_bytes, net_tx_bytes, timestamp_ms }`.
+  - `cpu_percent`: CPU use of the VM process since the previous sample (of
+    any client), in percent of **one** CPU; the first sample says 0. Divide
+    by `cpus` (the sandbox's vCPUs) for the share of the whole sandbox: 110
+    with two vCPUs is 55 %. The VM's own device work can take it over
+    `cpus * 100`.
+  - `memory_used_bytes`: the host memory the sandbox takes, with the guest's
+    file cache (Windows: as `guest_memory_used_bytes`).
+    `guest_memory_used_bytes`: what the guest's programs use (`MemTotal` −
+    `MemAvailable`); absent when the guest does not answer within 500 ms.
+    `memory_total_bytes`: the sandbox's memory size.
+  - `disk_used_bytes`: what the sandbox's folder takes on the disk; holes in
+    its disk image don't count.
+  - `cpus` and `guest_memory_used_bytes` are new in 0.4.0; an older runtime
+    leaves them out and says 0 for `memory_total_bytes` on macOS and Linux.
 - **`LogLine`** — `{ cursor, timestamp_ms, source, data }`. `cursor` is
   monotonic; the client passes it back to resume after this line.
 - **`LogSource`** — `stdout` | `stderr` | `pty` | `system`.

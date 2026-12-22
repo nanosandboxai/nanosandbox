@@ -2237,7 +2237,8 @@ group uses too. It reads `sandbox_skills_get` and the store
   store (`skill_save`, `skill_delete`, `skill_set_default`, `skill_update`,
   `skills_add` adding one) makes every copy read again, keeping its ticks.
 
-The New sandbox sheet's **Skills** group (after Secrets & variables) is
+The New sandbox sheet's **Skills** group (after Secrets & variables; its
+one title is the picker's heading, with Add skills on the same line) is
 the same picker on `NewAgentReq.skills` (Create sends its picks; the `/add`
 line note names "skills picked here"); for an oh-my agent it says "This
 agent can't use skills yet" and its boxes are off. The sheet's check
@@ -2970,7 +2971,10 @@ splitter's 260–560 px:
   *Open in Sandboxes* —
   the Sandboxes view with the sandbox selected; *Copy name*). Then the
   project and the branch chip, and the **CPU** and **RAM** meters
-  (`nsb-progress`) from the live metrics feed: the Workspace reports the
+  (`nsb-progress`) from the live metrics feed (CPU in percent of all the
+  sandbox's vCPUs together, 0 to 100, over the time since the last sample;
+  RAM what the programs in the sandbox use, of its memory size, with what it
+  takes on this computer in the tooltip): the Workspace reports the
   panel's sandbox (`nsb-panel-sandbox`) and the shell subscribes it with
   `metrics_subscribe` while the Workspace shows (the Sandboxes view's rows
   otherwise). `MetricsEvent.mem_total_bytes` is the protocol's

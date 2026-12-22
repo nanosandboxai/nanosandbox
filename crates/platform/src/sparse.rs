@@ -46,6 +46,26 @@ pub fn mark_sparse(file: &File) {
 #[cfg(not(windows))]
 pub fn mark_sparse(_file: &File) {}
 
+/// The bytes a file takes on the disk; `meta` is its own. Less than its size
+/// when it has holes.
+#[cfg(unix)]
+pub fn allocated(_path: &Path, meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+/// The bytes a file takes on the disk; `meta` is its own. Less than its size
+/// when it has holes.
+#[cfg(not(unix))]
+pub fn allocated(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    /// Only disk images have holes here: no other file is opened for it.
+    const SMALL: u64 = 64 << 20;
+    match meta.len() {
+        len if len < SMALL => len,
+        len => data_bytes(path).unwrap_or(len),
+    }
+}
+
 #[cfg(windows)]
 fn allocated_ranges(file: &File, len: u64) -> io::Result<Vec<(u64, u64)>> {
     use std::os::windows::io::AsRawHandle;

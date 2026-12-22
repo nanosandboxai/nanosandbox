@@ -24,7 +24,7 @@ import {
   toApiError
 } from "../ipc/client";
 import { sandboxEnvGet, storeList } from "../ipc/env";
-import { bytes, duration } from "../format";
+import { bytes, cpuTitle, duration, memTitle } from "../format";
 import { deltaParts, fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
 import { statusLine } from "../sandbox-drawer";
@@ -746,11 +746,11 @@ export class NsbWsDrawer extends LitElement {
     const mem = m ? (total ? `${bytes(m.mem_bytes)} / ${bytes(total)}` : bytes(m.mem_bytes)) : "—";
     return html`<div class="meters">
       <div>
-        <span>CPU ${cpu === null ? "—" : `${cpu} %`}</span>
+        <span title=${m ? cpuTitle(m) : nothing}>CPU ${cpu === null ? "—" : `${cpu} %`}</span>
         <nsb-progress .value=${cpu === null ? 0 : Math.min(100, cpu)} label="CPU"></nsb-progress>
       </div>
       <div>
-        <span title=${mem}>RAM ${mem}</span>
+        <span title=${m ? memTitle(m) : nothing}>RAM ${mem}</span>
         <nsb-progress .value=${m && total ? Math.min(100, (m.mem_bytes / total) * 100) : 0} label="Memory"></nsb-progress>
       </div>
     </div>`;

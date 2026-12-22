@@ -26,6 +26,7 @@ use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read as IoRead, Write as IoWrite};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -389,6 +390,28 @@ fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
 /// Guest dir where the shares behind single-file mounts are mounted before the
 /// file is bind-mounted to its target.
 const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+
+/// The disk images of the user's that a boot attaches: not the runtime's own
+/// (the image's base, the sandbox's writable disk).
+fn user_images(boot: &BootConfig, rootfs_path: &str) -> Vec<super::disk_locks::Image> {
+    let mut images: Vec<_> = boot
+        .disk_mounts
+        .iter()
+        .map(|(_, path, format, readonly)| super::disk_locks::Image {
+            path: path.into(),
+            format: format.clone(),
+            readonly: *readonly,
+        })
+        .collect();
+    if boot.disk.is_none() && boot.rootfs_source == "disk_image" {
+        images.push(super::disk_locks::Image {
+            path: rootfs_path.into(),
+            format: boot.rootfs_format.clone().unwrap_or_else(|| "raw".into()),
+            readonly: boot.rootfs_read_only,
+        });
+    }
+    images
+}
 
 /// The virtio-fs shares of staged mounts, in the order [`mounts_env_json`]
 /// numbers them: a folder itself, a single file's own folder.
@@ -2465,6 +2488,15 @@ impl LibkrunRuntime {
         if let Some(bundle) = boot.files_dir.parent() {
             super::file_mounts::sweep(bundle);
         }
+        // Before anything reads or prepares them; the VM process inherits these.
+        let locks = super::disk_locks::acquire(
+            &user_images(&boot, rootfs_path),
+            // The exec socket is in the sandbox's folder in every mode.
+            boot.disk
+                .as_ref()
+                .map(|d| d.disk_dir.as_path())
+                .or_else(|| Path::new(vsock_socket?).parent()),
+        )?;
         let staged = super::file_mounts::stage(&boot.mount_specs, &boot.files_dir)?;
         let mounts = virtiofs_shares(&staged.mounts)?;
         let boot = BootConfig {
@@ -2604,8 +2636,15 @@ impl LibkrunRuntime {
         cmd.env("LD_LIBRARY_PATH", boot_ld_library_path());
 
         unsafe {
-            cmd.pre_exec(|| {
+            let inherit: Vec<std::os::fd::RawFd> =
+                locks.files.iter().map(|f| f.as_raw_fd()).collect();
+            cmd.pre_exec(move || {
                 libc::setpgid(0, 0);
+                for fd in &inherit {
+                    if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
                 Ok(())
             });
         }
@@ -2681,7 +2720,11 @@ impl LibkrunRuntime {
             }
         });
 
-        Ok((pid, staged.notices))
+        // From here on the VM process alone holds the locks.
+        let mut notices = staged.notices;
+        notices.extend(locks.notices);
+        drop(locks.files);
+        Ok((pid, notices))
     }
 
     /// Boot a persistent VM subprocess.

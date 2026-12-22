@@ -804,7 +804,7 @@ describe("nsb-sandbox-drawer redesign (sketch 2c–2c‴)", () => {
     ipc.details = { cpus: 2, memory_mb: 2048, timeout_secs: 0, workdir: null, ports: ["3000 → 3000"], home: null };
     try {
       const el = await mountDrawer();
-      el.metrics = { name: "claude-a", cpu_pct: 12.4, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 2 * 1024 ** 3, disk_bytes: 1.9 * 1024 ** 3 };
+      el.metrics = { name: "claude-a", cpu_pct: 12.4, cpus: 2, host_mem_bytes: 0, mem_bytes: 812 * 1024 ** 2, mem_total_bytes: 2 * 1024 ** 3, disk_bytes: 1.9 * 1024 ** 3 };
       el.usage = [10, 20, 12].map((cpu, i) => ({ t: NOW - (3 - i) * 2000, cpu, mem: 800 * 1024 ** 2, disk: 1.9 * 1024 ** 3 }));
       await el.updateComplete;
       const overview = sub<Lit>(el, "nsb-sandbox-overview");

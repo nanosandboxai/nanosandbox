@@ -394,6 +394,12 @@ impl Sandbox {
         self.runtime.as_ref().and_then(|rt| rt.vm_pid(&self.id))
     }
 
+    /// Whether the root is the sandbox's own disk over the image's (`disk_mode`),
+    /// set up by the guest agent, and not a directory.
+    pub fn has_disk_root(&self) -> bool {
+        self.config.rootfs.as_ref().is_some_and(|rf| rf.overlay)
+    }
+
     /// Whether the workload of a VM that has ended ran at all; if not, the
     /// sandbox failed to start.
     pub fn workload_ran(&self) -> bool {

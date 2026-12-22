@@ -690,23 +690,64 @@ fn mount_add(
         }
         None => run("mkdir", &["-p", target])?,
     }
-    // The hot share is root's, and so is all in it without an owner of its own.
-    // A folder with many files takes a while, and says nothing meanwhile.
-    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
-    let given = exec_client(ctx)
-        .with_io_timeout(Duration::from_secs(600))
-        .exec_with(
-            GUEST_AGENT,
-            &["give", &source, &id(m.uid), &id(m.gid)],
-            as_root(),
+    run("mount", &["-o", "bind", &source, target])?;
+    give_live_mount(ctx, target, &source, (m.uid, m.gid));
+    Ok(())
+}
+
+/// Give what was mounted to the spec's owner, else to the workload user: the hot
+/// share is root's, and so is all in it without an owner of its own. A failure
+/// is a notice, as at boot. A folder with many files takes a while, so this goes
+/// on in the background once [`GIVE_WAIT`] is over.
+#[cfg(windows)]
+fn give_live_mount(ctx: &Ctx, target: &str, source: &str, owner: (Option<u32>, Option<u32>)) {
+    let dir = ctx.sandbox_dir.to_path_buf();
+    let boot = super::current_boot();
+    let what = format!("the owner of the live mount {target} is not changed");
+    // An agent kept from an earlier version takes the verb for a start.
+    let agent = std::fs::read(dir.join("agent").join("exec-agent")).unwrap_or_default();
+    if !knows_give(&agent) {
+        super::add_notice(
+            &dir,
+            boot,
+            &format!("{what}: this sandbox's guest agent is older"),
         );
-    match given {
-        Ok(r) if r.exit_code == 0 => {}
-        // As at boot, that does not fail the mount.
-        Ok(r) => tracing::warn!("owner of the live mount {target}: {}", r.stderr.trim()),
-        Err(e) => tracing::warn!("owner of the live mount {target}: {e}"),
+        return;
     }
-    run("mount", &["-o", "bind", &source, target])
+    let id = |id: Option<u32>| id.map_or("-".to_string(), |id| id.to_string());
+    let args = [
+        "give".to_string(),
+        source.to_string(),
+        id(owner.0),
+        id(owner.1),
+    ];
+    let client = exec_client(ctx).with_io_timeout(Duration::from_secs(3600));
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let root = ExecOptions::new().agent_identity(true);
+        let failed = match client.exec_with(GUEST_AGENT, &args, root) {
+            Ok(r) if r.exit_code == 0 => None,
+            Ok(r) => Some(r.stderr.trim().to_string()),
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = failed {
+            super::add_notice(&dir, boot, &format!("{what}: {why}"));
+        }
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(GIVE_WAIT);
+}
+
+/// How long `mount_add` waits for the owner before it answers.
+#[cfg(windows)]
+const GIVE_WAIT: Duration = Duration::from_secs(10);
+
+/// Whether the guest agent in `file` knows the verb `give`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn knows_give(file: &[u8]) -> bool {
+    let mark = runtime::config::AGENT_KNOWS_GIVE.as_bytes();
+    file.windows(mark.len()).any(|w| w == mark)
 }
 
 /// The agent's copy in the guest's tmpfs.
@@ -911,7 +952,7 @@ fn handle_restart(stream: &mut LocalStream, ctx: &Ctx) -> std::io::Result<()> {
 
     // Starting is written before the flag so an in-flight `wait` never observes
     // a terminal state during the re-boot.
-    super::write_state(
+    super::next_boot(
         ctx.sandbox_dir,
         &crate::supervisor::SupervisorState {
             sandbox_name: ctx.sandbox_name.to_string(),
@@ -1716,27 +1757,39 @@ fn stream_metrics(
     send(stream, &Response::Event(StreamEvent::Done))
 }
 
+/// The VM process's CPU use between two samples, whoever asks for them.
+static CPU: nanosb_platform::usage::CpuMeter = nanosb_platform::usage::CpuMeter::new();
+
+/// How long a sample waits for the guest to say what it uses.
+const GUEST_MEMORY_TIMEOUT: Duration = Duration::from_millis(500);
+
 fn sample_metrics(ctx: &Ctx) -> Metrics {
     let state = read_current_state(ctx.sandbox_dir);
-    let (rss_bytes, cpu_percent) = match state.pid {
-        Some(pid) if pid > 0 => sample_process(pid),
-        _ => (0, 0.0),
-    };
-    // Windows has no `ps`: the guest reports its own memory.
-    #[cfg(windows)]
-    let (rss_bytes, memory_total) = if state.pid.is_some_and(process_is_stopped) {
-        // A paused guest answers nothing: no wait for it.
-        (rss_bytes, 0)
-    } else {
-        guest_memory(ctx).unwrap_or((rss_bytes, 0))
-    };
-    #[cfg(not(windows))]
-    let memory_total = 0;
+    let used = state.pid.and_then(|pid| {
+        let used = nanosb_platform::usage::of(pid)?;
+        Some((CPU.percent(pid, used.cpu, Instant::now()), used.memory))
+    });
+    let (cpu_percent, host_memory) = used.unwrap_or_default();
+    // A paused guest answers nothing: no wait for it.
+    let guest = state
+        .pid
+        .filter(|pid| !process_is_stopped(*pid))
+        .and_then(|_| guest_memory(ctx));
+    let (cpus, memory_size) = size_of_sandbox(ctx.sandbox_dir);
     Metrics {
         cpu_percent,
-        memory_used_bytes: rss_bytes,
-        memory_total_bytes: memory_total,
-        disk_used_bytes: dir_size(ctx.sandbox_dir),
+        cpus,
+        memory_used_bytes: match guest {
+            // The system does not say what the VM process holds there.
+            Some((used, _)) if cfg!(windows) => used,
+            _ => host_memory,
+        },
+        guest_memory_used_bytes: guest.map(|(used, _)| used),
+        memory_total_bytes: match memory_size {
+            0 => guest.map_or(0, |(_, total)| total),
+            size => size,
+        },
+        disk_used_bytes: disk_use(ctx.sandbox_dir),
         disk_total_bytes: 0,
         net_rx_bytes: 0,
         net_tx_bytes: 0,
@@ -1747,54 +1800,51 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
     }
 }
 
-/// `(used, total)` bytes from the guest's `/proc/meminfo`.
-#[cfg(windows)]
+/// The vCPUs and the memory in bytes the sandbox was made with (0: not known).
+fn size_of_sandbox(dir: &std::path::Path) -> (u32, u64) {
+    let config: serde_json::Value = std::fs::read(dir.join("config.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    let number = |key: &str| config[key].as_u64().unwrap_or(0);
+    (
+        u32::try_from(number("cpus")).unwrap_or(0),
+        number("memory_mb").saturating_mul(1024 * 1024),
+    )
+}
+
+/// `(used, total)` bytes of the guest's memory.
 fn guest_memory(ctx: &Ctx) -> Option<(u64, u64)> {
     let text = exec_client(ctx)
-        .with_io_timeout(Duration::from_secs(5))
+        .with_io_timeout(GUEST_MEMORY_TIMEOUT)
         .fs_read_to_string("/proc/meminfo")
         .ok()?;
+    memory_in_use(&text)
+}
+
+/// `(used, total)` bytes of a `/proc/meminfo`: used is what is not available
+/// to a program that asks for more, so without the file cache.
+fn memory_in_use(meminfo: &str) -> Option<(u64, u64)> {
     let field = |name: &str| {
-        text.lines()
-            .find(|l| l.starts_with(name))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|kb| kb * 1024)
+        let line = meminfo.lines().find(|l| l.starts_with(name))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        kb.checked_mul(1024)
     };
     let total = field("MemTotal:")?;
-    let avail = field("MemAvailable:").unwrap_or(0);
-    Some((total.saturating_sub(avail), total))
+    Some((total.saturating_sub(field("MemAvailable:")?), total))
 }
 
-fn sample_process(pid: i32) -> (u64, f64) {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=,%cpu=", "-p", &pid.to_string()])
-        .output();
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut parts = text.split_whitespace();
-        let rss_kb: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let cpu: f64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        return (rss_kb * 1024, cpu);
-    }
-    (0, 0.0)
-}
-
-fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0;
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_dir() {
-                    total += dir_size(&p);
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
+/// What the files below `path` take on the disk. A disk image has holes: its
+/// size is the most it can hold.
+fn disk_use(path: &std::path::Path) -> u64 {
+    let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+    entries
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => disk_use(&entry.path()),
+            Ok(meta) => nanosb_platform::sparse::allocated(&entry.path(), &meta),
+            Err(_) => 0,
+        })
+        .sum()
 }
 
 fn fs_copy_from_host(
@@ -1995,6 +2045,42 @@ mod tests {
     use std::io::BufRead;
 
     #[test]
+    fn memory_in_use_leaves_out_what_the_guest_can_free() {
+        let text = "MemTotal:  2033724 kB\nMemFree:  1287472 kB\nMemAvailable:  1588740 kB\n";
+        let kb = 1024;
+        assert_eq!(
+            memory_in_use(text),
+            Some(((2033724 - 1588740) * kb, 2033724 * kb))
+        );
+        assert_eq!(memory_in_use("MemTotal: 5 kB\n"), None);
+        assert_eq!(memory_in_use(""), None);
+    }
+
+    #[test]
+    fn a_disk_image_counts_with_what_it_holds() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("logs")).unwrap();
+        std::fs::write(d.path().join("logs/a.log"), vec![1; 100_000]).unwrap();
+        let image = std::fs::File::create(d.path().join("rw.ext4")).unwrap();
+        nanosb_platform::sparse::mark_sparse(&image);
+        image.set_len(8 << 30).unwrap();
+        let used = disk_use(d.path());
+        assert!((100_000..64 << 20).contains(&used), "{used}");
+    }
+
+    #[test]
+    fn the_size_of_a_sandbox_comes_from_its_config() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(size_of_sandbox(d.path()), (0, 0));
+        std::fs::write(
+            d.path().join("config.json"),
+            r#"{"cpus": 2, "memory_mb": 2048}"#,
+        )
+        .unwrap();
+        assert_eq!(size_of_sandbox(d.path()), (2, 2 << 30));
+    }
+
+    #[test]
     fn console_input_close_signals_eof() {
         use std::io::Read;
         let (mut reader, writer) = std::io::pipe().unwrap();
@@ -2134,6 +2220,14 @@ mod tests {
 
     /// A caller's exec gets the sandbox's identity, or the workload user on
     /// request. Only Windows acts on `user`, through `su`, which takes root.
+    #[test]
+    fn an_older_agent_is_not_asked_to_give() {
+        assert!(!knows_give(b""));
+        assert!(!knows_give(b"\x7fELF exec-agent give boot relay"));
+        let mark = runtime::config::AGENT_KNOWS_GIVE;
+        assert!(knows_give(format!("\x7fELF..{mark}..").as_bytes()));
+    }
+
     #[test]
     fn exec_identity_per_request() {
         assert_eq!(exec_identity(None, false), ExecIdentity::Sandbox);

@@ -431,3 +431,13 @@ fn plain_exec_dies_with_its_connection() {
     drop(a);
     assert!(wait_until(Duration::from_secs(3), || !alive(pid)));
 }
+
+/// A word this agent does not know is not a start on the default port.
+#[test]
+fn an_unknown_command_is_no_port() {
+    assert_eq!(crate::port_arg(None), Some(1024));
+    assert_eq!(crate::port_arg(Some("7")), Some(7));
+    for arg in ["", "give", "newer-verb", "-1", "10 24"] {
+        assert_eq!(crate::port_arg(Some(arg)), None, "{arg:?}");
+    }
+}

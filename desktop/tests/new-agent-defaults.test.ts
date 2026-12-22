@@ -805,7 +805,14 @@ describe("layout in titled groups (phase 3)", () => {
   it("groups_come_in_order_with_their_fields", async () => {
     const el = await mount(defaults(), { project: "/code/app" });
     const titles = [...(el.shadowRoot?.querySelectorAll(".body > section.grp > h4") ?? [])].map((h) => h.textContent?.trim());
-    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables", "Skills", "MCP servers"]);
+    expect(titles).toEqual(["Agent", "Project", "Run", "Resources", "Credentials", "Secrets & variables"]);
+    // Skills and MCP servers have one title each: their picker's, on the Add button's line.
+    for (const [sec, tag, title, add] of [["skills", "nsb-skill-picker", "Skills", "Add skills"], ["mcp", "nsb-mcp-picker", "MCP servers", "Add servers"]] as const) {
+      expect(q(el, `section.grp.${sec} > h4`)).toBeNull();
+      const head = q(el, `section.grp.${sec} ${tag}`)?.shadowRoot?.querySelector(".gh");
+      expect(head?.querySelector("h4")?.firstChild?.textContent?.trim()).toBe(title);
+      expect(head?.querySelector("nsb-button")?.textContent?.trim()).toBe(add);
+    }
     const ids = (sec: string) => [...(el.shadowRoot?.querySelectorAll(`section.grp.${sec} [id]`) ?? [])].map((e) => e.id).filter((id) => !id.startsWith("sec-"));
     expect(ids("agent")).toEqual(["model"]);
     expect(ids("project")).toEqual(["project", "project-mode", "branch"]);

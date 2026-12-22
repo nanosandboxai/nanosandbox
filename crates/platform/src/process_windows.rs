@@ -292,6 +292,32 @@ impl ProcessHandle {
             + std::time::Duration::from_nanos((since_epoch % 10_000_000) * 100))
     }
 
+    /// The CPU time (user and system) the process has used since it started.
+    pub fn cpu_time(&self) -> io::Result<std::time::Duration> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: a valid process handle and four writable FILETIMEs.
+        let ok = unsafe {
+            GetProcessTimes(
+                raw(&self.h),
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        // 100 ns each.
+        let ticks = ticks(kernel).saturating_add(ticks(user));
+        Ok(std::time::Duration::from_nanos(ticks.saturating_mul(100)))
+    }
+
     /// Wait up to `timeout` for the process to exit; `true` once it has.
     pub fn wait_exit(&self, timeout: std::time::Duration) -> io::Result<bool> {
         let ms = timeout.as_millis().min(u128::from(INFINITE - 1)) as u32;

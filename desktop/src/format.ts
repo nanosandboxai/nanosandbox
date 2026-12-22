@@ -1,3 +1,5 @@
+import type { MetricsEvent } from "./ipc/bindings/MetricsEvent";
+
 const GIB = 1024 ** 3;
 
 /** Bytes as GiB with one decimal, e.g. `8.0`. */
@@ -49,4 +51,16 @@ export function ago(ms: number, now: number): string | null {
 /** The warning for a compatible runtime helper older than this app (decision R2: the app offers Restart runtime). */
 export function outdatedMessage(runtimeVersion: string, appVersion: string): string {
   return `An older runtime (v${runtimeVersion}) is running. Restart it to use v${appVersion} — running sandboxes keep running.`;
+}
+
+/** What the CPU meter's percent is of: all the sandbox's vCPUs together. */
+export function cpuTitle(m: Pick<MetricsEvent, "cpus">): string {
+  if (m.cpus === 0) return "Of the sandbox's vCPUs";
+  return m.cpus === 1 ? "Of its 1 vCPU" : `Of its ${m.cpus} vCPUs together`;
+}
+
+/** The memory meter in words: what the sandbox's programs use, and what it takes here. */
+export function memTitle(m: Pick<MetricsEvent, "mem_bytes" | "mem_total_bytes" | "host_mem_bytes">): string {
+  const used = `In use: ${bytes(m.mem_bytes)}${m.mem_total_bytes > 0 ? ` of ${bytes(m.mem_total_bytes)}` : ""}`;
+  return m.host_mem_bytes > m.mem_bytes ? `${used}. With its file cache it takes ${bytes(m.host_mem_bytes)} of this computer's memory.` : used;
 }

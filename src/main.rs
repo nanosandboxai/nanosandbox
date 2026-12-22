@@ -3321,6 +3321,12 @@ mod escape_tests {
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
+    // Not for the other commands: the user's programs start from them.
+    let mode = std::env::args().nth(1);
+    if matches!(mode.as_deref(), Some("internal-boot-vm" | "__supervise")) {
+        nanosb_platform::open_files::raise();
+    }
+
     // Handle internal subprocess commands BEFORE starting the tokio runtime.
     //
     // This is critical on macOS: the TUI uses a multi-threaded tokio runtime,
