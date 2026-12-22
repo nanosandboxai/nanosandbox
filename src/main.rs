@@ -2810,7 +2810,12 @@ mod cli {
         let output = nanosb_cli::gitcmd::UserRepo::of(&project_path, None).and_then(|repo| {
             nanosb_cli::gitcmd::At::Own(&repo)
                 .git()
-                .args(["branch", "--list", "nanosb/*"])
+                .args([
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads/nanosb/",
+                    "refs/nanosb/",
+                ])
                 .output()
                 .map_err(|e| e.to_string())
         });
@@ -2818,11 +2823,13 @@ mod cli {
         if let Ok(out) = output {
             let branches = String::from_utf8_lossy(&out.stdout);
             if !branches.trim().is_empty() {
-                println!("\nRemaining nanosb branches:");
+                println!("\nNanosb branches and saved work:");
                 for line in branches.lines() {
                     println!("  {}", line.trim());
                 }
-                println!("\nTo delete a merged branch: git branch -d <branch-name>");
+                println!(
+                    "\nTo merge saved work: git merge <ref>. To delete what is merged: git branch -d <branch>, git update-ref -d <ref>"
+                );
             }
         }
 

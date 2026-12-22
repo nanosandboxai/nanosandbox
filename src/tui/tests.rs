@@ -1556,7 +1556,7 @@ async fn kill_says_where_a_moved_clone_was_saved() {
     git(&src, &["add", "."]);
     git(&src, &["commit", "-qm", "init"]);
 
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     for (id, moved) in [("tuimove1", true), ("tuikeep1", false)] {
         let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
         let clone = pm
@@ -1585,6 +1585,7 @@ async fn kill_says_where_a_moved_clone_was_saved() {
             &tx,
         )
         .await;
+        saved(&mut app, &tx, &mut rx).await;
 
         assert!(app.panels.is_empty());
         assert!(!clone.exists(), "everything saved, clone removed");
@@ -1606,6 +1607,21 @@ async fn kill_says_where_a_moved_clone_was_saved() {
             );
         } else {
             assert_eq!(texts, vec!["Killed 'claude'."]);
+        }
+    }
+}
+
+/// Wait for the background save of a kill and handle it.
+async fn saved(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+    rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+) {
+    loop {
+        let e = rx.recv().await.unwrap();
+        if matches!(e, AppEvent::PanelSaved { .. }) {
+            handle_event(app, e, tx).await;
+            return;
         }
     }
 }
@@ -1647,13 +1663,14 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     let mut app = App::new();
     app.panels.push(panel);
     app.focused_panel = 0;
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let kill = |keep_clone| Command::Kill {
         panel: None,
         keep_clone,
     };
 
     handle_command(&mut app, kill(false), &tx).await;
+    saved(&mut app, &tx, &mut rx).await;
 
     assert!(app.panels.len() == 1 && app.panels[0].project_mount.is_some());
     let said = app.system_messages.last().unwrap().content.clone();
@@ -1670,6 +1687,36 @@ async fn a_kill_that_cannot_save_offers_to_keep_the_clone() {
     let said = &app.system_messages.last().unwrap().content;
     let command = format!("nanosb cleanup --clone {path}");
     assert!(said.contains(&command), "{said}");
+}
+
+/// While a kill saves in the background, the event loop is free, and Esc keeps
+/// the clone: the panel goes, the clone stays as it is, marked as kept. (That
+/// the save itself stops is `tests/clone_worker.rs`.)
+#[tokio::test]
+async fn esc_keeps_the_clone_while_a_kill_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (clone, panel) = worked_project(tmp.path(), "tuiesc01");
+    // It can't be saved: without Esc the panel would stay.
+    std::fs::rename(tmp.path().join("project"), tmp.path().join("away")).unwrap();
+    let mut app = App::new();
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let kill = Command::Kill {
+        panel: None,
+        keep_clone: false,
+    };
+    handle_command(&mut app, kill, &tx).await;
+    assert!(!app.saving.is_empty(), "it saves in the background");
+    let shown = app.status_message.clone().map(|m| m.0).unwrap_or_default();
+    assert!(shown.contains("Esc keeps the clone"), "{shown}");
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    handle_event(&mut app, AppEvent::Terminal(esc), &tx).await;
+    saved(&mut app, &tx, &mut rx).await;
+    assert!(app.panels.is_empty() && app.saving.is_empty());
+    assert!(clone.join("work").exists());
+    assert!(sandbox::project::is_kept_clone(&clone));
 }
 
 /// While a panel is being killed: its terminal's end is no news, another
@@ -2585,11 +2632,15 @@ async fn handler_diff_reads_host_owned_review_ref() {
     let id = "sbx";
     let (src, clone, base) = make_review_fixture(tmp.path(), id);
     let mut app = App::new();
-    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
     app.panels.push(panel_with_review(&src, &clone, id, &base));
     app.focused_panel = 0;
 
     handle_command(&mut app, Command::Diff { stat: false }, &tx).await;
+    // Off the event loop: its answer comes as an event.
+    let text = rx.recv().await.unwrap();
+    assert!(matches!(text, AppEvent::PanelText { .. }));
+    handle_event(&mut app, text, &tx).await;
 
     let msg = app.panels[0]
         .chat_history

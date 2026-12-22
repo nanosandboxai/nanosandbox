@@ -15,6 +15,21 @@ pub enum AppEvent {
     Terminal(CrosstermEvent),
     /// Periodic tick for UI refresh.
     Tick,
+    /// A panel's project work was saved, in the background, or why not. `mount`:
+    /// the panel's project mount as the save left it.
+    PanelSaved {
+        panel_id: u64,
+        mount: Box<sandbox::ProjectMount>,
+        saved: Result<Vec<String>, String>,
+        /// Its sandbox ended by itself (else it is being killed).
+        ended: bool,
+    },
+    /// What git said for a panel (`/diff`, `/status`), off the event loop; `Err`
+    /// goes to the status line.
+    PanelText {
+        panel_id: Option<u64>,
+        text: Result<String, String>,
+    },
     /// A kill of a panel's sandbox is over: it stopped, or why it did not.
     PanelDown {
         /// Stable panel id (never changes when other panels are removed).

@@ -489,6 +489,11 @@ pub async fn run_tui(
     // Restore stderr so cleanup log messages are visible.
     stderr_redirect::restore_and_close(saved_stderr);
 
+    // Saves that run in the background end here; this one does it again.
+    for clone in app.saving.values() {
+        sandbox::clone_worker::stop_saving(clone);
+    }
+
     // Stop the supervisor-backed sandboxes first: their agents write to the
     // clones until then. (/quit used to leave the supervisor, its VM and
     // gvproxy running.) The session is saved below, so `nanosb -r` can redeploy.
@@ -843,17 +848,47 @@ async fn handle_event_inner(
                 content,
             });
         }
-        AppEvent::PanelDown { panel_id, down } => {
-            finish_kill(app, panel_id, down, tx);
-            // Those that ended meanwhile; one without a clone is done at once.
-            while app.killing.is_none() {
-                let Some(next) = app.kill_next.pop_front() else {
-                    break;
+        AppEvent::PanelText { panel_id, text } => match text {
+            Ok(content) => {
+                let message = ChatMessage {
+                    role: MessageRole::System,
+                    content,
                 };
-                if let Some(idx) = app.panel_index_by_id(next.panel_id) {
-                    start_kill(app, idx, next, tx);
+                match app.panels.iter_mut().find(|p| Some(p.panel_id) == panel_id) {
+                    Some(panel) => panel.chat_history.push(message),
+                    None => app.set_system_message(message),
                 }
             }
+            Err(why) => app.set_status_message(why),
+        },
+        AppEvent::PanelDown { panel_id, down } => {
+            finish_kill(app, panel_id, down, tx);
+            next_kills(app, tx);
+        }
+        AppEvent::PanelSaved {
+            panel_id,
+            mount,
+            saved,
+            ended,
+        } => {
+            app.saving.remove(&panel_id);
+            if ended {
+                saved_after_end(app, panel_id, *mount, saved);
+            } else {
+                saved_at_kill(app, panel_id, *mount, saved, tx);
+            }
+            next_kills(app, tx);
+        }
+        // While a kill saves, Esc keeps the clone as it is.
+        AppEvent::Terminal(CrosstermEvent::Key(key))
+            if key.code == KeyCode::Esc
+                && key.kind == KeyEventKind::Press
+                && app
+                    .killing
+                    .as_ref()
+                    .is_some_and(|k| app.saving.contains_key(&k.panel_id)) =>
+        {
+            keep_while_saving(app);
         }
         // It ends because it is being killed: no reconnect, no other report.
         AppEvent::TerminalDisconnected { panel_id, .. }
@@ -1192,17 +1227,32 @@ async fn handle_event_inner(
                         Some(panel) => {
                             // Its supervisor is gone; its VM may take a
                             // moment more. A clone it still writes to
-                            // stays with the panel (/kill saves it).
-                            let down = panel
-                                .supervisor_name()
-                                .is_none_or(|n| kill_and_wait(n, DOWN_WAIT).is_ok());
-                            // So does one that can't be saved.
-                            let note = match down {
-                                false => None,
-                                true => save_panel(panel).unwrap_or_else(|e| {
-                                    Some(format!("Project work not saved: {e} /kill tries again."))
-                                }),
-                            };
+                            // stays with the panel (/kill saves it), and so
+                            // does one that can't be saved. Off the event loop.
+                            let name = panel.supervisor_name().map(str::to_string);
+                            let mount = panel.project_mount.clone();
+                            let clone = mount.as_ref().and_then(|m| m.worktree_base.clone());
+                            if let (Some(mut mount), Some(clone)) = (mount, clone) {
+                                let id = panel.panel_id;
+                                app.saving.insert(id, clone);
+                                let tx = tx.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    let down =
+                                        name.is_none_or(|n| kill_and_wait(&n, DOWN_WAIT).is_ok());
+                                    let saved = match down {
+                                        true => mount.teardown_with_notes(),
+                                        false => Err("its sandbox is still stopping".to_string()),
+                                    };
+                                    let _ = tx.send(AppEvent::PanelSaved {
+                                        panel_id: id,
+                                        mount: Box::new(mount),
+                                        saved,
+                                        ended: true,
+                                    });
+                                });
+                            }
+                            let note: Option<String> = None;
+                            let panel = &mut app.panels[panel_idx];
                             let sname = panel.supervisor_name().map(str::to_string);
                             let arc = panel.take_sandbox();
                             (panel.agent_name.clone(), sname, arc, note)
@@ -1578,16 +1628,55 @@ pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
     }
 }
 
-/// Save the project work of `panel`, whose sandbox is down. `Ok` with what
-/// the user should be told; on `Err` the clone, and the panel's hold on it,
-/// stay.
-fn save_panel(panel: &mut super::app::AgentPanel) -> Result<Option<String>, String> {
-    let Some(pm) = panel.project_mount.as_mut() else {
-        return Ok(None);
+/// Kill the next panels that wait, as long as none is under way.
+fn next_kills(app: &mut App, tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>) {
+    // Those that ended meanwhile; one without a clone is done at once.
+    while app.killing.is_none() {
+        let Some(next) = app.kill_next.pop_front() else {
+            break;
+        };
+        if let Some(idx) = app.panel_index_by_id(next.panel_id) {
+            start_kill(app, idx, next, tx);
+        }
+    }
+}
+
+/// The user keeps the clone of the panel whose kill saves it: the save stops,
+/// what it saved stays saved, and the panel goes with its clone left as it is.
+fn keep_while_saving(app: &mut App) {
+    let Some(kill) = app.killing.as_mut() else {
+        return;
     };
-    let notes = pm.teardown_with_notes()?;
-    panel.project_mount = None;
-    Ok((!notes.is_empty()).then(|| notes.join("\n")))
+    kill.keep_clone = true;
+    if let Some(clone) = app.saving.get(&kill.panel_id).cloned() {
+        std::thread::spawn(move || sandbox::clone_worker::stop_saving(&clone));
+    }
+    app.set_status_message("Stopping the save; the clone is kept as it is.");
+}
+
+/// What a save that ran after the panel's sandbox ended by itself came to.
+fn saved_after_end(
+    app: &mut App,
+    panel_id: u64,
+    mount: sandbox::ProjectMount,
+    saved: Result<Vec<String>, String>,
+) {
+    let Some(panel) = app.panels.iter_mut().find(|p| p.panel_id == panel_id) else {
+        return;
+    };
+    let note = match saved {
+        Ok(notes) => {
+            panel.project_mount = None;
+            (!notes.is_empty()).then(|| notes.join("; "))
+        }
+        Err(e) => {
+            panel.project_mount = Some(mount);
+            Some(format!("Project work not saved: {e} /kill tries again."))
+        }
+    };
+    if let Some(note) = note {
+        app.set_status_message(note);
+    }
 }
 
 /// Whether what is typed now is dropped: the user's `/kill` is under way, or
@@ -1634,7 +1723,11 @@ fn start_kill(
     kill: Kill,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) -> Option<()> {
-    let panel = app.panels.get_mut(idx).filter(|_| app.killing.is_none())?;
+    let saving = &app.saving;
+    let panel = app
+        .panels
+        .get_mut(idx)
+        .filter(|p| app.killing.is_none() && !saving.contains_key(&p.panel_id))?;
     let id = panel.panel_id;
     let waits = panel.project_mount.is_some();
     match panel
@@ -1689,21 +1782,100 @@ fn finish_kill(
         .and_then(|pm| pm.worktree_base.clone());
     let saved = match (&down, kill.keep_clone) {
         (Err(_), _) => Ok(None),
-        (Ok(()), false) => save_panel(panel),
-        (Ok(()), true) => {
+        (Ok(()), false) => match panel.project_mount.clone() {
+            None => Ok(None),
+            // Off the event loop; Esc keeps the clone meanwhile.
+            Some(mut mount) => {
+                let what = format!(
+                    "Saving the project work of '{}' (Esc keeps the clone as it is)",
+                    panel.agent_name
+                );
+                if let Some(clone) = clone.clone() {
+                    app.saving.insert(panel_id, clone);
+                }
+                app.killing = Some(kill);
+                app.set_status_message(what);
+                let tx = tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let saved = mount.teardown_with_notes();
+                    let _ = tx.send(AppEvent::PanelSaved {
+                        panel_id,
+                        mount: Box::new(mount),
+                        saved,
+                        ended: false,
+                    });
+                });
+                return;
+            }
+        },
+        (Ok(()), true) => keep_clone_note(panel, clone.as_deref()),
+    };
+    conclude(app, kill, idx, down, saved, clone, tx);
+}
+
+/// The background save of the panel being killed is over.
+fn saved_at_kill(
+    app: &mut App,
+    panel_id: u64,
+    mount: sandbox::ProjectMount,
+    saved: Result<Vec<String>, String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    let Some(kill) = app.killing.take_if(|k| k.panel_id == panel_id) else {
+        return;
+    };
+    let Some(idx) = app.panel_index_by_id(panel_id) else {
+        return;
+    };
+    let clone = mount.worktree_base.clone();
+    let panel = &mut app.panels[idx];
+    let saved = match saved {
+        Ok(notes) => {
             panel.project_mount = None;
-            Ok(clone.as_ref().map(|c| {
-                let marked = sandbox::project::keep_clone(c).err();
-                let warn = marked.map(|e| format!(" (It could not be marked as kept: {e}.)"));
-                format!(
-                    "Its work was not saved to the project: it is only in the clone at {c}. {how}; nothing else does.{}",
-                    warn.unwrap_or_default(),
-                    c = c.display(),
-                    how = nanosb_host::clone_ops::how_to_save(&c.to_string_lossy())
-                )
-            }))
+            Ok((!notes.is_empty()).then(|| notes.join("\n")))
+        }
+        // The user chose to keep it meanwhile.
+        Err(_) if kill.keep_clone => {
+            panel.project_mount = Some(mount);
+            keep_clone_note(panel, clone.as_deref())
+        }
+        Err(e) => {
+            panel.project_mount = Some(mount);
+            Err(e)
         }
     };
+    conclude(app, kill, idx, Ok(()), saved, clone, tx);
+}
+
+/// Leave the clone of `panel` as it is, marked as kept: what to say.
+fn keep_clone_note(
+    panel: &mut super::app::AgentPanel,
+    clone: Option<&std::path::Path>,
+) -> Result<Option<String>, String> {
+    panel.project_mount = None;
+    Ok(clone.map(|c| {
+        let marked = sandbox::project::keep_clone(c).err();
+        let warn = marked.map(|e| format!(" (It could not be marked as kept: {e}.)"));
+        format!(
+            "Its work was not saved to the project: it is only in the clone at {c}. {how}; nothing else does.{}",
+            warn.unwrap_or_default(),
+            c = c.display(),
+            how = nanosb_host::clone_ops::how_to_save(&c.to_string_lossy())
+        )
+    }))
+}
+
+/// Tell what the kill of panel `idx` came to, and remove the panel if it went.
+fn conclude(
+    app: &mut App,
+    kill: Kill,
+    idx: usize,
+    down: Result<(), String>,
+    saved: Result<Option<String>, String>,
+    clone: Option<std::path::PathBuf>,
+    tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
+) {
+    let panel = &mut app.panels[idx];
     let content = match (down, saved) {
         (Ok(()), Err(why)) => {
             panel.terminal_handle = None;
@@ -3132,7 +3304,12 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                     let output = UserRepo::of(&dir, None).and_then(|repo| {
                         At::Own(&repo)
                             .git()
-                            .args(["branch", "--list", "nanosb/*"])
+                            .args([
+                                "for-each-ref",
+                                "--format=%(refname)",
+                                "refs/heads/nanosb/",
+                                "refs/nanosb/",
+                            ])
                             .output()
                             .map_err(|e| e.to_string())
                     });
@@ -3140,9 +3317,10 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                         Ok(out) => {
                             let branches = String::from_utf8_lossy(&out.stdout);
                             if branches.trim().is_empty() {
-                                "No nanosb branches found.".to_string()
+                                "No nanosb branches or saved work found.".to_string()
                             } else {
-                                format!("Nanosb branches:\n{}", branches)
+                                // The sandboxes' saved work is under refs/nanosb.
+                                format!("Nanosb branches and saved work:\n{}", branches)
                             }
                         }
                         Err(e) => format!("Failed to list branches: {}", e),
@@ -3397,10 +3575,10 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             }
         }
         Command::Diff { stat } => {
-            handle_diff(app, stat);
+            handle_diff(app, stat, tx);
         }
         Command::Status => {
-            handle_git_status(app);
+            handle_git_status(app, tx);
         }
         Command::Discard => {
             handle_discard(app);
@@ -3653,37 +3831,15 @@ fn look_at_files_now(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
 }
 
 /// `/diff [--stat]` — show agent changes in the focused clone vs its base commit.
-fn handle_diff(app: &mut App, stat: bool) {
+fn handle_diff(app: &mut App, stat: bool, tx: &mpsc::UnboundedSender<AppEvent>) {
     let Some((wt, base)) = focused_clone_and_base(app) else {
         app.set_status_message("No project clone for this panel.");
         return;
     };
-    let git = match CloneGit::open(&wt) {
-        Ok(git) => git,
-        Err(why) => {
-            app.set_status_message(format!("Refusing: {why}."));
-            return;
-        }
+    let Some(base) = base else {
+        app.set_status_message("No base commit recorded yet; agent hasn't run.");
+        return;
     };
-    let base = match base {
-        Some(b) => b,
-        None => {
-            app.set_status_message("No base commit recorded yet; agent hasn't run.");
-            return;
-        }
-    };
-    // Never let the agent-writable clone run an external diff or `textconv`
-    // driver (`diff.<driver>.textconv` executes an agent-controlled command).
-    let run_diff = |repo: At<'_>, range: &str| -> Option<String> {
-        let mut cmd = repo.git();
-        cmd.args(["diff", "--no-ext-diff", "--no-textconv", NO_SUBMODULES]);
-        cmd.args([if stat { "--stat" } else { "--name-status" }, range]);
-        let out = cmd.output().ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).to_string())
-    };
-
     // Host-owned review state first: the source repo's `refs/nanosb/<id>`.
     // Fall back to the (hardened) clone-local diff only when it is absent.
     let review = app
@@ -3691,60 +3847,82 @@ fn handle_diff(app: &mut App, stat: bool) {
         .get(app.focused_panel)
         .and_then(|p| p.project_mount.as_ref())
         .and_then(|pm| pm.review_target());
-    let content = review
-        .as_ref()
-        .and_then(|(src, ref_name)| run_diff(At::Own(src), &format!("{}..{}", base, ref_name)))
-        .or_else(|| run_diff(At::Clone(&git), &format!("{}..HEAD", base)))
-        .map(|s| {
-            if s.trim().is_empty() {
-                "No changes since base.".to_string()
-            } else {
-                s
-            }
-        })
-        .unwrap_or_else(|| "git diff failed.".to_string());
-    push_panel_message(app, content);
+    in_background(app, tx, move || {
+        let git = CloneGit::open(&wt).map_err(|why| format!("Refusing: {why}."))?;
+        // Never let the agent-writable clone run an external diff or `textconv`
+        // driver (`diff.<driver>.textconv` executes an agent-controlled command).
+        let run_diff = |repo: At<'_>, range: &str| -> Option<String> {
+            let mut cmd = repo.git();
+            cmd.args(["diff", "--no-ext-diff", "--no-textconv", NO_SUBMODULES]);
+            cmd.args([if stat { "--stat" } else { "--name-status" }, range]);
+            let out = cmd.output().ok()?;
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+        };
+        Ok(review
+            .as_ref()
+            .and_then(|(src, r)| run_diff(At::Own(src), &format!("{base}..{r}")))
+            .or_else(|| run_diff(At::Clone(&git), &format!("{base}..HEAD")))
+            .map(|s| match s.trim().is_empty() {
+                true => "No changes since base.".to_string(),
+                false => s,
+            })
+            .unwrap_or_else(|| "git diff failed.".to_string()))
+    });
+}
+
+/// Run `work`, which runs git, off the event loop: what it says goes to the
+/// focused panel then, why it did not to the status line.
+fn in_background(
+    app: &App,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+    work: impl FnOnce() -> Result<String, String> + Send + 'static,
+) {
+    let panel_id = app.panels.get(app.focused_panel).map(|p| p.panel_id);
+    let tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(AppEvent::PanelText {
+            panel_id,
+            text: work(),
+        });
+    });
 }
 
 /// `/status` — branch, dirty files, and sync state for the focused panel.
-fn handle_git_status(app: &mut App) {
+fn handle_git_status(app: &mut App, tx: &mpsc::UnboundedSender<AppEvent>) {
     let Some((wt, base)) = focused_clone_and_base(app) else {
         app.set_status_message("No project clone for this panel.");
         return;
     };
-    let git = match CloneGit::open(&wt) {
-        Ok(git) => git,
-        Err(why) => {
-            app.set_status_message(format!("Refusing: {why}."));
-            return;
-        }
-    };
-    let branch = git.branch().unwrap_or("HEAD").to_string();
-    let dirty = At::Clone(&git)
-        .git()
-        .args(["status", "--porcelain", NO_SUBMODULES])
-        .output()
-        .ok()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .count()
-        })
-        .unwrap_or(0);
     let auto = app
         .panels
         .get(app.focused_panel)
         .and_then(|p| p.sync_override)
         .unwrap_or(app.settings.gitsync.auto_sync);
-    let content = format!(
-        "Branch: {}\nBase: {}\nDirty files: {}\nAuto-sync: {}\nApply with /apply after reviewing /diff.",
-        branch,
-        base.as_deref().unwrap_or("<none>"),
-        dirty,
-        if auto { "ON" } else { "OFF" },
-    );
-    push_panel_message(app, content);
+    in_background(app, tx, move || {
+        let git = CloneGit::open(&wt).map_err(|why| format!("Refusing: {why}."))?;
+        let branch = git.branch().unwrap_or("HEAD").to_string();
+        let dirty = At::Clone(&git)
+            .git()
+            .args(["status", "--porcelain", NO_SUBMODULES])
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count()
+            })
+            .unwrap_or(0);
+        Ok(format!(
+            "Branch: {}\nBase: {}\nDirty files: {}\nAuto-sync: {}\nApply with /apply after reviewing /diff.",
+            branch,
+            base.as_deref().unwrap_or("<none>"),
+            dirty,
+            if auto { "ON" } else { "OFF" },
+        ))
+    });
 }
 
 /// `/discard` — reset the clone working tree to the recorded base commit.
