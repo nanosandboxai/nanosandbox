@@ -133,5 +133,13 @@ export function savedNotice(name: string, dest: string, saved: number, same: num
   const parts = [same > 0 ? `${n(saved, "file", "files")} copied, ${same} the same.` : `${n(saved, "file", "files")}.`];
   if (leftOut.length > 0) parts.push(`${leftOut.join(", ")} ${leftOut.length === 1 ? "was" : "were"} left out.`);
   if (skipped.length > 0) parts.push(`Not copied: ${skipped.slice(0, 3).map((s) => `${s.path} (${s.why})`).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}.`);
+  // Never a success while files are missing.
+  if (skipped.length > 0) {
+    const restart = skipped.some((s) => s.why.includes("restart the sandbox"));
+    return {
+      title: saved === 0 && same === 0 ? `${name} was not saved` : `Not all of ${name} was saved to ${parent}`,
+      detail: [...parts, ...(restart ? ["Restart the sandbox, then save again."] : [])].join(" ")
+    };
+  }
   return { title: `Saved ${name} to ${parent}`, detail: parts.join(" ") };
 }

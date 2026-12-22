@@ -162,6 +162,9 @@ describe("changed-files", () => {
     expect(savedNotice("a", "/p/a", 1, 2, [], [{ path: "a/x", why: "changed while it was copied: save again" }], null).detail).toBe(
       "1 file copied, 2 the same. Not copied: a/x (changed while it was copied: save again)."
     );
+    const old = savedNotice("a", "/p/a", 0, 0, [], [{ path: "a/x", why: "the sandbox did not send it whole: restart the sandbox, then save again" }], null);
+    expect(old.title).toBe("a was not saved");
+    expect(old.detail).toContain("Restart the sandbox, then save again.");
     expect(shortHome("C:\\Users\\me\\x", "C:\\Users\\me")).toBe("~\\x");
     expect(revealLabel("windows")).toBe("Show in Explorer");
   });

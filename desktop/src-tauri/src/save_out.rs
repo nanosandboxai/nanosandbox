@@ -27,6 +27,10 @@ use crate::error::{ApiError, ApiErrorCode};
 use crate::guest_files::{Found, Listing};
 use crate::repos::OTHER_FILES;
 
+/// Why a file that is there and unchanged did not come whole.
+pub const OLD_AGENT: &str =
+    "the sandbox did not send it whole: restart the sandbox, then save again";
+
 /// The most bytes one save copies.
 pub const MAX_BYTES: u64 = 2 << 30;
 /// The most files one save copies.
@@ -120,7 +124,8 @@ fn inside(f: &Found, group: &str) -> String {
 pub trait Source {
     /// Kind, size, change time and whether it may run.
     fn stat(&self, path: &str) -> Result<Stat, String>;
-    fn read(&self, path: &str) -> Result<Vec<u8>, String>;
+    /// Its first `size` bytes (its whole content, by its stat).
+    fn read(&self, path: &str, size: u64) -> Result<Vec<u8>, String>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,10 +157,12 @@ impl Source for Guest<'_> {
         })
     }
 
-    fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+    fn read(&self, path: &str, size: u64) -> Result<Vec<u8>, String> {
+        // Exactly its size: an older guest agent answers nothing to a range
+        // past the end of the file.
         self.client
             .sandbox(self.sandbox.to_string())
-            .fs_read_range(path, 0, MAX_FILE + 1)
+            .fs_read_range(path, 0, size)
             .map_err(|e| e.to_string())
     }
 }
@@ -376,7 +383,7 @@ pub fn save(
                 parent.display()
             )));
         }
-        let bytes = match from.read(&full) {
+        let bytes = match from.read(&full, before.size) {
             Ok(b) => b,
             Err(e) => {
                 out.skipped.push(skip(&format!("can't be read: {e}")));
@@ -384,9 +391,15 @@ pub fn save(
             }
         };
         let after = from.stat(&full).ok();
-        if after != Some(before) || bytes.len() as u64 != before.size {
+        if after != Some(before) {
             out.skipped
                 .push(skip("changed while it was copied: save again"));
+            continue;
+        }
+        // The same file, yet not all of it came: the sandbox's agent is older
+        // than the app.
+        if bytes.len() as u64 != before.size {
+            out.skipped.push(skip(OLD_AGENT));
             continue;
         }
         match write(&stage, &rel, &bytes) {

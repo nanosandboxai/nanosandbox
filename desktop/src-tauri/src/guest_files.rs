@@ -436,7 +436,17 @@ pub fn file_view(client: &SandboxClient, sandbox: &str, path: &str) -> Result<Fi
     }
     let bytes = match stat.size <= file_view::MAX_READ {
         true => {
-            let mut data = sb.fs_read_range(&full, 0, file_view::MAX_READ)?;
+            // Exactly its size: an older guest agent answers nothing past the end.
+            let mut data = sb.fs_read_range(&full, 0, stat.size)?;
+            if data.len() as u64 != stat.size {
+                return Ok(FileView::of(
+                    &file,
+                    file_view::FileContent::Nothing {
+                        why: "The sandbox did not send it whole. Restart the sandbox to see it."
+                            .into(),
+                    },
+                ));
+            }
             data.truncate(usize::try_from(file_view::MAX_READ).unwrap_or(usize::MAX));
             Some(data)
         }
