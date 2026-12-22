@@ -4,7 +4,8 @@ eBPF kernel-sensor overlay for libkrunfw configs (eBPF sensor design
 2026-12-21 §4.5; replaces the audit overlay).
 
 Turns ON what the guest kernel sensor needs: the BPF LSM (`SECURITY`,
-`BPF_LSM`, `bpf` appended to `CONFIG_LSM`), the BPF JIT (always on),
+`BPF_LSM`, `bpf` appended to `CONFIG_LSM`) with the path and socket hooks
+(`SECURITY_PATH`, `SECURITY_NETWORK`), the BPF JIT (always on),
 tracepoints and BPF events (through uprobe events, because `KPROBES` stays
 off), ftrace with direct calls for fentry/fexit, and BTF
 (`DEBUG_INFO` + `DEBUG_INFO_BTF`, exposed as /sys/kernel/btf/vmlinux).
@@ -36,6 +37,11 @@ import sys
 ON = [
     "CONFIG_SECURITY",
     "CONFIG_SECURITYFS",
+    # The LSM hooks the sensor attaches to: path_* (file changes, chroot)
+    # exist only with SECURITY_PATH, socket_* (connect, bind, accept,
+    # sendmsg) only with SECURITY_NETWORK.
+    "CONFIG_SECURITY_PATH",
+    "CONFIG_SECURITY_NETWORK",
     "CONFIG_BPF_SYSCALL",
     "CONFIG_BPF_JIT",
     "CONFIG_BPF_JIT_ALWAYS_ON",

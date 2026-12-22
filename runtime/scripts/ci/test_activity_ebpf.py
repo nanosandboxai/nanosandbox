@@ -194,6 +194,29 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("CONFIG_DYNAMIC_FTRACE_WITH_CALL_OPS", out)
 
+    def test_path_and_socket_lsm_hooks_are_turned_on(self):
+        # The sensor's file hooks (path_*) need SECURITY_PATH and its
+        # socket hooks (socket_*) SECURITY_NETWORK; without them the kernel
+        # has no bpf_lsm_path_* / bpf_lsm_socket_* attach points.
+        self.overlay_all()
+        for c in self.ov.CONFIGS:
+            with open(self.path(c)) as f:
+                text = f.read()
+            self.assertIn("CONFIG_SECURITY_PATH=y\n", text, c)
+            self.assertIn("CONFIG_SECURITY_NETWORK=y\n", text, c)
+        built = self.path("built.config")
+        with open(self.path("config-libkrunfw_aarch64")) as f:
+            body = f.read()
+        with open(built, "w") as f:
+            f.write("# Linux/arm64 6.12.76 Kernel Configuration\n")
+            f.write(body)
+        replace_line(built, "CONFIG_SECURITY_PATH", "# CONFIG_SECURITY_PATH is not set")
+        replace_line(built, "CONFIG_SECURITY_NETWORK", "# CONFIG_SECURITY_NETWORK is not set")
+        rc, out = check("--built", built)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("CONFIG_SECURITY_PATH", out)
+        self.assertIn("CONFIG_SECURITY_NETWORK", out)
+
 
 if __name__ == "__main__":
     unittest.main()
