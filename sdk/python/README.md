@@ -202,6 +202,8 @@ helper can advertise the `docker` / `docker_bridge` capabilities
 opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 `event done`).
 
+**Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime` locates and starts the real `nanosb-runtime` helper so you can

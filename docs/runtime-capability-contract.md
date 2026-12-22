@@ -68,6 +68,12 @@ image cache); per-sandbox supervisors never advertise it and answer the image
 verbs `unsupported`. It is additive: the node agent and the containerd shim
 spawn `nanosb supervise` and never call image verbs, so they are unaffected.
 
+A buffered `exec` (and `shell`) answer holds at most 64 MB of stdout and
+stderr together; past that the supervisor answers an error and ends the
+command. `exec_stream` streams the output and has no limit. The cloud node
+agent and the containerd shim, which run commands through the same
+supervisor, use `exec_stream` for anything that may print more.
+
 `exec` and `exec_pty` are advertised **only when the exec channel is configured**
 (the resident agent is up); a consumer should treat their absence as "no exec
 here" rather than retrying. See §3.3.

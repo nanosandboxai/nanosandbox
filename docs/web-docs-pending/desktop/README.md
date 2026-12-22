@@ -20,6 +20,11 @@ its target path; drop that comment line when copying.
 - `content/docs/_meta.json`: `"desktop": "Desktop app"` (next to the CLI section).
 - `content/docs/architecture/_meta.json`: `"images": "Image cache (images capability)"`.
 
+One more CLI behaviour change to copy into `content/docs/cli/commands.md`
+(`nanosb exec`): it streams the command's output, so `nanosb exec … > file`
+works for any size; a buffered `exec` over the protocol or an SDK answers an
+error past 64 MB of output (`exec_stream` has no limit).
+
 No CLI command, flag, `sandbox.yml` field or environment variable changed with
 the desktop app. One CLI **behaviour** changed (DSK-15): `nanosb apply`'s config
 hash no longer includes the env values or `nanosb.*` labels, so a running sandbox whose

@@ -390,7 +390,7 @@ scripts/tui-smoke.sh
 nanosb pull <image>            # Pull an image (full registry path required)
 nanosb images                  # List cached images
 nanosb run <image> [cmd]       # Run a command in a new sandbox
-nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox
+nanosb exec <sandbox> <cmd>    # Execute a command in a running sandbox (its output is streamed, any size)
 nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
 nanosb attach <sandbox>        # Attach to a running sandbox

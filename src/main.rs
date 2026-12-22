@@ -1917,13 +1917,26 @@ mod cli {
                 std::process::exit(code);
             }
         } else {
-            let res = exec
-                .exec_with(&program, &arg_refs, opts)
+            // Streamed as it comes: `nanosb exec … > file` works for any size
+            // (a buffered exec stops at 64 MB).
+            use std::io::Write as _;
+            let code = exec
+                .exec_stream(&program, &arg_refs, opts, |c| match c.stream {
+                    runtime::exec::Stream::Stdout => {
+                        let out = std::io::stdout();
+                        let mut h = out.lock();
+                        let _ = h.write_all(c.data.as_bytes());
+                        let _ = h.flush();
+                    }
+                    runtime::exec::Stream::Stderr => {
+                        let err = std::io::stderr();
+                        let mut h = err.lock();
+                        let _ = h.write_all(c.data.as_bytes());
+                    }
+                })
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
-            print!("{}", res.stdout);
-            eprint!("{}", res.stderr);
-            if res.exit_code != 0 {
-                std::process::exit(res.exit_code);
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Ok(())

@@ -147,6 +147,8 @@ let out = sandbox.exec("echo", &["hi"])?;
 assert_eq!(out.stdout, "hi\n");
 ```
 
+**Output size:** `exec` buffers the command's output in the helper: at most 64 MB of stdout and stderr together, past which the call fails. `exec_stream` streams it and has no limit.
+
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `ManagedRuntime::start()` locates and starts the real `nanosb-runtime` helper on
