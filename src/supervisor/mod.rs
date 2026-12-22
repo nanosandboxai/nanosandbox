@@ -895,7 +895,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force || restart_failed);
     if force && !restart_failed {
-        notices.extend(flush_guest_before_kill(&sandbox_dir));
+        notices.extend(flush_guest_before_kill(&sandbox, &sandbox_dir));
     }
     {
         let mut guard = sandbox.lock().unwrap();
@@ -1171,8 +1171,11 @@ const DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS: u64 = 20;
 /// Upper bound for the drain exec round trip (script itself is capped above).
 const DOCKER_DRAIN_IO_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Time a graceful stop normally needs once any drain is done.
-const STOP_BASE_WAIT: Duration = Duration::from_secs(20);
+/// Time a graceful stop needs at most once any drain is done: the guest's
+/// flush, then 10 s for the VM to end after SIGTERM, and on Windows the
+/// workspace's sync (20 s) before both, plus a margin.
+const STOP_BASE_WAIT: Duration =
+    Duration::from_secs(nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS + 35);
 
 /// How long a client must wait for a graceful stop to reach a terminal state:
 /// the worst-case dockerd drain plus the normal stop time.
@@ -1261,10 +1264,18 @@ const KILL_FLUSH: Duration = Duration::from_secs(1);
 /// A kill drops what the guest has not written to its disk yet, up to half a
 /// minute of it. Ask it to write first, for [`KILL_FLUSH`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
-/// Returns what to tell the user. Not to be called with the sandbox locked.
-fn flush_guest_before_kill(sandbox_dir: &Path) -> Option<String> {
+/// Only a guest with disks, as a stop. Returns what to tell the user. Not to be
+/// called with the sandbox locked.
+fn flush_guest_before_kill(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+) -> Option<String> {
+    let on_disk = sandbox.lock().unwrap().as_ref().is_some_and(|sb| {
+        sb.runtime_ref()
+            .is_some_and(|runtime| runtime.writes_to_disks(sb.id()))
+    });
     let exec = sandbox_dir.join("exec.sock");
-    if !exec.exists() {
+    if !on_disk || !exec.exists() {
         return None;
     }
     let e = runtime::exec::flush_guest(&exec, true, KILL_FLUSH).err()?;

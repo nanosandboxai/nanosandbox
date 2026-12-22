@@ -342,8 +342,11 @@ impl Recreating {
     }
 }
 
-/// How long a recreate waits for the killed sandbox's supervisor to exit.
-pub const STOP_WAIT: Duration = Duration::from_secs(15);
+/// How long a recreate waits for the killed sandbox's supervisor to exit: a
+/// kill's flush (1 s), the VM's end, its teardown, and room for a stop that
+/// was already under way with the guest's flush.
+pub const STOP_WAIT: Duration =
+    Duration::from_secs(15 + nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS);
 
 /// What a recreate says when the old sandbox outlives [`STOP_WAIT`].
 pub const STILL_STOPPING: &str =

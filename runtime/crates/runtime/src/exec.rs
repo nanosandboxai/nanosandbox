@@ -650,7 +650,8 @@ impl ExecClient {
             match h.next_raw_event(None)? {
                 Some(RawExecEvent::Flushed(done)) => {
                     if hold && !done.held {
-                        tracing::debug!("the guest's disks are written, but not all held");
+                        // Written, but a program may still write after this.
+                        tracing::warn!("the guest's disks are written, but not all held");
                     }
                     return match done.errors.as_slice() {
                         [] => Ok(()),
@@ -880,7 +881,7 @@ impl ExecClient {
 
 /// How long a stop, a restart or a snapshot waits for the guest to write its disks.
 /// Longer than a page cache of some GiB takes, and shorter than what a stop may take.
-pub const FLUSH_WITHIN: Duration = Duration::from_secs(15);
+pub const FLUSH_WITHIN: Duration = Duration::from_secs(exec_v2::FLUSH_WITHIN_SECS);
 
 /// Ask the guest behind `sock` to write everything to its disks, for `within` in all.
 /// `hold`: the VM ends right after this, so the disks take no more writes; a program that

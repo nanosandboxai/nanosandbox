@@ -21,8 +21,9 @@ use crate::error::{ApiError, ApiErrorCode};
 use crate::reconcile::{save_leftover, SessionClones};
 use crate::watchers::rows_from_infos;
 
-/// How long a stop may take before Remove gives up (and removes nothing).
-pub const STOP_WAIT: Duration = Duration::from_secs(30);
+/// How long a stop may take before Remove gives up (and removes nothing):
+/// as long as the runtime gives a graceful stop (`nanosb apply` waits as long).
+pub const STOP_WAIT: Duration = Duration::from_secs(nanosb_host::apply::STOP_WAIT_SECS);
 
 /// The runtime calls the remove path needs (a seam for the tests).
 pub trait RemoveOps {

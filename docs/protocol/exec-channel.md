@@ -147,9 +147,16 @@ done: `errors` names what could not be written. With `hold: true` (a stop, a
 kill, a restart: the VM ends right after) it also freezes each disk
 (`FIFREEZE`): a program that writes after that waits until the VM ends, and is
 never told that something is written which is then lost. `held` says whether
-every disk could be frozen.
+every disk could be frozen (a disk whose mount point another mount covers is
+not). Disks are frozen in the reverse order of their mounting, the sandbox's own
+disk last, so an image on a disk is frozen before the disk it lies on. One flush
+runs at a time: the agent answers within 20 s whatever the file systems do (a
+`sync` can wait for a network server that is gone), and a `FLUSH` while an
+earlier one still runs gets an error at once.
 
-The host waits 15 s for the answer (`exec::FLUSH_WITHIN`; 1 s for a kill).
+The host waits 15 s for the answer (`exec_v2::FLUSH_WITHIN_SECS`; 1 s for a
+kill, and only a sandbox with disks: what is in a share is with the host at
+once). Every wait for a stop to end includes the 15 s.
 After that, or with an error, the VM still stops, and the sandbox's notices say
 that the last changes may be missing. An agent without `FLUSH` answers with an
 `ERROR`; the host then runs the image's `sync` program as before, which holds

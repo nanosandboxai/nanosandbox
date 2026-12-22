@@ -158,6 +158,11 @@ impl Runtime {
         self.backend.workload_ran(id)
     }
 
+    /// Whether the guest keeps writes in memory that go to a disk.
+    pub fn writes_to_disks(&self, id: &str) -> bool {
+        self.backend.writes_to_disks(id)
+    }
+
     /// What the last boot's host side wants the user to know.
     pub fn boot_notices(&self, id: &str) -> Vec<String> {
         self.backend.boot_notices(id)

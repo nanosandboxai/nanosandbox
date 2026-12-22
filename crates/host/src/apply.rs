@@ -18,8 +18,9 @@ use crate::supervisor::SandboxState;
 
 /// How long a stopped sandbox gets to reach a terminal state; one still
 /// running then is not recreated. The supervisor's `GRACEFUL_STOP_WAIT`:
-/// the worst-case dockerd drain (25 s) plus the normal stop time (20 s).
-pub const STOP_WAIT_SECS: u64 = 45;
+/// the worst-case dockerd drain (25 s) plus the longest stop (the guest's
+/// flush, the VM's end after SIGTERM, Windows' workspace sync: 50 s).
+pub const STOP_WAIT_SECS: u64 = 25 + nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS + 35;
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
 pub fn sha256_hex(data: &str) -> String {

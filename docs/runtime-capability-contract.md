@@ -195,7 +195,9 @@ may read `failure` to report why.
 write everything to the disks and to hold them (exec channel `FLUSH`; see
 `docs/protocol/exec-channel.md`). What a program had written by then is on the
 disk afterwards; a program that writes later waits until the VM ends. A snapshot
-writes the disks the same way and holds nothing. A Stop waits up to 15 s for it,
+writes the disks the same way and holds nothing; where the host clones files
+(APFS) the VM goes on meanwhile, and a sandbox's disks are copied one after
+another, so a program that writes to two of them can find them a moment apart. A Stop waits up to 15 s for it,
 a Kill 1 s; when that is not enough, the sandbox's notices (and a snapshot's
 `notice`) say that the last changes may be missing. Up to v0.3.0 the host ran the
 image's `sync` program, and an image without one lost what had been written in

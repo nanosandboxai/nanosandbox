@@ -220,7 +220,15 @@ fn a_failed_recreate_keeps_its_request() {
     assert_eq!(ws.failed_recreate(id).unwrap().repos.unwrap().len(), 1);
 }
 
-const STOPPED_THEN_REMOVED: [&str; 6] = ["state", "stop", "wait 30s", "state", "save", "remove"];
+/// The "wait 75s" below: Remove waits as long as `nanosb apply` for a stop,
+/// which includes the guest's flush.
+#[test]
+fn remove_waits_as_long_as_a_graceful_stop() {
+    assert_eq!(STOP_WAIT.as_secs(), nanosb_host::apply::STOP_WAIT_SECS);
+    assert_eq!(STOP_WAIT.as_secs(), 75);
+}
+
+const STOPPED_THEN_REMOVED: [&str; 6] = ["state", "stop", "wait 75s", "state", "save", "remove"];
 
 #[test]
 fn a_running_sandbox_is_stopped_waited_for_confirmed_saved_then_removed() {
@@ -264,7 +272,7 @@ fn a_stop_that_cannot_be_confirmed_saves_and_removes_nothing() {
             err.message,
             "Couldn't confirm that web stopped, so nothing was saved or removed. Try again."
         );
-        assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s", "state"]);
+        assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 75s", "state"]);
     }
 }
 
@@ -284,7 +292,7 @@ fn a_sandbox_already_gone_still_saves_its_work_and_counts_as_removed() {
     assert_eq!(run(&ops, Ok(())).unwrap(), Removed::AlreadyGone);
     assert_eq!(
         *ops.calls.borrow(),
-        ["state", "stop", "wait 30s", "state", "save"]
+        ["state", "stop", "wait 75s", "state", "save"]
     );
     // Any other state error stops everything.
     let ops = FakeOps::with_answers(vec![Err(ApiError::runtime_unavailable("down"))]);
@@ -302,7 +310,7 @@ fn a_stop_that_times_out_removes_nothing() {
         err.message,
         "web is still stopping, so it was not removed. Try again in a moment."
     );
-    assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s"]);
+    assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 75s"]);
 }
 
 #[test]
@@ -401,7 +409,7 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
         [
             "state",
             "stop",
-            "wait 30s",
+            "wait 75s",
             "state",
             "save (clone there: true)",
             "remove"
@@ -480,7 +488,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     .unwrap();
     assert_eq!(
         *ops.calls.borrow(),
-        ["state", "stop", "wait 30s", "state", "remove"]
+        ["state", "stop", "wait 75s", "state", "remove"]
     );
     assert!(!clone.exists());
     assert!(work_fetched_back(&src, "b4e0aa11"));

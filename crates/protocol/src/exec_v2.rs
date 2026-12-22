@@ -128,6 +128,10 @@ impl HelloAck {
     }
 }
 
+/// How long a stop, a restart or a snapshot waits for [`Flush`], in seconds.
+/// Every wait for a stop to end includes it.
+pub const FLUSH_WITHIN_SECS: u64 = 15;
+
 /// Write everything the guest still keeps in memory to its disks.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Flush {

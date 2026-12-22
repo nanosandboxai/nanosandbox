@@ -1207,7 +1207,8 @@ for the controls):
   config goes;
   `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
   (running, starting, paused), waits until the runtime reports it stopped
-  (at most 30 s; past that it removes nothing and says "… is still stopping,
+  (at most 75 s, as long as `nanosb apply` gives a stop with the guest's flush;
+  past that it removes nothing and says "… is still stopping,
   so it was not removed. Try again in a moment."), confirms with a fresh
   state query that it stopped (the client's wait takes a dropped connection
   as "stopped"; if the runtime cannot be reached or still reports it
@@ -1814,7 +1815,7 @@ name the clone lacked and fail); a clone moved off that name is not synced
 ("not synced: the clone is on main instead of nanosb/<id>").
 
 A kill or teardown failure is returned (the clone is kept
-and nothing is recreated); an old supervisor still running after 15 s gives
+and nothing is recreated); an old supervisor still running after 30 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a
 moment." (the pane shows it; the saved variables stay pending); the create's
 progress and failure show on the pane and in the notifications.

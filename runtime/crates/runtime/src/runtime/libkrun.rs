@@ -1943,6 +1943,15 @@ impl LibkrunRuntime {
             .unwrap_or_default()
     }
 
+    /// Whether `id` boots with its own disk or disk volumes.
+    pub fn writes_to_disks(&self, id: &str) -> bool {
+        self.lock_sandboxes().get(id).is_some_and(Self::on_disk)
+    }
+
+    fn on_disk(s: &SandboxState) -> bool {
+        s.boot.disk.is_some() || !s.boot.disk_mounts.is_empty()
+    }
+
     /// The VM of `id` was killed: [`Self::stop`] only cleans up.
     pub fn killed(&self, id: &str) {
         if let Some(s) = self.lock_sandboxes().get_mut(id) {
@@ -3091,7 +3100,7 @@ impl LibkrunRuntime {
             };
             // The guest keeps its writes in memory until they go to a disk; what is in a
             // share is with the host at once.
-            let on_disk = state.boot.disk.is_some() || !state.boot.disk_mounts.is_empty();
+            let on_disk = Self::on_disk(state);
             let sync_sock = state
                 .vsock_socket
                 .clone()

@@ -42,6 +42,11 @@ pub trait VmDriver: Send + Sync {
     /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
     /// killed.
     fn killed(&self, _id: &str) {}
+    /// Whether the guest of `id` keeps writes in memory that go to a disk:
+    /// what is in a share is with the host at once.
+    fn writes_to_disks(&self, _id: &str) -> bool {
+        true
+    }
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }
@@ -101,6 +106,9 @@ impl VmDriver for super::LibkrunRuntime {
     }
     fn killed(&self, id: &str) {
         super::LibkrunRuntime::killed(self, id)
+    }
+    fn writes_to_disks(&self, id: &str) -> bool {
+        super::LibkrunRuntime::writes_to_disks(self, id)
     }
     async fn stop(&self, id: &str) -> Result<()> {
         super::LibkrunRuntime::stop(self, id).await
