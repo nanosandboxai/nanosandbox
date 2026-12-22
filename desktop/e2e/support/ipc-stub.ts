@@ -1474,8 +1474,6 @@ class StubBackend {
         return id === 1 ? MCP : [];
       case "pane_diff":
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
-      case "pane_branch":
-        return id === 1 && !window.__NSB_FOLDER_PANE__ ? BRANCH : null;
       case "pane_branch_changes":
         return BRANCH_CHANGES;
       case "pane_earlier_files":

@@ -95,6 +95,11 @@ export interface PrFor {
   draft: boolean;
 }
 
+/** `text` with each `…` part drawn as code (a command to run). */
+export function withCode(text: string) {
+  return text.split("`").map((part, i) => (i % 2 === 1 ? html`<code>${part}</code>` : part));
+}
+
 /** The status dot's tone for the pane's sandbox (its row, else the pane's connection). */
 export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
   if (row) {
@@ -882,7 +887,7 @@ export class NsbWsDrawer extends LitElement {
         ${repo && !r.error ? this.renderShare(r) : nothing}
       </div>
       ${r.error ? html`<p class="note" role="alert">${r.error}</p>` : nothing}
-      ${repo && rowNote(r) ? html`<p class="note why">${rowNote(r)}</p>` : nothing}
+      ${repo && rowNote(r) ? html`<p class="note why">${withCode(rowNote(r) ?? "")}</p>` : nothing}
       ${folded || r.error
         ? nothing
         : r.files.length === 0

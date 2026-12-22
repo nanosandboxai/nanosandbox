@@ -331,6 +331,14 @@ export const wsDrawerStyles = css`
     margin: 2px 0 6px 28px;
     font-size: 11.5px;
   }
+  .note.why code {
+    font: 11px var(--mono);
+    color: var(--text-subtle);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    padding: 0 4px;
+  }
   .delta .add,
   .add {
     color: var(--ok);

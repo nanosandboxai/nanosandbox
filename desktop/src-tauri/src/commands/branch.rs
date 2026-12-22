@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use super::workspace::{ChangedFile, Workspace};
-use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
+use crate::branch_changes::{self as bc, BranchChanges};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileView};
 use crate::looks::Looks;
@@ -77,21 +77,6 @@ pub async fn pane_repos(
         .await
 }
 
-/// The pane's branch row (`None`: a Folder pane, a project with several
-/// repositories, or no clone or start commit).
-pub fn branch(app: &AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
-    match need(app, id, "") {
-        Ok(BranchTarget {
-            of: Of::Folder(_), ..
-        }) => Ok(None),
-        Ok(t) => t.read().map(|(s, _, _)| Some(s)),
-        Err(e) if e.code == ApiErrorCode::NotFound => {
-            app.state::<Workspace>().sandbox_of(id).map(|_| None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
 /// The Changes screen of the branch of `repo`.
 pub fn changes(app: &AppHandle, id: u32, repo: &str) -> Result<BranchChanges, ApiError> {
     let t = need(app, id, repo)?;
@@ -109,12 +94,6 @@ pub fn changes(app: &AppHandle, id: u32, repo: &str) -> Result<BranchChanges, Ap
         truncated,
         earlier,
     })
-}
-
-#[tauri::command]
-pub async fn pane_branch(app: AppHandle, id: u32) -> Result<Option<BranchSummary>, ApiError> {
-    static LOOKS: Looks<Option<BranchSummary>> = Looks::new();
-    LOOKS.look(id, "", move || branch(&app, id)).await
 }
 
 #[tauri::command]

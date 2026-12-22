@@ -229,7 +229,6 @@ pub fn run() {
             commands::workspace::pane_changed_files,
             commands::workspace::pane_diff,
             commands::branch::pane_repos,
-            commands::branch::pane_branch,
             commands::branch::pane_branch_changes,
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_open,

@@ -4,7 +4,6 @@
 // (RepoChanges.repo), "" for a project that is one repository.
 import { call } from "./client";
 import type { BranchChanges } from "./bindings/BranchChanges";
-import type { BranchSummary } from "./bindings/BranchSummary";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { FileView } from "./bindings/FileView";
 import type { PrInfo } from "./bindings/PrInfo";
@@ -15,11 +14,6 @@ import type { RepoChanges } from "./bindings/RepoChanges";
 /** One group for each repository with changes, other files last (none: no project). `now`: also a clone that is left alone for a while. */
 export function paneRepos(id: number, now = false): Promise<RepoChanges[]> {
   return call<RepoChanges[]>("pane_repos", { id, now });
-}
-
-/** The branch row (null: a Folder pane, several repositories, or no clone). */
-export function paneBranch(id: number): Promise<BranchSummary | null> {
-  return call<BranchSummary | null>("pane_branch", { id });
 }
 
 export function paneBranchChanges(id: number, repo = ""): Promise<BranchChanges> {
