@@ -3,13 +3,14 @@
 //! §4.1–4.4).
 //!
 //! Started as root by init before the workload (`KRUN_MONITOR`), it
-//! 1. sets its own `oom_score_adj` to −1000;
+//! 1. in disk mode, listens on [`ROOT_SOCKET`] first (below);
 //! 2. dials the host on vsock `port`, sends hello v2 and waits for the
 //!    host's Ack (the host accepts exactly one relay connection per boot);
-//! 3. loads the sensor (`ksensor_object`): resolves `KOFF` from the kernel's
-//!    BTF and refuses to load on any unresolved entry or field of another
-//!    size, writes `RELAY_TGID` and `SENSOR_IDS` before attaching anything,
-//!    attaches every `sys_exit_*` program, then the hooks
+//! 3. sets its own `oom_score_adj` to −1000 and loads the sensor
+//!    (`ksensor_object`): resolves `KOFF` from the kernel's BTF and refuses
+//!    to load on any unresolved entry or field of another size, writes
+//!    `RELAY_TGID` and `SENSOR_IDS` before attaching anything, attaches
+//!    every `sys_exit_*` program, then the hooks
 //!    (`ksensor_common::programs`); only a `sys_exit_*` whose syscall the
 //!    guest arch lacks is skipped;
 //! 4. fills `WATCHED` with the watched directories and tags the mounts that
@@ -19,16 +20,22 @@
 //!    with the lost-record count every 2 s.
 //!
 //! Any failure in 1–4 is sent as an Error frame and the relay exits without
-//! the ready byte: never a silently empty sensor. It is never restarted; if
-//! it dies the links close and the host records `sensor.dead`.
+//! the ready byte: never a silently empty sensor. A ready byte init no
+//! longer waits for (`EPIPE`: init gave up after 10 s) is an Error frame and
+//! an exit too. It is never restarted; if it dies the links close and the
+//! host records `sensor.dead`.
 //!
 //! Disk mode (the relay runs as `/.nanosb/exec-agent`): init's root is the
 //! boot dir, and `exec-agent boot` switches into the image's root later.
-//! The relay listens on [`ROOT_SOCKET`]; after the switch, boot hands it the
-//! new root's directory fd (`SCM_RIGHTS`, one byte) and waits for its ack
-//! byte before starting the workload. The relay resolves the watched
-//! directories in that root, enters it (`chroot`) and tags the mounts
-//! inside watched directories there.
+//! After the switch boot hands the relay the new root's directory fd
+//! (`SCM_RIGHTS`, one byte) and waits for its ack byte before starting the
+//! workload; with the relay configured it refuses to start the workload
+//! without the ack (ruling R16). The relay resolves the watched directories
+//! in that root, enters it (`chroot`) and tags the mounts inside watched
+//! directories there. It fails closed too: the first connection decides
+//! (a peer that is not a root process running the relay's executable, or a
+//! handoff that fails, is an Error frame and an exit), and no handoff within
+//! 60 s of the ready byte is one as well.
 //!
 //! `exec-agent monitor --to-file <path> [ready-fd]` runs the same relay
 //! but writes the frame stream (hello v2 first) to `path` instead of the
@@ -65,8 +72,17 @@ const DISK_MODE_AGENT: &str = "/.nanosb/exec-agent";
 const HANDOFF_BYTE: u8 = b'R';
 const ACK_BYTE: u8 = b'A';
 
-/// How long boot waits for the relay's ack.
-const ACK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long boot waits for the relay's ack once connected (the relay may
+/// still be loading the sensor: the socket exists from its start).
+const ACK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long boot retries connecting to a configured relay that does not
+/// listen yet.
+const CONNECT_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a disk-mode relay waits for boot's handoff after its ready
+/// byte before it gives up (R16).
+const HANDOFF_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Longest error text sent (verifier logs are long; the end says why).
 const MAX_ERROR: usize = 4096;
@@ -96,13 +112,23 @@ pub fn main(args: &[String]) -> ! {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    // Disk mode: listen before anything slow (the host's Ack, loading the
+    // sensor), so boot reaches a late relay sooner; boot waits for it
+    // (ruling R16). A failure here is reported once the stream is open.
+    let handoff = if disk_mode() {
+        Handoff::listen(ROOT_SOCKET)
+            .map(Some)
+            .map_err(|e| format!("root handoff socket: {e}"))
+    } else {
+        Ok(None)
+    };
     if args.first().map(String::as_str) == Some("--to-file") {
         let path = args.get(1).ok_or("--to-file needs a path")?;
         let ready: Option<RawFd> = args.get(2).and_then(|f| f.parse().ok());
         let mut out = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
         out.write_all(&hello_frame())
             .map_err(|e| format!("{path}: {e}"))?;
-        return serve(&mut out, ready, disk_mode());
+        return serve(&mut out, ready, handoff);
     }
     let port: u32 = args
         .first()
@@ -110,15 +136,11 @@ fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or(wire::PORT);
     let ready: Option<RawFd> = args.get(1).and_then(|f| f.parse().ok());
 
-    let mut host = match VsockStream::connect_host(port) {
-        Ok(h) => h,
-        Err(e) => {
-            // No host collector: nothing would receive the records. Let the
-            // workload start; the host reports the missing sensor.
-            signal_ready(ready);
-            return Err(e);
-        }
-    };
+    // No host collector, or not accepted: nothing would receive the
+    // records. No ready byte (init goes on when the pipe closes; the host
+    // reports the missing sensor, and in disk mode boot refuses to start
+    // the workload without the relay's ack).
+    let mut host = VsockStream::connect_host(port)?;
     host.write_all(&hello_frame()).map_err(|e| e.to_string())?;
     host.set_read_timeout(10)?;
     let mut dec = wire::Decoder::new();
@@ -128,7 +150,6 @@ fn run(args: &[String]) -> Result<(), String> {
             .read(&mut b)
             .map_err(|e| format!("waiting for the host: {e}"))?;
         if n == 0 {
-            signal_ready(ready);
             return Err("host closed the relay connection (not accepted)".into());
         }
         dec.push(&b[..n]);
@@ -136,7 +157,7 @@ fn run(args: &[String]) -> Result<(), String> {
             break;
         }
     }
-    serve(&mut host, ready, disk_mode())
+    serve(&mut host, ready, handoff)
 }
 
 fn hello_frame() -> Vec<u8> {
@@ -153,54 +174,100 @@ fn disk_mode() -> bool {
         .unwrap_or(false)
 }
 
-fn signal_ready(ready: Option<RawFd>) {
+/// Write init's ready byte and close the pipe. An error (`EPIPE`: init
+/// stopped waiting and closed its end) means the workload may already run.
+fn signal_ready(ready: Option<RawFd>) -> io::Result<()> {
+    let Some(fd) = ready else {
+        return Ok(());
+    };
+    // SAFETY: init passed us this fd; we own it from here on.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    write_byte(fd.as_fd(), b'1')
+}
+
+/// Close the ready pipe without the byte.
+fn withhold_ready(ready: Option<RawFd>) {
     if let Some(fd) = ready {
-        unsafe {
-            libc::write(fd, b"1".as_ptr() as *const libc::c_void, 1);
-            libc::close(fd);
-        }
+        // SAFETY: as in `signal_ready`.
+        drop(unsafe { OwnedFd::from_raw_fd(fd) });
     }
 }
 
+/// An Error frame with at most `MAX_ERROR` bytes of `msg` (its end, cut at
+/// a character boundary).
 fn error_frame(msg: &str) -> Vec<u8> {
-    let b = msg.as_bytes();
-    let b = &b[b.len().saturating_sub(MAX_ERROR)..];
-    wire::encode(Kind::Error, b)
+    let mut start = msg.len().saturating_sub(MAX_ERROR);
+    while !msg.is_char_boundary(start) {
+        start += 1;
+    }
+    wire::encode(Kind::Error, &msg.as_bytes()[start..])
+}
+
+/// Send an Error frame; the error returned names `msg` (and the write
+/// failure, if the frame could not be sent).
+fn fail(out: &mut impl Write, msg: String) -> String {
+    match out.write_all(&error_frame(&msg)).and_then(|()| out.flush()) {
+        Ok(()) => msg,
+        Err(w) => format!("{msg} (Error frame not sent: {w})"),
+    }
 }
 
 /// Start the sensor, then forward its records to `out` until `out` fails.
-fn serve(out: &mut impl Write, ready: Option<RawFd>, disk: bool) -> Result<(), String> {
-    let started = start(disk);
-    let (mut sensor, listener) = match started {
+fn serve(
+    out: &mut impl Write,
+    ready: Option<RawFd>,
+    handoff: Result<Option<Handoff>, String>,
+) -> Result<(), String> {
+    serve_with(out, ready, || start(handoff), forward)
+}
+
+/// The ordering rule (R6): `start` runs to completion before the ready
+/// byte; a failed start sends an Error frame and no ready byte; a ready
+/// byte nobody waits for any more is an Error too (the workload may have
+/// started unrecorded).
+fn serve_with<W: Write, S>(
+    out: &mut W,
+    ready: Option<RawFd>,
+    start: impl FnOnce() -> Result<S, String>,
+    run: impl FnOnce(&mut W, S) -> Result<(), String>,
+) -> Result<(), String> {
+    let started = match start() {
         Ok(s) => s,
         Err(e) => {
-            // No ready byte: the workload does not start on a sensor that
-            // is not running (ruling R6).
-            let _ = out.write_all(&error_frame(&format!("sensor start: {e}")));
-            return Err(e);
+            withhold_ready(ready);
+            return Err(fail(out, format!("sensor start: {e}")));
         }
     };
-    signal_ready(ready);
-    forward(out, &mut sensor, listener)
+    if let Err(e) = signal_ready(ready) {
+        return Err(fail(out, format!("late start: init stopped waiting ({e})")));
+    }
+    run(out, started)
+}
+
+/// What `start` hands to `forward`.
+struct Started {
+    sensor: Sensor,
+    events: RingBuf<MapData>,
+    handoff: Option<Handoff>,
 }
 
 /// Everything before the ready byte.
-fn start(disk: bool) -> Result<(Sensor, Option<Handoff>), String> {
+fn start(handoff: Result<Option<Handoff>, String>) -> Result<Started, String> {
     // Never the OOM killer's choice.
     std::fs::write("/proc/self/oom_score_adj", "-1000")
         .map_err(|e| format!("oom_score_adj: {e}"))?;
+    let handoff = handoff?;
     let mut sensor = Sensor::load(exec_agent::ksensor_object::object())?;
+    let events = RingBuf::try_from(sensor.ebpf.take_map("EVENTS").ok_or("no EVENTS")?)
+        .map_err(e("EVENTS"))?;
     let root = open_dir_path(libc::AT_FDCWD, "/")?;
     sensor.watch(&resolve_watched(root.as_fd()))?;
     sensor.tag_startup_mounts()?;
-    // Disk mode: the socket exists before the ready byte, so boot (started
-    // only after it) always finds it.
-    let handoff = if disk {
-        Some(Handoff::listen().map_err(|e| format!("root handoff: {e}"))?)
-    } else {
-        None
-    };
-    Ok((sensor, handoff))
+    Ok(Started {
+        sensor,
+        events,
+        handoff,
+    })
 }
 
 /// The loaded and attached sensor.
@@ -286,40 +353,30 @@ impl Sensor {
             self.ebpf.map_mut("SENSOR_IDS").ok_or("no SENSOR_IDS")?,
         )
         .map_err(e("SENSOR_IDS"))?;
-        let k = m.get(&id, 0).unwrap_or(0) | kind;
-        m.insert(id, k, 0).map_err(e("SENSOR_IDS insert"))
+        let old = match m.get(&id, 0) {
+            Ok(k) => k,
+            Err(aya::maps::MapError::KeyNotFound) => 0,
+            Err(err) => return Err(format!("SENSOR_IDS get: {err:?}")),
+        };
+        m.insert(id, old | kind, 0).map_err(e("SENSOR_IDS insert"))
     }
 
-    /// Load program `name` for `at`, note its id, attach it, note the link.
+    /// Load program `name` for `at` and note its id, then attach it and
+    /// note the link's id.
     fn attach(&mut self, name: &str, at: At<'_>, btf: &Btf) -> Result<(), String> {
+        let what = |step: &str| format!("{name} ({at:?}) {step}");
         let p = self
             .ebpf
             .program_mut(name)
             .ok_or_else(|| format!("{name}: not in the object"))?;
-        let what = |step: &str| format!("{name} ({at:?}) {step}");
-        let link: FdLink = match (p, at) {
-            (Program::Lsm(l), At::Lsm(h)) => {
-                l.load(h, btf).map_err(e(&what("load")))?;
-                let id = l.attach().map_err(e(&what("attach")))?;
-                l.take_link(id).map_err(e(&what("link")))?.into()
-            }
-            (Program::BtfTracePoint(t), At::TpBtf(h)) => {
-                t.load(h, btf).map_err(e(&what("load")))?;
-                let id = t.attach().map_err(e(&what("attach")))?;
-                t.take_link(id).map_err(e(&what("link")))?.into()
-            }
-            (Program::FEntry(f), At::FEntry(h)) => {
-                f.load(h, btf).map_err(e(&what("load")))?;
-                let id = f.attach().map_err(e(&what("attach")))?;
-                f.take_link(id).map_err(e(&what("link")))?.into()
-            }
-            (Program::FExit(f), At::FExit(h)) => {
-                f.load(h, btf).map_err(e(&what("load")))?;
-                let id = f.attach().map_err(e(&what("attach")))?;
-                f.take_link(id).map_err(e(&what("link")))?.into()
-            }
+        match (p, at) {
+            (Program::Lsm(l), At::Lsm(h)) => l.load(h, btf),
+            (Program::BtfTracePoint(t), At::TpBtf(h)) => t.load(h, btf),
+            (Program::FEntry(f), At::FEntry(h)) => f.load(h, btf),
+            (Program::FExit(f), At::FExit(h)) => f.load(h, btf),
             _ => return Err(what("has another program type")),
-        };
+        }
+        .map_err(e(&what("load")))?;
         let prog_id = self
             .ebpf
             .program(name)
@@ -327,10 +384,33 @@ impl Sensor {
             .info()
             .map_err(e(&what("info")))?
             .id();
+        self.note_id(prog_id, decide_kind::PROG)?;
+        let p = self
+            .ebpf
+            .program_mut(name)
+            .ok_or_else(|| what("vanished"))?;
+        let link: FdLink = match p {
+            Program::Lsm(l) => {
+                let id = l.attach().map_err(e(&what("attach")))?;
+                l.take_link(id).map_err(e(&what("link")))?.into()
+            }
+            Program::BtfTracePoint(t) => {
+                let id = t.attach().map_err(e(&what("attach")))?;
+                t.take_link(id).map_err(e(&what("link")))?.into()
+            }
+            Program::FEntry(f) => {
+                let id = f.attach().map_err(e(&what("attach")))?;
+                f.take_link(id).map_err(e(&what("link")))?.into()
+            }
+            Program::FExit(f) => {
+                let id = f.attach().map_err(e(&what("attach")))?;
+                f.take_link(id).map_err(e(&what("link")))?.into()
+            }
+            _ => return Err(what("has another program type")),
+        };
         let link_id = link.info().map_err(e(&what("link info")))?.id();
         self.links.push(link);
         self.programs += 1;
-        self.note_id(prog_id, decide_kind::PROG)?;
         self.note_id(link_id, decide_kind::LINK)
     }
 
@@ -340,7 +420,7 @@ impl Sensor {
             HashMap::<_, [u64; 2], u8>::try_from(self.ebpf.map_mut("WATCHED").ok_or("no WATCHED")?)
                 .map_err(e("WATCHED"))?;
         for k in self.watched.drain(..) {
-            let _ = m.remove(&k);
+            m.remove(&k).map_err(e("WATCHED remove"))?;
         }
         for (idx, key) in dirs {
             m.insert(key, idx, 0).map_err(e("WATCHED insert"))?;
@@ -399,7 +479,7 @@ impl Sensor {
         if unsafe { libc::chroot(dot.as_ptr()) } != 0 {
             return Err(format!("chroot new root: {}", io::Error::last_os_error()));
         }
-        let _ = std::env::set_current_dir("/");
+        std::env::set_current_dir("/").map_err(|e| format!("chdir / in new root: {e}"))?;
         self.tag_startup_mounts().map(|_| ())
     }
 }
@@ -625,13 +705,19 @@ fn push_record(item: &[u8], frame: &mut u64, out: &mut Vec<u8>) {
 /// Flush `buf` to the host when it is this large.
 const FLUSH_AT: usize = 256 * 1024;
 
-fn forward(
-    out: &mut impl Write,
-    sensor: &mut Sensor,
-    mut listener: Option<Handoff>,
-) -> Result<(), String> {
-    let mut rb = RingBuf::try_from(sensor.ebpf.take_map("EVENTS").ok_or("no EVENTS")?)
-        .map_err(e("EVENTS"))?;
+/// Whether the disk-mode root handoff is overdue (R16): `waited` since
+/// the ready byte.
+fn handoff_overdue(waited: Duration) -> bool {
+    waited >= HANDOFF_DEADLINE
+}
+
+fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
+    let Started {
+        mut sensor,
+        events: mut rb,
+        mut handoff,
+    } = started;
+    let ready_at = Instant::now();
     let mut frame: u64 = 0;
     let mut buf: Vec<u8> = Vec::new();
     let beat = Duration::from_secs(wire::HEARTBEAT_SECS);
@@ -659,6 +745,15 @@ fn forward(
             buf.extend(wire::sensor_heartbeat(frame, &status));
         }
         send(out, &mut buf)?;
+        if handoff.is_some() && handoff_overdue(ready_at.elapsed()) {
+            return Err(fail(
+                out,
+                format!(
+                    "disk-mode root: no handoff from boot within {} s",
+                    HANDOFF_DEADLINE.as_secs()
+                ),
+            ));
+        }
 
         let wait = beat
             .saturating_sub(last_beat.elapsed())
@@ -668,39 +763,38 @@ fn forward(
             events: libc::POLLIN,
             revents: 0,
         }];
-        if let Some(l) = &listener {
+        if let Some(h) = &handoff {
             fds.push(libc::pollfd {
-                fd: l.listener.as_raw_fd(),
+                fd: h.listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             });
         }
-        unsafe {
+        let r = unsafe {
             libc::poll(
                 fds.as_mut_ptr(),
                 fds.len() as libc::nfds_t,
                 wait.as_millis() as i32,
             )
         };
-        if fds.get(1).is_some_and(|p| p.revents & libc::POLLIN != 0) {
-            let l = listener.as_ref().expect("polled");
-            match l.accept() {
-                Ok(None) => {}
-                Ok(Some((conn, root))) => {
-                    // The root is final: take no other.
-                    listener = None;
-                    if let Err(err) = sensor.take_root(root.as_fd()) {
-                        buf.extend(error_frame(&format!("disk-mode root: {err}")));
-                        let _ = send(out, &mut buf);
-                        return Err(err);
-                    }
-                    let _ = write_byte(conn.as_fd(), ACK_BYTE);
-                }
-                Err(err) => {
-                    buf.extend(error_frame(&format!("disk-mode root: {err}")));
-                    send(out, &mut buf)?;
-                    return Err(err);
-                }
+        if r < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(fail(out, format!("poll: {err}")));
+            }
+            continue;
+        }
+        if fds.get(1).is_some_and(|p| p.revents != 0) {
+            // One connection decides: a handoff that fails, or a peer that
+            // is not boot, ends the relay (R16); the listener closes.
+            let h = handoff.take().expect("polled");
+            let taken = h.accept().and_then(|(conn, root)| {
+                sensor.take_root(root.as_fd())?;
+                write_byte(conn.as_fd(), ACK_BYTE).map_err(|e| format!("ack: {e}"))
+            });
+            if let Err(err) = taken {
+                send(out, &mut buf)?;
+                return Err(fail(out, format!("disk-mode root: {err}")));
             }
         }
     }
@@ -740,11 +834,11 @@ struct Handoff {
 }
 
 impl Handoff {
-    fn listen() -> io::Result<Self> {
+    fn listen(name: &str) -> io::Result<Self> {
         let proc = open_dir_path(libc::AT_FDCWD, "/proc").map_err(io::Error::other)?;
         let exe = stat_at(proc.as_fd(), "self/exe")?;
         let s = unix_socket()?;
-        let (a, len) = abstract_addr(ROOT_SOCKET);
+        let (a, len) = abstract_addr(name);
         let r = unsafe {
             libc::bind(
                 s.as_raw_fd(),
@@ -762,9 +856,9 @@ impl Handoff {
         })
     }
 
-    /// Accept one connection; `Ok(None)` when the peer is not a root
-    /// process running the relay's executable (dropped, keep listening).
-    fn accept(&self) -> Result<Option<(OwnedFd, OwnedFd)>, String> {
+    /// Accept one connection and take the root it hands over. An error
+    /// when the peer is not a root process running the relay's executable.
+    fn accept(&self) -> Result<(OwnedFd, OwnedFd), String> {
         let fd = unsafe {
             libc::accept4(
                 self.listener.as_raw_fd(),
@@ -774,18 +868,37 @@ impl Handoff {
             )
         };
         if fd < 0 {
-            return Ok(None);
+            return Err(format!("accept: {}", io::Error::last_os_error()));
         }
         // SAFETY: a new fd we own.
         let conn = unsafe { OwnedFd::from_raw_fd(fd) };
-        match peer_cred(conn.as_fd()) {
-            Some((pid, 0))
-                if stat_at(self.proc.as_fd(), &format!("{pid}/exe")).ok() == Some(self.exe) => {}
-            _ => return Ok(None),
-        }
-        set_timeout(conn.as_fd(), libc::SO_RCVTIMEO, Duration::from_secs(5));
+        check_peer(
+            peer_cred(conn.as_fd()),
+            |pid| stat_at(self.proc.as_fd(), &format!("{pid}/exe")),
+            self.exe,
+        )?;
+        set_timeout(conn.as_fd(), libc::SO_RCVTIMEO, Duration::from_secs(5))
+            .map_err(|e| format!("timeout: {e}"))?;
         let root = recv_root(conn.as_fd()).map_err(|e| format!("receive root: {e}"))?;
-        Ok(Some((conn, root)))
+        Ok((conn, root))
+    }
+}
+
+/// The handoff peer must be root and run the relay's executable `want`
+/// (dev, ino); `exe_of(pid)` stats a pid's executable.
+fn check_peer(
+    cred: Option<(i32, u32)>,
+    exe_of: impl Fn(i32) -> io::Result<(u64, u64)>,
+    want: (u64, u64),
+) -> Result<(), String> {
+    let (pid, uid) = cred.ok_or("peer credentials unavailable")?;
+    if uid != 0 {
+        return Err(format!("peer pid {pid} runs as uid {uid}, not root"));
+    }
+    match exe_of(pid) {
+        Ok(exe) if exe == want => Ok(()),
+        Ok(_) => Err(format!("peer pid {pid} runs another executable")),
+        Err(e) => Err(format!("peer pid {pid} executable: {e}")),
     }
 }
 
@@ -799,20 +912,24 @@ fn stat_at(dir: BorrowedFd<'_>, path: &str) -> io::Result<(u64, u64)> {
     Ok((st.st_dev, st.st_ino))
 }
 
-fn set_timeout(fd: BorrowedFd<'_>, opt: libc::c_int, t: Duration) {
+fn set_timeout(fd: BorrowedFd<'_>, opt: libc::c_int, t: Duration) -> io::Result<()> {
     let tv = libc::timeval {
         tv_sec: t.as_secs() as _,
         tv_usec: t.subsec_micros() as _,
     };
-    unsafe {
+    let r = unsafe {
         libc::setsockopt(
             fd.as_raw_fd(),
             libc::SOL_SOCKET,
             opt,
             &tv as *const libc::timeval as *const libc::c_void,
             std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-        );
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
 }
 
 /// (pid, uid) of a unix socket's peer.
@@ -920,13 +1037,24 @@ pub fn recv_root(sock: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     got.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no fd in the root handoff"))
 }
 
-/// Disk mode, called by `exec-agent boot` after the root switch and before
-/// the workload exists: hand the new root to the sensor relay and wait for
-/// its ack. `Ok(false)` when no relay listens (monitoring off, or the relay
-/// did not start: the host reports that).
-pub fn hand_root_to_relay() -> Result<bool, String> {
-    let s = unix_socket().map_err(|e| format!("socket: {e}"))?;
-    let (a, len) = abstract_addr(ROOT_SOCKET);
+/// One attempt to hand the root over.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attempt {
+    /// Nobody listens (yet).
+    NoListener,
+    /// The relay took the root and acked.
+    Acked,
+    /// The relay took the connection but the handoff failed.
+    Failed(String),
+}
+
+/// One handoff attempt on the abstract socket `name`.
+fn try_hand_root(name: &str, ack_timeout: Duration) -> Attempt {
+    let s = match unix_socket() {
+        Ok(s) => s,
+        Err(e) => return Attempt::Failed(format!("socket: {e}")),
+    };
+    let (a, len) = abstract_addr(name);
     let r = unsafe {
         libc::connect(
             s.as_raw_fd(),
@@ -937,18 +1065,89 @@ pub fn hand_root_to_relay() -> Result<bool, String> {
     if r != 0 {
         let err = io::Error::last_os_error();
         return match err.raw_os_error() {
-            Some(libc::ECONNREFUSED) | Some(libc::ENOENT) => Ok(false),
-            _ => Err(format!("connect: {err}")),
+            Some(libc::ECONNREFUSED) | Some(libc::ENOENT) => Attempt::NoListener,
+            _ => Attempt::Failed(format!("connect: {err}")),
         };
     }
-    let root = open_dir_path(libc::AT_FDCWD, "/")?;
-    send_root(s.as_fd(), root.as_fd()).map_err(|e| format!("send root: {e}"))?;
-    set_timeout(s.as_fd(), libc::SO_RCVTIMEO, ACK_TIMEOUT);
-    match read_byte(s.as_fd()) {
-        Ok(ACK_BYTE) => Ok(true),
-        Ok(b) => Err(format!("unexpected ack byte {b:#x}")),
-        Err(e) => Err(format!("no ack: {e}")),
+    let root = match open_dir_path(libc::AT_FDCWD, "/") {
+        Ok(r) => r,
+        Err(e) => return Attempt::Failed(e),
+    };
+    if let Err(e) = send_root(s.as_fd(), root.as_fd()) {
+        return Attempt::Failed(format!("send root: {e}"));
     }
+    if let Err(e) = set_timeout(s.as_fd(), libc::SO_RCVTIMEO, ack_timeout) {
+        return Attempt::Failed(format!("timeout: {e}"));
+    }
+    match read_byte(s.as_fd()) {
+        Ok(ACK_BYTE) => Attempt::Acked,
+        Ok(b) => Attempt::Failed(format!("unexpected ack byte {b:#x}")),
+        Err(e) => Attempt::Failed(format!("no ack: {e}")),
+    }
+}
+
+/// The boot side's decision (R16). With the sensor configured
+/// (`relay_configured`), the workload may start only after an ack: a relay
+/// that does not listen yet (still starting) is retried with backoff until
+/// `deadline`, then the start fails. Without it, a relay that listens all
+/// the same still gets the root; nobody listening is fine. `Ok(true)` when
+/// the relay acked.
+pub fn hand_root_with(
+    relay_configured: bool,
+    deadline: Duration,
+    mut attempt: impl FnMut() -> Attempt,
+    mut sleep: impl FnMut(Duration),
+    elapsed: impl Fn() -> Duration,
+) -> Result<bool, String> {
+    let mut pause = Duration::from_millis(50);
+    loop {
+        match attempt() {
+            Attempt::Acked => return Ok(true),
+            Attempt::Failed(e) => return Err(e),
+            Attempt::NoListener if !relay_configured => return Ok(false),
+            Attempt::NoListener if elapsed() >= deadline => {
+                return Err(format!(
+                    "the sensor relay is configured but did not listen within {} s",
+                    deadline.as_secs()
+                ))
+            }
+            Attempt::NoListener => {
+                sleep(pause);
+                pause = (pause * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+/// Whether init was asked to start the sensor relay: `KRUN_MONITOR` on the
+/// kernel command line (libkrun passes init's environment there, each
+/// variable as a `"KEY=value"` token before the `--` that starts the
+/// workload's arguments; init removes it from its own environment before
+/// the workload).
+pub fn relay_configured(cmdline: &str) -> bool {
+    const KEY: &str = "KRUN_MONITOR=";
+    cmdline
+        .split_ascii_whitespace()
+        .take_while(|t| *t != "--")
+        .map(|t| t.trim_matches('"'))
+        .any(|t| t.starts_with(KEY) && t.len() > KEY.len())
+}
+
+/// Disk mode, called by `exec-agent boot` after the root switch and before
+/// the workload exists: hand the new root to the sensor relay and wait for
+/// its ack. An error means the workload must not start (R16).
+pub fn hand_root_to_relay() -> Result<bool, String> {
+    let configured = std::fs::read_to_string("/proc/cmdline")
+        .map(|c| relay_configured(&c))
+        .map_err(|e| format!("/proc/cmdline: {e}"))?;
+    let t0 = Instant::now();
+    hand_root_with(
+        configured,
+        CONNECT_DEADLINE,
+        || try_hand_root(ROOT_SOCKET, ACK_TIMEOUT),
+        std::thread::sleep,
+        || t0.elapsed(),
+    )
 }
 
 #[cfg(test)]
@@ -1059,9 +1258,228 @@ mod tests {
     }
 
     #[test]
-    fn hand_root_without_a_relay_is_not_an_error() {
-        // No relay listens on the abstract name in the test environment.
-        assert_eq!(hand_root_to_relay(), Ok(false));
+    fn boot_without_a_configured_relay_goes_on_when_nobody_listens() {
+        let mut tries = 0;
+        let r = hand_root_with(
+            false,
+            Duration::from_secs(60),
+            || {
+                tries += 1;
+                Attempt::NoListener
+            },
+            |_| panic!("no retry"),
+            || Duration::ZERO,
+        );
+        assert_eq!((r, tries), (Ok(false), 1));
+        // Nobody listens on an unused name: a real attempt says so.
+        assert_eq!(
+            try_hand_root("nanosb-test-nobody", Duration::from_secs(1)),
+            Attempt::NoListener
+        );
+    }
+
+    #[test]
+    fn boot_waits_for_a_late_relay_then_fails_closed() {
+        // A configured relay that listens on the third try: acked.
+        let mut n = 0;
+        let mut slept = Vec::new();
+        let r = hand_root_with(
+            true,
+            Duration::from_secs(60),
+            || {
+                n += 1;
+                if n < 3 {
+                    Attempt::NoListener
+                } else {
+                    Attempt::Acked
+                }
+            },
+            |d| slept.push(d),
+            || Duration::ZERO,
+        );
+        assert_eq!(r, Ok(true));
+        assert_eq!(
+            slept,
+            [Duration::from_millis(50), Duration::from_millis(100)]
+        );
+        // Never listening: an error at the deadline, never Ok(false).
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let r = hand_root_with(
+            true,
+            Duration::from_secs(60),
+            || Attempt::NoListener,
+            |d| clock.set(clock.get() + d),
+            || clock.get(),
+        );
+        let e = r.unwrap_err();
+        assert!(e.contains("did not listen within 60 s"), "{e}");
+        assert!(clock.get() >= Duration::from_secs(60));
+        // A failed handoff (peer rejected, no ack) is an error at once,
+        // configured or not.
+        for configured in [true, false] {
+            let r = hand_root_with(
+                configured,
+                Duration::from_secs(60),
+                || Attempt::Failed("no ack: eof".into()),
+                |_| panic!("no retry"),
+                || Duration::ZERO,
+            );
+            assert_eq!(r, Err("no ack: eof".into()));
+        }
+    }
+
+    #[test]
+    fn relay_configured_from_the_kernel_command_line() {
+        // As libkrun writes it (seen in the guest): quoted tokens.
+        assert!(relay_configured(
+            r#"console=hvc0 "KRUN_NEXT_MODE=1" "KRUN_MONITOR=/.nanosb/exec-agent:1025" "sysctl.kernel.kptr_restrict=2" -- sh"#
+        ));
+        assert!(relay_configured("KRUN_MONITOR=/a:1025 quiet"));
+        assert!(!relay_configured(
+            r#"console=hvc0 "KRUN_NEXT_MODE=1" -- sh"#
+        ));
+        assert!(!relay_configured(r#""KRUN_MONITOR=" quiet"#));
+        assert!(!relay_configured("XKRUN_MONITOR=/a"));
+        // The workload's own arguments do not count.
+        assert!(!relay_configured("quiet -- echo KRUN_MONITOR=/x"));
+    }
+
+    #[test]
+    fn handoff_peer_must_be_root_running_the_relay() {
+        let exe = |pid: i32| -> io::Result<(u64, u64)> {
+            match pid {
+                10 => Ok((1, 2)),
+                11 => Ok((1, 3)),
+                _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+            }
+        };
+        assert_eq!(check_peer(Some((10, 0)), exe, (1, 2)), Ok(()));
+        assert!(check_peer(Some((10, 1000)), exe, (1, 2))
+            .unwrap_err()
+            .contains("not root"));
+        assert!(check_peer(Some((11, 0)), exe, (1, 2))
+            .unwrap_err()
+            .contains("another executable"));
+        assert!(check_peer(Some((12, 0)), exe, (1, 2))
+            .unwrap_err()
+            .contains("executable"));
+        assert!(check_peer(None, exe, (1, 2)).is_err());
+    }
+
+    #[test]
+    fn handoff_accept_over_a_real_socket() {
+        // The test binary is both sides: as root the peer check passes and
+        // the root arrives; as another user the peer is rejected.
+        let name = format!("nanosb-test-handoff-{}", std::process::id());
+        let h = Handoff::listen(&name).unwrap();
+        let boot = std::thread::spawn({
+            let name = name.clone();
+            move || try_hand_root(&name, Duration::from_secs(5))
+        });
+        let got = h.accept();
+        if unsafe { libc::geteuid() } == 0 {
+            let (conn, root) = got.unwrap();
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            assert_eq!(unsafe { libc::fstat(root.as_raw_fd(), &mut st) }, 0);
+            write_byte(conn.as_fd(), ACK_BYTE).unwrap();
+            assert_eq!(boot.join().unwrap(), Attempt::Acked);
+        } else {
+            assert!(got.unwrap_err().contains("not root"));
+            drop(h);
+            assert!(matches!(boot.join().unwrap(), Attempt::Failed(_)));
+        }
+    }
+
+    #[test]
+    fn handoff_deadline() {
+        assert!(!handoff_overdue(Duration::from_secs(59)));
+        assert!(handoff_overdue(HANDOFF_DEADLINE));
+    }
+
+    fn pipe() -> (OwnedFd, RawFd) {
+        let mut p = [0; 2];
+        assert_eq!(
+            unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
+            0
+        );
+        (unsafe { OwnedFd::from_raw_fd(p[0]) }, p[1])
+    }
+
+    fn pending(fd: &OwnedFd) -> Vec<u8> {
+        let mut b = [0u8; 8];
+        let n = unsafe { libc::read(fd.as_raw_fd(), b.as_mut_ptr() as *mut libc::c_void, 8) };
+        b[..n.max(0) as usize].to_vec()
+    }
+
+    fn frames(out: &[u8]) -> Vec<Frame> {
+        let mut dec = wire::Decoder::new();
+        dec.push(&hello_frame());
+        dec.push(out);
+        dec.next_frame().unwrap();
+        std::iter::from_fn(|| dec.next_frame().unwrap()).collect()
+    }
+
+    #[test]
+    fn serve_signals_ready_only_after_start_and_never_after_a_failed_one() {
+        // A failing start: one Error frame, no ready byte, pipe closed.
+        let (r, w) = pipe();
+        let mut out = Vec::new();
+        let ran = std::cell::Cell::new(false);
+        let e = serve_with(
+            &mut out,
+            Some(w),
+            || Err::<(), _>("KOFF unresolved".to_string()),
+            |_, _| {
+                ran.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e, "sensor start: KOFF unresolved");
+        assert!(!ran.get());
+        assert_eq!(pending(&r), b"", "no ready byte, write end closed");
+        assert_eq!(
+            frames(&out),
+            [Frame::Error("sensor start: KOFF unresolved".into())]
+        );
+
+        // A succeeding start: nothing in the pipe while it runs, the byte after.
+        let (r, w) = pipe();
+        let mut out = Vec::new();
+        serve_with(
+            &mut out,
+            Some(w),
+            || {
+                assert_eq!(pending(&r), b"", "start runs before the ready byte");
+                Ok(7)
+            },
+            |_, s| {
+                assert_eq!(s, 7);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(pending(&r), b"1");
+        assert!(out.is_empty());
+
+        // Init stopped waiting (its end closed): an Error frame, no forwarding.
+        let (r, w) = pipe();
+        drop(r);
+        let mut out = Vec::new();
+        let e =
+            serve_with(&mut out, Some(w), || Ok(()), |_, _| panic!("must not run")).unwrap_err();
+        assert!(e.starts_with("late start: init stopped waiting"), "{e}");
+        assert!(matches!(&frames(&out)[..], [Frame::Error(m)] if m == &e));
+    }
+
+    #[test]
+    fn error_frames_are_cut_at_a_character_boundary() {
+        let msg = format!("x{}", "é".repeat(MAX_ERROR));
+        let f = error_frame(&msg);
+        let len = u32::from_le_bytes([f[1], f[2], f[3], f[4]]) as usize;
+        assert!(len <= MAX_ERROR);
+        assert!(std::str::from_utf8(&f[5..]).is_ok());
+        assert!(msg.ends_with(std::str::from_utf8(&f[5..]).unwrap()));
     }
 
     #[test]
@@ -1178,17 +1596,22 @@ mod tests {
 
     #[test]
     fn koff_refuses_unresolved_entries_and_names_them() {
-        // Not BTF at all.
-        assert!(resolve_koff(b"nope").is_err());
-        // The running kernel's BTF when the test runs in a guest with it.
-        if let Ok(raw) = std::fs::read("/sys/kernel/btf/vmlinux") {
-            match resolve_koff(&raw) {
-                Ok(_) => {}
-                Err(e) => assert!(
-                    e.contains("unresolved") || e.contains("sizes") || e.contains("is_anon"),
-                    "{e}"
-                ),
-            }
-        }
+        assert!(resolve_koff(b"nope").unwrap_err().starts_with("kernel BTF"));
+        // The running kernel's BTF with one field name broken: refused,
+        // naming the entry. Skipped where the kernel has no BTF.
+        let Ok(raw) = std::fs::read("/sys/kernel/btf/vmlinux") else {
+            eprintln!("no kernel BTF; skipped");
+            return;
+        };
+        let pat = b"\0d_sb\0";
+        let i = raw
+            .windows(pat.len())
+            .position(|w| w == pat)
+            .expect("d_sb in the kernel's BTF strings");
+        let mut bad = raw.clone();
+        bad[i + 4] = b'X';
+        let e = resolve_koff(&bad).unwrap_err();
+        assert!(e.contains("kernel layout entries unresolved"), "{e}");
+        assert!(e.contains(r#"Field("dentry", "d_sb")"#), "{e}");
     }
 }

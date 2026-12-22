@@ -461,6 +461,8 @@ which rules cannot be changed until reboot — even by root.
   on the relay stream, since it involves no guest userspace.
 - **Implementation (2026-12-21).**
   - Relay: `exec-agent monitor` (`guest/crates/exec-agent/src/{monitor,audit_rules}.rs`).
+    *(Superseded: `audit_rules.rs` and the audit relay were removed; the
+    relay now runs the eBPF sensor, see `2026-12-21-ebpf-kernel-sensor-design.md` §4.)*
   - Wire format: `nanosb_protocol::activity_relay`; the syscall tables shared with the host live there too.
   - Host parser: `nanosb_monitor::audit`. Collector: `ProcCollector` in `src/supervisor/activity.rs`.
   - Runtime: `NANOSB_MONITOR_SOCKET` makes the VM process bridge vsock 1025 and set `KRUN_MONITOR`.

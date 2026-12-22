@@ -97,12 +97,10 @@ specs! {
     SB_MAGIC = F("super_block", "s_magic");
     SB_DEV = F("super_block", "s_dev");
     SB_ROOT = F("super_block", "s_root");
-    MOUNTPOINT_DENTRY = F("mountpoint", "m_dentry");
     MOUNT_MNT = F("mount", "mnt");
     MOUNT_PARENT = F("mount", "mnt_parent");
     MOUNT_MOUNTPOINT = F("mount", "mnt_mountpoint");
     VFSMOUNT_ROOT = F("vfsmount", "mnt_root");
-    VFSMOUNT_SB = F("vfsmount", "mnt_sb");
     FILE_PATH = F("file", "f_path");
     FILE_FLAGS = F("file", "f_flags");
     FILE_MODE = F("file", "f_mode");
@@ -245,8 +243,6 @@ specs! {
     // with neither, every namespace root counts as anonymous (undecided).
     MNT_NS_SEQ = O("mnt_namespace", "seq");
     MNT_NS_IS_ANON = O("mnt_namespace", "is_anon");
-    INODE_MODE = F("inode", "i_mode");
-    INODE_SB = F("inode", "i_sb");
     A_PIVOT_NEW = A("sb_pivotroot", "new_path");
     A_STATFS_DENTRY = A("sb_statfs", "dentry");
     A_INODE_FREE = A("inode_free_security", "inode");

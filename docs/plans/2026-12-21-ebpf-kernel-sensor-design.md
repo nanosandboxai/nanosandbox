@@ -312,14 +312,26 @@ the watched paths inside that fd (`openat2` with `RESOLVE_IN_ROOT`), refills
 the map, enters the new root and tags the mounts inside watched directories
 there. *Implementation (Task 6):* init (libkrun fork) starts the relay and
 boot as siblings and passes no socket between them, so the relay listens on
-the abstract unix socket `@nanosb-ksensor-root` (created before its ready
-byte, so boot always finds it), accepts only a root peer running the
-relay's own executable (`SO_PEERCRED` uid 0 and the peer's `/proc/<pid>/exe`
-is the relay's file, checked through a `/proc` fd opened before boot moves
-`/proc`), and closes the socket after the first handoff. Before the ready
-byte only init and the relay run; boot connects before the workload exists.
-No relay listening (monitoring off) lets boot go on at once. The relay sets
-its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
+the abstract unix socket `@nanosb-ksensor-root`, as its first step (before
+the host's Ack and the sensor load, so boot reaches a late relay sooner);
+only init and the relay run until its ready byte. Both sides fail closed
+(ruling R16):
+
+- *Relay:* the first connection decides. A peer that is not a root process
+  running the relay's own executable (`SO_PEERCRED` uid 0 and the peer's
+  `/proc/<pid>/exe` is the relay's file, checked through a `/proc` fd
+  opened before boot moves `/proc`), or a handoff that fails, is an Error
+  frame and the relay's exit. No handoff within 60 s of the ready byte is
+  one too, and so is a ready byte init no longer waits for (`EPIPE`: init
+  gave up after 10 s, so the workload may already run).
+- *Boot:* when the relay is configured (`KRUN_MONITOR` on the kernel
+  command line) the workload starts only after the relay's ack. A relay
+  that does not listen yet is retried with backoff for up to 60 s; then,
+  or on any failed handoff (rejected, no ack within 60 s), boot exits and
+  the sandbox start fails. Only when the relay is not configured may boot
+  go on without a handoff.
+
+The relay sets its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
 the firmware; `/dev/mem`, `/dev/port`, `/proc/kcore`, debugfs stay off.
 If the relay still dies, the links close and the host records
 `sensor.dead` as today.
