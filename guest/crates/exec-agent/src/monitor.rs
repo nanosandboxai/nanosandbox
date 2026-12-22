@@ -103,6 +103,14 @@ struct Koff(kern::KernelOffsets);
 // pattern valid.
 unsafe impl Pod for Koff {}
 
+/// A relay failure on cue, for the live check `relay-failure-e2e.sh` only:
+/// compiled in when the build sets `NANOSB_RELAY_TEST` to `error` (an Error
+/// frame), `exit`, `hang` (no more frames), `noheartbeat` (records keep
+/// flowing, heartbeats stop) or `nohello` (dials the host 120 s late), each
+/// [`TEST_AFTER`] after the ready byte. `None` in every normal build.
+const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
+const TEST_AFTER: Duration = Duration::from_secs(10);
+
 pub fn main(args: &[String]) -> ! {
     let code = match run(args) {
         Ok(()) => 0,
@@ -139,6 +147,9 @@ fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or(wire::PORT);
     let ready: Option<RawFd> = args.get(1).and_then(|f| f.parse().ok());
 
+    if TEST_FAILURE == Some("nohello") {
+        std::thread::sleep(Duration::from_secs(120));
+    }
     // No host collector, or not accepted: nothing would receive the
     // records. No ready byte (init goes on when the pipe closes; the host
     // reports the missing sensor, and in disk mode boot refuses to start
@@ -750,13 +761,27 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
         Ok(())
     };
     loop {
+        let test_due = TEST_FAILURE.is_some() && ready_at.elapsed() >= TEST_AFTER;
+        match TEST_FAILURE {
+            Some("error") if test_due => {
+                return Err(fail(
+                    out,
+                    "late start: test hook (relay-failure-e2e)".into(),
+                ));
+            }
+            Some("exit") if test_due => std::process::exit(3),
+            Some("hang") if test_due => loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            },
+            _ => {}
+        }
         while let Some(item) = rb.next() {
             push_record(&item, &mut frame, &mut buf);
             if buf.len() >= FLUSH_AT {
                 break;
             }
         }
-        if last_beat.elapsed() >= beat {
+        if last_beat.elapsed() >= beat && !(test_due && TEST_FAILURE == Some("noheartbeat")) {
             last_beat = Instant::now();
             let status = sensor_status(&sensor.lost()?, sensor.ringbuf_bytes, sensor.programs);
             frame += 1;
