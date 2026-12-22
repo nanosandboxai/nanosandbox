@@ -159,35 +159,23 @@ fn the_script_lists_what_changed_with_a_real_shell() {
 }
 
 #[test]
-fn a_guest_that_never_answers_is_given_up_in_time() {
-    let t = std::time::Instant::now();
-    let e = capped(
-        |_| {
-            std::thread::sleep(Duration::from_secs(30));
-            Ok(())
-        },
-        MAX_ANSWER,
-        Duration::from_millis(200),
-    )
-    .unwrap_err();
-    assert!(e.contains("in time"), "{e}");
-    assert!(t.elapsed() < Duration::from_secs(2));
-}
-
-#[test]
-fn an_answer_past_its_limit_is_refused() {
+fn an_answer_past_its_limit_stops_the_reading() {
+    let mut chunks = 0;
     let e = capped(
         |sink| {
             for _ in 0..10 {
-                sink(&"x".repeat(1 << 20));
+                chunks += 1;
+                if !sink(&"x".repeat(1 << 20)) {
+                    break;
+                }
             }
             Ok(())
         },
         8 << 20,
-        Duration::from_secs(5),
     )
     .unwrap_err();
     assert!(e.contains("larger than 8 MB"), "{e}");
+    assert_eq!(chunks, 9, "it stopped at once");
     let ok = capped(
         |sink| {
             sink("a");
@@ -195,7 +183,15 @@ fn an_answer_past_its_limit_is_refused() {
             Ok(())
         },
         8,
-        Duration::from_secs(5),
     );
     assert_eq!(ok.unwrap(), "ab");
+}
+
+#[test]
+fn one_listing_of_a_sandbox_at_a_time() {
+    let first = one_listing("sb-one").unwrap();
+    assert!(one_listing("sb-one").is_none());
+    assert!(one_listing("sb-two").is_some());
+    drop(first);
+    assert!(one_listing("sb-one").is_some());
 }

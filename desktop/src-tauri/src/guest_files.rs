@@ -131,41 +131,36 @@ fn names(hex: &str) -> Option<Vec<Vec<u8>>> {
 /// The most of a guest's answer that is read.
 pub const MAX_ANSWER: usize = 8 << 20;
 
-/// What `ask` prints, at most `max` bytes, within `deadline`: `ask` gets a
-/// sink for its output and runs on a thread of its own, which is left to end
-/// by itself (the guest's own time limit) when the deadline passes.
-pub fn capped<A>(ask: A, max: usize, deadline: Duration) -> Result<String, String>
+/// What `ask` prints, at most `max` bytes. `ask` gets a sink for its output
+/// that answers `false` past the limit: it then stops reading, and the
+/// stream is closed.
+pub fn capped<A>(ask: A, max: usize) -> Result<String, String>
 where
-    A: FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send + 'static,
+    A: FnOnce(&mut dyn FnMut(&str) -> bool) -> Result<(), String>,
 {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
-        .name("guest-answer".into())
-        .spawn(move || {
-            let mut out = String::new();
-            let mut over = false;
-            let done = ask(&mut |data: &str| {
-                if out.len() + data.len() > max {
-                    over = true;
-                } else if !over {
-                    out.push_str(data);
-                }
-            });
-            let _ = tx.send(match (done, over) {
-                (_, true) => Err(format!(
-                    "The sandbox's answer is larger than {} MB.",
-                    max >> 20
-                )),
-                (Err(e), _) => Err(e),
-                (Ok(()), false) => Ok(out),
-            });
-        })
-        .map_err(|e| e.to_string())?;
-    rx.recv_timeout(deadline)
-        .map_err(|_| "The sandbox didn't answer in time.".to_string())?
+    let mut out = String::new();
+    let mut over = false;
+    let done = ask(&mut |data: &str| {
+        if out.len() + data.len() > max {
+            over = true;
+            return false;
+        }
+        out.push_str(data);
+        true
+    });
+    match (done, over) {
+        (_, true) => Err(format!(
+            "The sandbox's answer is larger than {} MB.",
+            max >> 20
+        )),
+        (Err(e), _) => Err(e),
+        (Ok(()), false) => Ok(out),
+    }
 }
 
-/// Run `script` in `sandbox` as its workload user; its stdout, [`capped`].
+/// Run `script` in `sandbox` as its workload user; its stdout, [`capped`],
+/// within `deadline`. Past either the connection is closed, which ends the
+/// guest's process: nothing goes on in the background.
 fn run(
     client: &SandboxClient,
     sandbox: &str,
@@ -178,19 +173,48 @@ fn run(
     req.workload_user = true;
     req.timeout_secs = Some(deadline.as_secs() + 1);
     let sb = client.sandbox(sandbox.to_string());
+    let until = std::time::Instant::now() + deadline;
     capped(
-        move |sink| {
-            sb.exec_stream(req, |ev| {
-                if let nanosb_protocol::GuestEvent::Stdout { data } = ev {
-                    sink(&data);
-                }
+        |sink| {
+            sb.exec_stream_until(req, until, |ev| match ev {
+                nanosb_protocol::GuestEvent::Stdout { data } => sink(&data),
+                _ => true,
             })
             .map(drop)
-            .map_err(|e| e.to_string())
+            .map_err(|e| match e {
+                nanosb_client::Error::Timeout(_) => {
+                    "The sandbox didn't answer in time.".to_string()
+                }
+                e => e.to_string(),
+            })
         },
         MAX_ANSWER,
-        deadline,
     )
+}
+
+/// The sandboxes being asked for their files now: one listing at a time.
+static LISTING: LazyLock<Mutex<std::collections::HashSet<String>>> =
+    LazyLock::new(Default::default);
+
+struct Listing1<'a>(&'a str);
+
+impl Drop for Listing1<'_> {
+    fn drop(&mut self) {
+        LISTING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.0);
+    }
+}
+
+/// `sandbox` is being listed, unless it is already.
+fn one_listing(sandbox: &str) -> Option<Listing1<'_>> {
+    let new = LISTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(sandbox.to_string());
+    // (The guard is made after the lock is let go: its drop takes it.)
+    new.then(|| Listing1(sandbox))
 }
 
 /// The guest's answer to [`script`].
@@ -332,6 +356,12 @@ fn minutes_since_created(sandbox: &str) -> u64 {
 
 /// Ask the running `sandbox` for its files.
 pub fn list(client: &SandboxClient, sandbox: &str) -> Result<Listing, ApiError> {
+    let Some(_one) = one_listing(sandbox) else {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "The sandbox is being asked for its files already.",
+        ));
+    };
     let script = script(minutes_since_created(sandbox));
     let out = run(client, sandbox, script, Duration::from_secs(WALK_SECS + 10)).map_err(|e| {
         ApiError::new(

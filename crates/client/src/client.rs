@@ -767,6 +767,55 @@ impl Sandbox {
         Ok(code)
     }
 
+    /// Run a command, giving each guest event to `on_event` until it answers
+    /// `false`, the command ends, or `deadline` passes. Then the connection is
+    /// closed, which ends the guest's process: nothing goes on in the
+    /// background. `Some(code)` when the command ended by itself.
+    pub fn exec_stream_until<F>(
+        &self,
+        mut req: ExecRequest,
+        deadline: Instant,
+        mut on_event: F,
+    ) -> Result<Option<i32>>
+    where
+        F: FnMut(GuestEvent) -> bool,
+    {
+        if req.name.is_none() {
+            req.name = self.name_arg()?;
+        }
+        let mut conn = self.client.open()?;
+        conn.call_stream(&ExecStream(Box::new(req)))?;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Timeout("the command did not end in time".into()));
+            }
+            conn.set_read_timeout(left)?;
+            let resp = match conn.next_response() {
+                Ok(r) => r,
+                // A read the deadline cut short (whatever the transport calls it).
+                Err(_) if Instant::now() >= deadline => {
+                    return Err(Error::Timeout("the command did not end in time".into()));
+                }
+                Err(e) => return Err(e),
+            };
+            match resp {
+                Some(Response::Guest(GuestEvent::Exit { code })) => return Ok(Some(code)),
+                Some(Response::Guest(GuestEvent::Error { message })) => {
+                    return Err(Error::unexpected(message))
+                }
+                Some(Response::Guest(ev)) => {
+                    if !on_event(ev) {
+                        return Ok(None);
+                    }
+                }
+                Some(Response::Error(e)) => return Err(Error::Protocol(e)),
+                Some(_) => {}
+                None => return Ok(None),
+            }
+        }
+    }
+
     /// Attach to the sandbox console, invoking `on_event` for each frame.
     pub fn attach<F>(&self, mut on_event: F) -> Result<()>
     where
@@ -2321,6 +2370,80 @@ mod tests {
             }
         });
         (path, handle)
+    }
+
+    /// A guest that never stops writing: `exec_stream_until` ends at its
+    /// deadline, or when it is told to, and the connection is closed then
+    /// (the server's next writes fail).
+    #[test]
+    fn a_stream_that_never_ends_is_closed_at_its_deadline() {
+        use nanosb_platform::local::LocalListener;
+        use nanosb_protocol::{read_message, write_message};
+        use std::io::BufReader;
+        let path = std::env::temp_dir().join(format!("nanosb-forever-{}.sock", std::process::id()));
+        let listener = LocalListener::bind(&path).unwrap();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            // `connect`'s handshake, then two exec streams.
+            for _ in 0..3 {
+                let stream = listener.accept().unwrap();
+                let mut w = stream.try_clone().unwrap();
+                let mut r = BufReader::new(stream);
+                let mut scratch = String::new();
+                while let Ok(Some(req)) = read_message::<_, Request>(&mut r, &mut scratch) {
+                    if !matches!(req, Request::ExecStream(_)) {
+                        let hello = Response::HelloOk(HelloResponse {
+                            protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+                            helper_version: "test".into(),
+                            capabilities: Capability::all().to_vec(),
+                        });
+                        write_message(&mut w, &hello).unwrap();
+                        continue;
+                    }
+                    write_message(
+                        &mut w,
+                        &Response::Ok {
+                            version: "1".into(),
+                        },
+                    )
+                    .unwrap();
+                    // Output until the client is gone.
+                    loop {
+                        let out = Response::Guest(GuestEvent::Stdout {
+                            data: "x".repeat(4096),
+                        });
+                        if write_message(&mut w, &out).is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    closed_tx.send(true).unwrap();
+                    break;
+                }
+            }
+        });
+        let c = SandboxClient::connect(&path).unwrap();
+        let sb = c.sandbox("a");
+        let t = Instant::now();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let e = sb
+            .exec_stream_until(ExecRequest::new("yes"), deadline, |_| true)
+            .unwrap_err();
+        assert!(matches!(e, Error::Timeout(_)), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(2));
+        let closed = closed_rx.recv_timeout(Duration::from_secs(5));
+        assert_eq!(closed, Ok(true), "the server sees the connection closed");
+        // Told to stop: the same.
+        let mut seen = 0;
+        let far = Instant::now() + Duration::from_secs(30);
+        let r = sb.exec_stream_until(ExecRequest::new("yes"), far, |_| {
+            seen += 1;
+            seen < 3
+        });
+        assert_eq!(r.unwrap(), None);
+        assert_eq!(closed_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
