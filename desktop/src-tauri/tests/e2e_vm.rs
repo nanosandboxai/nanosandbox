@@ -561,7 +561,7 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
         let work = "cat > /tmp/w <<'E'\n\
              t=~/.local/share/opencode; i=0\n\
              while :; do i=$((i+1)); echo $i > n; git add n; git commit -qm $i && git rev-parse HEAD >> $t/commits\n\
-             echo $i > last; sync last; echo $i > $t/last; done\nE\n\
+             echo $i > .last.new; mv .last.new last; sync last; echo $i >> $t/done; echo $i > $t/last.new; mv $t/last.new $t/last; done\nE\n\
              git config user.name a; git config user.email a@a; nohup sh /tmp/w >/tmp/log 2>&1 & \
              sleep 3; echo loop-$((6*7))";
         run_and_expect(&name, shell_command(), Some(work), "loop", |s| {
@@ -583,13 +583,26 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
             .trim()
             .parse()
             .unwrap_or(0);
+        // Each `last` is whole (written aside, then renamed): every value the
+        // agent finished, and the one it may have renamed just before the kill.
+        let done: Vec<u32> = std::fs::read_to_string(told.join("done"))
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
         let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
         for c in &commits {
             git(&src, &["merge-base", "--is-ancestor", c, &saved]);
         }
-        let kept: u32 = git(&src, &["show", &format!("{saved}:last")])
+        let shown = git(&src, &["show", &format!("{saved}:last")]);
+        let kept: u32 = shown
             .parse()
-            .unwrap();
+            .unwrap_or_else(|e| panic!("the saved `last` is {shown:?}: {e}"));
+        let newest = done.iter().copied().max().unwrap_or(0);
+        assert!(
+            done.contains(&kept) || kept == newest + 1,
+            "the saved `last` ({kept}) is no value the agent wrote (last finished {newest})"
+        );
         eprintln!(
             "round {round}: {} commits, last synced file {last}, saved {kept}, in {took:?}",
             commits.len()
