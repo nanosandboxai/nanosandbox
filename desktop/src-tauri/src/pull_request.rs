@@ -57,6 +57,8 @@ pub struct PrInfo {
     /// `gh` is installed and signed in: Create PR opens the pull request;
     /// else the button pushes and opens the remote's compare page.
     pub gh: bool,
+    /// The GitHub account `gh` opens the pull request as, when it says.
+    pub gh_account: Option<String>,
     pub title: String,
     pub body: String,
     /// What the push would hold.
@@ -125,8 +127,13 @@ pub struct PrResult {
 
 const LFSCONFIG: &str = ".lfsconfig";
 const NO_LFS: &str = "This branch has files in Git LFS. Install git-lfs, then try again: without it their content would be missing on GitHub.";
-const NO_ORIGIN: &str = "The project's repo has no origin remote to push to.";
-const NOT_GITHUB: &str = "The project's origin remote is not on GitHub.";
+const NO_ORIGIN: &str = "The project's repo has no origin remote to push to. Add one with `git remote add origin <url>`.";
+const NOT_GITHUB: &str = "The project's origin remote is not on GitHub: the branch can be pushed, but a pull request has to be opened there.";
+
+/// Why nothing can be pushed with a remote at `address`.
+pub fn push_problem(address: Option<&str>) -> Option<String> {
+    address.is_none().then(|| NO_ORIGIN.to_string())
+}
 
 /// Why no pull request can be made with a remote at `address`.
 pub fn problem(address: Option<&str>) -> Option<String> {
@@ -261,6 +268,37 @@ fn find(program: &str, path: Option<&OsStr>, more: &[PathBuf]) -> Option<PathBuf
 }
 
 /// `gh` is signed in to github.com.
+/// The GitHub account `gh` is signed in with, from `gh auth status`
+/// ("… account <name> …" or, in older versions, "… as <name> …").
+pub fn gh_account_in(status: &str) -> Option<String> {
+    status.lines().find_map(|l| {
+        let l = l.trim();
+        let rest = l
+            .split_once("github.com account ")
+            .or_else(|| l.split_once("github.com as "))?
+            .1;
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        (!name.is_empty()).then_some(name)
+    })
+}
+
+fn gh_account(gh: &Path) -> Option<String> {
+    let out = crate::tools::command(gh)
+        .args(["auth", "status", "--hostname", "github.com"])
+        .env("GH_PROMPT_DISABLED", "1")
+        .output()
+        .ok()?;
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.status.success().then(|| gh_account_in(&text)).flatten()
+}
+
 fn gh_ready(gh: &Path) -> bool {
     crate::tools::command(gh)
         .args(["auth", "status", "--hostname", "github.com"])
@@ -343,6 +381,7 @@ pub fn info(
         base_name: t.base_name(),
         remote: url.as_deref().map(shown),
         gh: github && tools.gh.as_deref().is_some_and(gh_ready),
+        gh_account: None,
         title: String::new(),
         body: String::new(),
         review: Review::default(),
@@ -373,7 +412,9 @@ pub fn info(
     };
     let known = known(&out.branch).map(|p| p.branch);
     let mut remote = Remote::default();
-    if out.problem.is_none() {
+    // Any remote takes a push: what it would hold is read for every one.
+    let pushable = push_problem(url.as_deref()).is_none();
+    if pushable {
         let name = known.as_ref().unwrap_or(&out.branch);
         let asked = t
             .pushing()
@@ -381,7 +422,9 @@ pub fn info(
             .and_then(|repo| ask_remote(&repo, name, tools));
         match asked {
             Ok(r) => remote = r,
-            Err(e) => out.problem = Some(e.message),
+            Err(e) => {
+                out.problem.get_or_insert(e.message);
+            }
         }
     }
     if let Some(name) = &remote.default_branch {
@@ -398,15 +441,20 @@ pub fn info(
     let there = remote.has && !out.on_default && known.as_deref() != Some(&*out.branch);
     out.confirm = doubts(t, there.then_some(&*out.branch));
     // Without a place to push to nothing has to be taken over.
-    if out.problem.is_none() {
+    if pushable {
         match t.review() {
             Ok(review) => out.review = review,
-            Err(e) => out.problem = Some(e.message),
+            Err(e) => {
+                out.problem.get_or_insert(e.message);
+            }
         }
         let (name, email) = who(t)?;
         out.commit_as = format!("{name} <{email}>");
     }
     out.uncommitted = out.review.uncommitted_count;
+    if out.gh {
+        out.gh_account = tools.gh.as_deref().and_then(gh_account);
+    }
     let touched = |p: &str| p == LFSCONFIG;
     out.lfsconfig = out.review.files.iter().any(|f| touched(&f.path))
         || out.review.only_in_history.iter().any(|p| touched(p))
@@ -594,7 +642,8 @@ pub fn push(
 ) -> Result<(Pushed, UserRepo), ApiError> {
     let moved = |now: &str| conflict(format!("The sandbox's branch is {now} now"));
     let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
-    let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
+    // Any remote takes a push; only a pull request needs GitHub.
+    let slug = github_slug(&url).map(|(owner, repo)| format!("{owner}/{repo}"));
     let failed = |e: String| conflict(format!("Not pushed: {}.", e.trim_end_matches('.')));
     let known = known.map(|p| &*p.branch);
     let from = t.pushing().map_err(failed)?;
@@ -610,7 +659,7 @@ pub fn push(
             let remote = ask_remote(&from, branch, tools)?;
             if remote.default_branch.as_ref() == Some(branch) {
                 return Err(conflict(format!(
-                    "Not pushed: {branch} is the default branch on GitHub."
+                    "Not pushed: {branch} is the default branch on origin."
                 )));
             }
             (branch.clone(), None, remote)
@@ -627,7 +676,7 @@ pub fn push(
             let remote = ask_remote(&from, &name, tools)?;
             if remote.has && f.needs_a_name(&at, remotes) && known != Some(&*name) {
                 return Err(conflict(format!(
-                    "{name} is on GitHub already. Choose another branch name"
+                    "{name} is on origin already. Choose another branch name"
                 )));
             }
             (name, Some((f, at)), remote)
@@ -681,7 +730,7 @@ pub fn push(
     run(cmd, "git push").map_err(|e| {
         match lease.is_some() && e.message.contains("stale info") {
             true => conflict(format!(
-                "{name} is on GitHub already. Choose another branch name"
+                "{name} is on origin already. Choose another branch name"
             )),
             false if matches!(t.of, Of::Folder(_)) && by_folder(&from, tools) => {
                 conflict(format!("{} {BY_FOLDER}", e.message))
@@ -696,7 +745,8 @@ pub fn push(
         repo: t.repo.clone(),
         on: what.shown.to_string(),
         branch: name,
-        slug: format!("{owner}/{repo}"),
+        slug: slug.unwrap_or_default(),
+        tip: tip.clone(),
     };
     Ok((pushed, from))
 }
@@ -716,6 +766,9 @@ pub fn create(
     }
     if !is_branch_name(&req.base) {
         return Err(conflict("Not a valid branch name"));
+    }
+    if let Some(why) = problem(t.address().as_deref()) {
+        return Err(conflict(why));
     }
     let commit = req.commit_first.then_some((title, &*req.uncommitted_state));
     let what = Push {

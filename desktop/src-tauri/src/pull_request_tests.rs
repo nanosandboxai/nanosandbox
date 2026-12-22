@@ -47,6 +47,18 @@ pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
 }
 
 #[test]
+fn the_gh_account_is_read_from_its_status() {
+    let new = "github.com\n  ✓ Logged in to github.com account octo-cat (keyring)\n";
+    let old = "github.com\n  ✓ Logged in to github.com as octocat (oauth_token)\n";
+    assert_eq!(gh_account_in(new).as_deref(), Some("octo-cat"));
+    assert_eq!(gh_account_in(old).as_deref(), Some("octocat"));
+    assert_eq!(
+        gh_account_in("You are not logged into any GitHub hosts."),
+        None
+    );
+}
+
+#[test]
 fn github_remotes_are_read_in_every_form() {
     for url in [
         "https://github.com/acme/app.git",
@@ -90,19 +102,41 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
     assert!(!i.gh && i.commit_first);
     git(&source, &["remote", "remove", "origin"]);
     let i = ask(&target(&source, &clone, &base));
-    assert_eq!(
-        i.problem.as_deref(),
-        Some("The project's repo has no origin remote to push to.")
-    );
+    assert_eq!(i.problem.as_deref(), Some(NO_ORIGIN));
     git(
         &source,
         &["remote", "add", "origin", "https://gitlab.com/acme/app.git"],
     );
     let i = ask(&target(&source, &clone, &base));
+    assert_eq!(i.problem.as_deref(), Some(NOT_GITHUB));
+}
+
+#[test]
+fn a_branch_is_pushed_to_any_remote_and_only_a_pull_request_needs_github() {
+    let (t, source, clone, base) = project();
+    let url = "https://gitlab.com/acme/app.git";
+    git(&source, &["remote", "add", "origin", url]);
+    let bare = t.path().join("bare.git");
+    pushes_to(&source, &bare, url);
+    write(&clone, "a.txt", "new\n");
+    git(&clone, &["commit", "-qam", "edit"]);
+    let t = target(&source, &clone, &base);
+    let shown = ask(&t);
+    let what = Push {
+        shown: "nanosb/x",
+        head: &shown.review.head,
+        new_branch: None,
+        commit: None,
+        confirmed: &shown.confirm,
+    };
+    let (done, _) = push(&t, what, &Tools::default(), None).unwrap();
+    assert_eq!((&*done.branch, &*done.slug), ("nanosb/x", ""));
     assert_eq!(
-        i.problem.as_deref(),
-        Some("The project's origin remote is not on GitHub.")
+        git(&bare, &["rev-parse", "refs/heads/nanosb/x"]),
+        shown.review.head
     );
+    let e = create(&t, &answers(&shown), &Tools::default(), None, &|_| {}).unwrap_err();
+    assert_eq!(e.message, NOT_GITHUB);
 }
 
 #[test]

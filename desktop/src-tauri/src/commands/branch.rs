@@ -56,13 +56,23 @@ pub async fn pane_repos(
                 }
             }
             let gh = pr::find_gh();
-            Ok(repos::changes(&groups, &|t, on| {
+            let mut all = repos::changes(&groups, &|t, on| {
                 let pushed = pushed::from(&desktop, &t.sandbox, &t.repo, on)?;
                 let app = app.clone();
                 pushed::open_pr(&pushed, &t.pushes_from()?, gh.clone(), move || {
                     let _ = app.emit(crate::files_watch::FILES_EVENT, id);
                 })
-            }))
+            });
+            // An open pull request: has the branch moved on since the push?
+            for rc in all.iter_mut().filter(|rc| rc.pr.is_some()) {
+                let t = groups.iter().find_map(|g| match g {
+                    Group::Repo(t) if t.repo == rc.repo => Some(t),
+                    _ => None,
+                });
+                let p = t.and_then(|t| pushed::from(&desktop, &t.sandbox, &t.repo, &rc.branch));
+                rc.unpushed = p.is_some_and(|p| !p.tip.is_empty() && p.tip != rc.head);
+            }
+            Ok(all)
         })
         .await
 }

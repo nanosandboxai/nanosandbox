@@ -9,6 +9,7 @@ fn what(branch: &str) -> Pushed {
         on: "nanosb/x".into(),
         branch: branch.into(),
         slug: "acme/app".into(),
+        tip: String::new(),
     }
 }
 

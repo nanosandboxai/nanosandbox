@@ -48,8 +48,11 @@ pub struct Pushed {
     pub on: String,
     /// Its name on GitHub.
     pub branch: String,
-    /// `owner/repo` there.
+    /// `owner/repo` there; empty for a remote that is not on GitHub.
     pub slug: String,
+    /// The commit that was pushed (empty in a record from before it was kept).
+    #[serde(default)]
+    pub tip: String,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -132,7 +135,7 @@ pub fn open_pr(
     gh: Option<PathBuf>,
     changed: impl FnOnce() + Send + 'static,
 ) -> Option<OpenPr> {
-    let gh = gh?;
+    let gh = gh.filter(|_| !what.slug.is_empty())?;
     let mut all = known();
     let state = all.entry(what.clone()).or_default();
     let old = state.asked.is_none_or(|t| t.elapsed() >= EVERY);

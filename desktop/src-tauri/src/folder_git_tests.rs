@@ -358,7 +358,7 @@ fn on_the_default_branch_only_what_is_pushed_gets_the_new_name() {
     git(&bare, &["branch", "taken", &head]);
     let e = c.create("", Some("taken"), None).unwrap_err();
     assert!(
-        e.message.contains("taken is on GitHub already"),
+        e.message.contains("taken is on origin already"),
         "{}",
         e.message
     );

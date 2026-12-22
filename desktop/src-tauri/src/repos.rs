@@ -79,6 +79,10 @@ pub struct RepoChanges {
     pub pr_off: Option<String>,
     /// `owner/repo` on GitHub, where it is pushed to.
     pub github: Option<String>,
+    /// Why the branch can't be pushed at all (no `origin`).
+    pub push_off: Option<String>,
+    /// A pull request is open and the branch has commits it doesn't have yet.
+    pub unpushed: bool,
 }
 
 /// A repository of a pane, and what the branch work needs of it.
@@ -505,6 +509,7 @@ impl BranchTarget {
         let mut out = RepoChanges::empty(kind, &self.repo, &self.name);
         let address = self.address();
         out.pr_off = pr::problem(address.as_deref());
+        out.push_off = pr::push_problem(address.as_deref());
         out.github = address
             .as_deref()
             .and_then(pr::github_slug)
@@ -568,6 +573,8 @@ impl RepoChanges {
             pr: None,
             pr_off: None,
             github: None,
+            push_off: None,
+            unpushed: false,
         }
     }
 
