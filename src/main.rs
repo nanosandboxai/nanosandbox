@@ -353,6 +353,10 @@ mod cli {
             /// With --project it is found even after the project was moved
             #[arg(long, value_name = "PATH")]
             clone: Option<String>,
+            /// With --clone: save it however large it is and however long that
+            /// takes. All checks of what the sandbox wrote stay
+            #[arg(long, default_value_t = false, requires = "clone")]
+            no_limits: bool,
             /// Show what would be cleaned without removing anything
             #[arg(long, default_value_t = false)]
             dry_run: bool,
@@ -810,8 +814,14 @@ mod cli {
             Some(Commands::Cleanup {
                 project,
                 clone,
+                no_limits,
                 dry_run,
-            }) => cmd_cleanup(project.as_deref(), clone.as_deref(), dry_run).await,
+            }) => {
+                if no_limits {
+                    sandbox::clone_worker::lift_limits();
+                }
+                cmd_cleanup(project.as_deref(), clone.as_deref(), dry_run).await
+            }
             Some(Commands::Sessions { project }) => {
                 cmd_sessions(project.as_deref(), cli.format).await
             }
@@ -2221,9 +2231,9 @@ mod cli {
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
-                        "Its project clone stays at {}. `{}`, run in the project folder, saves its work and removes it.",
+                        "Its project clone stays at {}. {}.",
                         clone.display(),
-                        nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
+                        nanosb_host::clone_ops::how_to_save(&clone.to_string_lossy())
                     );
                 }
                 return Ok(());
@@ -2787,7 +2797,7 @@ mod cli {
         }
         if kept > 0 && only.is_none() {
             println!(
-                "Once what is in the way is gone, `nanosb cleanup` saves them. If the project was moved: `nanosb cleanup --project <folder> --clone <path>`."
+                "If the project was moved: `nanosb cleanup --project <folder> --clone <path>`."
             );
         }
 

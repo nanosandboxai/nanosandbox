@@ -265,7 +265,7 @@ fn a_change_of_the_index_meanwhile_is_kept() {
     std::fs::write(f.app.join("c"), "staged\n").unwrap();
     git(&f.app, &["add", "c"]);
     let why = view.write_back(false).unwrap_err();
-    assert!(why.contains("staged in it was changed"), "{why}");
+    assert!(why.contains("changed it meanwhile"), "{why}");
     assert_eq!(git(&f.app, &["rev-parse", "main"]), main);
     assert_eq!(git(&f.app, &["diff", "--cached", "--name-only"]), "c");
     assert!(!f.app.join(".git/index.lock").exists());

@@ -416,7 +416,9 @@ pub fn info(
 
 fn lfs_server(t: &BranchTarget) -> Option<String> {
     match &t.of {
-        Of::Clone { source, .. } => folder_first::lfs_server(&sandbox::lfs_in::servers_of(source)),
+        Of::Clone { source, .. } => {
+            folder_first::lfs_server(&sandbox::folder_repo::lfs_servers_of(source))
+        }
         Of::Folder(f) => folder_first::lfs_server(&f.start.lfs),
     }
 }
@@ -548,7 +550,10 @@ fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiE
 /// sends none for commits that are there. The settings it obeys are the user's:
 /// those of the files `repo` is on, never of `branch`.
 fn push_lfs(repo: &UserRepo, branch: &str, base: &str, tools: &Tools) -> Result<(), ApiError> {
-    if !sandbox::lfs_in::branch_has_lfs(repo, branch, base).map_err(conflict)? {
+    if sandbox::project::lfs_files(repo, branch, base)
+        .map_err(conflict)?
+        .is_empty()
+    {
         return Ok(());
     }
     let lfs = tools.lfs.as_ref().ok_or_else(|| conflict(NO_LFS))?;

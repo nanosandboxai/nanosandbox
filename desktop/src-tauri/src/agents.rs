@@ -90,8 +90,8 @@ pub enum Teardown {
 /// What a clone the user chose to keep needs, for a message.
 pub fn left_clone(clone: &str) -> String {
     format!(
-        "Its work was not saved to the project: it is only in the clone at {clone}. `{}`, run in the project folder, saves it and removes the clone; nothing else does.",
-        nanosb_host::clone_ops::cleanup_command(clone)
+        "Its work was not saved to the project: it is only in the clone at {clone}. {}; nothing else does.",
+        nanosb_host::clone_ops::how_to_save(clone)
     )
 }
 

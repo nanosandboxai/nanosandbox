@@ -562,6 +562,8 @@ mod tests {
 
     #[test]
     fn test_session_save_and_load() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -584,6 +586,8 @@ mod tests {
 
     #[test]
     fn test_list_and_load_by_id() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -614,6 +618,8 @@ mod tests {
 
     #[test]
     fn test_save_with_id_overwrites_existing_session_file() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();
@@ -669,6 +675,8 @@ mod tests {
 
     #[test]
     fn test_delete_session() {
+        // (Others change it meanwhile.)
+        let _home = crate::project::tests::TestHome::new();
         let tmp = tempfile::TempDir::new().unwrap();
         let project_path = tmp.path().join("my-project");
         std::fs::create_dir_all(&project_path).unwrap();

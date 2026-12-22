@@ -85,6 +85,7 @@ impl UserRepo {
 
     /// It in libgit2.
     pub fn open(&self) -> Result<git2::Repository, String> {
+        crate::bring::few_files();
         git2::Repository::open(&self.0)
             .map_err(|e| format!("the project repo cannot be opened: {e}"))
     }

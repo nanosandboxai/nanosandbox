@@ -1807,7 +1807,8 @@ confirm dialog (sketch 2c⁗): *Close pane, keep the clone* (`pane_kill`
 the clone* (`sandbox_stop_and_remove` `keepClones`) go on without saving and
 mark the clone (`sandbox::project::keep_clone`, a `.kept-<id>` file beside
 it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
-`nanosb cleanup` (`--clone <path>` for one) saves and removes it. A new clone
+`nanosb cleanup` (`--clone <path>` for one, `--no-limits` for a very large one)
+saves and removes it. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
 still saved and removed. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
@@ -4689,8 +4690,8 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`
   written before the app recorded which agents it created count as attached,
   so `/destroy` keeps them (use `/kill`).
-- **An import cannot be cancelled** once Apply starts (each entry waits up
-  to 5 minutes for its sandbox to run).
+- **An import cannot be cancelled** once Apply starts (each entry waits for
+  its sandbox to run, until the start gets no further for 5 minutes).
 - **Not notarized.** The macOS build is signed with a self-signed
   certificate (ad-hoc without the secrets) and not notarized: a `.dmg`
   downloaded in a browser needs *Open Anyway* once (see [Install](#install)).

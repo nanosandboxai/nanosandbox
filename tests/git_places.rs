@@ -11,6 +11,11 @@ use std::path::Path;
 /// `(file, how many places, what they work on)`.
 const PLACES: &[(&str, usize, &str)] = &[
     (
+        "crates/host/src/clone_ops.rs",
+        1,
+        "as_the_user in a UserRepo: git lfs checkout after an apply",
+    ),
+    (
         "crates/host/src/gitcmd.rs",
         1,
         "host_git, private: only At uses it",
@@ -27,8 +32,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/bring.rs",
-        1,
-        "the user's repository: git checks what came, and runs nothing of it",
+        5,
+        "a folder of its own, made by the host: opened twice, and git checks it; the user's own, to look for what came",
     ),
     (
         "sandbox/crates/sandbox/src/clone_git.rs",
@@ -37,8 +42,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/project.rs",
-        10,
-        "detecting and copying the user's project, before a sandbox has it; its git worktrees",
+        12,
+        "detecting and copying the user's project, before a sandbox has it (its shallow list, its LFS store); its git worktrees",
     ),
     (
         "sandbox/crates/sandbox/src/user_repo.rs",
@@ -61,7 +66,11 @@ const MARKS: &[&str] = &[
 fn count(file: &Path) -> usize {
     let text = std::fs::read_to_string(file).unwrap();
     // The tests of a file are at its end.
-    let end = ["\nmod tests", "\npub(crate) mod test_support"];
+    let end = [
+        "\nmod tests",
+        "\npub(crate) mod tests",
+        "\npub(crate) mod test_support",
+    ];
     let end = end.iter().filter_map(|m| text.find(m)).min();
     let code = &text[..end.unwrap_or(text.len())];
     code.lines()

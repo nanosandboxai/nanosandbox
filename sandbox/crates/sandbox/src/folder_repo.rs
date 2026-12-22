@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::bring::bring;
+use crate::bring::{bring_but, complete, Written};
 use crate::clone_git::{path_of, CloneGit, GitAt, Place};
 use crate::clone_worker::Job;
 use crate::user_repo::UserRepo;
@@ -161,7 +161,7 @@ impl Start {
             head: head.to_string(),
             branch,
             base: base.to_string(),
-            lfs: crate::lfs_in::servers(&repo),
+            lfs: lfs_servers(&repo),
             name: text("user.name"),
             email: text("user.email"),
         })
@@ -326,10 +326,20 @@ impl Take {
         if was != Some(head) {
             wanted.push((from, head));
         }
-        if !wanted.is_empty() {
-            let _held = bring(&target, &git, &wanted, None)?;
+        // Contents in Git LFS are looked for only in what is new since the start
+        // that was noted: the user's own history may have none of them here.
+        if wanted.is_empty() {
+            complete(&target, &git, &[head], &[&self.name], Some(base))?;
+        } else {
+            let held = bring_but(&target, &git, &wanted, &|_| false, Some(base))?;
             set_base(&target, base)?;
             crate::project::write_ref(&target, &self.name, head, was)?;
+            let written = Written {
+                name: self.name.clone(),
+                id: head,
+                was,
+            };
+            held.settled(&[written])?;
         }
         if committed {
             git.write_back(false)
@@ -382,6 +392,48 @@ fn refuse_filtered(git: &CloneGit, paths: &[Vec<u8>]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// [`lfs_servers`] of the user's repository `repo`.
+pub fn lfs_servers_of(repo: &UserRepo) -> Vec<(String, String)> {
+    repo.open().map(|r| lfs_servers(&r)).unwrap_or_default()
+}
+
+/// Where the user's own settings send the contents of Git LFS files: those of
+/// their repository and account, else those that go with their HEAD
+/// (`.lfsconfig`). Empty: where git sends the commits.
+pub(crate) fn lfs_servers(repo: &git2::Repository) -> Vec<(String, String)> {
+    let names = [
+        "lfs.url",
+        "lfs.pushurl",
+        "remote.origin.lfsurl",
+        "remote.origin.lfspushurl",
+    ];
+    let read = |mut config: git2::Config| -> Option<Vec<(String, String)>> {
+        let config = config.snapshot().ok()?;
+        let one = |name: &&str| {
+            let value = config.get_string(name).ok()?;
+            let good = !value.trim().is_empty() && !value.chars().any(char::is_control);
+            good.then(|| (name.to_string(), value.trim().to_string()))
+        };
+        Some(names.iter().filter_map(one).collect())
+    };
+    let committed = || {
+        let tree = repo.head().ok()?.peel_to_tree().ok()?;
+        let file = tree.get_path(Path::new(".lfsconfig")).ok()?;
+        let blob = repo.find_blob(file.id()).ok()?;
+        let copy = tempfile::NamedTempFile::new().ok()?;
+        std::fs::write(copy.path(), blob.content()).ok()?;
+        read(git2::Config::open(copy.path()).ok()?)
+    };
+    // As git-lfs: what is set wins over what is committed, name by name.
+    let mut out = repo.config().ok().and_then(read).unwrap_or_default();
+    for (name, value) in committed().unwrap_or_default() {
+        if !out.iter().any(|(n, _)| *n == name) {
+            out.push((name, value));
+        }
+    }
+    out
 }
 
 #[cfg(all(test, unix))]

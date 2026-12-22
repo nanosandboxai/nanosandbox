@@ -40,6 +40,7 @@
 #![warn(clippy::all)]
 
 pub mod auth;
+mod blob_download;
 pub mod boot_progress;
 pub use runtime_config as config;
 pub mod disk_image;

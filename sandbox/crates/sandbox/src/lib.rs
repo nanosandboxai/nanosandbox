@@ -8,6 +8,18 @@
 //!
 //! - `runtime` (runtime repo): Pure VM engine - microVM, OCI images, containerization
 //! - `sandbox` (this crate): Agent SDK - sandbox.yml, agent config, MCP, skills, sessions
+//!
+//! # In your own program
+//!
+//! Call [`clone_worker::run_if_asked`] first in `main`. A sandbox's work is
+//! saved by a second process of your program, with limits on time and memory;
+//! that call is where it begins. Without it saves have no limits, and a warning
+//! says so.
+//!
+//! ```no_run
+//! // First in `main`:
+//! sandbox::clone_worker::run_if_asked();
+//! ```
 
 #![allow(missing_docs)]
 #![warn(clippy::all)]
@@ -15,6 +27,7 @@
 #[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;
+mod big_blob;
 mod bring;
 pub mod clone_git;
 pub mod clone_worker;
@@ -22,7 +35,7 @@ pub mod config;
 pub mod deploy;
 pub mod error;
 pub mod folder_repo;
-pub mod lfs_in;
+mod lfs;
 pub mod looks;
 pub mod project;
 pub mod projects;
