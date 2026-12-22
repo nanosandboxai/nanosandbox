@@ -1,20 +1,15 @@
-//! Work on what a sandbox wrote in its clone, in a process of its own.
-//!
-//! A clone can hold what no git makes: a pipe where a file should be, a file
-//! of terabytes with nothing in it, objects that grow a thousandfold when they
-//! are read, packs that change while they are read. Any of those would hang or
-//! end the program that opens them. So the program starts itself again for
-//! each save ([`run_if_asked`]), with limits on time and memory
-//! ([`nanosb_platform::limited`]), and a save that hits one failed like any
+//! Saving a sandbox's clone, in a process of its own with limits on time and
+//! memory ([`nanosb_platform::limited`]). A save that hits one failed like any
 //! other: the clone is kept, with the reason.
 //!
-//! A program that links this crate and does not call [`run_if_asked`] first
-//! thing in its `main` (an embedder, a unit test) does the work itself, without
-//! the limits: there is no program to start.
+//! **A program that links this crate has to call [`run_if_asked`] first in its
+//! `main`**: it is started again for each save, and that call does the work
+//! then. Without it saves run in the program itself, without limits, and a
+//! warning says so.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use nanosb_platform::beneath::{Dir, Kind};
@@ -259,9 +254,24 @@ impl Job {
                 };
                 request.sent_to(program, limits)
             }
-            None => self.do_it(),
+            None => {
+                without_limits();
+                self.do_it()
+            }
         }
     }
+}
+
+/// Say once that saves have no limits here.
+fn without_limits() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let what = "a sandbox's work is saved without limits on time and memory: call sandbox::clone_worker::run_if_asked() first in main()";
+        tracing::warn!("{what}");
+        if !cfg!(test) {
+            eprintln!("warning: {what}");
+        }
+    });
 }
 
 impl Versioned<Request> {
@@ -275,7 +285,9 @@ impl Versioned<Request> {
             Err(e) => return failed(format!("asking for its work to be saved: {e}")),
         };
         // Its copies go here, so that none stays when it is stopped.
-        let place = match tempfile::Builder::new().prefix("nanosb-work-").tempdir() {
+        sweep(&std::env::temp_dir());
+        let name = format!("{PLACE}{}-", std::process::id());
+        let place = match tempfile::Builder::new().prefix(&name).tempdir() {
             Ok(p) => p,
             Err(e) => return failed(format!("a folder to work in: {e}")),
         };
@@ -286,7 +298,8 @@ impl Versioned<Request> {
         }
         nanosb_platform::process::command_no_window(&mut cmd);
         nanosb_platform::process::no_inherited_fds(&mut cmd);
-        match limited::run(cmd, input, limits) {
+        let saving = Saving::of(self.rest.job.clone_dir());
+        match limited::run_in(cmd, input, limits, Some(place.path()), &saving.1) {
             Ok(done) => serde_json::from_slice(&done.stdout).unwrap_or_else(|_| {
                 let said = String::from_utf8_lossy(&done.stderr);
                 failed(format!(
@@ -310,12 +323,79 @@ impl Versioned<Request> {
                         limits.idle.as_secs()
                     ),
                 },
+                Stopped::Asked => "saving it was stopped on request".to_string(),
                 Stopped::Time | Stopped::Memory | Stopped::Output => {
                     over_a_limit(format!("saving it was stopped: {why}"))
                 }
                 _ => format!("its work could not be read: {why}"),
             }),
         }
+    }
+}
+
+/// What the folder of a worker is called, before the process id of its caller.
+const PLACE: &str = "nanosb-work-";
+
+/// Remove the folders in `temp` of callers that are gone (Windows, or a computer
+/// that was switched off).
+fn sweep(temp: &Path) {
+    for entry in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .strip_prefix(PLACE)
+            .and_then(|p| p.split('-').next()?.parse::<i32>().ok());
+        if pid.is_some_and(|pid| !nanosb_platform::process::is_alive(pid)) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The clones whose workers run now, each with the flag that stops it.
+static SAVING: Mutex<Vec<(PathBuf, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+struct Saving(PathBuf, Arc<AtomicBool>);
+
+impl Saving {
+    fn all() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Arc<AtomicBool>)>> {
+        SAVING.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn of(clone: &Path) -> Self {
+        let it = Self(clone.to_path_buf(), Arc::default());
+        Self::all().push((it.0.clone(), it.1.clone()));
+        it
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        Self::all().retain(|(_, flag)| !Arc::ptr_eq(flag, &self.1));
+    }
+}
+
+/// Stop saving `clone`, or a repository in it, and wait until that ended: the
+/// user chose to keep the clone as it is, or quits. What was saved stays saved;
+/// the clone is complete. `false`: nothing was being saved.
+pub fn stop_saving(clone: &Path) -> bool {
+    let running = || {
+        let all = Saving::all();
+        let its = all.iter().filter(|(c, _)| c.starts_with(clone));
+        its.map(|(_, flag)| flag.clone()).collect::<Vec<_>>()
+    };
+    let found = running();
+    if found.is_empty() {
+        return false;
+    }
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        // The next repository of several may have begun meanwhile.
+        let now = running();
+        if now.is_empty() || Instant::now() > until {
+            return true;
+        }
+        now.iter()
+            .for_each(|flag| flag.store(true, Ordering::SeqCst));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

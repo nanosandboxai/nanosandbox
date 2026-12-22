@@ -3,6 +3,7 @@
 //! crashes: it runs in a process of its own, with limits.
 
 use std::io::{self, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -46,6 +47,8 @@ pub enum Stopped {
     Idle,
     Memory,
     Output,
+    /// Its caller had it stopped.
+    Asked,
     /// It was killed by a signal or crashed.
     Crashed,
 }
@@ -58,6 +61,7 @@ impl std::fmt::Display for Stopped {
             Stopped::Idle => f.write_str("it waited for something that never came"),
             Stopped::Memory => f.write_str("it needed too much memory"),
             Stopped::Output => f.write_str("it had too much to say"),
+            Stopped::Asked => f.write_str("it was stopped on request"),
             Stopped::Crashed => f.write_str("it crashed"),
         }
     }
@@ -68,7 +72,19 @@ const STDERR_MAX: u64 = 1 << 20;
 
 /// Run `cmd` with `input` on its stdin, within `limits`. Whatever it started
 /// is ended with it.
-pub fn run(mut cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Stopped> {
+pub fn run(cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Stopped> {
+    run_in(cmd, input, limits, None, &AtomicBool::new(false))
+}
+
+/// [`run`], until `stop` is set. It does not outlive this process, and then the
+/// folder `scratch`, where it works, goes with it.
+pub fn run_in(
+    mut cmd: Command,
+    input: Vec<u8>,
+    limits: Limits,
+    scratch: Option<&Path>,
+    stop: &AtomicBool,
+) -> Result<Done, Stopped> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
@@ -77,8 +93,9 @@ pub fn run(mut cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Sto
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Stopped::Failed)?;
-    // Windows: what it starts ends with this guard.
+    // Windows: what it starts ends with this guard, or this process.
     let guard = crate::process::own_child(&child);
+    let heir = scratch.and_then(|dir| Heir::new(child.id(), dir));
     let too_much = Arc::new(AtomicBool::new(false));
     if let Some(mut to) = child.stdin.take() {
         std::thread::spawn(move || to.write_all(&input));
@@ -86,8 +103,9 @@ pub fn run(mut cmd: Command, input: Vec<u8>, limits: Limits) -> Result<Done, Sto
     let out = read(child.stdout.take(), limits.output, Some(too_much.clone()));
     let err = read(child.stderr.take(), STDERR_MAX, None);
 
-    let ended = watch(&mut child, guard.as_ref().ok(), &limits, &too_much);
+    let ended = watch(&mut child, guard.as_ref().ok(), &limits, &too_much, stop);
     end_group(&mut child);
+    drop(heir);
     drop(guard);
     let (stdout, stderr) = (out.join(), err.join());
     let cut = too_much.load(Ordering::SeqCst);
@@ -123,6 +141,7 @@ fn watch(
     guard: Option<&OwnedChildGuard>,
     limits: &Limits,
     too_much: &AtomicBool,
+    stop: &AtomicBool,
 ) -> Result<ExitStatus, Stopped> {
     let start = Instant::now();
     let (mut cpu, mut worked) = (None, start);
@@ -155,6 +174,9 @@ fn watch(
         if too_much.load(Ordering::SeqCst) {
             return Err(Stopped::Output);
         }
+        if stop.load(Ordering::SeqCst) {
+            return Err(Stopped::Asked);
+        }
         if now.duration_since(start) > limits.time {
             return Err(Stopped::Time);
         }
@@ -185,6 +207,49 @@ fn read(
         let _ = io::copy(&mut from, &mut io::sink());
         kept
     })
+}
+
+/// A small process that waits for the end of this one, however that comes, and
+/// then ends the process group `group` and removes its folder: no system but
+/// Windows does that by itself.
+#[cfg(unix)]
+struct Heir(Child);
+
+#[cfg(unix)]
+impl Heir {
+    fn new(group: u32, scratch: &Path) -> Option<Self> {
+        // Its stdin is open for as long as this process lives.
+        const WAIT: &str = "read -r _; kill -9 -- \"-$1\" 2>/dev/null; \
+                            rm -rf -- \"$2\"; sleep 1; rm -rf -- \"$2\"";
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", WAIT, "nanosb-heir"])
+            .arg(group.to_string())
+            .arg(scratch)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::process::no_inherited_fds(&mut cmd);
+        cmd.spawn().ok().map(Self)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Heir {
+    fn drop(&mut self) {
+        // Before its stdin ends, which is when the child is dropped.
+        end_group(&mut self.0);
+    }
+}
+
+#[cfg(windows)]
+struct Heir;
+
+#[cfg(windows)]
+impl Heir {
+    fn new(_: u32, _: &Path) -> Option<Self> {
+        None
+    }
 }
 
 #[cfg(unix)]
@@ -397,6 +462,80 @@ mod tests {
         let eat = "a=aaaaaaaaaaaaaaaa; while :; do a=$a$a; done";
         let r = sh(&format!("sh -c '{eat}'; true"), |l| l.memory = 100 << 20);
         assert!(matches!(r, Err(Stopped::Memory)), "{r:?}");
+    }
+
+    /// It ends when it is asked to, and neither it nor its folder is left when
+    /// its caller is killed.
+    #[test]
+    fn it_ends_with_its_caller() {
+        const ME: &str = "NANOSB_TEST_LIMITED_CALLER";
+        let limits = Limits {
+            time: Duration::from_secs(60),
+            idle: Duration::from_secs(60),
+            memory: 1 << 30,
+            output: 1 << 20,
+            cut_output: false,
+        };
+        let sleeper = |dir: &Path| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "echo $$ > pid; sleep 60"]).current_dir(dir);
+            cmd
+        };
+        if let Some(dir) = std::env::var_os(ME) {
+            let dir = Path::new(&dir);
+            let _ = run_in(
+                sleeper(dir),
+                Vec::new(),
+                limits,
+                Some(dir),
+                &AtomicBool::new(false),
+            );
+            return;
+        }
+        let started = |dir: &Path| loop {
+            let pid = std::fs::read_to_string(dir.join("pid")).unwrap_or_default();
+            if let Ok(pid) = pid.trim().parse::<i32>() {
+                break pid;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let gone = |pid: i32| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while crate::process::is_alive(pid) {
+                assert!(Instant::now() < until);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let dir = tmp.path();
+            let run = s.spawn(|| run_in(sleeper(dir), Vec::new(), limits, Some(dir), &stop));
+            let pid = started(dir);
+            stop.store(true, Ordering::SeqCst);
+            assert!(matches!(run.join().unwrap(), Err(Stopped::Asked)));
+            gone(pid);
+        });
+        assert!(tmp.path().exists(), "its caller's to remove");
+
+        let dir = tmp.path().join("scratch");
+        std::fs::create_dir(&dir).unwrap();
+        let mut caller = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "limited::tests::it_ends_with_its_caller"])
+            .env(ME, &dir)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = started(&dir);
+        caller.kill().unwrap();
+        caller.wait().unwrap();
+        gone(pid);
+        let until = Instant::now() + Duration::from_secs(20);
+        while dir.exists() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// What it started and left behind neither lives on nor holds its caller.
