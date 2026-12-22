@@ -128,6 +128,11 @@ or restarts the VM nothing fails; a restart accepts the new boot's relay
 (one connection per boot, numbered from frame 1 again) and starts a new
 boot deadline.
 
+Records are written to the ring buffer without waking the relay; the
+relay drains it at least every 20 ms (sooner once 1 MiB waits, and at each
+heartbeat), so records reach the host within about 20 ms of the call
+(`ksensor_common::wake`; design §4.3).
+
 `sensor.start` (`source: proc`) is recorded at the first heartbeat, with
 `programs` and `ringbuf_bytes`. Each increase of the heartbeat's `lost` is
 a `sensor.lost` (`reason: "kernel"`, `count`: the increase).

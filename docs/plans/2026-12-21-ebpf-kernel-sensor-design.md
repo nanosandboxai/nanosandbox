@@ -261,6 +261,15 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
 
 - Programs write fixed-layout records to one `BPF_MAP_TYPE_RINGBUF`
   (size: builder's call, start at 8 MiB, tuned by the flood test).
+- **Batched wake-ups** (user decision D1, 2026-12-22): records are
+  submitted with `BPF_RB_NO_WAKEUP`; a record forces a wake-up only once
+  1 MiB waits in the ring (`ksensor_common::wake`). The relay's `poll`
+  sleeps at most 20 ms (or until the next heartbeat is due, if sooner), so
+  records reach the host within about 20 ms and heartbeats keep their
+  2 s period. Measured on aarch64 (Task 8): a wake-up per record cost
+  ~1 200 relay wake-ups/s (each an IPI and a VM exit) and +17 % on a C
+  build; batched, +2.4 %. Loss accounting is unchanged (only a failed
+  reserve loses a record, and it is counted in `lost`).
 - A reserve failure increments a per-CPU `lost` counter; the relay reports it
   in every heartbeat, and the host emits `sensor.lost` as today.
 - Relay → host stays vsock port 1025 with the same framing

@@ -419,6 +419,35 @@ pub const fn kind_of(o: u16) -> u16 {
 
 /// `bpf()` commands and program types (`linux/bpf.h`, stable uapi), and the
 /// tamper rules of design §4.4 for `lsm/bpf`.
+/// When a record wakes the relay (design §4.3; user decision D1,
+/// 2026-12-22). A wake-up per record costs an IPI and, in a VM, an exit on
+/// every record (measured: +17 % on a C build). Records are submitted
+/// without a wake-up; the relay drains the ring at least every
+/// [`wake::DRAIN_MS`] and is woken at once when [`wake::FORCE_AT`] bytes
+/// wait, so a burst is drained early. Loss accounting is unchanged: only a
+/// failed reserve (a full ring) loses a record, and it is counted.
+pub mod wake {
+    /// `BPF_RB_NO_WAKEUP`.
+    pub const NO_WAKEUP: u64 = 1;
+    /// `BPF_RB_FORCE_WAKEUP`.
+    pub const FORCE_WAKEUP: u64 = 2;
+    /// Waiting bytes from which a record wakes the relay (1/8 of the
+    /// 8 MiB ring).
+    pub const FORCE_AT: u64 = 1 << 20;
+    /// Longest time the relay sleeps between drains, in milliseconds.
+    pub const DRAIN_MS: u64 = 20;
+
+    /// Submit flags for a record when `waiting` bytes are in the ring
+    /// (`bpf_ringbuf_query(BPF_RB_AVAIL_DATA)`).
+    pub const fn submit_flags(waiting: u64) -> u64 {
+        if waiting >= FORCE_AT {
+            FORCE_WAKEUP
+        } else {
+            NO_WAKEUP
+        }
+    }
+}
+
 pub mod bpf {
     /// `enum bpf_cmd`.
     pub mod cmd {
@@ -813,6 +842,15 @@ pub fn put_str(dst: &mut [u8], src: &[u8]) -> (u16, bool) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn records_wake_the_relay_only_past_the_threshold() {
+        assert_eq!(wake::submit_flags(0), wake::NO_WAKEUP);
+        assert_eq!(wake::submit_flags(wake::FORCE_AT - 1), wake::NO_WAKEUP);
+        assert_eq!(wake::submit_flags(wake::FORCE_AT), wake::FORCE_WAKEUP);
+        assert_eq!(wake::submit_flags(u64::MAX), wake::FORCE_WAKEUP);
+    }
+
     use super::*;
     use core::mem::offset_of;
 

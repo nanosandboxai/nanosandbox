@@ -148,7 +148,7 @@ pub fn sched_process_exec(ctx: BtfTracePointContext) -> i32 {
     if a & (1 << 32) != 0 {
         r.hdr.flags |= flags::TRUNC_ARGV;
     }
-    e.submit(0);
+    e.submit(crate::record::wake_flags());
     0
 }
 
@@ -188,7 +188,7 @@ pub fn exec_exit(o: u16, regs: u64, ret: i64) {
         }
     }
     cwd(r);
-    e.submit(0);
+    e.submit(crate::record::wake_flags());
 }
 
 /// `PF_KTHREAD` (`linux/sched.h`): kernel threads are not workload

@@ -798,9 +798,7 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             ));
         }
 
-        let wait = beat
-            .saturating_sub(last_beat.elapsed())
-            .clamp(Duration::from_millis(10), Duration::from_millis(500));
+        let wait = poll_wait(beat, last_beat.elapsed());
         let mut fds = vec![libc::pollfd {
             fd: rb.as_raw_fd(),
             events: libc::POLLIN,
@@ -854,6 +852,17 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             return Err(fail(out, format!("disk-mode root: {err}")));
         }
     }
+}
+
+/// How long the forward loop may sleep in `poll`: until the next heartbeat
+/// is due, but never longer than the drain interval, since records arrive
+/// without waking the relay (`ksensor_common::wake`, design §4.3), and at
+/// least 10 ms.
+fn poll_wait(beat: Duration, since_beat: Duration) -> Duration {
+    beat.saturating_sub(since_beat).clamp(
+        Duration::from_millis(10),
+        Duration::from_millis(ksensor_common::wake::DRAIN_MS),
+    )
 }
 
 // ── Root handoff (disk mode) ────────────────────────────────────────────
@@ -1230,6 +1239,21 @@ pub fn connect_relay() -> Result<Option<RelayConn>, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn the_relay_drains_often_and_never_delays_a_heartbeat() {
+        let beat = Duration::from_secs(wire::HEARTBEAT_SECS);
+        let drain = Duration::from_millis(ksensor_common::wake::DRAIN_MS);
+        let ms = Duration::from_millis;
+        // Records arrive without a wake-up: never sleep past one drain.
+        assert_eq!(poll_wait(beat, ms(0)), drain);
+        assert_eq!(poll_wait(beat, beat / 2), drain);
+        // A heartbeat due sooner than the drain interval is not delayed.
+        assert_eq!(poll_wait(beat, beat - ms(15)), ms(15));
+        // Overdue or nearly due: the 10 ms floor, no busy loop.
+        assert_eq!(poll_wait(beat, beat - ms(3)), ms(10));
+        assert_eq!(poll_wait(beat, beat + ms(100)), ms(10));
+    }
 
     fn tempdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("ea-mon-{tag}-{}", std::process::id()));

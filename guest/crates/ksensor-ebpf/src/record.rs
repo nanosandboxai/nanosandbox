@@ -21,6 +21,17 @@ use crate::{
 
 const PENDING_LEN: usize = core::mem::size_of::<Pending>();
 
+/// Ring-buffer submit flags: no relay wake-up per record, a forced one once
+/// a burst has filled `wake::FORCE_AT` (design §4.3).
+#[inline(always)]
+pub fn wake_flags() -> u64 {
+    // SAFETY: helper on the ring buffer map; BPF_RB_AVAIL_DATA = 0.
+    let waiting = unsafe {
+        aya_ebpf::helpers::generated::bpf_ringbuf_query(core::ptr::addr_of!(EVENTS) as *mut _, 0)
+    };
+    ksensor_common::wake::submit_flags(waiting)
+}
+
 /// Count one record lost to a full ring buffer.
 #[inline(always)]
 pub fn lost() {
@@ -44,7 +55,7 @@ pub fn emit(p: *const u8, size: usize) {
             core::ptr::addr_of!(EVENTS) as *mut _,
             p as *mut _,
             size as u64,
-            0,
+            wake_flags(),
         )
     };
     if r != 0 {
@@ -55,7 +66,7 @@ pub fn emit(p: *const u8, size: usize) {
 /// Send a small record built on the stack.
 #[inline(always)]
 pub fn emit_rec<T>(r: &T) {
-    if EVENTS.output(r, 0).is_err() {
+    if EVENTS.output(r, wake_flags()).is_err() {
         lost();
     }
 }
