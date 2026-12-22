@@ -18,6 +18,11 @@ pub enum Step {
 /// The steps from `a` to `b`, or `None` past [`MAX_EDITS`] differences.
 /// Lines the two share at the start and the end are not searched.
 pub fn steps(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
+    steps_until(a, b, None)
+}
+
+/// [`steps`], given up (`None`) once `until` has passed.
+pub fn steps_until(a: &[&str], b: &[&str], until: Option<std::time::Instant>) -> Option<Vec<Step>> {
     let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let tail = a[head..]
         .iter()
@@ -30,7 +35,10 @@ pub fn steps(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
     if ma.len().abs_diff(mb.len()) > MAX_EDITS {
         return None;
     }
-    let middle = myers(ma, mb)?;
+    let middle = match ma.is_empty() && mb.is_empty() {
+        true => Vec::new(),
+        false => myers(ma, mb, until)?,
+    };
     let mut out: Vec<Step> = (0..head).map(|i| Step::Same(i, i)).collect();
     out.extend(middle.into_iter().map(|s| match s {
         Step::Same(i, j) => Step::Same(i + head, j + head),
@@ -43,7 +51,7 @@ pub fn steps(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
 }
 
 /// Myers' diff, keeping of each step only the cells the walk back reads.
-fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
+fn myers(a: &[&str], b: &[&str], until: Option<std::time::Instant>) -> Option<Vec<Step>> {
     let (n, m) = (a.len() as i64, b.len() as i64);
     let limit = ((n + m) as usize).min(MAX_EDITS) as i64;
     let off = limit + 1;
@@ -52,6 +60,10 @@ fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
     let mut trace: Vec<Vec<i32>> = Vec::new();
     let mut found = None;
     'outer: for d in 0..=limit {
+        // Out of time: no diff (checked every few steps).
+        if d % 64 == 0 && until.is_some_and(|t| std::time::Instant::now() > t) {
+            return None;
+        }
         trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
         let mut k = -d;
         while k <= d {
@@ -112,9 +124,14 @@ fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
 
 /// Lines added and removed from `old` to `new`, `None` past [`MAX_EDITS`].
 pub fn counts(old: &str, new: &str) -> Option<(u32, u32)> {
+    counts_until(old, new, None)
+}
+
+/// [`counts`], given up (`None`) once `until` has passed.
+pub fn counts_until(old: &str, new: &str, until: Option<std::time::Instant>) -> Option<(u32, u32)> {
     let a: Vec<&str> = old.lines().collect();
     let b: Vec<&str> = new.lines().collect();
-    let s = steps(&a, &b)?;
+    let s = steps_until(&a, &b, until)?;
     let added = s.iter().filter(|s| matches!(s, Step::New(_))).count();
     let removed = s.iter().filter(|s| matches!(s, Step::Old(_))).count();
     Some((added as u32, removed as u32))
@@ -241,6 +258,20 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(counts(&old, ""), None);
         assert!(t.elapsed() < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_diff_past_its_time_is_given_up() {
+        let old: String = (0..1500).map(|n| format!("a{n}\n")).collect();
+        let new: String = (0..1500).map(|n| format!("b{n}\n")).collect();
+        let past = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        assert_eq!(counts_until(&old, &new, Some(past)), None);
+        assert!(counts_until("a\n", "b\n", Some(past)).is_none());
+        assert_eq!(
+            counts_until("a\n", "a\n", Some(past)),
+            Some((0, 0)),
+            "nothing to search"
+        );
     }
 
     #[test]

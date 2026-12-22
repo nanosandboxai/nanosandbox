@@ -3194,16 +3194,17 @@ splitter's 260–560 px:
   stays only in this sandbox." A click on a file opens it in the file view
   (read with `FsStat` and `FsRead`, a link refused, only a listed path).
   Each group's row has **Save to a folder** (`pane_save_files(id, group,
-  dest, mode)` → `SaveResult`): the system's folder dialog, then the group
+  dest, replace)` → `SaveResult`): the system's folder dialog, then the group
   is copied there as a folder of its name (the loose files as
   "<sandbox> files"). Each file is read whole through `FsRead` after an
   `FsStat` that refuses a link or a folder, and stat'ed again: one that
   changed meanwhile is left out and named. Files are written with the
-  `beneath` `Dir` (no link followed, the executable bit kept) into a folder
-  beside the destination that is moved into place at the end, so a stop
+  `beneath` `Dir` (no link followed) into a folder
+  beside the destination that is moved into place at the end (never
+  executable: the user decides that), so a stop
   halfway leaves nothing; *Cancel* (`pane_save_cancel`) keeps nothing.
   It writes only into a new folder, or into the folder the app made at
-  the group's last save (recorded with its device and inode): a folder of
+  the group's last save (recorded with its file id and birth time): a folder of
   that name of any other origin gets `<name> 2` (`<name> 3` …), and the
   notification says so. In the app's own folder new files are added, and
   files that differ only after *Replace the files that differ* (only those

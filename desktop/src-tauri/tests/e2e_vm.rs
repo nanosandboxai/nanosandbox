@@ -1577,7 +1577,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
         assert_eq!(listing.files[1].lines, Some(2), "{image}");
         assert!(!listing.partial, "{image}");
 
-        // Save to a folder: byte by byte, the executable bit kept, nothing hidden.
+        // Save to a folder: byte by byte, nothing hidden, nothing executable.
         let out = tempfile::tempdir().unwrap();
         let files = save_out::of_group(&listing, "todo-app");
         let from = Guest {
@@ -1614,7 +1614,7 @@ fn a_sandbox_without_a_project_lists_and_saves_its_files() {
                 .unwrap()
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o100, 0o100, "{image}");
+            assert_eq!(mode & 0o111, 0, "{image}");
         }
         save_out::remember(desktop, &name, "todo-app", saved.clone()).unwrap();
         let lost = save_out::unsaved_of(desktop, &name, Some(&listing)).unwrap();

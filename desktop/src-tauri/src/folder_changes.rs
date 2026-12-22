@@ -436,7 +436,8 @@ pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
                 _ => match (earlier(base, &path), now()) {
                     (Some(old), Some(new)) => {
                         diffs += 1;
-                        let c = crate::line_diff::counts(&old, &new);
+                        let c =
+                            crate::line_diff::counts_until(&old, &new, Some(started + DIFF_TIME));
                         c.map_or((None, None), |(a, r)| (Some(a), Some(r)))
                     }
                     _ => (None, None),

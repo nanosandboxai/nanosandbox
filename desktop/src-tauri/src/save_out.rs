@@ -173,30 +173,32 @@ pub struct Saved {
     /// The folder the app made ([`identity`]): only that one is written into
     /// again.
     #[serde(default)]
-    pub made: Option<(u64, u64)>,
+    pub made: Option<Made>,
 }
 
-/// Which folder `dir` is: its device and inode (Windows: its creation time),
-/// never through a link.
-pub fn identity(dir: &Path) -> Option<(u64, u64)> {
+/// Which folder `dir` is: its file id (device and inode; Windows: the
+/// volume and the file id from its handle) and its birth time, never through
+/// a link.
+pub fn identity(dir: &Path) -> Option<Made> {
     let m = std::fs::symlink_metadata(dir).ok()?;
     if !m.is_dir() {
         return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let t = m
-            .created()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        Some((0, t.as_nanos() as u64))
-    }
+    let (volume, id) = nanosb_platform::fs::path_file_id(dir).ok()?;
+    let born = m
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as u64);
+    Some(Made { volume, id, born })
+}
+
+/// What [`identity`] tells of a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub volume: u64,
+    pub id: [u8; 16],
+    pub born: u64,
 }
 
 /// Whether `group` is a group a listing can have: one plain, visible name,
@@ -322,7 +324,7 @@ pub fn save(
         files: BTreeMap::new(),
         made: None,
     };
-    let mut written: Vec<(String, bool)> = Vec::new();
+    let mut written: Vec<String> = Vec::new();
     let mut done = 0u64;
     let home = home.trim_end_matches('/');
     for f in files {
@@ -387,9 +389,9 @@ pub fn save(
                 .push(skip("changed while it was copied: save again"));
             continue;
         }
-        match write(&stage, &rel, &bytes, before.exec) {
+        match write(&stage, &rel, &bytes) {
             Ok(()) => {
-                written.push((rel, before.exec));
+                written.push(rel);
                 record.files.insert(
                     f.path.clone(),
                     (before.size, before.modified_ms.unwrap_or(0) / 1000),
@@ -419,10 +421,10 @@ pub fn save(
                 .dir(&name)
                 .map_err(|e| conflict(format!("Not saved: {e}")))?;
             let mut new = Vec::new();
-            for (rel, exec) in &written {
+            for rel in &written {
                 match compare(&stage, &there, rel) {
                     Ok(Same::Yes) => out.same += 1,
-                    Ok(Same::Missing) => new.push((rel, *exec)),
+                    Ok(Same::Missing) => new.push(rel.clone()),
                     Ok(Same::Differs) => out.differs.push(rel.clone()),
                     Err(e) => out.skipped.push(Skipped {
                         path: rel.clone(),
@@ -437,15 +439,11 @@ pub fn save(
                 return Ok((out, record));
             }
             record.made = previous.and_then(|p| p.made);
-            let replace: Vec<(String, bool)> = out
-                .differs
-                .drain(..)
-                .map(|r| (r.clone(), written.iter().any(|(w, e)| *w == r && *e)))
-                .collect();
-            for (rel, exec) in new.into_iter().map(|(r, e)| (r.clone(), e)).chain(replace) {
+            let replace: Vec<String> = out.differs.drain(..).collect();
+            for rel in new.into_iter().chain(replace) {
                 let bytes =
                     read_rel(&stage, &rel).map_err(|e| conflict(format!("Not saved: {e}")))?;
-                put(&there, &rel, &bytes, exec).map_err(|e| conflict(format!("Not saved: {e}")))?;
+                put(&there, &rel, &bytes).map_err(|e| conflict(format!("Not saved: {e}")))?;
                 out.saved += 1;
             }
             cleanup();
@@ -483,36 +481,19 @@ fn folder_of<'a>(root: &Dir, rel: &'a str) -> std::io::Result<(Dir, &'a str)> {
     Ok((at, name))
 }
 
-/// A new file `rel` below `root`.
-fn write(root: &Dir, rel: &str, bytes: &[u8], exec: bool) -> std::io::Result<()> {
+/// A new file `rel` below `root` (never executable: the user decides that).
+fn write(root: &Dir, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     let (dir, name) = folder_of(root, rel)?;
-    dir.create(name, bytes)?;
-    executable(&dir, name, exec)
+    dir.create(name, bytes)
 }
 
 /// `rel` below `root`, new or over what was there (by a rename in its folder).
-fn put(root: &Dir, rel: &str, bytes: &[u8], exec: bool) -> std::io::Result<()> {
+fn put(root: &Dir, rel: &str, bytes: &[u8]) -> std::io::Result<()> {
     let (dir, name) = folder_of(root, rel)?;
     let tmp = format!(".{name}.saving-{}", std::process::id());
     let _ = dir.remove(&tmp);
     dir.create(&tmp, bytes)?;
-    executable(&dir, &tmp, exec)?;
     dir.rename(&tmp, name)
-}
-
-#[cfg(unix)]
-fn executable(dir: &Dir, name: &str, exec: bool) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    if exec {
-        dir.file(name)?
-            .set_permissions(std::fs::Permissions::from_mode(0o755))?;
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn executable(_: &Dir, _: &str, _: bool) -> std::io::Result<()> {
-    Ok(())
 }
 
 fn read_rel(root: &Dir, rel: &str) -> std::io::Result<Vec<u8>> {

@@ -101,7 +101,7 @@ fn run_after(
 const ASK: &[&str] = &[];
 
 #[test]
-fn a_group_is_saved_as_a_new_folder_with_its_executable_bit() {
+fn a_group_is_saved_as_a_new_folder_and_nothing_in_it_runs() {
     let t = tempfile::tempdir().unwrap();
     let mut fake = Fake::with(&[("app/a.txt", "one\n"), ("app/src/run.sh", "echo\n")]);
     fake.files.get_mut("/home/dev/app/src/run.sh").unwrap().1 = true;
@@ -125,7 +125,7 @@ fn a_group_is_saved_as_a_new_folder_with_its_executable_bit() {
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(mode & 0o111, 0o111);
+        assert_eq!(mode & 0o111, 0, "the guest's executable bit is not kept");
     }
     // Nothing is left beside it.
     let names: Vec<_> = std::fs::read_dir(t.path())
@@ -453,4 +453,116 @@ fn the_files_own_sizes_count_against_the_limit() {
         &|_, _| {}
     )
     .is_err());
+}
+
+/// A guest whose files are `size` bytes each, whatever its listing said.
+struct Big {
+    size: u64,
+}
+
+impl Source for Big {
+    fn stat(&self, _: &str) -> Result<Stat, String> {
+        Ok(Stat {
+            file: true,
+            size: self.size,
+            modified_ms: Some(1),
+            exec: false,
+        })
+    }
+    fn read(&self, _: &str) -> Result<Vec<u8>, String> {
+        Ok(vec![b'x'; self.size as usize])
+    }
+}
+
+/// A small disk image (200 MB, APFS) as the destination: a save larger than
+/// its free space stops before it writes, and one whose files grow past it
+/// leaves nothing half written. macOS only (`hdiutil`); run with
+/// `--ignored`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "makes and mounts a disk image with hdiutil"]
+fn a_full_disk_stops_a_save_and_leaves_nothing() {
+    use std::process::Command;
+    let t = tempfile::tempdir().unwrap();
+    let image = t.path().join("small.dmg");
+    let mount = t.path().join("mnt");
+    std::fs::create_dir(&mount).unwrap();
+    let ok = |c: &mut Command| assert!(c.status().unwrap().success(), "{c:?}");
+    ok(Command::new("hdiutil")
+        .args([
+            "create", "-quiet", "-size", "200m", "-fs", "APFS", "-volname", "nsbsmall",
+        ])
+        .arg(&image));
+    ok(Command::new("hdiutil")
+        .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
+        .arg(&mount)
+        .arg(&image));
+    // Detached and removed whatever happens below.
+    struct Detach(std::path::PathBuf);
+    impl Drop for Detach {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-quiet", "-force"])
+                .arg(&self.0)
+                .status();
+        }
+    }
+    let _detach = Detach(mount.clone());
+    let free = nanosb_platform::sys::disk_free_bytes(&mount).unwrap();
+    eprintln!("free on the image: {} MB", free >> 20);
+    let cancel = AtomicBool::new(false);
+    let paths = ["app/a", "app/b", "app/c"];
+    let entries = |size: u64| -> Vec<Found> {
+        paths
+            .iter()
+            .map(|p| Found {
+                path: p.to_string(),
+                size: Some(size),
+                mtime: Some(1),
+                lines: None,
+            })
+            .collect()
+    };
+    let save_with = |from: &dyn Source, files: &[Found]| {
+        let refs: Vec<&Found> = files.iter().collect();
+        save(
+            from,
+            "/home/dev",
+            "sb",
+            "app",
+            &refs,
+            &mount,
+            None,
+            &[],
+            MAX_BYTES,
+            &cancel,
+            &|_, _| {},
+        )
+    };
+    let left = || -> Vec<String> {
+        std::fs::read_dir(&mount)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                !n.starts_with(".fseventsd")
+                    && !n.starts_with(".Trashes")
+                    && !n.starts_with(".Spotlight")
+            })
+            .collect()
+    };
+    // Larger than the free space by the listing: refused before anything is written.
+    let size = free / 2;
+    let e = save_with(&Big { size }, &entries(size)).unwrap_err();
+    assert!(e.message.contains("Not enough free disk"), "{}", e.message);
+    assert!(left().is_empty(), "{:?}", left());
+    // The listing says small, the files are large: it stops on the way and
+    // leaves nothing, not a half-written folder.
+    let e = save_with(&Big { size }, &entries(1)).unwrap_err();
+    assert!(e.message.contains("Not enough free disk"), "{}", e.message);
+    assert!(left().is_empty(), "{:?}", left());
+    let after = nanosb_platform::sys::disk_free_bytes(&mount).unwrap();
+    assert!(
+        after + (8 << 20) >= free,
+        "its space is back: {after} of {free}"
+    );
 }
