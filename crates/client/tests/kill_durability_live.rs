@@ -16,9 +16,11 @@
 //! `NANOSB_E2FSCK` names `e2fsck` (required where a disk is checked). Needs
 //! what `unix_disk_live` needs. On Windows run `a_kill_does_not_wait` and
 //! `a_snapshot_holds`, which need no `e2fsck`. `a_snapshot_holds` needs a host
-//! that copies disks: on macOS (APFS clones them) set
-//! `NANOSB_TEST_SNAPSHOTS` to a folder on another file system (an HFS+ or
-//! ExFAT disk image); `$NANOSB_HOME/snapshots` is then a link to it.
+//! that copies disks: on macOS (APFS clones them within a volume) set
+//! `NANOSB_TEST_SNAPSHOTS` to a folder on another APFS volume, e.g. a mounted
+//! `hdiutil create -type SPARSE -fs APFS` image; `$NANOSB_HOME/snapshots` is
+//! then a link to it. Not HFS+ or ExFAT: without sparse files the copy of a
+//! sparse disk fills them, and the snapshot fails before it holds the VM.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -649,6 +651,12 @@ fn a_snapshot_holds_the_sandbox_still() {
                 if nanosb_platform::process::is_suspended(pid).unwrap() {
                     return t;
                 }
+            }
+            if t.is_finished() {
+                panic!(
+                    "the snapshot ended before the VM was held: {:?}",
+                    t.join().unwrap().map(|s| s.id)
+                );
             }
             assert!(Instant::now() < until, "never held");
             std::thread::sleep(Duration::from_millis(5));
