@@ -241,6 +241,22 @@ pub fn sys_bpf_exit(ctx: FExitContext) -> i32 {
     sys_exit_with(op::BPF, 0, ret)
 }
 
+/// `finit_module()` / `delete_module()`'s exit, from the raw `sys_exit`
+/// tracepoint (`ksensor_common::programs::EXIT_ELSEWHERE`): runs at every
+/// syscall exit, returns at once for any other number.
+#[aya_ebpf::macros::btf_tracepoint(function = "sys_exit")]
+pub fn sys_exit_modules(ctx: aya_ebpf::programs::BtfTracePointContext) -> i32 {
+    let regs = arg_at(&ctx, 0);
+    let o = kern::op_of_nr(kern::regs_nr(regs));
+    if o != op::FINIT_MODULE && o != op::DELETE_MODULE {
+        return 0;
+    }
+    if is_relay() {
+        return 0;
+    }
+    sys_exit_with(o, regs, arg_at(&ctx, 1) as i64)
+}
+
 /// Finish the record of call `o` (`regs`: the saved user registers, 0 if
 /// unknown).
 #[inline(always)]
@@ -459,8 +475,6 @@ sys_exit_programs! {
     sys_exit_perf_event_open => PERF_EVENT_OPEN,
     sys_exit_io_uring_setup => IO_URING_SETUP,
     sys_exit_init_module => INIT_MODULE,
-    sys_exit_finit_module => FINIT_MODULE,
-    sys_exit_delete_module => DELETE_MODULE,
     sys_exit_memfd_create => MEMFD_CREATE,
     sys_exit_chroot => CHROOT,
     sys_exit_pivot_root => PIVOT_ROOT,

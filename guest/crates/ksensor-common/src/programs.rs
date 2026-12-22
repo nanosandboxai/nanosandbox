@@ -89,6 +89,9 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("may_open", Attach::FExit("may_open")),
     // The result of `bpf()` (see `EXIT_ELSEWHERE`).
     ("sys_bpf_exit", Attach::FExit("__sys_bpf")),
+    // The result of `finit_module()` and `delete_module()` (see
+    // `EXIT_ELSEWHERE`): the raw `sys_exit` tracepoint, filtered by number.
+    ("sys_exit_modules", Attach::TpBtf("sys_exit")),
 ];
 
 /// Every syscall operation ([`op::is_syscall`]) has a `sys_exit_<op::name>` `fexit` program, attached to
@@ -104,10 +107,20 @@ pub fn sys_exit_program(o: u16) -> Option<&'static str> {
 }
 
 /// Syscalls whose result is taken by another program than a
-/// `sys_exit_<name>` on the wrapper: an `fexit` on `__arm64_sys_bpf` is
-/// attached but never runs on the 6.12 guest kernel (measured: run count 0
-/// over 119 calls), so `bpf()` is finished by `fexit/__sys_bpf`.
-pub const EXIT_ELSEWHERE: &[(u16, &str)] = &[(op::BPF, "sys_bpf_exit")];
+/// `sys_exit_<name>` on the wrapper. An `fexit` on `__arm64_sys_bpf`,
+/// `__arm64_sys_finit_module` or `__arm64_sys_delete_module` is attached
+/// but never runs on the 6.12 guest kernel (ftrace resolves the name to a
+/// dead weak `COND_SYSCALL` copy; measured run count 0). `bpf()` is
+/// finished by `fexit/__sys_bpf`; the two module calls (stubs returning
+/// `ENOSYS` with modules compiled out, so nothing else runs inside them)
+/// by `tp_btf/sys_exit` filtered to their numbers (user decision D2,
+/// 2026-12-22; same program on every arch, so a call is never finished
+/// twice).
+pub const EXIT_ELSEWHERE: &[(u16, &str)] = &[
+    (op::BPF, "sys_bpf_exit"),
+    (op::FINIT_MODULE, "sys_exit_modules"),
+    (op::DELETE_MODULE, "sys_exit_modules"),
+];
 
 /// The kernel function name of a syscall (`SYSCALL_DEFINE<n>(name, ..)`)
 /// where it differs from the syscall's name.
@@ -159,8 +172,6 @@ sys_exit_names! {
     PERF_EVENT_OPEN => "sys_exit_perf_event_open",
     IO_URING_SETUP => "sys_exit_io_uring_setup",
     INIT_MODULE => "sys_exit_init_module",
-    FINIT_MODULE => "sys_exit_finit_module",
-    DELETE_MODULE => "sys_exit_delete_module",
     MEMFD_CREATE => "sys_exit_memfd_create",
     CHROOT => "sys_exit_chroot",
     PIVOT_ROOT => "sys_exit_pivot_root",

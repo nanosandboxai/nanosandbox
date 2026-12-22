@@ -245,12 +245,14 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   `__arm64_sys_delete_module` attaches but never runs: arm64 keeps ftrace
   records of overridden weak functions, so the symbol's range holds several
   records and the trampoline can land on a dead one. `bpf()` is finished by
-  `fexit/__sys_bpf`. **OPEN, user decision:** `finit_module` and
-  `delete_module` (modules are compiled out; their stubs return -ENOSYS
-  inline and call nothing that can be traced) are not recorded on aarch64.
-  Options: (1) accept them unrecorded, (2) a `raw_tracepoint/sys_exit`
-  filtered to these two numbers (runs on every syscall), (3) a libkrunfw
-  kernel patch that drops weak-function ftrace records on arm64.
+  `fexit/__sys_bpf`. `finit_module` and `delete_module` (modules are
+  compiled out; their stubs return -ENOSYS inline and call nothing that
+  can be traced) are finished by `tp_btf/sys_exit` (program
+  `sys_exit_modules`), filtered to these two syscall numbers and returning
+  at once for every other one (user decision D2, 2026-12-22; measured on
+  aarch64: no overhead distinguishable from noise). It replaces their
+  wrapper `fexit` programs on every arch, so a call is never finished
+  twice. Rejected: leaving them unrecorded; a libkrunfw kernel patch.
   `runtime/scripts/ci/monitoring/ksensor-runcount.sh` checks every exit
   program's run count.
 - **Program list and attach points:** `ksensor_common::programs`.
