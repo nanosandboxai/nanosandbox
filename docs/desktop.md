@@ -3136,11 +3136,19 @@ splitter's 260–560 px:
   earlier changes stay listed; the sandbox's removal deletes it. It leaves out `.git`, `node_modules`,
   `target`, `.venv`, `venv`, `__pycache__`, `.next`, `.cache`, `.gradle`
   and `.terraform`, at most 50,000 files (past that, new files are not
-  told apart). The list is `A` new, `M` changed, `D` deleted since then;
-  a new text file shows its line count; the file view shows a new file as
-  added lines, a changed one as it is now ("No earlier copy to compare
-  with.") and a deleted one "Deleted since the sandbox started."; symlinks
-  are never followed. With nothing changed it
+  told apart). The list is `A` new, `M` changed, `D` deleted since then.
+  A sandbox the app creates records this before it starts, and also keeps
+  an earlier copy of each text file (1 MiB each, 200 MB and 20,000 files
+  in all, the Git repositories in the folder left out) in
+  `folder-baseline/<sandbox>.files/` (0700, files 0600, a clone where the
+  file system can), read by handle and never through a link, copied beside
+  the start: the start waits only for the list (about 0.13 s for 20,000
+  files on a Mac; the copies take about 3.5 s beside it). A changed file
+  then has both counts and a real diff in the file view (`line_diff.rs`),
+  a deleted one its old lines in red; a new text file shows its line
+  count; a file with no copy is shown as it is now ("No earlier copy to
+  compare with.", also for sandboxes from before), a deleted one "Deleted
+  since the sandbox started."; symlinks are never followed. With nothing changed it
   says "No changes since the sandbox started." Its summary shows a `folder`
   chip instead of a branch, and **Diff** (the whole clone diff) is off.
   The list follows the agent live: one thread watches every pane's clone
@@ -3161,6 +3169,45 @@ splitter's 260–560 px:
   (`sandbox::looks`, shared with the TUI's sidebar and the commit poller): the
   list says why, and is read again by itself when that is over, or at once
   with Refresh.
+- **A sandbox with no project** (sketches 3l / 3m; `guest_files.rs`,
+  `save_out.rs`) — its files are only on the sandbox's own disk, so the
+  panel asks the running guest, as the workload user, what is new or
+  changed in that user's home since the sandbox was created (`pane_repos`:
+  one `RepoKind::Guest` group per top folder, then *Other files*). One
+  POSIX `sh` script with `find`, `xargs`, `od`, `stat` and `grep` (GNU or
+  BusyBox): hidden names and the generated folders above left out, other
+  file systems and links never entered, names sent back as hex so any byte
+  of a name survives; a name that is not UTF-8, leaves the home or has an
+  empty part is left out. At most 5,000 files, about 20,000 names walked
+  (2 MB of names) and 10 s; past that the group says the list is partial.
+  Files up to 1 MiB get their line count (all added). It is asked when the
+  panel shows it, on Refresh, and every 5 s while the panel shows a running
+  sandbox; a stopped or paused one says "Start the sandbox to see its
+  files.", one with nothing yet "No files yet. What the agent creates here
+  stays only in this sandbox." A click on a file opens it in the file view
+  (read with `FsStat` and `FsRead`, a link refused, only a listed path).
+  Each group's row has **Save to a folder** (`pane_save_files(id, group,
+  dest, mode)` → `SaveResult`): the system's folder dialog, then the group
+  is copied there as a folder of its name (the loose files as
+  "<sandbox> files"). Each file is read whole through `FsRead` after an
+  `FsStat` that refuses a link or a folder, and stat'ed again: one that
+  changed meanwhile is left out and named. Files are written with the
+  `beneath` `Dir` (no link followed, the executable bit kept) into a folder
+  beside the destination that is moved into place at the end, so a stop
+  halfway leaves nothing; *Cancel* (`pane_save_cancel`) keeps nothing.
+  A destination that has files gets the new ones, and the ones that differ
+  only after *Replace the files that differ* (else *Choose another*);
+  nothing there is ever deleted, and a link there is replaced, never
+  written through. Names this computer can't hold (Windows), and two names
+  that are one here, are skipped and named. Limits: 2 GB, 50,000 files,
+  256 MB a file, and enough free disk. The notification says what was
+  copied, what was left out (`node_modules`, `.git` …) and has *Show in
+  Finder* (`pane_saved_reveal`, the remembered folder only); the group's
+  line then says where the copy is, and the button is **Save again**
+  (*Save to another folder* in its menu). Where each group was saved, with
+  each file's size and change time, is kept in
+  `$NANOSB_HOME/desktop/saved-files/<sandbox>.json` (0600) until the
+  sandbox is removed, so the panel can tell what changed since.
 - **Changes bar** (above the actions, only when there is something to
   say) — Skills and MCP servers stage their ticks and report them
   (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It

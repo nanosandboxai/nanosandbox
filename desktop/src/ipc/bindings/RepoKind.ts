@@ -3,4 +3,4 @@
 /**
  * What a group of changed files is.
  */
-export type RepoKind = "Repository" | "Worktree" | "Files";
+export type RepoKind = "Repository" | "Worktree" | "Files" | "Guest";

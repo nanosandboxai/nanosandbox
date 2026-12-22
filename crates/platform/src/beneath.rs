@@ -139,6 +139,19 @@ impl Dir {
         copy(from, &Dir::open(dir)?, name, max)
     }
 
+    /// Copy the regular file `name`, at most `max` bytes, to the new file
+    /// `as_name` in `to`. No space is used where the file system can share it.
+    pub fn copy_to(
+        &self,
+        name: impl AsRef<OsStr>,
+        to: &Dir,
+        as_name: impl AsRef<OsStr>,
+        max: u64,
+    ) -> io::Result<()> {
+        one(as_name.as_ref())?;
+        copy(self.file(name)?, to, as_name.as_ref(), max)
+    }
+
     /// Have the host's file `from` also as `name`, which must not exist, without
     /// using space for it: each keeps its own content when the other changes.
     /// `false`: the file system can't.

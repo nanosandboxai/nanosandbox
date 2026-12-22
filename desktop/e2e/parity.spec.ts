@@ -791,6 +791,34 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/panel-pr-folder-app.png" });
   });
 
+  // A sandbox with no project (3l) and after Save to a folder (3m).
+  for (const [file, saved] of [
+    ["panel-nofolder-app.png", false],
+    ["panel-nofolder-saved-app.png", true]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      await page.addInitScript(() => {
+        window.__NSB_NO_PROJECT__ = true;
+        ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed"));
+      });
+      await page.setViewportSize({ width: 1180, height: 720 });
+      await openScreen(page, "ws");
+      const bar = page.locator("nsb-titlebar");
+      await bar.locator(".proj").click();
+      await bar.getByRole("menuitem", { name: /All projects/ }).click();
+      await page.locator("nsb-ws-tabs").getByText("claude").first().click();
+      const row = page.locator("nsb-ws-drawer .brow.onlyin");
+      await row.waitFor();
+      if (saved) {
+        await row.getByRole("button", { name: "Save to a folder" }).click();
+        await page.locator("nsb-app-toaster").getByText("Saved todo-app").waitFor();
+      }
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `design/parity/${file}` });
+    });
+  }
+
   // Changed files per repository (3o, 3p) and the file view (3q), at 1180 px and narrow.
   for (const [file, width, flag, panel] of [
     ["panel-repos-app.png", 1180, "repos", 0],

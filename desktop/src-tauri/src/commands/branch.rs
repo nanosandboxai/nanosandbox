@@ -12,10 +12,12 @@ use super::workspace::{ChangedFile, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileView};
+use crate::guest_files;
 use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
 use crate::repos::{self, BranchTarget, Group, Of, RepoChanges};
+use crate::save_out::{self, Mode, SaveResult};
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -47,6 +49,10 @@ pub async fn pane_repos(
     LOOKS
         .look(id, "", move || {
             let desktop = desktop();
+            let work = app.state::<Workspace>().work_of(id)?;
+            if work.folder.is_none() && work.project.is_none() {
+                return guest_changes(&app, &work.sandbox);
+            }
             let groups = repos::groups(&app.state::<Workspace>(), &desktop, id)?;
             if now == Some(true) {
                 for g in &groups {
@@ -75,6 +81,33 @@ pub async fn pane_repos(
             Ok(all)
         })
         .await
+}
+
+/// The files of a sandbox with no project, one group per top folder; a
+/// sandbox that isn't running says why, one with nothing yet is one empty
+/// group.
+fn guest_changes(app: &AppHandle, sandbox: &str) -> Result<Vec<RepoChanges>, ApiError> {
+    let (client, _) = super::sandboxes::connect(app)?;
+    let running = client
+        .get(sandbox)
+        .map(|i| i.state == nanosb_protocol::SandboxState::Running && !i.paused && !i.held)
+        .unwrap_or(false);
+    if !running {
+        return Ok(guest_files::unasked(guest_files::NOT_RUNNING));
+    }
+    let listing = guest_files::list(&client, sandbox)?;
+    let mut groups = guest_files::groups(&listing);
+    let desktop = desktop();
+    for g in &mut groups {
+        let saved = save_out::last(&desktop, sandbox, &g.repo);
+        let files = save_out::of_group(&listing, &g.repo);
+        g.unsaved = save_out::changed_since(saved.as_ref(), &files);
+        g.saved_to = saved.map(|s| s.dest);
+    }
+    Ok(match groups.is_empty() {
+        true => guest_files::unasked_empty(),
+        false => groups,
+    })
 }
 
 /// The Changes screen of the branch of `repo`.
@@ -140,10 +173,16 @@ pub async fn pane_file_view(
 ) -> Result<FileView, ApiError> {
     blocking(move || {
         let desktop = desktop();
+        let work = app.state::<Workspace>().work_of(id)?;
+        if work.folder.is_none() && work.project.is_none() {
+            let (client, _) = super::sandboxes::connect(&app)?;
+            super::sandboxes::refuse_paused(&client, &work.sandbox, "open its files")?;
+            return guest_files::file_view(&client, &work.sandbox, &path);
+        }
         let group = repos::group(&app.state::<Workspace>(), &desktop, id, &repo)?;
         match (group, reference) {
             (Group::Repo(t), None) => t.file_view(&path, whole),
-            (Group::Files(f), None) => f.file_view(&path),
+            (Group::Files(f), None) => f.file_view(&path, whole),
             (Group::Files(_), Some(_)) => Err(ApiError::new(
                 ApiErrorCode::NotFound,
                 "these files have no branch",
@@ -282,4 +321,138 @@ pub async fn pane_push_branch(
         Ok(done.branch)
     })
     .await
+}
+
+/// Event of a save's progress: [`SaveProgress`].
+pub const SAVE_EVENT: &str = "app://save-progress";
+
+/// How far a save is.
+#[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SaveProgress {
+    pub id: u32,
+    pub group: String,
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number")]
+    pub total: u64,
+}
+
+/// The saves under way, by pane and group: their Cancel.
+type Cancels =
+    std::collections::HashMap<(u32, String), std::sync::Arc<std::sync::atomic::AtomicBool>>;
+static SAVING: std::sync::LazyLock<std::sync::Mutex<Cancels>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Save a group of a sandbox with no project into the folder `dest` (none:
+/// where it was saved last, *Save again*), as a folder of the group's name.
+#[tauri::command]
+pub async fn pane_save_files(
+    app: AppHandle,
+    id: u32,
+    group: String,
+    dest: Option<String>,
+    mode: Mode,
+) -> Result<SaveResult, ApiError> {
+    blocking(move || {
+        let work = app.state::<Workspace>().work_of(id)?;
+        if work.folder.is_some() || work.project.is_some() {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "This sandbox's files are in a project on this computer.",
+            ));
+        }
+        let desktop = desktop();
+        let sandbox = work.sandbox;
+        let parent = match dest {
+            Some(d) => PathBuf::from(d),
+            None => save_out::last(&desktop, &sandbox, &group)
+                .and_then(|s| PathBuf::from(s.dest).parent().map(PathBuf::from))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        ApiErrorCode::NotFound,
+                        "These files were not saved before: choose a folder.",
+                    )
+                })?,
+        };
+        let (client, _) = super::sandboxes::connect(&app)?;
+        super::sandboxes::refuse_paused(&client, &sandbox, "save its files")?;
+        let listing = guest_files::list(&client, &sandbox)?;
+        let files = save_out::of_group(&listing, &group);
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let key = (id, group.clone());
+        {
+            let mut all = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+            if all.contains_key(&key) {
+                return Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    "These files are being saved already.",
+                ));
+            }
+            all.insert(key.clone(), cancel.clone());
+        }
+        let from = save_out::Guest {
+            client: &client,
+            sandbox: &sandbox,
+        };
+        let progress = |done: u64, total: u64| {
+            let _ = app.emit(
+                SAVE_EVENT,
+                SaveProgress {
+                    id,
+                    group: group.clone(),
+                    done,
+                    total,
+                },
+            );
+        };
+        let done = save_out::save(
+            &from,
+            &listing.home,
+            &sandbox,
+            &group,
+            &files,
+            &parent,
+            mode,
+            &cancel,
+            &progress,
+        );
+        SAVING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        let (mut result, saved) = done?;
+        result.left_out = guest_files::left_out(&client, &sandbox, &group);
+        if result.differs.is_empty() {
+            if let Err(e) = save_out::remember(&desktop, &sandbox, &group, saved) {
+                eprintln!("nanosb-desktop: where {group} was saved is not kept: {e}");
+            }
+            let _ = app.emit(crate::files_watch::FILES_EVENT, id);
+        }
+        Ok(result)
+    })
+    .await
+}
+
+/// Show where a group was saved last, in Finder or the file manager.
+#[tauri::command]
+pub async fn pane_saved_reveal(app: AppHandle, id: u32, group: String) -> Result<(), ApiError> {
+    let sandbox = app.state::<Workspace>().work_of(id)?.sandbox;
+    let saved = save_out::last(&desktop(), &sandbox, &group)
+        .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, "These files were not saved yet."))?;
+    app.opener()
+        .reveal_item_in_dir(&saved.dest)
+        .map_err(|e| ApiError::internal(format!("could not show {}: {e}", saved.dest)))
+}
+
+/// Stop a save under way; nothing of it is kept.
+#[tauri::command]
+pub fn pane_save_cancel(id: u32, group: String) {
+    if let Some(c) = SAVING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(id, group))
+    {
+        c.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }

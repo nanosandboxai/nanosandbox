@@ -50,8 +50,12 @@ import "./nsb-sandbox-skills";
 import type { NsbSandboxSkills } from "./nsb-sandbox-skills";
 import "./nsb-branch-changes";
 import "./nsb-pr-dialog";
-import { panePushBranch, paneRepos } from "../ipc/branch";
-import { branchUrl, counts, foldKey, groupTitle, prMenu, prOff, rowNote, statusName, totals } from "../changed-files";
+import { onSaveProgress, paneSaveCancel, paneSavedReveal, paneSaveFiles, panePushBranch, paneRepos } from "../ipc/branch";
+import type { SaveProgress } from "../ipc/bindings/SaveProgress";
+import type { SaveResult } from "../ipc/bindings/SaveResult";
+import { homeDir } from "@tauri-apps/api/path";
+import { isMac, isWindows } from "../keymap";
+import { branchUrl, counts, foldKey, groupTitle, onlyNote, prMenu, prOff, revealLabel, rowNote, savedNotice, shortHome, statusName, totals } from "../changed-files";
 import { shortPath } from "../path-parts";
 import type { FileTarget } from "./nsb-file-view";
 import { changesBar, changesRestartTitle, savedTitle, type Applied, type SectionPending } from "../panel-changes";
@@ -85,6 +89,12 @@ export const FOLDER_NO_CHANGES = "No changes since the sandbox started.";
 
 /** Which sheet is open: Env (the actions bar) or Snapshots (the More menu). */
 export type PanelSheet = "env" | "snapshots";
+
+/** How often the files of a sandbox with no project are asked for while the panel shows them. */
+export const GUEST_EVERY_MS = 5000;
+
+/** What a sandbox with nothing yet says. */
+export const GUEST_NONE = "No files yet. What the agent creates here stays only in this sandbox.";
 
 /** Detail of `nsb-open-file`: a changed file for the file view (sketch 3q). */
 export type OpenFileDetail = Omit<FileTarget, "paneId">;
@@ -203,7 +213,9 @@ export class NsbWsDrawer extends LitElement {
     upload: { state: true },
     screen: { state: true },
     prFor: { state: true },
-    pushing: { state: true }
+    pushing: { state: true },
+    saving: { state: true },
+    replaceAsk: { state: true }
   };
 
   pane: Pane | null = null;
@@ -249,6 +261,15 @@ export class NsbWsDrawer extends LitElement {
   prFor: PrFor | null = null;
   /** The repository whose branch is pushed now. */
   pushing: string | null = null;
+  /** Groups of a sandbox with no project being saved: how far. */
+  saving: Map<string, { done: number; total: number }> = new Map();
+  /** A save whose destination has files that differ: Replace or Choose another. */
+  replaceAsk: { group: RepoChanges; dest: string; differs: string[] } | null = null;
+  /** The user's home folder, to write paths with `~`. */
+  private home: string | null = null;
+  private unlistenSave: UnlistenFn | null = null;
+  /** A sandbox with no project is asked again every 5 s while shown. */
+  private guestTimer: ReturnType<typeof setInterval> | null = null;
 
   private loadedFor: number | null = null;
   /** The status of the pane when its env was last read (a change reads it again). */
@@ -268,6 +289,27 @@ export class NsbWsDrawer extends LitElement {
     super.connectedCallback();
     void this.listenUploads();
     void this.listenFiles();
+    void homeDir()
+      .then((h) => (this.home = h))
+      .catch(() => undefined);
+    void onSaveProgress((p: SaveProgress) => {
+      if (p.id === this.pane?.id) this.saving = new Map(this.saving).set(p.group, { done: p.done, total: p.total });
+    })
+      .then((un) => {
+        if (this.isConnected) this.unlistenSave = un;
+        else un();
+      })
+      .catch(() => undefined);
+  }
+
+  protected updated(): void {
+    // The files of a sandbox with no project come from the running guest: asked again while shown.
+    const guest = this.active && this.screen === "panel" && (this.groups ?? []).some((g) => g.kind === "Guest") && this.row?.state === "running";
+    if (guest && !this.guestTimer) this.guestTimer = setInterval(() => void this.follow(), GUEST_EVERY_MS);
+    if (!guest && this.guestTimer) {
+      clearInterval(this.guestTimer);
+      this.guestTimer = null;
+    }
   }
 
   disconnectedCallback(): void {
@@ -276,6 +318,10 @@ export class NsbWsDrawer extends LitElement {
     this.unlistenUpload = null;
     this.unlistenFiles?.();
     this.unlistenFiles = null;
+    this.unlistenSave?.();
+    this.unlistenSave = null;
+    if (this.guestTimer) clearInterval(this.guestTimer);
+    this.guestTimer = null;
   }
 
   /** Live Changed files: the app reports a changed clone (`files_watch.rs`). */
@@ -897,6 +943,137 @@ export class NsbWsDrawer extends LitElement {
     </div>`;
   }
 
+  /** A top folder of a sandbox with no project (sketch 3l / 3m): its row with Save, where it is, its files. */
+  private renderGuest(r: RepoChanges, project: string | null) {
+    if (r.error) return html`<p class="note">${r.error}</p>`;
+    if (r.files.length === 0 && r.repo === "") return html`<p class="note">${GUEST_NONE}</p>`;
+    const key = foldKey(project ?? this.pane?.sandbox ?? null, r.repo);
+    const folded = this.folded.has(key);
+    const { add, del } = totals(r.added, r.removed);
+    const busy = this.saving.get(r.repo);
+    const label = r.saved_to ? "Save again" : "Save to a folder";
+    const items = r.saved_to
+      ? [
+          { value: "other", label: "Save to another folder" },
+          { value: "reveal", label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux") }
+        ]
+      : [];
+    return html`<div class="group">
+      <div class="brow repo onlyin ${this.width < NARROW_PANEL ? "narrow" : ""}">
+        <nsb-icon-button class="fold" size="sm" label=${folded ? `Show the files of ${r.name}` : `Fold the files of ${r.name}`} aria-expanded=${folded ? "false" : "true"} @click=${() => this.foldKey(key)}
+          >${barIcon(folded ? "chevRight" : "chev")}</nsb-icon-button
+        >
+        <span class="bmain" title=${r.name}>${barIcon("folder")}<span class="nm">${r.name}</span><span class="tot">${add ? html`<span class="add">${add}</span>` : nothing} ${del ? html`<span class="del">${del}</span>` : nothing}</span></span>
+        <span class="share">
+          <nsb-button size="sm" class=${items.length > 0 ? "join" : ""} ?loading=${busy !== undefined} ?disabled=${busy !== undefined} title="Copy ${r.name} to a folder on this computer" @click=${() => void this.saveGroup(r, r.saved_to === null)}>${label}</nsb-button>
+          ${items.length > 0
+            ? html`<nsb-menu label="More ways to save ${r.name}" align="end" .items=${items} @select=${(e: CustomEvent<{ value: string }>) => void this.onSaveMenu(r, e.detail.value)}>
+                <nsb-icon-button slot="trigger" size="sm" class="join" label="More ways to save" title="More ways to save">${barIcon("chev")}</nsb-icon-button>
+              </nsb-menu>`
+            : nothing}
+        </span>
+      </div>
+      <p class="note only">${onlyNote(r, this.home)}</p>
+      ${busy
+        ? html`<div class="saving" role="status">
+            <nsb-progress .value=${busy.total > 0 ? (busy.done / busy.total) * 100 : 0} label="Saving ${r.name}"></nsb-progress>
+            <nsb-button size="sm" variant="ghost" @click=${() => this.pane && void paneSaveCancel(this.pane.id, r.repo)}>Cancel</nsb-button>
+          </div>`
+        : nothing}
+      ${r.truncated ? html`<p class="note why">The sandbox has more files than the app looks at: this list is partial.</p>` : nothing}
+      ${folded ? nothing : html`<div class="list">${r.files.map((f) => this.renderFile(r.repo, f))}</div>`}
+    </div>`;
+  }
+
+  private foldKey(key: string): void {
+    const next = new Set(this.folded);
+    if (next.has(key)) {
+      next.delete(key);
+      localStorage.removeItem(key);
+    } else {
+      next.add(key);
+      localStorage.setItem(key, "folded");
+    }
+    this.folded = next;
+  }
+
+  private async onSaveMenu(r: RepoChanges, value: string): Promise<void> {
+    const pane = this.pane;
+    if (!pane) return;
+    if (value === "other") return this.saveGroup(r, true);
+    try {
+      await paneSavedReveal(pane.id, r.repo);
+    } catch (err) {
+      notifyError("Could not show the folder", err, { source: "workspace-drawer" });
+    }
+  }
+
+  /** Save `r` to a folder: one chosen now (`choose`), else where it was saved last. */
+  async saveGroup(r: RepoChanges, choose: boolean, dest: string | null = null, replace = false): Promise<void> {
+    const pane = this.pane;
+    if (!pane) return;
+    let to = dest;
+    if (choose && to === null) {
+      try {
+        const picked = await openDialog({ directory: true, multiple: false, title: `Save ${r.name} to a folder` });
+        if (picked === null || Array.isArray(picked)) return;
+        to = picked;
+      } catch (err) {
+        notifyError("Could not choose a folder", err, { source: "workspace-drawer" });
+        return;
+      }
+    }
+    this.saving = new Map(this.saving).set(r.repo, { done: 0, total: 0 });
+    try {
+      const res: SaveResult = await paneSaveFiles(pane.id, r.repo, to, replace ? "replace" : "ask");
+      if (res.differs.length > 0) {
+        this.replaceAsk = { group: r, dest: res.dest, differs: res.differs };
+        return;
+      }
+      const n = savedNotice(r.name, res.dest, res.saved, res.same, res.left_out, res.skipped, this.home);
+      const id = pane.id;
+      notify({
+        tone: res.skipped.length > 0 ? "warning" : "success",
+        title: n.title,
+        detail: n.detail,
+        action: { label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux"), run: () => void paneSavedReveal(id, r.repo).catch((err: unknown) => notifyError("Could not show the folder", err, { source: "workspace-drawer" })) },
+        source: "workspace-drawer"
+      });
+      void this.refreshFiles();
+    } catch (err) {
+      notifyError(`Could not save ${r.name}`, err, { source: "workspace-drawer" });
+    } finally {
+      const next = new Map(this.saving);
+      next.delete(r.repo);
+      this.saving = next;
+    }
+  }
+
+  private replaceClosed(value: string): void {
+    const ask = this.replaceAsk;
+    this.replaceAsk = null;
+    if (!ask) return;
+    const parent = ask.dest.replace(/[\\/][^\\/]*$/, "");
+    if (value === "replace") void this.saveGroup(ask.group, true, parent, true);
+    else if (value === "other") void this.saveGroup(ask.group, true);
+  }
+
+  private renderReplace() {
+    const a = this.replaceAsk;
+    const n = a?.differs.length ?? 0;
+    return html`<nsb-dialog
+      class="replace"
+      heading=${a ? `${shortHome(a.dest, this.home)} has other copies of ${n} ${n === 1 ? "file" : "files"}` : ""}
+      .open=${a !== null}
+      @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.replaceClosed(e.detail.value)}
+    >
+      Replace them with the sandbox's, or choose another folder. Files that are only there stay, and nothing is deleted.
+      <div slot="body"><ul class="differs">${(a?.differs ?? []).slice(0, 8).map((d) => html`<li>${d}</li>`)}${n > 8 ? html`<li>and ${n - 8} more</li>` : nothing}</ul></div>
+      <nsb-button slot="actions" data-close="other">Choose another</nsb-button>
+      <nsb-button slot="actions" variant="filled" data-close="replace">Replace the files that differ</nsb-button>
+    </nsb-dialog>`;
+  }
+
   private renderFiles() {
     if (this.filesError) return html`<p class="note">${this.filesError}</p>`;
     const groups = this.groups;
@@ -908,6 +1085,7 @@ export class NsbWsDrawer extends LitElement {
       if (g.files.length === 0) return html`<p class="note">${FOLDER_NO_CHANGES}</p>${why}`;
       return html`<div class="list">${g.files.map((f) => this.renderFile(g.repo, f))}</div>${why}`;
     }
+    if (groups && groups.some((g) => g.kind === "Guest")) return html`${groups.map((g) => this.renderGuest(g, project))}`;
     if (groups) return html`${groups.map((g) => this.renderGroup(g, project))}`;
     if (this.files.length === 0) return html`<p class="note">${this.pane?.folder ? FOLDER_NO_CHANGES : "No uncommitted changes."}</p>`;
     // Before the start of a clone is known: the files, not shown one by one yet.
@@ -1076,7 +1254,7 @@ export class NsbWsDrawer extends LitElement {
         </section>
       </div>
       ${this.renderChanges(pane)} ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
-      ${this.renderRestart()}
+      ${this.renderRestart()} ${this.renderReplace()}
       <nsb-pr-dialog
         .paneId=${pane.id}
         .repo=${this.prFor?.repo ?? ""}

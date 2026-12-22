@@ -29,7 +29,7 @@ use crate::review::{self, Review};
 /// The group of the files beside the repositories (no repository's folder has
 /// this name: one that starts with a dot is not looked at).
 pub const OTHER_FILES: &str = ".";
-const OTHER_NAME: &str = "Other files";
+pub const OTHER_NAME: &str = "Other files";
 
 /// What a group of changed files is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -40,6 +40,8 @@ pub enum RepoKind {
     Worktree,
     /// Files with no branch: no pull request, compared with the start.
     Files,
+    /// A top folder of a sandbox with no project: files only in the sandbox.
+    Guest,
 }
 
 /// A group of the panel's Changed files.
@@ -83,6 +85,10 @@ pub struct RepoChanges {
     pub push_off: Option<String>,
     /// A pull request is open and the branch has commits it doesn't have yet.
     pub unpushed: bool,
+    /// A sandbox's files: where they were saved last.
+    pub saved_to: Option<String>,
+    /// A sandbox's files: some were never saved or changed since.
+    pub unsaved: bool,
 }
 
 /// A repository of a pane, and what the branch work needs of it.
@@ -540,8 +546,8 @@ impl FilesTarget {
     }
 
     /// `path` of the list as the file view shows it.
-    pub fn file_view(&self, path: &str) -> Result<FileView, ApiError> {
-        fc::file_view(&self.baseline(), path, &self.skip)
+    pub fn file_view(&self, path: &str, whole: bool) -> Result<FileView, ApiError> {
+        fc::file_view(&self.baseline(), path, &self.skip, whole)
     }
 
     fn changes(&self) -> RepoChanges {
@@ -553,7 +559,7 @@ impl FilesTarget {
 }
 
 impl RepoChanges {
-    fn empty(kind: RepoKind, repo: &str, name: &str) -> Self {
+    pub(crate) fn empty(kind: RepoKind, repo: &str, name: &str) -> Self {
         Self {
             kind,
             repo: repo.to_string(),
@@ -575,10 +581,12 @@ impl RepoChanges {
             github: None,
             push_off: None,
             unpushed: false,
+            saved_to: None,
+            unsaved: false,
         }
     }
 
-    fn list(&mut self, files: Vec<ChangedFile>) {
+    pub(crate) fn list(&mut self, files: Vec<ChangedFile>) {
         (self.added, self.removed) = bc::totals(&files);
         self.large = bc::is_large(files.len(), self.added, self.removed);
         (self.files, self.truncated) = bc::capped(files);

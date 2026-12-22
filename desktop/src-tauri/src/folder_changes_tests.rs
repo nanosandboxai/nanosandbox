@@ -137,26 +137,176 @@ fn the_list_and_previews_say_what_changed_since_the_start() {
             .collect::<Vec<_>>(),
         other => panic!("{other:?}"),
     };
-    let new = file_view(&base, "src/new.rs", &[]).unwrap();
+    let new = file_view(&base, "src/new.rs", &[], true).unwrap();
     assert_eq!(lines(&new), ["+fn a() {}", "+fn b() {}"]);
     assert_eq!(new.note, None);
     // A changed file: as it is now, saying no earlier copy was kept.
-    let edit = file_view(&base, "edit.txt", &[]).unwrap();
+    let edit = file_view(&base, "edit.txt", &[], true).unwrap();
     assert_eq!(lines(&edit), [" v2"]);
     assert_eq!(edit.note.as_deref(), Some(NO_EARLIER_COPY));
     assert_eq!(
-        file_view(&base, "drop.txt", &[]).unwrap().content,
+        file_view(&base, "drop.txt", &[], true).unwrap().content,
         crate::file_view::FileContent::Nothing {
             why: DELETED_NOTE.into()
         }
     );
     // Only a listed path is read.
     assert_eq!(
-        file_view(&base, "keep.txt", &[]).unwrap_err().code,
+        file_view(&base, "keep.txt", &[], true).unwrap_err().code,
         ApiErrorCode::NotFound
     );
     assert_eq!(
-        file_view(&base, "../etc/passwd", &[]).unwrap_err().code,
+        file_view(&base, "../etc/passwd", &[], true)
+            .unwrap_err()
+            .code,
         ApiErrorCode::NotFound
     );
+}
+
+fn lines(v: &FileView) -> Vec<String> {
+    match &v.content {
+        FileContent::Text { lines, .. } => lines
+            .iter()
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_baseline_before_the_start_keeps_copies_for_a_real_diff() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    write(d.path(), "edit.txt", "one\ntwo\nthree\n");
+    write(d.path(), "drop.txt", "gone 1\ngone 2\n");
+    write(d.path(), "bin.dat", "a\0b");
+    write(d.path(), "big.txt", &"x\n".repeat(KEEP_FILE as usize));
+    let copying = record_before_start(desk.path(), "sb", d.path(), &[]).unwrap();
+    assert_eq!(copying.join().unwrap(), 2);
+    // Taken once: a second call keeps it.
+    assert!(record_before_start(desk.path(), "sb", d.path(), &[]).is_none());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let copies = desk.path().join(BASELINE_DIR).join("sb.files");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&copies), 0o700);
+        assert_eq!(mode(&copies.join("edit.txt")), 0o600);
+    }
+    write(d.path(), "edit.txt", "one\n2\nthree\nfour\n");
+    touch_later(&d.path().join("edit.txt"));
+    std::fs::remove_file(d.path().join("drop.txt")).unwrap();
+    write(d.path(), "big.txt", &"y\n".repeat(KEEP_FILE as usize));
+    touch_later(&d.path().join("big.txt"));
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    let files = changed_files(&base, &[]);
+    let rows: Vec<_> = files
+        .iter()
+        .map(|f| (&*f.status, &*f.path, f.added, f.removed))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("M", "big.txt", None, None),
+            ("D", "drop.txt", Some(0), Some(2)),
+            ("M", "edit.txt", Some(2), Some(1)),
+        ]
+    );
+    let edit = file_view(&base, "edit.txt", &[], true).unwrap();
+    assert_eq!(lines(&edit), [" one", "-two", "+2", " three", "+four"]);
+    assert_eq!(edit.note, None);
+    assert_eq!(
+        lines(&file_view(&base, "drop.txt", &[], true).unwrap()),
+        ["-gone 1", "-gone 2"]
+    );
+    // A file with no copy says so.
+    assert_eq!(
+        file_view(&base, "big.txt", &[], true)
+            .unwrap()
+            .note
+            .as_deref(),
+        Some(NO_EARLIER_COPY)
+    );
+    forget(desk.path(), "sb");
+    assert!(!desk.path().join(BASELINE_DIR).join("sb.files").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_are_read_by_handle_and_never_through_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "secret.txt", "s");
+    std::os::unix::fs::symlink(outside.path().join("secret.txt"), d.path().join("link.txt"))
+        .unwrap();
+    write(d.path(), "plain.txt", "p");
+    record_before_start(desk.path(), "sb", d.path(), &[])
+        .unwrap()
+        .join()
+        .unwrap();
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    assert_eq!(
+        base.kept.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["plain.txt"]
+    );
+}
+
+#[test]
+fn a_baseline_from_before_keeps_todays_behaviour() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    write(d.path(), "edit.txt", "a\n");
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    assert!(base.kept.is_empty());
+    write(d.path(), "edit.txt", "b\n");
+    touch_later(&d.path().join("edit.txt"));
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    assert_eq!(
+        file_view(&base, "edit.txt", &[], true)
+            .unwrap()
+            .note
+            .as_deref(),
+        Some(NO_EARLIER_COPY)
+    );
+}
+
+/// The time 20,000 small files take before a start (`--ignored --nocapture`).
+#[test]
+#[ignore]
+fn twenty_thousand_files_before_the_start() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    for n in 0..20_000 {
+        write(
+            d.path(),
+            &format!("d{}/f{n}.txt", n % 100),
+            "some text\nof a file\n",
+        );
+    }
+    let t = std::time::Instant::now();
+    let copying = record_before_start(desk.path(), "sb", d.path(), &[]).unwrap();
+    let held = t.elapsed();
+    let kept = copying.join().unwrap();
+    eprintln!(
+        "20,000 files: the start waits {held:?}; {kept} copies in {:?} beside it",
+        t.elapsed()
+    );
+    assert_eq!(kept, 20_000);
+}
+
+#[test]
+fn files_of_a_repository_in_the_folder_get_no_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    write(d.path(), "api/src/lib.rs", "x\n");
+    write(d.path(), "notes.txt", "n\n");
+    let n = record_before_start(desk.path(), "sb", d.path(), &["api".to_string()])
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(n, 1);
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    // The whole folder is recorded, as the panel's list reads it.
+    assert!(base.scan.files.contains_key("api/src/lib.rs"));
 }

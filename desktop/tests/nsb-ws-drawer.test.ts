@@ -101,6 +101,8 @@ function repo(files: ChangedFile[], over: Partial<RepoChanges> = {}): RepoChange
     github: "acme/examples",
     push_off: null,
     unpushed: false,
+    saved_to: null,
+    unsaved: false,
     ...over
   };
 }

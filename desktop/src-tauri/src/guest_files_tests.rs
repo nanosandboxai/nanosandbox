@@ -1,0 +1,157 @@
+use super::*;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn answer(names: &[&[u8]], sizes: &[&str], small: &[&[u8]], lines: &[&str]) -> String {
+    let list = |n: &[&[u8]]| {
+        let mut out = Vec::new();
+        for name in n {
+            out.extend_from_slice(name);
+            out.push(0);
+        }
+        hex(&out)
+    };
+    format!(
+        "HOME {}\nWALK 0 120\nNEW {}\nSIZES\n{}\nSMALL {}\nLINES\n{}\nEND\n",
+        hex(b"/home/developer"),
+        list(names),
+        sizes.join("\n"),
+        list(small),
+        lines.join("\n")
+    )
+}
+
+#[test]
+fn two_folders_and_loose_files_are_three_groups() {
+    let out = answer(
+        &[b"./todo-app/README.md", b"./notes.txt", b"./api/main.rs"],
+        &["34.1", "5.1", "900.1"],
+        &[b"./todo-app/README.md", b"./notes.txt", b"./api/main.rs"],
+        &["3", "1", "40"],
+    );
+    let l = parse(&out).unwrap();
+    assert_eq!(l.home, "/home/developer");
+    assert!(!l.partial);
+    let g = groups(&l);
+    let names: Vec<_> = g.iter().map(|g| (&*g.repo, &*g.name, g.added)).collect();
+    assert_eq!(
+        names,
+        [
+            ("api", "api", 40),
+            ("todo-app", "todo-app", 3),
+            (".", "Other files", 1)
+        ]
+    );
+    assert_eq!(g[1].files[0].path, "todo-app/README.md");
+    assert!(g.iter().all(|g| g.kind == RepoKind::Guest));
+}
+
+#[test]
+fn odd_names_come_back_as_they_were_or_are_left_out() {
+    let nl: &[u8] = b"./a\nb.txt";
+    let latin1: &[u8] = b"./caf\xe9.txt";
+    let up: &[u8] = b"./../etc/passwd";
+    let empty: &[u8] = b"./a//b";
+    let out = answer(
+        &[nl, latin1, up, empty],
+        &["1.1", "1.1", "1.1", "1.1"],
+        &[nl],
+        &["7"],
+    );
+    let l = parse(&out).unwrap();
+    assert_eq!(l.files.len(), 1);
+    assert_eq!(l.files[0].path, "a\nb.txt");
+    assert_eq!(l.files[0].lines, Some(7));
+    assert_eq!(l.refused, 3);
+    assert!(!accepts(b"/etc/passwd") && !accepts(b".") && !accepts(b"./"));
+}
+
+#[test]
+fn counts_that_do_not_line_up_are_dropped() {
+    // One file went away between the listing and the counts.
+    let out = answer(&[b"./a", b"./b"], &["1.1"], &[b"./a", b"./b"], &["2"]);
+    let l = parse(&out).unwrap();
+    assert_eq!(l.files.len(), 2);
+    assert!(l
+        .files
+        .iter()
+        .all(|f| f.size.is_none() && f.lines.is_none()));
+}
+
+#[test]
+fn a_cut_walk_or_too_many_files_is_partial() {
+    let out = answer(&[b"./a"], &["1.1"], &[], &[]).replace("WALK 0 120", "WALK 124 120");
+    assert!(parse(&out).unwrap().partial);
+    let many: Vec<Vec<u8>> = (0..MAX_FILES + 3)
+        .map(|n| format!("./f{n}").into_bytes())
+        .collect();
+    let refs: Vec<&[u8]> = many.iter().map(Vec::as_slice).collect();
+    let sizes: Vec<&str> = refs.iter().map(|_| "1.1").collect();
+    let l = parse(&answer(&refs, &sizes, &[], &[])).unwrap();
+    assert!(l.partial && l.files.len() == MAX_FILES);
+    assert!(groups(&l).iter().all(|g| g.truncated));
+}
+
+#[test]
+fn an_answer_that_is_cut_short_or_damaged_is_refused() {
+    let out = answer(&[b"./a"], &["1.1"], &[], &[]);
+    assert!(parse(out.trim_end_matches("END\n")).is_err());
+    assert!(parse(&out.replace("NEW 2e2f6100", "NEW 2e2f61z")).is_err());
+    assert!(parse("NOHOME\n").is_err());
+    // A home that is not a path.
+    let rel = out.replace(&hex(b"/home/developer"), &hex(b"home"));
+    assert!(parse(&rel).is_err());
+}
+
+#[test]
+fn a_name_cut_by_the_walk_limit_is_not_listed() {
+    let mut out = answer(&[b"./a"], &["1.1"], &[], &[]);
+    // `./a\0./b` cut after `./b` (no NUL): only `a`.
+    out = out.replace(
+        &format!("NEW {}", hex(b"./a\0")),
+        &format!("NEW {}", hex(b"./a\0./b")),
+    );
+    let l = parse(&out).unwrap();
+    assert_eq!(l.files.iter().map(|f| &*f.path).collect::<Vec<_>>(), ["a"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_script_lists_what_changed_with_a_real_shell() {
+    use std::process::Command;
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    std::fs::create_dir_all(home.join("todo-app/src")).unwrap();
+    std::fs::write(home.join("todo-app/src/App.jsx"), "a\nb\n").unwrap();
+    std::fs::write(home.join("notes.txt"), "x").unwrap();
+    std::fs::write(home.join("odd\nname.txt"), "1\n2\n3\n").unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::create_dir_all(home.join("node_modules/x")).unwrap();
+    std::fs::write(home.join("node_modules/x/i.js"), "1").unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", home.join("link")).unwrap();
+    std::fs::write(home.join("big.bin"), vec![b'a'; 2 << 20]).unwrap();
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(script(60))
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let l = parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    let got: Vec<_> = l.files.iter().map(|f| (f.path.as_str(), f.lines)).collect();
+    assert_eq!(
+        got,
+        [
+            ("big.bin", None),
+            ("notes.txt", Some(1)),
+            ("odd\nname.txt", Some(3)),
+            ("todo-app/src/App.jsx", Some(2))
+        ],
+        "{text}"
+    );
+    assert_eq!(l.files[0].size, Some(2 << 20));
+    assert!(l.files[0].mtime.unwrap() > 1_700_000_000);
+}

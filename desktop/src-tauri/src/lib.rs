@@ -22,11 +22,13 @@ pub mod folder_first;
 pub mod folder_git;
 pub mod force_stop;
 pub mod fsio;
+pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
 pub mod keys;
 pub mod launch;
+pub mod line_diff;
 pub mod looks;
 pub mod mcp_broker;
 pub mod mcp_catalog;
@@ -49,6 +51,7 @@ pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod sandbox_mcp;
 pub mod sandbox_skills;
+pub mod save_out;
 pub mod self_check;
 pub mod sessions;
 pub mod sessions_watch;
@@ -233,6 +236,9 @@ pub fn run() {
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_open,
             commands::branch::pane_file_view,
+            commands::branch::pane_save_files,
+            commands::branch::pane_save_cancel,
+            commands::branch::pane_saved_reveal,
             commands::branch::pane_pr_info,
             commands::branch::pane_pr_create,
             commands::branch::pane_push_branch,

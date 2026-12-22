@@ -331,6 +331,20 @@ export const wsDrawerStyles = css`
     margin: 2px 0 6px 28px;
     font-size: 11.5px;
   }
+  .note.only {
+    margin: 0 0 6px 28px;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .saving {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 6px 28px;
+  }
+  .saving nsb-progress {
+    flex: 1;
+  }
   .note.why code {
     font: 11px var(--mono);
     color: var(--text-subtle);

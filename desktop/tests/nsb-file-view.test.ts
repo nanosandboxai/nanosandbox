@@ -6,7 +6,7 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import type { FileView } from "../src/ipc/bindings/FileView";
 import { changeStarts, savedWhole, savedWidth, sizeText, FILE_VIEW_DEFAULT, type NsbFileView } from "../src/components/nsb-file-view";
 import "../src/components/nsb-file-view";
-import { prMenu, prOff, groupTitle, branchUrl, rowNote } from "../src/changed-files";
+import { prMenu, prOff, groupTitle, branchUrl, rowNote, onlyNote, savedNotice, shortHome, revealLabel } from "../src/changed-files";
 import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
 
 const TEXT: FileView = {
@@ -133,7 +133,9 @@ describe("changed-files", () => {
     pr_off: null,
     github: "acme/api",
     push_off: null,
-    unpushed: false
+    unpushed: false,
+    saved_to: null,
+    unsaved: false
   };
   it("offers_what_fits_the_branch", () => {
     expect(prMenu(g).map((i) => i.value)).toEqual(["draft", "push", "github", "copy"]);
@@ -146,5 +148,21 @@ describe("changed-files", () => {
     expect(prMenu({ ...g, commits: 0 })[0]).toMatchObject({ label: "Create draft PR (nothing yet)", disabled: true, title: "There are no commits or changes to push yet." });
     expect(groupTitle(g)).toBe("api: nanosb/a → main · 1 commit");
     expect(branchUrl(g, "nanosb/a")).toBe("https://github.com/acme/api/tree/nanosb/a");
+  });
+
+  it("says_where_a_sandboxs_files_are_and_what_a_save_did", () => {
+    const guest = { ...g, kind: "Guest" as const };
+    expect(onlyNote(guest, "/Users/me")).toBe("These files are only in this sandbox, not on your computer.");
+    expect(onlyNote({ ...guest, saved_to: "/Users/me/Projects/todo-app" }, "/Users/me")).toBe("Copied to ~/Projects/todo-app. Later changes stay in the sandbox until you save again.");
+    expect(onlyNote({ ...guest, saved_to: "/x/todo-app", unsaved: true }, null)).toContain("Some changed since");
+    expect(savedNotice("todo-app", "/Users/me/Projects/todo-app", 7, 0, ["node_modules"], [], "/Users/me")).toEqual({
+      title: "Saved todo-app to ~/Projects",
+      detail: "7 files. node_modules was left out."
+    });
+    expect(savedNotice("a", "/p/a", 1, 2, [], [{ path: "a/x", why: "changed while it was copied: save again" }], null).detail).toBe(
+      "1 file copied, 2 the same. Not copied: a/x (changed while it was copied: save again)."
+    );
+    expect(shortHome("C:\\Users\\me\\x", "C:\\Users\\me")).toBe("~\\x");
+    expect(revealLabel("windows")).toBe("Show in Explorer");
   });
 });

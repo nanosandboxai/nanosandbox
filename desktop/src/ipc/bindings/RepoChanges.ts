@@ -60,4 +60,12 @@ push_off: string | null,
 /**
  * A pull request is open and the branch has commits it doesn't have yet.
  */
-unpushed: boolean, };
+unpushed: boolean, 
+/**
+ * A sandbox's files: where they were saved last.
+ */
+saved_to: string | null, 
+/**
+ * A sandbox's files: some were never saved or changed since.
+ */
+unsaved: boolean, };

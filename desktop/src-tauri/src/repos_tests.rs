@@ -130,7 +130,7 @@ fn each_repository_with_changes_is_a_group_and_the_other_files_come_last() {
         let g = group(&c.ws, &c.desktop(), c.id, repo).unwrap();
         let view = match g {
             Group::Repo(t) => t.file_view("a.txt", true),
-            Group::Files(f) => f.file_view("a.txt"),
+            Group::Files(f) => f.file_view("a.txt", true),
         }
         .unwrap();
         let crate::file_view::FileContent::Text { lines, .. } = view.content else {

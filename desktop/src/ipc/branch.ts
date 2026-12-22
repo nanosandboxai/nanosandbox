@@ -6,6 +6,10 @@ import { call } from "./client";
 import type { BranchChanges } from "./bindings/BranchChanges";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { FileView } from "./bindings/FileView";
+import type { Mode } from "./bindings/Mode";
+import type { SaveProgress } from "./bindings/SaveProgress";
+import type { SaveResult } from "./bindings/SaveResult";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PrInfo } from "./bindings/PrInfo";
 import type { PrRequest } from "./bindings/PrRequest";
 import type { PrResult } from "./bindings/PrResult";
@@ -47,4 +51,24 @@ export function panePrCreate(id: number, req: PrRequest, repo = ""): Promise<PrR
 /** Push what is committed on the branch `shown` at the commit `head` (RepoChanges), without a pull request; the branch's name on GitHub. `newBranch`: its name when the folder is on its default branch. */
 export function panePushBranch(id: number, repo: string, shown: string, head: string, newBranch: string | null = null): Promise<string> {
   return call<string>("pane_push_branch", { id, repo, shown, head, newBranch });
+}
+
+/** Save a group of a sandbox with no project into the folder `dest` (null: where it was saved last). */
+export function paneSaveFiles(id: number, group: string, dest: string | null, mode: Mode): Promise<SaveResult> {
+  return call<SaveResult>("pane_save_files", { id, group, dest, mode });
+}
+
+/** Stop a save under way: nothing of it is kept. */
+export function paneSaveCancel(id: number, group: string): Promise<void> {
+  return call<void>("pane_save_cancel", { id, group });
+}
+
+/** Show where a group was saved last. */
+export function paneSavedReveal(id: number, group: string): Promise<void> {
+  return call<void>("pane_saved_reveal", { id, group });
+}
+
+/** A save's progress (`app://save-progress`). */
+export function onSaveProgress(cb: (p: SaveProgress) => void): Promise<UnlistenFn> {
+  return listen<SaveProgress>("app://save-progress", (e) => cb(e.payload));
 }

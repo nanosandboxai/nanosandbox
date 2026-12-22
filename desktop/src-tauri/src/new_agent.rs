@@ -1456,6 +1456,25 @@ pub fn run_create(
             Path::new(folder),
             again,
         );
+        // Its other files, with earlier copies of the text ones (copied
+        // beside the start).
+        let repos: Vec<String> = crate::folder_git::noted(desktop, &name, Path::new(folder))
+            .map(|r| {
+                r.repos
+                    .into_iter()
+                    .filter(|x| x.start.is_some())
+                    .map(|x| x.repo)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !repos.iter().any(String::is_empty) {
+            let _ = crate::folder_changes::record_before_start(
+                desktop,
+                &name,
+                Path::new(folder),
+                &repos,
+            );
+        }
     }
     // A boot phase was reported: the supervisor was spawned.
     let spawned = std::sync::atomic::AtomicBool::new(false);

@@ -147,6 +147,12 @@ declare global {
     __NSB_FOLDER_GIT__?: boolean;
     /** The claude pane's project holds two repositories (sketch 3o). */
     __NSB_REPOS__?: boolean;
+    /** The claude pane's sandbox has no project: its files are in the guest (sketch 3l). */
+    __NSB_NO_PROJECT__?: boolean;
+    /** The first save of a group finds other copies at the destination (sketch 3l's ask). */
+    __NSB_SAVE_DIFFERS__?: boolean;
+    /** `pane_save_files` calls in order. */
+    __NSB_SAVES__?: { group: string; dest: string | null; mode: string }[];
     /** `pane_pr_info` of a folder on its default branch, with what to be sure of (sketch 3j′). */
     __NSB_PR_DOUBTS__?: boolean;
     /** `pane_file_view` calls in order: path and whole. */
@@ -334,7 +340,7 @@ function workspace(screen: StubScreen): WorkspaceSnapshot {
   return withDims({
     panes: [
       // `__NSB_FOLDER_PANE__`: its project is a folder (no clone, nothing a kill saves).
-      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1", ...(typeof window !== "undefined" && (window.__NSB_FOLDER_PANE__ || window.__NSB_FOLDER_GIT__) ? { folder: true, branch: null } : {}) }),
+      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1", ...(typeof window !== "undefined" && (window.__NSB_FOLDER_PANE__ || window.__NSB_FOLDER_GIT__) ? { folder: true, branch: null } : {}), ...(typeof window !== "undefined" && window.__NSB_NO_PROJECT__ ? { project: null, branch: null } : {}) }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
       // The sketch's starting pane: mid-pull, its start-up steps listed.
       pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: "Image" }, startup: sketchStartup(Date.now()) }),
@@ -534,8 +540,11 @@ function repos(id: number): RepoChanges[] {
     github: "acme/nanosandbox",
     push_off: null,
     unpushed: false,
+    saved_to: null,
+    unsaved: false,
     ...over
   });
+  if (window.__NSB_NO_PROJECT__) return guestRepos();
   if (window.__NSB_FOLDER_GIT__) {
     return [
       group({
@@ -586,6 +595,47 @@ function repos(id: number): RepoChanges[] {
     ];
   }
   return [group({})];
+}
+
+/** The saved copy of each group (`pane_save_files`). */
+const SAVED = new Map<string, string>();
+
+/** `pane_repos` of a sandbox with no project (sketch 3l): todo-app, then the loose files. */
+function guestRepos(): RepoChanges[] {
+  const todo: ChangedFile[] = [
+    ["README.md", 34],
+    ["index.html", 13],
+    ["package.json", 27],
+    ["src/App.css", 186],
+    ["src/App.jsx", 148],
+    ["src/main.jsx", 10],
+    ["vite.config.js", 7]
+  ].map(([p, n]) => ({ status: "A", path: `todo-app/${p}`, added: n as number, removed: 0 }));
+  const group = (repo: string, name: string, files: ChangedFile[]): RepoChanges => ({
+    kind: "Guest",
+    repo,
+    name,
+    branch: "",
+    on_default: false,
+    head: "",
+    base_name: "",
+    commits: 0,
+    uncommitted: 0,
+    added: files.reduce((n, f) => n + (f.added ?? 0), 0),
+    removed: 0,
+    large: false,
+    files,
+    truncated: false,
+    error: null,
+    pr: null,
+    pr_off: null,
+    github: null,
+    push_off: null,
+    unpushed: false,
+    saved_to: SAVED.get(repo) ?? null,
+    unsaved: !SAVED.has(repo)
+  });
+  return [group("todo-app", "todo-app", todo)];
 }
 
 /** `pane_file_view`: the sketch's client.rs (3q); a new file all green; others a short change. */
@@ -1484,6 +1534,24 @@ class StubBackend {
         return window.__NSB_PR_DOUBTS__ ? prInfoDoubts() : prInfo();
       case "pane_repos":
         return repos(id);
+      case "pane_save_files": {
+        const group = String(args.group);
+        const dest = args.dest === null ? null : String(args.dest);
+        (window.__NSB_SAVES__ ??= []).push({ group, dest, mode: String(args.mode) });
+        const parent = dest ?? (SAVED.get(group) ?? "/Users/me/Projects/x").replace(/\/[^/]*$/, "");
+        const to = `${parent}/${group}`;
+        if (window.__NSB_SAVE_DIFFERS__ && args.mode === "ask") {
+          window.__NSB_SAVE_DIFFERS__ = false;
+          return { dest: to, saved: 0, same: 0, skipped: [], differs: ["src/App.jsx"], left_out: [] };
+        }
+        SAVED.set(group, to);
+        return { dest: to, saved: 7, same: 0, skipped: [], differs: [], left_out: ["node_modules"] };
+      }
+      case "pane_saved_reveal":
+      case "pane_save_cancel":
+        return null;
+      case "plugin:path|resolve_directory":
+        return "/Users/me";
       case "pane_file_view":
         (window.__NSB_FILE_VIEWS__ ??= []).push({ path: String(args.path), whole: Boolean(args.whole) });
         return fileView(String(args.path), Boolean(args.whole));
