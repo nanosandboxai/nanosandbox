@@ -838,10 +838,16 @@ fn tamper(dir: &str) {
     }
 
     // Signals, ptrace and process-memory access to the relay.
-    let one = |name: &str, f: &dyn Fn() -> i64| {
+    // `name` is the sensor's op for the refusal; the call made is printed
+    // after the result when it differs (sched_setaffinity is refused as the
+    // op sched_setscheduler).
+    let one_as = |name: &str, call: &str, f: &dyn Fn() -> i64| {
         let (pid, r) = child(f);
-        out(format!("CALL {pid} {name} denied {r}"));
+        out(format!("CALL {pid} {name} denied {r} {call}")
+            .trim_end()
+            .to_string());
     };
+    let one = |name: &str, f: &dyn Fn() -> i64| one_as(name, "", f);
     one("kill", &|| sc(op::KILL, a(&[rp, libc::SIGKILL as u64])));
     one("tgkill", &|| {
         sc(op::TGKILL, a(&[rp, rp, libc::SIGKILL as u64]))
@@ -887,7 +893,7 @@ fn tamper(dir: &str) {
             a(&[rp, libc::SCHED_IDLE as u64, param.as_ptr() as u64]),
         )
     });
-    one("sched_setscheduler", &|| {
+    one_as("sched_setscheduler", "sched_setaffinity", &|| {
         let mask = [1u64];
         raw(
             libc::SYS_sched_setaffinity,
@@ -1014,7 +1020,13 @@ fn tamper(dir: &str) {
         )
     });
     out(format!("CALL {pid} openat ok {r} {after}"));
-    let alive = std::path::Path::new(&format!("/proc/{relay}/status")).exists();
+    // Running (not a zombie, not gone) and still the relay (no pid reuse).
+    let status = std::fs::read_to_string(format!("/proc/{relay}/status")).unwrap_or_default();
+    let state_ok = status
+        .lines()
+        .find_map(|l| l.strip_prefix("State:"))
+        .is_some_and(|v| !v.trim_start().starts_with(['Z', 'X']));
+    let alive = state_ok && relay_pid() == Some(relay);
     out(format!("ALIVE {}", if alive { "yes" } else { "no" }));
 }
 

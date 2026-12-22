@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared pieces of the eBPF kernel sensor's live checks (sourced, not run).
 
 # The guest architecture (= the host's; the guest runs natively).

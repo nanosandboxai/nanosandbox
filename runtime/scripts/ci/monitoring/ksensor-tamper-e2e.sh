@@ -17,7 +17,11 @@
 #     lazily) and moving it away;
 #   - a perf event that observes the kernel.
 # Each must fail with EPERM and be recorded as proc.tamper with
-# denied: true (one event per call). runc's cgroup-device and an ordinary
+# denied: true (one event per call). The handle sweep runs before any
+# container exists, so no BPF object may be reachable at all, and the
+# refused programs and links must number exactly the sensor's attached
+# programs (design §7 item 2: no sensor link fd can be had, so detaching
+# is unreachable; no map fd, so no map access). runc's cgroup-device and an ordinary
 # socket filter still load; Docker still runs a container afterwards; the
 # relay is alive and the sensor keeps reporting (a later write is recorded,
 # no sensor failure). Runs in the rootfs mode of NANOSB_OCI_ROOTFS.
@@ -79,6 +83,9 @@ for e in ev:
 def denied(pid, op):
     return [e for e in tam.get((pid, op), []) if e.get("denied") is True]
 
+starts = [e for e in ev if e["kind"] == "sensor.start" and e.get("source") == "proc"]
+attached = int(starts[0].get("programs", -1)) if starts else -1
+need(attached > 0, f"kernel sensor started ({attached} programs attached)")
 relay = [l for l in lines if l[0] == "RELAY"]
 need(bool(relay) and relay[0][1] != "none", f"relay found ({relay})")
 for l in lines:
@@ -87,7 +94,16 @@ for l in lines:
         pid, nden, nall = int(pid), int(nden), int(nall)
         evs = tam.get((pid, op), [])
         d = sum(1 for e in evs if e.get("denied") is True)
-        need(nden >= 1, f"{what} handles: every sensor {what} refused ({nden} refused, {nall} others allowed)")
+        # The sweep runs after dockerd started and before any container ran:
+        # every BPF object on the guest is then the sensor's, so guest root
+        # must get no handle at all (design §7 item 2: every attempt to
+        # detach the programs or read/write the maps is refused here; no
+        # link fd can be had, so a detach is unreachable).
+        need(nall == 0 and nden >= 1,
+             f"{what} handles: none reachable by guest root ({nden} refused, {nall} obtained)")
+        if what in ("prog", "link"):
+            need(nden == attached,
+                 f"{what} handles: the refused {what}s are exactly the sensor's {attached} attached programs ({nden})")
         need(d == nden and len(evs) == nden + nall,
              f"{what} handles: one event per call, {nden} denied ({d} denied of {len(evs)} events)")
     elif l[0] == "CALL":

@@ -547,7 +547,11 @@ user); SEV, TDX and riscv64 firmware build and pass `--built`:
    redaction, relay kill → `sensor.dead`, …) against the eBPF sensor.
 2. New `ksensor-tamper-e2e`: as guest root, try to detach the programs, read
    or write the sensor maps, load a tracing program, kill and ptrace the
-   relay, mount over `/sys/fs/bpf` — every attempt denied and recorded.
+   relay, mount over `/sys/fs/bpf` — every attempt denied and recorded. Detaching and map access need an fd of a sensor link or map;
+   the only way to get one is `BPF_*_GET_FD_BY_ID`, so the check asks for
+   every BPF object on the guest and requires that none is handed out (the
+   refused programs and links number exactly the sensor's attached
+   programs). A detach itself is then unreachable and not attempted.
 3. Docker run and build inside the guest still work (`toolchains-e2e`).
 4. Evasion suite, flood accounting (`sensor.lost` equals the kernel's lost
    counter), 32-bit binaries.

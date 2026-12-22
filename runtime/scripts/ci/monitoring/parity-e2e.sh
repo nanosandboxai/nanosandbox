@@ -50,7 +50,10 @@ creat truncate ftruncate rename renameat renameat2 unlink unlinkat mkdir mkdirat
 rmdir link linkat symlink symlinkat chmod fchmod fchmodat chown fchown lchown
 fchownat setxattr lsetxattr fsetxattr""".split()
 # The only outcomes allowed to be absent, and why.
-KERNEL_CANNOT = ("no ", "the kernel never fails it", "loadable modules are compiled out")
+import re
+KERNEL_CANNOT = re.compile(r"^(no [a-z0-9_]+ syscall on (Aarch64|X86_64)"
+                           r"|the kernel never fails it \(it returns the old id\)"
+                           r"|loadable modules are compiled out \(CONFIG_MODULES=n\))$")
 
 by = collections.defaultdict(list)
 for e in ev:
@@ -61,7 +64,8 @@ for l in lines:
     if l[0] == "SKIP":
         _, op, want, why = l[0], l[1], l[2], l[3] + (" " + l[4] if len(l) > 4 else "")
         seen.add((op, want))
-        need(why.startswith(KERNEL_CANNOT), f"{op} {want}: not driven ({why})")
+        need(bool(KERNEL_CANNOT.match(why)) and (not why.startswith("no ") or why.startswith(f"no {op} ")),
+             f"{op} {want}: not driven ({why})")
         continue
     if l[0] != "CALL":
         continue
