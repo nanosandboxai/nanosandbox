@@ -152,6 +152,17 @@ export function headerPlan(row: SandboxRow, caps: readonly string[]): HeaderPlan
 /** Said of a stop or restart past its grace. */
 export const SLOW = "taking longer than usual";
 
+/** A stop's save of its work that moves on (`saving_bytes`): "Saving its work · 12 MB" (the Rust `stopping::saving_words`). */
+export function savingWords(bytes: number): string {
+  return `Saving its work · ${Math.ceil(bytes / 1_000_000)} MB`;
+}
+
+/** What follows "Stopping" / "Restarting": the save under way, else "taking longer than usual" once overdue. */
+function stopping(row: SandboxRow): StatusPart[] {
+  if (row.saving_bytes !== null) return [{ text: savingWords(row.saving_bytes) }];
+  return row.overdue ? [{ text: SLOW }] : [];
+}
+
 /** One part of the status line ("Running", "up 14 min"); `tone` err for Failed. */
 export interface StatusPart {
   text: string;
@@ -185,9 +196,9 @@ export function statusLine(row: SandboxRow, lastRun: LastRun | null, now: number
     case "resuming":
       return [{ text: "Resuming" }, ...(row.overdue ? [{ text: SLOW }] : [])];
     case "stopping":
-      return [{ text: "Stopping" }, ...(row.overdue ? [{ text: SLOW }] : [])];
+      return [{ text: "Stopping" }, ...stopping(row)];
     case "restarting":
-      return [{ text: "Restarting" }, ...(row.overdue ? [{ text: SLOW }] : [])];
+      return [{ text: "Restarting" }, ...stopping(row)];
     case "removing":
       return [{ text: "Removing" }];
     case "stopped":

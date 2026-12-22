@@ -10,7 +10,7 @@
 //! agents registry first, as `nanosb apply` and the TUI do.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::deploy::{extract_boot_env, Origin, SupervisorSpawn, SUPERVISOR_START_TIMEOUT_SECS};
 use crate::supervisor::client::SupervisorClient;
@@ -460,7 +460,9 @@ impl ApplyBackend for SupervisorBackend {
 /// Poll until the supervisor has stopped (no state, `Stopped` or `Error`) or
 /// `timeout_secs` elapse; it returns either way.
 pub fn wait_stopped(client: &SupervisorClient, timeout_secs: u64) {
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    // And as long as a save of its work moves on (Windows).
+    let mut wait =
+        crate::supervisor::save_progress::StopWait::new(Duration::from_secs(timeout_secs));
     loop {
         match client.read_state() {
             None => return,
@@ -469,7 +471,7 @@ pub fn wait_stopped(client: &SupervisorClient, timeout_secs: u64) {
             }
             _ => {}
         }
-        if Instant::now() > deadline {
+        if wait.over(client.sandbox_dir()) {
             return;
         }
         std::thread::sleep(Duration::from_millis(200));

@@ -80,7 +80,7 @@ const createDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.create");
 const removeDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.confirm");
 
 function sandbox(name: string, state: SandboxRow["state"]): SandboxRow {
-  return { name, image: "img", agent: null, model: null, state, overdue: false, exit_code: null, ports: [], project: null, branch: null, started_at_ms: 0, labels: {} };
+  return { name, image: "img", agent: null, model: null, state, overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, started_at_ms: 0, labels: {} };
 }
 
 function reset(rows: VolumeRow[] = VOLUMES): void {

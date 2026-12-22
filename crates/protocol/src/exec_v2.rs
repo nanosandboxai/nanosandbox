@@ -138,8 +138,11 @@ pub const VM_END_SECS: u64 = 10;
 
 /// How long a stop on Windows lets the isolated workspace's last save go
 /// without progress, before the flush, in seconds. A save that moves on goes on
-/// (up to 2 h); waits that see one running wait for it (`holds_work_here`).
+/// (up to 2 h); every wait for a stop waits while one moves on (`save-progress.json`).
 pub const WORKSPACE_SAVE_IDLE_SECS: u64 = 20;
+
+/// The longest a save of the workspace at a stop runs, in seconds.
+pub const WORKSPACE_SAVE_MAX_SECS: u64 = 2 * 60 * 60;
 
 /// How long a kill on Windows gives the workspace's save in all, in seconds.
 pub const KILL_SAVE_SECS: u64 = 30;

@@ -225,7 +225,7 @@ const BOOTSTRAP: AppBootstrap = {
 
 function sandboxes(now: number): SandboxRow[] {
   const ago = (ms: number) => now - ms;
-  const base = { overdue: false, exit_code: null, ports: [], project: null, branch: null, labels: {} };
+  const base = { overdue: false, saving_bytes: null, exit_code: null, ports: [], project: null, branch: null, labels: {} };
   return [
     {
       ...base,
@@ -924,7 +924,7 @@ class StubBackend {
   private async setRow(name: string, over: Partial<SandboxRow>): Promise<void> {
     const row = this.rows.find((r) => r.name === name);
     if (!row) return;
-    const next = { ...row, overdue: false, ...over };
+    const next = { ...row, overdue: false, saving_bytes: null, ...over };
     this.rows = this.rows.map((r) => (r.name === name ? next : r));
     (window.__NSB_ROW_STATES__ ??= []).push(`${name}:${next.state}`);
     await emit<SandboxesPatch>(SANDBOXES_EVENT, { revision: ++this.revision, upserted: [next], removed: [] });

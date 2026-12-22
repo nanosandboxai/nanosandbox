@@ -25,7 +25,7 @@ type Lit = HTMLElement & { updateComplete: Promise<boolean> };
 const CODE = "/Users/me/code";
 
 function row(name: string, project: string | null): SandboxRow {
-  return { name, image: "img", agent: null, model: null, state: "running", overdue: false, exit_code: null, ports: [], project, branch: null, labels: {}, started_at_ms: 0 };
+  return { name, image: "img", agent: null, model: null, state: "running", overdue: false, saving_bytes: null, exit_code: null, ports: [], project, branch: null, labels: {}, started_at_ms: 0 };
 }
 
 async function mountBar(): Promise<InstanceType<typeof NsbTitlebar>> {

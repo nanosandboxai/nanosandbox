@@ -39,7 +39,7 @@ const ROW: SandboxRow = {
   agent: "claude",
   model: "opus-4",
   state: "running",
-  overdue: false,
+  overdue: false, saving_bytes: null,
   exit_code: null,
   ports: [],
   project: "/Users/me/code/examples",

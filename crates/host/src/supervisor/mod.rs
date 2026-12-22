@@ -3,6 +3,7 @@
 pub mod boot;
 pub mod client;
 pub mod disk_swap;
+pub mod save_progress;
 pub mod vm;
 
 use serde::{Deserialize, Serialize};

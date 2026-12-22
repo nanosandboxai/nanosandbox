@@ -170,6 +170,17 @@ pub fn apply(
     *progress != before
 }
 
+/// What Stopping the VM says while a save of the sandbox's work moves on
+/// (Windows: the work is saved before the VM stops), from `save-progress.json`.
+pub fn save_detail(dir: &std::path::Path) -> Option<String> {
+    nanosb_host::supervisor::save_progress::moving(dir).map(|p| saving_words(p.moved_bytes))
+}
+
+/// "Saving its work · 12 MB".
+pub fn saving_words(bytes: u64) -> String {
+    format!("Saving its work · {} MB", bytes.div_ceil(1_000_000))
+}
+
 /// Whether the VM process `pid` (`state.json` `pid`) is alive.
 pub fn vm_alive(state: Option<&SupervisorState>) -> bool {
     let Some(pid) = state.filter(|s| s.state.is_active()).and_then(|s| s.pid) else {
@@ -550,6 +561,25 @@ mod tests {
     }
 
     /// Steps never move back: an id before the running one changes nothing.
+    #[test]
+    fn a_save_under_way_is_said_with_its_size() {
+        assert_eq!(saving_words(0), "Saving its work · 0 MB");
+        assert_eq!(saving_words(12_300_000), "Saving its work · 13 MB");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(save_detail(dir.path()), None);
+        let now = nanosb_host::supervisor::save_progress::now_ms();
+        let p = nanosb_host::supervisor::save_progress::SaveProgress {
+            started_ms: now,
+            moved_bytes: 2_000_000,
+            moved_ms: now,
+        };
+        nanosb_host::supervisor::save_progress::write(dir.path(), &p).unwrap();
+        assert_eq!(
+            save_detail(dir.path()).as_deref(),
+            Some("Saving its work · 2 MB")
+        );
+    }
+
     #[test]
     fn steps_never_move_back() {
         let mut p = for_restart(0, false);

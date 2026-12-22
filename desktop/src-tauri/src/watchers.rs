@@ -67,6 +67,7 @@ pub fn row_from_info(info: &SandboxInfo) -> SandboxRow {
             SandboxState::Error => SandboxRowState::Error,
         },
         overdue: false,
+        saving_bytes: None,
         exit_code: info.exit_code,
         ports: Vec::new(),
         project: label(label_keys::PROJECT),
@@ -167,12 +168,33 @@ struct State {
     metrics_cursor: usize,
 }
 
+/// The save of `name`'s work under way that moves on (`save-progress.json`).
+fn save_of(name: &str) -> Option<u64> {
+    let sup = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    nanosb_host::supervisor::save_progress::moving(sup.sandbox_dir()).map(|p| p.moved_bytes)
+}
+
+/// `row` while it stops or restarts with a save of its work that moves on:
+/// "Saving its work", never overdue (every client waits for it the same way).
+fn with_save(mut row: SandboxRow, save: &dyn Fn(&str) -> Option<u64>) -> SandboxRow {
+    if matches!(
+        row.state,
+        SandboxRowState::Stopping | SandboxRowState::Restarting
+    ) {
+        row.saving_bytes = save(&row.name);
+        if row.saving_bytes.is_some() {
+            row.overdue = false;
+        }
+    }
+    row
+}
+
 impl State {
     /// `listed` as the app shows it.
     fn shown(&self, now: Instant) -> Vec<SandboxRow> {
         self.listed
             .iter()
-            .map(|r| self.activities.show(r, now))
+            .map(|r| with_save(self.activities.show(r, now), &save_of))
             .collect()
     }
 
@@ -352,7 +374,7 @@ impl Watchers {
     pub fn shown(&self, name: &str) -> Option<SandboxRow> {
         let s = self.lock();
         let row = s.listed.iter().find(|r| r.name == name)?;
-        Some(s.activities.show(row, Instant::now()))
+        Some(with_save(s.activities.show(row, Instant::now()), &save_of))
     }
 
     /// [`Activities::begin`], refused also where the buttons are off in the
@@ -882,6 +904,21 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].0.as_str(), Some(found[0].1)), ("asked", run));
         assert!((39..60).contains(&found[0].2.as_secs()), "{found:?}");
+    }
+
+    /// A stop whose save moves on says so and is never overdue; one without
+    /// a save, or a running row, is left as it is.
+    #[test]
+    fn a_save_that_moves_on_is_shown_and_never_overdue() {
+        let mut row = rows(&[("a", SandboxState::Running)]).remove(0);
+        row.state = SandboxRowState::Stopping;
+        row.overdue = true;
+        let saving = with_save(row.clone(), &|_| Some(42));
+        assert_eq!((saving.saving_bytes, saving.overdue), (Some(42), false));
+        let stalled = with_save(row.clone(), &|_| None);
+        assert_eq!((stalled.saving_bytes, stalled.overdue), (None, true));
+        row.state = SandboxRowState::Running;
+        assert_eq!(with_save(row.clone(), &|_| Some(1)).saving_bytes, None);
     }
 
     /// With the runtime down there is no list, but a stop still turns

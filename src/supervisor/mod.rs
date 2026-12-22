@@ -747,12 +747,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
+            // The stop saves the work first (Windows): clients see how far.
+            let report = SaveReport::start(&sandbox, &sandbox_dir);
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
                     let _ = rt.block_on(sb.stop());
                 }
             }
+            drop(report);
             for t in vm_threads.drain(..) {
                 let _ = t.join();
             }
@@ -979,6 +982,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // project first, as the host's clone does elsewhere. Without the
     // sandbox's lock, so that status and the like answer meanwhile. A Kill has
     // little time for it, and a second Kill ends it; a Kill ends a Stop's.
+    // Clients see how far it got, and wait while it moves on.
+    let report = SaveReport::start(&sandbox, &sandbox_dir);
     if !restart_failed {
         let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
         if let Some(saver) = saver {
@@ -1005,6 +1010,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             let _ = rt.block_on(sb.stop());
         }
     }
+    drop(report);
     for t in vm_threads {
         let _ = t.join();
     }
@@ -1441,6 +1447,84 @@ impl Drop for KeepAlive {
     }
 }
 
+/// Tells every client how far a save of the sandbox's work got while one runs
+/// (`save-progress.json`, [`nanosb_host::supervisor::save_progress`]), so
+/// they wait for a save that moves on; removed when dropped.
+struct SaveReport {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    dir: PathBuf,
+}
+
+impl SaveReport {
+    fn start(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>, dir: &Path) -> Option<Self> {
+        let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver())?;
+        Some(Self::every(dir, Duration::from_millis(500), move || {
+            saver.moved()
+        }))
+    }
+
+    fn every(dir: &Path, each: Duration, moved: impl Fn() -> Option<u64> + Send + 'static) -> Self {
+        use nanosb_host::supervisor::save_progress::{self as progress, SaveProgress};
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let at = dir.to_path_buf();
+        let thread = std::thread::spawn(move || {
+            let mut last: Option<SaveProgress> = None;
+            while !flag.load(Ordering::SeqCst) {
+                match moved() {
+                    Some(bytes) => {
+                        let now = progress::now_ms();
+                        let next = match last {
+                            Some(p) if p.moved_bytes == bytes => p,
+                            Some(p) => SaveProgress {
+                                moved_bytes: bytes,
+                                moved_ms: now,
+                                ..p
+                            },
+                            None => SaveProgress {
+                                started_ms: now,
+                                moved_bytes: bytes,
+                                moved_ms: now,
+                            },
+                        };
+                        if last != Some(next) {
+                            if let Err(e) = progress::write(&at, &next) {
+                                warn!("recording the save's progress: {e}");
+                            }
+                        }
+                        last = Some(next);
+                    }
+                    None if last.is_some() => {
+                        progress::clear(&at);
+                        last = None;
+                    }
+                    None => {}
+                }
+                let until = Instant::now() + each;
+                while Instant::now() < until && !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+            dir: dir.to_path_buf(),
+        }
+    }
+}
+
+impl Drop for SaveReport {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        nanosb_host::supervisor::save_progress::clear(&self.dir);
+    }
+}
+
 /// How often the supervisor looks whether a held workload ended.
 const HOLD_LOOK: Duration = Duration::from_secs(1);
 
@@ -1468,7 +1552,9 @@ fn save_held_work(
         told.notices.push(saving.clone());
         write_state(sandbox_dir, &told);
     }
+    let report = SaveReport::start(sandbox, sandbox_dir);
     saver.save(false, cancel);
+    drop(report);
     {
         let _live = live_notices();
         let mut told = read_current_state(sandbox_dir);
@@ -2940,6 +3026,45 @@ mod tests {
     fn graceful_stop_wait_covers_drain_and_stop() {
         assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
         assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
+    }
+
+    /// While a save runs its progress is in `save-progress.json`, its time of
+    /// growth moving only when it grows; the file goes with the save.
+    #[test]
+    fn a_save_in_progress_is_told_to_every_client() {
+        use nanosb_host::supervisor::save_progress;
+        let dir = tempfile::tempdir().unwrap();
+        let steps = Arc::new(Mutex::new(vec![Some(5), Some(5), Some(9), None]));
+        let next = steps.clone();
+        let report = SaveReport::every(dir.path(), Duration::from_millis(20), move || {
+            let mut s = next.lock().unwrap();
+            if s.len() > 1 {
+                s.remove(0)
+            } else {
+                s[0]
+            }
+        });
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until {
+            let p = save_progress::read(dir.path());
+            if seen.last() != Some(&p.map(|p| p.moved_bytes)) {
+                seen.push(p.map(|p| p.moved_bytes));
+            }
+            if steps.lock().unwrap().len() == 1 && p.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(seen.iter().flatten().copied().collect::<Vec<_>>(), [5, 9]);
+        assert_eq!(seen.last(), Some(&None), "cleared when no save runs");
+        drop(report);
+        // A report dropped during a save removes the file.
+        let report = SaveReport::every(dir.path(), Duration::from_millis(20), || Some(1));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(save_progress::moving(dir.path()).is_some());
+        drop(report);
+        assert!(save_progress::read(dir.path()).is_none());
     }
 
     #[test]

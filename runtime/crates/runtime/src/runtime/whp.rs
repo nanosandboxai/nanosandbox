@@ -45,7 +45,8 @@ const STOP_GRACE: Duration = Duration::from_secs(nanosb_protocol::exec_v2::VM_EN
 /// how long in all, at a stop or a kill.
 const WORKSPACE_IDLE: Duration =
     Duration::from_secs(nanosb_protocol::exec_v2::WORKSPACE_SAVE_IDLE_SECS);
-const WORKSPACE_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+const WORKSPACE_MAX: Duration =
+    Duration::from_secs(nanosb_protocol::exec_v2::WORKSPACE_SAVE_MAX_SECS);
 /// How long the guest holds the VM up after its workload ended, for the save.
 const WORKLOAD_HOLD: Duration = Duration::from_secs(120);
 
@@ -76,6 +77,8 @@ struct WhpSandbox {
     work: Option<super::WorkState>,
     /// Saved for the stop under way already ([`WhpRuntime::save_workspace`]).
     saved_for_stop: bool,
+    /// The workspace while a save of it runs ([`VmDriver::save_moved`]).
+    saving: Option<Arc<Workspace>>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
     /// Held while the VM has the user's disk images. The VM ends with this
@@ -783,6 +786,7 @@ impl WhpRuntime {
                 boot_notices: Vec::new(),
                 work: None,
                 saved_for_stop: false,
+                saving: None,
                 ran_sign: None,
                 disk_locks: Vec::new(),
             },
@@ -1070,6 +1074,9 @@ impl WhpRuntime {
         kill: bool,
         cancel: &dyn Fn() -> bool,
     ) {
+        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            sb.saving = Some(ws.clone());
+        }
         let saving = ws.clone();
         let moving = ws.clone();
         let max = if kill { KILL_SAVE } else { WORKSPACE_MAX };
@@ -1094,6 +1101,7 @@ impl WhpRuntime {
         };
         let mut map = lock(&self.sandboxes);
         let Some(sb) = map.get_mut(id) else { return };
+        sb.saving = None;
         if let super::WorkState::Unsaved(why) | super::WorkState::Stuck(why) = &state {
             warn!("workspace save: {why}");
             // Told with the sandbox's state.
@@ -1362,6 +1370,11 @@ impl super::VmDriver for WhpRuntime {
         if let Err(e) = made {
             warn!("telling the guest that holds its VM ({signal:?}): {e}");
         }
+    }
+
+    fn save_moved(&self, id: &str) -> Option<u64> {
+        let ws = lock(&self.sandboxes).get(id)?.saving.clone()?;
+        Some(ws.moved())
     }
 
     fn work_state(&self, id: &str) -> Option<super::WorkState> {

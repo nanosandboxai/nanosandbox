@@ -25,16 +25,6 @@ use crate::watchers::rows_from_infos;
 /// as long as the runtime gives a graceful stop (`nanosb apply` waits as long).
 pub const STOP_WAIT: Duration = Duration::from_secs(nanosb_host::apply::STOP_WAIT_SECS);
 
-/// How long Remove waits beyond [`STOP_WAIT`] for a stop that saves work only
-/// the sandbox's disk holds (Windows), while its supervisor runs.
-const SAVE_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
-
-/// Whether `name`'s stop saves work only its disk holds.
-fn saves_work(name: &str) -> bool {
-    let sup = nanosb_host::supervisor::client::SupervisorClient::new(name);
-    nanosb_host::deploy::holds_work_here(sup.sandbox_dir())
-}
-
 /// The runtime calls the remove path needs (a seam for the tests).
 pub trait RemoveOps {
     /// The sandbox's current state; `NotFound` when the runtime does not know it.
@@ -255,12 +245,13 @@ impl RemoveOps for ProtocolOps<'_> {
             .wait_until_stopped(timeout)
         {
             Ok(_) => Ok(()),
-            // Saving work only its disk holds (Windows): as long as its
-            // supervisor runs, the save moves on (it ends one that does not).
-            Err(nanosb_client::Error::Timeout(_)) if saves_work(name) => {
+            // Saving work only its disk holds (Windows): waited for as long
+            // as the save moves on, as every client does (`save_progress`).
+            Err(nanosb_client::Error::Timeout(_)) => {
                 let sup = nanosb_host::supervisor::client::SupervisorClient::new(name);
-                let until = std::time::Instant::now() + SAVE_WAIT;
-                while sup.is_running() && std::time::Instant::now() < until {
+                let mut wait =
+                    nanosb_host::supervisor::save_progress::StopWait::new(Duration::ZERO);
+                while sup.is_running() && !wait.over(sup.sandbox_dir()) {
                     std::thread::sleep(Duration::from_millis(500));
                 }
                 match self.state(name) {
@@ -268,7 +259,6 @@ impl RemoveOps for ProtocolOps<'_> {
                     _ => Err(still_stopping(name)),
                 }
             }
-            Err(nanosb_client::Error::Timeout(_)) => Err(still_stopping(name)),
             // "entered error state while waiting": an errored VM is down too.
             Err(e) => match self.state(name) {
                 Ok(s) if is_stopped(s) => Ok(()),

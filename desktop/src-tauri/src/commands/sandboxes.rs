@@ -528,17 +528,21 @@ fn watch_stop_steps(app: &AppHandle, name: &str, saves: bool) {
             let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
             let client = SupervisorClient::at(dir.clone());
             let ws = app.state::<Workspace>();
-            let deadline = std::time::Instant::now() + STEPS_WAIT;
+            // And while a save of its work moves on.
+            let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(STEPS_WAIT);
             while ws.in_transition(&name)
                 && ws.owns_steps(&name, StepKind::Stop, token)
-                && std::time::Instant::now() < deadline
+                && !wait.over(&dir)
             {
                 let state = client.read_state();
                 let vm = crate::stopping::vm_alive(state.as_ref());
                 let answers = crate::stopping::supervisor_answers(&dir, state.as_ref());
                 if let Some(id) = crate::stopping::stop_step(state.as_ref(), vm, answers, saves) {
                     let now = super::agents::now_ms();
-                    if ws.advance_stopping(&name, StepKind::Stop, token, id, None, None, now) {
+                    let detail = (id == crate::stopping::VM_STOP)
+                        .then(|| crate::stopping::save_detail(&dir))
+                        .flatten();
+                    if ws.advance_stopping(&name, StepKind::Stop, token, id, detail, None, now) {
                         super::workspace::emit(&app);
                     }
                 }
@@ -563,19 +567,23 @@ fn watch_restart_steps(app: &AppHandle, name: &str, before: Option<String>) {
     let spawned = std::thread::Builder::new()
         .name(format!("restart-steps-{name}"))
         .spawn(move || {
-            let client =
-                SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(&name));
+            let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+            let client = SupervisorClient::at(dir.clone());
             let ws = app.state::<Workspace>();
-            let deadline = std::time::Instant::now() + STEPS_WAIT;
+            // And while a save of its work moves on.
+            let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(STEPS_WAIT);
             while ws.in_transition(&name)
                 && ws.owns_steps(&name, StepKind::Restart, token)
-                && std::time::Instant::now() < deadline
+                && !wait.over(&dir)
             {
                 let state = client.read_state();
                 let vm = crate::stopping::vm_alive(state.as_ref());
-                if let Some(seen) =
+                if let Some(mut seen) =
                     crate::stopping::restart_step(before.as_deref(), state.as_ref(), vm)
                 {
+                    if seen.id == crate::stopping::VM_STOP && seen.detail.is_none() {
+                        seen.detail = crate::stopping::save_detail(&dir);
+                    }
                     let now = super::agents::now_ms();
                     let kind = StepKind::Restart;
                     if ws.advance_stopping(
@@ -1113,6 +1121,7 @@ mod tests {
             model: None,
             state,
             overdue: false,
+            saving_bytes: None,
             exit_code: None,
             ports: Vec::new(),
             project: None,

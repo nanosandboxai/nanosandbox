@@ -218,10 +218,16 @@ check that the pipe's server is the same user before sending anything; see
   end it); a kill does the same within 30 s, and a second kill ends it at
   once: a large save then usually stays on the sandbox's disk until its next
   Stop. After the save the guest writes its disks and holds them (`FLUSH`, 15 s
-  at most, a kill's 1 s), then the VM ends (10 s). Waits for a stop count the
-  save's 20 s without progress, the flush and the VM's end (45 s, the
-  desktop's "taking longer than usual" after 50 s); Remove waits as long as a
-  save moves on. A start that never brings the guest up changes nothing. When a
+  at most, a kill's 1 s), then the VM ends (10 s). While the save runs, the
+  supervisor writes how far it got to `save-progress.json` in the sandbox's
+  folder (`started_ms`, `moved_bytes`, `moved_ms`), and every wait for a stop
+  goes by it the same way (`nanosb_host::supervisor::save_progress`): `nanosb
+  stop`, `nanosb apply`, the desktop's Stop, Remove and Recreate wait their
+  usual time (75 s; the desktop's "taking longer than usual" after 50 s), and
+  beyond it as long as the save moves on (it grew in the last 20 s, for 2 h at
+  most), then 30 s for the flush and the VM's end. Meanwhile the desktop says
+  "Saving its work · 12 MB", not that it is late; only a save that stalls is.
+  A kill keeps its 30 s. A start that never brings the guest up changes nothing. When a
   headless workload ends by itself, the guest keeps the VM up (2 minutes at
   most if the host does not answer, as long as it saves otherwise) while the
   host saves, then the VM ends with the workload's exit code. A save the host

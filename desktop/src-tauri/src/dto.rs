@@ -139,6 +139,11 @@ pub struct SandboxRow {
     /// `Stopping` or `Restarting` for longer than its grace
     /// ([`crate::activity::OVERDUE`]): Kill is offered again.
     pub overdue: bool,
+    /// While it stops (or restarts): a save of its work that moves on
+    /// (Windows' isolated workspace, `save-progress.json`), the bytes saved so
+    /// far. Never `overdue` meanwhile.
+    #[ts(type = "number | null")]
+    pub saving_bytes: Option<u64>,
     pub exit_code: Option<i32>,
     /// `host->guest/proto` strings. The list protocol does not carry published
     /// ports, so this is empty until it does.

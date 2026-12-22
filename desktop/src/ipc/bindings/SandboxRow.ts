@@ -9,7 +9,13 @@ export type SandboxRow = { name: string, image: string, agent: string | null, mo
  * `Stopping` or `Restarting` for longer than its grace
  * ([`crate::activity::OVERDUE`]): Kill is offered again.
  */
-overdue: boolean, exit_code: number | null, 
+overdue: boolean, 
+/**
+ * While it stops (or restarts): a save of its work that moves on
+ * (Windows' isolated workspace, `save-progress.json`), the bytes saved so
+ * far. Never `overdue` meanwhile.
+ */
+saving_bytes: number | null, exit_code: number | null, 
 /**
  * `host->guest/proto` strings. The list protocol does not carry published
  * ports, so this is empty until it does.

@@ -100,6 +100,11 @@ impl WorkSaver {
         self.backend.save_work(&self.id, kill, cancel)
     }
 
+    /// See [`VmDriver::save_moved`].
+    pub fn moved(&self) -> Option<u64> {
+        self.backend.save_moved(&self.id)
+    }
+
     /// See [`VmDriver::signal_workload`].
     pub fn signal(&self, signal: HoldSignal) {
         self.backend.signal_workload(&self.id, signal)

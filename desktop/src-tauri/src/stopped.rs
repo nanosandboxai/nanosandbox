@@ -12,7 +12,7 @@
 //! ([`requested_stop`], [`settle`]).
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nanosb_host::supervisor::client::SupervisorClient;
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
@@ -288,12 +288,14 @@ pub fn wait_stopped(
     grace: Duration,
     requested: bool,
 ) -> Option<PaneStatus> {
-    let deadline = Instant::now() + grace;
+    // And as long as a save of its work moves on (Windows).
+    let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(grace);
+    let dir = sandboxes_root.join(sandbox);
     loop {
         if let Some(s) = status_if_stopped(sandboxes_root, sandbox, requested) {
             return Some(s);
         }
-        if Instant::now() >= deadline {
+        if wait.over(&dir) {
             return None;
         }
         std::thread::sleep(Duration::from_millis(200));

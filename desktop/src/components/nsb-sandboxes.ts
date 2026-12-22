@@ -17,7 +17,7 @@ import {
   sandboxesPruneStopped,
   toApiError
 } from "../ipc/client";
-import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, type UsageSample } from "../sandbox-drawer";
+import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, savingWords, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -891,7 +891,7 @@ export class NsbSandboxes extends LitElement {
       <td><b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
       <td>${spinning
-        ? html`<span class="st" role="status" title=${row.overdue ? `${spinning} is ${SLOW}` : nothing}><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
+        ? html`<span class="st" role="status" title=${row.saving_bytes !== null ? savingWords(row.saving_bytes) : row.overdue ? `${spinning} is ${SLOW}` : nothing}><nsb-progress circular plain size="12" aria-hidden="true"></nsb-progress>${spinning}</span>`
         : html`<span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span>`}</td>
       ${this.renderCpu(row, m)}
       <td class=${live && m ? "" : "muted"} title=${live && m ? memTitle(m) : nothing}>${live && m ? bytes(m.mem_bytes) : "—"}</td>

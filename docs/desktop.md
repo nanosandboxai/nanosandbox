@@ -1207,8 +1207,9 @@ for the controls):
   config goes;
   `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
   (running, starting, paused), waits until the runtime reports it stopped
-  (at most 75 s, as long as `nanosb apply` gives a stop with the guest's flush;
-  past that it removes nothing and says "… is still stopping,
+  (at most 75 s, as long as `nanosb apply` gives a stop with the guest's flush,
+  and beyond it while a save of its work moves on (Windows, `save-progress.json`,
+  see `docs/windows.md`); past that it removes nothing and says "… is still stopping,
   so it was not removed. Try again in a moment."), confirms with a fresh
   state query that it stopped (the client's wait takes a dropped connection
   as "stopped"; if the runtime cannot be reached or still reports it
@@ -4045,6 +4046,7 @@ answer, when the pressed button shows its spinner and the others are off.
 | Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
 | Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
 | Stopping or Restarting for over 30 s (50 s on Windows) | Kill | the same, and Kill; the status line adds "taking longer than usual" |
+| Stopping or Restarting while a save of its work moves on (Windows) | "Saving its work · 12 MB" as the cell's tooltip, no buttons | the status line adds "Saving its work · 12 MB"; no Kill |
 | Removing (stopped; its work is saved, then it goes) | "Removing" with the spinner, no buttons | Start: off |
 | Stopped, Failed | Restart, Remove | Start (and Show log when failed) |
 
@@ -4067,7 +4069,10 @@ row goes out at once, without waiting for a list:
   taken says stopped, failed or gone, however long that takes. Past 30 s, 50 s
   on Windows (`OVERDUE`, the panes' `REQUESTED_STOP_GRACE`: a normal stop's
   longest time and a margin) it stays `stopping` with
-  `overdue` set, and Kill is offered again.
+  `overdue` set, and Kill is offered again. Not while a save of its work moves
+  on (Windows, `save-progress.json`): then the row carries `saving_bytes`, says
+  "Saving its work · N MB", and the pane's Stopping the VM step says so too;
+  only once the save stalls (20 s without progress) or after 2 h is it late.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken
   but timed out stays `stopping` (overdue), because it is.

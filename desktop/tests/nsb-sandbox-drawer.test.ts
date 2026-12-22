@@ -187,7 +187,7 @@ function row(over: Partial<SandboxRow> = {}): SandboxRow {
     agent: "claude",
     model: "opus-4",
     state: "running",
-    overdue: false,
+    overdue: false, saving_bytes: null,
     exit_code: null,
     ports: [],
     project: null,
@@ -490,6 +490,19 @@ describe("nsb-sandbox-drawer tabs", () => {
     await (files as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a.txt"]);
     expect(ipc.calls).toContainEqual(["fsUpload", "claude-a", ["/Users/me/a.txt"], "/"]);
     el.remove();
+  });
+});
+
+describe("a stop that saves its work", () => {
+  it("says_how_far_the_save_got_and_never_that_it_is_late", async () => {
+    const { statusLine, savingWords, SLOW } = await import("../src/sandbox-drawer");
+    expect(savingWords(12_300_000)).toBe("Saving its work · 13 MB");
+    const saving = row({ state: "stopping", overdue: false, saving_bytes: 2_000_000 });
+    expect(statusLine(saving, null, NOW).map((p) => p.text)).toEqual(["Stopping", "Saving its work · 2 MB"]);
+    const restarting = row({ state: "restarting", overdue: false, saving_bytes: 0 });
+    expect(statusLine(restarting, null, NOW).map((p) => p.text)).toEqual(["Restarting", "Saving its work · 0 MB"]);
+    const stalled = row({ state: "stopping", overdue: true, saving_bytes: null });
+    expect(statusLine(stalled, null, NOW).map((p) => p.text)).toEqual(["Stopping", SLOW]);
   });
 });
 

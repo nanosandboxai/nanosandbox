@@ -78,6 +78,11 @@ pub trait VmDriver: Send + Sync {
     fn work_state(&self, _id: &str) -> Option<WorkState> {
         None
     }
+    /// While a save of the sandbox's work runs: what the host has received of
+    /// it so far, in bytes. `None` otherwise, and where nothing is saved.
+    fn save_moved(&self, _id: &str) -> Option<u64> {
+        None
+    }
     /// The workload's exit code, and when the guest said so, once it ended
     /// while the guest holds the VM up for the save
     /// ([`runtime_config::WORKLOAD_HOLD_ENV`]).

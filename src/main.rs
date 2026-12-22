@@ -1114,7 +1114,10 @@ mod cli {
     /// (which skips the dockerd drain), but a graceful stop already in flight
     /// keeps draining and can hold the sandbox up to that bound.
     async fn wait_supervisor_stopped(client: &crate::supervisor::client::SupervisorClient) -> bool {
-        let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
+        // And as long as a save of its work moves on (Windows).
+        let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
+            crate::supervisor::GRACEFUL_STOP_WAIT,
+        );
         loop {
             match client.read_state() {
                 None => return true,
@@ -1129,7 +1132,7 @@ mod cli {
                 }
                 _ => {}
             }
-            if std::time::Instant::now() > deadline {
+            if wait.over(client.sandbox_dir()) {
                 return false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -2128,8 +2131,12 @@ mod cli {
                 }
                 let told = client.boot_notices();
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
+                // And as long as a save of its work moves on (Windows).
+                let mut wait = nanosb_host::supervisor::save_progress::StopWait::new(
+                    crate::supervisor::GRACEFUL_STOP_WAIT,
+                );
                 let mut reached = false;
+                let mut said_saving = false;
                 loop {
                     if let Some(state) = client.read_state() {
                         if matches!(
@@ -2141,14 +2148,23 @@ mod cli {
                             break;
                         }
                     }
-                    if std::time::Instant::now() > deadline {
+                    let saving =
+                        nanosb_host::supervisor::save_progress::moving(client.sandbox_dir());
+                    if let (Some(p), false) = (saving, said_saving) {
+                        eprintln!(
+                            "Saving the sandbox's work to the project ({} MB so far)",
+                            p.moved_bytes / 1_000_000
+                        );
+                        said_saving = true;
+                    }
+                    if wait.over(client.sandbox_dir()) {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
                 if !reached {
                     anyhow::bail!(
-                        "sandbox '{}' did not reach a terminal state within {}s; it may still be running",
+                        "sandbox '{}' did not reach a terminal state within {}s (or while saving its work moved on); it may still be running",
                         sandbox_id,
                         crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
                     );
