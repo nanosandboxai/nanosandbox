@@ -36,17 +36,61 @@ env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: nanosandboxai/nanosandbox
 
+# Every image is built natively on a runner of its architecture (no QEMU:
+# some agents' packages crash under emulation, exit 132), pushed by digest,
+# then joined into one multi-arch tag set by a merge job. The tag rules are
+# the same for every image: `latest` only from a stable `v*` tag.
 jobs:
   # ===========================================================================
-  # Build shared base image first
+  # The platforms, and the agent matrix (all, or the one from dispatch)
+  # ===========================================================================
+  setup-matrix:
+    runs-on: ubuntu-24.04
+    outputs:
+      platforms: ${{ steps.set.outputs.platforms }}
+      images: ${{ steps.set.outputs.images }}
+      builds: ${{ steps.set.outputs.builds }}
+    steps:
+      - name: Determine the matrices
+        id: set
+        env:
+          AGENT_INPUT: ${{ inputs.agent }}
+        run: |
+          platforms='[
+            {"platform": "linux/amd64", "arch": "amd64", "runner": "ubuntu-24.04"},
+            {"platform": "linux/arm64", "arch": "arm64", "runner": "ubuntu-24.04-arm"}
+          ]'
+          # Every agent is built twice: plain (on base) and `<agent>-docker`
+          # (the same Dockerfile on docker-base).
+          if [ -n "$AGENT_INPUT" ]; then
+            agents="[\"$AGENT_INPUT\"]"
+          else
+            agents='["claude","goose","codex","cursor","opencode","aider","gemini","crush","oh-my-openagent","oh-my-codex","oh-my-claude"]'
+          fi
+          images=$(echo "$agents" | jq -c '[.[] | (
+            {name: ., agent: ., base: "base"},
+            {name: (. + "-docker"), agent: ., base: "docker-base"}
+          )]')
+          builds=$(jq -cn --argjson i "$images" --argjson p "$platforms" \
+            '[$i[] as $image | $p[] as $platform | $image + $platform]')
+          {
+            echo "platforms=$(echo "$platforms" | jq -c .)"
+            echo "images=$images"
+            echo "builds=$builds"
+          } >> "$GITHUB_OUTPUT"
+
+  # ===========================================================================
+  # Shared base image
   # ===========================================================================
   build-base:
-    runs-on: ubuntu-latest
+    needs: [setup-matrix]
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
-    outputs:
-      base-tag: ${{ steps.meta.outputs.version }}
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.setup-matrix.outputs.platforms) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -55,7 +99,58 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to Container Registry
-        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push base image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: registries
+          file: registries/docker/Dockerfile.base
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base,push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=base-v3-${{ matrix.arch }}
+          cache-to: type=gha,scope=base-v3-${{ matrix.arch }},mode=max
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-base-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-base:
+    needs: [build-base]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      base-tag: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-base-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -73,29 +168,29 @@ jobs:
             type=sha,prefix=
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
-      - name: Build and push base image
-        uses: docker/build-push-action@v7
-        with:
-          context: registries
-          file: registries/docker/Dockerfile.base
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=base-v2
-          cache-to: type=gha,scope=base-v2,mode=max
-          platforms: linux/amd64,linux/arm64
+      - name: Create the multi-arch tags
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base
+        run: |
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${args[@]}"
+          docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
 
   # ===========================================================================
-  # Build the Docker-enabled base (Docker CE, compose, buildx) on top of base
+  # The Docker-enabled base (Docker CE, compose, buildx) on top of base
   # ===========================================================================
   build-docker-base:
-    needs: [build-base]
-    runs-on: ubuntu-latest
+    needs: [setup-matrix, merge-base]
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
-    outputs:
-      base-tag: ${{ steps.meta.outputs.version }}
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.setup-matrix.outputs.platforms) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -104,7 +199,60 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to Container Registry
-        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push docker-base image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: registries
+          file: registries/docker/Dockerfile.docker-base
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/docker-base,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base:${{ needs.merge-base.outputs.base-tag }}
+          cache-from: type=gha,scope=docker-base-v2-${{ matrix.arch }}
+          cache-to: type=gha,scope=docker-base-v2-${{ matrix.arch }},mode=max
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-docker-base-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-docker-base:
+    needs: [build-docker-base]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      base-tag: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-docker-base-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -122,58 +270,29 @@ jobs:
             type=sha,prefix=
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
-      - name: Build and push docker-base image
-        uses: docker/build-push-action@v7
-        with:
-          context: registries
-          file: registries/docker/Dockerfile.docker-base
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base:${{ needs.build-base.outputs.base-tag }}
-          cache-from: type=gha,scope=docker-base
-          cache-to: type=gha,scope=docker-base,mode=max
-          platforms: linux/amd64,linux/arm64
-
-  # ===========================================================================
-  # Compute which agents to build (all, or a single one from dispatch input)
-  # ===========================================================================
-  setup-matrix:
-    runs-on: ubuntu-latest
-    outputs:
-      agents: ${{ steps.set-agents.outputs.agents }}
-    steps:
-      - name: Determine agent matrix
-        id: set-agents
+      - name: Create the multi-arch tags
+        working-directory: ${{ runner.temp }}/digests
         env:
-          AGENT_INPUT: ${{ inputs.agent }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/docker-base
         run: |
-          # Every agent is built twice: plain (on base) and `<agent>-docker`
-          # (the same Dockerfile on docker-base).
-          if [ -n "$AGENT_INPUT" ]; then
-            agents="[\"$AGENT_INPUT\"]"
-          else
-            agents='["claude","goose","codex","cursor","opencode","aider","gemini","crush","oh-my-openagent","oh-my-codex","oh-my-claude"]'
-          fi
-          matrix=$(echo "$agents" | jq -c '[.[] | (
-            {name: ., agent: ., base: "base"},
-            {name: (. + "-docker"), agent: ., base: "docker-base"}
-          )]')
-          echo "agents=$matrix" >> "$GITHUB_OUTPUT"
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${args[@]}"
+          docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
 
   # ===========================================================================
-  # Build per-agent images in parallel (depend on base / docker-base)
+  # Per-agent images, each architecture on its own runner
   # ===========================================================================
   build-agent:
-    needs: [build-base, build-docker-base, setup-matrix]
-    runs-on: ubuntu-latest
+    needs: [setup-matrix, merge-base, merge-docker-base]
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
-        include: ${{ fromJSON(needs.setup-matrix.outputs.agents) }}
+        include: ${{ fromJSON(needs.setup-matrix.outputs.builds) }}
       fail-fast: false
 
     steps:
@@ -183,22 +302,117 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      # jq, not node: the arm64 runner image may come without node.
       - name: Resolve pinned agent versions from package.json
         id: versions
         run: |
           cd registries/docker
           {
-            echo "claude=$(node -p "require('./package.json').dependencies['@anthropic-ai/claude-code']")"
-            echo "codex=$(node -p "require('./package.json').dependencies['@openai/codex']")"
-            echo "gemini=$(node -p "require('./package.json').dependencies['@google/gemini-cli']")"
-            echo "crush=$(node -p "require('./package.json').dependencies['@charmland/crush']")"
-            echo "omo=$(node -p "require('./package.json').dependencies['omo-ai']")"
-            echo "omx=$(node -p "require('./package.json').dependencies['oh-my-codex']")"
-            echo "omc=$(node -p "require('./package.json').dependencies['oh-my-claude-sisyphus']")"
+            echo "claude=$(jq -r '.dependencies["@anthropic-ai/claude-code"]' package.json)"
+            echo "codex=$(jq -r '.dependencies["@openai/codex"]' package.json)"
+            echo "gemini=$(jq -r '.dependencies["@google/gemini-cli"]' package.json)"
+            echo "crush=$(jq -r '.dependencies["@charmland/crush"]' package.json)"
+            echo "omo=$(jq -r '.dependencies["omo-ai"]' package.json)"
+            echo "omx=$(jq -r '.dependencies["oh-my-codex"]' package.json)"
+            echo "omc=$(jq -r '.dependencies["oh-my-claude-sisyphus"]' package.json)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Log in to Container Registry
-        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push agent image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: registries
+          file: registries/docker/Dockerfile.${{ matrix.agent }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.base }}:${{ matrix.base == 'base' && needs.merge-base.outputs.base-tag || needs.merge-docker-base.outputs.base-tag }}
+            CLAUDE_VERSION=${{ steps.versions.outputs.claude }}
+            CODEX_VERSION=${{ steps.versions.outputs.codex }}
+            GEMINI_VERSION=${{ steps.versions.outputs.gemini }}
+            CRUSH_VERSION=${{ steps.versions.outputs.crush }}
+            OMO_VERSION=${{ steps.versions.outputs.omo }}
+            OMX_VERSION=${{ steps.versions.outputs.omx }}
+            OMC_VERSION=${{ steps.versions.outputs.omc }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }},mode=max
+
+      # Run the just-pushed image *from the registry* (not from the local build
+      # cache), on its own architecture, to prove the GHCR artifact is runnable.
+      # Pulls by the pushed digest, so this validates exactly what consumers get.
+      - name: Run pushed image from registry
+        run: |
+          set -euo pipefail
+          # The in-image binary name differs from the image repository for a few
+          # agents (see registries/README.md).
+          bin="${{ matrix.agent }}"
+          case "$bin" in
+            cursor) bin=cursor-agent ;;
+            oh-my-openagent) bin=omo ;;
+            oh-my-codex) bin=omx ;;
+            oh-my-claude) bin=omc ;;
+          esac
+          image="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+          echo "Pulling and running from registry: $image"
+          docker pull "$image"
+          docker run --rm "$image" "$bin" --version
+
+      - name: Keep the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-agent-${{ matrix.name }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-agent:
+    needs: [setup-matrix, build-agent]
+    # The images whose every architecture was built (the others are left out,
+    # and the run fails with their build).
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.setup-matrix.outputs.images) }}
+      fail-fast: false
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-agent-${{ matrix.name }}-*
+          merge-multiple: true
+
+      - name: Every architecture was built
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          n=$(find . -type f | wc -l)
+          if [ "$n" -ne 2 ]; then
+            echo "::error::${{ matrix.name }}: $n of 2 architectures were built"
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
         uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
@@ -216,55 +430,26 @@ jobs:
             type=sha,prefix=
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
-      - name: Build and push agent image
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: registries
-          file: registries/docker/Dockerfile.${{ matrix.agent }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.base }}:${{ matrix.base == 'base' && needs.build-base.outputs.base-tag || needs.build-docker-base.outputs.base-tag }}
-            CLAUDE_VERSION=${{ steps.versions.outputs.claude }}
-            CODEX_VERSION=${{ steps.versions.outputs.codex }}
-            GEMINI_VERSION=${{ steps.versions.outputs.gemini }}
-            CRUSH_VERSION=${{ steps.versions.outputs.crush }}
-            OMO_VERSION=${{ steps.versions.outputs.omo }}
-            OMX_VERSION=${{ steps.versions.outputs.omx }}
-            OMC_VERSION=${{ steps.versions.outputs.omc }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,scope=${{ matrix.name }},mode=max
-          platforms: linux/amd64,linux/arm64
-
-      # Run the just-pushed image *from the registry* (not from the local build
-      # cache) to prove the GHCR artifact is actually runnable. Pulls by the
-      # pushed manifest digest, so this validates exactly what consumers get.
-      - name: Run pushed image from registry
-        if: github.event_name != 'pull_request'
+      - name: Create the multi-arch tags
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}
         run: |
-          set -euo pipefail
-          # The in-image binary name differs from the image repository for a few
-          # agents (see registries/README.md).
-          bin="${{ matrix.agent }}"
-          case "$bin" in
-            cursor) bin=cursor-agent ;;
-            oh-my-openagent) bin=omo ;;
-            oh-my-codex) bin=omx ;;
-            oh-my-claude) bin=omc ;;
-          esac
-          image="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
-          echo "Pulling and running from registry: $image"
-          docker pull "$image"
-          docker run --rm "$image" "$bin" --version
+          args=()
+          while IFS= read -r tag; do args+=(-t "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for digest in *; do args+=("$IMAGE@sha256:$digest"); done
+          docker buildx imagetools create "${args[@]}"
+          docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
 
       - name: Generate build summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          echo "## ${{ matrix.name }} Agent Image" >> $GITHUB_STEP_SUMMARY
-          echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Digest:** \`${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "### Tags" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "## ${{ matrix.name }} Agent Image"
+            echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}\`"
+            echo "### Tags"
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
