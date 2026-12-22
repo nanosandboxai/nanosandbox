@@ -585,8 +585,18 @@ pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize
         if sandbox::project::is_owned(&clone) {
             continue;
         }
+        sandbox::clone_worker::met_a_limit();
         files += sandbox::clone_git::own_files(&clone, done).map_err(|e| {
-            format!("its project clone shares files with your repository, and could not be given its own: {e}")
+            let why = format!("its project clone shares files with your repository, and could not be given its own: {e}");
+            // Too large to check within the limits: it can't start, but its
+            // work can be saved.
+            match sandbox::clone_worker::met_a_limit() {
+                true => format!(
+                    "{why}. `nanosb cleanup --no-limits --clone {}`, run in the project folder, saves its work to the project; then remove this sandbox and create it again",
+                    clone.display()
+                ),
+                false => why,
+            }
         })?;
         sandbox::project::mark_owned(&clone);
     }

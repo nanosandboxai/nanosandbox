@@ -732,13 +732,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
+            // The restart's Starting state, with how far the boot got.
+            let starting = read_current_state(&sandbox_dir);
+            let restart_boot = (starting.state == SandboxState::Starting)
+                .then(|| boot_progress_fn(&boot_recorder(&sandbox_dir, &starting)));
+            let report = move |ev: runtime::BootEvent| {
+                if let Some(f) = &restart_boot {
+                    f(ev);
+                }
+            };
             let outcome = match boot_existing(
                 &rt,
                 &sandbox,
                 &sandbox_dir,
                 &agent,
                 extra_mounts.clone(),
-                &|_| {},
+                &report,
             ) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;

@@ -16,7 +16,7 @@ use git2::{ObjectType, Oid, Repository};
 
 use crate::big_blob;
 use crate::clone_git::{slashes, CloneGit};
-use crate::clone_worker::{in_time, over_a_limit, up_to};
+use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
 use crate::lfs::{Pointer, Store, POINTER_MAX};
 
 /// Where fetched commits wait.
@@ -90,7 +90,12 @@ impl Incoming<'_, '_> {
 
     fn is_there(&self) -> Result<(), String> {
         let gone = |what: String| {
-            format!("{what} is gone from the project again, maybe by a clean-up that ran (git gc)")
+            problem(
+                Problem::Incomplete,
+                format!(
+                    "{what} is gone from the project again, maybe by a clean-up that ran (git gc)"
+                ),
+            )
         };
         // Opened anew: this one still reads packs that were deleted.
         let failed = |e: git2::Error| format!("the project could not be read again: {e}");
@@ -295,8 +300,11 @@ fn take_lfs(
             total = total.saturating_add(pointer.size);
             wanted.push((pointer, path));
         } else if clone.lfs_elsewhere() {
-            return Err(format!(
-                "the content (Git LFS) of {path} is not where the clone's git keeps it: its setting lfs.storage names another place"
+            return Err(problem(
+                Problem::Lfs,
+                format!(
+                    "the content (Git LFS) of {path} is not where the clone's git keeps it: its setting lfs.storage names another place"
+                ),
             ));
         } else {
             clone.lfs_is_missing(path);
@@ -461,7 +469,8 @@ impl Side {
     /// They are on the disk when this returns, and new: a clean-up of the
     /// user's removes what no ref holds only when it is old.
     fn hand_over(&self) -> Result<(), String> {
-        let failed = |e: std::io::Error| format!("it could not be put in the project: {e}");
+        let failed =
+            |e: std::io::Error| io_problem(&e, format!("it could not be put in the project: {e}"));
         let from = self.dir.join("objects");
         let mut files = Vec::new();
         for dir in std::fs::read_dir(&from).map_err(failed)? {
@@ -629,7 +638,12 @@ fn commits_of(source: &Repository, not: &dyn Fn(&str) -> bool) -> Result<Vec<Oid
 
 /// [`whole`], where the commits `theirs` are the user's.
 fn whole_but(source: &Repository, ids: &[Oid], theirs: &[Oid]) -> Result<Found, String> {
-    let missing = |e: git2::Error| format!("its history is not complete: {e}");
+    let missing = |e: git2::Error| {
+        problem(
+            Problem::Incomplete,
+            format!("its history is not complete: {e}"),
+        )
+    };
     let mut walk = source.revwalk().map_err(missing)?;
     let mut others = Vec::new();
     for id in ids {
@@ -745,7 +759,12 @@ struct Trees<'r> {
 impl Trees<'_> {
     /// Look at the folder `new`, but for what `old` has too.
     fn check(&mut self, new: Oid, old: Option<Oid>) -> Result<(), String> {
-        let missing = |e: git2::Error| format!("its history is not complete: a file: {e}");
+        let missing = |e: git2::Error| {
+            problem(
+                Problem::Incomplete,
+                format!("its history is not complete: a file: {e}"),
+            )
+        };
         let mut todo = vec![(String::new(), new, old)];
         while let Some((at, new, old)) = todo.pop() {
             if Some(new) == old || !self.seen.insert((new, old)) {
@@ -807,7 +826,12 @@ impl Trees<'_> {
 
     /// The entries of tree `id`.
     fn read(&self, id: Oid) -> Result<Vec<Entry>, String> {
-        let missing = |e: git2::Error| format!("its history is not complete: {e}");
+        let missing = |e: git2::Error| {
+            problem(
+                Problem::Incomplete,
+                format!("its history is not complete: {e}"),
+            )
+        };
         let odd = || "it has a folder git did not make".to_string();
         let (size, kind) = self.odb.read_header(id).map_err(missing)?;
         if kind != ObjectType::Tree || size as u64 > up_to(TREE_MAX) {

@@ -29,7 +29,12 @@ impl UserRepo {
         let at = path
             .canonicalize()
             .map(|p| nanosb_platform::path::simplify(&p))
-            .map_err(|e| format!("the project repo cannot be opened: {}: {e}", path.display()))?;
+            .map_err(|e| {
+                crate::clone_worker::problem(
+                    crate::clone_worker::Problem::NoProject,
+                    format!("the project repo cannot be opened: {}: {e}", path.display()),
+                )
+            })?;
         let same = |other: &Path| at.starts_with(other) || other.starts_with(&at);
         let clones = crate::project::clones_roots();
         if clone.is_some_and(|c| same(&real(c)))
@@ -51,8 +56,12 @@ impl UserRepo {
     /// It in libgit2.
     pub fn open(&self) -> Result<git2::Repository, String> {
         crate::bring::few_files();
-        git2::Repository::open(&self.0)
-            .map_err(|e| format!("the project repo cannot be opened: {e}"))
+        git2::Repository::open(&self.0).map_err(|e| {
+            crate::clone_worker::problem(
+                crate::clone_worker::Problem::NoProject,
+                format!("the project repo cannot be opened: {e}"),
+            )
+        })
     }
 }
 

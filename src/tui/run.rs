@@ -881,14 +881,16 @@ async fn handle_event_inner(
             }
             next_kills(app, tx);
         }
-        // While a kill saves, Esc keeps the clone as it is.
+        // While a kill saves, Esc keeps the clone as it is: in the killed
+        // panel or the global bar, never in another agent's panel.
         AppEvent::Terminal(CrosstermEvent::Key(key))
             if key.code == KeyCode::Esc
                 && key.kind == KeyEventKind::Press
-                && app
-                    .killing
-                    .as_ref()
-                    .is_some_and(|k| app.saving.contains_key(&k.panel_id)) =>
+                && app.killing.as_ref().is_some_and(|k| {
+                    let here = app.panels.get(app.focused_panel).map(|p| p.panel_id);
+                    app.saving.contains_key(&k.panel_id)
+                        && (app.input_focus != InputFocus::Panel || here == Some(k.panel_id))
+                }) =>
         {
             keep_while_saving(app);
         }

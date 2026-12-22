@@ -1128,7 +1128,7 @@ impl Workspace {
             return;
         };
         sandbox::clone_worker::stop_saving(&clone);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while self.lock().saving.contains(&id) && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

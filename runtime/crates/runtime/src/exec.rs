@@ -1527,6 +1527,38 @@ impl FsWriteStream {
 
 #[cfg(test)]
 mod tests {
+    /// Work that moves on is waited for; work that stalls is not.
+    #[test]
+    fn work_is_waited_for_while_it_moves_on() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let moved = std::sync::Arc::new(AtomicU64::new(0));
+        let counter = moved.clone();
+        let client = ExecClient::new("/nonexistent/exec.sock");
+        let done = client.while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || moved.load(Ordering::SeqCst),
+            move |_| {
+                for _ in 0..6 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(7)
+            },
+        );
+        assert_eq!(done.unwrap(), 7);
+        let stalled = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || 0,
+            |_| {
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(())
+            },
+        );
+        assert!(stalled.is_err());
+    }
+
     #[test]
     fn io_timeout_bounds_a_silent_agent() {
         // Short path: Unix socket paths are length-limited on macOS.

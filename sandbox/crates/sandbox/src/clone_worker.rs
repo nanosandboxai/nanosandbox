@@ -84,6 +84,51 @@ pub(crate) fn over_a_limit(what: impl std::fmt::Display) -> String {
 thread_local! {
     /// The job on this thread met a limit ([`Answer::over_a_limit`]).
     static OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What kind of problem the job on this thread met first ([`Answer::kind`]).
+    static KIND: std::cell::Cell<Option<Problem>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether work on this thread met a limit since the last call.
+pub fn met_a_limit() -> bool {
+    OVER.replace(false)
+}
+
+/// What kind of problem kept a clone: what helps against it is chosen by it,
+/// never by the wording, which may hold the sandbox's file names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Problem {
+    /// Its `.git`, or a repository in it, is not what git makes: no git runs.
+    Untouchable,
+    /// A content in Git LFS.
+    Lfs,
+    /// A pipe or a device where git reads a file.
+    OddFile,
+    /// A repository inside it with work of its own.
+    Unpushed,
+    /// Its history, or the project's, is not complete.
+    Incomplete,
+    /// A disk is full.
+    NoSpace,
+    /// The project can't be opened (moved, or gone).
+    NoProject,
+}
+
+/// `what`, a problem of the kind `kind`: the first of a job says what helps.
+pub(crate) fn problem(kind: Problem, what: impl std::fmt::Display) -> String {
+    if KIND.get().is_none() {
+        KIND.set(Some(kind));
+    }
+    what.to_string()
+}
+
+/// `why`, which `e` caused: a full disk is told by its kind.
+pub(crate) fn io_problem(e: &std::io::Error, why: String) -> String {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            problem(Problem::NoSpace, why)
+        }
+        _ => why,
+    }
 }
 
 /// What a worker is asked.
@@ -137,6 +182,9 @@ pub(crate) struct Answer {
     /// A limit was in the way: [`lift_limits`] gets further.
     #[serde(default)]
     pub over_a_limit: bool,
+    /// The kind of the first problem, where it is known.
+    #[serde(default)]
+    pub kind: Option<Problem>,
 }
 
 impl From<Result<Vec<String>, String>> for Answer {
@@ -196,8 +244,10 @@ impl Job {
 
     fn do_it(self) -> Answer {
         OVER.set(false);
+        KIND.set(None);
         let mut answer = self.do_it_here();
         answer.over_a_limit |= OVER.get();
+        answer.kind = answer.kind.or(KIND.get());
         answer
     }
 
@@ -288,10 +338,12 @@ impl Versioned<Request> {
     fn sent_to(&self, program: &Path, limits: Limits) -> Answer {
         let failed = |why: String| Answer {
             over_a_limit: OVER.get(),
+            kind: KIND.get(),
             problems: vec![why],
             ..Answer::default()
         };
         OVER.set(false);
+        KIND.set(None);
         let input = match serde_json::to_vec(self) {
             Ok(i) => i,
             Err(e) => return failed(format!("asking for its work to be saved: {e}")),
@@ -328,9 +380,12 @@ impl Versioned<Request> {
                 failed(match why {
                     // By what is there, not by the time alone.
                     Stopped::Idle => match odd_file(self.rest.job.clone_dir()) {
-                        Some(file) => format!(
-                            "{} in it is a pipe or a device, where git reads a file: it waited for something that never came",
-                            file.display()
+                        Some(file) => problem(
+                            Problem::OddFile,
+                            format!(
+                                "{} in it is a pipe or a device, where git reads a file: it waited for something that never came",
+                                file.display()
+                            ),
                         ),
                         None if limits.idle < SLOW => {
                             let idle = SLOW;
@@ -448,7 +503,10 @@ pub fn stop_saving(clone: &Path) -> bool {
     if found.is_empty() {
         return false;
     }
-    let until = Instant::now() + Duration::from_secs(15);
+    // Until it has ended: a stop asked for ends a worker at once, and nothing
+    // else may save that clone meanwhile. (A worker that a busy disk holds up
+    // in the kernel is given some minutes.)
+    let until = Instant::now() + Duration::from_secs(5 * 60);
     loop {
         // The next repository of several may have begun meanwhile.
         let now = running();

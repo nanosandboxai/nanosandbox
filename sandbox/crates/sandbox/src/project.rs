@@ -18,7 +18,7 @@ use tracing::warn;
 
 use crate::bring::{bring, bring_but, complete, Written};
 use crate::clone_git::{self, CloneGit};
-use crate::clone_worker::{self, Answer, Job};
+use crate::clone_worker::{self, Answer, Job, Problem};
 use crate::lfs::{self, Store};
 use crate::user_repo::UserRepo;
 
@@ -2365,6 +2365,7 @@ fn teardown_clone_with(
         notes,
         mut problems,
         over_a_limit,
+        kind,
     } = job.done();
     let mut out = CloneTeardown { notes, kept: false };
     if problems.is_empty() {
@@ -2383,7 +2384,7 @@ fn teardown_clone_with(
             "{label}: the clone was kept at {} because {}. {}",
             clone.display(),
             problems.join("; "),
-            way_out(&problems, over_a_limit, clone)
+            way_out(over_a_limit, kind, clone)
         ));
     }
     out
@@ -2406,9 +2407,7 @@ pub fn cleanup_command(clone: &str) -> String {
 
 /// What to do about `problems`, for which `clone` was kept (`over_a_limit`: one
 /// of them is a limit): what helps for the first of them. (No full stop at the end, as in a note.)
-fn way_out(problems: &[String], over_a_limit: bool, clone: &Path) -> String {
-    let first = problems.first().map_or("", |p| p.as_str());
-    let has = |what: &[&str]| what.iter().any(|w| first.contains(w));
+fn way_out(over_a_limit: bool, kind: Option<Problem>, clone: &Path) -> String {
     // Of a project of several repositories, the folder of all of them.
     let whole = clone
         .ancestors()
@@ -2418,25 +2417,22 @@ fn way_out(problems: &[String], over_a_limit: bool, clone: &Path) -> String {
     if over_a_limit {
         return format!("`{again} --no-limits`, run in the project folder, saves it without limits on size, memory and time");
     }
-    let first_do = if has(&["git was not run on it", "points to another place"]) {
-        return "Copy what you need from there by hand, then delete that folder".to_string();
-    } else if has(&["(Git LFS)"]) {
-        "Then"
-    } else if has(&["is a pipe or a device"]) {
-        "Delete that one, then"
-    } else if has(&["work that is nowhere else"]) {
-        "Push that work from there, or move that folder out of the clone, then"
-    } else if has(&["history is not complete", "is gone from the project"]) {
-        "If the project's remote has the missing part, `git fetch` in the project gets it (`git fetch --unshallow` if the project itself has only a part). Then"
-    } else if has(&["No space left", "not enough space"]) {
-        "Free some disk space, then"
-    } else if has(&["the project repo cannot be opened"]) {
-        return format!(
-            "If the project was moved: `nanosb cleanup --project <its folder> {}`",
-            again.trim_start_matches("nanosb cleanup ")
-        );
-    } else {
-        "Once that is solved,"
+    let first_do = match kind {
+        Some(Problem::Untouchable) => {
+            return "Copy what you need from there by hand, then delete that folder".to_string()
+        }
+        Some(Problem::Lfs) => "Then",
+        Some(Problem::OddFile) => "Delete that one, then",
+        Some(Problem::Unpushed) => "Push that work from there, or move that folder out of the clone, then",
+        Some(Problem::Incomplete) => "If the project's remote has the missing part, `git fetch` in the project gets it (`git fetch --unshallow` if the project itself has only a part). Then",
+        Some(Problem::NoSpace) => "Free some disk space, then",
+        Some(Problem::NoProject) => {
+            return format!(
+                "If the project was moved: `nanosb cleanup --project <its folder> {}`",
+                again.trim_start_matches("nanosb cleanup ")
+            )
+        }
+        None => "Once that is solved,",
     };
     format!("{first_do} `{again}`, run in the project folder, saves it")
 }
@@ -5339,24 +5335,29 @@ pub(crate) mod tests {
     /// Each reason to keep a clone comes with what helps against it.
     #[test]
     fn a_kept_clone_comes_with_the_way_out() {
+        use crate::clone_worker::Problem as K;
         let clone = Path::new("/h/clones/0123456789abcdef/one/api");
-        let out = |why: &str| way_out(&[why.to_string()], why.contains("(over a limit)"), clone);
         let again = "`nanosb cleanup --clone /h/clones/0123456789abcdef/one";
-        for (why, says, runs) in [
-            ("saving it was stopped: it needed too much memory (over a limit)", "without limits", true),
-            ("its uncommitted changes could not be committed: big is too large to commit (5 GB) (over a limit)", "--no-limits", true),
-            ("HEAD in its .git is a link or not what git makes there, so git was not run on it", "by hand", false),
-            ("the repository own inside it has work that is nowhere else", "Push that work", true),
-            ("its history is not complete: object not found", "`git fetch` in the project", true),
-            (".gitignore in it is a pipe or a device, where git reads a file", "Delete that one", true),
-            ("No space left on device (os error 28)", "Free some disk space", true),
-            ("something else", "Once that is solved", true),
+        for (over, kind, says, runs) in [
+            (true, None, "without limits", true),
+            (true, Some(K::Lfs), "--no-limits", true),
+            (false, Some(K::Untouchable), "by hand", false),
+            (false, Some(K::Unpushed), "Push that work", true),
+            (
+                false,
+                Some(K::Incomplete),
+                "`git fetch` in the project",
+                true,
+            ),
+            (false, Some(K::OddFile), "Delete that one", true),
+            (false, Some(K::NoSpace), "Free some disk space", true),
+            (false, None, "Once that is solved", true),
         ] {
-            let way = out(why);
+            let way = way_out(over, kind, clone);
             assert!(way.contains(says), "{way}");
             assert_eq!(way.contains(again), runs, "{way}");
         }
-        let moved = out("the project repo cannot be opened: /x");
+        let moved = way_out(false, Some(K::NoProject), clone);
         assert!(
             moved.contains("--project <its folder> --clone /h/"),
             "{moved}"

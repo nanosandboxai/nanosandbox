@@ -1713,10 +1713,19 @@ async fn esc_keeps_the_clone_while_a_kill_saves() {
     let shown = app.status_message.clone().map(|m| m.0).unwrap_or_default();
     assert!(shown.contains("Esc keeps the clone"), "{shown}");
     use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-    let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    handle_event(&mut app, AppEvent::Terminal(esc), &tx).await;
+    let esc = || AppEvent::Terminal(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+    // Typed in another agent's panel, Esc is that agent's.
+    let mut other = AgentPanel::new("codex");
+    other.panel_id = app.panels[0].panel_id + 1;
+    app.panels.push(other);
+    app.focused_panel = 1;
+    app.input_focus = super::app::InputFocus::Panel;
+    handle_event(&mut app, esc(), &tx).await;
+    assert!(!app.killing.as_ref().unwrap().keep_clone);
+    app.focused_panel = 0;
+    handle_event(&mut app, esc(), &tx).await;
     saved(&mut app, &tx, &mut rx).await;
-    assert!(app.panels.is_empty() && app.saving.is_empty());
+    assert!(app.panels.len() == 1 && app.saving.is_empty());
     assert!(clone.join("work").exists());
     assert!(sandbox::project::is_kept_clone(&clone));
 }

@@ -27,7 +27,7 @@ use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
 use crate::big_blob;
-use crate::clone_worker::{in_time, over_a_limit, up_to};
+use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
 use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
@@ -182,15 +182,18 @@ struct Lfs {
 
 fn why(what: &str, e: &std::io::Error) -> String {
     if is_refusal(e) {
-        format!(
-            "{what} in its .git is a link or not what git makes there, so git was not run on it"
+        problem(
+            Problem::Untouchable,
+            format!(
+                "{what} in its .git is a link or not what git makes there, so git was not run on it"
+            ),
         )
     } else {
         let why = format!("{what} in its .git could not be read: {e}");
         match e.kind() {
             // Larger, or more, than was asked for.
             std::io::ErrorKind::Other => over_a_limit(why),
-            _ => why,
+            _ => io_problem(e, why),
         }
     }
 }
@@ -275,7 +278,10 @@ impl CloneGit {
             .map_err(|e| format!("{} could not be opened: {e}", clone.display()))?;
         let git = tree.dir(".git").map_err(|e| {
             if is_refusal(&e) {
-                ".git is not a real directory, so git was not run on it".to_string()
+                problem(
+                    Problem::Untouchable,
+                    ".git is not a real directory, so git was not run on it",
+                )
             } else if e.kind() == std::io::ErrorKind::NotFound {
                 "it has no .git directory any more".to_string()
             } else {
@@ -298,9 +304,10 @@ impl CloneGit {
     ) -> Result<Self, String> {
         // Its refs and objects would be another repository's.
         if optional("commondir", git.kind("commondir"))?.is_some() {
-            return Err(
-                "its .git points to another repository, so git was not run on it".to_string(),
-            );
+            return Err(problem(
+                Problem::Untouchable,
+                "its .git points to another repository, so git was not run on it",
+            ));
         }
         let made = |e: std::io::Error| format!("the host's copy of its .git: {e}");
         let dir = tempfile::Builder::new()
@@ -769,18 +776,26 @@ impl CloneGit {
                     return Ok(());
                 }
                 Err(Refused::Other) => refused = Some(Refused::Other),
-                Err(e) => return Err(format!("the content (Git LFS) of {path} {e}")),
+                Err(e) => {
+                    return Err(problem(
+                        Problem::Lfs,
+                        format!("the content (Git LFS) of {path} {e}"),
+                    ))
+                }
             }
         }
         let place = Path::new(".git/lfs").join(pointer.folder());
         let place = self.clone.join(place).join(&pointer.oid);
-        Err(match refused {
-            Some(why) => format!(
-                "the content (Git LFS) of {path} {why}: delete {} if nobody needs it",
-                place.display()
-            ),
-            None => format!("the content (Git LFS) of {path} went away meanwhile"),
-        })
+        Err(problem(
+            Problem::Lfs,
+            match refused {
+                Some(why) => format!(
+                    "the content (Git LFS) of {path} {why}: delete {} if nobody needs it",
+                    place.display()
+                ),
+                None => format!("the content (Git LFS) of {path} went away meanwhile"),
+            },
+        ))
     }
 
     pub(crate) fn lfs_is_missing(&self, path: &str) {
@@ -878,7 +893,10 @@ impl CloneGit {
                 let text = String::from_utf8_lossy(&text).into_owned();
                 let to = text.strip_prefix("gitdir:").map(str::trim).unwrap_or("");
                 let (module, at) = self.module(rel, to).ok_or_else(|| {
-                    format!("the repository {shown} inside it points to another place")
+                    problem(
+                        Problem::Untouchable,
+                        format!("the repository {shown} inside it points to another place"),
+                    )
                 })?;
                 git_path = at;
                 module
@@ -927,7 +945,12 @@ impl CloneGit {
         if clean && head.is_none() && its.refs.is_empty() {
             return Ok(None);
         }
-        let own = || format!("the repository {shown} inside it has work that is nowhere else");
+        let own = || {
+            problem(
+                Problem::Unpushed,
+                format!("the repository {shown} inside it has work that is nowhere else"),
+            )
+        };
         // What this project's own submodule entry names, if it is one.
         let known = self
             .repo()?
@@ -1329,9 +1352,18 @@ fn quoted(value: &str) -> String {
 /// The settings of the host's git directory.
 fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     // A project with files in Git LFS: see BY_SIZE_AND_TIME.
-    let lfs = Dir::open(clone)
-        .and_then(|d| d.read(".gitattributes", SMALL))
-        .is_ok_and(|t| t.windows(10).any(|w| w == b"filter=lfs"));
+    // The top `.gitattributes`, or a nested one a new clone found
+    // (`give_lfs_contents` sets it in the clone's own settings).
+    let root = Dir::open(clone);
+    let says = |d: &Dir, name: &str, what: &[u8]| {
+        d.read(name, SMALL)
+            .is_ok_and(|t| t.windows(what.len()).any(|w| w == what))
+    };
+    let lfs = root.is_ok_and(|d| {
+        says(&d, ".gitattributes", b"filter=lfs")
+            || d.dir(".git")
+                .is_ok_and(|g| says(&g, "config", b"checkStat = minimal"))
+    });
     let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
     let clone = slashes(&clone);
     if clone.contains('\n') {
@@ -1449,9 +1481,10 @@ fn take_objects(
         let theirs = source.and_then(|s| std::fs::read(s.join("info/alternates")).ok());
         // Those of the project's own repository are read there.
         if file.is_some_and(|f| !f.trim_ascii().is_empty() && Some(f) != theirs) {
-            return Err(
-                "its .git keeps objects in another place, so git was not run on it".to_string(),
-            );
+            return Err(problem(
+                Problem::Untouchable,
+                "its .git keeps objects in another place, so git was not run on it",
+            ));
         }
     }
     for name in budget.names("objects", &objects)? {
