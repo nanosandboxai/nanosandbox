@@ -1477,6 +1477,34 @@ pub(crate) fn commit_and_sync(
     })
 }
 
+/// The file beside `clone`, in the host's folder of clones, that says its object
+/// files are its own ([`clone_git::own_files`]); it holds what tells the clone
+/// from a later one of that name.
+fn owned_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!(".own-{name}"))
+}
+
+fn identity(clone: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(clone).ok()?;
+    let made = meta.created().or_else(|_| meta.modified()).ok()?;
+    let made = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}\n", made.as_nanos()))
+}
+
+/// Whether the object files of `clone` were made its own already.
+pub fn is_owned(clone: &Path) -> bool {
+    let told = std::fs::read_to_string(owned_marker(clone)).ok();
+    told.is_some() && told == identity(clone)
+}
+
+/// Say that the object files of `clone` are its own.
+pub fn mark_owned(clone: &Path) {
+    if let Some(id) = identity(clone) {
+        let _ = std::fs::write(owned_marker(clone), id);
+    }
+}
+
 /// The file beside `clone` that says the user chose to keep it with work in
 /// it that could not be saved ([`keep_clone`]).
 fn kept_marker(clone: &Path) -> PathBuf {
@@ -1616,6 +1644,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         warn!("could not delete all of {}: {e}", aside.display());
     }
     let _ = std::fs::remove_file(kept_marker(clone));
+    let _ = std::fs::remove_file(owned_marker(clone));
     Ok(())
 }
 
@@ -3059,6 +3088,7 @@ impl ProjectMount {
                 };
                 self.skipped_loose =
                     git_clone_local(&repo_path, &clone_path, &branch_name, resume)?;
+                mark_owned(&clone_path);
 
                 self.created_branches.push((repo_path.clone(), branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -3126,6 +3156,8 @@ impl ProjectMount {
 
                 self.worktree_base = Some(base_dir.clone());
 
+                // Its object files are its own (`own_objects`).
+                mark_owned(&base_dir);
                 Ok(base_dir)
             }
         }
@@ -3197,6 +3229,7 @@ impl ProjectMount {
 
                 self.skipped_loose =
                     git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
+                mark_owned(&clone_path);
 
                 self.deferred_branch = Some((repo_path, branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -3268,6 +3301,8 @@ impl ProjectMount {
                 }
 
                 self.worktree_base = Some(base_dir.clone());
+                // Its object files are its own (`own_objects`).
+                mark_owned(&base_dir);
                 Ok(base_dir)
             }
         }
@@ -5269,6 +5304,20 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(clone.join("large.bin")).unwrap().len(), 100);
     }
 
+    /// A new clone is known to have files of its own, so no boot looks again;
+    /// another one in its place is not.
+    #[test]
+    fn a_clone_with_files_of_its_own_is_not_looked_at_again() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, mut pm, clone) = worked_clone("owned001");
+        assert!(is_owned(&clone));
+        pm.teardown_with_notes().unwrap();
+        assert!(!is_owned(&clone) && !owned_marker(&clone).exists());
+        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::write(owned_marker(&clone), "1\n").unwrap();
+        assert!(!is_owned(&clone));
+    }
+
     /// Each reason to keep a clone comes with what helps against it.
     #[test]
     fn a_kept_clone_comes_with_the_way_out() {
@@ -5539,8 +5588,10 @@ pub(crate) mod tests {
         // A link is passed over, whatever it leads to.
         let odd = base.join("repo-a/.git/objects/zz");
         std::os::unix::fs::symlink(&a, &odd).unwrap();
-        assert_eq!(crate::clone_git::own_files(&base).unwrap(), linked);
-        assert_eq!(crate::clone_git::own_files(&base).unwrap(), 0);
+        let calls = std::cell::Cell::new(0);
+        let done = |_| calls.set(calls.get() + 1);
+        assert_eq!(crate::clone_git::own_files(&base, &done).unwrap(), linked);
+        assert_eq!(crate::clone_git::own_files(&base, &|_| {}).unwrap(), 0);
         std::fs::remove_file(&odd).unwrap();
         for f in ids(&base.join("repo-a")) {
             let m = f.metadata().unwrap();

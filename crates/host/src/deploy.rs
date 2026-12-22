@@ -550,12 +550,19 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
 /// object files of their own. Those of a clone an earlier version made are
 /// second names of the user's repository's files, and the agent, who owns its
 /// clone, could write to them.
-pub fn own_clone_files(sandbox_dir: &Path) -> Result<usize, String> {
+///
+/// Once done for a clone, later boots skip it. `done` hears how many files were
+/// looked at, now and then: an old clone may have many.
+pub fn own_clone_files(sandbox_dir: &Path, done: &dyn Fn(usize)) -> Result<usize, String> {
     let mut files = 0;
     for clone in crate::clone_ops::clones_of(sandbox_dir) {
-        files += sandbox::clone_git::own_files(&clone).map_err(|e| {
+        if sandbox::project::is_owned(&clone) {
+            continue;
+        }
+        files += sandbox::clone_git::own_files(&clone, done).map_err(|e| {
             format!("its project clone shares files with your repository, and could not be given its own: {e}")
         })?;
+        sandbox::project::mark_owned(&clone);
     }
     Ok(files)
 }

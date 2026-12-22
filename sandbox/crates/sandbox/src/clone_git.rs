@@ -1520,28 +1520,40 @@ fn take_objects(
 /// name somewhere a content of their own ([`Dir::make_own`]). Returns how many
 /// had one. What is not as git makes it is passed over: it is no file of the
 /// user's.
-pub fn own_files(clone: &Path) -> std::io::Result<usize> {
+pub fn own_files(clone: &Path, done: &dyn Fn(usize)) -> std::io::Result<usize> {
+    // Limits as for a save: a clone of an older version is the agent's too.
+    let until = Instant::now() + Duration::from_secs(up_to(600).min(1 << 30));
+    let late = || match Instant::now() > until {
+        true => Err(std::io::Error::other(over_a_limit("it took too long"))),
+        false => Ok(()),
+    };
     let root = Dir::open(clone)?;
     let mut gits: Vec<Dir> = root.dir(".git").into_iter().collect();
-    for name in root.names()? {
+    for name in root.names_up_to(100_000)? {
         if name != ".git" {
             gits.extend(root.dir(&name).and_then(|d| d.dir(".git")));
         }
     }
     let mut n = 0;
+    let mut looked = 0;
     for git in gits {
         let Ok(objects) = git.dir("objects") else {
             continue;
         };
-        for two in objects.names()? {
+        for two in objects.names_up_to(10_000)? {
             let Ok(dir) = objects.dir(&two) else {
                 continue;
             };
-            for file in dir.names()? {
-                match dir.make_own(&file) {
+            for file in dir.names_up_to(1_000_000)? {
+                late()?;
+                match dir.make_own_up_to(&file, up_to(PACK_MAX)) {
                     Ok(own) => n += usize::from(own),
                     Err(e) if is_refusal(&e) => {}
                     Err(e) => return Err(e),
+                }
+                looked += 1;
+                if looked % 1000 == 0 {
+                    done(looked);
                 }
             }
         }
