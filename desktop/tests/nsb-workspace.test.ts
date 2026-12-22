@@ -491,7 +491,7 @@ describe("nsb-workspace", () => {
   it("renders_the_sandbox_panel", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
     el.runtime = RELAY_RUNTIME;
-    el.metrics = { "sb-1": { name: "sb-1", cpu_pct: 38, mem_bytes: 1, mem_total_bytes: 4, disk_bytes: 0 } };
+    el.metrics = { "sb-1": { name: "sb-1", cpu_pct: 38, cpus: 2, host_mem_bytes: 0, mem_bytes: 1, mem_total_bytes: 4, disk_bytes: 0 } };
     await el.updateComplete;
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean>; width: number; metrics: unknown }>(el, "nsb-ws-drawer");
     await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".st.M")?.textContent).toBe("M"));

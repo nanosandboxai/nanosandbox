@@ -213,6 +213,10 @@ The New sandbox sheet's Skills and MCP servers groups have one title each,
 on the line of their Add button (the group title above it is gone, in the
 sketch too): re-captured `new-env-sketch.png` and `new-env-app.png`.
 
+Sketch 3q (a changed file in a drawer beside the panel, instead of the
+preview that unfolded under its row) was drawn as `panel-file-sketch.png`;
+the app's side follows with the feature.
+
 Sketches 3l to 3p (Changed files of a sandbox with no project, saved, and
 its Remove confirm; a row per Git repository; a folder with Git) were drawn
 as `panel-nofolder-sketch.png`, `panel-nofolder-saved-sketch.png`,

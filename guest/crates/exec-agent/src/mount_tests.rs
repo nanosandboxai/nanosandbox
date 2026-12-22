@@ -401,6 +401,24 @@ fn a_share_root_is_given_by_its_mount() {
     assert_eq!(owner(&root.at("c")), (0, 1000));
 }
 
+/// A share's root that cannot be given away (mounted read-only here, which the
+/// plan does not say) is a notice; the mount stands.
+#[test]
+fn a_root_that_cannot_be_given_is_only_a_notice() {
+    let Some((root, tree)) = Root::new("nochown") else {
+        return;
+    };
+    let mut p = plan("/refused", "tmpfs", None);
+    p.give_root = true;
+    p.options = vec!["ro".into()];
+    let mounted = apply_one_mount(&p, &tree).expect("the mount itself");
+    assert_eq!(exec_agent::tree::stat(&mounted).unwrap().st_uid, 0);
+    assert_ne!(dev(&root.at("refused")), dev(&root.at("")));
+    let notices = crate::NOTICES.lock().unwrap();
+    let ours = notices.iter().filter(|n| n.contains("/refused"));
+    assert_eq!(ours.count(), 1, "{notices:?}");
+}
+
 /// A link where the staging folder belongs is refused, and what it leads to
 /// stays as it is.
 #[test]
@@ -516,4 +534,28 @@ fn the_folder_of_a_single_file_is_closed_and_the_users() {
         assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{p:?}");
     }
     assert!(std::fs::write(staging.join("mount0/new"), "").is_err());
+}
+
+/// Without its journal only a read-only ext4 disk is mounted, and only when ext4
+/// said that it cannot recover it.
+#[test]
+fn only_a_read_only_ext4_disk_goes_without_its_journal() {
+    let err = std::io::Error::from_raw_os_error;
+    let disk = |kind: &str, fstype: &str, readonly: bool| {
+        let mut p = plan("/v", kind, None);
+        (p.fstype, p.readonly) = (Some(fstype.into()), readonly);
+        p
+    };
+    let erofs = err(libc::EROFS);
+    assert!(crate::skips_journal(&disk("disk", "ext4", true), &erofs));
+    for p in [
+        disk("disk", "ext4", false),
+        disk("disk", "xfs", true),
+        disk("virtiofs", "ext4", true),
+    ] {
+        assert!(!crate::skips_journal(&p, &erofs));
+    }
+    for e in [libc::EINVAL, libc::EIO, libc::EUCLEAN, libc::ENOENT] {
+        assert!(!crate::skips_journal(&disk("disk", "ext4", true), &err(e)));
+    }
 }

@@ -104,12 +104,26 @@ pub struct FsStat {
 /// Resource usage snapshot returned by `metrics`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Metrics {
+    /// CPU use since the last sample, in percent of **one** CPU: a sandbox
+    /// with two vCPUs, both busy, is at 200. See [`Metrics::cpu_share`].
     #[serde(default)]
     pub cpu_percent: f64,
+    /// The sandbox's vCPUs; 0 from a runtime that does not say.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cpus: u32,
+    /// The host memory the sandbox takes: its VM process's resident memory,
+    /// with the guest's file cache and what the guest freed (Windows: as
+    /// `guest_memory_used_bytes`).
     #[serde(default)]
     pub memory_used_bytes: u64,
+    /// What the programs in the sandbox use: the guest's memory without what
+    /// it can free at once. `None` when the guest does not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_memory_used_bytes: Option<u64>,
+    /// The sandbox's memory size.
     #[serde(default)]
     pub memory_total_bytes: u64,
+    /// What the sandbox's folder takes on the host's disk.
     #[serde(default)]
     pub disk_used_bytes: u64,
     #[serde(default)]
@@ -120,6 +134,18 @@ pub struct Metrics {
     pub net_tx_bytes: u64,
     #[serde(default)]
     pub timestamp_ms: u64,
+}
+
+impl Metrics {
+    /// CPU use in percent of all the sandbox's vCPUs, 0 to 100. The VM's own
+    /// work for its devices can go over what its vCPUs can do: that is 100.
+    pub fn cpu_share(&self) -> f64 {
+        (self.cpu_percent / f64::from(self.cpus.max(1))).clamp(0.0, 100.0)
+    }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A structured log line returned by `logs`.

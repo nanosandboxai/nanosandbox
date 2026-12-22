@@ -82,6 +82,10 @@ pub const BOOT_NOTICES_PATH: &str = "/.nanosb/notices";
 /// empty once the workload's program runs.
 pub const WORKLOAD_RAN_FILE: &str = "/.nanosb/workload-ran";
 
+/// In the file of every guest agent that knows the verb `give`. The host looks for
+/// it before it asks: an agent from before takes the word for a normal start.
+pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
+
 /// Names the file for that sign where the boot root is not shared with the host
 /// (Windows): a guest path in a share. Never in the workload's environment.
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";

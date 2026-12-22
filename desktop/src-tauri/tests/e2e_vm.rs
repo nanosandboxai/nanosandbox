@@ -598,6 +598,88 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
     }
 }
 
+/// The meters of a sandbox: its vCPUs busy and idle, the memory its programs
+/// take and give back, and its disk without the holes of its image.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files and network"]
+fn the_meters_say_what_a_sandbox_uses() {
+    let status = helper();
+    let state = tempfile::tempdir().unwrap();
+    let req = NewAgentReq {
+        agent: "shell".into(),
+        image: Some("alpine:latest".into()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(600),
+        ..NewAgentReq::default()
+    };
+    let (name, _) = create(
+        &status,
+        &Workspace::default(),
+        state.path(),
+        &Mutex::default(),
+        &req,
+    );
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    let client = nanosb_client::SandboxClient::connect(&status.helper_socket).expect("helper");
+    let sandbox = client.sandbox(name.clone());
+    let config = std::fs::read(nanosb_client::sandbox_dir(&name).join("config.json")).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&config).unwrap();
+    let vcpus = config["cpus"].as_u64().unwrap();
+    // Over two seconds, not since whoever looked before.
+    let look = |what: &str| {
+        sandbox.metrics().expect("metrics");
+        std::thread::sleep(Duration::from_secs(2));
+        let m = sandbox.metrics().expect("metrics");
+        eprintln!("{what}: {:.0} % of its vCPUs, {m:?}", m.cpu_share());
+        m
+    };
+    let sh = |line: &str| {
+        let line = format!("{line}; echo ready-$((6*7))");
+        run_and_expect(&name, shell_command(), Some(&line), "ready", |s| {
+            s.contains("ready-42")
+        });
+    };
+    std::thread::sleep(Duration::from_secs(3));
+    let idle = look("idle");
+    assert_eq!(u64::from(idle.cpus), vcpus);
+    assert_eq!(
+        idle.memory_total_bytes,
+        config["memory_mb"].as_u64().unwrap() << 20
+    );
+    assert!(idle.cpu_share() < 50.0);
+    let before = idle.guest_memory_used_bytes.expect("the guest says it");
+    assert!(before > 0 && before < idle.memory_total_bytes);
+    assert!(idle.disk_used_bytes < 4 << 30, "without the holes");
+
+    // One vCPU busy is its share of all, and all of them are never over 100.
+    sh("sh -c 'while :; do :; done' & echo $! > /tmp/one");
+    let one = look("one busy");
+    let share = 100.0 / vcpus as f64;
+    assert!(one.cpu_share() > share * 0.5, "{one:?}");
+    assert!(one.cpu_share() < share * 1.5, "{one:?}");
+    sh(&format!(
+        "for i in $(seq 1 {vcpus}); do sh -c 'while :; do :; done' & echo $! >> /tmp/one; done"
+    ));
+    let all = look("all busy");
+    assert!(all.cpu_percent > one.cpu_percent, "{all:?}");
+    assert!((50.0..=100.0).contains(&all.cpu_share()), "{all:?}");
+    sh("kill $(cat /tmp/one)");
+    assert!(look("idle again").cpu_share() < 50.0);
+
+    // 200 MB held by a program count; as a file's cache they do not.
+    let mb = 1 << 20;
+    sh("head -c 200000000 /dev/zero > ~/big; sync; cat ~/big > /dev/null");
+    let cached = look("200 MB cached").guest_memory_used_bytes.unwrap();
+    assert!(cached < before + 120 * mb, "{before} {cached}");
+    sh("(head -c 200000000 /dev/zero | tail -c 200000000 | (sleep 8; cat > /dev/null)) & sleep 1");
+    let held = look("200 MB held").guest_memory_used_bytes.unwrap();
+    assert!(held > cached + 120 * mb, "{cached} {held}");
+}
+
 /// Everything the app does with a clone, on one a real agent's shell worked in:
 /// a large repository; changed files, diff, sync, discard, Create PR (pushed to a
 /// repository on this machine), the files a clone shares with the project, and

@@ -3,8 +3,25 @@
 /**
  * Payload of [`METRICS_EVENT`].
  */
-export type MetricsEvent = { name: string, cpu_pct: number, mem_bytes: number, 
+export type MetricsEvent = { name: string, 
 /**
- * The sandbox's memory size (0 when the runtime does not say).
+ * CPU use in percent of all the sandbox's vCPUs, 0 to 100.
+ */
+cpu_pct: number, 
+/**
+ * The sandbox's vCPUs (0: not known).
+ */
+cpus: number, 
+/**
+ * What the programs in the sandbox use (the VM's memory on this computer
+ * when the sandbox does not say).
+ */
+mem_bytes: number, 
+/**
+ * The memory of this computer that the sandbox takes, with its file cache.
+ */
+host_mem_bytes: number, 
+/**
+ * The sandbox's memory size (0: not known).
  */
 mem_total_bytes: number, disk_bytes: number, };

@@ -101,7 +101,8 @@ curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download
 
 - **macOS Apple Silicon (arm64)** — stable.
 - **Linux x86_64 (KVM)** — live-verified (see [`docs/live-verification-linux.md`](docs/live-verification-linux.md));
-  aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
+  aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`
+  and Linux 4.16 or later on the host.
 - **Windows 11 x64** — native Windows Hypervisor Platform (WHP) microVMs through libkrun, run as the
   normal user; needs virtualization enabled in firmware and the Windows Hypervisor Platform feature
   (turned on once, as admin). See [`docs/windows.md`](docs/windows.md); live verification of a
@@ -150,7 +151,9 @@ opens; a failed check stops it) and the desktop app's startup screen run the
 same checks (`nanosb_host::doctor`: platform and
 virtualization — Hypervisor.framework, or `/dev/kvm` readable and writable —
 the VM firmware, `gvproxy`, the guest exec agent and the hypervisor
-entitlement); `--format json` lists each one under `checks` (`id`, `name`,
+entitlement); `nanosb doctor` and the TUI also warn when the runtime can open
+too few files at once (`open_files`: under 65,536 on Linux, 10,240 on macOS).
+`--format json` lists each one under `checks` (`id`, `name`,
 `status`, `message`, `fix`, `command`) next to the earlier `errors` and
 `warnings`. Uninstalling the CLI with its data
 purge keeps the desktop app's files in `~/.nanosandbox/desktop`.

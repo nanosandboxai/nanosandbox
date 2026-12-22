@@ -130,6 +130,11 @@ pub trait Probe {
     /// Whether `exe` is signed with [`HYPERVISOR_ENTITLEMENT`] (macOS);
     /// `None`: cannot tell, or not macOS.
     fn hypervisor_entitlement(&self, exe: &Path) -> Option<bool>;
+    /// How many files the runtime can have open at once; `None`: no limit, or
+    /// not known.
+    fn open_files(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The OS as people name it.
@@ -248,6 +253,17 @@ pub fn kvm(k: Kvm) -> Option<Check> {
             .command("sudo usermod -aG kvm $USER"),
         ),
     }
+}
+
+/// A warning when the runtime can open too few files at once for a big
+/// project (`nanosb_platform::open_files`).
+pub fn open_files(p: &dyn Probe) -> Option<Check> {
+    let text = nanosb_platform::open_files::too_few(p.open_files()?)?;
+    let check = Check::new("open_files", "Open files", Status::Warn, text);
+    Some(check.fix(
+        "Raise the hard limit of open files (`ulimit -Hn`): in /etc/security/limits.conf, \
+         for a service with LimitNOFILE, for a container with --ulimit nofile.",
+    ))
 }
 
 /// The platform and its virtualization: [`platform`], then
@@ -563,6 +579,7 @@ pub fn cli_checks(
     exe: Option<&Path>,
 ) -> Vec<Check> {
     let mut checks = host_checks(p);
+    checks.extend(open_files(p));
     checks.push(firmware(nanosb_home, search));
     checks.push(gvproxy(nanosb_home, search));
     let mut agent = exec_agent(nanosb_home, search);
@@ -702,6 +719,10 @@ impl Probe for RealProbe {
             return None;
         }
         command_line("/usr/sbin/sysctl", &["-n", "kern.hv_support"]).map(|v| v == "1")
+    }
+
+    fn open_files(&self) -> Option<u64> {
+        nanosb_platform::open_files::most()
     }
 
     fn kvm(&self) -> Kvm {

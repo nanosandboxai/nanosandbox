@@ -232,6 +232,8 @@ Limits:
   what is in it then. **What a program on Windows adds or replaces there later is
   root's**, so the user can read it but not change it. Add the folder when you
   create the sandbox to avoid that; a restart removes live mounts.
+  In a folder with many files the change of owner goes on after `mount_add`
+  has answered; if it fails, the sandbox's notices say so.
 - `uid` and `gid` have no effect on a read-only mount. The sandbox's notices say
   so.
 - This needs the `krun.dll` and the guest agent of the same release. Don't mix

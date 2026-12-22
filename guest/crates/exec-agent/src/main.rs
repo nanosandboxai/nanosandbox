@@ -54,7 +54,8 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.get(1).map(String::as_str) == Some("give") {
         if let Err(e) = give(&args[2..]) {
-            diag(&format!("exec-agent give: {e}"));
+            // Named by the constant the host looks for in the agent's file.
+            diag(&format!("{}: {e}", runtime_config::AGENT_KNOWS_GIVE));
             std::process::exit(1);
         }
         return;
@@ -67,11 +68,32 @@ fn main() {
             unsafe { libc::pause() };
         }
     }
-    let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
+    // Anything else is a verb of a newer host. Refused: taken for a start, it
+    // would apply the mounts of this sandbox a second time.
+    let Some(port) = port_arg(args.get(1).map(String::as_str)) else {
+        diag(&format!("exec-agent: unknown command {:?}", args[1]));
+        std::process::exit(2);
+    };
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
         std::process::exit(1);
+    }
+}
+
+/// The vsock port to serve: 1024 unless one is given; `None` if that is no port.
+fn port_arg(arg: Option<&str>) -> Option<u32> {
+    arg.map_or(Some(1024), |a| a.parse().ok())
+}
+
+/// Make the guest kernel refuse a user a hard link to a file that is not theirs
+/// to write, as most distributions do. Not every kernel has the setting.
+#[cfg(target_os = "linux")]
+fn protect_hardlinks() {
+    if let Err(e) = std::fs::write("/proc/sys/fs/protected_hardlinks", "1") {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            diag(&format!("exec-agent: protected_hardlinks: {e}"));
+        }
     }
 }
 
@@ -359,18 +381,37 @@ fn apply_one_mount(
     };
     let c_source = std::ffi::CString::new(source).map_err(|e| e.to_string())?;
     let c_fstype = std::ffi::CString::new(fstype).map_err(|e| e.to_string())?;
-    let c_data = std::ffi::CString::new(data).map_err(|e| e.to_string())?;
-    let rc = unsafe {
-        libc::mount(
-            c_source.as_ptr(),
-            target.as_ptr(),
-            c_fstype.as_ptr(),
-            flags | extra,
-            c_data.as_ptr() as *const libc::c_void,
-        )
+    let mount = |data: &str| -> Result<(), std::io::Error> {
+        let c_data = std::ffi::CString::new(data)?;
+        let rc = unsafe {
+            libc::mount(
+                c_source.as_ptr(),
+                target.as_ptr(),
+                c_fstype.as_ptr(),
+                flags | extra,
+                c_data.as_ptr() as *const libc::c_void,
+            )
+        };
+        match rc {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
     };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error().to_string());
+    match mount(&data) {
+        // ext4's answer to a journal that needs recovery on a device that cannot
+        // be written: the last sandbox with this disk was stopped by force. The
+        // host lets no other one write to it meanwhile. What the journal holds is
+        // missing, so parts of the file system may not fit together.
+        Err(e) if skips_journal(plan, &e) => {
+            mount("noload").map_err(|e| e.to_string())?;
+            notice(&format!(
+                "{} was not closed cleanly, and it is mounted read-only without a repair: \
+                 files or folders can be damaged, and the last writes missing. To repair it, \
+                 stop every sandbox that uses it, then mount it writable in one",
+                plan.target
+            ));
+        }
+        r => r.map_err(|e| e.to_string())?,
     }
     // Opened again by name, the entry is what was mounted.
     let mounted = open_at(dir, name, 0).map_err(|e| format!("open the mount: {e}"))?;
@@ -418,6 +459,16 @@ fn apply_one_mount(
         }
     }
     Ok(mounted)
+}
+
+/// Whether a mount that failed with `e` is tried again without the journal: only
+/// a read-only ext4 disk, and only for the error of a recovery it cannot do.
+#[cfg(target_os = "linux")]
+fn skips_journal(plan: &MountPlan, e: &std::io::Error) -> bool {
+    plan.kind == "disk"
+        && plan.readonly
+        && plan.fstype.as_deref() == Some("ext4")
+        && e.raw_os_error() == Some(libc::EROFS)
 }
 
 /// Where the folders that single files are shared from are mounted.
@@ -490,6 +541,7 @@ fn open_bind_source(path: &std::path::Path) -> std::io::Result<std::os::fd::Owne
 /// `home::make`.
 #[cfg(target_os = "linux")]
 fn apply_startup_config(tree: &exec_agent::tree::Tree) -> Started {
+    protect_hardlinks();
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {

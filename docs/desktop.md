@@ -2971,7 +2971,10 @@ splitter's 260–560 px:
   *Open in Sandboxes* —
   the Sandboxes view with the sandbox selected; *Copy name*). Then the
   project and the branch chip, and the **CPU** and **RAM** meters
-  (`nsb-progress`) from the live metrics feed: the Workspace reports the
+  (`nsb-progress`) from the live metrics feed (CPU in percent of all the
+  sandbox's vCPUs together, 0 to 100, over the time since the last sample;
+  RAM what the programs in the sandbox use, of its memory size, with what it
+  takes on this computer in the tooltip): the Workspace reports the
   panel's sandbox (`nsb-panel-sandbox`) and the shell subscribes it with
   `metrics_subscribe` while the Workspace shows (the Sandboxes view's rows
   otherwise). `MetricsEvent.mem_total_bytes` is the protocol's

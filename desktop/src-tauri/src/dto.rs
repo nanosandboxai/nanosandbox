@@ -215,10 +215,18 @@ impl SandboxesPatch {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct MetricsEvent {
     pub name: String,
+    /// CPU use in percent of all the sandbox's vCPUs, 0 to 100.
     pub cpu_pct: f64,
+    /// The sandbox's vCPUs (0: not known).
+    pub cpus: u32,
+    /// What the programs in the sandbox use (the VM's memory on this computer
+    /// when the sandbox does not say).
     #[ts(type = "number")]
     pub mem_bytes: u64,
-    /// The sandbox's memory size (0 when the runtime does not say).
+    /// The memory of this computer that the sandbox takes, with its file cache.
+    #[ts(type = "number")]
+    pub host_mem_bytes: u64,
+    /// The sandbox's memory size (0: not known).
     #[ts(type = "number")]
     pub mem_total_bytes: u64,
     #[ts(type = "number")]

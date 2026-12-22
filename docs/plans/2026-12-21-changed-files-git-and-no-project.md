@@ -91,6 +91,25 @@ repository, a folder without Git, or a top folder of a sandbox with no project.
 - **Tests:** Vitest per state; Playwright for the menu, two repositories, the
   narrow width (260 px, nothing overlaps) and keyboard; parity pairs.
 
+## Task 3b: a file in a drawer (sketch 3q)
+
+**Files:** new `desktop/src/components/nsb-file-view.ts`, `nsb-workspace.ts`,
+`nsb-ws-drawer.ts`, `nsb-branch-changes.ts`, `commands/workspace.rs`.
+
+- A click on a changed file, in the panel's list and on the Changes screen,
+  opens it beside the panel, over the terminal, which keeps its size. The
+  preview under the row goes away, and its code with it.
+- `pane_file_view(id, group, path, whole) -> FileView`: lines with old and new
+  numbers, or a picture (PNG, JPEG, GIF, WebP; 10 MB), or why there is nothing
+  to show. 5 MB and 20,000 lines at most, else changes only.
+- Only a path that is in the list, read by handle, never through a link. The
+  text is drawn as text; a picture never as markup.
+- It follows the file live and keeps its place; 20,000 lines scroll smoothly.
+- Width and *Whole file* / *Changes only* are remembered. Esc, Close and a
+  second click close it, and the focus goes back to the row.
+- **Tests:** Vitest per kind of answer; Playwright for the next file, Esc, the
+  drag, a narrow window, keyboard, and the terminal's size staying the same.
+
 ## Task 4: a sandbox with no project
 
 **Files:** new `desktop/src-tauri/src/guest_files.rs`, `commands/workspace.rs`,
@@ -106,6 +125,13 @@ repository, a folder without Git, or a top folder of a sandbox with no project.
 - Preview: the first 1 MiB, as `FolderChanges` does.
 - **Tests:** odd names (new lines, not UTF-8, `..`), an answer that is too
   long, a guest that never answers, two folders and loose files.
+
+## Task 4b: a folder without Git keeps its earlier files
+
+- When the baseline is recorded, text files are copied into the app's folder:
+  1 MiB per file, 200 MB and 20,000 files in all, without `SKIP_DIRS`, 0600.
+- Changed files then have both counts and a real diff, deleted ones their old
+  lines. A file not kept says "No earlier copy to compare with."
 
 ## Task 5: Save to a folder
 
