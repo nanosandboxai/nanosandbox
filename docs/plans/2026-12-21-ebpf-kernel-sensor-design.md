@@ -185,18 +185,31 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   used to drop one. The decision is kept per thread (`CALL_STATE`) and
   cleared at the call's exit. One record per call: the first program that
   finds the call starts its record, the syscall's exit adds the result.
-- **Mounts inside watched directories (ruling R12).** A filesystem mounted on
-  a watched directory or below one (`sb_mount` + `sb_kern_mount`, or
-  `move_mount` of an `fsmount`) is tagged by device (`WATCHED_SB`); a walk
-  reaching its root counts as under that directory, wherever the task sees
-  it later (`pivot_root`, bind mounts).
+- **Mounts inside watched directories (ruling R12).** Every mount that gets
+  attached (a new filesystem, `--bind`, `--move`, `move_mount`) passes
+  `attach_recursive_mnt`; an `fentry` there tags it when the place it lands
+  on is (or may be) under a watched directory: a whole filesystem by its
+  superblock's device (`WATCHED_SB`, removed in `lsm/sb_free_security`), a
+  bind of a subtree by its root dentry (`WATCHED`). A walk reaching a tagged
+  root counts as under that directory, wherever the task sees it later
+  (`pivot_root`). `pivot_root`'s own re-attach of the old root is not
+  tagged. If a tag cannot be stored (a table is full), a sticky overflow
+  flag makes every "not watched" answer undecided (recorded) and one
+  `proc.tamper` record (`op` mount, `arg` all ones) reports it. At start the
+  relay tags mounts that already exist inside watched directories.
 - **Syscall exits that never run.** On the 6.12 aarch64 guest an `fexit` on
   `__arm64_sys_bpf`, `__arm64_sys_finit_module` and
   `__arm64_sys_delete_module` attaches but never runs: arm64 keeps ftrace
   records of overridden weak functions, so the symbol's range holds several
   records and the trampoline can land on a dead one. `bpf()` is finished by
-  `fexit/__sys_bpf`; `runtime/scripts/ci/monitoring/ksensor-runcount.sh`
-  checks every exit program's run count.
+  `fexit/__sys_bpf`. **OPEN, user decision:** `finit_module` and
+  `delete_module` (modules are compiled out; their stubs return -ENOSYS
+  inline and call nothing that can be traced) are not recorded on aarch64.
+  Options: (1) accept them unrecorded, (2) a `raw_tracepoint/sys_exit`
+  filtered to these two numbers (runs on every syscall), (3) a libkrunfw
+  kernel patch that drops weak-function ftrace records on arm64.
+  `runtime/scripts/ci/monitoring/ksensor-runcount.sh` checks every exit
+  program's run count.
 - **Program list and attach points:** `ksensor_common::programs`.
 
 ### 4.3 Transport and loss accounting

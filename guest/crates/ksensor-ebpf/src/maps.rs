@@ -26,23 +26,28 @@ pub static RELAY_TGID: Array<u32> = Array::with_max_entries(1, 0);
 #[map]
 pub static RELAY_CRED: Array<u64> = Array::with_max_entries(1, 0);
 
-/// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`.
+/// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`
+/// (written by the relay), plus roots of subtrees bind-mounted into one
+/// (tagged by the sensor, R12).
 /// Key: `ksensor_common::decide::watch_key(kernel dev, inode)` (inode
 /// numbers alone repeat across filesystems).
 #[map]
-pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(64, 0);
+pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(4096, 0);
 
-/// Filesystems mounted inside a watched directory (kernel dev of the new
-/// superblock → watched index), tagged at mount time (ruling R12): a walk
-/// that reaches the root of such a filesystem is under that watched
-/// directory, wherever the task now sees it (pivot_root, bind mounts).
+/// Filesystems attached inside a watched directory (kernel dev of the
+/// superblock → watched index), tagged when the mount is attached (new,
+/// bind or move; ruling R12) and untagged when the superblock is freed: a
+/// walk that reaches the root of such a filesystem is under that watched
+/// directory, wherever the task sees it later (pivot_root, bind mounts).
+/// A bind of a subtree is tagged in `WATCHED` by its root dentry instead.
 #[map]
 pub static WATCHED_SB: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
 
-/// Thread id → watched index + 1 of the mount point of the `mount()` it is
-/// in (from `sb_mount`), for `sb_kern_mount` to tag the new superblock.
+/// Entry 0: set (sticky) when a tag could not be stored (`WATCHED` or
+/// `WATCHED_SB` full); every walk that would decide "not watched" is then
+/// undecided and recorded (R8).
 #[map]
-pub static MOUNT_TAG: LruHashMap<u32, u8> = LruHashMap::with_max_entries(1024, 0);
+pub static OVERFLOW: Array<u32> = Array::with_max_entries(1, 0);
 
 /// Thread id → `op | DECIDED`: the current file call reached a decision
 /// on its resolved object (an LSM path hook or `may_open`), so a failure

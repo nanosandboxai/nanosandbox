@@ -96,6 +96,8 @@ specs! {
     INODE_INO = F("inode", "i_ino");
     SB_MAGIC = F("super_block", "s_magic");
     SB_DEV = F("super_block", "s_dev");
+    SB_ROOT = F("super_block", "s_root");
+    MOUNTPOINT_DENTRY = F("mountpoint", "m_dentry");
     MOUNT_MNT = F("mount", "mnt");
     MOUNT_PARENT = F("mount", "mnt_parent");
     MOUNT_MOUNTPOINT = F("mount", "mnt_mountpoint");
@@ -136,7 +138,7 @@ specs! {
     A_MOVE_FROM = A("move_mount", "from_path");
     A_MOVE_TO = A("move_mount", "to_path");
     A_UMOUNT_MNT = A("sb_umount", "mnt");
-    A_KERN_MOUNT_SB = A("sb_kern_mount", "sb");
+    A_SB_FREE_SB = A("sb_free_security", "sb");
     A_UMOUNT_FLAGS = A("sb_umount", "flags");
     A_KILL_TASK = A("task_kill", "p");
     A_KILL_SIG = A("task_kill", "sig");
@@ -237,6 +239,9 @@ specs! {
     MAY_OPEN_RET = FR("may_open");
     SYS_BPF_RET = FR("__sys_bpf");
     SYS_BPF_CMD = FA("__sys_bpf", "cmd");
+    ATTACH_SOURCE = FA("attach_recursive_mnt", "source_mnt");
+    ATTACH_TOP = FA("attach_recursive_mnt", "top_mnt");
+    ATTACH_DEST_MP = FA("attach_recursive_mnt", "dest_mp");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

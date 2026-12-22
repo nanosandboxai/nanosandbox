@@ -44,7 +44,11 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("sb_mount", Attach::Lsm("sb_mount")),
     ("move_mount", Attach::Lsm("move_mount")),
     ("sb_umount", Attach::Lsm("sb_umount")),
-    ("sb_kern_mount", Attach::Lsm("sb_kern_mount")),
+    (
+        "attach_recursive_mnt",
+        Attach::FEntry("attach_recursive_mnt"),
+    ),
+    ("sb_free_security", Attach::Lsm("sb_free_security")),
     ("task_kill", Attach::Lsm("task_kill")),
     ("userns_create", Attach::Lsm("userns_create")),
     ("task_alloc", Attach::Lsm("task_alloc")),

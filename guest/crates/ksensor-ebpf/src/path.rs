@@ -390,6 +390,22 @@ fn ns_root_dentry() -> u64 {
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn ks_watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
+    let w = watched_walk(dentry, vfsmnt);
+    // A tag could not be stored (R12 table full): no "not watched" answer
+    // can be trusted any more.
+    if w == NONE && crate::maps::OVERFLOW.get(0).copied().unwrap_or(0) != 0 {
+        let Some(s) = SCRATCH.get_ptr(0) else {
+            return NONE;
+        };
+        // SAFETY: a field of the per-CPU scratch (the last walk's components).
+        let n = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*s).walk_n)) };
+        return UNDECIDED | 0xff | (n & 0xff) << 8 | CUT;
+    }
+    w
+}
+
+#[inline(always)]
+fn watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
     let p = ks_phys_walk(dentry);
     if p & (FS_ROOT | UNDECIDED) == 0 && p != NONE {
         return p;

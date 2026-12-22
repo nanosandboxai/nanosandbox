@@ -19,7 +19,7 @@ use ksensor_common::{
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
     maps::SENSOR_IDS,
-    maps::{MOUNT_TAG, RELAY_CRED, WATCHED_SB},
+    maps::{OVERFLOW, RELAY_CRED, WATCHED, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -177,7 +177,6 @@ pub fn sb_mount(ctx: LsmContext) -> i32 {
     }
     let path = arg(&ctx, kern::A_MOUNT_PATH);
     let dentry: u64 = field(path, kern::PATH_DENTRY);
-    tag_mount_target(dentry, field(path, kern::PATH_MNT));
     let denied = is_bpffs_target(dentry);
     let flags_ = arg(&ctx, kern::A_MOUNT_FLAGS);
     match tamper_call(&[op::MOUNT]) {
@@ -208,14 +207,6 @@ pub fn move_mount(ctx: LsmContext) -> i32 {
     let to_path = arg(&ctx, kern::A_MOVE_TO);
     let from: u64 = field(from_path, kern::PATH_DENTRY);
     let to: u64 = field(to_path, kern::PATH_DENTRY);
-    // A mount (e.g. from fsmount) moved into a watched directory: tag its
-    // filesystem (R12).
-    if let Some(idx) = watched_index(to, field(to_path, kern::PATH_MNT)) {
-        let mnt: u64 = field(from_path, kern::PATH_MNT);
-        let sb: u64 = field(mnt, kern::VFSMOUNT_SB);
-        let dev: u32 = field(sb, kern::SB_DEV);
-        let _ = WATCHED_SB.insert(&(dev as u64), &idx, 0);
-    }
     let denied =
         is_bpffs_target(to) || crate::kern::dentry_magic(from) == crate::kern::BPF_FS_MAGIC;
     match tamper_call(&[op::MOVE_MOUNT, op::MOUNT]) {
@@ -425,36 +416,70 @@ fn watched_index(dentry: u64, mnt: u64) -> Option<u8> {
     })
 }
 
-/// `sb_mount`: remember whether this `mount()` targets a watched
-/// directory, for `sb_kern_mount` to tag the new filesystem (R12).
+/// Note that a tag could not be stored: sticky overflow (every walk that
+/// would say "not watched" becomes undecided) and one record.
 #[inline(always)]
-fn tag_mount_target(dentry: u64, mnt: u64) {
-    let t = crate::kern::pid_tgid().0;
-    match watched_index(dentry, mnt) {
-        Some(idx) => {
-            let _ = MOUNT_TAG.insert(&t, &(idx + 1), 0);
-        }
-        None => {
-            let _ = MOUNT_TAG.remove(&t);
-        }
+fn overflow() {
+    if OVERFLOW.get(0).copied().unwrap_or(0) != 0 {
+        return;
     }
+    let _ = OVERFLOW.set(0, &1, 0);
+    // `arg` all ones: the watched-mount table is full (not a denial).
+    let mut r = Tamper {
+        hdr: crate::kern::header(kind::TAMPER, 0),
+        op: op::MOUNT,
+        _pad0: 0,
+        target_pid: 0,
+        comm: crate::kern::comm(),
+        arg: u64::MAX,
+    };
+    r.hdr.result = 0;
+    crate::record::emit_rec(&r);
 }
 
-/// `lsm/sb_kern_mount`: the superblock of a new mount; tag it when the
-/// thread's `mount()` targets a watched directory (R12). Never denies.
-#[lsm(hook = "sb_kern_mount")]
-pub fn sb_kern_mount(ctx: LsmContext) -> i32 {
-    let t = crate::kern::pid_tgid().0;
-    // SAFETY: plain value read.
-    let Some(tag) = (unsafe { MOUNT_TAG.get(&t) }).copied() else {
-        return 0;
-    };
-    let _ = MOUNT_TAG.remove(&t);
-    if tag == 0 {
+/// `fentry/attach_recursive_mnt`: every mount that gets attached (a new
+/// filesystem, a bind, a move, `move_mount`; propagation and `pivot_root`
+/// excepted). When the place it lands on is (or may be) under a watched
+/// directory, tag it (R12): a whole filesystem by its superblock, a bind of
+/// a subtree by its root dentry.
+#[fentry(function = "attach_recursive_mnt")]
+pub fn attach_recursive_mnt(ctx: FEntryContext) -> i32 {
+    // pivot_root re-attaches the old root under the new one; that is not a
+    // filesystem placed into a watched directory.
+    if current_op() == op::PIVOT_ROOT {
         return 0;
     }
-    let sb = arg(&ctx, kern::A_KERN_MOUNT_SB);
+    let source = arg(&ctx, kern::ATTACH_SOURCE);
+    let top = arg(&ctx, kern::ATTACH_TOP);
+    let mp = arg(&ctx, kern::ATTACH_DEST_MP);
+    let dest: u64 = field(mp, kern::MOUNTPOINT_DENTRY);
+    let mnt_off = crate::kern::off(kern::MOUNT_MNT);
+    let Some(idx) = watched_index(dest, top.wrapping_add(mnt_off)) else {
+        return 0;
+    };
+    let vfsmnt = source.wrapping_add(mnt_off);
+    let root: u64 = field(vfsmnt, kern::VFSMOUNT_ROOT);
+    let sb: u64 = field(vfsmnt, kern::VFSMOUNT_SB);
     let dev: u32 = field(sb, kern::SB_DEV);
-    let _ = WATCHED_SB.insert(&(dev as u64), &(tag - 1), 0);
+    let sb_root: u64 = field(sb, kern::SB_ROOT);
+    let stored = if root == sb_root {
+        WATCHED_SB.insert(&(dev as u64), &idx, 0).is_ok()
+    } else {
+        let inode: u64 = field(root, kern::DENTRY_INODE);
+        let key = decide::watch_key(dev, field(inode, kern::INODE_INO));
+        WATCHED.insert(&key, &idx, 0).is_ok()
+    };
+    if !stored {
+        overflow();
+    }
+    0
+}
+
+/// `lsm/sb_free_security`: a superblock goes away; drop its tag.
+#[lsm(hook = "sb_free_security")]
+pub fn sb_free_security(ctx: LsmContext) -> i32 {
+    let sb = arg(&ctx, kern::A_SB_FREE_SB);
+    let dev: u32 = field(sb, kern::SB_DEV);
+    let _ = WATCHED_SB.remove(&(dev as u64));
     0
 }

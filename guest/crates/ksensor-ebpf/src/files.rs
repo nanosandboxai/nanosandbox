@@ -142,6 +142,10 @@ fn deny_write(dentry: u64) -> i32 {
             return EPERM;
         }
     }
+    if kind_of(o) == kind::FILE_CHANGE {
+        // Decided: the tamper record is the call's record.
+        mark_decided(o);
+    }
     let target = if dentry_magic(dentry) == PROC_SUPER_MAGIC {
         relay_tgid()
     } else {
@@ -516,7 +520,7 @@ pub extern "C" fn ks_mentions(buf: *const NameBuf, len: u64) -> u64 {
 /// if a name mentions a watched directory and no LSM hook recorded the
 /// call. The syscall's `fexit` adds the result.
 #[inline(always)]
-fn failed_names(want: &[u16], ret: i64, a: (i64, u64), b: Option<(i64, u64)>, mode: u32) {
+fn failed_names(want: &[u16], ret: i64, a: Option<(i64, u64)>, b: Option<(i64, u64)>, mode: u32) {
     if ret >= 0 || ret < -4095 || is_relay() {
         return;
     }
@@ -529,7 +533,12 @@ fn failed_names(want: &[u16], ret: i64, a: (i64, u64), b: Option<(i64, u64)>, mo
     };
     // SAFETY: a fresh pending record of kind FILE_CHANGE.
     let r = unsafe { &mut *(p as *mut FileChange) };
-    let v1 = ks_name_record(a.0, a.1, core::ptr::addr_of_mut!(r.path) as *mut PathField);
+    let v1 = match a {
+        Some((dfd, name)) => {
+            ks_name_record(dfd, name, core::ptr::addr_of_mut!(r.path) as *mut PathField)
+        }
+        None => NONE,
+    };
     let v2 = match b {
         Some((dfd, name)) => ks_name_record(
             dfd,
@@ -541,7 +550,7 @@ fn failed_names(want: &[u16], ret: i64, a: (i64, u64), b: Option<(i64, u64)>, mo
     // Recorded whatever the names say (ruling R11): only an object can
     // prove a call outside every watched directory. A name that does not
     // mention one (or could not be read) marks the record undecided.
-    if v1 == NONE || v1 >> 16 & 3 != 0 {
+    if a.is_some() && (v1 == NONE || v1 >> 16 & 3 != 0) {
         r.hdr.flags |= flags::TRUNC_PATH;
     }
     if v1 != NONE {
@@ -603,7 +612,7 @@ pub fn do_filp_open(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::OPEN, op::OPENAT, op::OPENAT2, op::CREAT],
         ret,
-        (dfd, arg(&ctx, kern::FILP_OPEN_NAME)),
+        Some((dfd, arg(&ctx, kern::FILP_OPEN_NAME))),
         None,
         oflags,
     );
@@ -617,7 +626,7 @@ pub fn do_unlinkat(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::UNLINK, op::UNLINKAT],
         ret,
-        (dfd, arg(&ctx, kern::UNLINKAT_NAME)),
+        Some((dfd, arg(&ctx, kern::UNLINKAT_NAME))),
         None,
         0,
     );
@@ -631,7 +640,7 @@ pub fn do_rmdir(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::RMDIR, op::UNLINKAT],
         ret,
-        (dfd, arg(&ctx, kern::RMDIR_NAME)),
+        Some((dfd, arg(&ctx, kern::RMDIR_NAME))),
         None,
         0,
     );
@@ -645,7 +654,7 @@ pub fn do_mkdirat(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::MKDIR, op::MKDIRAT],
         ret,
-        (dfd, arg(&ctx, kern::MKDIRAT_NAME)),
+        Some((dfd, arg(&ctx, kern::MKDIRAT_NAME))),
         None,
         0,
     );
@@ -659,7 +668,7 @@ pub fn do_mknodat(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::MKNOD, op::MKNODAT],
         ret,
-        (dfd, arg(&ctx, kern::MKNODAT_NAME)),
+        Some((dfd, arg(&ctx, kern::MKNODAT_NAME))),
         None,
         0,
     );
@@ -680,7 +689,7 @@ pub fn do_renameat2(ctx: FExitContext) -> i32 {
     failed_names(
         &[op::RENAME, op::RENAMEAT, op::RENAMEAT2],
         ret,
-        a,
+        Some(a),
         Some(b),
         0,
     );
@@ -698,7 +707,7 @@ pub fn do_linkat(ctx: FExitContext) -> i32 {
         arg(&ctx, kern::LINKAT_NEWDFD) as i32 as i64,
         arg(&ctx, kern::LINKAT_NEW),
     );
-    failed_names(&[op::LINK, op::LINKAT], ret, a, Some(b), 0);
+    failed_names(&[op::LINK, op::LINKAT], ret, Some(a), Some(b), 0);
     0
 }
 
@@ -711,15 +720,9 @@ pub fn do_symlinkat(ctx: FExitContext) -> i32 {
         arg(&ctx, kern::SYMLINKAT_NEWDFD) as i32 as i64,
         arg(&ctx, kern::SYMLINKAT_TO),
     );
-    // The link name goes to `path2` (as the LSM hook does); `path` stays
-    // empty here: the target text is not resolved.
-    failed_names(
-        &[op::SYMLINK, op::SYMLINKAT],
-        ret,
-        (AT_FDCWD, 0),
-        Some(b),
-        0,
-    );
+    // Only the link's own name is a place; the target text is not a path
+    // to decide on. The link name goes to `path2`, as the LSM hook does.
+    failed_names(&[op::SYMLINK, op::SYMLINKAT], ret, None, Some(b), 0);
     0
 }
 
@@ -748,7 +751,7 @@ pub fn filename_lookup(ctx: FExitContext) -> i32 {
             op::LREMOVEXATTR,
         ],
         ret,
-        (dfd, arg(&ctx, kern::LOOKUP_NAME)),
+        Some((dfd, arg(&ctx, kern::LOOKUP_NAME))),
         None,
         0,
     );
