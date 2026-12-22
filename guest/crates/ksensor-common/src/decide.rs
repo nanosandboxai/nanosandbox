@@ -1,0 +1,281 @@
+//! Pure decisions and transformations the eBPF programs make, kept here so
+//! they are unit-tested on the host (the programs call these same
+//! functions).
+
+use crate::{op, ARGV_LEN, MAX_ARGS};
+
+/// Directories whose writes are recorded (audit rule set v1's watch list).
+/// The relay puts each one's [`watch_key`] into the `WATCHED` map with its
+/// index here as the value; a file hook that finds a watched ancestor builds the
+/// path as `WATCHED_DIRS[index]` + the components below it.
+pub const WATCHED_DIRS: [&str; 6] = [
+    "/tmp",
+    "/dev/shm",
+    "/run",
+    "/etc",
+    "/root",
+    "/usr/local/bin",
+];
+
+/// The kernel's device number (`MKDEV(major, minor)`, `sb->s_dev`) of a
+/// user-space `st_dev` (`new_encode_dev` / glibc `makedev`).
+pub const fn kernel_dev(st_dev: u64) -> u32 {
+    let major = ((st_dev >> 8) & 0xfff) | ((st_dev >> 32) & !0xfff);
+    let minor = (st_dev & 0xff) | ((st_dev >> 12) & !0xff);
+    ((major << 20) | (minor & 0xf_ffff)) as u32
+}
+
+/// Key of the `WATCHED` map: inode number and the kernel device number of
+/// its filesystem (inode numbers alone repeat across filesystems: the root
+/// of every tmpfs and devtmpfs is a small number).
+pub const fn watch_key(kernel_dev: u32, ino: u64) -> [u64; 2] {
+    [ino, kernel_dev as u64]
+}
+
+/// `CLONE_NEW*` flags (and `CLONE_NEWTIME`), the namespace part of
+/// `clone` / `clone3` / `unshare` flags.
+pub const CLONE_NEW_MASK: u64 = 0x0000_0080 // CLONE_NEWTIME
+    | 0x0002_0000 // CLONE_NEWNS
+    | 0x0200_0000 // CLONE_NEWCGROUP
+    | 0x0400_0000 // CLONE_NEWUTS
+    | 0x0800_0000 // CLONE_NEWIPC
+    | 0x1000_0000 // CLONE_NEWUSER
+    | 0x2000_0000 // CLONE_NEWPID
+    | 0x4000_0000; // CLONE_NEWNET
+pub const CLONE_NEWUSER: u64 = 0x1000_0000;
+pub const CLONE_THREAD: u64 = 0x0001_0000;
+
+/// The namespace flags of a `clone` flag word (0: not a namespace clone,
+/// no record).
+pub const fn ns_flags(clone_flags: u64) -> u64 {
+    clone_flags & CLONE_NEW_MASK
+}
+
+/// Whether a signal to `target` (a tgid; `kill`'s pid argument) is
+/// tampering: aimed at init or at the relay (`relay` 0 = no relay known).
+pub const fn kill_is_tamper(target: i64, relay: u32) -> bool {
+    target == 1 || (relay != 0 && target == relay as i64)
+}
+
+/// User-visible result of argv packing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Argv {
+    pub argc: u16,
+    pub len: u16,
+    pub truncated: bool,
+}
+
+/// Turn the raw argument area copied from a new process (`copied` bytes of
+/// `mm->arg_start..arg_end`, which is `full` bytes long) into the packed
+/// form of [`crate::Exec::argv`]: `argc` words, each NUL-terminated,
+/// nothing after the last NUL. A word cut by the buffer end is kept (its
+/// last byte becomes NUL) and counted; more than [`MAX_ARGS`] words are cut
+/// at that many. Either sets `truncated`. Bytes after `len` are zeroed.
+///
+/// Written without data-dependent branches (masks instead), so the eBPF
+/// verifier walks each 4096-step loop once instead of once per outcome.
+pub fn pack_argv(buf: &mut [u8; ARGV_LEN], copied: usize, full: u64) -> Argv {
+    let copied = if copied > ARGV_LEN { ARGV_LEN } else { copied } as u64;
+    let max = MAX_ARGS as u64;
+    let (mut argc, mut end) = (0u64, 0u64);
+    let mut i = 0u64;
+    while i < ARGV_LEN as u64 {
+        let b = buf[(i as usize) & (ARGV_LEN - 1)] as u64;
+        // Sign bits of differences; `black_box` keeps the compiler from
+        // turning them back into compares and branches.
+        let nul = bb(b.wrapping_sub(1)) >> 63; // b == 0
+        let inside = bb(i.wrapping_sub(copied)) >> 63; // i < copied
+        let room = bb(argc.wrapping_sub(max)) >> 63; // argc < MAX_ARGS
+        let hit = nul & inside & room;
+        argc += hit;
+        let m = bb(0u64.wrapping_sub(hit));
+        end = (end & !m) | ((i + 1) & m);
+        i += 1;
+    }
+    // Bytes after the last NUL (a word cut by the buffer, or a missing
+    // final NUL): keep the word, NUL-terminated.
+    let partial = argc < max && end < copied;
+    if partial {
+        buf[((copied - 1) as usize) & (ARGV_LEN - 1)] = 0;
+        argc += 1;
+        end = copied;
+    }
+    let truncated = partial || end < full;
+    let mut j = 0u64;
+    while j < ARGV_LEN as u64 {
+        let keep = bb(0u64.wrapping_sub(bb(j.wrapping_sub(end)) >> 63)); // j < end
+        let k = (j as usize) & (ARGV_LEN - 1);
+        buf[k] &= keep as u8;
+        j += 1;
+    }
+    Argv {
+        argc: argc as u16,
+        len: end as u16,
+        truncated,
+    }
+}
+
+#[inline(always)]
+fn bb(v: u64) -> u64 {
+    core::hint::black_box(v)
+}
+
+/// Credentials a set*id call asks for, as (real, effective, saved, fs) ids.
+/// Used for a failed call that never reached the LSM hook (which supplies
+/// the kernel's own new credentials otherwise). `-1` (`u32::MAX`) means
+/// "unchanged". `args` are the syscall's first three arguments.
+pub fn requested_ids(o: u16, args: [u64; 3], old: [u32; 4]) -> [u32; 4] {
+    let a = |i: usize, keep: u32| -> u32 {
+        let v = args[i] as u32;
+        if v == u32::MAX {
+            keep
+        } else {
+            v
+        }
+    };
+    let [r, e, s, f] = old;
+    match o {
+        op::SETUID | op::SETGID => {
+            let v = a(0, e);
+            [v, v, v, v]
+        }
+        op::SETREUID | op::SETREGID => {
+            let ne = a(1, e);
+            [a(0, r), ne, s, ne]
+        }
+        op::SETRESUID | op::SETRESGID => {
+            let ne = a(1, e);
+            [a(0, r), ne, a(2, s), ne]
+        }
+        op::SETFSUID | op::SETFSGID => [r, e, s, a(0, f)],
+        _ => old,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packed(raw: &[u8], full: u64) -> (Argv, Vec<u8>) {
+        let mut buf = [0xAAu8; ARGV_LEN];
+        let n = raw.len().min(ARGV_LEN);
+        buf[..n].copy_from_slice(&raw[..n]);
+        let a = pack_argv(&mut buf, n, full);
+        (a, buf.to_vec())
+    }
+
+    #[test]
+    fn argv_whole() {
+        let (a, b) = packed(b"ls\0-la\0\0/tmp\0", 13);
+        assert_eq!(
+            a,
+            Argv {
+                argc: 4,
+                len: 13,
+                truncated: false
+            }
+        );
+        assert_eq!(&b[..13], b"ls\0-la\0\0/tmp\0");
+        assert!(b[13..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn argv_cut_by_the_buffer_keeps_the_partial_word() {
+        let mut raw = b"sh\0-c\0".to_vec();
+        raw.extend(std::iter::repeat_n(b'x', ARGV_LEN));
+        let (a, b) = packed(&raw, raw.len() as u64 + 1);
+        assert!(a.truncated);
+        assert_eq!(a.argc, 3);
+        assert_eq!(usize::from(a.len), ARGV_LEN);
+        assert_eq!(b[ARGV_LEN - 1], 0);
+    }
+
+    #[test]
+    fn argv_over_max_args_is_cut_at_max_args() {
+        let raw: Vec<u8> = (0..300).flat_map(|_| *b"a\0").collect();
+        let (a, b) = packed(&raw, raw.len() as u64);
+        assert!(a.truncated);
+        assert_eq!(usize::from(a.argc), MAX_ARGS);
+        assert_eq!(usize::from(a.len), MAX_ARGS * 2);
+        assert!(b[MAX_ARGS * 2..].iter().all(|&x| x == 0));
+    }
+
+    #[test]
+    fn argv_exactly_max_args_is_not_truncated() {
+        let raw: Vec<u8> = (0..MAX_ARGS).flat_map(|_| *b"a\0").collect();
+        let (a, _) = packed(&raw, raw.len() as u64);
+        assert!(!a.truncated);
+        assert_eq!(usize::from(a.argc), MAX_ARGS);
+    }
+
+    #[test]
+    fn argv_empty_and_missing_final_nul() {
+        let (a, _) = packed(b"", 0);
+        assert_eq!(
+            a,
+            Argv {
+                argc: 0,
+                len: 0,
+                truncated: false
+            }
+        );
+        let (a, b) = packed(b"abc", 3);
+        assert_eq!((a.argc, a.len, a.truncated), (1, 3, true));
+        assert_eq!(&b[..3], b"ab\0");
+    }
+
+    #[test]
+    fn requested_ids_follow_the_call() {
+        let old = [1000, 1000, 1000, 1000];
+        let m = u32::MAX as u64;
+        assert_eq!(requested_ids(op::SETUID, [0, 0, 0], old), [0; 4]);
+        assert_eq!(
+            requested_ids(op::SETREUID, [m, 0, 0], old),
+            [1000, 0, 1000, 0]
+        );
+        assert_eq!(
+            requested_ids(op::SETRESGID, [5, m, 7], old),
+            [5, 1000, 7, 1000]
+        );
+        assert_eq!(
+            requested_ids(op::SETFSUID, [0, 0, 0], old),
+            [1000, 1000, 1000, 0]
+        );
+        assert_eq!(requested_ids(op::CAPSET, [0, 0, 0], old), old);
+    }
+
+    #[test]
+    fn watch_key_uses_the_kernel_device_number() {
+        // glibc makedev(8, 1) = 0x801; the kernel's MKDEV(8, 1) = 8 << 20 | 1.
+        assert_eq!(kernel_dev(0x801), (8 << 20) | 1);
+        // A large minor (tmpfs and other anonymous devices use 0:N).
+        // major 0, minor 300
+        let user = (300u64 & 0xff) | (300u64 & !0xff) << 12;
+        assert_eq!(kernel_dev(user), 300);
+        // Major > 255 and minor > 255.
+        let (ma, mi) = (0x123u64, 0x4567u64);
+        let user = (ma & 0xfff) << 8 | (ma & !0xfff) << 32 | (mi & 0xff) | (mi & !0xff) << 12;
+        assert_eq!(kernel_dev(user), (0x123 << 20) | 0x4567);
+        // Same inode number on two filesystems: different keys.
+        assert_ne!(
+            watch_key(kernel_dev(0x801), 2),
+            watch_key(kernel_dev(0x802), 2)
+        );
+        assert_eq!(watch_key(5, 9), [9, 5]);
+    }
+
+    #[test]
+    fn ns_and_kill_decisions() {
+        assert_eq!(ns_flags(0x11 | CLONE_THREAD), 0, "plain fork/thread");
+        assert_eq!(ns_flags(CLONE_NEWUSER | 0x11), CLONE_NEWUSER);
+        assert_eq!(ns_flags(0x80), 0x80, "CLONE_NEWTIME");
+        assert!(kill_is_tamper(1, 0));
+        assert!(kill_is_tamper(77, 77));
+        assert!(!kill_is_tamper(77, 0));
+        assert!(!kill_is_tamper(0, 0), "process group 0 is not init");
+        assert!(
+            !kill_is_tamper(-1, 77),
+            "kill(-1) target is resolved per task"
+        );
+    }
+}

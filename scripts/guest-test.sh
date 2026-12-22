@@ -11,9 +11,16 @@
 #      (static, rust-lld),
 #   3. runs each in an alpine container (on Linux/aarch64 hosts it runs directly).
 #
+# The agent embeds the eBPF kernel sensor (guest/crates/ksensor-ebpf), which
+# its build.rs builds for the BPF target; the script installs what that needs
+# (scripts/ci/install-ksensor-ebpf-toolchain.sh: the pinned nightly with
+# rust-src, and bpf-linker) unless KSENSOR_EBPF_TOOLCHAIN or
+# KSENSOR_EBPF_OBJECT says otherwise.
+#
 # Usage: scripts/guest-test.sh [extra test-binary args, e.g. a test name filter]
 # Needs: rustup target aarch64-unknown-linux-musl; docker on non-Linux hosts.
-# Env:   GUEST_TEST_IMAGE (default alpine:latest), GUEST_TEST_KEEP=1 keeps the mirror.
+# Env:   GUEST_TEST_IMAGE (default alpine:latest), GUEST_TEST_KEEP=1 keeps the mirror,
+#        KSENSOR_EBPF_TOOLCHAIN / KSENSOR_EBPF_OBJECT (see exec-agent/build.rs).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +36,8 @@ mkdir -p "$WORK/crates" "$WORK/guest/crates" "$WORK/runtime/crates"
 rsync -a --exclude target "$ROOT/crates/protocol" "$WORK/crates/"
 rsync -a --exclude target "$ROOT/runtime/crates/runtime-config" "$WORK/runtime/crates/"
 rsync -a --exclude target "$ROOT/guest/crates/exec-agent" "$WORK/guest/crates/"
+rsync -a --exclude target "$ROOT/guest/crates/ksensor-common" "$WORK/guest/crates/"
+rsync -a --exclude target "$ROOT/guest/crates/ksensor-ebpf" "$WORK/guest/crates/"
 [ -f "$ROOT/rust-toolchain.toml" ] && cp "$ROOT/rust-toolchain.toml" "$WORK/"
 
 # Stub workspace root providing the `*.workspace = true` keys the protocol
@@ -53,6 +62,9 @@ cd "$WORK/guest/crates/exec-agent"
 # cross-target std.
 if [ -x "$HOME/.cargo/bin/cargo" ]; then
   export PATH="$HOME/.cargo/bin:$PATH"
+fi
+if [ -z "${KSENSOR_EBPF_TOOLCHAIN:-}" ] && [ -z "${KSENSOR_EBPF_OBJECT:-}" ]; then
+  "$ROOT/scripts/ci/install-ksensor-ebpf-toolchain.sh" >&2
 fi
 export RUSTFLAGS="${RUSTFLAGS:-} -C linker=rust-lld"
 cargo build --release --target "$TARGET" >&2

@@ -1,0 +1,67 @@
+//! Maps shared by every program (design §4.2–4.4). Names are the contract
+//! with the relay (`exec-agent monitor`).
+
+use aya_ebpf::{
+    macros::map,
+    maps::{Array, HashMap, LruHashMap, PerCpuArray, RingBuf},
+};
+use ksensor_common::{FileChange, PATH_LEN};
+
+/// Every record, in order (start 8 MiB; the relay may resize at load).
+#[map]
+pub static EVENTS: RingBuf = RingBuf::with_byte_size(8 << 20, 0);
+
+/// Records dropped because `EVENTS` was full, per CPU (heartbeat `lost`).
+#[map]
+pub static LOST: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
+
+/// The relay's tgid (entry 0; 0 = not set yet). Its own actions are not
+/// recorded and it alone may touch the sensor.
+#[map]
+pub static RELAY_TGID: Array<u32> = Array::with_max_entries(1, 0);
+
+/// Watched directory → index into `ksensor_common::decide::WATCHED_DIRS`.
+/// Key: `ksensor_common::decide::watch_key(kernel dev, inode)` (inode
+/// numbers alone repeat across filesystems).
+#[map]
+pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(64, 0);
+
+/// The sensor's own program, map and link ids → `bpf::sensor_id` bits.
+#[map]
+pub static SENSOR_IDS: HashMap<u32, u8> = HashMap::with_max_entries(1024, 0);
+
+/// One record waiting for its syscall result, per thread. Large enough for
+/// every kind except `Exec` (built directly in the ring buffer).
+#[repr(C)]
+pub struct Pending {
+    pub words: [u64; core::mem::size_of::<FileChange>() / 8],
+}
+const _: () = assert!(core::mem::size_of::<Pending>() == core::mem::size_of::<FileChange>());
+
+/// Thread id → the record its current syscall is building (LRU: a thread
+/// that dies inside a syscall cannot leak an entry for good). One entry per
+/// thread that is inside a recorded syscall at the same moment; 8192 × 584
+/// bytes is about 5 MiB of guest kernel memory (preallocated).
+#[map]
+pub static PENDING: LruHashMap<u32, Pending> = LruHashMap::with_max_entries(8192, 0);
+
+/// Per-CPU scratch: a zeroed `Pending` to start a record from, and the
+/// path builder's buffers.
+#[repr(C)]
+pub struct Scratch {
+    pub zero: Pending,
+    /// Path text is assembled here (twice `PATH_LEN` so every masked write
+    /// stays inside).
+    pub buf: [u8; 2 * PATH_LEN],
+    /// Dentries collected by a walk, leaf first.
+    pub dentries: [u64; crate::path::DEPTH],
+    /// Component count of the current full walk (see `path::ks_full_walk`).
+    pub walk_n: u64,
+    /// Decimal digits of the relay's tgid.
+    pub digits: [u8; 16],
+    /// All zero: copied over an `Exec` ring-buffer reservation.
+    pub zero_exec: [u64; core::mem::size_of::<ksensor_common::Exec>() / 8],
+}
+
+#[map]
+pub static SCRATCH: PerCpuArray<Scratch> = PerCpuArray::with_max_entries(1, 0);

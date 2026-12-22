@@ -1,0 +1,198 @@
+//! The sensor's programs and where the relay attaches them (design §4.2).
+//! The names are the function names in `guest/crates/ksensor-ebpf`.
+//!
+//! The relay loads every program, after writing `KOFF` (see [`crate::kern`])
+//! and the relay's tgid into `RELAY_TGID` (before `lsm/bpf` is attached;
+//! otherwise the tamper rules refuse the relay's own later loads), then
+//! attaches each; any failure fails the start.
+
+use crate::op;
+
+/// How a program attaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attach {
+    /// `lsm/<hook>`.
+    Lsm(&'static str),
+    /// `tp_btf/<tracepoint>`.
+    TpBtf(&'static str),
+    /// `fentry/<kernel function>`.
+    FEntry(&'static str),
+}
+
+/// LSM, tracepoint and fentry programs: (program name, attach point).
+pub const HOOKS: &[(&str, Attach)] = &[
+    ("sched_process_exec", Attach::TpBtf("sched_process_exec")),
+    ("sched_process_exit", Attach::TpBtf("sched_process_exit")),
+    ("sched_process_fork", Attach::TpBtf("sched_process_fork")),
+    ("socket_connect", Attach::Lsm("socket_connect")),
+    ("socket_bind", Attach::Lsm("socket_bind")),
+    ("socket_accept", Attach::Lsm("socket_accept")),
+    ("socket_sendmsg", Attach::Lsm("socket_sendmsg")),
+    ("task_fix_setuid", Attach::Lsm("task_fix_setuid")),
+    ("task_fix_setgid", Attach::Lsm("task_fix_setgid")),
+    ("capset", Attach::Lsm("capset")),
+    ("bpf", Attach::Lsm("bpf")),
+    ("perf_event_open", Attach::Lsm("perf_event_open")),
+    ("ptrace_access_check", Attach::Lsm("ptrace_access_check")),
+    ("sb_mount", Attach::Lsm("sb_mount")),
+    ("move_mount", Attach::Lsm("move_mount")),
+    ("sb_umount", Attach::Lsm("sb_umount")),
+    ("task_kill", Attach::Lsm("task_kill")),
+    ("userns_create", Attach::Lsm("userns_create")),
+    ("task_alloc", Attach::Lsm("task_alloc")),
+    ("ksys_unshare", Attach::FEntry("ksys_unshare")),
+    ("path_unlink", Attach::Lsm("path_unlink")),
+    ("path_rename", Attach::Lsm("path_rename")),
+    ("path_mknod", Attach::Lsm("path_mknod")),
+    ("path_mkdir", Attach::Lsm("path_mkdir")),
+    ("path_rmdir", Attach::Lsm("path_rmdir")),
+    ("path_link", Attach::Lsm("path_link")),
+    ("path_symlink", Attach::Lsm("path_symlink")),
+    ("path_truncate", Attach::Lsm("path_truncate")),
+    ("path_chmod", Attach::Lsm("path_chmod")),
+    ("path_chown", Attach::Lsm("path_chown")),
+    ("inode_setxattr", Attach::Lsm("inode_setxattr")),
+    ("inode_removexattr", Attach::Lsm("inode_removexattr")),
+    ("inode_create", Attach::Lsm("inode_create")),
+    ("file_open", Attach::Lsm("file_open")),
+    ("file_truncate", Attach::Lsm("file_truncate")),
+    ("path_chroot", Attach::Lsm("path_chroot")),
+    ("sb_pivotroot", Attach::Lsm("sb_pivotroot")),
+];
+
+/// Every operation has a `sys_exit_<op::name>` `fexit` program, attached to
+/// the syscall's wrapper: [`crate::sysno::Arch::wrapper_prefix`] +
+/// [`syscall_fn`]. A syscall the guest arch does not have (the legacy
+/// x86_64-only ones on aarch64) has no wrapper and is skipped: nothing can
+/// call it.
+pub fn sys_exit_program(o: u16) -> Option<&'static str> {
+    SYS_EXIT_NAMES
+        .iter()
+        .find(|(x, _)| *x == o)
+        .map(|(_, n)| *n)
+}
+
+/// The kernel function name of a syscall (`SYSCALL_DEFINE<n>(name, ..)`)
+/// where it differs from the syscall's name.
+pub fn syscall_fn(o: u16) -> Option<&'static str> {
+    match o {
+        op::UMOUNT2 => Some("umount"),
+        _ => op::name(o),
+    }
+}
+
+macro_rules! sys_exit_names {
+    ($($op:ident => $name:literal,)*) => {
+        /// (op, `fexit` program name).
+        pub const SYS_EXIT_NAMES: &[(u16, &str)] = &[$((op::$op, $name)),*];
+    };
+}
+
+sys_exit_names! {
+    EXECVE => "sys_exit_execve",
+    EXECVEAT => "sys_exit_execveat",
+    CONNECT => "sys_exit_connect",
+    BIND => "sys_exit_bind",
+    ACCEPT => "sys_exit_accept",
+    ACCEPT4 => "sys_exit_accept4",
+    SENDTO => "sys_exit_sendto",
+    SENDMSG => "sys_exit_sendmsg",
+    SENDMMSG => "sys_exit_sendmmsg",
+    SETUID => "sys_exit_setuid",
+    SETGID => "sys_exit_setgid",
+    SETREUID => "sys_exit_setreuid",
+    SETREGID => "sys_exit_setregid",
+    SETRESUID => "sys_exit_setresuid",
+    SETRESGID => "sys_exit_setresgid",
+    SETFSUID => "sys_exit_setfsuid",
+    SETFSGID => "sys_exit_setfsgid",
+    CAPSET => "sys_exit_capset",
+    UNSHARE => "sys_exit_unshare",
+    SETNS => "sys_exit_setns",
+    CLONE => "sys_exit_clone",
+    CLONE3 => "sys_exit_clone3",
+    PTRACE => "sys_exit_ptrace",
+    PROCESS_VM_WRITEV => "sys_exit_process_vm_writev",
+    KILL => "sys_exit_kill",
+    TGKILL => "sys_exit_tgkill",
+    TKILL => "sys_exit_tkill",
+    MOUNT => "sys_exit_mount",
+    UMOUNT2 => "sys_exit_umount2",
+    MOVE_MOUNT => "sys_exit_move_mount",
+    BPF => "sys_exit_bpf",
+    PERF_EVENT_OPEN => "sys_exit_perf_event_open",
+    IO_URING_SETUP => "sys_exit_io_uring_setup",
+    INIT_MODULE => "sys_exit_init_module",
+    FINIT_MODULE => "sys_exit_finit_module",
+    DELETE_MODULE => "sys_exit_delete_module",
+    MEMFD_CREATE => "sys_exit_memfd_create",
+    CHROOT => "sys_exit_chroot",
+    PIVOT_ROOT => "sys_exit_pivot_root",
+    REBOOT => "sys_exit_reboot",
+    OPEN => "sys_exit_open",
+    OPENAT => "sys_exit_openat",
+    OPENAT2 => "sys_exit_openat2",
+    CREAT => "sys_exit_creat",
+    TRUNCATE => "sys_exit_truncate",
+    FTRUNCATE => "sys_exit_ftruncate",
+    RENAME => "sys_exit_rename",
+    RENAMEAT => "sys_exit_renameat",
+    RENAMEAT2 => "sys_exit_renameat2",
+    UNLINK => "sys_exit_unlink",
+    UNLINKAT => "sys_exit_unlinkat",
+    MKDIR => "sys_exit_mkdir",
+    MKDIRAT => "sys_exit_mkdirat",
+    RMDIR => "sys_exit_rmdir",
+    LINK => "sys_exit_link",
+    LINKAT => "sys_exit_linkat",
+    SYMLINK => "sys_exit_symlink",
+    SYMLINKAT => "sys_exit_symlinkat",
+    CHMOD => "sys_exit_chmod",
+    FCHMOD => "sys_exit_fchmod",
+    FCHMODAT => "sys_exit_fchmodat",
+    CHOWN => "sys_exit_chown",
+    FCHOWN => "sys_exit_fchown",
+    LCHOWN => "sys_exit_lchown",
+    FCHOWNAT => "sys_exit_fchownat",
+    SETXATTR => "sys_exit_setxattr",
+    LSETXATTR => "sys_exit_lsetxattr",
+    FSETXATTR => "sys_exit_fsetxattr",
+    REMOVEXATTR => "sys_exit_removexattr",
+    LREMOVEXATTR => "sys_exit_lremovexattr",
+    FREMOVEXATTR => "sys_exit_fremovexattr",
+    MKNOD => "sys_exit_mknod",
+    MKNODAT => "sys_exit_mknodat",
+    FCHMODAT2 => "sys_exit_fchmodat2",
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_op_has_a_sys_exit_program_named_after_it() {
+        assert_eq!(SYS_EXIT_NAMES.len(), op::NAMES.len());
+        for (o, name) in op::NAMES {
+            let p = sys_exit_program(*o).unwrap();
+            assert_eq!(p, format!("sys_exit_{name}"), "{name}");
+        }
+        assert_eq!(sys_exit_program(0), None);
+    }
+
+    #[test]
+    fn syscall_functions_follow_syscall_define() {
+        assert_eq!(syscall_fn(op::UMOUNT2), Some("umount"));
+        assert_eq!(syscall_fn(op::OPENAT), Some("openat"));
+        assert_eq!(syscall_fn(0), None);
+    }
+
+    #[test]
+    fn hook_names_are_unique_and_the_lsm_ones_name_their_hook() {
+        for (i, (n, a)) in HOOKS.iter().enumerate() {
+            assert!(HOOKS[i + 1..].iter().all(|(m, _)| m != n), "{n}");
+            match a {
+                Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) => assert_eq!(n, h),
+            }
+        }
+    }
+}

@@ -693,6 +693,10 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
 
+      # The agent embeds the eBPF kernel sensor (built by its build.rs).
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       - name: Build exec-agent (aarch64)
         working-directory: guest/crates/exec-agent
         run: |

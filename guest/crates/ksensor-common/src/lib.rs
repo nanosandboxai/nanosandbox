@@ -105,6 +105,12 @@
 
 use core::mem::size_of;
 
+pub mod btf;
+pub mod decide;
+pub mod kern;
+pub mod programs;
+pub mod sysno;
+
 /// Version of this ABI; the relay sends it in its hello (`abi`).
 pub const ABI_VERSION: u16 = 1;
 
@@ -351,6 +357,173 @@ pub fn op_allowed(k: u16, o: u16) -> bool {
         _ => false,
     }
 }
+
+/// The record kind of operation `o` (the one kind [`op_allowed`] accepts it
+/// for), 0 for an unknown op.
+pub const fn kind_of(o: u16) -> u16 {
+    use op::*;
+    match o {
+        EXECVE | EXECVEAT => kind::EXEC,
+        CONNECT | SENDTO | SENDMSG | SENDMMSG => kind::CONNECT,
+        BIND => kind::BIND,
+        ACCEPT | ACCEPT4 => kind::ACCEPT,
+        SETUID..=CAPSET => kind::PRIV,
+        UNSHARE..=CLONE3 => kind::NS,
+        PTRACE..=DELETE_MODULE => kind::TAMPER,
+        MEMFD_CREATE => kind::MEMFD,
+        CHROOT | PIVOT_ROOT => kind::CHROOT,
+        REBOOT => kind::REBOOT,
+        OPEN..=FCHMODAT2 => kind::FILE_CHANGE,
+        _ => 0,
+    }
+}
+
+/// `bpf()` commands and program types (`linux/bpf.h`, stable uapi), and the
+/// tamper rules of design §4.4 for `lsm/bpf`.
+pub mod bpf {
+    /// `enum bpf_cmd`.
+    pub mod cmd {
+        pub const MAP_CREATE: u32 = 0;
+        pub const MAP_LOOKUP_ELEM: u32 = 1;
+        pub const MAP_UPDATE_ELEM: u32 = 2;
+        pub const MAP_DELETE_ELEM: u32 = 3;
+        pub const MAP_GET_NEXT_KEY: u32 = 4;
+        pub const PROG_LOAD: u32 = 5;
+        pub const OBJ_PIN: u32 = 6;
+        pub const OBJ_GET: u32 = 7;
+        pub const PROG_ATTACH: u32 = 8;
+        pub const PROG_DETACH: u32 = 9;
+        pub const PROG_TEST_RUN: u32 = 10;
+        pub const PROG_GET_NEXT_ID: u32 = 11;
+        pub const MAP_GET_NEXT_ID: u32 = 12;
+        pub const PROG_GET_FD_BY_ID: u32 = 13;
+        pub const MAP_GET_FD_BY_ID: u32 = 14;
+        pub const OBJ_GET_INFO_BY_FD: u32 = 15;
+        pub const PROG_QUERY: u32 = 16;
+        pub const RAW_TRACEPOINT_OPEN: u32 = 17;
+        pub const BTF_LOAD: u32 = 18;
+        pub const BTF_GET_FD_BY_ID: u32 = 19;
+        pub const TASK_FD_QUERY: u32 = 20;
+        pub const MAP_LOOKUP_AND_DELETE_ELEM: u32 = 21;
+        pub const MAP_FREEZE: u32 = 22;
+        pub const BTF_GET_NEXT_ID: u32 = 23;
+        pub const MAP_LOOKUP_BATCH: u32 = 24;
+        pub const MAP_LOOKUP_AND_DELETE_BATCH: u32 = 25;
+        pub const MAP_UPDATE_BATCH: u32 = 26;
+        pub const MAP_DELETE_BATCH: u32 = 27;
+        pub const LINK_CREATE: u32 = 28;
+        pub const LINK_UPDATE: u32 = 29;
+        pub const LINK_GET_FD_BY_ID: u32 = 30;
+        pub const LINK_GET_NEXT_ID: u32 = 31;
+        pub const ENABLE_STATS: u32 = 32;
+        pub const ITER_CREATE: u32 = 33;
+        pub const LINK_DETACH: u32 = 34;
+        pub const PROG_BIND_MAP: u32 = 35;
+        pub const TOKEN_CREATE: u32 = 36;
+    }
+
+    /// `enum bpf_prog_type`.
+    pub mod prog {
+        pub const SOCKET_FILTER: u32 = 1;
+        pub const KPROBE: u32 = 2;
+        pub const SCHED_CLS: u32 = 3;
+        pub const SCHED_ACT: u32 = 4;
+        pub const TRACEPOINT: u32 = 5;
+        pub const XDP: u32 = 6;
+        pub const PERF_EVENT: u32 = 7;
+        pub const CGROUP_SKB: u32 = 8;
+        pub const CGROUP_SOCK: u32 = 9;
+        pub const CGROUP_DEVICE: u32 = 15;
+        pub const RAW_TRACEPOINT: u32 = 17;
+        pub const CGROUP_SOCK_ADDR: u32 = 18;
+        pub const CGROUP_SYSCTL: u32 = 23;
+        pub const RAW_TRACEPOINT_WRITABLE: u32 = 24;
+        pub const CGROUP_SOCKOPT: u32 = 25;
+        pub const TRACING: u32 = 26;
+        pub const EXT: u32 = 28;
+        pub const LSM: u32 = 29;
+    }
+
+    /// Bits of the `SENSOR_IDS` map value: which kind of sensor object an id
+    /// names (program, map and link ids are separate number spaces).
+    pub mod sensor_id {
+        pub const PROG: u8 = 1 << 0;
+        pub const MAP: u8 = 1 << 1;
+        pub const LINK: u8 = 1 << 2;
+    }
+
+    /// Program types nobody but the relay may load: everything that could
+    /// observe or override the kernel (and so blind or replace the sensor):
+    /// kprobe, tracepoint, perf-event, raw tracepoint, tracing
+    /// (`fentry`/`fexit`/`tp_btf`/iterators), `EXT` (freplace) and LSM.
+    pub const fn prog_type_denied(prog_type: u32) -> bool {
+        matches!(
+            prog_type,
+            prog::KPROBE
+                | prog::TRACEPOINT
+                | prog::PERF_EVENT
+                | prog::RAW_TRACEPOINT
+                | prog::RAW_TRACEPOINT_WRITABLE
+                | prog::TRACING
+                | prog::EXT
+                | prog::LSM
+        )
+    }
+
+    /// Whether `lsm/bpf` lets a `bpf(cmd, attr)` call through (design §4.4).
+    ///
+    /// - The relay (it loads and runs the sensor) may do anything.
+    /// - Any command aimed at a sensor object is refused: `*_GET_FD_BY_ID` of
+    ///   a sensor program, map or link (the only way another process could
+    ///   get a handle on one; the relay pins nothing and its fds are behind
+    ///   `ptrace_access_check`), and with that every detach, link update and
+    ///   map access. `target_is_sensor` says whether the call names one.
+    /// - `PROG_LOAD` of a [`prog_type_denied`] type is refused.
+    /// - Everything else is allowed, in particular the cgroup-device
+    ///   programs runc loads and attaches for Docker.
+    pub const fn bpf_cmd_allowed(
+        cmd: u32,
+        prog_type: u32,
+        target_is_sensor: bool,
+        caller_is_relay: bool,
+    ) -> bool {
+        if caller_is_relay {
+            return true;
+        }
+        if target_is_sensor {
+            return false;
+        }
+        !(cmd == cmd::PROG_LOAD && prog_type_denied(prog_type))
+    }
+
+    /// The `sensor_id` kind a command's `attr` id names, or 0 when the
+    /// command names no object by id. (`prog_id`, `map_id` and `link_id` all
+    /// sit at offset 0 of `union bpf_attr` for these commands.)
+    pub const fn id_kind_of(cmd: u32) -> u8 {
+        match cmd {
+            cmd::PROG_GET_FD_BY_ID => sensor_id::PROG,
+            cmd::MAP_GET_FD_BY_ID => sensor_id::MAP,
+            cmd::LINK_GET_FD_BY_ID => sensor_id::LINK,
+            _ => 0,
+        }
+    }
+
+    /// `security_perf_event_open` `type` values (`linux/security.h`).
+    pub mod perf {
+        pub const OPEN: u32 = 0;
+        pub const CPU: u32 = 1;
+        pub const KERNEL: u32 = 2;
+        pub const TRACEPOINT: u32 = 3;
+    }
+
+    /// Whether `lsm/perf_event_open` allows a check of `kind` (design §4.4:
+    /// perf events that trace the kernel are refused for everyone but the
+    /// relay; user-space profiling stays possible).
+    pub const fn perf_open_allowed(kind: u32, caller_is_relay: bool) -> bool {
+        caller_is_relay || !matches!(kind, perf::KERNEL | perf::TRACEPOINT)
+    }
+}
+pub use bpf::bpf_cmd_allowed;
 
 /// The header every record starts with.
 #[repr(C)]
@@ -648,6 +821,16 @@ mod tests {
     }
 
     #[test]
+    fn kind_of_is_the_one_kind_op_allowed_accepts() {
+        for (o, name) in op::NAMES {
+            let k = kind_of(*o);
+            assert!(k != 0 && op_allowed(k, *o), "{name}");
+        }
+        assert_eq!(kind_of(0), 0);
+        assert_eq!(kind_of(9999), 0);
+    }
+
+    #[test]
     fn record_sizes_cover_every_kind() {
         for k in 1..=13 {
             assert!(record_size(k).is_some(), "kind {k}");
@@ -655,6 +838,114 @@ mod tests {
         assert_eq!(record_size(0), None);
         assert_eq!(record_size(14), None);
         assert_eq!(record_size(kind::EXEC), Some(MAX_RECORD));
+    }
+
+    #[test]
+    fn cgroup_device_prog_load_allowed() {
+        use bpf::{cmd, prog};
+        // runc / Docker on cgroup v2: device programs, and the other cgroup
+        // and network types, load and attach as before.
+        for t in [
+            prog::CGROUP_DEVICE,
+            prog::CGROUP_SKB,
+            prog::CGROUP_SOCK,
+            prog::CGROUP_SOCK_ADDR,
+            prog::CGROUP_SYSCTL,
+            prog::CGROUP_SOCKOPT,
+            prog::SOCKET_FILTER,
+            prog::SCHED_CLS,
+            prog::XDP,
+        ] {
+            assert!(bpf_cmd_allowed(cmd::PROG_LOAD, t, false, false), "type {t}");
+        }
+        for c in [
+            cmd::PROG_ATTACH,
+            cmd::PROG_DETACH,
+            cmd::LINK_CREATE,
+            cmd::PROG_QUERY,
+        ] {
+            assert!(bpf_cmd_allowed(c, 0, false, false), "cmd {c}");
+        }
+    }
+
+    #[test]
+    fn tracing_lsm_ext_perf_prog_load_denied() {
+        use bpf::{cmd, prog};
+        for t in [
+            prog::KPROBE,
+            prog::TRACEPOINT,
+            prog::PERF_EVENT,
+            prog::RAW_TRACEPOINT,
+            prog::RAW_TRACEPOINT_WRITABLE,
+            prog::TRACING,
+            prog::EXT,
+            prog::LSM,
+        ] {
+            assert!(
+                !bpf_cmd_allowed(cmd::PROG_LOAD, t, false, false),
+                "type {t}"
+            );
+        }
+        // The program type only matters for loads.
+        assert!(bpf_cmd_allowed(cmd::MAP_CREATE, prog::LSM, false, false));
+    }
+
+    #[test]
+    fn detach_or_get_fd_of_sensor_object_denied() {
+        use bpf::cmd;
+        for c in [
+            cmd::PROG_GET_FD_BY_ID,
+            cmd::MAP_GET_FD_BY_ID,
+            cmd::LINK_GET_FD_BY_ID,
+            cmd::LINK_DETACH,
+            cmd::LINK_UPDATE,
+            cmd::PROG_DETACH,
+            cmd::MAP_LOOKUP_ELEM,
+            cmd::MAP_UPDATE_ELEM,
+            cmd::MAP_DELETE_ELEM,
+            cmd::MAP_GET_NEXT_KEY,
+            cmd::MAP_FREEZE,
+            cmd::MAP_LOOKUP_BATCH,
+            cmd::MAP_UPDATE_BATCH,
+            cmd::MAP_DELETE_BATCH,
+            cmd::MAP_LOOKUP_AND_DELETE_ELEM,
+            cmd::OBJ_GET_INFO_BY_FD,
+        ] {
+            assert!(!bpf_cmd_allowed(c, 0, true, false), "cmd {c}");
+        }
+        // The same commands on someone else's objects are fine.
+        assert!(bpf_cmd_allowed(cmd::PROG_GET_FD_BY_ID, 0, false, false));
+        assert!(bpf_cmd_allowed(cmd::LINK_DETACH, 0, false, false));
+    }
+
+    #[test]
+    fn relay_may_do_anything() {
+        use bpf::prog;
+        for c in 0..=40 {
+            for t in [prog::LSM, prog::TRACING, prog::EXT, prog::CGROUP_DEVICE] {
+                assert!(bpf_cmd_allowed(c, t, true, true), "cmd {c} type {t}");
+                assert!(bpf_cmd_allowed(c, t, false, true), "cmd {c} type {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn unrelated_map_ops_allowed() {
+        use bpf::cmd;
+        for c in [
+            cmd::MAP_CREATE,
+            cmd::MAP_LOOKUP_ELEM,
+            cmd::MAP_UPDATE_ELEM,
+            cmd::MAP_DELETE_ELEM,
+            cmd::MAP_GET_NEXT_KEY,
+            cmd::MAP_GET_NEXT_ID,
+            cmd::PROG_GET_NEXT_ID,
+            cmd::BTF_LOAD,
+            cmd::OBJ_GET_INFO_BY_FD,
+            cmd::ENABLE_STATS,
+        ] {
+            assert!(bpf_cmd_allowed(c, 0, false, false), "cmd {c}");
+        }
     }
 
     #[test]

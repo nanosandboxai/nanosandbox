@@ -53,7 +53,8 @@ and "known limitation" never count as done.
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
-| `guest/crates/ksensor-common` | Kernel-sensor binary record ABI (`#![no_std]`, no deps; shared by the eBPF programs, the relay and `crates/monitor`; own workspace, test from its directory) |
+| `guest/crates/ksensor-common` | Kernel-sensor binary record ABI (`#![no_std]`, no deps; shared by the eBPF programs, the relay and `crates/monitor`; own workspace, test from its directory), plus the sensor's pure decisions (tamper rules, argv packing), syscall tables, program/attach list and the BTF relocation resolver |
+| `guest/crates/ksensor-ebpf` | eBPF kernel-sensor programs (`aya-ebpf`, target `bpfel-unknown-none`, nightly; own workspace). Built and embedded by `guest/crates/exec-agent/build.rs` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Shell-based CLI/config integration tests |
@@ -106,8 +107,24 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
 # Kernel-sensor record ABI (own workspace, no_std)
 (cd guest/crates/ksensor-common && cargo test)
 
+# eBPF kernel sensor (guest/crates/ksensor-ebpf, own workspace): needs the
+# nightly pinned in its rust-toolchain.toml with rust-src, and bpf-linker
+# (same LLVM major as that nightly). Install both with:
+scripts/ci/install-ksensor-ebpf-toolchain.sh
+# exec-agent's build.rs builds it for every Linux target (the macOS host gets
+# an empty object); KSENSOR_EBPF_TOOLCHAIN=<name> picks another toolchain,
+# KSENSOR_EBPF_OBJECT=<file> uses a prebuilt object. By hand
+# (bpf_target_arch = the guest arch):
+(cd guest/crates/ksensor-ebpf && \
+  RUSTFLAGS='--cfg bpf_target_arch="aarch64" -C debuginfo=2 -C link-arg=--btf' \
+  cargo +nightly-2026-12-21 build --release --target bpfel-unknown-none -Z build-std=core)
+# Resolve the sensor's relocation table against a real kernel's BTF (a copy
+# of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
+(cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)
+
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
-# so run from its own directory). Needs both musl targets via rustup.
+# so run from its own directory). Needs both musl targets via rustup, and the
+# eBPF toolchain above (build.rs builds the sensor for Linux targets).
 (cd guest/crates/exec-agent && cargo test --lib --bins)
 (cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
   cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
@@ -130,7 +147,8 @@ cargo build -p nanosb-conformance
 scripts/tui-smoke.sh
 
 # In-guest exec-agent tests (aarch64 musl build; runs in an alpine container on
-# macOS). Needs: rustup target add aarch64-unknown-linux-musl
+# macOS). Needs: rustup target add aarch64-unknown-linux-musl; installs the
+# eBPF toolchain unless KSENSOR_EBPF_TOOLCHAIN / KSENSOR_EBPF_OBJECT is set
 scripts/guest-test.sh
 
 # Terminal latency / throughput harness (VM-free; numbers go to docs/reports/)

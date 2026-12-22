@@ -131,6 +131,38 @@ Windows) and is tested on each.
 - `exe` and `cwd` at `sched_process_exec` are built by a bounded manual dentry
   walk (`bpf_d_path` is not allowed in that hook), with a `truncated` flag.
 
+Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
+`guest/crates/ksensor-common`):
+
+- **Build.** Nightly (pinned in `guest/crates/ksensor-ebpf/rust-toolchain.toml`)
+  with `rust-src` (`-Z build-std=core`) and `bpf-linker` 0.13.0 (same LLVM
+  major as that nightly), installed by
+  `scripts/ci/install-ksensor-ebpf-toolchain.sh`. `guest/crates/exec-agent/build.rs`
+  builds the object for each Linux target with `--cfg bpf_target_arch` set to
+  the guest arch (the syscall table and `pt_regs` layout differ) and embeds it
+  (`exec_agent::ksensor_object::object()`); other targets get an empty object.
+- **CO-RE.** Rust eBPF has no `__builtin_preserve_access_index`, so the object
+  carries its own relocation table instead: every kernel struct field it reads
+  and every LSM hook argument position is an entry of
+  `ksensor_common::kern::SPECS`, resolved by the relay against the running
+  kernel's BTF (`ksensor_common::btf::resolve`) and written into the read-only
+  global `KOFF` before load (`EbpfLoader::set_global`). The verifier sees the
+  values as constants. An entry the kernel lacks fails the load (no guessed
+  offsets).
+- **Results.** Every recorded syscall has a `sys_exit_<name>` `fexit` on its
+  wrapper (`__x64_sys_*` / `__arm64_sys_*`; `umount2` is `umount`). An LSM hook
+  (or `fentry`) that runs inside a recorded syscall starts the thread's pending
+  record (op from the syscall number in the saved registers); the `fexit` adds
+  the result and sends it, or builds the record from the saved registers when
+  the call failed before any hook ran. One record per call, failures included.
+  `setns`, `memfd_create`, `reboot` and `io_uring_setup` have no LSM hook and
+  are recorded by their `fexit` alone (attempt and result). `lsm/file_truncate`
+  joins the table for `ftruncate` and `open(O_TRUNC)`.
+- **Watched directories** are keyed by (kernel device number, inode)
+  (`ksensor_common::decide::watch_key`): inode numbers alone repeat across
+  filesystems (every tmpfs/devtmpfs root is a small number).
+- **Program list and attach points:** `ksensor_common::programs`.
+
 ### 4.3 Transport and loss accounting
 
 - Programs write fixed-layout records to one `BPF_MAP_TYPE_RINGBUF`
@@ -158,7 +190,8 @@ Windows) and is tested on each.
 ### 4.4 Tamper protection (replaces audit's lock)
 
 LSM programs deny, for every process except the relay (tgid in a map set
-once at load; the map itself is write-protected by the same rules):
+once at load, before `lsm/bpf` is attached; the map itself is
+write-protected by the same rules):
 
 - `bpf()`: program detach / link detach / link update on the sensor's links;
   `BPF_PROG_GET_FD_BY_ID`, `BPF_LINK_GET_FD_BY_ID`, `BPF_MAP_GET_FD_BY_ID` for
@@ -192,7 +225,8 @@ If the relay still dies, the links close and the host records
 
 Turned on (with their Kconfig dependencies, which the `--built` check
 verifies survived `olddefconfig`): `SECURITY` (off on aarch64 today),
-`BPF_LSM`, `bpf` added to `CONFIG_LSM`, `BPF_JIT`, `BPF_JIT_ALWAYS_ON`,
+`BPF_LSM`, `bpf` added to `CONFIG_LSM`, `SECURITY_PATH` (the `path_*`
+hooks) and `SECURITY_NETWORK` (the `socket_*` hooks), `BPF_JIT`, `BPF_JIT_ALWAYS_ON`,
 `PERF_EVENTS`, `UPROBES` + `UPROBE_EVENTS` (because `BPF_EVENTS` needs kprobe
 or uprobe events and `KPROBES` stays off), `BPF_EVENTS`, `TRACEPOINTS`,
 `FTRACE`, `FUNCTION_TRACER`, `DYNAMIC_FTRACE` with direct calls

@@ -39,6 +39,9 @@ exclude = [
     # Kernel-sensor record ABI (`#![no_std]`, also built for bpfel by the
     # eBPF crate); tested from its own directory. `crates/monitor` uses it.
     "guest/crates/ksensor-common",
+    # eBPF kernel-sensor programs (bpfel-unknown-none, nightly); built by
+    # exec-agent's build.rs.
+    "guest/crates/ksensor-ebpf",
     # cargo-fuzz targets (nightly, libFuzzer); their own workspace.
     "fuzz",
 ]

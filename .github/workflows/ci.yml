@@ -238,6 +238,11 @@ jobs:
       - name: Coverage (runtime firmware)
         run: cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
 
+      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
+      # rust-src + bpf-linker) for Linux targets.
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       # The exec-agent is excluded from the workspace (see root Cargo.toml), so
       # cargo resolves it standalone here; its pure modules live in the lib target.
       - name: Coverage (guest exec-agent pure modules)
@@ -274,8 +279,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             guest/crates/exec-agent/target
-          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
+          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock', 'guest/crates/ksensor-ebpf/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-exec-agent-
+
+      # exec-agent's build.rs builds the eBPF kernel sensor (nightly +
+      # rust-src + bpf-linker) for Linux targets.
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
 
       - name: Unit tests (lib + bin)
         working-directory: guest/crates/exec-agent

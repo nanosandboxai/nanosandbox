@@ -24,6 +24,9 @@ on:
       - "runtime/scripts/ci/check-activity-ebpf-config.py"
       - "runtime/scripts/ci/test_activity_ebpf.py"
       - "runtime/scripts/ci/write-netfilter-marker.sh"
+      - "guest/crates/ksensor-common/**"
+      - "guest/crates/ksensor-ebpf/**"
+      - "scripts/ci/install-ksensor-ebpf-toolchain.sh"
   workflow_dispatch:
 
 env:
@@ -155,6 +158,10 @@ jobs:
 
       # Disk-mode boots copy the guest exec agent into every VM, so it must be
       # staged even for runs that do not use `--exec`.
+      # The agent embeds the eBPF kernel sensor (built by its build.rs).
+      - name: Install the eBPF sensor toolchain
+        run: bash scripts/ci/install-ksensor-ebpf-toolchain.sh
+
       - name: Build guest exec agent (x86_64 musl)
         run: |
           cd guest/crates/exec-agent
