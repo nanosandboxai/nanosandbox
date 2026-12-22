@@ -139,17 +139,13 @@ impl Dir {
         copy(from, &Dir::open(dir)?, name, max)
     }
 
-    /// Copy the regular file `name`, at most `max` bytes, to the new file
-    /// `as_name` in `to`. No space is used where the file system can share it.
-    pub fn copy_to(
-        &self,
-        name: impl AsRef<OsStr>,
-        to: &Dir,
-        as_name: impl AsRef<OsStr>,
-        max: u64,
-    ) -> io::Result<()> {
-        one(as_name.as_ref())?;
-        copy(self.file(name)?, to, as_name.as_ref(), max)
+    /// Copy the open file `from`, from its start, at most `max` bytes, to
+    /// the new file `name` in here. No space is used where the file system
+    /// can share it.
+    pub fn copy_from(&self, mut from: File, name: impl AsRef<OsStr>, max: u64) -> io::Result<()> {
+        one(name.as_ref())?;
+        io::Seek::seek(&mut from, io::SeekFrom::Start(0))?;
+        copy(from, self, name.as_ref(), max)
     }
 
     /// Have the host's file `from` also as `name`, which must not exist, without
@@ -626,6 +622,12 @@ mod tests {
         b.copy_out("f", &copy, 3).unwrap();
         assert!(b.copy_out("f", &copy, 3).is_err(), "it exists");
         assert_eq!(std::fs::read(t.path().join("copy")).unwrap(), b"new");
+        // From an open file, whatever was read of it, into a new name only.
+        let mut open = b.file("f").unwrap();
+        io::Read::read_exact(&mut open, &mut [0u8; 2]).unwrap();
+        root.copy_from(open, "copy2", 3).unwrap();
+        assert_eq!(std::fs::read(t.path().join("copy2")).unwrap(), b"new");
+        assert!(root.copy_from(b.file("f").unwrap(), "copy2", 3).is_err());
         // A file with two names becomes two files.
         std::fs::hard_link(t.path().join("a/b/f"), t.path().join("other")).unwrap();
         assert!(b.make_own("f").unwrap() && !b.make_own("f").unwrap());

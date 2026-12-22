@@ -213,7 +213,8 @@ pub fn keep(folder: &Path, scan: &Scan, to: &Path) -> BTreeSet<String> {
                 into = make_private_dir(&at).and_then(|()| Dir::open(&at)).ok();
             }
             let Some(into) = &into else { break };
-            if from.copy_to(name, into, name, KEEP_FILE).is_err() {
+            // From the file that was checked, not a second open of its name.
+            if into.copy_from(f, name, KEEP_FILE).is_err() {
                 continue;
             }
             let copied = into.file(name).ok();
