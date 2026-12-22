@@ -944,6 +944,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
+    // A restart that failed is no clean end, whatever the VM says.
+    let exit_code = match (restart_failed, exit_code) {
+        (true, 0) => 1,
+        (_, code) => code,
+    };
     if vm_exited_on_its_own && exit_code > 128 && exit_code != 255 {
         warn!(
             "VM for sandbox '{}' died from signal {}",

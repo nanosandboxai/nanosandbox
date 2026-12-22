@@ -1889,6 +1889,8 @@ fn conclude(
             )
         }
         (Err(why), _) => {
+            // It says so where it is.
+            panel.exited = Some(format!("{why}: it did not stop"));
             let clone = clone
                 .map(|c| format!(" ({})", c.display()))
                 .unwrap_or_default();

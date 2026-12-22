@@ -1530,7 +1530,9 @@ async fn a_kill_keeps_the_clone_while_the_sandbox_still_runs() {
     assert!(
         said.contains("still stopping") && said.contains("were kept"),
         "{said}"
-    );
+    ); // The panel says so too.
+    let exited = app.panels[0].exited.clone().unwrap_or_default();
+    assert!(exited.contains("did not stop"), "{exited}");
 }
 
 /// `/kill` on a panel whose clone the agent moved off its branch: the

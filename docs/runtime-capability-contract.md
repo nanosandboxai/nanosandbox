@@ -212,7 +212,9 @@ third timestamp and the final states kept the supervisor's first one). A
 client can so tell the runs apart and match a run's end to it (the desktop
 app's restart wait and its requested-stop record). Cloud / shim impact: none;
 `started_at` is an internal `state.json` field they do not read, and its
-format is unchanged.
+format is unchanged. A restart in place that fails ends its supervisor at once:
+`state.json` keeps the `error` with its reason, `control.sock` goes with the
+supervisor, and its exit code is not 0 (1 when the VM gave none).
 
 **The guest agent must answer.** The guest wait ends `Ready` only when the
 exec agent answers the exec channel's handshake on `exec.sock`
