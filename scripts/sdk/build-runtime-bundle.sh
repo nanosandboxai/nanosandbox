@@ -93,6 +93,10 @@ done
 [ -x "$gvproxy" ] || { echo "build-runtime-bundle: missing gvproxy $gvproxy" >&2; exit 1; }
 [ "${#libkrunfw[@]}" -gt 0 ] || { echo "build-runtime-bundle: no libkrunfw under $src_home/libs/" >&2; exit 1; }
 [ -x "$exec_agent" ] || { echo "build-runtime-bundle: missing exec-agent $exec_agent" >&2; exit 1; }
+# A test build of the relay (NANOSB_RELAY_TEST, relay-failure-e2e.sh) must never ship.
+if grep -aq 'relay test hook' "$exec_agent"; then
+  echo "build-runtime-bundle: $exec_agent was built with NANOSB_RELAY_TEST" >&2; exit 1
+fi
 [ -f "$entitlements" ] || { echo "build-runtime-bundle: missing $entitlements" >&2; exit 1; }
 
 echo "==> building nanosandbox-runtime-$os-$arch (v${version}) from:"

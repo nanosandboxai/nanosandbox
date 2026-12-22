@@ -124,6 +124,10 @@ scripts/ci/install-ksensor-ebpf-toolchain.sh
 # Run the relay in a guest without a running sensor (proc layer off), frames
 # to a file (hello v2 first) instead of the host; 3>file receives the ready byte:
 #   exec-agent monitor --to-file /agent/frames.bin 3 3>/tmp/ready
+# Build-time only: NANOSB_RELAY_TEST=error|exit|hang|noheartbeat|nohello makes
+# the relay fail on cue (runtime/scripts/ci/monitoring/relay-failure-e2e.sh).
+# Such a build prints "relay test hook"; release.yml and
+# scripts/sdk/build-runtime-bundle.sh refuse it. Never export it for a release.
 
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
 # so run from its own directory). Needs both musl targets via rustup, and the

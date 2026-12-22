@@ -147,6 +147,11 @@ fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or(wire::PORT);
     let ready: Option<RawFd> = args.get(1).and_then(|f| f.parse().ok());
 
+    if let Some(mode) = TEST_FAILURE {
+        // Also the marker release builds are checked for (release.yml,
+        // build-runtime-bundle.sh): this text is only in hook builds.
+        eprintln!("exec-agent monitor: relay test hook '{mode}' compiled in (NANOSB_RELAY_TEST)");
+    }
     if TEST_FAILURE == Some("nohello") {
         std::thread::sleep(Duration::from_secs(120));
     }

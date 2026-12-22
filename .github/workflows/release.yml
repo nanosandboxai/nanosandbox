@@ -714,6 +714,11 @@ jobs:
           cp guest/crates/exec-agent/target/aarch64-unknown-linux-musl/release/exec-agent exec-agent-aarch64
           cp guest/crates/exec-agent/target/x86_64-unknown-linux-musl/release/exec-agent exec-agent-x86_64
           file exec-agent-aarch64 exec-agent-x86_64
+          # A build made with NANOSB_RELAY_TEST (relay-failure-e2e.sh) fails
+          # the kernel sensor on cue: never ship one.
+          if grep -aq 'relay test hook' exec-agent-aarch64 exec-agent-x86_64; then
+            echo "exec-agent built with NANOSB_RELAY_TEST" >&2; exit 1
+          fi
 
       - name: Upload exec-agent artifacts
         uses: actions/upload-artifact@v7
