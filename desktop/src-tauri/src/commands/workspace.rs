@@ -52,7 +52,7 @@ impl PaneProject {
         let bases = match &mount.layout {
             sandbox::ProjectLayout::MultiRepo { repos, .. } => repos
                 .iter()
-                .zip(mount.clone_targets())
+                .zip(crate::repos::clone_targets(&mount))
                 .filter_map(|(r, t)| {
                     Some((
                         crate::repos::key_of(&r.relative_path),

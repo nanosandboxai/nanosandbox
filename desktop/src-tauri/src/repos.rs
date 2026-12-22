@@ -238,13 +238,44 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
     out
 }
 
+/// The clones of `mount` with their branch. Until its first sync a mount
+/// keeps the branch as deferred, not created: each clone is on that name.
+pub(crate) fn clone_targets(mount: &sandbox::ProjectMount) -> Vec<sandbox::project::CloneTarget> {
+    let made = mount.clone_targets();
+    let (Some(base), Some((source, branch)), true) = (
+        &mount.worktree_base,
+        &mount.deferred_branch,
+        made.is_empty(),
+    ) else {
+        return made;
+    };
+    let target = |label: String, source: &Path, clone: PathBuf| sandbox::project::CloneTarget {
+        label,
+        source: source.to_path_buf(),
+        clone,
+        branch: branch.clone(),
+    };
+    match &mount.layout {
+        ProjectLayout::MultiRepo { repos, .. } => repos
+            .iter()
+            .map(|r| {
+                let label = r.relative_path.display().to_string();
+                target(label, &r.absolute_path, base.join(&r.relative_path))
+            })
+            .collect(),
+        // A copied folder: the clone is its own source, with no repository.
+        _ if source == base => Vec::new(),
+        _ => vec![target(name_of(source), source, base.clone())],
+    }
+}
+
 fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group> {
     let mount = &project.mount;
     let several = match &mount.layout {
         ProjectLayout::MultiRepo { repos, .. } => Some(repos),
         _ => None,
     };
-    let targets = mount.clone_targets();
+    let targets = clone_targets(mount);
     let mut out = Vec::new();
     let mut keys = Vec::new();
     for (n, t) in targets.into_iter().enumerate() {

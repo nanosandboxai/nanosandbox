@@ -82,6 +82,41 @@ fn rows(c: &RepoChanges) -> Vec<(&str, &str)> {
     c.files.iter().map(|f| (&*f.status, &*f.path)).collect()
 }
 
+/// A create leaves the branch deferred until the first sync: the groups are
+/// there from the start.
+#[test]
+fn the_groups_are_there_before_the_first_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let all = tmp.path().join("all");
+    repository(&all.join("api"));
+    repository(&all.join("web"));
+    let mut mount = sandbox::ProjectMount::detect(&all).unwrap();
+    let clone = mount
+        .setup_in(
+            &tmp.path().join("clones"),
+            "x",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    let branch = mount.created_branches[0].1.clone();
+    mount.created_branches.clear();
+    mount.deferred_branch = Some((all.join("api"), branch));
+    let ws = Workspace::default();
+    let pane = NewPane {
+        sandbox: "sb".into(),
+        project: Some(all.display().to_string()),
+        ..NewPane::default()
+    };
+    let id = ws.add_creating(pane, "Starting");
+    ws.set_project(id, Some(mount)).ok().unwrap();
+    write(&clone, "api/new.rs", "x\n");
+    write(&clone, "web/a.txt", "y\n");
+    let desktop = tmp.path().join("desktop");
+    let all = changes(&groups(&ws, &desktop, id).unwrap(), &|_, _| None);
+    let names: Vec<_> = all.iter().map(|g| (&*g.repo, g.files.len())).collect();
+    assert_eq!(names, [("api", 1), ("web", 1)]);
+}
+
 #[test]
 fn a_project_that_is_one_repository_is_one_group() {
     let c = Case::new(repository);
