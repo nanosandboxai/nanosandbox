@@ -1654,6 +1654,7 @@ mod tests {
             v: 1,
             arch: "x86_64".into(),
             pid: Some(50),
+            abi: None,
         })
         .unwrap();
         relay.write_all(&wire::encode(Kind::Hello, &hello)).unwrap();

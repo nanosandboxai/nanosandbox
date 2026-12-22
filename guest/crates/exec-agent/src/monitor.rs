@@ -227,6 +227,7 @@ fn run(port: u32, ready: Option<RawFd>) -> Result<(), String> {
         v: 1,
         arch: arch.name().into(),
         pid: Some(std::process::id()),
+        abi: None,
     })
     .unwrap_or_default();
     host.write_all(&wire::encode(Kind::Hello, &hello))
