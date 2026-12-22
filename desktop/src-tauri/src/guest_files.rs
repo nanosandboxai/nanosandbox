@@ -126,6 +126,71 @@ fn names(hex: &str) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
+/// The most of a guest's answer that is read.
+pub const MAX_ANSWER: usize = 8 << 20;
+
+/// What `ask` prints, at most `max` bytes, within `deadline`: `ask` gets a
+/// sink for its output and runs on a thread of its own, which is left to end
+/// by itself (the guest's own time limit) when the deadline passes.
+pub fn capped<A>(ask: A, max: usize, deadline: Duration) -> Result<String, String>
+where
+    A: FnOnce(&mut dyn FnMut(&str)) -> Result<(), String> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("guest-answer".into())
+        .spawn(move || {
+            let mut out = String::new();
+            let mut over = false;
+            let done = ask(&mut |data: &str| {
+                if out.len() + data.len() > max {
+                    over = true;
+                } else if !over {
+                    out.push_str(data);
+                }
+            });
+            let _ = tx.send(match (done, over) {
+                (_, true) => Err(format!(
+                    "The sandbox's answer is larger than {} MB.",
+                    max >> 20
+                )),
+                (Err(e), _) => Err(e),
+                (Ok(()), false) => Ok(out),
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(deadline)
+        .map_err(|_| "The sandbox didn't answer in time.".to_string())?
+}
+
+/// Run `script` in `sandbox` as its workload user; its stdout, [`capped`].
+fn run(
+    client: &SandboxClient,
+    sandbox: &str,
+    script: String,
+    deadline: Duration,
+) -> Result<String, String> {
+    let mut req = ExecRequest::new(script);
+    req.name = Some(sandbox.to_string());
+    req.shell = true;
+    req.workload_user = true;
+    req.timeout_secs = Some(deadline.as_secs() + 1);
+    let sb = client.sandbox(sandbox.to_string());
+    capped(
+        move |sink| {
+            sb.exec_stream(req, |ev| {
+                if let nanosb_protocol::GuestEvent::Stdout { data } = ev {
+                    sink(&data);
+                }
+            })
+            .map(drop)
+            .map_err(|e| e.to_string())
+        },
+        MAX_ANSWER,
+        deadline,
+    )
+}
+
 /// The guest's answer to [`script`].
 pub fn parse(out: &str) -> Result<Listing, String> {
     if out.trim_start().starts_with("NOHOME") {
@@ -265,21 +330,14 @@ fn minutes_since_created(sandbox: &str) -> u64 {
 
 /// Ask the running `sandbox` for its files.
 pub fn list(client: &SandboxClient, sandbox: &str) -> Result<Listing, ApiError> {
-    let mut req = ExecRequest::new(script(minutes_since_created(sandbox)));
-    req.name = Some(sandbox.to_string());
-    req.shell = true;
-    req.workload_user = true;
-    req.timeout_secs = Some(WALK_SECS + 10);
-    let res = client
-        .sandbox(sandbox.to_string())
-        .exec_with(req)
-        .map_err(|e| {
-            ApiError::new(
-                ApiErrorCode::Conflict,
-                format!("The sandbox didn't list its files: {e}"),
-            )
-        })?;
-    let listing = parse(&res.stdout).map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
+    let script = script(minutes_since_created(sandbox));
+    let out = run(client, sandbox, script, Duration::from_secs(WALK_SECS + 10)).map_err(|e| {
+        ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("The sandbox didn't list its files: {e}"),
+        )
+    })?;
+    let listing = parse(&out).map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
     LAST.lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(sandbox.to_string(), listing.clone());
@@ -353,15 +411,10 @@ pub fn left_out(client: &SandboxClient, sandbox: &str, group: &str) -> Vec<Strin
         r#"cd "$HOME" 2>/dev/null || exit 0
 find {quoted} -xdev \( ! -path {quoted} \( -name '.*'{skip} \) \) -prune -print0 2>/dev/null | head -c 65536 | od -An -v -tx1 | tr -d ' \n'"#
     );
-    let mut req = ExecRequest::new(script);
-    req.name = Some(sandbox.to_string());
-    req.shell = true;
-    req.workload_user = true;
-    req.timeout_secs = Some(WALK_SECS);
-    let Ok(res) = client.sandbox(sandbox.to_string()).exec_with(req) else {
+    let Ok(answer) = run(client, sandbox, script, Duration::from_secs(WALK_SECS)) else {
         return Vec::new();
     };
-    let mut out: Vec<String> = names(&res.stdout)
+    let mut out: Vec<String> = names(&answer)
         .unwrap_or_default()
         .iter()
         .filter_map(|raw| std::str::from_utf8(raw).ok())

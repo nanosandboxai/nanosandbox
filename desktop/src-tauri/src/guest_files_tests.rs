@@ -155,3 +155,45 @@ fn the_script_lists_what_changed_with_a_real_shell() {
     assert_eq!(l.files[0].size, Some(2 << 20));
     assert!(l.files[0].mtime.unwrap() > 1_700_000_000);
 }
+
+#[test]
+fn a_guest_that_never_answers_is_given_up_in_time() {
+    let t = std::time::Instant::now();
+    let e = capped(
+        |_| {
+            std::thread::sleep(Duration::from_secs(30));
+            Ok(())
+        },
+        MAX_ANSWER,
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(e.contains("in time"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn an_answer_past_its_limit_is_refused() {
+    let e = capped(
+        |sink| {
+            for _ in 0..10 {
+                sink(&"x".repeat(1 << 20));
+            }
+            Ok(())
+        },
+        8 << 20,
+        Duration::from_secs(5),
+    )
+    .unwrap_err();
+    assert!(e.contains("larger than 8 MB"), "{e}");
+    let ok = capped(
+        |sink| {
+            sink("a");
+            sink("b");
+            Ok(())
+        },
+        8,
+        Duration::from_secs(5),
+    );
+    assert_eq!(ok.unwrap(), "ab");
+}
