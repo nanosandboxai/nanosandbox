@@ -206,26 +206,55 @@ tab):
   *Skills in a sandbox* under Skills).
 - **MCP servers** — the MCP servers this sandbox uses (see *MCP servers in
   a sandbox*).
-- **Branch row** — for a sandbox on a Git repo, the first line under
-  *Changed files* shows its branch, the branch it started from and the
-  lines added and removed by everything on the branch (commits and
-  uncommitted work). Click it to see the whole change list (*Changes*):
-  each file with its diff, *Open in editor*, *Copy path* and *Show in
+- **Changed files** — what the agent changed, as one group for each Git
+  repository of the project (a project that is one repository has one
+  group; files outside the repositories come last, under *Other files*).
+  Each group's row shows its name and the lines added (green) and removed
+  (red) by everything on its branch, commits and uncommitted work
+  together; the chevron folds its files. Click the row for the whole change
+  list (*Changes*): each file, *Open in editor*, *Copy path* and *Show in
   Finder*, and **Earlier work**, the branches kept from this project's
-  killed sandboxes. **Create PR** pushes the branch to the project's
-  GitHub `origin` and opens a pull request with the GitHub CLI (`gh`);
-  without `gh` it pushes and opens GitHub's new pull request page.
-- **Changed files** — what the agent changed in its project clone, with the
-  lines added and removed. Click a file to see the first 40 lines of its diff
-  right there; click it again to hide them. The list updates by itself as
-  the agent edits files (an open diff stays open); the refresh button reads
-  it again by hand. A sandbox that works directly in its folder (*Folder*,
-  below) lists what changed in the folder since the sandbox was created
-  (a restart, Stop / Start or Kill keeps the list; removing the sandbox clears it): new,
-  changed and deleted files (generated folders such as `node_modules` are
-  left out). A new file shows its lines, and a changed one shows how it
-  looks now (no earlier copy of the folder is kept, so there is no diff). The panel shows a `folder`
-  chip instead of a branch.
+  killed sandboxes. At the row's end:
+  - **Create PR** — pushes the branch to the repository's `origin` and
+    opens a pull request with the GitHub CLI (`gh`), as your `gh` account;
+    without `gh` it pushes and opens GitHub's new pull request page. The
+    dialog shows what is pushed (the commits and files), whose commit the
+    uncommitted files become if you tick *Commit them first*, and the
+    server for files in Git LFS. When something changed since the first
+    sandbox on a folder (the push address, the LFS server, the default
+    branch …) it is shown old beside new, and you tick each before you can
+    go on. On the default branch of a folder it asks for a new branch name.
+  - Its menu: *Create draft PR*, *Push branch only* (any remote, also
+    GitLab and others), *Open branch on GitHub*, *Copy branch name*; once a
+    pull request is open the button is **Open PR #n** and the menu has
+    *Push new changes*.
+  When a pull request or a push isn't possible (no `origin`, a remote not
+  on GitHub), the reason and what to do are under the row.
+  Every file shows its lines added and removed, and its letter (A, M, D)
+  is named for screen readers. Click a file to open the **file view**
+  beside the panel, over the terminal: the whole file with old and new line
+  numbers, added lines green and removed ones red, or *Changes only*;
+  Alt+↓ / Alt+↑ go to the next and previous change; pictures (PNG, JPEG,
+  GIF, WebP) are shown as pictures. Esc in the view, *Close* or a second
+  click on the file closes it; an Esc in the terminal stays the agent's.
+  The list updates by itself as the agent edits files.
+  A sandbox that works directly in its folder (*Folder*, below) and the
+  folder is a Git repository or worktree gets the same row, against the
+  branch it left. A folder without Git lists what changed since the
+  sandbox was created (a restart, Stop / Start or Kill keeps the list;
+  removing the sandbox clears it): new, changed and deleted files
+  (generated folders such as `node_modules` are left out). For a sandbox
+  the app created, it keeps an earlier copy of each text file before the
+  sandbox starts, so a changed file has a real diff and a deleted one its
+  old lines; otherwise a changed file is shown as it is now.
+  A sandbox **with no project** keeps its files on its own disk: the panel
+  asks it what is new in its home folder (hidden files and generated
+  folders left out), one group per folder, with the line "These files are
+  only in this sandbox". **Save to a folder** copies a group to a folder on
+  your computer (a new folder, or the one it made the last time; a folder
+  of that name of yours gets `<name> 2`; nothing there is ever deleted);
+  then the button is **Save again**. Removing such a sandbox asks first,
+  with **Save and remove**.
 - **Changes bar** — when you add or remove skills or MCP servers, one bar
   above the actions says how many changes are not applied and what they are
   ("2 skills, 1 MCP server"), with *Discard* and *Apply* for both.
