@@ -867,6 +867,62 @@ impl ExecClient {
     }
 }
 
+impl ExecClient {
+    /// [`ExecClient::within`] for work whose length is not known: it goes on as
+    /// long as `moved` changes at least once every `idle`, for `max` in all.
+    /// `Err` and its connections cut otherwise.
+    pub fn while_moving<T: Send + 'static>(
+        mut self,
+        idle: Duration,
+        max: Duration,
+        moved: impl Fn() -> u64,
+        cancel: &dyn Fn() -> bool,
+        f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
+    ) -> ExecResultT<T> {
+        let cut = std::sync::Arc::new(Cut::default());
+        self.cut = Some(cut.clone());
+        self.io_timeout = Some(self.io_timeout.map_or(max, |t| t.min(max)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("guest-exec".into())
+            .spawn(move || {
+                let _ = tx.send(f(&self));
+            })?;
+        let start = std::time::Instant::now();
+        let (mut last, mut since) = (moved(), start);
+        let tick = idle.min(Duration::from_millis(200));
+        let out = loop {
+            match rx.recv_timeout(tick) {
+                Ok(out) => break out,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(ExecError::NotAvailable("it ended without an answer".into()))
+                }
+                Err(_) => {}
+            }
+            if cancel() {
+                break Err(ExecError::NotAvailable("it was ended".into()));
+            }
+            if start.elapsed() > max {
+                break Err(ExecError::NotAvailable(format!(
+                    "it took longer than {} s",
+                    max.as_secs()
+                )));
+            }
+            let now = moved();
+            if now != last {
+                (last, since) = (now, std::time::Instant::now());
+            } else if since.elapsed() >= idle {
+                break Err(ExecError::NotAvailable(format!(
+                    "no progress for {} s",
+                    idle.as_secs()
+                )));
+            }
+        };
+        cut.cut();
+        out
+    }
+}
+
 /// Ask the guest behind `sock` to write its page cache to its disks, for
 /// `within` in all. Its output is dropped.
 pub fn sync_guest(sock: &std::path::Path, within: Duration) -> ExecResultT<()> {
@@ -1496,6 +1552,71 @@ impl FsWriteStream {
 
 #[cfg(test)]
 mod tests {
+    /// Work that moves on is waited for; work that stalls is not.
+    #[test]
+    fn work_is_waited_for_while_it_moves_on() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let moved = std::sync::Arc::new(AtomicU64::new(0));
+        let counter = moved.clone();
+        let client = ExecClient::new("/nonexistent/exec.sock");
+        let done = client.while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || moved.load(Ordering::SeqCst),
+            &|| false,
+            move |_| {
+                for _ in 0..6 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(7)
+            },
+        );
+        assert_eq!(done.unwrap(), 7);
+        let stalled = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            || 0,
+            &|| false,
+            |_| {
+                std::thread::sleep(Duration::from_millis(600));
+                Ok(())
+            },
+        );
+        assert!(stalled.is_err());
+        // Ended from outside at once, whatever it does.
+        let t = std::time::Instant::now();
+        let ended = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+            || 0,
+            &|| t.elapsed() > Duration::from_millis(300),
+            |_| {
+                std::thread::sleep(Duration::from_secs(3));
+                Ok(())
+            },
+        );
+        assert!(ended.is_err() && t.elapsed() < Duration::from_secs(2));
+        // And within its time in all, though it moves on.
+        let busy = std::sync::Arc::new(AtomicU64::new(0));
+        let ticks = busy.clone();
+        let t = std::time::Instant::now();
+        let long = ExecClient::new("/nonexistent/exec.sock").while_moving(
+            Duration::from_secs(5),
+            Duration::from_millis(500),
+            || busy.load(Ordering::SeqCst),
+            &|| false,
+            move |_| {
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+        );
+        assert!(long.is_err() && t.elapsed() < Duration::from_secs(2));
+    }
+
     #[test]
     fn io_timeout_bounds_a_silent_agent() {
         // Short path: Unix socket paths are length-limited on macOS.

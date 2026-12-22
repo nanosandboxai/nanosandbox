@@ -109,6 +109,8 @@ declare global {
     __NSB_SLOW_STOP__?: number;
     /** Why the project work of a killed pane can't be saved. */
     __NSB_UNSAVED__?: string;
+    /** Remove of this sandbox answers UnsavedWork (Windows, sketch 2c⁗′) unless asked to remove it anyway. */
+    __NSB_DISK_ONLY__?: string;
     /** A stop asked for outlives its grace: the core marks it `overdue` after this many ms. */
     __NSB_OVERDUE__?: number;
     /** The app was relaunched while claude-a3f9c1 stops: the core goes on showing it (activity.rs `seed`); it stops after this many ms. */
@@ -1490,6 +1492,9 @@ class StubBackend {
         // The stub's sandboxes with a project have a clone to save.
         return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
       case "sandbox_stop_and_remove":
+        if (window.__NSB_DISK_ONLY__ === args.name && !args.keepClones) {
+          throw { code: "UnsavedWork", message: "Its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s)." } satisfies ApiError;
+        }
         // A VM that does not stop within the wait is not removed (the bulk
         // delete's partial failure, e2e/bulk.spec.ts).
         if (args.name === "goose-c41d08") {
@@ -1534,6 +1539,8 @@ class StubBackend {
         return this.deleteSession(id, args.sessionId);
       case "pane_retry":
         return this.retry(id);
+      case "pane_look_now":
+        return null;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
       case "pane_mcp":

@@ -21,10 +21,11 @@ export interface Confirm {
   stay?: boolean;
   /**
    * A second way to go ahead, drawn as a danger outline button before the
-   * solid one (e.g. **Delete** beside **Delete and restart**); its close
+   * solid one (e.g. **Delete** beside **Delete and restart**), or a plain one
+   * with `plain` (a way out that loses nothing, e.g. **Start**); its close
    * value is `"alt"`.
    */
-  alt?: { label: string; run: () => Promise<void> };
+  alt?: { label: string; run: () => Promise<void>; plain?: boolean };
 }
 
 /** A staying confirm's run: its status line while busy, or its error. */
@@ -109,7 +110,11 @@ export function renderConfirmDialog(
         </div>`
       : nothing}
     <nsb-button slot="actions" data-close="cancel" ?disabled=${busy}>Cancel</nsb-button>
-    ${last?.alt ? html`<nsb-button slot="actions" class="alt" variant="danger" data-close="alt" ?disabled=${busy}>${last.alt.label}</nsb-button>` : nothing}
+    ${last?.alt
+      ? last.alt.plain
+        ? html`<nsb-button slot="actions" class="alt" data-close="alt" ?disabled=${busy}>${last.alt.label}</nsb-button>`
+        : html`<nsb-button slot="actions" class="alt" variant="danger" data-close="alt" ?disabled=${busy}>${last.alt.label}</nsb-button>`
+      : nothing}
     ${stay
       ? html`<nsb-button slot="actions" variant="danger" solid ?loading=${busy} @click=${() => !busy && closed(true, "confirm")}>${last?.label ?? ""}</nsb-button>`
       : html`<nsb-button slot="actions" variant="danger" solid data-close="confirm">${last?.label ?? ""}</nsb-button>`}

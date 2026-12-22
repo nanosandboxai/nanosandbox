@@ -167,6 +167,12 @@ impl Dir {
     /// have, anywhere, is then another file. It is there, whole, at any time.
     /// `false`: it had no other name.
     pub fn make_own(&self, name: impl AsRef<OsStr>) -> io::Result<bool> {
+        self.make_own_up_to(name, u64::MAX - 1)
+    }
+
+    /// [`Dir::make_own`] for a file of at most `max` bytes; a larger one is
+    /// an error.
+    pub fn make_own_up_to(&self, name: impl AsRef<OsStr>, max: u64) -> io::Result<bool> {
         let name = name.as_ref();
         let from = self.file(name)?;
         if imp::names_of(&from)? < 2 {
@@ -176,7 +182,7 @@ impl Dir {
         let mut tmp = OsString::from("tmp_obj_own_");
         tmp.push(name);
         let _ = self.remove(&tmp);
-        let done = copy(from, self, &tmp, u64::MAX - 1)
+        let done = copy(from, self, &tmp, max)
             .and_then(|()| self.file(&tmp)?.set_permissions(mode))
             .and_then(|()| self.rename(&tmp, name));
         if done.is_err() {

@@ -57,6 +57,7 @@ impl BootControl {
 
     fn request_stop(&self, force: bool) {
         if force {
+            super::KILLS.fetch_add(1, Ordering::SeqCst);
             self.force_stop.store(true, Ordering::SeqCst);
         }
         self.stop_requested.store(true, Ordering::SeqCst);
@@ -361,6 +362,7 @@ pub fn serve_stopping(stream: LocalStream, sandbox_dir: &std::path::Path, force_
             },
         };
         if force {
+            super::KILLS.fetch_add(1, Ordering::SeqCst);
             force_stop.store(true, Ordering::SeqCst);
         }
         let sent = if versioned {

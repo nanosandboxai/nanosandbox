@@ -269,12 +269,73 @@ fn isolated_workspace_without_auto_sync_leaves_the_project_alone() {
     assert_eq!(c, 0, "{err}");
     assert_eq!(out, "host one\nok\n");
     std::thread::sleep(Duration::from_secs(8));
-    sb.stop();
+    // Nothing reaches the project while it runs.
     let refs = git(&repo, &["for-each-ref", "--format=%(refname)"]);
     assert_eq!(
         refs, "refs/heads/main",
         "the project repository was written"
     );
+    // Its stop saves the work to refs/nanosb/*, never a branch of the user's.
+    sb.stop();
+    let refs = git(&repo, &["for-each-ref", "--format=%(refname)"]);
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    assert_eq!(refs, format!("refs/heads/main\n{review}"));
+    drop(sb);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A headless run whose workload ends by itself: the guest holds the VM up,
+/// the host saves the sandbox's work, then the VM ends with the workload's
+/// exit code, and the run is recorded as saved. (The agent fails without a
+/// credential, which is enough: its workload ends.) Then a save-only start:
+/// work left on the disk is saved without running the workload again.
+#[test]
+#[ignore = "boots WHP microVMs; pulls an agent image"]
+fn a_headless_run_saves_its_work_before_its_vm_ends() {
+    let root = temp("hold");
+    let repo = host_repo(&root);
+    let name = format!("ws-hold-{}", std::process::id());
+    let branch = "sb/hold-test";
+    let image = std::env::var("NANOSB_HOLD_TEST_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude:latest".into());
+    let file = root.join("sandbox.yml");
+    std::fs::write(
+        &file,
+        format!(
+            "sandboxes:\n  {name}:\n    image: {image}\n    type: claude\n    prompt: say hi\n    \
+             timeout: 600\n    project:\n      path: '{}'\n      mount_point: /work\n      branch: {branch}\n",
+            repo.display()
+        ),
+    )
+    .unwrap();
+    let sb = Sandbox {
+        name: name.clone(),
+        file: file.clone(),
+    };
+    let (code, out, err) = nanosb(&["apply", "-f", &file.to_string_lossy()]);
+    assert_eq!(code, 0, "apply: {out}\n{err}");
+    let dir =
+        PathBuf::from(std::env::var("NANOSB_HOME").unwrap_or_else(|_| {
+            format!("{}\\.nanosandbox", std::env::var("USERPROFILE").unwrap())
+        }))
+        .join("sandboxes")
+        .join(&name);
+    // It ends by itself, saved first.
+    let ended = retry(300, || {
+        let state = std::fs::read_to_string(dir.join("state.json")).ok()?;
+        (state.contains("\"stopped\"") || state.contains("\"error\"")).then_some(state)
+    });
+    let state = ended.expect("the headless run never ended");
+    assert!(state.contains("\"workload_ended\": true"), "{state}");
+    let review = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    assert!(
+        try_git(&repo, &["rev-parse", "-q", "--verify", &review]).is_some(),
+        "no save"
+    );
+    let record = std::fs::read_to_string(dir.join("work.json")).unwrap();
+    assert!(record.contains("\"saved\""), "{record}");
+    let (code, out, _) = nanosb(&["rm", &name]);
+    assert_eq!(code, 0, "a saved sandbox is removed: {out}");
     drop(sb);
     let _ = std::fs::remove_dir_all(&root);
 }

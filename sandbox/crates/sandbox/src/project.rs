@@ -18,7 +18,7 @@ use tracing::warn;
 
 use crate::bring::{bring, bring_but, complete, Written};
 use crate::clone_git::{self, CloneGit};
-use crate::clone_worker::{self, Answer, Job};
+use crate::clone_worker::{self, Answer, Job, Problem};
 use crate::folder_repo::Agreed;
 use crate::lfs::{self, Store};
 use crate::user_repo::UserRepo;
@@ -688,6 +688,16 @@ fn give_lfs_contents(
     let store = Store::of(&source);
     let theirs = source.head().and_then(|h| h.peel_to_tree()).ok();
     let mut index = cloned.index().map_err(failed)?;
+    // Only where a `.gitattributes` gives something to Git LFS.
+    let mentions = index.iter().any(|e| {
+        e.path.ends_with(b".gitattributes")
+            && cloned
+                .find_blob(e.id)
+                .is_ok_and(|b| b.content().windows(10).any(|w| w == b"filter=lfs"))
+    });
+    if !mentions {
+        return Ok(Vec::new());
+    }
     let mut files = Vec::new();
     for entry in index.iter() {
         let Some(path) = clone_git::path_of(&entry.path) else {
@@ -1234,7 +1244,7 @@ impl std::fmt::Display for LooseSkipReason {
             LooseSkipReason::CopyFailed(e) => write!(f, "copy failed: {e}"),
             LooseSkipReason::LfsContent => write!(
                 f,
-                "its content in Git LFS, over the {} GB for all of them; the sandbox has its pointer",
+                "its content in Git LFS, over the {} GB for all of them (where the disk can't share it, each is stored twice); the sandbox has its pointer",
                 LFS_COPY_MAX >> 30
             ),
         }
@@ -1254,9 +1264,14 @@ pub struct SkippedLooseItem {
 pub fn skipped_loose_note(skipped: &[SkippedLooseItem]) -> String {
     let items: Vec<String> = skipped
         .iter()
+        .take(5)
         .map(|s| format!("{} ({})", s.path.display(), s.reason))
         .collect();
-    format!("Not copied into the sandbox: {}", items.join(", "))
+    let more = match skipped.len() {
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    format!("Not copied into the sandbox: {}{more}", items.join(", "))
 }
 
 /// Copy a multi-repo project's top-level loose files into its clone base
@@ -1463,6 +1478,34 @@ pub(crate) fn commit_and_sync(
     })
 }
 
+/// The file beside `clone`, in the host's folder of clones, that says its object
+/// files are its own ([`clone_git::own_files`]); it holds what tells the clone
+/// from a later one of that name.
+fn owned_marker(clone: &Path) -> PathBuf {
+    let name = clone.file_name().unwrap_or_default().to_string_lossy();
+    clone.with_file_name(format!(".own-{name}"))
+}
+
+fn identity(clone: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(clone).ok()?;
+    let made = meta.created().or_else(|_| meta.modified()).ok()?;
+    let made = made.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}\n", made.as_nanos()))
+}
+
+/// Whether the object files of `clone` were made its own already.
+pub fn is_owned(clone: &Path) -> bool {
+    let told = std::fs::read_to_string(owned_marker(clone)).ok();
+    told.is_some() && told == identity(clone)
+}
+
+/// Say that the object files of `clone` are its own.
+pub fn mark_owned(clone: &Path) {
+    if let Some(id) = identity(clone) {
+        let _ = std::fs::write(owned_marker(clone), id);
+    }
+}
+
 /// The file beside `clone` that says the user chose to keep it with work in
 /// it that could not be saved ([`keep_clone`]).
 fn kept_marker(clone: &Path) -> PathBuf {
@@ -1602,6 +1645,7 @@ fn remove_clone(clone: &Path) -> Result<(), String> {
         warn!("could not delete all of {}: {e}", aside.display());
     }
     let _ = std::fs::remove_file(kept_marker(clone));
+    let _ = std::fs::remove_file(owned_marker(clone));
     Ok(())
 }
 
@@ -2109,7 +2153,9 @@ pub fn publish_branch(
 /// [`publish_branch`] into a repository `to` that the app made for it and that
 /// has nothing of the clone's yet: all of the branch's history is brought and
 /// checked, but contents in Git LFS only for what is new after the commit
-/// `known` (its id), whose files are known elsewhere.
+/// `known` (its id), whose files are known elsewhere. `known` must be the commit
+/// the sandbox began with as the host recorded it, never one named by the clone:
+/// what is before it is taken on trust.
 pub fn publish_branch_after(
     to: &UserRepo,
     clone: &Path,
@@ -2264,11 +2310,15 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
 /// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
 /// branches and tags only, and one that nobody has can't be saved.
 fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
-    let (missing, came) = git.lfs_result();
+    let (missing, refs) = git.lfs_result();
     let mut out = Vec::new();
-    if came {
+    if let Some(first) = refs.first() {
+        let and = match refs.len() {
+            1 => String::new(),
+            n => format!(" (and {} more refs of this save)", n - 1),
+        };
         out.push(format!(
-            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {nanosb_ref}`), before you run `git lfs prune`, which removes their content otherwise"
+            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {first}`{and}), before you run `git lfs prune`, which removes their content otherwise"
         ));
     }
     if !missing.is_empty() {
@@ -2336,6 +2386,8 @@ fn teardown_clone_with(
     let Answer {
         notes,
         mut problems,
+        over_a_limit,
+        kind,
     } = job.done();
     let mut out = CloneTeardown { notes, kept: false };
     if problems.is_empty() {
@@ -2354,7 +2406,7 @@ fn teardown_clone_with(
             "{label}: the clone was kept at {} because {}. {}",
             clone.display(),
             problems.join("; "),
-            way_out(&problems, clone)
+            way_out(over_a_limit, kind, clone)
         ));
     }
     out
@@ -2375,39 +2427,34 @@ pub fn cleanup_command(clone: &str) -> String {
     format!("nanosb cleanup --clone {path}")
 }
 
-/// What to do about `problems`, for which `clone` was kept: what helps for the
-/// first of them. (No full stop at the end, as in a note.)
-fn way_out(problems: &[String], clone: &Path) -> String {
-    let first = problems.first().map_or("", |p| p.as_str());
-    let has = |what: &[&str]| what.iter().any(|w| first.contains(w));
+/// What to do about `problems`, for which `clone` was kept (`over_a_limit`: one
+/// of them is a limit): what helps for the first of them. (No full stop at the end, as in a note.)
+fn way_out(over_a_limit: bool, kind: Option<Problem>, clone: &Path) -> String {
     // Of a project of several repositories, the folder of all of them.
     let whole = clone
         .ancestors()
         .find(|c| c.parent().is_some_and(is_clones_dir))
         .unwrap_or(clone);
     let again = cleanup_command(&whole.to_string_lossy());
-    if clone_worker::is_over_a_limit(first) {
+    if over_a_limit {
         return format!("`{again} --no-limits`, run in the project folder, saves it without limits on size, memory and time");
     }
-    let first_do = if has(&["git was not run on it", "points to another place"]) {
-        return "Copy what you need from there by hand, then delete that folder".to_string();
-    } else if has(&["(Git LFS)"]) {
-        "Then"
-    } else if has(&["is a pipe or a device"]) {
-        "Delete that one, then"
-    } else if has(&["work that is nowhere else"]) {
-        "Push that work from there, or move that folder out of the clone, then"
-    } else if has(&["history is not complete", "is gone from the project"]) {
-        "If the project's remote has the missing part, `git fetch` in the project gets it (`git fetch --unshallow` if the project itself has only a part). Then"
-    } else if has(&["No space left", "not enough space"]) {
-        "Free some disk space, then"
-    } else if has(&["the project repo cannot be opened"]) {
-        return format!(
-            "If the project was moved: `nanosb cleanup --project <its folder> {}`",
-            again.trim_start_matches("nanosb cleanup ")
-        );
-    } else {
-        "Once that is solved,"
+    let first_do = match kind {
+        Some(Problem::Untouchable) => {
+            return "Copy what you need from there by hand, then delete that folder".to_string()
+        }
+        Some(Problem::Lfs) => "Then",
+        Some(Problem::OddFile) => "Delete that one, then",
+        Some(Problem::Unpushed) => "Push that work from there, or move that folder out of the clone, then",
+        Some(Problem::Incomplete) => "If the project's remote has the missing part, `git fetch` in the project gets it (`git fetch --unshallow` if the project itself has only a part). Then",
+        Some(Problem::NoSpace) => "Free some disk space, then",
+        Some(Problem::NoProject) => {
+            return format!(
+                "If the project was moved: `nanosb cleanup --project <its folder> {}`",
+                again.trim_start_matches("nanosb cleanup ")
+            )
+        }
+        None => "Once that is solved,",
     };
     format!("{first_do} `{again}`, run in the project folder, saves it")
 }
@@ -3059,6 +3106,7 @@ impl ProjectMount {
                 };
                 self.skipped_loose =
                     git_clone_local(&repo_path, &clone_path, &branch_name, resume)?;
+                mark_owned(&clone_path);
 
                 self.created_branches.push((repo_path.clone(), branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -3126,6 +3174,8 @@ impl ProjectMount {
 
                 self.worktree_base = Some(base_dir.clone());
 
+                // Its object files are its own (`own_objects`).
+                mark_owned(&base_dir);
                 Ok(base_dir)
             }
         }
@@ -3197,6 +3247,7 @@ impl ProjectMount {
 
                 self.skipped_loose =
                     git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
+                mark_owned(&clone_path);
 
                 self.deferred_branch = Some((repo_path, branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -3268,6 +3319,8 @@ impl ProjectMount {
                 }
 
                 self.worktree_base = Some(base_dir.clone());
+                // Its object files are its own (`own_objects`).
+                mark_owned(&base_dir);
                 Ok(base_dir)
             }
         }
@@ -5269,27 +5322,64 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(clone.join("large.bin")).unwrap().len(), 100);
     }
 
+    /// A file anywhere in a clone that is another name of one of the project's
+    /// gets a content of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_anywhere_gets_its_own() {
+        let _home = TestHome::new();
+        let (_tmp, repo, _pm, clone) = worked_clone("linked01");
+        let theirs = repo.join("theirs.txt");
+        std::fs::write(&theirs, "the user's").unwrap();
+        std::fs::hard_link(&theirs, clone.join("work-link")).unwrap();
+        std::fs::create_dir(clone.join("deep")).unwrap();
+        std::fs::hard_link(&theirs, clone.join("deep/again")).unwrap();
+        let n = crate::clone_git::own_files(&clone, &|_| {}).unwrap();
+        assert_eq!(n, 2);
+        std::fs::write(clone.join("deep/again"), "the agent's").unwrap();
+        assert_ne!(std::fs::read_to_string(&theirs).unwrap(), "the agent's");
+    }
+
+    /// A new clone is known to have files of its own, so no boot looks again;
+    /// another one in its place is not.
+    #[test]
+    fn a_clone_with_files_of_its_own_is_not_looked_at_again() {
+        let _home = TestHome::new();
+        let (_tmp, _repo, mut pm, clone) = worked_clone("owned001");
+        assert!(is_owned(&clone));
+        pm.teardown_with_notes().unwrap();
+        assert!(!is_owned(&clone) && !owned_marker(&clone).exists());
+        std::fs::create_dir_all(&clone).unwrap();
+        std::fs::write(owned_marker(&clone), "1\n").unwrap();
+        assert!(!is_owned(&clone));
+    }
+
     /// Each reason to keep a clone comes with what helps against it.
     #[test]
     fn a_kept_clone_comes_with_the_way_out() {
+        use crate::clone_worker::Problem as K;
         let clone = Path::new("/h/clones/0123456789abcdef/one/api");
-        let out = |why: &str| way_out(&[why.to_string()], clone);
         let again = "`nanosb cleanup --clone /h/clones/0123456789abcdef/one";
-        for (why, says, runs) in [
-            ("saving it was stopped: it needed too much memory (over a limit)", "without limits", true),
-            ("its uncommitted changes could not be committed: big is too large to commit (5 GB) (over a limit)", "--no-limits", true),
-            ("HEAD in its .git is a link or not what git makes there, so git was not run on it", "by hand", false),
-            ("the repository own inside it has work that is nowhere else", "Push that work", true),
-            ("its history is not complete: object not found", "`git fetch` in the project", true),
-            (".gitignore in it is a pipe or a device, where git reads a file", "Delete that one", true),
-            ("No space left on device (os error 28)", "Free some disk space", true),
-            ("something else", "Once that is solved", true),
+        for (over, kind, says, runs) in [
+            (true, None, "without limits", true),
+            (true, Some(K::Lfs), "--no-limits", true),
+            (false, Some(K::Untouchable), "by hand", false),
+            (false, Some(K::Unpushed), "Push that work", true),
+            (
+                false,
+                Some(K::Incomplete),
+                "`git fetch` in the project",
+                true,
+            ),
+            (false, Some(K::OddFile), "Delete that one", true),
+            (false, Some(K::NoSpace), "Free some disk space", true),
+            (false, None, "Once that is solved", true),
         ] {
-            let way = out(why);
+            let way = way_out(over, kind, clone);
             assert!(way.contains(says), "{way}");
             assert_eq!(way.contains(again), runs, "{way}");
         }
-        let moved = out("the project repo cannot be opened: /x");
+        let moved = way_out(false, Some(K::NoProject), clone);
         assert!(
             moved.contains("--project <its folder> --clone /h/"),
             "{moved}"
@@ -5539,8 +5629,10 @@ pub(crate) mod tests {
         // A link is passed over, whatever it leads to.
         let odd = base.join("repo-a/.git/objects/zz");
         std::os::unix::fs::symlink(&a, &odd).unwrap();
-        assert_eq!(crate::clone_git::own_files(&base).unwrap(), linked);
-        assert_eq!(crate::clone_git::own_files(&base).unwrap(), 0);
+        let calls = std::cell::Cell::new(0);
+        let done = |_| calls.set(calls.get() + 1);
+        assert_eq!(crate::clone_git::own_files(&base, &done).unwrap(), linked);
+        assert_eq!(crate::clone_git::own_files(&base, &|_| {}).unwrap(), 0);
         std::fs::remove_file(&odd).unwrap();
         for f in ids(&base.join("repo-a")) {
             let m = f.metadata().unwrap();

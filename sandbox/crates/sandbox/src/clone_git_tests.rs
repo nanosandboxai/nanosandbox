@@ -1568,3 +1568,76 @@ fn a_new_clone_writes_through_no_link() {
         "theirs"
     );
 }
+
+/// A content that the clone's store no longer has but its working file does is
+/// taken from there, checked; one whose git keeps contents elsewhere keeps the
+/// clone. The note names the ref that holds them.
+#[test]
+fn contents_come_from_where_the_clone_has_them() {
+    let mut c = Case::new();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    std::fs::write(c.clone.join("a.bin"), "content").unwrap();
+    let said = c.mount.teardown_with_notes().unwrap().join("; ");
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 1);
+    assert!(
+        said.contains(&format!("git branch <name> {SAVED}")),
+        "{said}"
+    );
+
+    let mut c = Case::new();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    git(&c.clone, &["config", "lfs.storage", "/somewhere"]);
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("lfs.storage names another place"), "{said}");
+    assert!(c.clone.exists());
+}
+
+/// A ref of an earlier save whose content nobody has: the note says so, and the
+/// clone goes, which would not bring it back.
+#[test]
+fn a_content_missing_behind_an_earlier_ref_is_named() {
+    let mut c = Case::new();
+    std::fs::remove_file(c.clone.join("work")).unwrap();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    let from = c.clone.display().to_string();
+    let refs = format!("refs/heads/nanosb/safe0001:{SAVED}");
+    git(&c.source, &["fetch", "-q", "--no-tags", &from, &refs]);
+    let said = c.mount.teardown_with_notes().unwrap().join("; ");
+    assert!(
+        said.contains("a.bin: only the pointer (Git LFS) was saved"),
+        "{said}"
+    );
+    assert!(!c.clone.exists());
+}
+
+/// Git in the clone compares files by size and time only where Git LFS is used.
+#[test]
+fn files_are_compared_by_content_where_there_is_no_lfs() {
+    let c = Case::new();
+    let config = || {
+        let git = CloneGit::open(&c.clone).unwrap();
+        std::fs::read_to_string(git.git_dir().join("config")).unwrap()
+    };
+    assert!(!config().contains("checkStat"));
+    commit_lfs(&c, "a.bin", b"content");
+    assert!(config().contains("checkStat = minimal"));
+}
+
+/// So also where the agent added a `.gitattributes` for Git LFS in a folder.
+#[test]
+fn a_nested_gitattributes_for_lfs_is_seen() {
+    let c = Case::new();
+    std::fs::create_dir(c.clone.join("assets")).unwrap();
+    std::fs::write(
+        c.clone.join("assets/.gitattributes"),
+        "*.psd filter=lfs -text\n",
+    )
+    .unwrap();
+    git(&c.clone, &["add", "-A"]);
+    let git = CloneGit::open(&c.clone).unwrap();
+    let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
+    assert!(config.contains("checkStat = minimal"), "{config}");
+}

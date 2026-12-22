@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing, type PropertyValues } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { onPaneFiles, toApiError } from "../ipc/client";
+import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
 import { paneBranchOpen, paneFileView } from "../ipc/branch";
 import type { FileView } from "../ipc/bindings/FileView";
 import type { ViewLine } from "../ipc/bindings/ViewLine";
@@ -354,6 +354,8 @@ export class NsbFileView extends LitElement {
       this.at = -1;
     }
     try {
+      // Asked for by a click: the clone is read now, also after a slow read.
+      if (!keep) await paneLookNow(t.paneId);
       const view = await paneFileView(t.paneId, t.repo, t.path, this.whole, t.reference);
       if (gen !== this.gen) return;
       this.view = view;

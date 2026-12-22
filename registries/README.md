@@ -295,7 +295,12 @@ builds and publishes every image to GHCR:
   manual `workflow_dispatch` (optionally a single `agent`).
 - **Order** — `base` first, then `docker-base` on top of it, then every agent
   image twice in parallel (plain on `base`, `<agent>-docker` on `docker-base`),
-  for `linux/amd64` and `linux/arm64`.
+  for `linux/amd64` and `linux/arm64`. Each architecture is built natively on a
+  runner of its own (`ubuntu-24.04`, `ubuntu-24.04-arm`; no QEMU, under which
+  some agents' packages crash), pushed by digest and run from the registry once,
+  then a merge job joins both into one multi-arch tag set with
+  `docker buildx imagetools create`. An image whose one architecture failed gets
+  no new tags.
 - **Target** — `ghcr.io/nanosandboxai/nanosandbox/<agent>` and
   `ghcr.io/nanosandboxai/nanosandbox/<agent>-docker`. `latest` is pushed only
   on a clean `v*` tag; other runs publish the semver/sha tags.

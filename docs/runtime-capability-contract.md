@@ -212,7 +212,9 @@ third timestamp and the final states kept the supervisor's first one). A
 client can so tell the runs apart and match a run's end to it (the desktop
 app's restart wait and its requested-stop record). Cloud / shim impact: none;
 `started_at` is an internal `state.json` field they do not read, and its
-format is unchanged.
+format is unchanged. A restart in place that fails ends its supervisor at once:
+`state.json` keeps the `error` with its reason, `control.sock` goes with the
+supervisor, and its exit code is not 0 (1 when the VM gave none).
 
 **The guest agent must answer.** The guest wait ends `Ready` only when the
 exec agent answers the exec channel's handshake on `exec.sock`
@@ -403,6 +405,34 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   disk root the guest reports that the workload ran. A directory root gives no
   such sign, so there only exit code 0 counts, and its agent may answer before
   a program that does not exist has ended the VM.
+- **A workload that ends on Windows with an isolated workspace.** The work is on
+  the guest's disk alone, so the guest keeps the VM up after the workload ended
+  (Windows only, isolated workspace only; the host sets
+  `NANOSB_WORKLOAD_HOLD_SECS`, 120, in the guest agent's boot environment, never
+  the workload's). The guest agent writes the workload's exit code to
+  `<ran file>.ended` in the share that holds the ran sign; the supervisor then
+  writes `state.json` with `workload_ended: true` and a notice that the work is
+  being saved, saves it as a Stop does, writing a new word to `<ran file>.saving`
+  every 2 s meanwhile (the guest holds on while that word changed within the last
+  30 s by its own clock, 2 h at most),
+  and writes `<ran file>.release`; the guest ends the VM with the workload's
+  exit code, which stays the sandbox's. The guest ends the workload's process
+  group first, reaps every orphan, and takes only a release written after its
+  word. A host that does not answer within the 120 s leaves the run recorded as
+  unsaved. One such save per run; a Stop or Restart during it ends it and keeps
+  the guest held for its own save, a Kill releases it. A guest that runs on for
+  more than 20 s after its release had said too early that its workload ended:
+  the run is recorded as unsaved. From the guest's word until its VM is gone,
+  the supervisor keeps `.saving` fresh, so a Stop's or Restart's own save holds
+  the guest as long as it moves on. Processes outside the workload's group (an
+  interactive shell's jobs, `setsid` daemons, containers under dockerd) can
+  still write during the save; it takes what is there when it reads. macOS, Linux, the shared mode, the cloud node agent and the shim
+  are unchanged, and so is the `SandboxSpec`.
+- **A start only to save (Windows).** A `save-only` file in the sandbox's folder
+  (written by the desktop's Save and remove) makes the next start boot without
+  its workload, if that start comes within 2 minutes: the guest agent serves,
+  `state.json` says so in a notice, and the stop after it saves. The file is
+  used once, and removed by any start or by a Save and remove that failed.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

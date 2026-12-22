@@ -41,8 +41,15 @@ mod workspace;
 use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
-/// How long a stop waits in all for the isolated workspace's last sync.
-const WORKSPACE_SYNC: Duration = Duration::from_secs(20);
+/// How long the isolated workspace's last save may go without progress, and
+/// how long in all, at a stop or a kill.
+const WORKSPACE_IDLE: Duration = Duration::from_secs(20);
+const WORKSPACE_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long the guest holds the VM up after its workload ended, for the save.
+const WORKLOAD_HOLD: Duration = Duration::from_secs(120);
+
+/// How long a kill's save may take in all: then the VM ends.
+const KILL_SAVE: Duration = Duration::from_secs(30);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
@@ -64,6 +71,10 @@ struct WhpSandbox {
     ws_stop: Arc<AtomicBool>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// What its last save came to.
+    work: Option<super::WorkState>,
+    /// Saved for the stop under way already ([`WhpRuntime::save_workspace`]).
+    saved_for_stop: bool,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
     /// Held while the VM has the user's disk images. The VM ends with this
@@ -769,6 +780,8 @@ impl WhpRuntime {
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
+                work: None,
+                saved_for_stop: false,
                 ran_sign: None,
                 disk_locks: Vec::new(),
             },
@@ -864,6 +877,17 @@ impl WhpRuntime {
                 runtime_config::WORKLOAD_RAN_ENV.into(),
                 format!("{HOT_GUEST_DIR}/{sign}"),
             );
+            // Its work is on the guest's disk alone: the VM stays up after
+            // the workload for the host to save it.
+            if sb.workspace.is_some() && sb.config.command.is_some() {
+                spec.env.insert(
+                    runtime_config::WORKLOAD_HOLD_ENV.into(),
+                    WORKLOAD_HOLD.as_secs().to_string(),
+                );
+            }
+            let with = |suffix: &str| hot.join(format!("{sign}{suffix}"));
+            let _ = std::fs::remove_file(with(runtime_config::WORKLOAD_ENDED_SUFFIX));
+            let _ = std::fs::remove_file(with(runtime_config::WORKLOAD_RELEASE_SUFFIX));
             sb.ran_sign = Some(hot.join(sign));
         }
         super::file_mounts::sweep(&sb.bundle);
@@ -871,6 +895,9 @@ impl WhpRuntime {
         let staged = super::file_mounts::stage(&config.mounts, &files)
             .map_err(Error::SandboxCreationFailed)?;
         sb.boot_notices = staged.notices;
+        // A new run: its work is saved anew.
+        sb.work = None;
+        sb.saved_for_stop = false;
         let layout = mount_layout(&staged.mounts, &extra_mounts)?;
         sb.disk_locks.clear();
         let locks =
@@ -1028,6 +1055,55 @@ impl WhpRuntime {
 
     /// Graceful stop: flush the guest's file systems over the exec channel
     /// (best effort), then ask the boot process to stop (exit 143).
+    /// What is not committed yet, and the last commits, reach the project: the
+    /// sandbox may be removed next. A stop goes on as long as the host moves
+    /// on ([`Workspace::moved`]); a kill has [`KILL_SAVE`] in all; `cancel`
+    /// (a second kill) ends it at once. A save that ends early is waited for
+    /// before the VM goes. What it came to is recorded.
+    fn save_workspace(
+        &self,
+        id: &str,
+        ws: &Arc<Workspace>,
+        sock: &str,
+        kill: bool,
+        cancel: &dyn Fn() -> bool,
+    ) {
+        let saving = ws.clone();
+        let moving = ws.clone();
+        let max = if kill { KILL_SAVE } else { WORKSPACE_MAX };
+        let saved = crate::exec::ExecClient::new(sock).while_moving(
+            WORKSPACE_IDLE,
+            max,
+            move || moving.moved(),
+            cancel,
+            move |client| Ok(saving.save(client, kill)),
+        );
+        let state = match saved {
+            Ok(Ok((head, left))) if left.is_empty() && !head.is_empty() => {
+                super::WorkState::Saved { head }
+            }
+            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
+            Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
+            Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
+            Err(e) => {
+                ws.give_up();
+                super::WorkState::Unsaved(e.to_string())
+            }
+        };
+        let mut map = lock(&self.sandboxes);
+        let Some(sb) = map.get_mut(id) else { return };
+        if let super::WorkState::Unsaved(why) | super::WorkState::Stuck(why) = &state {
+            warn!("workspace save: {why}");
+            // Told with the sandbox's state.
+            sb.boot_notices.push(format!(
+                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again)."
+            ));
+        }
+        sb.work = Some(state);
+        // A save that was ended early leaves the stop's own to come.
+        sb.saved_for_stop = !cancel();
+    }
+
     fn stop_impl(&self, id: &str) -> Result<()> {
         let (vm, exit_slot, sock, ws) = {
             let map = lock(&self.sandboxes);
@@ -1070,30 +1146,12 @@ impl WhpRuntime {
         if let Some(sock) = sock {
             // Each limited in all: the guest decides how long it takes to
             // answer, and a stop must not wait for ever.
-            if let Some(ws) = ws {
-                // What is not committed yet, and the last commits, reach the
-                // project: the sandbox may be removed next.
-                let synced =
-                    crate::exec::ExecClient::new(&sock).within(WORKSPACE_SYNC, move |client| {
-                        Ok(ws.commit_guest(client).and_then(|()| match ws.auto_sync {
-                            true => ws.sync_changes(client),
-                            false => ws.pull_guest(client).map(|_| ()),
-                        }))
-                    });
-                let failed = match synced {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(e.to_string()),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(why) = failed {
-                    warn!("workspace sync at stop: {why}");
-                    if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-                        // Told with the sandbox's state.
-                        sb.boot_notices.push(format!(
-                            "The sandbox's last changes to its workspace were not brought back to the project when it stopped ({why}). They are still in the sandbox: start it again to sync them."
-                        ));
-                    }
-                }
+            // Saved for this stop already (`save_work`), or now.
+            let done = lock(&self.sandboxes)
+                .get_mut(id)
+                .is_some_and(|sb| std::mem::take(&mut sb.saved_for_stop));
+            if let Some(ws) = ws.filter(|_| !done) {
+                self.save_workspace(id, &ws, &sock, false, &|| false);
             }
             match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {
                 Ok(()) => debug!("guest file systems synced before stop"),
@@ -1231,6 +1289,79 @@ impl super::VmDriver for WhpRuntime {
             Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
             None => self.vm_exit_code(id) == Some(0),
         }
+    }
+
+    fn save_work(&self, id: &str, kill: bool, cancel: &dyn Fn() -> bool) {
+        let (ws, sock) = {
+            let map = lock(&self.sandboxes);
+            let Some(sb) = map.get(id) else { return };
+            let running = sb
+                .vm
+                .as_ref()
+                .is_some_and(|vm| matches!(lock(vm).try_wait(), Ok(None)));
+            match (&sb.workspace, &sb.config.vsock_socket, running) {
+                (Some(ws), Some(sock), true) => (ws.clone(), sock.clone()),
+                _ => return,
+            }
+        };
+        self.save_workspace(id, &ws, &sock, kill, cancel);
+    }
+
+    fn workload_ended(&self, id: &str) -> Option<(i32, std::time::SystemTime)> {
+        use std::io::Read;
+        let sign = lock(&self.sandboxes).get(id)?.ran_sign.clone()?;
+        let (dir, name) = (sign.parent()?, sign.file_name()?);
+        let mut ended = name.to_os_string();
+        ended.push(runtime_config::WORKLOAD_ENDED_SUFFIX);
+        // The guest's file: by handle, no link, a few bytes.
+        let file = nanosb_platform::beneath::Dir::open(dir)
+            .ok()?
+            .file(&ended)
+            .ok()?;
+        let when = file.metadata().ok()?.modified().ok()?;
+        let mut text = String::new();
+        file.take(16).read_to_string(&mut text).ok()?;
+        Some((text.trim().parse().ok()?, when))
+    }
+
+    fn signal_workload(&self, id: &str, signal: super::HoldSignal) {
+        let Some(sign) = lock(&self.sandboxes)
+            .get(id)
+            .and_then(|sb| sb.ran_sign.clone())
+        else {
+            return;
+        };
+        let (Some(dir), Some(name)) = (sign.parent(), sign.file_name()) else {
+            return;
+        };
+        let mut file = name.to_os_string();
+        file.push(match signal {
+            super::HoldSignal::Saving => runtime_config::WORKLOAD_SAVING_SUFFIX,
+            super::HoldSignal::Release => runtime_config::WORKLOAD_RELEASE_SUFFIX,
+        });
+        // A new word each time: the guest judges by its own clock when it
+        // changed, never by the file's time.
+        static WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let word = WORDS
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .to_string();
+        // Anew, never through what the guest left there.
+        let made = nanosb_platform::beneath::Dir::open(dir).and_then(|d| {
+            match d.remove(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            d.create(&file, word.as_bytes())
+        });
+        if let Err(e) = made {
+            warn!("telling the guest that holds its VM ({signal:?}): {e}");
+        }
+    }
+
+    fn work_state(&self, id: &str) -> Option<super::WorkState> {
+        // None where no save ran this run (one that never came up, or a VM
+        // that ended by itself): the supervisor knows which.
+        lock(&self.sandboxes).get(id)?.work.clone()
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

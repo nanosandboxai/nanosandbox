@@ -114,6 +114,9 @@ pub struct GcScan {
     /// `<root>/sandboxes/<name>` directories proven dead: stopped, crashed
     /// or never started ([`gc_may_be_live`] is false).
     pub dead_dirs: Vec<PathBuf>,
+    /// Stopped sandbox dirs left alone: their work is not all in their
+    /// project ([`crate::deploy::unsaved_work`]). Sorted.
+    pub kept: Vec<PathBuf>,
     /// Directories under `<root>/clones` (reported, never removed by `/gc`).
     pub clone_trees: usize,
 }
@@ -450,16 +453,20 @@ pub fn gc_scan_at(root: &Path, now: SystemTime) -> GcScan {
 /// [`gc_scan`] with the liveness check injected; `is_running` gets the
 /// directory under `root`. Sorted.
 pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
-    let mut dead_dirs = Vec::new();
+    let (mut dead_dirs, mut kept) = (Vec::new(), Vec::new());
     if let Ok(entries) = std::fs::read_dir(root.join("sandboxes")) {
         for e in entries.flatten() {
             let dir = e.path();
             if dir.is_dir() && !is_running(&dir) {
-                dead_dirs.push(dir);
+                match crate::deploy::unsaved_work(&dir) {
+                    Some(_) => kept.push(dir),
+                    None => dead_dirs.push(dir),
+                }
             }
         }
     }
     dead_dirs.sort();
+    kept.sort();
     // `<root>/clones`, and the older `~/.nanosandbox/clones` when it differs.
     let first = root.join("clones");
     let mut roots: Vec<PathBuf> = sandbox::project::clones_roots()
@@ -475,6 +482,7 @@ pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
         .sum();
     GcScan {
         dead_dirs,
+        kept,
         clone_trees,
     }
 }
@@ -488,6 +496,23 @@ pub fn gc_message(dead_dirs: usize, clone_trees: usize, dry_run: bool) -> String
         if dry_run { "found" } else { "removed" },
         clone_trees
     )
+}
+
+/// What every gc says of the stopped sandboxes it keeps for their work
+/// ([`GcScan::kept`]), if any.
+pub fn kept_line(kept: &[PathBuf]) -> Option<String> {
+    let names: Vec<String> = kept
+        .iter()
+        .filter_map(|d| d.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "Kept {} stopped sandbox(es) whose work is not all in their project: {}. Start and stop each to save its work, or remove it anyway with `nanosb rm --discard-unsaved <name>`.",
+            names.len(),
+            names.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
@@ -801,6 +826,31 @@ mod tests {
     /// A dir that cannot be removed is reported, not counted as removed.
     /// (Unix permissions make a dir unremovable; Windows has no mode bits.)
     #[cfg(unix)]
+    /// A stopped sandbox whose work is not all in its project is kept, and
+    /// named.
+    #[test]
+    fn gc_keeps_a_sandbox_with_unsaved_work() {
+        let root = tempfile::tempdir().unwrap();
+        let done = sandbox_dir(root.path(), "done", Some(STOPPED));
+        let held = sandbox_dir(root.path(), "held", Some(STOPPED));
+        crate::deploy::record_work(&held, "t", Err(("no progress for 20 s".into(), false)))
+            .unwrap();
+        let scan = gc_scan_with(root.path(), |_| false);
+        assert_eq!(scan.dead_dirs, [done]);
+        assert_eq!(scan.kept, [held]);
+        let line = kept_line(&scan.kept).unwrap();
+        assert!(
+            line.starts_with(
+                "Kept 1 stopped sandbox(es) whose work is not all in their project: held."
+            ),
+            "{line}"
+        );
+        assert!(kept_line(&[]).is_none());
+    }
+
+    /// Unix: a folder that can't be written to holds the one that fails
+    /// (Windows' own test below holds a file open instead).
+    #[cfg(unix)]
     #[test]
     fn gc_remove_reports_each_failure() {
         let root = tempfile::tempdir().unwrap();
@@ -822,6 +872,31 @@ mod tests {
             assert!(results[1].1.is_err(), "{:?}", results[1].1);
             assert!(stuck.is_dir());
         }
+    }
+
+    /// Windows: a file in it held open without sharing its deletion makes the
+    /// removal of that one fail; the other goes, and each is reported.
+    #[cfg(windows)]
+    #[test]
+    fn gc_remove_reports_each_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let ok = sandbox_dir(root.path(), "ok", Some(STOPPED));
+        let stuck = sandbox_dir(root.path(), "stuck", Some(STOPPED));
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(stuck.join("state.json"))
+            .unwrap();
+        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        drop(held);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, ok);
+        assert!(results[0].1.is_ok());
+        assert!(!ok.exists());
+        assert_eq!(results[1].0, stuck);
+        assert!(results[1].1.is_err(), "{:?}", results[1].1);
+        assert!(stuck.join("state.json").exists());
     }
 
     /// Facts for the crashed-supervisor rules.

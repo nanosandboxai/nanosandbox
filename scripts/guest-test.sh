@@ -15,12 +15,16 @@
 # Tests of what root does in the guest need root: the container has it; run the
 # script itself as root on a Linux/aarch64 host, else they say SKIPPED.
 # Needs: rustup target aarch64-unknown-linux-musl; docker on non-Linux hosts.
-# Env:   GUEST_TEST_IMAGE (default alpine:latest), GUEST_TEST_KEEP=1 keeps the mirror.
+# Env:   GUEST_TEST_IMAGE (default alpine/git:latest: the isolated workspace's
+#        tests need git), GUEST_TEST_KEEP=1 keeps the mirror.
+# Without Docker the same binaries run in a nanosandbox (any image with git, as
+# root): `nanosb run docker.io/alpine/git:latest --exec --run-as-root --detach
+# sleep 3000`, then copy each binary in and run it with `nanosb exec`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET=aarch64-unknown-linux-musl
-IMAGE="${GUEST_TEST_IMAGE:-alpine:latest}"
+IMAGE="${GUEST_TEST_IMAGE:-alpine/git:latest}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/guest-test.XXXXXX")"
 if [ "${GUEST_TEST_KEEP:-0}" != "1" ]; then
   trap 'rm -rf "$WORK"' EXIT
@@ -76,7 +80,7 @@ for bin in $bins; do
     # As root, with the right to mount (in namespaces of the tests' own).
     docker run --rm --platform linux/arm64 --cap-add SYS_ADMIN \
       --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
-      -e NANOSB_REQUIRE_ROOT_TESTS=1 -v "$(dirname "$bin")":/t:ro "$IMAGE" \
-      "/t/$(basename "$bin")" "$@"
+      -e NANOSB_REQUIRE_ROOT_TESTS=1 -v "$(dirname "$bin")":/t:ro \
+      --entrypoint "/t/$(basename "$bin")" "$IMAGE" "$@"
   fi
 done

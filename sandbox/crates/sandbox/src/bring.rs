@@ -16,7 +16,7 @@ use git2::{ObjectType, Oid, Repository};
 
 use crate::big_blob;
 use crate::clone_git::{slashes, CloneGit};
-use crate::clone_worker::{in_time, over_a_limit, up_to};
+use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
 use crate::lfs::{Pointer, Store, POINTER_MAX};
 
 /// Where fetched commits wait.
@@ -47,15 +47,18 @@ pub(crate) struct Written {
 /// Commits that are in the user's repository, whole, until this is dropped:
 /// the refs that hold them go then.
 #[must_use]
-pub(crate) struct Incoming<'r> {
+pub(crate) struct Incoming<'r, 'c> {
     repo: &'r Repository,
+    clone: &'c CloneGit,
+    /// Contents in Git LFS came with it.
+    came: bool,
     refs: Vec<String>,
     /// All that came.
     objects: Vec<Oid>,
     contents: Vec<Pointer>,
 }
 
-impl Incoming<'_> {
+impl Incoming<'_, '_> {
     /// Once the real refs are `written`, and before the clone may go: whether
     /// all that came is still there. A clean-up of the user's (`git gc`) that
     /// began before those refs were there knows nothing of them. If something is
@@ -63,6 +66,10 @@ impl Incoming<'_> {
     /// tell the next save that the work is there.
     pub fn settled(self, written: &[Written]) -> Result<(), String> {
         let there = self.is_there();
+        if there.is_ok() && self.came {
+            self.clone
+                .lfs_came_into(written.iter().map(|w| w.name.clone()));
+        }
         if there.is_err() {
             for w in written {
                 let log = "nanosb: could not be saved";
@@ -83,7 +90,12 @@ impl Incoming<'_> {
 
     fn is_there(&self) -> Result<(), String> {
         let gone = |what: String| {
-            format!("{what} is gone from the project again, maybe by a clean-up that ran (git gc)")
+            problem(
+                Problem::Incomplete,
+                format!(
+                    "{what} is gone from the project again, maybe by a clean-up that ran (git gc)"
+                ),
+            )
         };
         // Opened anew: this one still reads packs that were deleted.
         let failed = |e: git2::Error| format!("the project could not be read again: {e}");
@@ -102,7 +114,7 @@ impl Incoming<'_> {
     }
 }
 
-impl Drop for Incoming<'_> {
+impl Drop for Incoming<'_, '_> {
     fn drop(&mut self) {
         for name in &self.refs {
             if let Ok(mut r) = self.repo.find_reference(name) {
@@ -118,24 +130,24 @@ impl Drop for Incoming<'_> {
 /// It is put together and checked in a [`Side`] folder first, which sees the
 /// user's objects but not the clone's. Until all checks have passed nothing is
 /// in the user's repository, and what is refused never was.
-pub(crate) fn bring<'r>(
+pub(crate) fn bring<'r, 'c>(
     source: &'r Repository,
-    clone: &CloneGit,
+    clone: &'c CloneGit,
     wanted: &[(String, Oid)],
-) -> Result<Incoming<'r>, String> {
+) -> Result<Incoming<'r, 'c>, String> {
     bring_but(source, clone, wanted, &|_| false, None)
 }
 
 /// [`bring`] where nothing is taken for the user's because a ref holds it whose
 /// name `not` says yes to, and where the contents in Git LFS of the commits up
 /// to `known` are not looked for.
-pub(crate) fn bring_but<'r>(
+pub(crate) fn bring_but<'r, 'c>(
     source: &'r Repository,
-    clone: &CloneGit,
+    clone: &'c CloneGit,
     wanted: &[(String, Oid)],
     not: &dyn Fn(&str) -> bool,
     known: Option<Oid>,
-) -> Result<Incoming<'r>, String> {
+) -> Result<Incoming<'r, 'c>, String> {
     few_files();
     sweep(source);
     let place = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
@@ -155,6 +167,8 @@ pub(crate) fn bring_but<'r>(
     }
     let mut incoming = Incoming {
         repo: source,
+        clone,
+        came: !taken.is_empty(),
         refs: Vec::new(),
         objects,
         contents,
@@ -173,7 +187,7 @@ pub(crate) fn bring_but<'r>(
 fn pointers_in(odb: &git2::Odb<'_>, files: Vec<NewFile>) -> Result<Pointers, git2::Error> {
     let mut out = Vec::new();
     for file in files {
-        if file.size < POINTER_MAX {
+        if file.size < POINTER_MAX && !file.link {
             let object = odb.read(file.id)?;
             out.extend(Pointer::parse(object.data()).map(|p| (p, file.path)));
         }
@@ -232,9 +246,13 @@ pub(crate) fn complete(
         let found = whole_but(&repo, ids, &theirs)?;
         let odb = repo.odb().map_err(failed)?;
         let store = Store::of(&repo);
-        for (pointer, _) in pointers_in(&odb, found.files).map_err(failed)? {
-            if pointer.size > 0 && !clone.has_good(&store, &pointer) && clone.has_lfs(&pointer)? {
-                return Ok(false);
+        for (pointer, path) in pointers_in(&odb, found.files).map_err(failed)? {
+            if pointer.size == 0 || clone.has_good(&store, &pointer) {
+                continue;
+            }
+            match clone.has_lfs(&pointer, &path)? {
+                true => return Ok(false),
+                false => clone.lfs_is_missing(&path),
             }
         }
         Ok(true)
@@ -278,9 +296,16 @@ fn take_lfs(
         in_time()?;
         if clone.has_good(store, pointer) {
             there.push(pointer.clone());
-        } else if clone.has_lfs(pointer)? {
+        } else if clone.has_lfs(pointer, path)? {
             total = total.saturating_add(pointer.size);
             wanted.push((pointer, path));
+        } else if clone.lfs_elsewhere() {
+            return Err(problem(
+                Problem::Lfs,
+                format!(
+                    "the content (Git LFS) of {path} is not where the clone's git keeps it: its setting lfs.storage names another place"
+                ),
+            ));
         } else {
             clone.lfs_is_missing(path);
         }
@@ -444,7 +469,8 @@ impl Side {
     /// They are on the disk when this returns, and new: a clean-up of the
     /// user's removes what no ref holds only when it is old.
     fn hand_over(&self) -> Result<(), String> {
-        let failed = |e: std::io::Error| format!("it could not be put in the project: {e}");
+        let failed =
+            |e: std::io::Error| io_problem(&e, format!("it could not be put in the project: {e}"));
         let from = self.dir.join("objects");
         let mut files = Vec::new();
         for dir in std::fs::read_dir(&from).map_err(failed)? {
@@ -583,6 +609,8 @@ struct NewFile {
     size: usize,
     /// Where one of the commits has it.
     path: String,
+    /// It is a link there.
+    link: bool,
 }
 
 /// Whether everything the commits `ids` reach is in `source` itself, and is
@@ -610,7 +638,12 @@ fn commits_of(source: &Repository, not: &dyn Fn(&str) -> bool) -> Result<Vec<Oid
 
 /// [`whole`], where the commits `theirs` are the user's.
 fn whole_but(source: &Repository, ids: &[Oid], theirs: &[Oid]) -> Result<Found, String> {
-    let missing = |e: git2::Error| format!("its history is not complete: {e}");
+    let missing = |e: git2::Error| {
+        problem(
+            Problem::Incomplete,
+            format!("its history is not complete: {e}"),
+        )
+    };
     let mut walk = source.revwalk().map_err(missing)?;
     let mut others = Vec::new();
     for id in ids {
@@ -726,7 +759,12 @@ struct Trees<'r> {
 impl Trees<'_> {
     /// Look at the folder `new`, but for what `old` has too.
     fn check(&mut self, new: Oid, old: Option<Oid>) -> Result<(), String> {
-        let missing = |e: git2::Error| format!("its history is not complete: a file: {e}");
+        let missing = |e: git2::Error| {
+            problem(
+                Problem::Incomplete,
+                format!("its history is not complete: a file: {e}"),
+            )
+        };
         let mut todo = vec![(String::new(), new, old)];
         while let Some((at, new, old)) = todo.pop() {
             if Some(new) == old || !self.seen.insert((new, old)) {
@@ -761,7 +799,9 @@ impl Trees<'_> {
                     // A submodule's commit: it is in no repository but its own.
                     GITLINK => {}
                     m if BLOBS.contains(&m) => {
-                        if self.files.contains_key(&id) {
+                        // (The same content as a file counts over a link's.)
+                        let link = &*mode == b"120000";
+                        if self.files.get(&id).is_some_and(|f| link || !f.link) {
                             continue;
                         }
                         let (size, kind) = self.odb.read_header(id).map_err(missing)?;
@@ -769,7 +809,12 @@ impl Trees<'_> {
                             return Err(odd_entry(&name));
                         }
                         let path = format!("{at}{}", String::from_utf8_lossy(&name));
-                        let new = NewFile { id, size, path };
+                        let new = NewFile {
+                            id,
+                            size,
+                            path,
+                            link,
+                        };
                         self.files.insert(id, new);
                     }
                     _ => return Err(odd_entry(&name)),
@@ -781,7 +826,12 @@ impl Trees<'_> {
 
     /// The entries of tree `id`.
     fn read(&self, id: Oid) -> Result<Vec<Entry>, String> {
-        let missing = |e: git2::Error| format!("its history is not complete: {e}");
+        let missing = |e: git2::Error| {
+            problem(
+                Problem::Incomplete,
+                format!("its history is not complete: {e}"),
+            )
+        };
         let odd = || "it has a folder git did not make".to_string();
         let (size, kind) = self.odb.read_header(id).map_err(missing)?;
         if kind != ObjectType::Tree || size as u64 > up_to(TREE_MAX) {

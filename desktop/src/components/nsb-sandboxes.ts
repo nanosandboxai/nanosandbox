@@ -9,6 +9,7 @@ import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import {
   sandboxAction,
+  sandboxSaveWork,
   sandboxStopAndRemove,
   sandboxesUnsavedFiles,
   sandboxSaveFiles,
@@ -144,7 +145,8 @@ export class NsbSandboxes extends LitElement {
     dragWidth: { state: true },
     pageWidth: { state: true },
     importPath: { state: true },
-    inflight: { state: true }
+    inflight: { state: true },
+    saving: { state: true }
   };
 
   rows: SandboxRow[] = [];
@@ -165,6 +167,8 @@ export class NsbSandboxes extends LitElement {
    * is answered. What shows after that is the row's state, never a guess.
    */
   inflight: Record<string, Inflight> = {};
+  /** Sandboxes whose Save and remove runs: their row says "Saving its work". */
+  saving: Set<string> = new Set();
   /** A row action (or the drawer's) had the focus when this update began. */
   private held: { name: string; action: string } | null = null;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
@@ -706,8 +710,9 @@ export class NsbSandboxes extends LitElement {
           await this.track(name, "remove", () => sandboxStopAndRemove(name));
         } catch (err) {
           const e = toApiError(err);
-          if (e.code !== "SaveFailed") throw err;
-          this.confirm = this.keepClone(name, drawer, e.message);
+          if (e.code === "UnsavedWork" || e.code === "UnsavedWorkStuck") this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
+          else if (e.code === "SaveFailed") this.confirm = this.keepClone(name, drawer, e.message);
+          else throw err;
         } finally {
           this.focusAfterConfirm(name, drawer, at);
         }
@@ -749,6 +754,42 @@ export class NsbSandboxes extends LitElement {
         progress?.(running ? "Stopping…" : "Removing…");
         await remove();
         notify({ tone: "success", title: `Saved and removed ${name}`, detail: `Its files are in ${dest}.`, source: "sandboxes" });
+      }
+    };
+  }
+
+  /**
+   * Its work is on its own disk alone (Windows, `why`): Save and remove (start
+   * it without its workload, stop it, which saves, and remove it only if all
+   * of it was saved; else this again with what is still missing), or remove
+   * it and lose that work. Without `canSave` (what is missing must be fixed in
+   * the sandbox, or it does not start) only the latter.
+   */
+  private loseWork(name: string, drawer: boolean, why: string, canSave: boolean): Confirm {
+    const saveAndRemove = async (): Promise<void> => {
+      this.saving = new Set([...this.saving, name]);
+      try {
+        await this.track(name, "restart", () => sandboxSaveWork(name));
+        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+      } catch (err) {
+        const e = toApiError(err);
+        if (e.code !== "UnsavedWork" && e.code !== "UnsavedWorkStuck") throw err;
+        this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
+      } finally {
+        this.saving = new Set([...this.saving].filter((n) => n !== name));
+      }
+    };
+    return {
+      title: `${name}'s work is only on its disk`,
+      body: canSave ? `${why} Save and remove starts it without its workload, stops it to save its work, then removes it.` : why,
+      label: "Remove and lose its work",
+      stay: true,
+      alt: canSave ? { label: "Save and remove", plain: true, run: saveAndRemove } : undefined,
+      run: async (progress) => {
+        progress?.("Removing…");
+        const at = this.visibleRows.findIndex((r) => r.name === name);
+        await this.track(name, "remove", () => sandboxStopAndRemove(name, true));
+        this.focusAfterConfirm(name, drawer, at);
       }
     };
   }
@@ -884,7 +925,7 @@ export class NsbSandboxes extends LitElement {
     const live = row.state === "running";
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
     const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : snapshotted(row) ? "snapshotting" : row.state;
-    const spinning = SPINNING[row.state];
+    const spinning = this.saving.has(row.name) && !isStopped(row) ? "Saving its work" : SPINNING[row.state];
     const asked = this.inflight[row.name]?.action;
     const uptime = (live || row.state === "starting" || row.state === "paused" || row.state === "pausing" || row.state === "resuming" || snapshotted(row)) && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
     const picked = this.picked.includes(row.name);
@@ -939,12 +980,12 @@ export class NsbSandboxes extends LitElement {
       this,
       this.confirm,
       (ok, value) => {
+        const alt = this.confirm?.alt;
         if (ok) void this.confirmed();
         else {
-          const c = this.confirm;
           this.confirm = null;
           this.confirmRun = CONFIRM_IDLE;
-          if (value === "alt" && c?.alt) void this.run(failedTitle(c), c.alt.run);
+          if (value === "alt" && alt) void this.run(`Could not ${alt.label.toLowerCase()}`, alt.run);
         }
       },
       this.confirmRun

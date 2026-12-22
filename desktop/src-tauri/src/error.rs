@@ -17,6 +17,14 @@ pub enum ApiErrorCode {
     /// The sandbox is stopped, but its project work could not be saved, so
     /// nothing was removed. The app offers to go on and keep the clone.
     SaveFailed,
+    /// The sandbox's work is on its own disk alone (Windows' isolated
+    /// workspace): nothing was removed. The app offers Start, or Remove and
+    /// lose its work.
+    UnsavedWork,
+    /// As `UnsavedWork`, for what saving again does not change (a commit that
+    /// fails, a repository inside the project, names git refuses, a start
+    /// that fails): the app offers no Save and remove.
+    UnsavedWorkStuck,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
     Internal,

@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
     git \
+    git-lfs \
     bash \
     procps \
     && rm -rf /var/lib/apt/lists/*

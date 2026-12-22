@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { onPaneFiles, toApiError } from "../ipc/client";
+import { onPaneFiles, paneLookNow, toApiError } from "../ipc/client";
 import { paneBranchChanges, paneBranchOpen, paneEarlierFiles } from "../ipc/branch";
 import type { BranchChanges } from "../ipc/bindings/BranchChanges";
 import type { BranchSummary } from "../ipc/bindings/BranchSummary";
@@ -240,6 +240,7 @@ export class NsbBranchChanges extends LitElement {
       this.error = null;
     }
     try {
+      if (!keep) await paneLookNow(id);
       const data = await paneBranchChanges(id, this.repo);
       if (gen !== this.gen) return;
       this.data = data;

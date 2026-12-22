@@ -76,7 +76,11 @@ multi-repo project are still saved and removed. `/kill` tries again;
 `nanosb cleanup` removes then (`nanosb cleanup --clone <path>` for that one,
 also after the project was moved: run it in the project folder or add
 `--project`; `--no-limits` also saves one that is too large for a normal save,
-or takes too long). While a `/kill` waits for its sandbox, Ctrl+C quits.
+or takes too long). While a `/kill` waits for its sandbox, Ctrl+C quits. The
+save runs in the background: while it does, Esc stops it, and the panel goes
+with its clone kept as it is (what was saved stays saved). `/diff` and
+`/status` also run in the background. `/branches` and `nanosb cleanup` list
+the saved work under `refs/nanosb/` too.
 Files in Git LFS are saved with their content. Merge such work, or give it a
 branch (`git branch <name> refs/nanosb/<id>`), before you run `git lfs prune`,
 which later removes content that only `refs/nanosb/*` points to.

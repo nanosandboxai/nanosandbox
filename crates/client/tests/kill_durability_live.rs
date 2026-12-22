@@ -15,7 +15,12 @@
 //! `pause`), `NANOSB_KILL_JOBS` (sandboxes at a time, default 3).
 //! `NANOSB_E2FSCK` names `e2fsck` (required where a disk is checked). Needs
 //! what `unix_disk_live` needs. On Windows run `a_kill_does_not_wait` and
-//! `a_snapshot_holds`, which need no `e2fsck`.
+//! `a_snapshot_holds`, which need no `e2fsck`. `a_snapshot_holds` needs a host
+//! that copies disks: on macOS (APFS clones them within a volume) set
+//! `NANOSB_TEST_SNAPSHOTS` to a folder on another APFS volume, e.g. a mounted
+//! `hdiutil create -type SPARSE -fs APFS` image; `$NANOSB_HOME/snapshots` is
+//! then a link to it. Not HFS+ or ExFAT: without sparse files the copy of a
+//! sparse disk fills them, and the snapshot fails before it holds the VM.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -595,6 +600,24 @@ fn a_snapshot_under_load_holds_a_sound_disk() {
 #[test]
 #[ignore = "boots microVMs; needs a host that copies, about 3 GiB free"]
 fn a_snapshot_holds_the_sandbox_still() {
+    if let Some(other) = std::env::var_os("NANOSB_TEST_SNAPSHOTS") {
+        let at = nanosb_platform::sys::nanosb_home().join("snapshots");
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&at);
+        if !at.exists() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&other, &at).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(&other, &at).unwrap();
+        }
+        let linked = std::fs::read_link(&at).ok();
+        assert_eq!(
+            linked.as_deref(),
+            Some(Path::new(&other)),
+            "{} is a folder",
+            at.display()
+        );
+    }
     let d = start_daemon();
     let client = SandboxClient::connect(&d.socket).unwrap();
     let image = std::env::var("NANOSB_TEST_IMAGE").unwrap_or("library/alpine:latest".into());
@@ -628,6 +651,12 @@ fn a_snapshot_holds_the_sandbox_still() {
                 if nanosb_platform::process::is_suspended(pid).unwrap() {
                     return t;
                 }
+            }
+            if t.is_finished() {
+                panic!(
+                    "the snapshot ended before the VM was held: {:?}",
+                    t.join().unwrap().map(|s| s.id)
+                );
             }
             assert!(Instant::now() < until, "never held");
             std::thread::sleep(Duration::from_millis(5));

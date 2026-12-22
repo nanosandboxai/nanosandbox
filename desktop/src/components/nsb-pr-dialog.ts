@@ -6,6 +6,7 @@ import { errorText } from "../errors";
 import { RULES, fieldRules, problem } from "../validation";
 import { panePrCreate, panePrInfo } from "../ipc/branch";
 import type { Doubt } from "../ipc/bindings/Doubt";
+import { paneLookNow } from "../ipc/client";
 import type { PrInfo } from "../ipc/bindings/PrInfo";
 import { counts, statusName } from "../changed-files";
 import { shortPath } from "../path-parts";
@@ -267,6 +268,7 @@ export class NsbPrDialog extends LitElement {
     this.tried = false;
     this.busy = false;
     try {
+      await paneLookNow(this.paneId);
       const info = await panePrInfo(this.paneId, this.repo);
       if (seq !== this.seq) return;
       this.info = info;
