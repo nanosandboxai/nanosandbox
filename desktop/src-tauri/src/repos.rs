@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nanosb_host::gitcmd::{Place, UserRepo};
+use nanosb_host::gitcmd::{At, Place, UserRepo};
 use sandbox::folder_repo::{OfClone, Take};
 use sandbox::ProjectLayout;
 use serde::Serialize;
@@ -19,6 +19,7 @@ use ts_rs::TS;
 use crate::branch_changes::{self as bc, BranchSummary};
 use crate::commands::workspace::{ChangedFile, FileDiff, PaneProject, Workspace};
 use crate::error::{ApiError, ApiErrorCode};
+use crate::file_view::{self, FileContent, FileView};
 use crate::folder_changes as fc;
 use crate::folder_git::{self, FolderRepo};
 use crate::pull_request as pr;
@@ -28,6 +29,8 @@ use crate::review::{self, Review};
 /// The group of the files beside the repositories (no repository's folder has
 /// this name: one that starts with a dot is not looked at).
 pub const OTHER_FILES: &str = ".";
+/// What the file view says over a changed file of a folder without Git.
+pub const NO_EARLIER_COPY: &str = "No earlier copy to compare with.";
 const OTHER_NAME: &str = "Other files";
 
 /// What a group of changed files is.
@@ -450,6 +453,40 @@ impl BranchTarget {
         }
     }
 
+    /// `path` of the list as the file view shows it.
+    pub fn file_view(&self, path: &str, whole: bool) -> Result<FileView, ApiError> {
+        let base = match &self.of {
+            Of::Clone { base, .. } => base.clone(),
+            Of::Folder(f) => f.checked_out()?.base,
+        };
+        let files = bc::branch_files(&self.place, &base)?;
+        let file = file_view::listed(&files, path)?;
+        let git = crate::commands::workspace::open_clone(&self.place)?;
+        let tracked = bc::git_out(
+            At::Clone(&git),
+            &["ls-files", "--error-unmatch", "--", path],
+        );
+        let read = || file_view::read_file(&self.place.tree, path, file_view::MAX_BYTES);
+        let content = match tracked {
+            None => {
+                let (size, bytes) = read()?;
+                file_view::bytes_as('+', size, bytes)
+            }
+            Some(_) => match file_view::git_diff(At::Clone(&git), &base, path, whole)? {
+                // A picture, as it is now.
+                FileContent::Binary { .. } if file.status != "D" => {
+                    let (size, bytes) = read()?;
+                    match bytes {
+                        Some(b) => file_view::not_text(&b, Some(size)),
+                        None => file_view::bytes_as('+', size, None),
+                    }
+                }
+                other => other,
+            },
+        };
+        Ok(FileView::of(file, content))
+    }
+
     pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
         let base = match &self.of {
             Of::Clone { base, .. } => base.clone(),
@@ -503,6 +540,36 @@ impl FilesTarget {
         let skip = if self.whole { &[] } else { &self.skip[..] };
         let run = run_of(&self.sandbox);
         fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
+    }
+
+    /// `path` of the list as the file view shows it: no earlier copy of a
+    /// changed file is kept.
+    pub fn file_view(&self, path: &str) -> Result<FileView, ApiError> {
+        let files = fc::changed_files(&self.baseline(), &self.skip);
+        let file = file_view::listed(&files, path)?;
+        let read = || file_view::read_file(&self.folder, path, file_view::MAX_BYTES);
+        let mut view = match file.status.as_str() {
+            "D" => FileView::of(
+                file,
+                FileContent::Nothing {
+                    why: fc::DELETED_NOTE.to_string(),
+                },
+            ),
+            "A" => {
+                let (size, bytes) = read()?;
+                FileView::of(file, file_view::bytes_as('+', size, bytes))
+            }
+            _ => {
+                let (size, bytes) = read()?;
+                let mut view = FileView::of(file, file_view::bytes_as(' ', size, bytes));
+                view.note = Some(NO_EARLIER_COPY.to_string());
+                view
+            }
+        };
+        if file.status == "A" {
+            view.note = None;
+        }
+        Ok(view)
     }
 
     fn changes(&self) -> RepoChanges {

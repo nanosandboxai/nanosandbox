@@ -11,6 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 use super::workspace::{ChangedFile, FileDiff, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
+use crate::file_view::{self, FileView};
 use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
@@ -164,6 +165,43 @@ pub async fn pane_branch_file_diff(
                     &files,
                     &path,
                 )
+            }
+        }
+    })
+    .await
+}
+
+/// A changed file of `repo` as the file view shows it (sketch 3q): `whole` or
+/// the changes only; with `reference`, of an earlier branch.
+#[tauri::command]
+pub async fn pane_file_view(
+    app: AppHandle,
+    id: u32,
+    repo: String,
+    path: String,
+    whole: bool,
+    reference: Option<String>,
+) -> Result<FileView, ApiError> {
+    blocking(move || {
+        let desktop = desktop();
+        let group = repos::group(&app.state::<Workspace>(), &desktop, id, &repo)?;
+        match (group, reference) {
+            (Group::Repo(t), None) => t.file_view(&path, whole),
+            (Group::Files(f), None) => f.file_view(&path),
+            (Group::Files(_), Some(_)) => Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                "these files have no branch",
+            )),
+            (Group::Repo(t), Some(reference)) => {
+                let source = t.source()?;
+                let (fork, files) = bc::earlier_files(source, &reference, &t.base_name())?;
+                let file = file_view::listed(&files, &path)?;
+                let range = format!("{fork}..{reference}");
+                let at = nanosb_host::gitcmd::At::Own(source);
+                Ok(FileView::of(
+                    file,
+                    file_view::git_diff(at, &range, &path, whole)?,
+                ))
             }
         }
     })

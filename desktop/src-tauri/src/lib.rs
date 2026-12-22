@@ -15,6 +15,7 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod file_view;
 pub mod files_watch;
 pub mod folder_changes;
 pub mod folder_first;
@@ -234,6 +235,7 @@ pub fn run() {
             commands::branch::pane_earlier_files,
             commands::branch::pane_branch_file_diff,
             commands::branch::pane_branch_open,
+            commands::branch::pane_file_view,
             commands::branch::pane_pr_info,
             commands::branch::pane_pr_create,
             commands::branch::pane_push_branch,
