@@ -1100,7 +1100,8 @@ impl WhpRuntime {
             ));
         }
         sb.work = Some(state);
-        sb.saved_for_stop = true;
+        // A save that was ended early leaves the stop's own to come.
+        sb.saved_for_stop = !cancel();
     }
 
     fn stop_impl(&self, id: &str) -> Result<()> {
@@ -1338,13 +1339,19 @@ impl super::VmDriver for WhpRuntime {
             super::HoldSignal::Saving => runtime_config::WORKLOAD_SAVING_SUFFIX,
             super::HoldSignal::Release => runtime_config::WORKLOAD_RELEASE_SUFFIX,
         });
+        // A new word each time: the guest judges by its own clock when it
+        // changed, never by the file's time.
+        static WORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let word = WORDS
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .to_string();
         // Anew, never through what the guest left there.
         let made = nanosb_platform::beneath::Dir::open(dir).and_then(|d| {
             match d.remove(&file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                 _ => {}
             }
-            d.create(&file, b"")
+            d.create(&file, word.as_bytes())
         });
         if let Err(e) = made {
             warn!("telling the guest that holds its VM ({signal:?}): {e}");

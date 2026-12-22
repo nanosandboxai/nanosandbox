@@ -720,7 +720,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
     // The save after a held workload ran ([`runtime::runtime::VmDriver::workload_ended`]).
-    let mut workload_saved: Option<std::time::SystemTime> = None;
+    // One per run: when the guest was released after it.
+    let mut workload_saved: Option<Option<Instant>> = None;
     let mut last_hold_look = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
@@ -889,17 +890,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 .unwrap()
                 .as_ref()
                 .and_then(|sb| sb.workload_ended());
-            if let Some((code, when)) = held_anew(ended, workload_saved) {
-                workload_saved = Some(when);
+            if let (Some((code, _)), None) = (ended, workload_saved) {
                 info!(
                     "Workload of '{}' ended ({code}); saving its work",
                     args.sandbox_name
                 );
-                save_held_work(&sandbox, &sandbox_dir, &|| {
-                    stop_requested.load(Ordering::SeqCst)
-                        || force_stop.load(Ordering::SeqCst)
-                        || restart_requested.load(Ordering::SeqCst)
-                });
+                let released = save_held_work(
+                    &sandbox,
+                    &sandbox_dir,
+                    &|| {
+                        stop_requested.load(Ordering::SeqCst)
+                            || force_stop.load(Ordering::SeqCst)
+                            || restart_requested.load(Ordering::SeqCst)
+                    },
+                    &|| force_stop.load(Ordering::SeqCst),
+                );
+                workload_saved = Some(released.then(Instant::now));
             }
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
@@ -987,7 +993,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     drop(cut);
     // Whether its work is all in the project: a remove asks first otherwise.
-    record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
+    // Released after the save, the guest ends the VM at once; one that runs on
+    // for long was told the workload ended before it had.
+    let late = vm_exited_on_its_own
+        && workload_saved
+            .flatten()
+            .is_some_and(|t| t.elapsed() > LATE_END);
+    if late {
+        let why = "its workload went on after its work was saved".to_string();
+        if let Err(e) =
+            nanosb_host::deploy::record_work(&sandbox_dir, &started_at, Err((why, false)))
+        {
+            warn!("recording whether the sandbox's work was saved: {e}");
+        }
+    } else {
+        record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
+    }
     // What the stop itself left undone (the workspace's last sync).
     for n in guest_text::clean_all(
         sandbox
@@ -1352,13 +1373,15 @@ const KILL_SYNC: Duration = Duration::from_secs(1);
 /// minute of it. Ask it to write first, for [`KILL_SYNC`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
 /// Not to be called with the sandbox locked.
-/// The guest's word that its workload ended, if it is new: not the one
-/// already acted on (`last`, reset when a restart boots a new run).
-fn held_anew(
-    ended: Option<(i32, std::time::SystemTime)>,
-    last: Option<std::time::SystemTime>,
-) -> Option<(i32, std::time::SystemTime)> {
-    ended.filter(|(_, when)| Some(*when) != last)
+/// How long after its release a held guest may take to end its VM before the
+/// save counts as one from before the workload's end.
+const LATE_END: Duration = Duration::from_secs(20);
+
+/// Whether a held guest is released after its save: not after a save that a
+/// Stop or Restart ended, whose own save is still to come; after a Kill, which
+/// ends the VM anyway.
+fn releases(cancelled: bool, killed: bool) -> bool {
+    !cancelled || killed
 }
 
 /// How often the supervisor looks whether a held workload ended.
@@ -1366,15 +1389,19 @@ const HOLD_LOOK: Duration = Duration::from_secs(1);
 
 /// Save the work of a sandbox whose guest holds its VM up after the workload
 /// ended: `state.json` says so meanwhile, the guest is told the save goes on
-/// every few seconds, and released at the end. `cancel` ends the save.
+/// every few seconds, and released at the end. `cancel` ends the save; one a
+/// Stop or Restart ended leaves the guest held, for that stop's own save
+/// (`killed`: a Kill, which ends the VM anyway). Returns whether the guest
+/// was released.
 fn save_held_work(
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     sandbox_dir: &Path,
     cancel: &dyn Fn() -> bool,
-) {
+    killed: &dyn Fn() -> bool,
+) -> bool {
     use runtime::runtime::HoldSignal;
     let Some(saver) = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver()) else {
-        return;
+        return false;
     };
     let saving = "The workload ended; its work is being saved to the project.".to_string();
     {
@@ -1406,7 +1433,11 @@ fn save_held_work(
         told.notices.retain(|n| *n != saving);
         write_state(sandbox_dir, &told);
     }
-    saver.signal(HoldSignal::Release);
+    let release = releases(cancel(), killed());
+    if release {
+        saver.signal(HoldSignal::Release);
+    }
+    release
 }
 
 /// The run `run` has a guest that works ([`nanosb_host::deploy::record_work_running`]).
@@ -3864,18 +3895,11 @@ exit 0
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// A held workload's end is acted on once per word of the guest, and
-    /// again in the next run, where the record of the last is reset.
+    /// A held guest stays held for a Stop's or Restart's own save.
     #[test]
-    fn a_held_workload_is_saved_once_per_run() {
-        let t1 = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
-        let t2 = t1 + Duration::from_secs(60);
-        assert_eq!(held_anew(Some((0, t1)), None), Some((0, t1)));
-        assert_eq!(held_anew(Some((0, t1)), Some(t1)), None);
-        // The guest says it again (its own end after a word of the workload).
-        assert_eq!(held_anew(Some((3, t2)), Some(t1)), Some((3, t2)));
-        // A restart's run: the last is forgotten.
-        assert_eq!(held_anew(Some((0, t2)), None), Some((0, t2)));
-        assert_eq!(held_anew(None, None), None);
+    fn a_held_guest_is_released_only_after_its_whole_save() {
+        assert!(releases(false, false));
+        assert!(!releases(true, false));
+        assert!(releases(true, true));
     }
 }

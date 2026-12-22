@@ -619,8 +619,8 @@ mod linux {
     /// that it saves stays fresh (the host's own limit for a save).
     const HOLD_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 
-    /// How old the host's sign that it saves may be before the guest stops
-    /// waiting (the host writes it every 2 s).
+    /// How long the host's sign that it saves may stay the same before the
+    /// guest stops waiting (the host writes a new one every 2 s).
     const SAVING_FRESH: Duration = Duration::from_secs(30);
 
     /// Tell the host that the workload ended with `code` (`<ran>.ended`), then
@@ -655,19 +655,24 @@ mod linux {
             ));
             return;
         }
+        // The host's sign changes while it saves; judged by this clock alone.
         let start = std::time::Instant::now();
-        let fresh = |p: &std::path::Path| {
-            std::fs::metadata(p)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age < SAVING_FRESH)
-        };
+        let mut said: Option<Vec<u8>> = None;
+        let mut changed: Option<std::time::Instant> = None;
         while start.elapsed() < max {
             if release.exists() {
                 return;
             }
-            if start.elapsed() >= hold && !fresh(&saving) {
+            let now = std::fs::read(&saving).ok().map(|mut b| {
+                b.truncate(64);
+                b
+            });
+            if now.is_some() && now != said {
+                said = now;
+                changed = Some(std::time::Instant::now());
+            }
+            let saving_on = changed.is_some_and(|t| t.elapsed() < SAVING_FRESH);
+            if start.elapsed() >= hold && !saving_on {
                 break;
             }
             std::thread::sleep(tick);
@@ -996,8 +1001,13 @@ mod linux {
             // A host that saves holds it longer than the hold; its release ends it.
             let (saving, done) = (dir.join("ran.saving"), dir.join("ran.release"));
             let host = std::thread::spawn(move || {
-                for _ in 0..8 {
-                    std::fs::write(&saving, "").unwrap();
+                for n in 0..8 {
+                    std::fs::write(&saving, n.to_string()).unwrap();
+                    // Its time says nothing: the guest's clock may be far off.
+                    let f = std::fs::File::options().write(true).open(&saving).unwrap();
+                    let when =
+                        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(n * 1_000_000_000);
+                    f.set_modified(when).unwrap();
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 std::fs::write(&done, "").unwrap();

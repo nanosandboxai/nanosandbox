@@ -412,13 +412,19 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   the workload's). The guest agent writes the workload's exit code to
   `<ran file>.ended` in the share that holds the ran sign; the supervisor then
   writes `state.json` with `workload_ended: true` and a notice that the work is
-  being saved, saves it as a Stop does, writing `<ran file>.saving` anew every
-  2 s meanwhile (the guest holds on while it is under 30 s old, 2 h at most),
+  being saved, saves it as a Stop does, writing a new word to `<ran file>.saving`
+  every 2 s meanwhile (the guest holds on while that word changed within the last
+  30 s by its own clock, 2 h at most),
   and writes `<ran file>.release`; the guest ends the VM with the workload's
   exit code, which stays the sandbox's. The guest ends the workload's process
   group first, reaps every orphan, and takes only a release written after its
   word. A host that does not answer within the 120 s leaves the run recorded as
-  unsaved. macOS, Linux, the shared mode, the cloud node agent and the shim
+  unsaved. One such save per run; a Stop or Restart during it ends it and keeps
+  the guest held for its own save, a Kill releases it. A guest that runs on for
+  more than 20 s after its release had said too early that its workload ended:
+  the run is recorded as unsaved. Processes outside the workload's group (an
+  interactive shell's jobs, `setsid` daemons, containers under dockerd) can
+  still write during the save; it takes what is there when it reads. macOS, Linux, the shared mode, the cloud node agent and the shim
   are unchanged, and so is the `SandboxSpec`.
 - **A start only to save (Windows).** A `save-only` file in the sandbox's folder
   (written by the desktop's Save and remove) makes the next start boot without

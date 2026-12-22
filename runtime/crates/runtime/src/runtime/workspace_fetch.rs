@@ -103,11 +103,17 @@ fn run_with(c: Command, what: &str, input: Vec<u8>) -> Result<String, String> {
 
 /// [`run_with`], its output as git wrote it.
 fn run_bytes(c: Command, what: &str, input: Vec<u8>) -> Result<Vec<u8>, String> {
+    run_bytes_up_to(c, what, input, LIMITS.output)
+}
+
+/// [`run_bytes`] with up to `output` bytes of output.
+fn run_bytes_up_to(c: Command, what: &str, input: Vec<u8>, output: u64) -> Result<Vec<u8>, String> {
     let never = std::sync::atomic::AtomicBool::new(false);
     let stop = STOP.with(|s| s.borrow().clone());
     let flag = stop.as_deref().unwrap_or(&never);
+    let limits = Limits { output, ..LIMITS };
     let out =
-        limited::run_in(c, input, LIMITS, None, flag).map_err(|e| format!("{what}: git: {e}"))?;
+        limited::run_in(c, input, limits, None, flag).map_err(|e| format!("{what}: git: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{what}: {}", why.trim()));
@@ -514,7 +520,15 @@ fn lfs_files_of(
         let mut c = git();
         c.args(["cat-file", "--batch-check"]);
         let out = run_bytes(c, "the sizes of its files", input)?;
-        let lines: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+        let mut lines: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+        if lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        // One answer per path, or the answers can't be matched to them (a
+        // name with a line break in it).
+        if lines.len() != chunk.len() || chunk.iter().any(|p| p.contains(&b'\n')) {
+            return Err("names its files have could not be read one by one".into());
+        }
         for (p, line) in chunk.iter().zip(lines) {
             // `<id> blob <size>`, or `<name> missing`.
             let line = String::from_utf8_lossy(line);
@@ -700,26 +714,47 @@ fn copy_checked(
 }
 
 /// The files in Git LFS the sandbox's branch changed (see
-/// [`Fetched::pointers`]); `Err` when that could not be found out.
+/// [`Fetched::pointers`]); `Err` when that could not be found out. Only where
+/// a `.gitattributes` of the branch gives files to Git LFS.
 fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, String> {
+    let attributes = run_bytes(
+        g(&[
+            "grep",
+            "-l",
+            "-z",
+            "-F",
+            "filter=lfs",
+            dest,
+            "--",
+            ":(glob)**/.gitattributes",
+        ]),
+        "its .gitattributes",
+        Vec::new(),
+    );
+    match attributes {
+        // `git grep` says 1 when nothing is found.
+        Ok(found) if found.is_empty() => return Ok(Vec::new()),
+        Err(e) if e.ends_with(": ") || e.ends_with(':') => return Ok(Vec::new()),
+        _ => {}
+    }
     let range = format!("HEAD...{dest}");
-    let changed = run_bytes(
+    let changed = run_bytes_up_to(
         g(&["diff", "--name-only", "-z", "--no-renames", &range]),
         "its changed files",
         Vec::new(),
+        CHANGED_MAX,
     )?;
     let paths: Vec<Vec<u8>> = changed
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         .map(<[u8]>::to_vec)
         .collect();
-    let git = || {
-        let mut c = g(&[]);
-        c.args(Vec::<&str>::new());
-        c
-    };
+    let git = || g(&[]);
     lfs_files_of(&git, dest, &paths)
 }
+
+/// The most of the list of a branch's changed files read at once.
+const CHANGED_MAX: u64 = 64 << 20;
 
 #[cfg(test)]
 mod tests {
@@ -782,6 +817,7 @@ mod tests {
             format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 1\n");
         let text = text.as_str();
         std::fs::write(src.join("theirs.bin"), text).unwrap();
+        std::fs::write(src.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
         git_in(&src, &["add", "."]);
         git_in(&src, &["commit", "-qm", "theirs"]);
         git_in(&guest, &["pull", "-q", "origin", "main"]);
@@ -1094,7 +1130,9 @@ mod tests {
         }
         let oid = "b".repeat(64);
         let pointer = format!("{version}oid sha256:{oid}\nsize 9\n");
-        std::fs::write(guest.join("real.bin"), pointer).unwrap();
+        std::fs::create_dir(guest.join("sub")).unwrap();
+        std::fs::write(guest.join("sub/.gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+        std::fs::write(guest.join("sub/real.bin"), pointer).unwrap();
         git_in(&guest, &["add", "."]);
         bundle(&guest, &shared, "many");
         let git = || {
@@ -1105,7 +1143,44 @@ mod tests {
         let private = shared.with_file_name("private");
         let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
         assert_eq!(done.lfs_unread, None);
-        assert_eq!(done.lfs, [("real.bin".to_string(), oid, 9)]);
+        assert_eq!(done.lfs, [("sub/real.bin".to_string(), oid, 9)]);
+    }
+
+    /// Without Git LFS in the branch's `.gitattributes`, many changed files
+    /// are no reason to look: the save is complete.
+    #[test]
+    fn many_changed_files_without_lfs_are_saved() {
+        let (_tmp, src, guest, shared) = case();
+        std::fs::create_dir(guest.join("many")).unwrap();
+        for n in 0..30_000 {
+            std::fs::write(
+                guest.join(format!("many/a-rather-long-file-name-{n:05}")),
+                "",
+            )
+            .unwrap();
+        }
+        git_in(&guest, &["add", "."]);
+        bundle(&guest, &shared, "many");
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!((done.lfs_unread.as_deref(), done.lfs.len()), (None, 0));
+        assert!(done.unsaved().is_none());
+        // With Git LFS: the one pointer among them is found.
+        let oid = "c".repeat(64);
+        let pointer =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 3\n");
+        std::fs::write(guest.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+        std::fs::write(guest.join("many/one.bin"), pointer).unwrap();
+        git_in(&guest, &["add", "."]);
+        bundle(&guest, &shared, "and one");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!(done.lfs_unread, None);
+        assert_eq!(done.lfs, [("many/one.bin".to_string(), oid, 3)]);
     }
 
     /// Names a guest can give that git refuses as refs.
