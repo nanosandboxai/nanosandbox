@@ -253,6 +253,7 @@ pub fn save(
     parent: &Path,
     previous: Option<&Saved>,
     agreed: &[String],
+    budget: u64,
     cancel: &AtomicBool,
     progress: &Progress<'_>,
 ) -> Result<(SaveResult, Saved), ApiError> {
@@ -262,18 +263,22 @@ pub fn save(
             "More than {MAX_FILES} files: copy them from the sandbox another way."
         )));
     }
-    let total: u64 = files.iter().filter_map(|f| f.size).sum();
-    if total > MAX_BYTES {
+    // What the guest says first; each file's own size is checked again below.
+    let total: u64 = files
+        .iter()
+        .filter_map(|f| f.size)
+        .fold(0u64, u64::saturating_add);
+    if total > budget {
         return Err(conflict(
             "More than 2 GB: copy them from the sandbox another way.".into(),
         ));
     }
     if let Some(free) = nanosb_platform::sys::disk_free_bytes(parent) {
-        if free < total + SPARE {
+        if free < total.saturating_add(SPARE) {
             return Err(conflict(format!(
                 "Not enough free disk in {}: {} MB are needed.",
                 parent.display(),
-                (total + SPARE) >> 20
+                total.saturating_add(SPARE) >> 20
             )));
         }
     }
@@ -353,6 +358,21 @@ pub fn save(
         if before.size > MAX_FILE {
             out.skipped.push(skip("larger than 256 MB: not copied"));
             continue;
+        }
+        // By the sizes the files have now, not those the listing said.
+        if done.checked_add(before.size).is_none_or(|n| n > budget) {
+            cleanup();
+            return Err(conflict(
+                "More than 2 GB: copy them from the sandbox another way.".into(),
+            ));
+        }
+        let free = nanosb_platform::sys::disk_free_bytes(parent);
+        if free.is_some_and(|free| free < before.size.saturating_add(SPARE)) {
+            cleanup();
+            return Err(conflict(format!(
+                "Not enough free disk in {}: nothing was saved.",
+                parent.display()
+            )));
         }
         let bytes = match from.read(&full) {
             Ok(b) => b,

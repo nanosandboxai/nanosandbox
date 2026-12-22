@@ -92,6 +92,7 @@ fn run_after(
         parent,
         previous,
         &agreed,
+        MAX_BYTES,
         &cancel,
         &|_, _| {},
     )
@@ -291,6 +292,7 @@ fn cancel_leaves_nothing() {
         t.path(),
         None,
         &[],
+        MAX_BYTES,
         &cancel,
         &|_, _| {},
     )
@@ -402,4 +404,53 @@ fn a_remove_names_what_it_would_lose_or_that_it_could_not_ask() {
         .unwrap();
     }
     assert_eq!(unsaved_of(t.path(), "sb", Some(&listing)), None);
+}
+
+/// The guest's listing says the files are small; their own sizes decide.
+#[test]
+fn the_files_own_sizes_count_against_the_limit() {
+    let t = tempfile::tempdir().unwrap();
+    let fake = Fake::with(&[("app/a", "123456"), ("app/b", "123456")]);
+    let files = found(&["app/a", "app/b"]);
+    let refs: Vec<&Found> = files.iter().collect();
+    let cancel = AtomicBool::new(false);
+    let e = save(
+        &fake,
+        "/home/dev",
+        "sb",
+        "app",
+        &refs,
+        t.path(),
+        None,
+        &[],
+        10,
+        &cancel,
+        &|_, _| {},
+    )
+    .unwrap_err();
+    assert!(e.message.contains("More than 2 GB"), "{}", e.message);
+    assert_eq!(
+        std::fs::read_dir(t.path()).unwrap().count(),
+        0,
+        "nothing left"
+    );
+    // Sizes the guest makes up can't add up past the limit by wrapping.
+    let mut huge = found(&["app/a", "app/b"]);
+    huge[0].size = Some(u64::MAX);
+    huge[1].size = Some(2);
+    let refs: Vec<&Found> = huge.iter().collect();
+    assert!(save(
+        &fake,
+        "/home/dev",
+        "sb",
+        "app",
+        &refs,
+        t.path(),
+        None,
+        &[],
+        MAX_BYTES,
+        &cancel,
+        &|_, _| {}
+    )
+    .is_err());
 }

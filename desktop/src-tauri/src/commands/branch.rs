@@ -457,6 +457,7 @@ fn save_group(
         &parent,
         previous.as_ref(),
         replace,
+        save_out::MAX_BYTES,
         &cancel,
         &progress,
     );
