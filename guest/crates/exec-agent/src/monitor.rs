@@ -22,8 +22,9 @@
 //! Any failure in 1–4 is sent as an Error frame and the relay exits without
 //! the ready byte: never a silently empty sensor. A ready byte init no
 //! longer waits for (`EPIPE`: init gave up after 10 s) is an Error frame and
-//! an exit too. It is never restarted; if it dies the links close and the
-//! host records `sensor.dead`.
+//! an exit too. Later fail paths send the records still in the ring first.
+//! It is never restarted; if it dies the links close and the host records
+//! `sensor.dead`.
 //!
 //! Disk mode (the relay runs as `/.nanosb/exec-agent`): init's root is the
 //! boot dir, and `exec-agent boot` switches into the image's root later.
@@ -756,21 +757,15 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
     let mut buf: Vec<u8> = Vec::new();
     let beat = Duration::from_secs(wire::HEARTBEAT_SECS);
     let mut last_beat = Instant::now() - beat;
-    let send = |out: &mut dyn Write, buf: &mut Vec<u8>| -> Result<(), String> {
-        if !buf.is_empty() {
-            // The host is gone: relay death is terminal.
-            out.write_all(buf).map_err(|e| format!("host write: {e}"))?;
-            out.flush().map_err(|e| format!("host write: {e}"))?;
-            buf.clear();
-        }
-        Ok(())
-    };
     loop {
         let test_due = TEST_FAILURE.is_some() && ready_at.elapsed() >= TEST_AFTER;
         match TEST_FAILURE {
             Some("error") if test_due => {
-                return Err(fail(
+                return Err(fail_after_drain(
                     out,
+                    &mut rb,
+                    &mut frame,
+                    &mut buf,
                     "late start: test hook (relay-failure-e2e)".into(),
                 ));
             }
@@ -780,8 +775,7 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             },
             _ => {}
         }
-        while let Some(item) = rb.next() {
-            push_record(&item, &mut frame, &mut buf);
+        while rb.next_into(&mut frame, &mut buf) {
             if buf.len() >= FLUSH_AT {
                 break;
             }
@@ -792,10 +786,13 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             frame += 1;
             buf.extend(wire::sensor_heartbeat(frame, &status));
         }
-        send(out, &mut buf)?;
+        send_buf(out, &mut buf)?;
         if matches!(handoff, RootHandoff::Listening(_)) && connect_overdue(ready_at.elapsed()) {
-            return Err(fail(
+            return Err(fail_after_drain(
                 out,
+                &mut rb,
+                &mut frame,
+                &mut buf,
                 format!(
                     "disk-mode root: boot did not connect within {} s",
                     CONNECT_WINDOW.as_secs()
@@ -832,7 +829,13 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
         if r < 0 {
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
-                return Err(fail(out, format!("poll: {err}")));
+                return Err(fail_after_drain(
+                    out,
+                    &mut rb,
+                    &mut frame,
+                    &mut buf,
+                    format!("poll: {err}"),
+                ));
             }
             continue;
         }
@@ -853,9 +856,79 @@ fn forward(out: &mut impl Write, started: Started) -> Result<(), String> {
             RootHandoff::None => Ok(()),
         };
         if let Err(err) = step {
-            send(out, &mut buf)?;
-            return Err(fail(out, format!("disk-mode root: {err}")));
+            return Err(fail_after_drain(
+                out,
+                &mut rb,
+                &mut frame,
+                &mut buf,
+                format!("disk-mode root: {err}"),
+            ));
         }
+    }
+}
+
+/// Where records wait to be sent: the sensor's ring buffer (a queue in
+/// tests).
+trait Ring {
+    /// Move the next record, if any, into `buf` as a Record frame.
+    fn next_into(&mut self, frame: &mut u64, buf: &mut Vec<u8>) -> bool;
+}
+
+impl Ring for RingBuf<MapData> {
+    fn next_into(&mut self, frame: &mut u64, buf: &mut Vec<u8>) -> bool {
+        match self.next() {
+            Some(item) => {
+                push_record(&item, frame, buf);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Send `buf` to the host and empty it. An error means the host is gone:
+/// relay death is terminal.
+fn send_buf(out: &mut impl Write, buf: &mut Vec<u8>) -> Result<(), String> {
+    if !buf.is_empty() {
+        out.write_all(buf).map_err(|e| format!("host write: {e}"))?;
+        out.flush().map_err(|e| format!("host write: {e}"))?;
+        buf.clear();
+    }
+    Ok(())
+}
+
+/// Send every record still in `ring` (and what `buf` holds), in chunks of
+/// at most about [`FLUSH_AT`].
+fn drain_all(
+    out: &mut impl Write,
+    ring: &mut impl Ring,
+    frame: &mut u64,
+    buf: &mut Vec<u8>,
+) -> Result<(), String> {
+    while ring.next_into(frame, buf) {
+        if buf.len() >= FLUSH_AT {
+            send_buf(out, buf)?;
+        }
+    }
+    send_buf(out, buf)
+}
+
+/// A relay failure (I3): first the records still waiting in the ring (with
+/// batched wake-ups up to 20 ms or 1 MiB of them), then the Error frame,
+/// which is attempted even when the drain could not be sent (fail closed).
+fn fail_after_drain(
+    out: &mut impl Write,
+    ring: &mut impl Ring,
+    frame: &mut u64,
+    buf: &mut Vec<u8>,
+    msg: String,
+) -> String {
+    match drain_all(out, ring, frame, buf) {
+        Ok(()) => fail(out, msg),
+        Err(e) => fail(
+            out,
+            format!("{msg} (records left in the ring not sent: {e})"),
+        ),
     }
 }
 
@@ -1629,6 +1702,92 @@ mod tests {
             serve_with(&mut out, Some(w), || Ok(()), |_, _| panic!("must not run")).unwrap_err();
         assert!(e.starts_with("late start: init stopped waiting"), "{e}");
         assert!(matches!(&frames(&out)[..], [Frame::Error(m)] if m == &e));
+    }
+
+    /// Records waiting in a queue, as the ring holds them.
+    struct Queue(std::collections::VecDeque<Vec<u8>>);
+    impl Ring for Queue {
+        fn next_into(&mut self, frame: &mut u64, buf: &mut Vec<u8>) -> bool {
+            match self.0.pop_front() {
+                Some(r) => {
+                    push_record(&r, frame, buf);
+                    true
+                }
+                None => false,
+            }
+        }
+    }
+
+    fn queue(n: usize, size: usize) -> Queue {
+        Queue(
+            (0..n)
+                .map(|i| {
+                    let mut r = vec![i as u8; size];
+                    r[..2].copy_from_slice(&ksensor_common::kind::FILE_CHANGE.to_le_bytes());
+                    r
+                })
+                .collect(),
+        )
+    }
+
+    /// A host link that takes `ok` bytes, then fails every write.
+    struct Breaks {
+        got: Vec<u8>,
+        ok: usize,
+    }
+    impl Write for Breaks {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if self.got.len() >= self.ok {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            let n = b.len().min(self.ok - self.got.len());
+            self.got.extend_from_slice(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failing_relay_sends_the_ring_before_its_error_frame() {
+        // I3 (a): 600 records of 4 KiB (more than one FLUSH_AT chunk) wait
+        // in the ring, plus a heartbeat already in `buf`.
+        let mut ring = queue(600, 4096);
+        let mut frame = 1;
+        let mut buf = wire::sensor_heartbeat(1, &sensor_status(&[0], 8 << 20, 61));
+        let mut out = Vec::new();
+        let e = fail_after_drain(
+            &mut out,
+            &mut ring,
+            &mut frame,
+            &mut buf,
+            "poll: EBADF".into(),
+        );
+        assert_eq!(e, "poll: EBADF");
+        assert!(ring.0.is_empty() && buf.is_empty());
+        let got = frames(&out);
+        assert_eq!(got.len(), 602);
+        assert!(matches!(got[0], Frame::SensorHeartbeat { frame: 1, .. }));
+        assert!(got[1..601].iter().enumerate().all(
+            |(i, f)| matches!(f, Frame::SensorRecord { frame, .. } if *frame == i as u64 + 2)
+        ));
+        assert_eq!(got[601], Frame::Error("poll: EBADF".into()));
+
+        // A host link that breaks during the drain: the Error frame is
+        // still attempted, and the error says the drain was not sent.
+        let mut ring = queue(600, 4096);
+        let mut frame = 0;
+        let mut out = Breaks {
+            got: Vec::new(),
+            ok: 100,
+        };
+        let e = fail_after_drain(&mut out, &mut ring, &mut frame, &mut Vec::new(), "x".into());
+        assert!(
+            e.starts_with("x (records left in the ring not sent: host write"),
+            "{e}"
+        );
+        assert!(e.contains("Error frame not sent"), "{e}");
     }
 
     #[test]
