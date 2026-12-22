@@ -504,7 +504,12 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
 
     git(
         &c.folder,
-        &["remote", "set-url", "origin", "https://github.com/someone-else/app"],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/someone-else/app",
+        ],
     );
     git(
         &c.folder,
@@ -655,7 +660,12 @@ fn a_retry_or_a_recreate_notes_nothing_new() {
     let was = noted(&c.desktop(), "sb", &c.folder);
     git(
         &c.folder,
-        &["remote", "set-url", "origin", "https://github.com/someone-else/app"],
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/someone-else/app",
+        ],
     );
     note(&c.desktop(), &sandboxes, "sb", &c.folder, true);
     note(&c.desktop(), &sandboxes, "sb", &c.folder, false);

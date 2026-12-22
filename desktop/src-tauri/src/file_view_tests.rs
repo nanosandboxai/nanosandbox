@@ -95,6 +95,39 @@ fn pictures_are_known_by_their_first_bytes_and_svg_is_none() {
     );
 }
 
+#[test]
+fn a_picture_up_to_its_own_limit_and_text_up_to_five_mb() {
+    let t = tempfile::tempdir().unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(7 << 20, 1);
+    std::fs::write(t.path().join("big.png"), &png).unwrap();
+    std::fs::write(t.path().join("big.txt"), "x\n".repeat(3 << 20)).unwrap();
+    let (size, bytes) = read_file(t.path(), "big.png", MAX_READ).unwrap();
+    assert!(matches!(
+        bytes_as('+', size, bytes),
+        FileContent::Picture { .. }
+    ));
+    let (size, bytes) = read_file(t.path(), "big.txt", MAX_READ).unwrap();
+    assert_eq!(
+        bytes_as('+', size, bytes),
+        FileContent::Nothing {
+            why: "It is too large to show (6 MB).".into()
+        }
+    );
+}
+
+#[test]
+fn a_tracked_check_takes_the_path_literally() {
+    let (_t, _source, clone, _) = project();
+    write(&clone, "*", "new\n");
+    let git = crate::commands::workspace::open_clone(&at(&clone)).unwrap();
+    let tracked = crate::branch_changes::git_out(
+        At::Clone(&git),
+        &["ls-files", "--error-unmatch", "--", "*"],
+    );
+    assert_eq!(tracked, None, "a.txt is tracked, a file named * is not");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_is_read_by_handle_never_through_a_link() {

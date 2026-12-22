@@ -174,13 +174,20 @@ pub fn all_as(kind: char, bytes: &[u8]) -> FileContent {
     }
 }
 
-/// A file read to show it: a picture, another binary, too large, or text.
+/// The most a file is read to show it: a picture may be this large, text
+/// at most [`MAX_BYTES`].
+pub const MAX_READ: u64 = MAX_PICTURE;
+
+/// A file read (at most [`MAX_READ`]) to show it: a picture, another
+/// binary, too large, or text.
 pub fn bytes_as(kind: char, size: u64, bytes: Option<Vec<u8>>) -> FileContent {
+    let too_large = || FileContent::Nothing {
+        why: format!("It is too large to show ({} MB).", size.div_ceil(1 << 20)),
+    };
     match bytes {
-        None => FileContent::Nothing {
-            why: format!("It is too large to show ({} MB).", size >> 20),
-        },
-        Some(b) if b.contains(&0) || picture_type(&b).is_some() => not_text(&b, Some(size)),
+        None => too_large(),
+        Some(b) if picture_type(&b).is_some() || b.contains(&0) => not_text(&b, Some(size)),
+        Some(_) if size > MAX_BYTES => too_large(),
         Some(b) => all_as(kind, &b),
     }
 }

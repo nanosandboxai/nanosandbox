@@ -242,7 +242,7 @@ pub const NO_EARLIER_COPY: &str = "No earlier copy to compare with.";
 pub fn file_view(base: &Baseline, path: &str, skip: &[String]) -> Result<FileView, ApiError> {
     let files = changed_files(base, skip);
     let file = file_view::listed(&files, path)?;
-    let read = || file_view::read_file(&base.folder, path, file_view::MAX_BYTES);
+    let read = || file_view::read_file(&base.folder, path, file_view::MAX_READ);
     Ok(match file.status.as_str() {
         "D" => FileView::of(
             file,

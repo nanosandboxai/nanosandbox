@@ -466,7 +466,7 @@ impl BranchTarget {
             At::Clone(&git),
             &["ls-files", "--error-unmatch", "--", path],
         );
-        let read = || file_view::read_file(&self.place.tree, path, file_view::MAX_BYTES);
+        let read = || file_view::read_file(&self.place.tree, path, file_view::MAX_READ);
         let content = match tracked {
             None => {
                 let (size, bytes) = read()?;
