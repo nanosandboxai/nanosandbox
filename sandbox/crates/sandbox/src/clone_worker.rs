@@ -374,10 +374,18 @@ impl Versioned<Request> {
             }),
             Err(why) => {
                 // A worker that was stopped may have been writing a ref.
-                if !matches!(why, Stopped::Failed(_)) {
-                    free_locks(&self.rest.job, start);
-                }
-                failed(match why {
+                let locks = match why {
+                    Stopped::Failed(_) => Vec::new(),
+                    _ => free_locks(&self.rest.job, start),
+                };
+                let locks = match locks.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        ". Git refuses those refs while these locks are there; delete them if no git of yours runs: {}",
+                        locks.iter().map(|l| l.display().to_string()).collect::<Vec<_>>().join(", ")
+                    ),
+                };
+                let mut answer = failed(match why {
                     // By what is there, not by the time alone.
                     Stopped::Idle => match odd_file(self.rest.job.clone_dir()) {
                         Some(file) => problem(
@@ -401,7 +409,11 @@ impl Versioned<Request> {
                         over_a_limit(format!("saving it was stopped: {why}"))
                     }
                     _ => format!("its work could not be read: {why}"),
-                })
+                });
+                if let Some(first) = answer.problems.first_mut() {
+                    first.push_str(&locks);
+                }
+                answer
             }
         }
     }
@@ -426,18 +438,24 @@ fn sweep(temp: &Path) {
 
 /// Remove the locks a worker that was stopped may have left in the user's
 /// repository: git refuses a ref, or all of them, while one is there. Only one
-/// that came during the save and holds what libgit2 writes there (an id).
-fn free_locks(job: &Job, since: std::time::SystemTime) {
+/// that came during the save and holds what libgit2 writes there (an id),
+/// under `refs/nanosb*` or `packed-refs.lock`. Such a lock elsewhere (a branch
+/// the save wrote) may be the user's: it is returned, to be named.
+///
+/// Known limit: a `git update-ref` of the user's that writes an id into a lock
+/// under `refs/nanosb*` while the save is stopped is taken for the worker's;
+/// git then says that the ref changed meanwhile.
+fn free_locks(job: &Job, since: std::time::SystemTime) -> Vec<PathBuf> {
     let source = match job {
         Job::Save { source, .. }
         | Job::Suspend { source, .. }
         | Job::Sync { source, .. }
         | Job::Publish { source, .. } => source,
-        Job::LfsFiles { .. } => return,
+        Job::LfsFiles { .. } => return Vec::new(),
     };
     // The user's own repository: never a folder a sandbox works in.
     let Ok(repo) = crate::user_repo::UserRepo::of(source, None).and_then(|r| r.open()) else {
-        return;
+        return Vec::new();
     };
     let common = repo.commondir().to_path_buf();
     let ours = |path: &Path| {
@@ -462,9 +480,23 @@ fn free_locks(job: &Job, since: std::time::SystemTime) {
             }
         }
     }
+    let refs = common.join("refs");
+    let mine = |p: &Path| {
+        p.strip_prefix(&refs).is_ok_and(|r| {
+            r.components()
+                .next()
+                .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with("nanosb"))
+        }) || p.file_name().is_some_and(|n| n == "packed-refs.lock")
+    };
+    let mut left = Vec::new();
     for lock in locks.into_iter().filter(|l| ours(l)) {
-        let _ = std::fs::remove_file(lock);
+        if mine(&lock) {
+            let _ = std::fs::remove_file(lock);
+        } else {
+            left.push(lock);
+        }
     }
+    left
 }
 
 /// The clones whose workers run now, each with the flag that stops it.
@@ -626,8 +658,11 @@ mod tests {
             clone: tmp.path().join("clone"),
             branch: "b".into(),
         };
-        free_locks(&job, before);
+        // One on a branch of the user's that looks the worker's: named.
+        let branch = git.join("refs/heads/feature.lock");
+        std::fs::write(&branch, &id).unwrap();
+        assert_eq!(free_locks(&job, before), std::slice::from_ref(&branch));
         assert!(!ours.exists() && !packed.exists());
-        assert!(users.exists() && old.exists());
+        assert!(users.exists() && old.exists() && branch.exists());
     }
 }

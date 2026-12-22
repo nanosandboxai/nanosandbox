@@ -2228,6 +2228,7 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
             "--format=%(refname:short)",
             "refs/heads/nanosb/",
             "refs/nanosb/",
+            "refs/nanosb-more/",
         ])
         .output()
         .map_err(|e| ApiError::internal(format!("git for-each-ref: {e}")))?;

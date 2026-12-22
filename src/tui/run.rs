@@ -888,7 +888,12 @@ async fn handle_event_inner(
                 && key.kind == KeyEventKind::Press
                 && app.killing.as_ref().is_some_and(|k| {
                     let here = app.panels.get(app.focused_panel).map(|p| p.panel_id);
+                    // (Not while Esc closes something else first: a
+                    // popup or the suggestions of the bar.)
+                    let first = (!app.system_messages.is_empty() && !app.panels.is_empty())
+                        || app.autocomplete_active();
                     app.saving.contains_key(&k.panel_id)
+                        && !first
                         && (app.input_focus != InputFocus::Panel || here == Some(k.panel_id))
                 }) =>
         {
@@ -3315,6 +3320,7 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
                                 "--format=%(refname)",
                                 "refs/heads/nanosb/",
                                 "refs/nanosb/",
+                                "refs/nanosb-more/",
                             ])
                             .output()
                             .map_err(|e| e.to_string())

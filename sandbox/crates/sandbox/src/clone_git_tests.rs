@@ -1625,3 +1625,19 @@ fn files_are_compared_by_content_where_there_is_no_lfs() {
     commit_lfs(&c, "a.bin", b"content");
     assert!(config().contains("checkStat = minimal"));
 }
+
+/// So also where the agent added a `.gitattributes` for Git LFS in a folder.
+#[test]
+fn a_nested_gitattributes_for_lfs_is_seen() {
+    let c = Case::new();
+    std::fs::create_dir(c.clone.join("assets")).unwrap();
+    std::fs::write(
+        c.clone.join("assets/.gitattributes"),
+        "*.psd filter=lfs -text\n",
+    )
+    .unwrap();
+    git(&c.clone, &["add", "-A"]);
+    let git = CloneGit::open(&c.clone).unwrap();
+    let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
+    assert!(config.contains("checkStat = minimal"), "{config}");
+}

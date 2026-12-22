@@ -384,7 +384,8 @@ impl CloneGit {
         }
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
-        std::fs::write(at.join("config"), config(&git, clone, &settings)?).map_err(made)?;
+        let nested = nested_lfs(&at.join("index"), &tree);
+        std::fs::write(at.join("config"), config(&git, clone, &settings, nested)?).map_err(made)?;
         // Only a save has a use for them.
         let worktrees = match (&worktree, source_objects) {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
@@ -1350,20 +1351,40 @@ fn quoted(value: &str) -> String {
 }
 
 /// The settings of the host's git directory.
-fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
-    // A project with files in Git LFS: see BY_SIZE_AND_TIME.
-    // The top `.gitattributes`, or a nested one a new clone found
+/// Whether a `.gitattributes` below the top of the clone (as its index, the
+/// host's copy at `index`, lists them) gives files to Git LFS. Read by handle,
+/// at most 200 of them.
+fn nested_lfs(index: &Path, tree: &Dir) -> bool {
+    let Ok(index) = git2::Index::open(index) else {
+        return false;
+    };
+    index
+        .iter()
+        .filter(|e| e.path.ends_with(b"/.gitattributes"))
+        .take(200)
+        .filter_map(|e| path_of(&e.path))
+        .any(|p| {
+            tree.parent(&p)
+                .and_then(|(d, name)| d.read(name, SMALL))
+                .is_ok_and(|t| t.windows(10).any(|w| w == b"filter=lfs"))
+        })
+}
+
+fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<String, String> {
+    // A project with files in Git LFS: see BY_SIZE_AND_TIME. The top
+    // `.gitattributes`, a nested one in its index, or one a new clone found
     // (`give_lfs_contents` sets it in the clone's own settings).
     let root = Dir::open(clone);
     let says = |d: &Dir, name: &str, what: &[u8]| {
         d.read(name, SMALL)
             .is_ok_and(|t| t.windows(what.len()).any(|w| w == what))
     };
-    let lfs = root.is_ok_and(|d| {
-        says(&d, ".gitattributes", b"filter=lfs")
-            || d.dir(".git")
-                .is_ok_and(|g| says(&g, "config", b"checkStat = minimal"))
-    });
+    let lfs = nested
+        || root.is_ok_and(|d| {
+            says(&d, ".gitattributes", b"filter=lfs")
+                || d.dir(".git")
+                    .is_ok_and(|g| says(&g, "config", b"checkStat = minimal"))
+        });
     let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
     let clone = slashes(&clone);
     if clone.contains('\n') {

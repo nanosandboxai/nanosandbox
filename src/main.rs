@@ -2846,6 +2846,7 @@ mod cli {
                     "--format=%(refname)",
                     "refs/heads/nanosb/",
                     "refs/nanosb/",
+                    "refs/nanosb-more/",
                 ])
                 .output()
                 .map_err(|e| e.to_string())

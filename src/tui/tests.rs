@@ -1722,6 +1722,15 @@ async fn esc_keeps_the_clone_while_a_kill_saves() {
     app.input_focus = super::app::InputFocus::Panel;
     handle_event(&mut app, esc(), &tx).await;
     assert!(!app.killing.as_ref().unwrap().keep_clone);
+    // In the bar with its suggestions open, Esc closes those.
+    app.input_focus = super::app::InputFocus::Global;
+    for c in "/he".chars() {
+        app.handle_char(c);
+    }
+    handle_event(&mut app, esc(), &tx).await;
+    assert!(!app.killing.as_ref().unwrap().keep_clone);
+    app.global_input.clear();
+    app.input_focus = super::app::InputFocus::Panel;
     app.focused_panel = 0;
     handle_event(&mut app, esc(), &tx).await;
     saved(&mut app, &tx, &mut rx).await;
