@@ -761,7 +761,8 @@ test.describe("parity", () => {
   // The panel's Changes screen (sketch 3i) and Create PR (3j).
   for (const [id, file] of [
     ["panel-changes", "panel-changes-sketch.png"],
-    ["panel-pr", "panel-pr-sketch.png"]
+    ["panel-pr", "panel-pr-sketch.png"],
+    ["panel-pr-folder", "panel-pr-folder-sketch.png"]
   ] as const) {
     test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
       await sketch(page, id, file);
