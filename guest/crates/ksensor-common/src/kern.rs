@@ -254,3 +254,83 @@ specs! {
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).
 pub const MAX_ARG: u32 = 7;
+
+/// Fields the programs read as a scalar of a fixed width: (entry, bytes).
+/// The relay refuses to load when the running kernel's BTF gives a field
+/// another size ([`crate::btf::field_sizes`], [`size_mismatches`]). Fields
+/// used only for their address (embedded structs: `FS_ROOT`, `FS_PWD`,
+/// `FILE_PATH`, `PROC_INODE_VFS`, `TASK_PID_LINKS`, `MOUNT_MNT`) and
+/// `PID_TASKS` (an array whose first element is read) are not listed.
+pub const READ_SIZES: &[(usize, u32)] = &[
+    (TASK_PID, 4),
+    (TASK_TGID, 4),
+    (TASK_REAL_PARENT, 8),
+    (TASK_CRED, 8),
+    (TASK_MM, 8),
+    (TASK_FS, 8),
+    (TASK_EXIT_CODE, 4),
+    (TASK_SIGNAL, 8),
+    (TASK_FLAGS, 4),
+    (SIGNAL_LIVE, 4),
+    (CRED_UID, 4),
+    (CRED_GID, 4),
+    (CRED_SUID, 4),
+    (CRED_SGID, 4),
+    (CRED_EUID, 4),
+    (CRED_EGID, 4),
+    (CRED_FSUID, 4),
+    (CRED_FSGID, 4),
+    (CRED_CAP_INHERITABLE, 8),
+    (CRED_CAP_PERMITTED, 8),
+    (CRED_CAP_EFFECTIVE, 8),
+    (MM_ARG_START, 8),
+    (MM_ARG_END, 8),
+    (PATH_MNT, 8),
+    (PATH_DENTRY, 8),
+    (DENTRY_PARENT, 8),
+    (DENTRY_NAME_LEN, 4),
+    (DENTRY_NAME, 8),
+    (DENTRY_INODE, 8),
+    (DENTRY_SB, 8),
+    (INODE_INO, 8),
+    (SB_MAGIC, 8),
+    (SB_DEV, 4),
+    (SB_ROOT, 8),
+    (MOUNT_PARENT, 8),
+    (MOUNT_MOUNTPOINT, 8),
+    (VFSMOUNT_ROOT, 8),
+    (FILE_FLAGS, 4),
+    (FILE_MODE, 4),
+    (BPRM_FILE, 8),
+    (SOCKET_SK, 8),
+    (SK_FAMILY, 2),
+    (SK_DADDR, 4),
+    (SK_DPORT, 2),
+    (SK_V6_DADDR, 16),
+    (MSGHDR_NAME, 8),
+    (MSGHDR_NAMELEN, 4),
+    (FILENAME_NAME, 8),
+    (OPEN_FLAGS_FLAG, 4),
+    (TASK_FILES, 8),
+    (FILES_FDT, 8),
+    (FDT_MAX_FDS, 4),
+    (FDT_FD, 8),
+    (TASK_NSPROXY, 8),
+    (NSPROXY_MNT_NS, 8),
+    (MNT_NS_ROOT, 8),
+    (PROC_INODE_PID, 8),
+    (MOUNT_NS, 8),
+    (MNT_NS_SEQ, 8),
+    (MNT_NS_IS_ANON, 1),
+];
+
+/// Entries of [`READ_SIZES`] whose size in `sizes` (from
+/// [`crate::btf::field_sizes`]) differs: (entry, expected, actual). A
+/// missing field (`u32::MAX`) is not a mismatch: resolving `KOFF` already
+/// refuses a missing required one, and an optional one may be absent.
+pub fn size_mismatches(sizes: &[u32; COUNT]) -> impl Iterator<Item = (usize, u32, u32)> + '_ {
+    READ_SIZES.iter().filter_map(move |&(i, want)| {
+        let got = sizes[i];
+        (got != want && got != u32::MAX).then_some((i, want, got))
+    })
+}

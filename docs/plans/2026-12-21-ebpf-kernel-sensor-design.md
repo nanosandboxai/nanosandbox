@@ -95,8 +95,8 @@ Unchanged process model: libkrun init starts `exec-agent monitor <port>
 the workload. The relay now loads and attaches the eBPF programs instead of
 configuring audit, then writes the ready byte. Init starts the workload only
 after that, so nothing the workload does is unrecorded. Disk mode: watched
-directory inodes are resolved after the root switch, in
-`exec-agent boot` (`finalize_after_root_switch`), as today.
+directory inodes are resolved after the root switch: `exec-agent boot` hands
+the new root to the relay and waits for its ack (§4.4).
 
 ### 4.2 Programs (written in Rust with `aya` / `aya-ebpf`)
 
@@ -229,6 +229,16 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   the superblock address, so it does so by `statfs(2)` of each mount point
   while `TAG_REQ` holds the watched index + 1 (`lsm/sb_statfs` tags that
   mount's root, a directory or a file, and consumes the request).
+- **Relay (Task 6, `exec-agent monitor`).** Loads with aya 0.14
+  (`EbpfLoader::override_global("KOFF", ..)`; the newest aya whose MSRV the
+  repository toolchain meets). It refuses to load when any `KOFF` entry is
+  unresolved, when neither `mnt_namespace.seq` nor `.is_anon` exists, or
+  when a field the programs read as a scalar has another size in the
+  kernel's BTF (`ksensor_common::kern::READ_SIZES`,
+  `btf::field_sizes`), and when the object's programs differ from the plan.
+  `RELAY_TGID` and the map ids in `SENSOR_IDS` are written before anything
+  is attached; each program id and link id is added right after its load
+  and attach.
 - **Syscall exits that never run.** On the 6.12 aarch64 guest an `fexit` on
   `__arm64_sys_bpf`, `__arm64_sys_finit_module` and
   `__arm64_sys_delete_module` attaches but never runs: arm64 keeps ftrace
@@ -296,8 +306,19 @@ without a syscall of their own use the denial-only ops `protected_write`
 
 Disk mode: only the relay writes the sensor maps, so `exec-agent boot` does
 not fill the watched-inode map itself. After the root switch it sends the
-new root's directory fd to the relay over an inherited unix socket, and the
-relay resolves the watched paths relative to it and fills the map. The relay sets
+new root's directory fd to the relay (`SCM_RIGHTS`, one byte) and waits for
+the relay's one-byte ack before it starts the workload. The relay resolves
+the watched paths inside that fd (`openat2` with `RESOLVE_IN_ROOT`), refills
+the map, enters the new root and tags the mounts inside watched directories
+there. *Implementation (Task 6):* init (libkrun fork) starts the relay and
+boot as siblings and passes no socket between them, so the relay listens on
+the abstract unix socket `@nanosb-ksensor-root` (created before its ready
+byte, so boot always finds it), accepts only a root peer running the
+relay's own executable (`SO_PEERCRED` uid 0 and the peer's `/proc/<pid>/exe`
+is the relay's file, checked through a `/proc` fd opened before boot moves
+`/proc`), and closes the socket after the first handoff. Before the ready
+byte only init and the relay run; boot connects before the workload exists.
+No relay listening (monitoring off) lets boot go on at once. The relay sets
 its own `oom_score_adj` to −1000. Kernel modules and kexec are already off in
 the firmware; `/dev/mem`, `/dev/port`, `/proc/kcore`, debugfs stay off.
 If the relay still dies, the links close and the host records

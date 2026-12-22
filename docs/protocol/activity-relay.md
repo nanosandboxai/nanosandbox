@@ -27,6 +27,21 @@ Every frame is `[kind u8][len u32 LE][payload]`, payload at most 64 KiB.
 `frame` numbers Record and Heartbeat frames from 1, so the host sees gaps.
 A frame that breaks this format ends the stream (`sensor.spoof`).
 
+## Relay start (v2)
+
+The relay sends its hello and waits for the Ack before it loads the sensor.
+It then resolves the sensor's kernel layout table from the guest kernel's
+BTF, loads and attaches every program, fills the watched directories and
+tags the mounts already inside them; only then does it write init's ready
+byte and send its first heartbeat (`programs` = programs attached). If any
+of these steps fails (an unresolved layout entry, a field of another size, a
+program that does not load or attach), the relay sends **one Error frame**
+naming the failure and exits **without** the ready byte: there are no
+Record or Heartbeat frames after an Error frame, and the connection closes.
+In disk mode the relay also takes the image's root from `exec-agent boot`
+after the root switch; a failure there is an Error frame followed by the
+relay's exit (links detached, `sensor.dead`).
+
 ## Hello versions
 
 The hello's `v` decides how the Record and Heartbeat frames after it are

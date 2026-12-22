@@ -121,6 +121,9 @@ scripts/ci/install-ksensor-ebpf-toolchain.sh
 # Resolve the sensor's relocation table against a real kernel's BTF (a copy
 # of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
 (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)
+# Run the relay in a guest without a running sensor (proc layer off), frames
+# to a file (hello v2 first) instead of the host; 3>file receives the ready byte:
+#   exec-agent monitor --to-file /agent/frames.bin 3 3>/tmp/ready
 
 # In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
 # so run from its own directory). Needs both musl targets via rustup, and the
@@ -472,6 +475,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
 | Guest sensor relay channel (vsock 1025, hello v1/v2, kernel-sensor records) | `docs/protocol/activity-relay.md` + `crates/protocol/src/activity_relay.rs` + `guest/crates/ksensor-common` + host parser `crates/monitor/src/ksensor.rs` |
+| Guest sensor relay (loads/attaches the eBPF sensor, watched dirs, start-up tags, disk-mode root handoff) | `guest/crates/exec-agent/src/monitor.rs` (`exec-agent monitor`; aya 0.14) + design §4.1–4.4 |
 | Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` + recording proxy `src/supervisor/{exec_proxy,exec_tap}.rs` |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh`, `crates/monitor/src/policy.rs` (`NANOSB_MONITOR_POLICY`), `crates/monitor-export/src/config.rs` (`NANOSB_MONITOR_EXPORT`) |

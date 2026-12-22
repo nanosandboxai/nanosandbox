@@ -227,6 +227,11 @@ impl<'a> Btf<'a> {
     }
 
     fn field(&self, strct: &str, path: &str) -> Result<Option<u32>, ()> {
+        self.field_at(strct, path).map(|f| f.map(|(off, _)| off))
+    }
+
+    /// Byte offset and type id of a field (see [`Btf::field`]).
+    fn field_at(&self, strct: &str, path: &str) -> Result<Option<(u32, u32)>, ()> {
         let Some((mut id, _)) = self.find(KIND_STRUCT, &[strct]) else {
             return Ok(None);
         };
@@ -244,7 +249,7 @@ impl<'a> Btf<'a> {
         if !bits.is_multiple_of(8) {
             return Err(());
         }
-        Ok(Some(bits / 8))
+        Ok(Some((bits / 8, id)))
     }
 
     fn proto(&self, name: &[&str]) -> Option<Ty> {
@@ -373,6 +378,24 @@ pub fn resolve_all(
         i += 1;
     }
     Ok(out)
+}
+
+/// The size in bytes of every [`Spec::Field`] / [`Spec::OptField`] entry
+/// in `blob` (0 for a type without a size, such as an array; `u32::MAX`
+/// for other entries and missing fields), so a loader can check them against
+/// [`crate::kern::READ_SIZES`]. `scratch` as for [`resolve`].
+pub fn field_sizes(blob: &[u8], scratch: &mut [u32], out: &mut [u32; COUNT]) -> Result<(), Error> {
+    let btf = Btf::new(blob, scratch)?;
+    for (i, spec) in SPECS.iter().enumerate() {
+        out[i] = match spec {
+            Spec::Field(s, p) | Spec::OptField(s, p) => match btf.field_at(s, p) {
+                Ok(Some((_, ty))) => btf.size_of(ty).unwrap_or(0),
+                _ => u32::MAX,
+            },
+            _ => u32::MAX,
+        };
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -582,6 +605,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn field_sizes_follow_typedefs_and_paths() {
+        let blob = sample();
+        let mut scratch = vec![0u32; type_count(&blob).unwrap() + 1];
+        let mut sizes = [0u32; COUNT];
+        field_sizes(&blob, &mut scratch, &mut sizes).unwrap();
+        assert_eq!(
+            sizes[crate::kern::DENTRY_NAME_LEN],
+            4,
+            "u32 through a typedef"
+        );
+        assert_eq!(sizes[crate::kern::DENTRY_NAME], 8, "pointer");
+        assert_eq!(sizes[crate::kern::DENTRY_PARENT], 8);
+        assert_eq!(sizes[crate::kern::TASK_PID], u32::MAX, "missing");
+        assert_eq!(sizes[crate::kern::A_BPF_CMD], u32::MAX, "not a field");
+        // The sample's fields match what the programs read.
+        let bad: Vec<_> = crate::kern::size_mismatches(&sizes).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        // A field whose size changed is reported.
+        sizes[crate::kern::DENTRY_NAME_LEN] = 8;
+        let bad: Vec<_> = crate::kern::size_mismatches(&sizes).collect();
+        assert_eq!(bad, [(crate::kern::DENTRY_NAME_LEN, 4, 8)]);
+    }
+
+    #[test]
     fn resolve_reports_the_first_missing_entry() {
         let blob = sample();
         let mut scratch = vec![0u32; type_count(&blob).unwrap() + 1];
@@ -646,5 +693,12 @@ pub(crate) mod tests {
             "{} entries do not resolve: {bad:?}",
             bad.len()
         );
+        // Every field the programs read as a scalar has that size.
+        let mut sizes = [0u32; COUNT];
+        field_sizes(&blob, &mut scratch, &mut sizes).unwrap();
+        let wrong: Vec<_> = crate::kern::size_mismatches(&sizes)
+            .map(|(i, want, got)| (SPECS[i], want, got))
+            .collect();
+        assert!(wrong.is_empty(), "field sizes differ: {wrong:?}");
     }
 }
