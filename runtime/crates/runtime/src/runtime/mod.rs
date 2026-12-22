@@ -198,6 +198,16 @@ impl Runtime {
         self.backend.work_state(id)
     }
 
+    /// See [`VmDriver::workload_ended`].
+    pub fn workload_ended(&self, id: &str) -> Option<i32> {
+        self.backend.workload_ended(id)
+    }
+
+    /// See [`VmDriver::release_workload`].
+    pub fn release_workload(&self, id: &str) {
+        self.backend.release_workload(id)
+    }
+
     /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.
     pub async fn kill(&self, id: &str) -> Result<()> {
         self.backend.stop(id).await

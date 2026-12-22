@@ -72,7 +72,7 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "Conflict",
   "SaveFailed",
   "UnsavedWork",
-  "UnsavedWorkEnded",
+  "UnsavedWorkStuck",
   "Unsupported",
   "Internal"
 ];
@@ -226,6 +226,11 @@ export function sandboxStopAndRemove(name: string, keepClones = false): Promise<
 }
 
 /** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
+/** Start `name` without its workload, only to save its work, and stop it, which saves (Windows). */
+export function sandboxSaveWork(name: string): Promise<void> {
+  return call<void>("sandbox_save_work", { name });
+}
+
 export function sandboxesProjectWork(names: string[]): Promise<string[]> {
   return call<string[]>("sandboxes_project_work", { names });
 }

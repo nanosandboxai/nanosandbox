@@ -193,6 +193,7 @@ pub fn run() {
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,
             commands::sandboxes::sandbox_stop_and_remove,
+            commands::sandboxes::sandbox_save_work,
             commands::sandboxes::sandboxes_project_work,
             commands::sandboxes::sandboxes_prune_stopped,
             commands::sandboxes::metrics_subscribe,

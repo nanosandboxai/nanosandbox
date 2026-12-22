@@ -12,6 +12,10 @@ pub enum WorkState {
     Saved { head: String },
     /// Not all of it: why, and what stayed in the sandbox.
     Unsaved(String),
+    /// Not all of it, for what saving again does not change (a commit that
+    /// fails, a repository inside the project, names git refuses): what to fix
+    /// in the sandbox.
+    Stuck(String),
 }
 
 #[async_trait::async_trait]
@@ -60,6 +64,13 @@ pub trait VmDriver: Send + Sync {
     fn work_state(&self, _id: &str) -> Option<WorkState> {
         None
     }
+    /// The workload's exit code once it ended while the guest holds the VM
+    /// up for the save ([`runtime_config::WORKLOAD_HOLD_ENV`]).
+    fn workload_ended(&self, _id: &str) -> Option<i32> {
+        None
+    }
+    /// Let the guest end the VM it holds after its workload ended.
+    fn release_workload(&self, _id: &str) {}
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }

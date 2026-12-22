@@ -217,7 +217,11 @@ check that the pipe's server is the same user before sending anything; see
   once). A stop goes on as long as the host makes progress (20 s without any
   end it); a kill does the same within 30 s, and a second kill ends it at
   once: a large save then usually stays on the sandbox's disk until its next
-  Stop. A start that never brings the guest up changes nothing. Repositories inside the project (a clone, a submodule) with work of
+  Stop. A start that never brings the guest up changes nothing. When a
+  headless workload ends by itself, the guest keeps the VM up (2 minutes at
+  most) while the host saves, then the VM ends with the workload's exit code.
+  The desktop's *Save and remove* starts the sandbox without its workload,
+  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work

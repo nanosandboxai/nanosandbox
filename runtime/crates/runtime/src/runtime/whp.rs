@@ -45,6 +45,9 @@ const STOP_GRACE: Duration = Duration::from_secs(10);
 /// how long in all, at a stop or a kill.
 const WORKSPACE_IDLE: Duration = Duration::from_secs(20);
 const WORKSPACE_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+/// How long the guest holds the VM up after its workload ended, for the save.
+const WORKLOAD_HOLD: Duration = Duration::from_secs(120);
+
 /// How long a kill's save may take in all: then the VM ends.
 const KILL_SAVE: Duration = Duration::from_secs(30);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
@@ -874,6 +877,17 @@ impl WhpRuntime {
                 runtime_config::WORKLOAD_RAN_ENV.into(),
                 format!("{HOT_GUEST_DIR}/{sign}"),
             );
+            // Its work is on the guest's disk alone: the VM stays up after
+            // the workload for the host to save it.
+            if sb.workspace.is_some() && sb.config.command.is_some() {
+                spec.env.insert(
+                    runtime_config::WORKLOAD_HOLD_ENV.into(),
+                    WORKLOAD_HOLD.as_secs().to_string(),
+                );
+            }
+            let with = |suffix: &str| hot.join(format!("{sign}{suffix}"));
+            let _ = std::fs::remove_file(with(runtime_config::WORKLOAD_ENDED_SUFFIX));
+            let _ = std::fs::remove_file(with(runtime_config::WORKLOAD_RELEASE_SUFFIX));
             sb.ran_sign = Some(hot.join(sign));
         }
         super::file_mounts::sweep(&sb.bundle);
@@ -1068,7 +1082,7 @@ impl WhpRuntime {
             Ok(Ok((head, left))) if left.is_empty() && !head.is_empty() => {
                 super::WorkState::Saved { head }
             }
-            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Unsaved(left.join("; ")),
+            Ok(Ok((_, left))) if !left.is_empty() => super::WorkState::Stuck(left.join("; ")),
             Ok(Ok(_)) => super::WorkState::Unsaved("the sandbox has no branch".into()),
             Ok(Err(e)) => super::WorkState::Unsaved(e.to_string()),
             Err(e) => {
@@ -1078,7 +1092,7 @@ impl WhpRuntime {
         };
         let mut map = lock(&self.sandboxes);
         let Some(sb) = map.get_mut(id) else { return };
-        if let super::WorkState::Unsaved(why) = &state {
+        if let super::WorkState::Unsaved(why) | super::WorkState::Stuck(why) = &state {
             warn!("workspace save: {why}");
             // Told with the sandbox's state.
             sb.boot_notices.push(format!(
@@ -1290,6 +1304,28 @@ impl super::VmDriver for WhpRuntime {
             }
         };
         self.save_workspace(id, &ws, &sock, kill, cancel);
+    }
+
+    fn workload_ended(&self, id: &str) -> Option<i32> {
+        let sign = lock(&self.sandboxes).get(id)?.ran_sign.clone()?;
+        let mut ended = sign.into_os_string();
+        ended.push(runtime_config::WORKLOAD_ENDED_SUFFIX);
+        let text = std::fs::read_to_string(ended).ok()?;
+        text.trim().parse().ok()
+    }
+
+    fn release_workload(&self, id: &str) {
+        let Some(sign) = lock(&self.sandboxes)
+            .get(id)
+            .and_then(|sb| sb.ran_sign.clone())
+        else {
+            return;
+        };
+        let mut release = sign.into_os_string();
+        release.push(runtime_config::WORKLOAD_RELEASE_SUFFIX);
+        if let Err(e) = std::fs::write(&release, b"") {
+            warn!("releasing the guest after its workload: {e}");
+        }
     }
 
     fn work_state(&self, id: &str) -> Option<super::WorkState> {

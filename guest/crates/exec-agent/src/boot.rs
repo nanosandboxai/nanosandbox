@@ -93,8 +93,7 @@ pub fn parse_with(args: &[String], env_command: Option<&str>) -> Result<BootArgs
     }
     if out.command.is_empty() {
         if let Some(json) = env_command.filter(|j| !j.trim().is_empty()) {
-            out.command = serde_json::from_str(json)
-                .map_err(|e| format!("{COMMAND_ENV}: {e}"))?;
+            out.command = serde_json::from_str(json).map_err(|e| format!("{COMMAND_ENV}: {e}"))?;
         }
     }
     if out.port.is_none() && out.command.is_empty() {
@@ -120,7 +119,9 @@ pub fn resolve_device(spec: &str, sys_block: &std::path::Path) -> Result<String,
     names.sort();
     for name in names {
         let serial = sys_block.join(&name).join("serial");
-        if std::fs::read_to_string(&serial).is_ok_and(|s| s.trim_end_matches(['\0', '\n', ' ']) == id) {
+        if std::fs::read_to_string(&serial)
+            .is_ok_and(|s| s.trim_end_matches(['\0', '\n', ' ']) == id)
+        {
             return Ok(format!("/dev/{name}"));
         }
     }
@@ -173,10 +174,10 @@ pub fn write_pids_cgroup(root: &str, max: u32) -> std::io::Result<()> {
     )
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::main;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::give_shares;
+#[cfg(target_os = "linux")]
+pub use linux::main;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -187,11 +188,12 @@ mod linux {
     use exec_agent::workload_user::serves_as_workload;
     use std::ffi::CString;
     use std::fs::File;
+    use std::io;
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
-    use std::path::{Path, PathBuf};
-    use std::io;
     use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     const LOWER: &str = "/.nanosb/lower";
     const RW: &str = "/.nanosb/rw";
@@ -395,7 +397,9 @@ mod linux {
         let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
         let (passwd, group) = (read("/etc/passwd"), read("/etc/group"));
         let r = resolve_with_ids(spec, a.home.as_deref(), &passwd, &group, a.create_ids).ok();
-        let (uid, gid) = r.as_ref().map_or((u32::MAX - 1, u32::MAX - 1), |r| (r.uid, r.gid));
+        let (uid, gid) = r
+            .as_ref()
+            .map_or((u32::MAX - 1, u32::MAX - 1), |r| (r.uid, r.gid));
         let home = r.and_then(|r| r.home).filter(|h| h.starts_with('/'));
         // Its real path, when it is there yet.
         let home = home.map(|h| std::fs::canonicalize(&h).unwrap_or_else(|_| h.into()));
@@ -418,13 +422,7 @@ mod linux {
             return Ok(None);
         }
         let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-        let r = resolve_with_ids(
-            spec,
-            home,
-            &read("/etc/passwd"),
-            &read("/etc/group"),
-            ids,
-        )?;
+        let r = resolve_with_ids(spec, home, &read("/etc/passwd"), &read("/etc/group"), ids)?;
         if let Some(new) = &r.create {
             let _ = mkdir_p("/etc");
             let write = |p: &str, line: &str| {
@@ -485,7 +483,7 @@ mod linux {
     /// host names. Without it a VM that ends
     /// before the agent answered has failed to start; with it the workload has
     /// simply finished.
-    struct Ran(std::fs::File);
+    struct Ran(std::fs::File, PathBuf);
 
     impl Ran {
         /// Create the file, empty. Done while still root.
@@ -498,7 +496,7 @@ mod linux {
                     .join(runtime_config::WORKLOAD_RAN_FILE.trim_start_matches('/')),
             };
             match std::fs::File::create(&file) {
-                Ok(f) => Some(Ran(f)),
+                Ok(f) => Some(Ran(f, file)),
                 Err(e) => {
                     diag(&format!("exec-agent: {}: {e}", file.display()));
                     None
@@ -548,6 +546,92 @@ mod linux {
                 r => return matches!(r, Ok(0)),
             }
         }
+    }
+
+    /// How long to keep the VM up after the workload ended (see
+    /// [`runtime_config::WORKLOAD_HOLD_ENV`]); `None`: not at all.
+    fn hold_secs() -> Option<u64> {
+        let secs = std::env::var(runtime_config::WORKLOAD_HOLD_ENV).ok();
+        std::env::remove_var(runtime_config::WORKLOAD_HOLD_ENV);
+        secs?.parse().ok().filter(|s| *s > 0)
+    }
+
+    /// Run the workload as a child, and once it ended keep the VM up for the
+    /// host's save: tell the host its exit code beside the `ran` file, and wait
+    /// for the host's release there, at most `hold`. Returns the workload's
+    /// exit code.
+    fn run_and_hold(
+        cmd: &[String],
+        user: Option<&WorkloadUser>,
+        ran: Option<Ran>,
+        failed: Option<File>,
+        hold: Duration,
+    ) -> i32 {
+        let place = ran.as_ref().map(|r| r.1.clone());
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            std::process::exit(exec_workload(cmd, user, ran, failed));
+        }
+        // Only the workload holds the pipe's end now: its exec closes it.
+        drop(failed);
+        if pid < 0 {
+            diag(&format!(
+                "exec-agent boot: fork: {}",
+                io::Error::last_os_error()
+            ));
+            return EXIT_SETUP_FAILED;
+        }
+        let mut status = 0;
+        while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return EXIT_SETUP_FAILED;
+            }
+        }
+        let code = exit_code(status);
+        let Some(place) = place else { return code };
+        hold_for_host(&place, code, hold, Duration::from_millis(200));
+        code
+    }
+
+    /// The exit code a shell gives for wait status `status`.
+    pub(super) fn exit_code(status: i32) -> i32 {
+        if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else if libc::WIFSIGNALED(status) {
+            128 + libc::WTERMSIG(status)
+        } else {
+            1
+        }
+    }
+
+    /// Tell the host that the workload ended with `code` (`<ran>.ended`), then
+    /// wait for its release (`<ran>.release`), `hold` at most.
+    pub(super) fn hold_for_host(ran: &std::path::Path, code: i32, hold: Duration, tick: Duration) {
+        let with = |suffix: &str| {
+            let mut p = ran.as_os_str().to_owned();
+            p.push(suffix);
+            PathBuf::from(p)
+        };
+        let ended = with(runtime_config::WORKLOAD_ENDED_SUFFIX);
+        let release = with(runtime_config::WORKLOAD_RELEASE_SUFFIX);
+        let told = std::fs::File::create(&ended).and_then(|mut f| {
+            f.write_all(code.to_string().as_bytes())
+                .and_then(|()| f.sync_all())
+        });
+        if let Err(e) = told {
+            diag(&format!(
+                "exec-agent: tell the host the workload ended: {e}"
+            ));
+            return;
+        }
+        let until = std::time::Instant::now() + hold;
+        while std::time::Instant::now() < until {
+            if release.exists() {
+                return;
+            }
+            std::thread::sleep(tick);
+        }
+        diag("exec-agent: the host did not save the sandbox's work in time");
     }
 
     /// Become the workload. Returns only if that fails, with the exit code;
@@ -823,7 +907,17 @@ mod linux {
                     1
                 });
                 std::process::exit(match server {
-                    Ok(pipe) => exec_workload(&a.command, user.as_ref(), ran, Some(pipe)),
+                    // The host saves the workspace once the workload ended.
+                    Ok(pipe) => match hold_secs() {
+                        Some(secs) => run_and_hold(
+                            &a.command,
+                            user.as_ref(),
+                            ran,
+                            Some(pipe),
+                            Duration::from_secs(secs),
+                        ),
+                        None => exec_workload(&a.command, user.as_ref(), ran, Some(pipe)),
+                    },
                     Err(e) => {
                         diag(&format!("exec-agent boot: fork: {e}"));
                         EXIT_SETUP_FAILED
@@ -843,6 +937,41 @@ mod linux {
     mod tests {
         use super::*;
         use std::time::{Duration, Instant};
+
+        /// The host is told the code, and the guest waits for its release,
+        /// or the time.
+        #[test]
+        fn the_vm_waits_for_the_hosts_save() {
+            let dir = std::env::temp_dir().join(format!("nsb-hold-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let ran = dir.join("ran");
+            let t = Instant::now();
+            hold_for_host(
+                &ran,
+                7,
+                Duration::from_millis(300),
+                Duration::from_millis(20),
+            );
+            assert!(t.elapsed() >= Duration::from_millis(300));
+            assert_eq!(
+                std::fs::read_to_string(dir.join("ran.ended")).unwrap(),
+                "7"
+            );
+            std::fs::write(dir.join("ran.release"), "").unwrap();
+            let t = Instant::now();
+            hold_for_host(&ran, 0, Duration::from_secs(30), Duration::from_millis(20));
+            assert!(t.elapsed() < Duration::from_secs(5));
+            assert_eq!(
+                std::fs::read_to_string(dir.join("ran.ended")).unwrap(),
+                "0"
+            );
+        }
+
+        #[test]
+        fn exit_codes_are_a_shells() {
+            assert_eq!(exit_code(7 << 8), 7);
+            assert_eq!(exit_code(9), 137);
+        }
 
         /// Boot `cmd` in a process of its own as `main` does. The sleeps hold up
         /// the exec, and the end of the VM after an exec that failed. Returns
@@ -974,7 +1103,11 @@ mod tests {
     fn devices_resolve_by_serial() {
         let dir = std::env::temp_dir().join(format!("sysblock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for (name, serial) in [("vda", "disk0\n"), ("vdb", "nsb-base"), ("vdc", "nsb-rw\0\0")] {
+        for (name, serial) in [
+            ("vda", "disk0\n"),
+            ("vdb", "nsb-base"),
+            ("vdc", "nsb-rw\0\0"),
+        ] {
             std::fs::create_dir_all(dir.join(name)).unwrap();
             std::fs::write(dir.join(name).join("serial"), serial).unwrap();
         }
@@ -1010,7 +1143,15 @@ mod tests {
 
     #[test]
     fn parses_create_ids() {
-        let a = parse(&s(&["--user", "dev", "--create-ids", "501:20", "--port", "1"])).unwrap();
+        let a = parse(&s(&[
+            "--user",
+            "dev",
+            "--create-ids",
+            "501:20",
+            "--port",
+            "1",
+        ]))
+        .unwrap();
         assert_eq!(a.create_ids, Some((501, 20)));
         assert!(parse(&s(&["--create-ids", "501", "--port", "1"])).is_err());
     }

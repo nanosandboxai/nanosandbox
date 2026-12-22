@@ -694,20 +694,74 @@ pub(crate) fn settle_in_background(
 /// Remove refused: `name`'s work is on its disk alone (`why`).
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
     let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
-    let ended = nanosb_host::deploy::ended_with_workload(dir.sandbox_dir());
+    let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
     let why = why.strip_prefix("its ").unwrap_or(why);
     let why = why.split(". Start it").next().unwrap_or(why);
-    let mut why = format!("Its {why}.");
-    if let Some(first) = why.get(..1) {
-        why = format!("{}{}", first.to_uppercase(), &why[1..]);
-    }
-    match ended {
+    let why = format!("Its {why}.");
+    match stuck {
         true => ApiError::new(
-            ApiErrorCode::UnsavedWorkEnded,
-            format!("{why} Starting it again would run its workload again."),
+            ApiErrorCode::UnsavedWorkStuck,
+            format!("{why} Fix that in the sandbox, then stop it to save its work."),
         ),
         false => ApiError::new(ApiErrorCode::UnsavedWork, why),
     }
+}
+
+/// How long [`save_work`] waits for the guest to come up, and for the stop
+/// that saves, while its supervisor runs.
+const SAVE_START: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const SAVE_STOP: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+
+/// Save the work only `name`'s disk holds (Windows): start it without its
+/// workload, wait for its guest, and stop it, which saves. Remove then checks
+/// that all of it was saved.
+fn save_work(app: &AppHandle, name: &str) -> Result<(), ApiError> {
+    let sup = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    let asked = nanosb_host::deploy::ask_save_only(sup.sandbox_dir())
+        .map_err(|e| ApiError::internal(format!("{name}: {e}")))?;
+    if !asked {
+        return Err(ApiError::new(
+            ApiErrorCode::Unsupported,
+            format!("{name}'s work is not on its disk alone"),
+        ));
+    }
+    let failed = |why: String| {
+        ApiError::new(
+            ApiErrorCode::UnsavedWorkStuck,
+            format!("{name} did not start ({why}), so its work could not be saved."),
+        )
+    };
+    run_action(app, name, SandboxAction::Restart).map_err(|e| failed(e.message))?;
+    let until = std::time::Instant::now() + SAVE_START;
+    loop {
+        let state = sup.read_state();
+        match state {
+            Some(s)
+                if s.state == nanosb_host::supervisor::SandboxState::Running && s.exec_ready =>
+            {
+                break
+            }
+            Some(s) if !s.state.is_active() => {
+                return Err(failed(format!("it ended {:?}", s.state)))
+            }
+            _ if std::time::Instant::now() > until => {
+                return Err(failed("its guest did not come up".into()))
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    }
+    run_action(app, name, SandboxAction::Stop)?;
+    let until = std::time::Instant::now() + SAVE_STOP;
+    while sup.is_running() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+/// The desktop's Save and remove, its first half: see [`save_work`].
+#[tauri::command]
+pub async fn sandbox_save_work(app: AppHandle, name: String) -> Result<(), ApiError> {
+    blocking(move || save_work(&app, &name)).await
 }
 
 pub(crate) fn remove_sandbox(

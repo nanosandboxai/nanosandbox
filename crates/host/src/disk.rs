@@ -833,7 +833,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let done = sandbox_dir(root.path(), "done", Some(STOPPED));
         let held = sandbox_dir(root.path(), "held", Some(STOPPED));
-        crate::deploy::record_work(&held, "t", Err("no progress for 20 s".into())).unwrap();
+        crate::deploy::record_work(&held, "t", Err(("no progress for 20 s".into(), false)))
+            .unwrap();
         let scan = gc_scan_with(root.path(), |_| false);
         assert_eq!(scan.dead_dirs, [done]);
         assert_eq!(scan.kept, [held]);

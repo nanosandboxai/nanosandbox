@@ -423,6 +423,20 @@ impl Sandbox {
         self.runtime.as_ref().map(|rt| rt.saver(&self.id))
     }
 
+    /// See [`crate::runtime::Runtime::workload_ended`].
+    pub fn workload_ended(&self) -> Option<i32> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.workload_ended(&self.id))
+    }
+
+    /// See [`crate::runtime::Runtime::release_workload`].
+    pub fn release_workload(&self) {
+        if let Some(rt) = &self.runtime {
+            rt.release_workload(&self.id);
+        }
+    }
+
     /// What the last save of its work came to (see
     /// [`crate::runtime::WorkState`]).
     pub fn work_state(&self) -> Option<crate::runtime::WorkState> {

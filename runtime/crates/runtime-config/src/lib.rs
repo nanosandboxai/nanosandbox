@@ -90,6 +90,20 @@ pub const AGENT_KNOWS_GIVE: &str = "exec-agent verb give";
 /// (Windows): a guest path in a share. Never in the workload's environment.
 pub const WORKLOAD_RAN_ENV: &str = "NANOSB_WORKLOAD_RAN_FILE";
 
+/// Seconds the guest keeps the VM up after its workload ended, for the host to
+/// save the work that only the guest's disk holds (Windows' isolated
+/// workspace). The guest then writes the workload's exit code to
+/// `<ran file>`[`WORKLOAD_ENDED_SUFFIX`] and ends the VM with it once
+/// `<ran file>`[`WORKLOAD_RELEASE_SUFFIX`] exists, or the time is up. Never in
+/// the workload's environment.
+pub const WORKLOAD_HOLD_ENV: &str = "NANOSB_WORKLOAD_HOLD_SECS";
+
+/// See [`WORKLOAD_HOLD_ENV`].
+pub const WORKLOAD_ENDED_SUFFIX: &str = ".ended";
+
+/// See [`WORKLOAD_HOLD_ENV`].
+pub const WORKLOAD_RELEASE_SUFFIX: &str = ".release";
+
 /// An extra virtiofs mount to be set up at the microVM layer (next mode only).
 ///
 /// The host registers the tag via `krun_add_virtiofs`; the guest-side mount

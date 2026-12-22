@@ -294,6 +294,17 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::env::remove_var("NANOSB_BOOT_ENV");
     }
 
+    // Started only to save its work (the desktop's Save and remove): the VM
+    // boots without its workload, and the stop saves.
+    if nanosb_host::deploy::take_save_only(&sandbox_dir) {
+        info!(
+            "Sandbox '{}' starts only to save its work",
+            args.sandbox_name
+        );
+        config.command = None;
+        config.command_args.clear();
+    }
+
     vm_log::set_disks(&config);
 
     // Parse extra mounts
@@ -701,6 +712,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed = false;
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
+    // The save after a held workload ran ([`runtime::runtime::VmDriver::workload_ended`]).
+    let mut workload_saved = false;
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
@@ -854,6 +867,36 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // new disk perhaps, needs this one to be gone.
             info!("Sandbox '{}' did not come back", args.sandbox_name);
             break;
+        }
+        // Windows' isolated workspace: the workload ended and the guest
+        // holds the VM up for the save. Without the sandbox's lock.
+        let ended = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.workload_ended());
+        if let (Some(code), false) = (ended, workload_saved) {
+            workload_saved = true;
+            info!(
+                "Workload of '{}' ended ({code}); saving its work",
+                args.sandbox_name
+            );
+            let saving = "The workload ended; its work is being saved to the project.".to_string();
+            let mut told = read_current_state(&sandbox_dir);
+            told.workload_ended = true;
+            told.notices.push(saving.clone());
+            write_state(&sandbox_dir, &told);
+            let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+            if let Some(saver) = saver {
+                saver.save(false, &|| {
+                    stop_requested.load(Ordering::SeqCst) || force_stop.load(Ordering::SeqCst)
+                });
+            }
+            told.notices.retain(|n| *n != saving);
+            write_state(&sandbox_dir, &told);
+            if let Some(sb) = sandbox.lock().unwrap().as_ref() {
+                sb.release_workload();
+            }
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
             info!("VM exited for sandbox '{}'", args.sandbox_name);
@@ -1327,7 +1370,8 @@ fn record_work_of(
         .and_then(|sb| sb.work_state())
         .map(|w| match w {
             runtime::runtime::WorkState::Saved { head } => Ok(head),
-            runtime::runtime::WorkState::Unsaved(why) => Err(why),
+            runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
+            runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
     let done = match work {
         Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),

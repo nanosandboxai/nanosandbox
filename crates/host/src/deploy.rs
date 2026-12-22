@@ -563,14 +563,19 @@ pub fn record_work_running(sandbox_dir: &Path, run: &str) -> std::io::Result<()>
 
 /// Record what the save at the end of the run `run` came to: `Ok(head)`, all
 /// of it, the sandbox's branch at commit `head`; or why not.
+///
+/// `Err((why, stuck))`: `stuck` when saving again does not change it (see
+/// [`work_stuck`]).
 pub fn record_work(
     sandbox_dir: &Path,
     run: &str,
-    work: Result<String, String>,
+    work: Result<String, (String, bool)>,
 ) -> std::io::Result<()> {
     let text = match work {
         Ok(head) => serde_json::json!({ "run": run, "state": "saved", "head": head }),
-        Err(why) => serde_json::json!({ "run": run, "state": "unsaved", "why": plain(&why) }),
+        Err((why, stuck)) => {
+            serde_json::json!({ "run": run, "state": "unsaved", "why": plain(&why), "stuck": stuck })
+        }
     };
     write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
 }
@@ -586,20 +591,43 @@ pub fn record_work_ended(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
             && r.get("state").and_then(|v| v.as_str()) == Some("running")
     });
     match running {
-        true => record_work(sandbox_dir, run, Err(ENDED_WITH_WORKLOAD.into())),
+        true => record_work(sandbox_dir, run, Err((ENDED_WITH_WORKLOAD.into(), false))),
         false => Ok(()),
     }
 }
 
-/// Whether the sandbox's work stayed on its disk because its VM ended with its
-/// workload: starting it again runs that workload again.
-pub fn ended_with_workload(sandbox_dir: &Path) -> bool {
+/// The file that asks the next start of a sandbox to run without its workload,
+/// only for its work to be saved at the stop after it.
+const SAVE_ONLY: &str = "save-only";
+
+/// Ask the next start of the sandbox in `sandbox_dir` to boot without its
+/// workload, only to save the work its disk alone holds. Only where it holds
+/// such work (Windows' isolated workspace).
+pub fn ask_save_only(sandbox_dir: &Path) -> std::io::Result<bool> {
+    if !holds_work(sandbox_dir, cfg!(windows)) {
+        return Ok(false);
+    }
+    std::fs::write(sandbox_dir.join(SAVE_ONLY), b"").map(|()| true)
+}
+
+/// Whether this start is one [`ask_save_only`] asked for; it asks once.
+pub fn take_save_only(sandbox_dir: &Path) -> bool {
+    std::fs::remove_file(sandbox_dir.join(SAVE_ONLY)).is_ok()
+        && holds_work(sandbox_dir, cfg!(windows))
+}
+
+/// Whether what keeps the sandbox's work on its disk is something saving again
+/// does not change (a commit that fails, a repository inside the project,
+/// names git refuses): it has to be fixed in the sandbox first.
+pub fn work_stuck(sandbox_dir: &Path) -> bool {
     std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
-        .is_ok_and(|t| t.contains(ENDED_WITH_WORKLOAD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v.get("stuck").and_then(|s| s.as_bool()) == Some(true))
 }
 
 const ENDED_WITH_WORKLOAD: &str =
-    "the sandbox ended with its workload before its work could be saved";
+    "its VM ended before its work could be saved: its workload ended, or the VM stopped by itself";
 
 /// Write `path` whole or not at all: by a new file renamed over it.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -623,6 +651,11 @@ fn plain(text: &str) -> String {
         .filter(|c| (!c.is_control() || *c == '\n') && !is_format(*c))
         .take(4000)
         .collect()
+}
+
+/// [`holds_work`] on this system.
+pub fn holds_work_here(sandbox_dir: &Path) -> bool {
+    holds_work(sandbox_dir, cfg!(windows))
 }
 
 /// Whether the sandbox in `sandbox_dir` keeps work that only its guest holds:
@@ -1085,6 +1118,18 @@ pub fn wait_for_exec_channel_at(
 
 #[cfg(test)]
 mod tests {
+    /// A start only to save is asked for where work is on the sandbox's disk
+    /// alone, and used once.
+    #[test]
+    fn a_save_only_start_is_asked_for_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
+        assert_eq!(super::ask_save_only(dir).unwrap(), cfg!(windows));
+        assert_eq!(super::take_save_only(dir), cfg!(windows));
+        assert!(!super::take_save_only(dir));
+    }
+
     /// What a stop's save came to is recorded for its run; a later run, a
     /// missing record or a failed save counts as unsaved, where work only the
     /// guest holds.
@@ -1129,7 +1174,7 @@ mod tests {
         super::record_work(
             dir,
             "t3",
-            Err("no progress for 20 s\u{1b}[2J\u{202e}".into()),
+            Err(("no progress for 20 s\u{1b}[2J\u{202e}".into(), false)),
         )
         .unwrap();
         // Its reason, plain, also after a later run that did nothing.

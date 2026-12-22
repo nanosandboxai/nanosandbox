@@ -405,6 +405,22 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   disk root the guest reports that the workload ran. A directory root gives no
   such sign, so there only exit code 0 counts, and its agent may answer before
   a program that does not exist has ended the VM.
+- **A workload that ends on Windows with an isolated workspace.** The work is on
+  the guest's disk alone, so the guest keeps the VM up after the workload ended
+  (Windows only, isolated workspace only; the host sets
+  `NANOSB_WORKLOAD_HOLD_SECS`, 120, in the guest agent's boot environment, never
+  the workload's). The guest agent writes the workload's exit code to
+  `<ran file>.ended` in the share that holds the ran sign; the supervisor then
+  writes `state.json` with `workload_ended: true` and a notice that the work is
+  being saved, saves it as a Stop does, and writes `<ran file>.release`; the
+  guest ends the VM with the workload's exit code, which stays the sandbox's.
+  A host that does not answer within the time leaves the run recorded as
+  unsaved. macOS, Linux, the shared mode, the cloud node agent and the shim
+  are unchanged, and so is the `SandboxSpec`.
+- **A start only to save (Windows).** A `save-only` file in the sandbox's folder
+  (written by the desktop's Save and remove) makes its next start boot without
+  its workload: the guest agent serves, and the stop after it saves. The file is
+  used once.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

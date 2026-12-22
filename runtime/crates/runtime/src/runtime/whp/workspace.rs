@@ -500,7 +500,15 @@ impl Workspace {
         if r.exit_code != 0 {
             return Err(ws_error(format!("guest commit: {}", r.stderr.trim())));
         }
-        Ok(left_lines(&r.stdout))
+        // Paths as the project has them.
+        let here = format!("{}/", self.target.trim_end_matches('/'));
+        Ok(left_lines(&r.stdout)
+            .into_iter()
+            .map(|l| {
+                l.replace(&here, "")
+                    .replace(&format!(" {}", self.target), " its top folder")
+            })
+            .collect())
     }
 
     /// Commit, then bring the branch and the rest to the project ([`Self::sync_changes`]
@@ -530,7 +538,9 @@ impl Workspace {
         let mut c = self.repo.git();
         c.args(["rev-parse", "-q", "--verify", &dest]);
         if run(c, "").ok().as_deref() != Some(head.as_str()) {
-            left.push(format!("{dest} is not the sandbox's last commit {head}"));
+            return Err(ws_error(format!(
+                "{dest} is not the sandbox's last commit {head}"
+            )));
         }
         Ok((head, left))
     }
