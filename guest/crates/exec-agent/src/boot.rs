@@ -570,6 +570,8 @@ mod linux {
         let place = ran.as_ref().map(|r| r.1.clone());
         let pid = unsafe { libc::fork() };
         if pid == 0 {
+            // A group of its own: what it leaves running ends with it.
+            unsafe { libc::setpgid(0, 0) };
             std::process::exit(exec_workload(cmd, user, ran, failed));
         }
         // Only the workload holds the pipe's end now: its exec closes it.
@@ -581,15 +583,22 @@ mod linux {
             ));
             return EXIT_SETUP_FAILED;
         }
-        let mut status = 0;
-        while unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
-            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                return EXIT_SETUP_FAILED;
+        // This is the VM's first process: every orphan comes to it, so all
+        // are reaped until the workload's own end.
+        let status = loop {
+            let mut status = 0;
+            match unsafe { libc::waitpid(-1, &mut status, 0) } {
+                got if got == pid => break status,
+                got if got > 0 => {}
+                _ if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                _ => return EXIT_SETUP_FAILED,
             }
-        }
+        };
         let code = exit_code(status);
+        // Nothing of it writes to the project while the host saves.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
         let Some(place) = place else { return code };
-        hold_for_host(&place, code, hold, Duration::from_millis(200));
+        hold_for_host(&place, code, hold, HOLD_MAX, Duration::from_millis(500));
         code
     }
 
@@ -606,7 +615,25 @@ mod linux {
 
     /// Tell the host that the workload ended with `code` (`<ran>.ended`), then
     /// wait for its release (`<ran>.release`), `hold` at most.
-    pub(super) fn hold_for_host(ran: &std::path::Path, code: i32, hold: Duration, tick: Duration) {
+    /// The longest a save may hold the VM up, as long as the host's sign
+    /// that it saves stays fresh (the host's own limit for a save).
+    const HOLD_MAX: Duration = Duration::from_secs(2 * 60 * 60);
+
+    /// How old the host's sign that it saves may be before the guest stops
+    /// waiting (the host writes it every 2 s).
+    const SAVING_FRESH: Duration = Duration::from_secs(30);
+
+    /// Tell the host that the workload ended with `code` (`<ran>.ended`), then
+    /// wait for its release (`<ran>.release`, written after that): `hold` for
+    /// a host that does not answer, as long as its sign that it saves
+    /// (`<ran>.saving`) stays fresh, `max` in all.
+    pub(super) fn hold_for_host(
+        ran: &std::path::Path,
+        code: i32,
+        hold: Duration,
+        max: Duration,
+        tick: Duration,
+    ) {
         let with = |suffix: &str| {
             let mut p = ran.as_os_str().to_owned();
             p.push(suffix);
@@ -614,6 +641,10 @@ mod linux {
         };
         let ended = with(runtime_config::WORKLOAD_ENDED_SUFFIX);
         let release = with(runtime_config::WORKLOAD_RELEASE_SUFFIX);
+        let saving = with(runtime_config::WORKLOAD_SAVING_SUFFIX);
+        // What was there before (the workload may have written it) counts not.
+        let _ = std::fs::remove_file(&release);
+        let _ = std::fs::remove_file(&saving);
         let told = std::fs::File::create(&ended).and_then(|mut f| {
             f.write_all(code.to_string().as_bytes())
                 .and_then(|()| f.sync_all())
@@ -624,10 +655,20 @@ mod linux {
             ));
             return;
         }
-        let until = std::time::Instant::now() + hold;
-        while std::time::Instant::now() < until {
+        let start = std::time::Instant::now();
+        let fresh = |p: &std::path::Path| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < SAVING_FRESH)
+        };
+        while start.elapsed() < max {
             if release.exists() {
                 return;
+            }
+            if start.elapsed() >= hold && !fresh(&saving) {
+                break;
             }
             std::thread::sleep(tick);
         }
@@ -945,26 +986,28 @@ mod linux {
             let dir = std::env::temp_dir().join(format!("nsb-hold-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let ran = dir.join("ran");
-            let t = Instant::now();
-            hold_for_host(
-                &ran,
-                7,
-                Duration::from_millis(300),
-                Duration::from_millis(20),
-            );
-            assert!(t.elapsed() >= Duration::from_millis(300));
-            assert_eq!(
-                std::fs::read_to_string(dir.join("ran.ended")).unwrap(),
-                "7"
-            );
+            let ms = Duration::from_millis;
+            // A release left from before counts not; no host: the hold.
             std::fs::write(dir.join("ran.release"), "").unwrap();
             let t = Instant::now();
-            hold_for_host(&ran, 0, Duration::from_secs(30), Duration::from_millis(20));
-            assert!(t.elapsed() < Duration::from_secs(5));
-            assert_eq!(
-                std::fs::read_to_string(dir.join("ran.ended")).unwrap(),
-                "0"
-            );
+            hold_for_host(&ran, 7, ms(300), Duration::from_secs(30), ms(20));
+            assert!(t.elapsed() >= ms(300));
+            assert_eq!(std::fs::read_to_string(dir.join("ran.ended")).unwrap(), "7");
+            // A host that saves holds it longer than the hold; its release ends it.
+            let (saving, done) = (dir.join("ran.saving"), dir.join("ran.release"));
+            let host = std::thread::spawn(move || {
+                for _ in 0..8 {
+                    std::fs::write(&saving, "").unwrap();
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::fs::write(&done, "").unwrap();
+            });
+            let t = Instant::now();
+            hold_for_host(&ran, 0, ms(200), Duration::from_secs(30), ms(20));
+            host.join().unwrap();
+            assert!(t.elapsed() >= ms(700) && t.elapsed() < Duration::from_secs(5));
+            assert_eq!(std::fs::read_to_string(dir.join("ran.ended")).unwrap(), "0");
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         #[test]

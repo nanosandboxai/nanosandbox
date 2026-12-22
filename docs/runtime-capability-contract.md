@@ -412,15 +412,19 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   the workload's). The guest agent writes the workload's exit code to
   `<ran file>.ended` in the share that holds the ran sign; the supervisor then
   writes `state.json` with `workload_ended: true` and a notice that the work is
-  being saved, saves it as a Stop does, and writes `<ran file>.release`; the
-  guest ends the VM with the workload's exit code, which stays the sandbox's.
-  A host that does not answer within the time leaves the run recorded as
+  being saved, saves it as a Stop does, writing `<ran file>.saving` anew every
+  2 s meanwhile (the guest holds on while it is under 30 s old, 2 h at most),
+  and writes `<ran file>.release`; the guest ends the VM with the workload's
+  exit code, which stays the sandbox's. The guest ends the workload's process
+  group first, reaps every orphan, and takes only a release written after its
+  word. A host that does not answer within the 120 s leaves the run recorded as
   unsaved. macOS, Linux, the shared mode, the cloud node agent and the shim
   are unchanged, and so is the `SandboxSpec`.
 - **A start only to save (Windows).** A `save-only` file in the sandbox's folder
-  (written by the desktop's Save and remove) makes its next start boot without
-  its workload: the guest agent serves, and the stop after it saves. The file is
-  used once.
+  (written by the desktop's Save and remove) makes the next start boot without
+  its workload, if that start comes within 2 minutes: the guest agent serves,
+  `state.json` says so in a notice, and the stop after it saves. The file is
+  used once, and removed by any start or by a Save and remove that failed.
 - **Owners in shares.** On macOS and Linux, files that root left in the
   sandbox's own `state/` folders are given to the user at boot; the supervisor
   marks those shares (`ExtraMount.give`). A project or any other mounted folder

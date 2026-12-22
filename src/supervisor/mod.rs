@@ -296,7 +296,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Started only to save its work (the desktop's Save and remove): the VM
     // boots without its workload, and the stop saves.
-    if nanosb_host::deploy::take_save_only(&sandbox_dir) {
+    let save_only = nanosb_host::deploy::take_save_only(&sandbox_dir, std::time::SystemTime::now());
+    if save_only {
         info!(
             "Sandbox '{}' starts only to save its work",
             args.sandbox_name
@@ -578,6 +579,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         work_running(&sandbox_dir, &started_at);
     }
     let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
+    if save_only {
+        notices.push(
+            "Started without its workload, only for its work to be saved when it stops."
+                .to_string(),
+        );
+    }
 
     // Update state with PID
     let state = SupervisorState {
@@ -713,7 +720,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
     // The save after a held workload ran ([`runtime::runtime::VmDriver::workload_ended`]).
-    let mut workload_saved = false;
+    let mut workload_saved: Option<std::time::SystemTime> = None;
+    let mut last_hold_look = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
@@ -730,6 +738,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // A new run: the states written for it (Running, error, the
             // final stopped) name it as its Starting state does.
             let ended_run = started_at.clone();
+            // A new run: its workload's end is waited for anew.
+            workload_saved = None;
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
@@ -869,33 +879,27 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             break;
         }
         // Windows' isolated workspace: the workload ended and the guest
-        // holds the VM up for the save. Without the sandbox's lock.
-        let ended = sandbox
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|sb| sb.workload_ended());
-        if let (Some(code), false) = (ended, workload_saved) {
-            workload_saved = true;
-            info!(
-                "Workload of '{}' ended ({code}); saving its work",
-                args.sandbox_name
-            );
-            let saving = "The workload ended; its work is being saved to the project.".to_string();
-            let mut told = read_current_state(&sandbox_dir);
-            told.workload_ended = true;
-            told.notices.push(saving.clone());
-            write_state(&sandbox_dir, &told);
-            let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
-            if let Some(saver) = saver {
-                saver.save(false, &|| {
-                    stop_requested.load(Ordering::SeqCst) || force_stop.load(Ordering::SeqCst)
+        // holds the VM up for the save. Looked at once a second; a new word
+        // from the guest (its boot writes it once the workload really ended)
+        // is acted on again. Without the sandbox's lock.
+        if last_hold_look.elapsed() >= HOLD_LOOK {
+            last_hold_look = Instant::now();
+            let ended = sandbox
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|sb| sb.workload_ended());
+            if let Some((code, when)) = held_anew(ended, workload_saved) {
+                workload_saved = Some(when);
+                info!(
+                    "Workload of '{}' ended ({code}); saving its work",
+                    args.sandbox_name
+                );
+                save_held_work(&sandbox, &sandbox_dir, &|| {
+                    stop_requested.load(Ordering::SeqCst)
+                        || force_stop.load(Ordering::SeqCst)
+                        || restart_requested.load(Ordering::SeqCst)
                 });
-            }
-            told.notices.retain(|n| *n != saving);
-            write_state(&sandbox_dir, &told);
-            if let Some(sb) = sandbox.lock().unwrap().as_ref() {
-                sb.release_workload();
             }
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
@@ -1348,6 +1352,63 @@ const KILL_SYNC: Duration = Duration::from_secs(1);
 /// minute of it. Ask it to write first, for [`KILL_SYNC`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
 /// Not to be called with the sandbox locked.
+/// The guest's word that its workload ended, if it is new: not the one
+/// already acted on (`last`, reset when a restart boots a new run).
+fn held_anew(
+    ended: Option<(i32, std::time::SystemTime)>,
+    last: Option<std::time::SystemTime>,
+) -> Option<(i32, std::time::SystemTime)> {
+    ended.filter(|(_, when)| Some(*when) != last)
+}
+
+/// How often the supervisor looks whether a held workload ended.
+const HOLD_LOOK: Duration = Duration::from_secs(1);
+
+/// Save the work of a sandbox whose guest holds its VM up after the workload
+/// ended: `state.json` says so meanwhile, the guest is told the save goes on
+/// every few seconds, and released at the end. `cancel` ends the save.
+fn save_held_work(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    cancel: &dyn Fn() -> bool,
+) {
+    use runtime::runtime::HoldSignal;
+    let Some(saver) = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver()) else {
+        return;
+    };
+    let saving = "The workload ended; its work is being saved to the project.".to_string();
+    {
+        let _live = live_notices();
+        let mut told = read_current_state(sandbox_dir);
+        told.workload_ended = true;
+        told.notices.push(saving.clone());
+        write_state(sandbox_dir, &told);
+    }
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                saver.signal(HoldSignal::Saving);
+                for _ in 0..20 {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        saver.save(false, cancel);
+        done.store(true, Ordering::SeqCst);
+    });
+    {
+        let _live = live_notices();
+        let mut told = read_current_state(sandbox_dir);
+        told.notices.retain(|n| *n != saving);
+        write_state(sandbox_dir, &told);
+    }
+    saver.signal(HoldSignal::Release);
+}
+
 /// The run `run` has a guest that works ([`nanosb_host::deploy::record_work_running`]).
 fn work_running(sandbox_dir: &Path, run: &str) {
     if let Err(e) = nanosb_host::deploy::record_work_running(sandbox_dir, run) {
@@ -1373,6 +1434,17 @@ fn record_work_of(
             runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
             runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
         });
+    // A workload that ran with a guest that never answered changed the disk.
+    let ran = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|sb| sb.workload_ran());
+    if work.is_none() && ran {
+        if let Err(e) = nanosb_host::deploy::record_work_ran(sandbox_dir, run) {
+            warn!("recording the sandbox's run: {e}");
+        }
+    }
     let done = match work {
         Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),
         None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
@@ -3790,5 +3862,20 @@ exit 0
         on_boot(runtime::BootEvent::phase(runtime::BootPhase::Network));
         assert_eq!(read().boot.unwrap().phase, "guest");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A held workload's end is acted on once per word of the guest, and
+    /// again in the next run, where the record of the last is reset.
+    #[test]
+    fn a_held_workload_is_saved_once_per_run() {
+        let t1 = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let t2 = t1 + Duration::from_secs(60);
+        assert_eq!(held_anew(Some((0, t1)), None), Some((0, t1)));
+        assert_eq!(held_anew(Some((0, t1)), Some(t1)), None);
+        // The guest says it again (its own end after a word of the workload).
+        assert_eq!(held_anew(Some((3, t2)), Some(t1)), Some((3, t2)));
+        // A restart's run: the last is forgotten.
+        assert_eq!(held_anew(Some((0, t2)), None), Some((0, t2)));
+        assert_eq!(held_anew(None, None), None);
     }
 }

@@ -184,6 +184,8 @@ pub(super) struct Workspace {
     pub progress: super::super::workspace_fetch::Progress,
     /// Held while a save runs.
     busy: Mutex<()>,
+    /// How many times [`Workspace::give_up`] was called.
+    give_ups: std::sync::atomic::AtomicU64,
 }
 
 impl Workspace {
@@ -226,6 +228,7 @@ impl Workspace {
             left: Mutex::new(None),
             progress: Default::default(),
             busy: Mutex::new(()),
+            give_ups: Default::default(),
         })
     }
 
@@ -410,9 +413,10 @@ impl Workspace {
         let _ = std::fs::remove_file(self.dir.join(OUT));
         let refused = done.unsaved();
         let mut over = None;
-        if !done.pointers.is_empty() {
-            let paths = std::mem::take(&mut done.pointers);
-            let left = self.bring_lfs(client, &git, &done.dest, &paths, &private);
+        if !done.lfs.is_empty() {
+            let files = std::mem::take(&mut done.lfs);
+            done.pointers.clear();
+            let left = self.bring_lfs(client, &git, &files, &private);
             over = done.left_lfs(left);
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -444,12 +448,10 @@ impl Workspace {
         &self,
         client: &ExecClient,
         git: &dyn Fn() -> std::process::Command,
-        dest: &str,
-        paths: &[String],
+        files: &[super::super::workspace_fetch::LfsFile],
         private: &Path,
     ) -> super::super::workspace_fetch::LfsLeft {
-        use super::super::workspace_fetch::{lfs_files, take_lfs, LfsLeft, LFS_TOTAL_MAX};
-        let files = lfs_files(git, dest, paths);
+        use super::super::workspace_fetch::{take_lfs, LfsLeft, LFS_TOTAL_MAX};
         let out = format!("{WS_GUEST_DIR}/lfs");
         let lfs = format!("{}/.git/lfs/objects", self.target);
         // Each by its name, from the guest's store to the shared folder.
@@ -468,7 +470,7 @@ impl Workspace {
         args.extend(places.iter().map(String::as_str));
         let shared = self.dir.join("lfs");
         let mut left = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
-            Ok(_) => take_lfs(git, &shared, private, &files, LFS_TOTAL_MAX, &self.progress),
+            Ok(_) => take_lfs(git, &shared, private, files, LFS_TOTAL_MAX, &self.progress),
             Err(_) => LfsLeft {
                 missing: files.iter().map(|f| f.0.clone()).collect(),
                 over: Vec::new(),
@@ -476,9 +478,6 @@ impl Workspace {
         };
         let _ = std::fs::remove_dir_all(&shared);
         // A pointer that names nothing readable stays as it is too.
-        let read: std::collections::HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
-        let unread = paths.iter().filter(|p| !read.contains(p.as_str())).cloned();
-        left.missing.extend(unread);
         left
     }
 
@@ -519,7 +518,12 @@ impl Workspace {
     /// the sandbox alone.
     pub fn save(&self, client: &ExecClient, kill: bool) -> Result<(String, Vec<String>)> {
         // No auto_sync round meanwhile: it shares the bundle and the refs.
+        let asked = self.give_ups.load(Ordering::SeqCst);
         let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        // A give_up that came while this waited for its turn still counts.
+        if self.give_ups.load(Ordering::SeqCst) != asked {
+            return Err(ws_error("stopped".to_string()));
+        }
         self.progress.stop.store(false, Ordering::SeqCst);
         let _stopping = super::super::workspace_fetch::Stopping::on(&self.progress.stop);
         let mut left = self.commit_guest(client, kill)?;
@@ -556,6 +560,7 @@ impl Workspace {
     /// every step ends at the next piece or git, and a save left running then
     /// writes nothing the project's refs don't check.
     pub fn give_up(&self) {
+        self.give_ups.fetch_add(1, Ordering::SeqCst);
         self.progress.stop.store(true, Ordering::SeqCst);
         let until = std::time::Instant::now() + Duration::from_secs(15);
         while std::time::Instant::now() < until {

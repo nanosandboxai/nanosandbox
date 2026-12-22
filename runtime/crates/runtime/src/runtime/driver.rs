@@ -5,6 +5,15 @@ use crate::error::Result;
 use std::path::Path;
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
+/// What the host tells a guest that holds its VM up after the workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldSignal {
+    /// The save goes on: hold on.
+    Saving,
+    /// It is over: end the VM.
+    Release,
+}
+
 /// What the last save of a sandbox's work that only its guest holds came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkState {
@@ -64,13 +73,14 @@ pub trait VmDriver: Send + Sync {
     fn work_state(&self, _id: &str) -> Option<WorkState> {
         None
     }
-    /// The workload's exit code once it ended while the guest holds the VM
-    /// up for the save ([`runtime_config::WORKLOAD_HOLD_ENV`]).
-    fn workload_ended(&self, _id: &str) -> Option<i32> {
+    /// The workload's exit code, and when the guest said so, once it ended
+    /// while the guest holds the VM up for the save
+    /// ([`runtime_config::WORKLOAD_HOLD_ENV`]).
+    fn workload_ended(&self, _id: &str) -> Option<(i32, std::time::SystemTime)> {
         None
     }
-    /// Let the guest end the VM it holds after its workload ended.
-    fn release_workload(&self, _id: &str) {}
+    /// Tell the guest that holds the VM after its workload what the host does.
+    fn signal_workload(&self, _id: &str, _signal: HoldSignal) {}
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }

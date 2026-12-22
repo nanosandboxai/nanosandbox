@@ -104,6 +104,11 @@ pub const WORKLOAD_ENDED_SUFFIX: &str = ".ended";
 /// See [`WORKLOAD_HOLD_ENV`].
 pub const WORKLOAD_RELEASE_SUFFIX: &str = ".release";
 
+/// Beside the ran file while the host saves: written anew every few seconds,
+/// and the guest holds the VM up as long as it is fresh (see
+/// [`WORKLOAD_HOLD_ENV`]).
+pub const WORKLOAD_SAVING_SUFFIX: &str = ".saving";
+
 /// An extra virtiofs mount to be set up at the microVM layer (next mode only).
 ///
 /// The host registers the tag via `krun_add_virtiofs`; the guest-side mount

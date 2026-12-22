@@ -1096,7 +1096,7 @@ impl WhpRuntime {
             warn!("workspace save: {why}");
             // Told with the sandbox's state.
             sb.boot_notices.push(format!(
-                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: start it, then stop it, to save them before you remove it."
+                "The sandbox's last changes to its workspace were not all brought back to the project ({why}). They are still in the sandbox: Save and remove in the desktop saves them without running its workload again; or start it, then stop it (a headless sandbox then runs its task again)."
             ));
         }
         sb.work = Some(state);
@@ -1306,25 +1306,48 @@ impl super::VmDriver for WhpRuntime {
         self.save_workspace(id, &ws, &sock, kill, cancel);
     }
 
-    fn workload_ended(&self, id: &str) -> Option<i32> {
+    fn workload_ended(&self, id: &str) -> Option<(i32, std::time::SystemTime)> {
+        use std::io::Read;
         let sign = lock(&self.sandboxes).get(id)?.ran_sign.clone()?;
-        let mut ended = sign.into_os_string();
+        let (dir, name) = (sign.parent()?, sign.file_name()?);
+        let mut ended = name.to_os_string();
         ended.push(runtime_config::WORKLOAD_ENDED_SUFFIX);
-        let text = std::fs::read_to_string(ended).ok()?;
-        text.trim().parse().ok()
+        // The guest's file: by handle, no link, a few bytes.
+        let file = nanosb_platform::beneath::Dir::open(dir)
+            .ok()?
+            .file(&ended)
+            .ok()?;
+        let when = file.metadata().ok()?.modified().ok()?;
+        let mut text = String::new();
+        file.take(16).read_to_string(&mut text).ok()?;
+        Some((text.trim().parse().ok()?, when))
     }
 
-    fn release_workload(&self, id: &str) {
+    fn signal_workload(&self, id: &str, signal: super::HoldSignal) {
         let Some(sign) = lock(&self.sandboxes)
             .get(id)
             .and_then(|sb| sb.ran_sign.clone())
         else {
             return;
         };
-        let mut release = sign.into_os_string();
-        release.push(runtime_config::WORKLOAD_RELEASE_SUFFIX);
-        if let Err(e) = std::fs::write(&release, b"") {
-            warn!("releasing the guest after its workload: {e}");
+        let (Some(dir), Some(name)) = (sign.parent(), sign.file_name()) else {
+            return;
+        };
+        let mut file = name.to_os_string();
+        file.push(match signal {
+            super::HoldSignal::Saving => runtime_config::WORKLOAD_SAVING_SUFFIX,
+            super::HoldSignal::Release => runtime_config::WORKLOAD_RELEASE_SUFFIX,
+        });
+        // Anew, never through what the guest left there.
+        let made = nanosb_platform::beneath::Dir::open(dir).and_then(|d| {
+            match d.remove(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            d.create(&file, b"")
+        });
+        if let Err(e) = made {
+            warn!("telling the guest that holds its VM ({signal:?}): {e}");
         }
     }
 

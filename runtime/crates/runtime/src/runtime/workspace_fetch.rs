@@ -97,6 +97,12 @@ fn run(c: Command, what: &str) -> Result<String, String> {
 
 /// [`run`] with `input` on its standard input.
 fn run_with(c: Command, what: &str, input: Vec<u8>) -> Result<String, String> {
+    let out = run_bytes(c, what, input)?;
+    Ok(String::from_utf8_lossy(&out).trim().to_string())
+}
+
+/// [`run_with`], its output as git wrote it.
+fn run_bytes(c: Command, what: &str, input: Vec<u8>) -> Result<Vec<u8>, String> {
     let never = std::sync::atomic::AtomicBool::new(false);
     let stop = STOP.with(|s| s.borrow().clone());
     let flag = stop.as_deref().unwrap_or(&never);
@@ -106,7 +112,7 @@ fn run_with(c: Command, what: &str, input: Vec<u8>) -> Result<String, String> {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{what}: {}", why.trim()));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    Ok(out.stdout)
 }
 
 /// Fetch `branch` from the bundle `name` in the shared folder `shared` into the
@@ -183,10 +189,15 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
     });
     clear(&g, &incoming);
     let (others, refused) = written?;
-    let pointers = pointers(&g, &dest);
+    let (lfs, lfs_unread) = match pointers(&g, &dest) {
+        Ok(files) => (files, None),
+        Err(why) => (Vec::new(), Some(why)),
+    };
     Ok(Fetched {
         dest,
-        pointers,
+        pointers: lfs.iter().map(|f| f.0.clone()).collect(),
+        lfs,
+        lfs_unread,
         others,
         refused,
     })
@@ -284,7 +295,9 @@ fn others(
         .collect();
     if came.len() > MORE_MAX {
         came.truncate(MORE_MAX);
-        refused.push(format!("its refs beyond the first {MORE_MAX}"));
+        refused.push(format!(
+            "its refs beyond the first {MORE_MAX}, which no save takes (merge or delete branches there)"
+        ));
     }
     // Own work: once per commit, whatever the number of refs on it.
     let mut own = std::collections::HashMap::new();
@@ -382,6 +395,11 @@ pub(super) struct Fetched {
     /// The files in Git LFS that the branch changed: a bundle has only their
     /// pointers.
     pub pointers: Vec<String>,
+    /// What their pointers say.
+    pub lfs: Vec<LfsFile>,
+    /// Why the files in Git LFS could not be found: then their contents count
+    /// as left in the sandbox.
+    pub lfs_unread: Option<String>,
     /// The refs of the sandbox's other work (see [`others`]).
     pub others: Vec<String>,
     /// Its other work that has no ref now (see [`others`]): only the sandbox
@@ -432,12 +450,19 @@ impl Fetched {
 
     /// What only the sandbox has after this fetch: work no ref could take.
     pub fn unsaved(&self) -> Option<String> {
-        (!self.refused.is_empty()).then(|| {
-            format!(
-                "Work of the sandbox under names git can't take as refs stayed in it: {}",
+        let mut out = Vec::new();
+        if !self.refused.is_empty() {
+            out.push(format!(
+                "Work of the sandbox under names git can't take as refs stayed in it: {} (rename or merge those branches there, then save again)",
                 self.refused.join(", ")
-            )
-        })
+            ));
+        }
+        if let Some(why) = &self.lfs_unread {
+            out.push(format!(
+                "its files in Git LFS could not be found ({why}): their contents stayed in it"
+            ));
+        }
+        (!out.is_empty()).then(|| out.join("; "))
     }
 
     /// What [`take_lfs`] left out: those over the limit are said apart.
@@ -456,48 +481,93 @@ impl Fetched {
 /// A file in Git LFS: its path, and the content's SHA-256 and size.
 pub(super) type LfsFile = (String, String, u64);
 
-/// What the pointers at `paths` of `dest` say.
-pub(super) fn lfs_files(git: &dyn Fn() -> Command, dest: &str, paths: &[String]) -> Vec<LfsFile> {
-    // All in one git: a pointer is small.
-    let mut c = git();
-    c.args(["cat-file", "--batch"]);
-    let input: String = paths.iter().map(|p| format!("{dest}:{p}\n")).collect();
-    let Ok(text) = run_with(c, "", input.into_bytes()) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    let mut lines = text.lines();
-    let mut paths = paths.iter();
-    while let (Some(head), Some(path)) = (lines.next(), paths.next()) {
-        // `<id> blob <size>`, then the content; `<name> missing` alone.
-        let Some(size) = head
-            .rsplit(' ')
-            .next()
-            .and_then(|n| n.parse::<usize>().ok())
-        else {
-            continue;
-        };
-        let mut body = String::new();
-        while body.len() < size {
-            let Some(l) = lines.next() else { break };
-            body.push_str(l);
-            body.push('\n');
+/// The largest file read as a pointer to Git LFS.
+const POINTER_MAX: u64 = 1024;
+
+/// What the pointers at `paths` of `dest` say (`Err`: they could not be read).
+pub(super) fn lfs_files(
+    git: &dyn Fn() -> Command,
+    dest: &str,
+    paths: &[String],
+) -> Result<Vec<LfsFile>, String> {
+    let paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    lfs_files_of(git, dest, &paths)
+}
+
+/// [`lfs_files`] of paths as git wrote them: each is matched by its bytes.
+/// First their sizes, a few thousand at a time; then only what is small
+/// enough to be a pointer, a few hundred at a time.
+fn lfs_files_of(
+    git: &dyn Fn() -> Command,
+    dest: &str,
+    paths: &[Vec<u8>],
+) -> Result<Vec<LfsFile>, String> {
+    let mut small: Vec<(&Vec<u8>, String)> = Vec::new();
+    for chunk in paths.chunks(2000) {
+        let mut input = Vec::new();
+        for p in chunk {
+            input.extend_from_slice(dest.as_bytes());
+            input.push(b':');
+            input.extend_from_slice(p);
+            input.push(b'\n');
         }
-        let field = |name: &str| {
-            body.lines()
-                .find_map(|l| l.strip_prefix(name))
-                .map(str::to_string)
-        };
-        let oid = field("oid sha256:").filter(|o| {
-            o.len() == 64
-                && o.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        });
-        if let (Some(oid), Some(Ok(size))) = (oid, field("size ").map(|s| s.parse())) {
-            out.push((path.clone(), oid, size));
+        let mut c = git();
+        c.args(["cat-file", "--batch-check"]);
+        let out = run_bytes(c, "the sizes of its files", input)?;
+        let lines: Vec<&[u8]> = out.split(|b| *b == b'\n').collect();
+        for (p, line) in chunk.iter().zip(lines) {
+            // `<id> blob <size>`, or `<name> missing`.
+            let line = String::from_utf8_lossy(line);
+            let mut words = line.split(' ');
+            let (Some(id), Some("blob"), Some(size)) = (words.next(), words.next(), words.next())
+            else {
+                continue;
+            };
+            if size.parse::<u64>().is_ok_and(|n| n <= POINTER_MAX) {
+                small.push((p, id.to_string()));
+            }
         }
     }
-    out
+    let mut out = Vec::new();
+    for chunk in small.chunks(500) {
+        let input: String = chunk.iter().map(|(_, id)| format!("{id}\n")).collect();
+        let mut c = git();
+        c.args(["cat-file", "--batch"]);
+        let text = run_bytes(c, "its pointers to Git LFS", input.into_bytes())?;
+        let mut at = 0usize;
+        for (path, _) in chunk {
+            let Some(end) = text[at..].iter().position(|b| *b == b'\n') else {
+                return Err("git's answer ended early".into());
+            };
+            let head = String::from_utf8_lossy(&text[at..at + end]).into_owned();
+            at += end + 1;
+            let size: usize = head
+                .rsplit(' ')
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            let body = text.get(at..at + size).unwrap_or_default();
+            at = (at + size + 1).min(text.len());
+            let body = String::from_utf8_lossy(body);
+            let field = |name: &str| {
+                body.lines()
+                    .find_map(|l| l.strip_prefix(name))
+                    .map(str::to_string)
+            };
+            let oid = field("oid sha256:").filter(|o| {
+                o.len() == 64
+                    && o.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            });
+            let version = body.starts_with("version https://git-lfs.github.com/spec/v1");
+            if let (true, Some(oid), Some(Ok(size))) =
+                (version, oid, field("size ").map(|s| s.parse()))
+            {
+                out.push((String::from_utf8_lossy(path).into_owned(), oid, size));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The most taken of contents in Git LFS in one fetch, all files together, as
@@ -629,26 +699,26 @@ fn copy_checked(
     out.sync_all()
 }
 
-/// See [`Fetched::pointers`].
-fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Vec<String> {
-    let list = |args: &[&str]| run(g(args), "").unwrap_or_default();
-    let changed = list(&[
-        "diff",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        &format!("HEAD...{dest}"),
-    ]);
-    let changed: std::collections::HashSet<&str> = changed.split('\0').collect();
-    let version = "version https://git-lfs.github.com/spec/v1";
-    let found = list(&["grep", "-l", "-z", "-I", "-F", version, dest, "--"]);
-    let paths = found
-        .split('\0')
-        .filter_map(|p| p.strip_prefix(dest)?.strip_prefix(':'));
-    paths
-        .filter(|p| changed.contains(p))
-        .map(str::to_string)
-        .collect()
+/// The files in Git LFS the sandbox's branch changed (see
+/// [`Fetched::pointers`]); `Err` when that could not be found out.
+fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, String> {
+    let range = format!("HEAD...{dest}");
+    let changed = run_bytes(
+        g(&["diff", "--name-only", "-z", "--no-renames", &range]),
+        "its changed files",
+        Vec::new(),
+    )?;
+    let paths: Vec<Vec<u8>> = changed
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(<[u8]>::to_vec)
+        .collect();
+    let git = || {
+        let mut c = g(&[]);
+        c.args(Vec::<&str>::new());
+        c
+    };
+    lfs_files_of(&git, dest, &paths)
 }
 
 #[cfg(test)]
@@ -729,8 +799,9 @@ mod tests {
         assert_eq!(done.pointers, ["a b/new.bin"]);
         let note = done.note().unwrap();
         assert!(note.starts_with("a b/new.bin: only the pointer"), "{note}");
-        let files = lfs_files(&git, &done.dest, &done.pointers);
-        assert_eq!(files, [("a b/new.bin".to_string(), oid, 1)]);
+        let files = lfs_files(&git, &done.dest, &done.pointers).unwrap();
+        assert_eq!(files, [("a b/new.bin".to_string(), oid.clone(), 1)]);
+        assert_eq!(done.lfs, files);
     }
 
     #[test]
@@ -900,6 +971,8 @@ mod tests {
         let mut done = Fetched {
             dest: "refs/nanosb/x".into(),
             pointers: Vec::new(),
+            lfs: Vec::new(),
+            lfs_unread: None,
             others: Vec::new(),
             refused: Vec::new(),
         };
@@ -1001,12 +1074,38 @@ mod tests {
         let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
         assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
         assert_eq!(done.others.len(), MORE_MAX);
-        assert_eq!(
-            done.refused,
-            [format!("its refs beyond the first {MORE_MAX}")]
-        );
+        assert!(done.refused[0].starts_with(&format!("its refs beyond the first {MORE_MAX}")));
         assert!(done.unsaved().is_some());
         assert!(git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]).is_empty());
+    }
+
+    /// A large file that holds a pointer's first line, and thousands of
+    /// changed files: the real pointer is found, and nothing is taken for
+    /// one that is not.
+    #[test]
+    fn pointers_are_found_among_many_and_large_files() {
+        let (_tmp, src, guest, shared) = case();
+        let version = "version https://git-lfs.github.com/spec/v1\n";
+        let big = format!("{version}{}", "x".repeat(2 << 20));
+        std::fs::write(guest.join("big.txt"), big).unwrap();
+        std::fs::create_dir(guest.join("many")).unwrap();
+        for n in 0..3000 {
+            std::fs::write(guest.join(format!("many/f{n}")), format!("{n}\n")).unwrap();
+        }
+        let oid = "b".repeat(64);
+        let pointer = format!("{version}oid sha256:{oid}\nsize 9\n");
+        std::fs::write(guest.join("real.bin"), pointer).unwrap();
+        git_in(&guest, &["add", "."]);
+        bundle(&guest, &shared, "many");
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!(done.lfs_unread, None);
+        assert_eq!(done.lfs, [("real.bin".to_string(), oid, 9)]);
     }
 
     /// Names a guest can give that git refuses as refs.

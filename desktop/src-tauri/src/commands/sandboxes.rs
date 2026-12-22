@@ -726,24 +726,27 @@ fn save_work(app: &AppHandle, name: &str) -> Result<(), ApiError> {
         ));
     }
     let failed = |why: String| {
+        nanosb_host::deploy::drop_save_only(sup.sandbox_dir());
         ApiError::new(
             ApiErrorCode::UnsavedWorkStuck,
             format!("{name} did not start ({why}), so its work could not be saved."),
         )
     };
+    let before = sup.read_state().map(|s| s.started_at);
     run_action(app, name, SandboxAction::Restart).map_err(|e| failed(e.message))?;
+    // The new run's own state, never the one before it.
     let until = std::time::Instant::now() + SAVE_START;
     loop {
-        let state = sup.read_state();
+        let state = sup
+            .read_state()
+            .filter(|s| Some(&s.started_at) != before.as_ref());
         match state {
             Some(s)
                 if s.state == nanosb_host::supervisor::SandboxState::Running && s.exec_ready =>
             {
                 break
             }
-            Some(s) if !s.state.is_active() => {
-                return Err(failed(format!("it ended {:?}", s.state)))
-            }
+            Some(s) if !s.state.is_active() => return Err(failed("it stopped again".into())),
             _ if std::time::Instant::now() > until => {
                 return Err(failed("its guest did not come up".into()))
             }

@@ -219,7 +219,9 @@ check that the pipe's server is the same user before sending anything; see
   once: a large save then usually stays on the sandbox's disk until its next
   Stop. A start that never brings the guest up changes nothing. When a
   headless workload ends by itself, the guest keeps the VM up (2 minutes at
-  most) while the host saves, then the VM ends with the workload's exit code.
+  most if the host does not answer, as long as it saves otherwise) while the
+  host saves, then the VM ends with the workload's exit code. A save the host
+  can't finish then stays on the disk, and *Save and remove* does it later.
   The desktop's *Save and remove* starts the sandbox without its workload,
   only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its

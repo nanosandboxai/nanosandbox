@@ -1,6 +1,7 @@
 //! FFI-free deploy helpers shared by the CLI and host-side consumers.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Guest vsock port the exec agent listens on (bridged to a host socket).
 pub const EXEC_VSOCK_PORT: u32 = 1024;
@@ -554,7 +555,11 @@ const WORK_RECORD: &str = "work.json";
 /// The run `run` has a guest that works: until a save says otherwise, its work
 /// is only on its disk. Only for a sandbox that keeps such work.
 pub fn record_work_running(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
-    if !holds_work(sandbox_dir, cfg!(windows)) {
+    record_work_running_on(sandbox_dir, run, cfg!(windows))
+}
+
+fn record_work_running_on(sandbox_dir: &Path, run: &str, windows: bool) -> std::io::Result<()> {
+    if !holds_work(sandbox_dir, windows) {
         return Ok(());
     }
     let text = serde_json::json!({ "run": run, "state": "running" }).to_string();
@@ -578,6 +583,25 @@ pub fn record_work(
         }
     };
     write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
+}
+
+/// The workload of the run `run` ran, whether its guest answered or not:
+/// unless a save says otherwise, its work is only on its disk. Leaves a
+/// record of that run as it is.
+pub fn record_work_ran(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    record_work_ran_on(sandbox_dir, run, cfg!(windows))
+}
+
+fn record_work_ran_on(sandbox_dir: &Path, run: &str, windows: bool) -> std::io::Result<()> {
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD)).unwrap_or_default();
+    let this_run = serde_json::from_str::<serde_json::Value>(&record)
+        .ok()
+        .and_then(|v| v.get("run")?.as_str().map(str::to_string))
+        .is_some_and(|r| r == run);
+    match this_run {
+        true => Ok(()),
+        false => record_work_running_on(sandbox_dir, run, windows),
+    }
 }
 
 /// The VM of the run `run` ended by itself before a save: its work stayed on
@@ -610,11 +634,27 @@ pub fn ask_save_only(sandbox_dir: &Path) -> std::io::Result<bool> {
     std::fs::write(sandbox_dir.join(SAVE_ONLY), b"").map(|()| true)
 }
 
-/// Whether this start is one [`ask_save_only`] asked for; it asks once.
-pub fn take_save_only(sandbox_dir: &Path) -> bool {
-    std::fs::remove_file(sandbox_dir.join(SAVE_ONLY)).is_ok()
-        && holds_work(sandbox_dir, cfg!(windows))
+/// Whether this start, of a supervisor that began at `began`, is one
+/// [`ask_save_only`] asked for: only a request of the last two minutes counts,
+/// and it counts once; an older one (a start that never came) is dropped.
+pub fn take_save_only(sandbox_dir: &Path, began: std::time::SystemTime) -> bool {
+    let file = sandbox_dir.join(SAVE_ONLY);
+    let asked = std::fs::symlink_metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| began.duration_since(t).ok().or(Some(Duration::ZERO)))
+        .is_some_and(|age| age < SAVE_ONLY_FRESH);
+    let _ = std::fs::remove_file(&file);
+    asked && holds_work(sandbox_dir, cfg!(windows))
 }
+
+/// Forget a start only to save that was asked for and did not come.
+pub fn drop_save_only(sandbox_dir: &Path) {
+    let _ = std::fs::remove_file(sandbox_dir.join(SAVE_ONLY));
+}
+
+/// How long a request for a start only to save waits for that start.
+const SAVE_ONLY_FRESH: Duration = Duration::from_secs(120);
 
 /// Whether what keeps the sandbox's work on its disk is something saving again
 /// does not change (a commit that fails, a repository inside the project,
@@ -1126,8 +1166,14 @@ mod tests {
         let dir = tmp.path();
         std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
         assert_eq!(super::ask_save_only(dir).unwrap(), cfg!(windows));
-        assert_eq!(super::take_save_only(dir), cfg!(windows));
-        assert!(!super::take_save_only(dir));
+        let now = std::time::SystemTime::now();
+        assert_eq!(super::take_save_only(dir, now), cfg!(windows));
+        assert!(!super::take_save_only(dir, now));
+        // One left from a start that never came counts not, and goes.
+        std::fs::write(dir.join("save-only"), "").unwrap();
+        let later = now + std::time::Duration::from_secs(600);
+        assert!(!super::take_save_only(dir, later));
+        assert!(!dir.join("save-only").exists());
     }
 
     /// What a stop's save came to is recorded for its run; a later run, a
@@ -1167,6 +1213,13 @@ mod tests {
         assert!(super::unsaved_work_on(dir, true).is_none());
         // A later run whose guest never came up: still saved.
         state("t2", false);
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // A later run whose guest never came up, but whose workload ran.
+        super::record_work_ran_on(dir, "t2b", true).unwrap();
+        state("t2b", false);
+        assert!(super::unsaved_work_on(dir, true).is_some());
+        super::record_work(dir, "t2b", Ok("abc".into())).unwrap();
+        super::record_work_ran_on(dir, "t2b", true).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // One that came up and left no record of a save.
         state("t3", true);

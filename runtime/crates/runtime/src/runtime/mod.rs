@@ -37,7 +37,7 @@ pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime
 #[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
 
-pub use self::driver::{detect_driver, VmDriver, WorkState};
+pub use self::driver::{detect_driver, HoldSignal, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
@@ -98,6 +98,11 @@ impl WorkSaver {
     /// See [`VmDriver::save_work`]; blocks.
     pub fn save(&self, kill: bool, cancel: &dyn Fn() -> bool) {
         self.backend.save_work(&self.id, kill, cancel)
+    }
+
+    /// See [`VmDriver::signal_workload`].
+    pub fn signal(&self, signal: HoldSignal) {
+        self.backend.signal_workload(&self.id, signal)
     }
 }
 
@@ -199,13 +204,13 @@ impl Runtime {
     }
 
     /// See [`VmDriver::workload_ended`].
-    pub fn workload_ended(&self, id: &str) -> Option<i32> {
+    pub fn workload_ended(&self, id: &str) -> Option<(i32, std::time::SystemTime)> {
         self.backend.workload_ended(id)
     }
 
-    /// See [`VmDriver::release_workload`].
-    pub fn release_workload(&self, id: &str) {
-        self.backend.release_workload(id)
+    /// See [`VmDriver::signal_workload`].
+    pub fn signal_workload(&self, id: &str, signal: HoldSignal) {
+        self.backend.signal_workload(id, signal)
     }
 
     /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.
