@@ -847,6 +847,9 @@ mod tests {
         assert!(kept_line(&[]).is_none());
     }
 
+    /// Unix: a folder that can't be written to holds the one that fails
+    /// (Windows' own test below holds a file open instead).
+    #[cfg(unix)]
     #[test]
     fn gc_remove_reports_each_failure() {
         let root = tempfile::tempdir().unwrap();
@@ -868,6 +871,31 @@ mod tests {
             assert!(results[1].1.is_err(), "{:?}", results[1].1);
             assert!(stuck.is_dir());
         }
+    }
+
+    /// Windows: a file in it held open without sharing its deletion makes the
+    /// removal of that one fail; the other goes, and each is reported.
+    #[cfg(windows)]
+    #[test]
+    fn gc_remove_reports_each_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let ok = sandbox_dir(root.path(), "ok", Some(STOPPED));
+        let stuck = sandbox_dir(root.path(), "stuck", Some(STOPPED));
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(stuck.join("state.json"))
+            .unwrap();
+        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        drop(held);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, ok);
+        assert!(results[0].1.is_ok());
+        assert!(!ok.exists());
+        assert_eq!(results[1].0, stuck);
+        assert!(results[1].1.is_err(), "{:?}", results[1].1);
+        assert!(stuck.join("state.json").exists());
     }
 
     /// Facts for the crashed-supervisor rules.
