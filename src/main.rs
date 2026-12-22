@@ -173,8 +173,8 @@ mod cli {
             /// Apply only the named sandbox
             #[arg(long)]
             sandbox: Option<String>,
-            /// Turn activity monitoring off for the applied sandboxes (refused
-            /// if the host monitor policy requires it)
+            /// Turn activity monitoring off for the applied sandboxes (a host
+            /// monitor policy only sets defaults and cannot override this)
             #[arg(long)]
             no_monitor: bool,
         },
@@ -273,8 +273,8 @@ mod cli {
             #[arg(short, long)]
             follow: bool,
 
-            /// Turn activity monitoring off for this sandbox (refused if the
-            /// host monitor policy requires it)
+            /// Turn activity monitoring off for this sandbox (a host monitor
+            /// policy only sets defaults and cannot override this)
             #[arg(long)]
             no_monitor: bool,
             /// Start the sandbox in the background: print its name once it is
