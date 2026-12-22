@@ -7,7 +7,8 @@
 
 Run on a GitHub-hosted `ubuntu-latest` runner (x86_64, KVM) by
 `.github/workflows/monitoring-linux.yml`, step "Spike B"
-(`runtime/scripts/ci/monitoring/spike-b-{audit,probe}.sh`), run 50797483228.
+(`runtime/scripts/ci/monitoring/spike-b-{audit,probe}.sh`, removed with the
+audit sensor; this report keeps their results), run 50797483228.
 Guest: alpine with the `audit` package, as root, booted through
 `nanosb supervise --spec` on the stock libkrunfw 6.12.76 kernel.
 

@@ -206,7 +206,7 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-e2e.sh "$PWD/target/debug/nanosb"
 
-      - name: Guest kernel sensor (audit relay)
+      - name: Guest kernel sensor (eBPF)
         if: success() || failure()
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
@@ -232,7 +232,7 @@ jobs:
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/audit-overhead.sh "$PWD/target/debug/nanosb"
+          runtime/scripts/ci/monitoring/sensor-overhead.sh "$PWD/target/debug/nanosb"
 
       - name: Guest kernel hardening
         if: success() || failure()
@@ -262,14 +262,6 @@ jobs:
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
           runtime/scripts/ci/monitoring/exec-throughput.sh "$PWD/target/debug/nanosb"
 
-      - name: "Spike B: audit in the guest kernel"
-        if: success() || failure()
-        run: |
-          export PATH="$NANOSB_HOME/bin:$PATH"
-          export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"
-          runtime/scripts/ci/monitoring/spike-b-audit.sh "$PWD/target/debug/nanosb" spike-b-report.md
-          cat spike-b-report.md >> "$GITHUB_STEP_SUMMARY"
-
       - name: Upload spike reports
         if: success() || failure()
         uses: actions/upload-artifact@v7
@@ -277,7 +269,8 @@ jobs:
           name: spike-reports
           path: |
             spike-*-report.md
-            spike-b-q*.md
+            sensor-overhead.md
+            exec-throughput.md
           if-no-files-found: ignore
           retention-days: 30
 

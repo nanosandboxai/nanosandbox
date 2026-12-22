@@ -46,8 +46,9 @@ Goals
   log, so detection rules, export (OCSF, Prometheus, cloud archive) and the ML
   data do not change.
 - Overhead gate ≤ 5 % on the realistic workload and exec-throughput loss
-  ≤ 3 %, measured by the existing `audit-overhead.sh` / `exec-throughput`
-  checks (renamed for the sensor) on Linux/KVM x86_64, aarch64 and Windows.
+  ≤ 3 %, measured by `sensor-overhead.sh` (formerly `audit-overhead.sh`)
+  and `exec-throughput.sh` against a sandbox with the proc layer off, on
+  Linux/KVM x86_64, aarch64 and Windows.
 - **Platforms** (user decision 2026-12-21): Linux/KVM x86_64, macOS aarch64
   and Windows (WHP, Linux 7.3 kernel built in `nanosanbox-win`) must PASS on
   real runs. The SEV, TDX and riscv64 firmware variants must build with the

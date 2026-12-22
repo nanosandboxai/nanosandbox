@@ -33,13 +33,15 @@ cleanup() { "$BIN" rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 TC="${KSENSOR_EBPF_TOOLCHAIN:-$(sed -n 's/^channel = "\(.*\)"/\1/p' "$ROOT/guest/crates/ksensor-ebpf/rust-toolchain.toml")}"
+# Each toolchain's own rustc: a rustc earlier on PATH (Homebrew) or the
+# repository's pin would be used otherwise.
 (cd "$ROOT/guest/crates/ksensor-ebpf" &&
-  RUSTFLAGS="--cfg bpf_target_arch=\"$ARCH\" -C debuginfo=2 -C link-arg=--btf" \
+  RUSTC="$(rustup which rustc --toolchain "$TC")" RUSTFLAGS="--cfg bpf_target_arch=\"$ARCH\" -C debuginfo=2 -C link-arg=--btf" \
     rustup run "$TC" cargo build --locked --release --target bpfel-unknown-none -Z build-std=core \
     --target-dir "$WORK/ebpf")
 HTC="${KSENSOR_RUNCOUNT_TOOLCHAIN:-stable}"
 (cd "$HERE/ksensor-runcount" &&
-  RUSTFLAGS="-C linker=rust-lld" rustup run "$HTC" cargo build --release \
+  RUSTC="$(rustup which rustc --toolchain "$HTC")" RUSTFLAGS="-C linker=rust-lld" rustup run "$HTC" cargo build --release \
     --target "$ARCH-unknown-linux-musl" --target-dir "$WORK/helper")
 
 printf 'layers:\n  proc: false\n' >"$WORK/policy.yml"

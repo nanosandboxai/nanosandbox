@@ -808,10 +808,14 @@ profile from chosen runs; afterwards anything outside it raises a low-severity
   `runtime/scripts/ci/monitoring/evasion-e2e.sh` runs on Linux/KVM in CI
   the attempts whose sensors exist: direct IP, foreign DNS, credential read
   then upload (each must be found offline and live), fake private-key
-  banner and window-title token (must be redacted), and `--no-monitor` under
-  a host policy (must be refused). Still **OPEN**: relay kill, io_uring,
-  32-bit syscalls and user namespaces (need the kernel sensor, plan 5), and
-  event floods.
+  banner and window-title token (must be redacted), 32-bit binaries, and an
+  event flood (every call recorded or counted as kernel ring-buffer loss).
+  The kernel-sensor cases (relay kill refused, io_uring, user namespaces,
+  impersonating the relay) are in `proc-e2e.sh`, tampering with the eBPF
+  sensor in `ksensor-tamper-e2e.sh` (design 2026-12-21). The former
+  "`--no-monitor` refused by a host policy" case is gone: policies are
+  defaults only (design 2026-12-21 §5.3); `layers-e2e.sh` checks that old
+  policies still load.
 
 ## 10. User-facing surface
 

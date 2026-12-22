@@ -4,7 +4,7 @@
 #   - `nanosb exec` (no workload_user in the request) runs as that user, not
 #     as the resident root exec agent (item 1: effective uids unchanged);
 #   - the workload cannot rewrite /.nanosb_user.json (init makes it root-owned
-#     and read-only) nor replace the exec agent / audit relay binary (its own
+#     and read-only) nor replace the exec agent / kernel-sensor relay binary (its own
 #     read-only share at /.nanosb-bin) (items 2, 3; spike D question 1);
 #   - the boot env file flow still works: the env reached the workload and
 #     the file is gone from the writable /agent share (spike D question 2).

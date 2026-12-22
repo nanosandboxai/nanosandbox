@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Spike B question 9 (and question 7 for Docker) on Linux/KVM: with the guest
-# hardening in force (kernel.io_uring_disabled=2 and the other boot sysctls,
-# design §6.6.6) and the CI kernel's trims (no /dev/mem, /proc/kcore, debugfs,
-# SysRq), the toolchains agents rely on must still work:
+# Agent toolchains with the guest hardening (kernel.io_uring_disabled=2 and
+# the other boot sysctls, design §6.6.6), the firmware trims (no /dev/mem,
+# /proc/kcore, debugfs, SysRq, modules) and the eBPF kernel sensor on
+# (design 2026-12-21 §7 item 3; Review Focus 1: runc's cgroup-device BPF
+# programs must still load):
 #   Python (asyncio, subprocess, file I/O), Rust (cargo build), Docker
-#   (dockerd in Docker mode runs a container).
+#   (dockerd in Docker mode runs a container and builds an image).
 # Node.js is covered by hardening-e2e.sh.
 #
 # Usage: toolchains-e2e.sh <nanosb binary>
@@ -59,14 +60,14 @@ EOF
 "$BIN" apply -f "$MANIFEST" > /tmp/tc-dk-apply.txt 2>&1 || true
 ready=0
 for _ in $(seq 1 300); do
-  if "$BIN" describe "$DK" 2>/dev/null | grep -qF "docker: ready"; then ready=1; break; fi
+  if "$BIN" describe "$DK" 2>/dev/null | grep -F "docker: ready" >/dev/null; then ready=1; break; fi
   sleep 1
 done
 if [ "$ready" = 1 ]; then
   "$BIN" exec "$DK" -- docker run --rm docker.io/library/alpine:latest echo docker-ok > /tmp/tc-dk.txt 2>&1 || true
-  # Spike B question 6: write-watch volume during a Docker build.
+  # Guest-local file records the sensor makes during a Docker build.
   B_START=$(python3 -c "import time; print(time.time_ns())")
-  "$BIN" exec "$DK" --shell -- 'mkdir -p /tmp/b && cd /tmp/b && printf "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache curl && for i in \$(seq 1 200); do echo \$i > /tmp/f\$i; done\n" > Dockerfile && docker build --network host -q -t spike-b-q6 . && echo build-ok' >> /tmp/tc-dk.txt 2>&1 || true
+  "$BIN" exec "$DK" --shell -- 'mkdir -p /tmp/b && cd /tmp/b && printf "FROM docker.io/library/alpine:latest\nRUN apk add --no-cache curl && for i in \$(seq 1 200); do echo \$i > /tmp/f\$i; done\n" > Dockerfile && docker build --network host -q -t tc-build . && echo build-ok' >> /tmp/tc-dk.txt 2>&1 || true
   B_MS=$(( ($(python3 -c "import time; print(time.time_ns())") - B_START) / 1000000 ))
   "$BIN" activity show "$DK" --json > /tmp/tc-dk-events.jsonl 2>/dev/null || true
   python3 - "$B_MS" <<'Q6'
@@ -76,11 +77,8 @@ ev = [json.loads(l) for l in open("/tmp/tc-dk-events.jsonl")]
 local = [e for e in ev if e["kind"].startswith("fs.local.")]
 proc = [e for e in ev if e["kind"].startswith("proc.")]
 lost = sum(1 for e in ev if e["kind"] == "sensor.lost")
-with open("spike-b-q6.md", "w") as f:
-    f.write(f"| 6 | Write-watch volume during a Docker build | `docker build` (apk add + 200 file writes) took {ms} ms with the kernel sensor on; "
-            f"it produced {len(local)} fs.local.* and {len(proc)} proc.* events and {lost} loss reports "
-            f"(rule set v1: directory watches on /tmp, /dev/shm and /run, not /var/lib/docker). |\n")
-print(open("spike-b-q6.md").read())
+print(f"info docker build (apk add + 200 file writes) {ms} ms with the kernel sensor on: "
+      f"{len(local)} fs.local.* and {len(proc)} proc.* events in the log, {lost} loss reports")
 Q6
 else
   { echo "docker never ready"; tail -20 /tmp/tc-dk-apply.txt; "$BIN" describe "$DK" 2>&1 | tail -20; } > /tmp/tc-dk.txt
@@ -98,4 +96,4 @@ need("docker-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: dockerd runs a 
 need("build-ok" in open("/tmp/tc-dk.txt").read(), "Docker mode: docker build works with the kernel sensor on")
 raise SystemExit(1 if fail else 0)
 PYCHK
-echo "PASS: agent toolchains with guest hardening on Linux/KVM"
+echo "PASS: agent toolchains with guest hardening and the kernel sensor"

@@ -1,9 +1,20 @@
 #!/usr/bin/env bash
-# Throughput gate for the recording exec proxy on Linux/KVM (plan 2, task 3):
-# bulk `nanosb exec` output through a monitored sandbox (supervisor proxy +
-# exec tap) must lose at most 3 % against an unmonitored one (`--no-monitor`,
-# clients talk to libkrun's socket directly). Runs are interleaved to cancel
-# runner drift and compared by median.
+# Throughput gate for exec output (plan 2 task 3; design 2026-12-21 §2):
+# bulk `nanosb exec` output streamed out of the guest, in rotating order,
+# compared by median:
+#   RAW  unmonitored (`--no-monitor`: clients talk to libkrun's socket)
+#   A    monitored, proc layer off (recording exec proxy, no kernel sensor)
+#   B    monitored, every layer on (proxy + exec tap + the eBPF sensor)
+# Gates: B loses at most 3 % against RAW (all monitoring) and against A
+# (the kernel sensor alone).
+#
+# Between-sandbox noise: fresh sandboxes in each of SENSOR_OVERHEAD_ROUNDS
+# rounds (default 1; runs per round = [runs]), and a second "A2" (as A)
+# shows how far two identical sandboxes differ.
+#
+# Extra variants (temporary sensor builds) run alongside:
+# SENSOR_OVERHEAD_VARIANTS="C=<guest-bin dir> D=<dir>" (NANOSB_GUEST_BIN_DIR
+# of each); reported against A, not gated.
 #
 # Usage: exec-throughput.sh <nanosb binary> [MiB per run] [runs]
 set -euo pipefail
@@ -11,64 +22,99 @@ BIN="${1:?usage: exec-throughput.sh <nanosb binary> [MiB] [runs]}"
 MIB="${2:-256}"
 RUNS="${3:-11}"
 BYTES=$((MIB * 1024 * 1024))
-HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
-MON="tput-mon-$$"
-RAW="tput-raw-$$"
-
-cleanup() { "$BIN" rm -f "$MON" >/dev/null 2>&1 || true; "$BIN" rm -f "$RAW" >/dev/null 2>&1 || true; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/lib-ksensor.sh"
+WORK="$(mktemp -d)"
+ROUNDS="${SENSOR_OVERHEAD_ROUNDS:-1}"
+VARIANTS="RAW A A2 B"
+for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do VARIANTS="$VARIANTS ${kv%%=*}"; done
+ROUND=1
+name() { echo "tput-$1-$ROUND-$$"; }
+remove_all() { for v in $VARIANTS; do "$BIN" rm -f "$(name "$v")" >/dev/null 2>&1 || true; done; }
+cleanup() { remove_all; rm -rf "$WORK"; }
 trap cleanup EXIT
-cleanup
 
-"$BIN" run --name "$MON" --exec --detach --timeout 600 docker.io/library/alpine:latest sleep 580
-"$BIN" run --name "$RAW" --exec --detach --no-monitor --timeout 600 docker.io/library/alpine:latest sleep 580
-for n in "$MON" "$RAW"; do
-  for _ in $(seq 1 60); do grep -q '"exec_ready": *true' "$HOME_DIR/sandboxes/$n/state.json" 2>/dev/null && break; sleep 1; done
-  grep -q '"exec_ready": *true' "$HOME_DIR/sandboxes/$n/state.json" || { echo "FAIL: $n exec channel never ready"; exit 1; }
-done
-
-# One run: seconds to stream $BYTES of text out of the guest; checks the count.
+mkdir -p "$WORK/policy"; chmod 700 "$WORK/policy"
+printf 'layers:\n  proc: false\n' > "$WORK/policy/proc-off.yml"; chmod 600 "$WORK/policy/proc-off.yml"
+IMG=docker.io/library/alpine:latest
+# One run: microseconds to stream $BYTES of text out of the guest; checks
+# the count.
 run_once() {
-  local name="$1" start end got
+  local start end got
   start=$(python3 -c "import time; print(time.time_ns())")
-  got=$("$BIN" exec "$name" --shell -- "yes 0123456789abcdef | head -c $BYTES" | wc -c)
+  got=$("$BIN" exec "$1" --shell -- "yes 0123456789abcdef | head -c $BYTES" | wc -c)
   end=$(python3 -c "import time; print(time.time_ns())")
-  [ "$got" -eq "$BYTES" ] || { echo "FAIL: $name returned $got of $BYTES bytes" >&2; exit 1; }
-  echo $(( (end - start) / 1000 ))   # microseconds
+  [ "$got" -eq "$BYTES" ] || { echo "FAIL: $1 returned $got of $BYTES bytes" >&2; exit 1; }
+  echo $(( (end - start) / 1000 ))
 }
 
-run_once "$MON" >/dev/null; run_once "$RAW" >/dev/null   # warm-up
-: > /tmp/tput-mon.txt; : > /tmp/tput-raw.txt
-for i in $(seq 1 "$RUNS"); do
-  if [ $((i % 2)) -eq 1 ]; then
-    run_once "$MON" >> /tmp/tput-mon.txt; run_once "$RAW" >> /tmp/tput-raw.txt
-  else
-    run_once "$RAW" >> /tmp/tput-raw.txt; run_once "$MON" >> /tmp/tput-mon.txt
-  fi
+OUT="exec-throughput.txt"
+: > "$OUT"
+set -- $VARIANTS
+NV=$#
+for ROUND in $(seq 1 "$ROUNDS"); do
+for v in $VARIANTS; do
+  dir=""
+  for kv in ${SENSOR_OVERHEAD_VARIANTS:-}; do [ "${kv%%=*}" = "$v" ] && dir="${kv#*=}"; done
+  case "$v" in
+    RAW) "$BIN" run --name "$(name RAW)" --exec --detach --no-monitor --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    A | A2) NANOSB_MONITOR_POLICY="$WORK/policy/proc-off.yml" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    B) "$BIN" run --name "$(name B)" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+    *) NANOSB_GUEST_BIN_DIR="$dir" "$BIN" run --name "$(name "$v")" --exec --detach --memory 1024 --timeout 3600 "$IMG" sleep 3500 >/dev/null ;;
+  esac
 done
-"$BIN" stop "$MON" >/dev/null 2>&1 || true
-for _ in $(seq 1 30); do grep -q '"state": *"stopped"' "$HOME_DIR/sandboxes/$MON/state.json" 2>/dev/null && break; sleep 1; done
-"$BIN" activity show "$MON" --json > /tmp/tput-events.jsonl
+for v in $VARIANTS; do ks_wait_exec "$BIN" "$(name "$v")"; done
 
-python3 - "$BYTES" "$RUNS" <<'PY'
-import json, statistics, sys
-size, runs = int(sys.argv[1]), int(sys.argv[2])
-mon = [int(x) / 1e6 for x in open("/tmp/tput-mon.txt")]   # seconds
-raw = [int(x) / 1e6 for x in open("/tmp/tput-raw.txt")]
-mbs = lambda secs: size / statistics.median(secs) / 1e6
-m, r = mbs(mon), mbs(raw)
-loss = (r - m) / r * 100
-print(f"unmonitored {r:.1f} MB/s | monitored {m:.1f} MB/s | loss {loss:.2f} % "
-      f"(median of {runs}; runs mon={['%.2f' % x for x in mon]} raw={['%.2f' % x for x in raw]})")
-ev = [json.loads(l) for l in open("/tmp/tput-events.jsonl")]
-closes = [e for e in ev if e["kind"] == "exec.session.close" and e.get("stdout_bytes", 0) >= size]
-lost = sum(1 for e in ev if e["kind"] == "sensor.lost" and e.get("source") == "exec")
+for v in $VARIANTS; do run_once "$(name "$v")" >/dev/null; done   # warm-up
+for i in $(seq 1 "$RUNS"); do
+  k=0
+  for _ in $VARIANTS; do
+    idx=$(( (k + i) % NV + 1 )); v="${!idx}"
+    echo "$v $ROUND.$i $(run_once "$(name "$v")")" >> "$OUT"
+    k=$((k+1))
+  done
+done
+for v in $VARIANTS; do
+  ks_stop "$BIN" "$(name "$v")"
+  "$BIN" activity show "$(name "$v")" --json > "$WORK/$v.jsonl" 2>/dev/null || : > "$WORK/$v.jsonl"
+done
+remove_all
+done
+
+python3 - "$OUT" "$WORK" "$VARIANTS" "$BYTES" "$RUNS" <<'PY'
+import json, os, statistics, sys
+out, work, variants, size, runs = sys.argv[1], sys.argv[2], sys.argv[3].split(), int(sys.argv[4]), int(sys.argv[5])
+rows = [l.split() for l in open(out) if len(l.split()) == 3]
 fail = []
 def need(c, what):
-    print(("ok   " if c else "FAIL ") + what)
+    print(("PASS " if c else "FAIL ") + what)
     if not c: fail.append(what)
-need(len(closes) >= runs, f"monitored bulk sessions went through the proxy and were counted ({len(closes)})")
-need(lost == 0, f"no exec chunks lost by the decoder ({lost} loss events)")
-need(loss <= 3.0, f"throughput loss {loss:.2f} % within the 3 % gate")
+secs = {v: sorted(int(r[2]) / 1e6 for r in rows if r[0] == v) for v in variants}
+mbs = {v: size / statistics.median(secs[v]) / 1e6 for v in variants}
+lines = ["| Variant | Median MB/s | p25-p75 (s) | min-max (s) | Loss vs RAW | Loss vs A |", "|---|---|---|---|---|---|"]
+for v in variants:
+    t = secs[v]
+    q = statistics.quantiles(t, n=4)
+    lr = (mbs["RAW"] - mbs[v]) / mbs["RAW"] * 100
+    la = (mbs["A"] - mbs[v]) / mbs["A"] * 100
+    lines.append(f"| {v} | {mbs[v]:.1f} | {q[0]:.2f}-{q[2]:.2f} | {t[0]:.2f}-{t[-1]:.2f} | {lr:+.2f} % | {la:+.2f} % |")
+print("\n".join(lines))
+print(f"info two identical proc-off sandboxes differ by {(mbs['A'] - mbs['A2']) / mbs['A'] * 100:+.2f} % (noise floor)")
+open("exec-throughput.md", "w").write("\n".join(lines) + "\n")
+for v in variants:
+    if v == "RAW":
+        continue
+    ev = [json.loads(l) for l in open(os.path.join(work, f"{v}.jsonl"))]
+    closes = [e for e in ev if e["kind"] == "exec.session.close" and e.get("stdout_bytes", 0) >= size]
+    lost = sum(1 for e in ev if e["kind"] == "sensor.lost" and e.get("source") == "exec")
+    need(len(closes) >= runs, f"{v}: bulk sessions of the last round went through the proxy and were counted ({len(closes)})")
+    need(lost == 0, f"{v}: no exec chunks lost by the decoder ({lost} loss events)")
+    started = any(e["kind"] == "sensor.start" and e.get("source") == "proc" for e in ev)
+    need(started == (v not in ("A", "A2")), f"{v}: kernel sensor {'off' if v in ('A', 'A2') else 'on'} as intended")
+lr = (mbs["RAW"] - mbs["B"]) / mbs["RAW"] * 100
+la = (mbs["A"] - mbs["B"]) / mbs["A"] * 100
+need(lr <= 3.0, f"throughput loss with all monitoring on {lr:.2f} % within the 3 % gate")
+need(la <= 3.0, f"throughput loss from the kernel sensor {la:.2f} % within the 3 % gate")
 sys.exit(1 if fail else 0)
 PY
-echo "PASS: exec proxy throughput on Linux/KVM"
+echo "PASS: exec output throughput ($(ks_mode) mode)"
