@@ -17,8 +17,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "desktop/src-tauri/src/pull_request.rs",
-        2,
-        "as_the_user in a UserRepo: identity, push (Tools::run_in)",
+        4,
+        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, its branches, push",
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",

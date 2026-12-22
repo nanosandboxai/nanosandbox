@@ -117,6 +117,8 @@ struct Stub {
     clone: PathBuf,
     remote: PathBuf,
     calls: PathBuf,
+    /// What was pushed last.
+    last: std::cell::RefCell<Option<Pushed>>,
 }
 
 impl Stub {
@@ -135,6 +137,7 @@ impl Stub {
             source,
             clone,
             remote,
+            last: Default::default(),
         }
     }
 
@@ -162,7 +165,10 @@ impl Stub {
             commit: None,
             confirmed: &[],
         };
-        push(&self.target, what, tools, None).map(drop)
+        let last = self.last.borrow().clone();
+        let (done, _) = push(&self.target, what, tools, last.as_ref())?;
+        self.last.replace(Some(done));
+        Ok(())
     }
 
     fn pushed(&self) -> String {
@@ -204,7 +210,7 @@ fn git_lfs_runs_before_the_push_and_only_when_it_is_needed() {
     assert_eq!(s.calls(), want, "the branch was still where it was");
     assert_ne!(s.pushed(), before);
 
-    let shown = info(&s.target, None, |_| None).unwrap();
+    let shown = info(&s.target, &Tools::default(), |_| None).unwrap();
     assert!(shown.lfsconfig, "the dialog says so");
 }
 

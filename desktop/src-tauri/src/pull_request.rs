@@ -30,7 +30,10 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use std::time::Duration;
+
 use nanosb_host::gitcmd::{as_the_user, is_branch_name, At, UserRepo};
+use nanosb_platform::limited::{self, Limits};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -328,7 +331,7 @@ fn without_secrets(address: &str) -> String {
 /// The dialog's contents for the branch of `t`; `known`: what was pushed from it.
 pub fn info(
     t: &BranchTarget,
-    gh: Option<&Path>,
+    tools: &Tools,
     known: impl FnOnce(&str) -> Option<Pushed>,
 ) -> Result<PrInfo, ApiError> {
     let url = t.address();
@@ -338,7 +341,7 @@ pub fn info(
         bases: Vec::new(),
         base_name: t.base_name(),
         remote: url.as_deref().map(shown),
-        gh: github && gh.is_some_and(gh_ready),
+        gh: github && tools.gh.as_deref().is_some_and(gh_ready),
         title: String::new(),
         body: String::new(),
         review: Review::default(),
@@ -349,27 +352,50 @@ pub fn info(
         on_default: false,
         new_branch: None,
         lfs_server: lfs_server(t).as_deref().map(shown),
-        confirm: doubts(t),
+        confirm: Vec::new(),
         lfsconfig: false,
         other_remote: None,
     };
-    match &t.of {
+    let at = match &t.of {
         Of::Clone { source, branch, .. } => {
             out.branch = branch.clone();
             out.bases = bases(source, &out.base_name);
+            None
         }
         Of::Folder(f) => {
             let at = f.checked_out()?;
-            out.on_default = f.needs_a_name(&at);
-            out.new_branch = match out.on_default {
-                true => known(&at.shown).map(|p| p.branch),
-                false => None,
-            };
             out.bases = f.bases();
             out.other_remote = f.other_origin().as_deref().map(shown);
-            out.branch = at.shown;
+            out.branch = at.shown.clone();
+            Some((f, at))
+        }
+    };
+    let known = known(&out.branch).map(|p| p.branch);
+    let mut remote = Remote::default();
+    if out.problem.is_none() {
+        let name = known.as_ref().unwrap_or(&out.branch);
+        let asked = t
+            .pushing()
+            .map_err(conflict)
+            .and_then(|repo| ask_remote(&repo, name, tools));
+        match asked {
+            Ok(r) => remote = r,
+            Err(e) => out.problem = Some(e.message),
         }
     }
+    if let Some(name) = &remote.default_branch {
+        out.bases.retain(|b| b != name);
+        out.bases.insert(0, name.clone());
+        out.base_name = name.clone();
+    }
+    if let Some((f, at)) = &at {
+        out.on_default = f.needs_a_name(at, remote.default_branch.as_deref());
+        if out.on_default {
+            out.new_branch = known.clone();
+        }
+    }
+    let there = remote.has && !out.on_default && known.as_deref() != Some(&*out.branch);
+    out.confirm = doubts(t, there.then_some(&*out.branch));
     // Without a place to push to nothing has to be taken over.
     if out.problem.is_none() {
         match t.review() {
@@ -396,7 +422,8 @@ fn lfs_server(t: &BranchTarget) -> Option<String> {
 }
 
 /// What the user has to say yes to before a push, addresses as they are shown.
-fn doubts(t: &BranchTarget) -> Vec<Doubt> {
+/// `there`: the branch, when GitHub has it and this app did not push it.
+fn doubts(t: &BranchTarget, there: Option<&str>) -> Vec<Doubt> {
     let mut all = match &t.of {
         Of::Clone { .. } => Vec::new(),
         Of::Folder(f) => f.doubts(),
@@ -412,6 +439,11 @@ fn doubts(t: &BranchTarget) -> Vec<Doubt> {
             *side = side.as_deref().map(how);
         }
     }
+    all.extend(there.map(|name| Doubt {
+        kind: DoubtKind::BranchExists,
+        before: None,
+        now: Some(name.to_string()),
+    }));
     all.sort();
     all
 }
@@ -464,6 +496,53 @@ pub struct Push<'a> {
     pub confirmed: &'a [Doubt],
 }
 
+/// What the remote says of its branches.
+#[derive(Debug, Default)]
+struct Remote {
+    default_branch: Option<String>,
+    /// Whether it has the branch that was asked for.
+    has: bool,
+}
+
+/// Ask the remote `origin` of `repo`, where it is pushed to, for its default
+/// branch and for `name`.
+fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiError> {
+    let mut cmd = tools.run_in("git", repo);
+    cmd.args(["remote", "get-url", "--push", "origin"]);
+    let url = run(cmd, "git remote")?;
+    let url = url.lines().next().unwrap_or_default();
+    let branch = format!("refs/heads/{name}");
+    let mut cmd = tools.run_in("git", repo);
+    cmd.args(["ls-remote", "--symref", "--", url, "HEAD", &branch]);
+    // (It mostly waits for the network.)
+    let time = Duration::from_secs(45);
+    let limits = Limits {
+        time,
+        idle: time,
+        memory: 1 << 30,
+        output: 1 << 20,
+        cut_output: false,
+    };
+    let failed = |why: &str| conflict(format!("GitHub can't be asked for its branches: {why}"));
+    let done = limited::run(cmd, Vec::new(), limits).map_err(|e| failed(&e.to_string()))?;
+    if !done.status.success() {
+        return Err(failed(String::from_utf8_lossy(&done.stderr).trim()));
+    }
+    let mut out = Remote::default();
+    for line in String::from_utf8_lossy(&done.stdout).lines() {
+        match line.split_once('\t') {
+            Some((to, "HEAD")) => {
+                if let Some(name) = to.strip_prefix("ref: refs/heads/") {
+                    out.default_branch = Some(name.to_string());
+                }
+            }
+            Some((_, name)) if name == branch => out.has = true,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 /// The contents of the files in Git LFS that `branch` has and `base` has not, to
 /// where the repository's own `origin` keeps them. Before the branch: git-lfs
 /// sends none for commits that are there. The settings it obeys are the user's:
@@ -489,13 +568,53 @@ pub fn push(
     let url = t.address().ok_or_else(|| conflict(NO_ORIGIN))?;
     let (owner, repo) = github_slug(&url).ok_or_else(|| conflict(NOT_GITHUB))?;
     let failed = |e: String| conflict(format!("Not pushed: {}.", e.trim_end_matches('.')));
+    let known = known.map(|p| &*p.branch);
+    let from = t.pushing().map_err(failed)?;
+    // The branch, or in a folder that is on the default one a name for it.
+    let (name, at, remote) = match &t.of {
+        Of::Clone { branch, .. } => {
+            if what.shown != branch {
+                return Err(moved(branch));
+            }
+            if !is_branch_name(branch) {
+                return Err(conflict("Not a valid branch name"));
+            }
+            let remote = ask_remote(&from, branch, tools)?;
+            if remote.default_branch.as_ref() == Some(branch) {
+                return Err(conflict(format!(
+                    "Not pushed: {branch} is the default branch on GitHub."
+                )));
+            }
+            (branch.clone(), None, remote)
+        }
+        Of::Folder(f) => {
+            let at = f.checked_out()?;
+            if what.shown != at.shown {
+                return Err(moved(&at.shown));
+            }
+            // (Which name is asked for depends on the default branch.)
+            let asked = ask_remote(&from, "HEAD", tools)?;
+            let remotes = asked.default_branch.as_deref();
+            let name = f.name_for(&at, what.new_branch, known, remotes)?;
+            let remote = ask_remote(&from, &name, tools)?;
+            if remote.has && f.needs_a_name(&at, remotes) && known != Some(&*name) {
+                return Err(conflict(format!(
+                    "{name} is on GitHub already. Choose another branch name"
+                )));
+            }
+            (name, Some((f, at)), remote)
+        }
+    };
+    let there = remote.has && known != Some(&*name);
     let mut confirmed = what.confirmed.to_vec();
     confirmed.sort();
-    if doubts(t) != confirmed {
+    if doubts(t, there.then_some(&*name)) != confirmed {
         return Err(conflict(
             "Where this goes has to be confirmed first. Look at Create PR again.",
         ));
     }
+    // It appears where nothing was, or not at all.
+    let lease = (!remote.has).then(|| format!("--force-with-lease=refs/heads/{name}:"));
     let agreed = agreed(what.head, what.commit.map_or("", |c| c.1));
     let commit = match what.commit {
         Some((title, _)) => {
@@ -505,44 +624,22 @@ pub fn push(
         None => None,
     };
     let mut options = vec!["push", "-q"];
-    let mut lease = None;
-    let (name, from, base, tip) = match &t.of {
-        Of::Clone {
-            source,
-            branch,
-            base,
-            ..
-        } => {
-            if what.shown != branch {
-                return Err(moved(branch));
-            }
-            if !is_branch_name(branch) {
-                return Err(conflict("Not a valid branch name"));
-            }
+    let (base, tip) = match (&t.of, &at) {
+        (Of::Clone { source, base, .. }, _) => {
             let commit = commit.as_ref().map(|(m, n, e)| (&**m, &**n, &**e));
             let tree = &t.place.tree;
-            let tip = sandbox::project::publish_branch(source, tree, branch, commit, Some(&agreed))
+            let tip = sandbox::project::publish_branch(source, tree, &name, commit, Some(&agreed))
                 .map_err(failed)?;
             options.push("--set-upstream");
-            (branch.clone(), source.clone(), base.clone(), tip)
+            (base.clone(), tip)
         }
-        Of::Folder(f) => {
-            let at = f.checked_out()?;
-            if what.shown != at.shown {
-                return Err(moved(&at.shown));
-            }
-            let known = known.map(|p| &*p.branch);
-            let name = f.name_for(&at, what.new_branch, known)?;
-            // A new name takes no branch that is there already.
-            if f.needs_a_name(&at) && known != Some(&*name) {
-                lease = Some(format!("--force-with-lease=refs/heads/{name}:"));
-            }
+        (_, Some((f, at))) => {
             let to = format!("refs/heads/{name}");
-            let (own, taken) = f.take(&at, to, commit, Some(agreed)).map_err(failed)?;
+            let (own, taken) = f.take(at, to, commit, Some(agreed)).map_err(failed)?;
             options.extend(["--no-follow-tags", "--recurse-submodules=no"]);
-            let base = review::base_in(&own, &taken.head)?;
-            (name, own, base, taken.head)
+            (review::base_in(&own, &taken.head)?, taken.head)
         }
+        (Of::Folder(_), None) => return Err(ApiError::internal("no folder")),
     };
     push_lfs(&from, &format!("refs/heads/{name}"), &base, tools)?;
     // Nobody but the user writes there; if they did, it is not what was shown.

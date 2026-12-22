@@ -47,7 +47,7 @@ fn both() -> Vec<Work> {
 
 impl Work {
     fn info(&self) -> PrInfo {
-        let info = info(&self.target, None, |_| None).unwrap();
+        let info = info(&self.target, &Tools::default(), |_| None).unwrap();
         assert_eq!(info.problem, None);
         info
     }
@@ -123,7 +123,7 @@ fn a_file_that_a_later_commit_removes_is_named() {
 #[test]
 fn a_commit_graph_that_leaves_a_commit_out_hides_nothing() {
     for w in both() {
-        for n in ["one", "two", "three"] {
+        for n in ["one", "two", "three", "four"] {
             write(&w.at, &format!("{n}.txt"), "x\n");
             git(&w.at, &["add", "."]);
             w.commit(n);
@@ -151,9 +151,10 @@ fn a_commit_graph_that_leaves_a_commit_out_hides_nothing() {
             };
             (0..count).find(|n| hex(*n) == id).unwrap()
         };
-        // The last commit's parent: not the second, the first.
-        let (last, first) = (place(&id("HEAD")), place(&id("HEAD~2")));
-        let parent = data + last * 36 + 20;
+        // The third's parent: not the second, the first. (Git reads the commit it
+        // starts from itself.)
+        let (third, first) = (place(&id("HEAD~1")), place(&id("HEAD~3")));
+        let parent = data + third * 36 + 20;
         g[parent..parent + 4].copy_from_slice(&(first as u32).to_be_bytes());
         let mut perm = std::fs::metadata(&file).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -164,8 +165,8 @@ fn a_commit_graph_that_leaves_a_commit_out_hides_nothing() {
         assert!(!believed.contains("two"), "the test can't fail: {believed}");
 
         let (summary, ..) = w.target.read().unwrap();
-        assert_eq!(summary.commits, 3, "the panel");
-        assert_eq!(w.info().review.commit_count, 3);
+        assert_eq!(summary.commits, 4, "the panel");
+        assert_eq!(w.info().review.commit_count, 4);
     }
 }
 
@@ -239,8 +240,30 @@ fn commits_from_before_the_sandbox_are_counted() {
         write(&app, "a.txt", "mine\n");
         git(&app, &["commit", "-qam", "mine"]);
     });
+    c.remote("");
     write(&c.folder, "a.txt", "agent\n");
     git(&c.folder, &["commit", "-qam", "agent"]);
     let review = c.info("", None).review;
     assert_eq!((review.commit_count, review.earlier_commits), (2, 1));
+}
+
+/// The start of a folder's branch is what was noted, not what is in its place in
+/// the folder now.
+#[cfg(unix)]
+#[test]
+fn a_start_that_was_replaced_is_not_believed() {
+    let c = crate::folder_git::tests::Case::app();
+    c.remote("");
+    let start = git(&c.folder, &["rev-parse", "HEAD"]);
+    git(&c.folder, &["checkout", "-qb", "feature"]);
+    write(&c.folder, "a.txt", "work\n");
+    git(&c.folder, &["commit", "-qam", "work"]);
+    // A commit on top of the branch, under the name of the start.
+    let tree = git(&c.folder, &["rev-parse", "HEAD^{tree}"]);
+    let made = git(&c.folder, &["commit-tree", &tree, "-p", "HEAD", "-m", "x"]);
+    let file = |id: &str| c.folder.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    std::fs::remove_file(file(&start)).unwrap();
+    std::fs::copy(file(&made), file(&start)).unwrap();
+    let info = c.info("", None);
+    assert!(info.problem.is_some(), "{:?}", info.review);
 }

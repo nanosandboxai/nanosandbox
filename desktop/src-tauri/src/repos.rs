@@ -107,7 +107,7 @@ pub enum Of {
         copy: PathBuf,
     },
     /// The user's own, which the sandbox works in directly.
-    Folder(FolderRepo),
+    Folder(Box<FolderRepo>),
 }
 
 /// Files with no repository.
@@ -198,7 +198,7 @@ fn of_folder(sandbox: &str, folder: &Path, desktop: &Path) -> Vec<Group> {
                     repo: r.repo,
                     name,
                     place: start.place.clone(),
-                    of: Of::Folder(FolderRepo::new(desktop, sandbox, n, start)),
+                    of: Of::Folder(Box::new(FolderRepo::new(desktop, sandbox, n, start))),
                 })));
             }
         }
@@ -346,7 +346,7 @@ impl BranchTarget {
             Of::Clone { branch, base, .. } => (branch.clone(), base.clone(), false),
             Of::Folder(f) => {
                 let at = f.checked_out()?;
-                let needs_a_name = f.needs_a_name(&at);
+                let needs_a_name = f.needs_a_name(&at, None);
                 (at.shown, at.base, needs_a_name)
             }
         };
@@ -386,7 +386,15 @@ impl BranchTarget {
         }
     }
 
-    /// The repository the app pushes from.
+    /// The repository the app pushes from, made if it is not there.
+    pub fn pushing(&self) -> Result<UserRepo, String> {
+        match &self.of {
+            Of::Clone { source, .. } => Ok(source.clone()),
+            Of::Folder(f) => f.own(),
+        }
+    }
+
+    /// That repository, if it is there.
     pub fn pushes_from(&self) -> Option<UserRepo> {
         match &self.of {
             Of::Clone { source, .. } => Some(source.clone()),

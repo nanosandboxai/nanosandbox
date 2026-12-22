@@ -99,7 +99,7 @@ impl Case {
     pub fn info(&self, repo: &str, gh: Option<&Path>) -> PrInfo {
         let t = self.target(repo);
         let known = |on: &str| crate::pushed::from(&self.desktop(), "sb", repo, on);
-        pr::info(&t, gh, known).unwrap()
+        pr::info(&t, &tools(gh), known).unwrap()
     }
 
     fn create(
@@ -110,7 +110,8 @@ impl Case {
     ) -> Result<pr::PrResult, ApiError> {
         let t = self.target(repo);
         let known = |on: &str| crate::pushed::from(&self.desktop(), "sb", repo, on);
-        let shown = pr::info(&t, gh, known)?;
+        let tools = tools(gh);
+        let shown = pr::info(&t, &tools, known)?;
         let req = PrRequest {
             title: "Work".into(),
             commit_first: true,
@@ -118,13 +119,16 @@ impl Case {
             ..answers(&shown)
         };
         let known = known(&shown.branch);
-        let tools = pr::Tools {
-            gh: gh.map(Path::to_path_buf),
-            ..pr::Tools::default()
-        };
         pr::create(&t, &req, &tools, known.as_ref(), &|p| {
             crate::pushed::note(&self.desktop(), "sb", p, None)
         })
+    }
+}
+
+fn tools(gh: Option<&Path>) -> pr::Tools {
+    pr::Tools {
+        gh: gh.map(Path::to_path_buf),
+        ..pr::Tools::default()
     }
 }
 
@@ -357,6 +361,7 @@ fn on_the_default_branch_only_what_is_pushed_gets_the_new_name() {
 #[test]
 fn the_dialogs_text_comes_from_the_commits_and_a_branch_that_changed_is_refused() {
     let c = Case::app();
+    c.remote("");
     git(&c.folder, &["checkout", "-qb", "feature"]);
     write(&c.folder, "a.txt", "one\n");
     git(&c.folder, &["commit", "-qam", "Retry"]);
@@ -542,7 +547,9 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
             commit_first: true,
             ..answers(&c.info("", None))
         };
-        pr::create(&t, &req, &pr::Tools::default(), None, &|_| {})
+        pr::create(&t, &req, &pr::Tools::default(), None, &|p| {
+            crate::pushed::note(&c.desktop(), "sb", p, None)
+        })
     };
     for some in [&[][..], &want[..2]] {
         let e = go(some).unwrap_err();
@@ -573,7 +580,11 @@ fn a_folder_that_had_a_sandbox_without_a_record_is_asked_about() {
             None,
             Some("github.com/acme/app"),
         );
-        assert_eq!(c.info("", None).confirm, [want.clone()], "{earlier}");
+        assert_eq!(
+            c.info("", None).confirm,
+            std::slice::from_ref(&want),
+            "{earlier}"
+        );
         // Also for the next one, until somebody says yes.
         let c = c.other("second");
         assert_eq!(c.info("", None).confirm, [want], "{earlier}");
@@ -583,11 +594,14 @@ fn a_folder_that_had_a_sandbox_without_a_record_is_asked_about() {
 /// A file that can't be read is not taken for "never had a sandbox".
 #[test]
 fn a_first_record_that_cannot_be_read_is_asked_about() {
-    let c = Case::app();
-    write(&c.desktop(), "folder-first.json", "{");
-    let c = c.other("second");
-    let kinds: Vec<_> = c.info("", None).confirm.iter().map(|d| d.kind).collect();
-    assert_eq!(kinds, [DoubtKind::NoEarlierRecord]);
+    for broken in ["folder-first.json", "folder-first.json/x"] {
+        let c = Case::app();
+        std::fs::remove_file(c.desktop().join("folder-first.json")).unwrap();
+        write(&c.desktop(), broken, "{");
+        let c = c.other("second");
+        let kinds: Vec<_> = c.info("", None).confirm.iter().map(|d| d.kind).collect();
+        assert_eq!(kinds, [DoubtKind::NoEarlierRecord]);
+    }
 }
 
 /// The same repository in two folders has one record: a worktree's settings are
@@ -673,4 +687,92 @@ fn a_new_app_in_a_folder_of_the_repository() {
     c.create("", Some("notes-app"), None).unwrap();
     let names = git(&bare, &["show", "--format=", "--name-only", "notes-app"]);
     assert_eq!(names, "a.txt\ngone.txt\nnotes-app/server.js");
+}
+
+/// Give `bare` what `from` is on as its branch `name`, the default one if asked.
+fn on_remote(bare: &Path, from: &Path, name: &str, default: bool) {
+    let spec = format!("HEAD:refs/heads/{name}");
+    git(bare, &["fetch", "-q", from.to_str().unwrap(), &spec]);
+    if default {
+        git(
+            bare,
+            &["symbolic-ref", "HEAD", &format!("refs/heads/{name}")],
+        );
+    }
+}
+
+/// The remote says what its default branch is; the record may be wrong or old.
+#[test]
+fn nothing_goes_to_the_remotes_default_branch() {
+    let c = Case::app();
+    let bare = c.remote("");
+    git(&c.folder, &["checkout", "-qb", "trunk"]);
+    on_remote(&bare, &c.folder, "trunk", true);
+    let was = git(&bare, &["rev-parse", "trunk"]);
+    write(&c.folder, "a.txt", "work\n");
+    let info = c.info("", None);
+    assert!(info.on_default, "it asks for a name");
+    assert_eq!((&*info.base_name, &*info.bases[0]), ("trunk", "trunk"));
+    let e = c.create("", None, None).unwrap_err();
+    assert!(e.message.contains("Enter a name"), "{}", e.message);
+    for name in ["trunk", "Trunk", "main"] {
+        let e = c.create("", Some(name), None).unwrap_err();
+        assert!(e.message.contains("is the default branch"), "{}", e.message);
+    }
+    assert_eq!(git(&bare, &["rev-parse", "trunk"]), was);
+    c.create("", Some("work"), None).unwrap();
+    assert_eq!(git(&bare, &["rev-parse", "trunk"]), was);
+}
+
+/// Somebody else's branch may only be moved forward after a yes.
+#[test]
+fn a_branch_that_is_there_and_not_ours_is_asked_about() {
+    let c = Case::app();
+    let bare = c.remote("");
+    git(&c.folder, &["checkout", "-qb", "release"]);
+    on_remote(&bare, &c.folder, "release", false);
+    let was = git(&bare, &["rev-parse", "release"]);
+    write(&c.folder, "a.txt", "work\n");
+    let t = c.target("");
+    let info = c.info("", None);
+    let want = doubt(DoubtKind::BranchExists, None, Some("release"));
+    assert_eq!(info.confirm, [want]);
+    let mut req = PrRequest {
+        commit_first: true,
+        ..answers(&info)
+    };
+    let yes = std::mem::take(&mut req.confirmed);
+    let e = pr::create(&t, &req, &tools(None), None, &|_| {}).unwrap_err();
+    assert!(e.message.contains("confirmed first"), "{}", e.message);
+    assert_eq!(git(&bare, &["rev-parse", "release"]), was);
+    req.confirmed = yes;
+    let last = std::cell::RefCell::new(None);
+    pr::create(&t, &req, &tools(None), None, &|p| {
+        last.replace(Some(p.clone()));
+    })
+    .unwrap();
+    assert_ne!(git(&bare, &["rev-parse", "release"]), was);
+    // It is ours from then on.
+    let known = |_: &str| last.borrow().clone();
+    let info = pr::info(&t, &tools(None), known).unwrap();
+    assert_eq!(info.confirm, []);
+}
+
+/// A remote that gives no answer stops it before anything is committed.
+#[test]
+fn a_remote_that_cannot_be_asked_says_so() {
+    let c = Case::app();
+    let bare = c.remote("");
+    std::fs::rename(&bare, bare.with_extension("gone")).unwrap();
+    write(&c.folder, "a.txt", "work\n");
+    let info = c.info("", None);
+    let why = info.problem.clone().unwrap();
+    assert!(why.contains("can't be asked"), "{why}");
+    let req = PrRequest {
+        commit_first: true,
+        new_branch: Some("x".into()),
+        ..answers(&info)
+    };
+    pr::create(&c.target(""), &req, &tools(None), None, &|_| {}).unwrap_err();
+    assert_eq!(git(&c.folder, &["status", "--porcelain"]), "M a.txt");
 }

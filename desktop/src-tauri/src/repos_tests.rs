@@ -178,7 +178,7 @@ fn a_pull_request_is_for_one_repository_only() {
     write(&c.clone, "api/a.txt", "one\n");
     write(&c.clone, "web/a.txt", "two\n");
     let t = c.target("web").unwrap();
-    let shown = pr::info(&t, None, |_| None).unwrap();
+    let shown = pr::info(&t, &pr::Tools::default(), |_| None).unwrap();
     let req = PrRequest {
         title: "Two".into(),
         ..answers(&shown)

@@ -212,7 +212,7 @@ pub async fn pane_pr_info(app: AppHandle, id: u32, repo: String) -> Result<PrInf
     blocking(move || {
         let t = need(&app, id, &repo)?;
         let known = |on: &str| pushed::from(&desktop(), &t.sandbox, &t.repo, on);
-        pr::info(&t, pr::find_gh().as_deref(), known)
+        pr::info(&t, &pr::Tools::find(), known)
     })
     .await
 }

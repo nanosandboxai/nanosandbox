@@ -17,8 +17,16 @@ pub(crate) fn answers(info: &PrInfo) -> PrRequest {
     }
 }
 
+/// `url`, for a push of `source`, is a new bare repository at `bare`.
+fn pushes_to(source: &Path, bare: &Path, url: &str) {
+    std::fs::create_dir(bare).unwrap();
+    git(bare, &["init", "-q", "--bare"]);
+    let to = format!("url.{}.pushInsteadOf", bare.display());
+    git(source, &["config", &to, url]);
+}
+
 fn ask(t: &BranchTarget) -> PrInfo {
-    info(t, None, |_| None).unwrap()
+    info(t, &Tools::default(), |_| None).unwrap()
 }
 
 pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
@@ -62,7 +70,7 @@ fn github_remotes_are_read_in_every_form() {
 
 #[test]
 fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
-    let (_t, source, clone, base) = project();
+    let (t, source, clone, base) = project();
     git(&source, &["branch", "release"]);
     git(&source, &["branch", "nanosb/other"]);
     write(&clone, "a.txt", "new\n");
@@ -71,6 +79,7 @@ fn the_dialog_takes_its_title_body_and_bases_from_the_repo() {
     git(&clone, &["commit", "-qam", "Add retry tests"]);
     let url = "https://github.com/acme/app.git";
     git(&source, &["remote", "add", "origin", url]);
+    pushes_to(&source, &t.path().join("bare.git"), url);
     let i = ask(&target(&source, &clone, &base));
     assert_eq!(i.problem, None);
     assert_eq!(i.title, "Retry the connect");
@@ -203,4 +212,32 @@ fn a_blank_title_or_bad_base_is_refused_before_anything_runs() {
     req.title = "x".into();
     req.base = "-bad".into();
     assert!(go(&req).message.contains("Not a valid branch name"));
+}
+
+/// A clone whose branch has the name of the remote's default one, or of one that
+/// is there.
+#[test]
+fn a_clones_branch_is_not_the_remotes_own() {
+    let (t, source, clone, base) = project();
+    let bare = t.path().join("bare.git");
+    let url = "https://github.com/acme/app.git";
+    git(&source, &["remote", "add", "origin", url]);
+    pushes_to(&source, &bare, url);
+    let from = source.display().to_string();
+    git(&bare, &["fetch", "-q", &from, "main:refs/heads/nanosb/x"]);
+    write(&clone, "a.txt", "work\n");
+    git(&clone, &["commit", "-qam", "work"]);
+    let t = target(&source, &clone, &base);
+    let mut req = answers(&ask(&t));
+    let kinds: Vec<_> = req.confirmed.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [DoubtKind::BranchExists]);
+    let go = |req: &PrRequest| create(&t, req, &Tools::default(), None, &|_| {});
+    git(&bare, &["symbolic-ref", "HEAD", "refs/heads/nanosb/x"]);
+    let e = go(&req).unwrap_err();
+    assert!(e.message.contains("is the default branch"), "{}", e.message);
+    git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let yes = std::mem::take(&mut req.confirmed);
+    assert!(go(&req).unwrap_err().message.contains("confirmed first"));
+    req.confirmed = yes;
+    go(&req).unwrap();
 }

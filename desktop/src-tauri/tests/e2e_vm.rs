@@ -767,7 +767,7 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
 
     // Create PR: what is not committed too; the clone has the commit then.
     let target = nanosb_desktop::repos::target(&ws, state.path(), pane, "").unwrap();
-    let shown = pull_request::info(&target, None, |_| None).unwrap();
+    let shown = pull_request::info(&target, &pull_request::Tools::default(), |_| None).unwrap();
     assert_eq!((shown.review.commit_count, shown.uncommitted), (1, 2));
     let req = pull_request::PrRequest {
         title: "Two".into(),

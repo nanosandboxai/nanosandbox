@@ -3019,7 +3019,15 @@ splitter's 260–560 px:
   required, ≤ 256), Description (the commit subjects as a list), Base
   branch (the project repo's branches but `nanosb/*`, the start branch
   first), Draft (only with `gh`), and *Commit N uncommitted files first*
-  (on; off leaves them out). `pane_pr_create` commits them if asked (the
+  (on for a clone, off in a folder of yours; off leaves them out).
+  What a push would hold is read from a copy taken over to a repository of the
+  app's own (`review.rs`: the commits, their files, files that only the history
+  has, the uncommitted files, how many commits are from before the sandbox).
+  Only that commit is pushed and only those files are committed; if either is
+  another one by then: "The branch has new commits. Look again." Before that the
+  remote is asked for its default branch and for this one (`git ls-remote`):
+  nothing goes to its default branch, and a branch that is there but was not
+  pushed by the app has to be confirmed. `pane_pr_create` commits them if asked (the
   title as message, the project repo's `user.name` / `user.email`, hooks
   and signing off), moves the branch into the project repo (`git fetch
   <clone> +refs/heads/<branch>:refs/heads/<branch>`, as Sync), pushes it
@@ -3393,7 +3401,10 @@ the app notes, for each repository in the folder (itself, or its direct
 subfolders), its `origin`, its default branch, the checked-out branch and the
 commit where that left the default one, and for a git worktree where its git
 directory is: `$NANOSB_HOME/desktop/folder-git/<sandbox>.json` (0600). It is kept
-over a recreate and removed with the sandbox. A sandbox without it (from an
+over a recreate and removed with the sandbox. The first record of each
+repository is kept for good (`desktop/folder-first.json`): Create PR asks when
+the address, the server for Git LFS or the default branch is another one, or when
+the folder had a sandbox before that record. A sandbox without it (from an
 earlier version, a fork) lists its files without Create PR. A push takes the
 commits to a bare repository of the app's own first
 (`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made

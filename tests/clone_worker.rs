@@ -160,3 +160,18 @@ fn an_object_that_grows_is_stopped() {
     std::fs::write(c.clone.join("grown"), "").unwrap();
     c.kept("could not be read: it");
 }
+
+/// A folder that an earlier sandbox had is looked at before the next one gets it:
+/// what never answers there does not hold that one up.
+#[test]
+fn a_folder_that_never_answers_is_given_up() {
+    let c = case();
+    let config = c.source.join(".git/config");
+    std::fs::remove_file(&config).unwrap();
+    let made = Command::new("mkfifo").arg(&config).status().unwrap();
+    assert!(made.success());
+    let t = Instant::now();
+    let why = sandbox::folder_repo::Start::of(&c.source, &c.source).unwrap_err();
+    assert!(why.contains("waited for something"), "{why}");
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
+}

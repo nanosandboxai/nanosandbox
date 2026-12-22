@@ -213,11 +213,17 @@ impl FolderRepo {
         })
     }
 
-    /// Whether what is pushed from `at` needs a branch name of its own.
-    pub fn needs_a_name(&self, at: &CheckedOut) -> bool {
+    /// Whether what is pushed from `at` needs a branch name of its own: it is
+    /// on the default branch, by the record or by what the remote says.
+    pub fn needs_a_name(&self, at: &CheckedOut, remotes: Option<&str>) -> bool {
         at.branch
             .as_ref()
-            .is_none_or(|b| *b == self.start.default_branch)
+            .is_none_or(|b| self.is_default(b, remotes))
+    }
+
+    fn is_default(&self, name: &str, remotes: Option<&str>) -> bool {
+        name.eq_ignore_ascii_case(&self.start.default_branch)
+            || remotes.is_some_and(|r| name.eq_ignore_ascii_case(r))
     }
 
     /// What to ask the user about before a push ([`folder_first`]).
@@ -303,15 +309,17 @@ impl FolderRepo {
 
     /// The name what is pushed from `at` gets: the branch's, or on the default
     /// branch `new`, else the one it was pushed under before (`known`).
+    /// `remotes`: the default branch by the remote.
     pub fn name_for(
         &self,
         at: &CheckedOut,
         new: Option<&str>,
         known: Option<&str>,
+        remotes: Option<&str>,
     ) -> Result<String, ApiError> {
         let refused = |why: String| ApiError::new(ApiErrorCode::Conflict, why);
         let name = match &at.branch {
-            Some(b) if !self.needs_a_name(at) => b.clone(),
+            Some(b) if !self.needs_a_name(at, remotes) => b.clone(),
             _ => {
                 let name = new.map(str::trim).filter(|n| !n.is_empty()).or(known);
                 let name = name.ok_or_else(|| {
@@ -319,7 +327,7 @@ impl FolderRepo {
                 })?;
                 crate::validation::branch(name)
                     .map_err(|e| refused(format!("Branch name: {e}")))?;
-                if name.eq_ignore_ascii_case(&self.start.default_branch) {
+                if self.is_default(name, remotes) {
                     return Err(refused(format!(
                         "Branch name: {name} is the default branch. Choose another name"
                     )));
