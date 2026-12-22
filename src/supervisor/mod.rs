@@ -563,6 +563,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     // Every start that did not reach a ready agent ended above.
     let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+    if exec_ready {
+        work_running(&sandbox_dir, &started_at);
+    }
     let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
 
     // Update state with PID
@@ -713,6 +716,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
             // A new run: the states written for it (Running, error, the
             // final stopped) name it as its Starting state does.
+            let ended_run = started_at.clone();
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
@@ -726,6 +730,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = t.join();
             }
             drop(cut);
+            record_work_of(&sandbox, &sandbox_dir, &ended_run, false);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.
                 continue;
@@ -786,6 +791,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                         },
                     );
                     let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+                    if exec_ready {
+                        work_running(&sandbox_dir, &started_at);
+                    }
                     notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
                     let state = SupervisorState {
                         sandbox_name: args.sandbox_name.clone(),
@@ -932,20 +940,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     drop(cut);
     // Whether its work is all in the project: a remove asks first otherwise.
-    let work = sandbox
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|sb| sb.work_state())
-        .map(|w| match w {
-            runtime::runtime::WorkState::Saved { head } => Ok(head),
-            runtime::runtime::WorkState::Unsaved(why) => Err(why),
-        });
-    if let Some(work) = work {
-        if let Err(e) = nanosb_host::deploy::record_work(&sandbox_dir, &started_at, work) {
-            warn!("recording whether the sandbox's work was saved: {e}");
-        }
-    }
+    record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
     // What the stop itself left undone (the workspace's last sync).
     for n in guest_text::clean_all(
         sandbox
@@ -1310,6 +1305,40 @@ const KILL_SYNC: Duration = Duration::from_secs(1);
 /// minute of it. Ask it to write first, for [`KILL_SYNC`] in all, whatever it
 /// answers: a convenience, not what keeps the disk sound (its journal does).
 /// Not to be called with the sandbox locked.
+/// The run `run` has a guest that works ([`nanosb_host::deploy::record_work_running`]).
+fn work_running(sandbox_dir: &Path, run: &str) {
+    if let Err(e) = nanosb_host::deploy::record_work_running(sandbox_dir, run) {
+        warn!("recording the sandbox's run: {e}");
+    }
+}
+
+/// Record what the save at the end of the run `run` came to, where one ran;
+/// a VM that `ended` by itself with no save left its work on its disk.
+fn record_work_of(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    run: &str,
+    ended: bool,
+) {
+    let work = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.work_state())
+        .map(|w| match w {
+            runtime::runtime::WorkState::Saved { head } => Ok(head),
+            runtime::runtime::WorkState::Unsaved(why) => Err(why),
+        });
+    let done = match work {
+        Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),
+        None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
+        None => Ok(()),
+    };
+    if let Err(e) = done {
+        warn!("recording whether the sandbox's work was saved: {e}");
+    }
+}
+
 /// Kills asked for so far: a second one ends what the first lets finish.
 pub(crate) static KILLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 

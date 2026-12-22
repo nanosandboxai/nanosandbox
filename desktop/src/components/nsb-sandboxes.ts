@@ -692,7 +692,7 @@ export class NsbSandboxes extends LitElement {
           await this.track(name, "remove", () => sandboxStopAndRemove(name));
         } catch (err) {
           const e = toApiError(err);
-          if (e.code === "UnsavedWork") this.confirm = this.loseWork(name, drawer, e.message);
+          if (e.code === "UnsavedWork" || e.code === "UnsavedWorkEnded") this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
           else if (e.code === "SaveFailed") this.confirm = this.keepClone(name, drawer, e.message);
           else throw err;
         } finally {
@@ -703,20 +703,29 @@ export class NsbSandboxes extends LitElement {
   }
 
   /**
-   * Its work is on its own disk alone (Windows, `why`): Start it to save it,
-   * or remove it and lose that work.
+   * Its work is on its own disk alone (Windows, `why`): Save and remove (start
+   * it, stop it, which saves, and remove it only if all of it was saved; else
+   * this again with what is still missing), or remove it and lose that work.
+   * Without `canSave` (its VM ended with its workload, which a start would run
+   * again) only the latter.
    */
-  private loseWork(name: string, drawer: boolean, why: string): Confirm {
+  private loseWork(name: string, drawer: boolean, why: string, canSave: boolean): Confirm {
+    const saveAndRemove = async (): Promise<void> => {
+      try {
+        await this.track(name, "restart", () => sandboxAction(name, "restart"));
+        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+      } catch (err) {
+        const e = toApiError(err);
+        if (e.code !== "UnsavedWork" && e.code !== "UnsavedWorkEnded") throw err;
+        this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
+      }
+    };
     return {
       title: `${name}'s work is only on its disk`,
-      body: why,
+      body: canSave ? `${why} Save and remove starts it, stops it to save its work, then removes it.` : why,
       label: "Remove and lose its work",
       stay: true,
-      alt: {
-        label: "Start",
-        plain: true,
-        run: () => this.track(name, "restart", () => sandboxAction(name, "restart"))
-      },
+      alt: canSave ? { label: "Save and remove", plain: true, run: saveAndRemove } : undefined,
       run: async (progress) => {
         progress?.("Removing…");
         const at = this.visibleRows.findIndex((r) => r.name === name);

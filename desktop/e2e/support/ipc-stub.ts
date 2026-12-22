@@ -1211,7 +1211,7 @@ class StubBackend {
         return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
       case "sandbox_stop_and_remove":
         if (window.__NSB_DISK_ONLY__ === args.name && !args.keepClones) {
-          throw { code: "UnsavedWork", message: `${args.name} was not removed: its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s). Start it, then stop it to save its work.` } satisfies ApiError;
+          throw { code: "UnsavedWork", message: "Its work is not all in the project (the changes in /work/tools could not be committed; no progress for 20 s)." } satisfies ApiError;
         }
         // A VM that does not stop within the wait is not removed (the bulk
         // delete's partial failure, e2e/bulk.spec.ts).

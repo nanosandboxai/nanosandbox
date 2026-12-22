@@ -21,6 +21,10 @@ pub enum ApiErrorCode {
     /// workspace): nothing was removed. The app offers Start, or Remove and
     /// lose its work.
     UnsavedWork,
+    /// As `UnsavedWork`, for a sandbox whose VM ended with its workload:
+    /// starting it again runs that again, so the app offers no Save and
+    /// remove.
+    UnsavedWorkEnded,
     /// The connected helper does not advertise the capability a call needs.
     Unsupported,
     Internal,

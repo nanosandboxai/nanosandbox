@@ -216,14 +216,16 @@ check that the pipe's server is the same user before sending anything; see
   its contents in Git LFS to your LFS store, each checked (up to 64 GB at
   once). A stop goes on as long as the host makes progress (20 s without any
   end it); a kill does the same within 30 s, and a second kill ends it at
-  once. Repositories inside the project (a clone, a submodule) with work of
+  once: a large save then usually stays on the sandbox's disk until its next
+  Stop. A start that never brings the guest up changes nothing. Repositories inside the project (a clone, a submodule) with work of
   their own are named, not brought. Each complete save is recorded for its
   run; without one (a forced stop, a supervisor or a computer that stopped
   meanwhile, or a save that could not bring everything) the sandbox's work
   counts as unsaved: `nanosb rm`, `nanosb gc`, the TUI's `/gc` and the
   desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
-  save its work; `nanosb rm --discard-unsaved` or the desktop's *Remove and
-  lose its work* removes it anyway.
+  save its work (the desktop's *Save and remove* does both, then removes it);
+  `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
+  removes it anyway.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes

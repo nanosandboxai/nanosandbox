@@ -27,7 +27,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     sandboxStopAndRemove: async (name: string, keepClones = false) => {
       ipc.actions.push([name, keepClones ? "remove-keeping-clones" : "stop-and-remove"]);
       if (`${name}:save` === ipc.fail && !keepClones) throw { code: "SaveFailed", message: `${name} is stopped, but its project work could not be saved: disk full.` };
-      if (`${name}:unsaved` === ipc.fail && !keepClones) throw { code: "UnsavedWork", message: `${name} was not removed: its work is not all in the project (no progress for 20 s). Start it, then stop it to save its work.` };
+      if (`${name}:unsaved` === ipc.fail && !keepClones) throw { code: "UnsavedWork", message: "Its work is not all in the project (no progress for 20 s)." };
+      if (`${name}:ended` === ipc.fail && !keepClones) throw { code: "UnsavedWorkEnded", message: "Its work is not all in the project (the sandbox ended with its workload before its work could be saved). Starting it again would run its workload again." };
       if (`${name}:stop-and-remove` === ipc.fail) throw { code: "Conflict", message: `${name} is still stopping, so it was not removed. Try again in a moment.` };
     },
     // The core's answer: only `web` has a clone to save.
@@ -521,32 +522,43 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 
-  it("remove_of_work_only_on_its_disk_offers_start_or_to_lose_it", async () => {
+  it("remove_of_work_only_on_its_disk_offers_save_and_remove_or_to_lose_it", async () => {
     ipc.actions.length = 0;
     ipc.fail = "win:unsaved";
     const el = await mount([row("win", "stopped")]);
     const buttons = () => [...(confirmDialog(el)?.querySelectorAll("nsb-button") ?? [])];
-    el.requestAction("win", "remove");
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("Remove win?"));
-    confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("win's work is only on its disk"));
-    await el.updateComplete;
-    expect(confirmDialog(el)?.textContent).toContain("Start it, then stop it to save its work.");
-    // Cancel, Start (plain), and the solid danger one.
+    const ask = async () => {
+      await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+      el.requestAction("win", "remove");
+      await vi.waitFor(() => expect([confirmDialog(el)?.open, confirmDialog(el)?.heading]).toEqual([true, "Remove win?"]));
+      await el.updateComplete;
+      confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
+      await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("win's work is only on its disk"));
+      await el.updateComplete;
+    };
+    await ask();
+    expect(confirmDialog(el)?.textContent).toContain("Its work is not all in the project (no progress for 20 s). Save and remove starts it");
+    expect(confirmDialog(el)?.textContent).not.toContain("was not removed");
     expect(buttons().map((b) => [b.textContent?.trim(), b.getAttribute("variant")])).toEqual([
       ["Cancel", "outline"],
-      ["Start", "outline"],
+      ["Save and remove", "outline"],
       ["Remove and lose its work", "danger"]
     ]);
+    // Save and remove: started, then stopped and removed; still not all saved,
+    // so the dialog comes again.
     buttons()[1].click();
-    await vi.waitFor(() => expect(ipc.actions).toEqual([["win", "stop-and-remove"], ["win", "restart"]]));
-    // Asked again: this time it goes.
-    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
-    el.requestAction("win", "remove");
-    await vi.waitFor(() => expect([confirmDialog(el)?.open, confirmDialog(el)?.heading]).toEqual([true, "Remove win?"]));
+    await vi.waitFor(() => expect(ipc.actions).toEqual([["win", "stop-and-remove"], ["win", "restart"], ["win", "stop-and-remove"]]));
+    await vi.waitFor(() => expect([confirmDialog(el)?.open, confirmDialog(el)?.heading]).toEqual([true, "win's work is only on its disk"]));
+    // Now all saved: it goes.
+    ipc.fail = "";
     await el.updateComplete;
-    confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
-    await vi.waitFor(() => expect(confirmDialog(el)?.heading).toBe("win's work is only on its disk"));
+    buttons()[1].click();
+    await vi.waitFor(() => expect(ipc.actions.length).toBe(5));
+    expect(ipc.actions.slice(-2)).toEqual([["win", "restart"], ["win", "stop-and-remove"]]);
+    // A VM that ended with its workload: no Save and remove.
+    ipc.fail = "win:ended";
+    await ask();
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual(["Cancel", "Remove and lose its work"]);
     confirmDialog(el)?.querySelector<HTMLElement>("nsb-button[solid]")?.click();
     await vi.waitFor(() => expect(ipc.actions.at(-1)).toEqual(["win", "remove-keeping-clones"]));
     ipc.fail = "";

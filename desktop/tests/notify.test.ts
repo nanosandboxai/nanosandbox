@@ -471,7 +471,7 @@ const RAW_MESSAGE_ALLOWED: Record<string, string> = {
   "nsb-workspace.ts|notifyText(res.message": "the kill teardown report is the core's human text, not an error code",
   "nsb-workspace.ts|this.confirmKill = { id, label, unsaved: e.message }": "SaveFailed is the core's own sentence: why the work was not saved and where the clone is",
   "nsb-sandboxes.ts|this.keepClone(name, drawer, e.message)": "as above, for Remove",
-  "nsb-sandboxes.ts|this.loseWork(name, drawer, e.message)": "UnsavedWork is the core's own sentence: what stayed on the sandbox's disk, and why",
+  "nsb-sandboxes.ts|this.loseWork(name, drawer, e.message": "UnsavedWork is the core's own sentence: what stayed on the sandbox's disk, and why",
   "nsb-workspace.ts|notifyText(o.message": "an Invalid command's message is the shared parser's human text (usage), not an error code"
 };
 

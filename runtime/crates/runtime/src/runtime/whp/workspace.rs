@@ -510,12 +510,14 @@ impl Workspace {
     /// Returns the sandbox's branch head now in the project, and what stayed in
     /// the sandbox alone.
     pub fn save(&self, client: &ExecClient, kill: bool) -> Result<(String, Vec<String>)> {
+        // No auto_sync round meanwhile: it shares the bundle and the refs.
         let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
         self.progress.stop.store(false, Ordering::SeqCst);
+        let _stopping = super::super::workspace_fetch::Stopping::on(&self.progress.stop);
         let mut left = self.commit_guest(client, kill)?;
         self.step()?;
         // All of it, whatever an earlier round brought.
-        self.pull_guest(client)?;
+        let dest = self.pull_guest(client)?;
         left.extend(self.left_behind());
         let head = self
             .state
@@ -523,7 +525,14 @@ impl Workspace {
             .unwrap_or_else(|p| p.into_inner())
             .0
             .clone();
-        Ok((head.unwrap_or_default(), left))
+        let head = head.unwrap_or_default();
+        // Saved only as the project has it now.
+        let mut c = self.repo.git();
+        c.args(["rev-parse", "-q", "--verify", &dest]);
+        if run(c, "").ok().as_deref() != Some(head.as_str()) {
+            left.push(format!("{dest} is not the sandbox's last commit {head}"));
+        }
+        Ok((head, left))
     }
 
     fn step(&self) -> Result<()> {
@@ -533,10 +542,19 @@ impl Workspace {
         }
     }
 
-    /// End a running [`Workspace::save`] and wait until it has.
+    /// End a running [`Workspace::save`] and wait until it has, 15 s at most:
+    /// every step ends at the next piece or git, and a save left running then
+    /// writes nothing the project's refs don't check.
     pub fn give_up(&self) {
         self.progress.stop.store(true, Ordering::SeqCst);
-        drop(self.busy.lock().unwrap_or_else(|p| p.into_inner()));
+        let until = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < until {
+            if self.busy.try_lock().is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        warn!("the workspace's save did not end within 15 s");
     }
 
     /// How far a save got, by what the host did: contents copied, and the
@@ -558,6 +576,10 @@ impl Workspace {
 
     /// One `auto_sync` round: move whatever changed since the last round.
     pub fn sync_changes(&self, client: &ExecClient) -> Result<()> {
+        // Not while a save runs: it brings everything itself.
+        let Ok(_busy) = self.busy.try_lock() else {
+            return Ok(());
+        };
         let (last_guest, last_host) = self.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if last_host.as_deref() != Some(self.host_refs()?.as_str()) {
             self.push_host(client)?;

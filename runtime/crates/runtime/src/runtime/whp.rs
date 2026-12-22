@@ -1293,13 +1293,9 @@ impl super::VmDriver for WhpRuntime {
     }
 
     fn work_state(&self, id: &str) -> Option<super::WorkState> {
-        let map = lock(&self.sandboxes);
-        let sb = map.get(id)?;
-        sb.workspace.as_ref()?;
-        // A workspace that was never saved since it ran.
-        Some(sb.work.clone().unwrap_or_else(|| {
-            super::WorkState::Unsaved("its work was not saved when it ended".into())
-        }))
+        // None where no save ran this run (one that never came up, or a VM
+        // that ended by itself): the supervisor knows which.
+        lock(&self.sandboxes).get(id)?.work.clone()
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

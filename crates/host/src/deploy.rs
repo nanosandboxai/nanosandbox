@@ -546,37 +546,60 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
     }
 }
 
-/// The files in a sandbox's folder that say what its last save of work only
-/// its guest holds came to (Windows' isolated workspace): saved in full, and
-/// for which run; or why not.
-const WORK_SAVED: &str = "work-saved";
-const UNSAVED_WORK: &str = "unsaved-work";
+/// The file in a sandbox's folder that says what became of the work only its
+/// guest holds (Windows' isolated workspace), run by run: `{run, state:
+/// running|saved|unsaved, head?, why?}`. `run` is the run's `started_at`.
+const WORK_RECORD: &str = "work.json";
 
-/// Record what the save at the end of the run `run` (its `started_at`) came
-/// to: `Ok(head)`, all of it, the sandbox's branch at commit `head`; or why
-/// not.
+/// The run `run` has a guest that works: until a save says otherwise, its work
+/// is only on its disk. Only for a sandbox that keeps such work.
+pub fn record_work_running(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    if !holds_work(sandbox_dir, cfg!(windows)) {
+        return Ok(());
+    }
+    let text = serde_json::json!({ "run": run, "state": "running" }).to_string();
+    write_whole(&sandbox_dir.join(WORK_RECORD), text.as_bytes())
+}
+
+/// Record what the save at the end of the run `run` came to: `Ok(head)`, all
+/// of it, the sandbox's branch at commit `head`; or why not.
 pub fn record_work(
     sandbox_dir: &Path,
     run: &str,
     work: Result<String, String>,
 ) -> std::io::Result<()> {
-    let (saved, unsaved) = (sandbox_dir.join(WORK_SAVED), sandbox_dir.join(UNSAVED_WORK));
-    let gone = |p: &Path| match std::fs::remove_file(p) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    let text = match work {
+        Ok(head) => serde_json::json!({ "run": run, "state": "saved", "head": head }),
+        Err(why) => serde_json::json!({ "run": run, "state": "unsaved", "why": plain(&why) }),
     };
-    match work {
-        Ok(head) => {
-            gone(&unsaved)?;
-            let text = serde_json::json!({ "run": run, "head": head }).to_string();
-            write_whole(&saved, text.as_bytes())
-        }
-        Err(why) => {
-            gone(&saved)?;
-            write_whole(&unsaved, plain(&why).as_bytes())
-        }
+    write_whole(&sandbox_dir.join(WORK_RECORD), text.to_string().as_bytes())
+}
+
+/// The VM of the run `run` ended by itself before a save: its work stayed on
+/// its disk. Only where that run's guest worked ([`record_work_running`]).
+pub fn record_work_ended(sandbox_dir: &Path, run: &str) -> std::io::Result<()> {
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let running = record.as_ref().is_some_and(|r| {
+        r.get("run").and_then(|v| v.as_str()) == Some(run)
+            && r.get("state").and_then(|v| v.as_str()) == Some("running")
+    });
+    match running {
+        true => record_work(sandbox_dir, run, Err(ENDED_WITH_WORKLOAD.into())),
+        false => Ok(()),
     }
 }
+
+/// Whether the sandbox's work stayed on its disk because its VM ended with its
+/// workload: starting it again runs that workload again.
+pub fn ended_with_workload(sandbox_dir: &Path) -> bool {
+    std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .is_ok_and(|t| t.contains(ENDED_WITH_WORKLOAD))
+}
+
+const ENDED_WITH_WORKLOAD: &str =
+    "the sandbox ended with its workload before its work could be saved";
 
 /// Write `path` whole or not at all: by a new file renamed over it.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -588,10 +611,16 @@ fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     done
 }
 
+/// Unicode's format characters (Cf) that change how text shows: bidi controls,
+/// zero widths, the byte order mark.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 /// Text the guest had a say in, without control characters, and not long.
 fn plain(text: &str) -> String {
     text.chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .filter(|c| (!c.is_control() || *c == '\n') && !is_format(*c))
         .take(4000)
         .collect()
 }
@@ -615,8 +644,8 @@ fn holds_work(sandbox_dir: &Path, windows: bool) -> bool {
 }
 
 /// Why the sandbox in `sandbox_dir` has work its project lacks, if it has: a
-/// remove asks before it deletes that. Its last run must have recorded a
-/// complete save; none, or one of an earlier run, counts as unsaved.
+/// remove asks before it deletes that. A run whose guest never came up did no
+/// work, and leaves the record of the one before as it was.
 pub fn unsaved_work(sandbox_dir: &Path) -> Option<String> {
     unsaved_work_on(sandbox_dir, cfg!(windows))
 }
@@ -628,21 +657,32 @@ fn unsaved_work_on(sandbox_dir: &Path, windows: bool) -> Option<String> {
             plain(why).trim()
         )
     };
-    if let Ok(why) = std::fs::read_to_string(sandbox_dir.join(UNSAVED_WORK)) {
-        return Some(told(&why));
+    let record = std::fs::read_to_string(sandbox_dir.join(WORK_RECORD))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+    let field = |k: &str| {
+        record
+            .as_ref()
+            .and_then(|r| r.get(k)?.as_str().map(str::to_string))
+    };
+    if field("state").as_deref() == Some("unsaved") {
+        return Some(told(&field("why").unwrap_or_default()));
     }
     if !holds_work(sandbox_dir, windows) {
         return None;
     }
-    let run = crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf())
-        .read_state()
-        .map(|s| s.started_at);
-    let saved = std::fs::read_to_string(sandbox_dir.join(WORK_SAVED))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("run")?.as_str().map(str::to_string));
-    match (run, saved) {
-        (Some(run), Some(saved)) if run == saved => None,
+    let Some(state) = field("state") else {
+        return Some(told(
+            "it was made before the app recorded saves of its work",
+        ));
+    };
+    let last =
+        crate::supervisor::client::SupervisorClient::at(sandbox_dir.to_path_buf()).read_state();
+    let this_run = last.as_ref().map(|s| s.started_at.clone()) == field("run");
+    // A later run whose guest never came up changed nothing.
+    let idle = !this_run && last.as_ref().is_some_and(|s| !s.exec_ready);
+    match state.as_str() {
+        "saved" if this_run || idle => None,
         _ => Some(told(
             "no complete save of its last run is recorded: it was stopped by force, or its supervisor or this computer stopped meanwhile",
         )),
@@ -1052,30 +1092,54 @@ mod tests {
     fn work_counts_as_saved_only_with_a_record_of_its_last_run() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        let state = |run: &str| {
+        let state = |run: &str, ready: bool| {
             let s = format!(
-                r#"{{"sandbox_name":"a","state":"stopped","pid":null,"exit_code":0,"started_at":"{run}","config_hash":"h"}}"#
+                r#"{{"sandbox_name":"a","state":"stopped","pid":null,"exit_code":0,"started_at":"{run}","config_hash":"h","exec_ready":{ready}}}"#
             );
             std::fs::write(dir.join("state.json"), s).unwrap();
         };
-        state("t1");
+        let why = |windows| super::unsaved_work_on(dir, windows).unwrap_or_default();
+        state("t1", true);
         // No project: nothing to keep.
         std::fs::write(dir.join("config.json"), r#"{"project":null}"#).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         std::fs::write(dir.join("config.json"), r#"{"project":{"path":"/p"}}"#).unwrap();
         // Elsewhere the host holds the work.
         assert!(super::unsaved_work_on(dir, false).is_none());
-        let why = super::unsaved_work_on(dir, true).unwrap();
-        assert!(why.contains("no complete save"), "{why}");
+        // From before saves were recorded.
+        assert!(
+            why(true).contains("made before the app recorded saves"),
+            "{}",
+            why(true)
+        );
+        let record = |run: &str| {
+            let text = format!(r#"{{"run":"{run}","state":"running"}}"#);
+            std::fs::write(dir.join("work.json"), text).unwrap();
+        };
+        record("t1");
+        assert!(why(true).contains("no complete save"));
         super::record_work(dir, "t1", Ok("abc".into())).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
-        // A later run that left no record.
-        state("t2");
+        // A later run whose guest never came up: still saved.
+        state("t2", false);
+        assert!(super::unsaved_work_on(dir, true).is_none());
+        // One that came up and left no record of a save.
+        state("t3", true);
         assert!(super::unsaved_work_on(dir, true).is_some());
-        super::record_work(dir, "t2", Err("no progress for 20 s\u{1b}[2J".into())).unwrap();
-        let why = super::unsaved_work_on(dir, false).unwrap();
-        assert!(why.contains("(no progress for 20 s[2J)"), "{why}");
-        super::record_work(dir, "t2", Ok("def".into())).unwrap();
+        super::record_work(
+            dir,
+            "t3",
+            Err("no progress for 20 s\u{1b}[2J\u{202e}".into()),
+        )
+        .unwrap();
+        // Its reason, plain, also after a later run that did nothing.
+        state("t4", false);
+        assert!(
+            why(false).contains("(no progress for 20 s[2J)"),
+            "{}",
+            why(false)
+        );
+        super::record_work(dir, "t4", Ok("def".into())).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
         // Shared: the project folder itself.
         std::fs::write(
@@ -1083,7 +1147,7 @@ mod tests {
             r#"{"project":{"path":"/p"},"workspace_mode":"shared"}"#,
         )
         .unwrap();
-        std::fs::remove_file(dir.join("work-saved")).unwrap();
+        std::fs::remove_file(dir.join("work.json")).unwrap();
         assert!(super::unsaved_work_on(dir, true).is_none());
     }
 

@@ -693,12 +693,21 @@ pub(crate) fn settle_in_background(
 /// stop that times out, a failed stop or a failed save nothing is removed.
 /// Remove refused: `name`'s work is on its disk alone (`why`).
 pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
+    let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    let ended = nanosb_host::deploy::ended_with_workload(dir.sandbox_dir());
     let why = why.strip_prefix("its ").unwrap_or(why);
     let why = why.split(". Start it").next().unwrap_or(why);
-    ApiError::new(
-        ApiErrorCode::UnsavedWork,
-        format!("{name} was not removed: its {why}. Start it, then stop it to save its work."),
-    )
+    let mut why = format!("Its {why}.");
+    if let Some(first) = why.get(..1) {
+        why = format!("{}{}", first.to_uppercase(), &why[1..]);
+    }
+    match ended {
+        true => ApiError::new(
+            ApiErrorCode::UnsavedWorkEnded,
+            format!("{why} Starting it again would run its workload again."),
+        ),
+        false => ApiError::new(ApiErrorCode::UnsavedWork, why),
+    }
 }
 
 pub(crate) fn remove_sandbox(

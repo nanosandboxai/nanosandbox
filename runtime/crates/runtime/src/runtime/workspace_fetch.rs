@@ -61,8 +61,47 @@ const LIMITS: Limits = Limits {
     cut_output: false,
 };
 
+thread_local! {
+    /// What ends the git of this thread at once ([`Stopping::on`]).
+    static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While it lives, every git this thread runs here ends once `stop` is set.
+pub(super) struct Stopping;
+
+impl Stopping {
+    pub fn on(stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        STOP.with(|s| *s.borrow_mut() = Some(stop.clone()));
+        Stopping
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        STOP.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+fn stopped() -> bool {
+    STOP.with(|s| {
+        s.borrow()
+            .as_ref()
+            .is_some_and(|f| f.load(std::sync::atomic::Ordering::SeqCst))
+    })
+}
+
 fn run(c: Command, what: &str) -> Result<String, String> {
-    let out = limited::run(c, Vec::new(), LIMITS).map_err(|e| format!("{what}: git: {e}"))?;
+    run_with(c, what, Vec::new())
+}
+
+/// [`run`] with `input` on its standard input.
+fn run_with(c: Command, what: &str, input: Vec<u8>) -> Result<String, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let stop = STOP.with(|s| s.borrow().clone());
+    let flag = stop.as_deref().unwrap_or(&never);
+    let out =
+        limited::run_in(c, input, LIMITS, None, flag).map_err(|e| format!("{what}: git: {e}"))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{what}: {}", why.trim()));
@@ -85,11 +124,40 @@ pub(super) fn fetch_bundle(
     let bundle = private.join("in.bundle");
     let _ = std::fs::remove_file(&bundle);
     Dir::open(shared)
-        .and_then(|d| d.copy_out(name, &bundle, BUNDLE_MAX))
+        .and_then(|d| copy_counted(&d, name, &bundle, BUNDLE_MAX))
         .map_err(|e| format!("the sandbox's bundle: {e}"))?;
     let done = fetch_file(git, &bundle, branch);
     let _ = std::fs::remove_file(&bundle);
     done
+}
+
+/// Copy the guest's file `name` of `dir` to the new file `to`, at most `max`
+/// bytes, by pieces: each counts as progress, and a stop ends it.
+fn copy_counted(dir: &Dir, name: &str, to: &Path, max: u64) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    let from = dir.file(name)?;
+    if from.metadata()?.len() > max {
+        return Err(std::io::Error::other(format!(
+            "larger than {} GB",
+            max >> 30
+        )));
+    }
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let mut input = from.take(max + 1);
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if stopped() {
+            return Err(std::io::Error::other("stopped"));
+        }
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        out.write_all(&buf[..n])?;
+    }
 }
 
 fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<Fetched, String> {
@@ -113,12 +181,7 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
         write_ref(&g, &dest, &tip)?;
         Ok(others(&g, &incoming, &main, &more_refs(branch)))
     });
-    for r in run(g(&["for-each-ref", "--format=%(refname)", &incoming]), "")
-        .unwrap_or_default()
-        .lines()
-    {
-        let _ = run(g(&["update-ref", "-d", r]), "");
-    }
+    clear(&g, &incoming);
     let (others, refused) = written?;
     let pointers = pointers(&g, &dest);
     Ok(Fetched {
@@ -127,6 +190,34 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
         others,
         refused,
     })
+}
+
+/// Delete every ref under `prefix`, a thousand at a time in one transaction
+/// each. Even after a stop: it is quick, and they are only in the way.
+fn clear(g: &dyn Fn(&[&str]) -> Command, prefix: &str) {
+    let saved = STOP.with(|s| s.borrow_mut().take());
+    for _ in 0..1000 {
+        let list = g(&[
+            "for-each-ref",
+            "--count=1000",
+            "--format=delete %(refname)",
+            prefix,
+        ]);
+        let Ok(list) = run(list, "") else { break };
+        if list.is_empty() {
+            break;
+        }
+        if run_with(
+            g(&["update-ref", "--stdin"]),
+            "",
+            format!("{list}\n").into_bytes(),
+        )
+        .is_err()
+        {
+            break;
+        }
+    }
+    STOP.with(|s| *s.borrow_mut() = saved);
 }
 
 /// Point `dest` at `tip`. Other work that was there (an earlier sandbox with
@@ -147,54 +238,140 @@ fn write_ref(g: &dyn Fn(&[&str]) -> Command, dest: &str, tip: &str) -> Result<St
     run(g(&["update-ref", dest, tip, &was]), "write its ref")
 }
 
+/// The most other refs of a sandbox kept at once; the rest stay unsaved.
+const MORE_MAX: usize = 1000;
+
 /// The sandbox's other work that came in under `incoming`, besides `main`:
 /// its other branches, a detached HEAD, stashes and other worktrees. Each with
 /// commits no branch or tag of the project, nor `refs/nanosb*`, has is kept
-/// under `more` (`<more>/branch/<name>`, `<more>/stash-<n>`, …). Returns those
-/// refs, and the names of work that could not be kept under a ref of that name.
+/// under `more` (`<more>/branch/<name>`, `<more>/stash-<n>`, …), all in one
+/// transaction, at most [`MORE_MAX`]. Returns those refs, and what could not
+/// be kept (names git refuses, the refs over the limit, a listing that failed).
 fn others(
     g: &dyn Fn(&[&str]) -> Command,
     incoming: &str,
     main: &str,
     more: &str,
 ) -> (Vec<String>, Vec<String>) {
-    let list = run(g(&["for-each-ref", "--format=%(refname)", incoming]), "").unwrap_or_default();
     let (mut out, mut refused) = (Vec::new(), Vec::new());
-    for r in list.lines().filter(|r| *r != main) {
-        let Some(rest) = r.strip_prefix(incoming).and_then(|r| r.strip_prefix('/')) else {
+    let count = format!("--count={}", MORE_MAX + 2);
+    let listed = run(
+        g(&[
+            "for-each-ref",
+            &count,
+            "--format=%(objectname) %(refname)",
+            incoming,
+        ]),
+        "",
+    );
+    let Ok(list) = listed else {
+        refused.push("its other refs, which could not be listed".to_string());
+        return (out, refused);
+    };
+    let mut came: Vec<(String, String)> = list
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, r)| *r != main)
+        .filter_map(|(id, r)| {
+            let rest = r.strip_prefix(incoming)?.strip_prefix('/')?;
+            let what = match rest.split_once('/')? {
+                ("heads", b) => format!("branch/{b}"),
+                ("out", x) => x.to_string(),
+                _ => return None,
+            };
+            Some((id.to_string(), what))
+        })
+        .collect();
+    if came.len() > MORE_MAX {
+        came.truncate(MORE_MAX);
+        refused.push(format!("its refs beyond the first {MORE_MAX}"));
+    }
+    // Own work: once per commit, whatever the number of refs on it.
+    let mut own = std::collections::HashMap::new();
+    let existing: std::collections::HashMap<String, String> = run(
+        g(&["for-each-ref", "--format=%(refname) %(objectname)", more]),
+        "",
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        l.split_once(' ')
+            .map(|(r, id)| (r.to_string(), id.to_string()))
+    })
+    .collect();
+    let mut tx = String::new();
+    let mut moved = 0usize;
+    for (tip, what) in came {
+        if stopped() {
+            refused.push(what);
             continue;
-        };
-        let what = match rest.split_once('/') {
-            Some(("heads", b)) => format!("branch/{b}"),
-            Some(("out", x)) => x.to_string(),
-            _ => continue,
-        };
-        let own = run(
-            g(&[
-                "rev-list",
-                "-1",
-                r,
-                "--not",
-                "--branches",
-                "--tags",
-                "--glob=refs/nanosb/*",
-                "--glob=refs/nanosb-more/*",
-            ]),
-            "",
-        );
-        if !own.is_ok_and(|o| !o.is_empty()) {
+        }
+        let has = *own.entry(tip.clone()).or_insert_with(|| {
+            run(
+                g(&[
+                    "rev-list",
+                    "-1",
+                    &tip,
+                    "--not",
+                    "--branches",
+                    "--tags",
+                    "--glob=refs/nanosb/*",
+                    "--glob=refs/nanosb-more/*",
+                ]),
+                "",
+            )
+            .is_ok_and(|o| !o.is_empty())
+        });
+        if !has {
             continue;
         }
         let name = format!("{more}/{what}");
-        let mut check = g(&["check-ref-format"]);
-        check.arg(&name);
-        let tip = run(g(&["rev-parse", "--verify", r]), "");
-        match (run(check, ""), tip) {
-            (Ok(_), Ok(tip)) if write_ref(g, &name, &tip).is_ok() => out.push(name),
-            _ => refused.push(what),
+        if !ref_name_ok(&name) {
+            refused.push(what);
+            continue;
         }
+        // Earlier work under that name that this does not go on from.
+        if let Some(old) = existing.get(&name).filter(|o| **o != tip) {
+            let forward = run(g(&["merge-base", "--is-ancestor", old, &tip]), "").is_ok();
+            if !forward {
+                moved += 1;
+                let keep = format!("{name}-moved-{moved}");
+                if existing.contains_key(&keep) {
+                    refused.push(what);
+                    continue;
+                }
+                tx.push_str(&format!("create {keep} {old}\n"));
+            }
+        }
+        tx.push_str(&format!("update {name} {tip}\n"));
+        out.push(name);
+    }
+    if !tx.is_empty() && run_with(g(&["update-ref", "--stdin"]), "", tx.into_bytes()).is_err() {
+        refused.extend(out.drain(..).map(|n| {
+            n.trim_start_matches(more)
+                .trim_start_matches('/')
+                .to_string()
+        }));
     }
     (out, refused)
+}
+
+/// Whether git takes `name` as a ref (as `git check-ref-format` does, for
+/// what a guest can name).
+fn ref_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.contains("@{")
+        && name != "@"
+        && name
+            .chars()
+            .all(|c| !c.is_control() && !" ~^:?*[\\".contains(c) && c != '\u{7f}')
+        && name
+            .split('/')
+            .all(|p| !p.is_empty() && !p.starts_with('.') && !p.ends_with(".lock"))
 }
 
 /// What came of a fetch.
@@ -281,13 +458,33 @@ pub(super) type LfsFile = (String, String, u64);
 
 /// What the pointers at `paths` of `dest` say.
 pub(super) fn lfs_files(git: &dyn Fn() -> Command, dest: &str, paths: &[String]) -> Vec<LfsFile> {
+    // All in one git: a pointer is small.
+    let mut c = git();
+    c.args(["cat-file", "--batch"]);
+    let input: String = paths.iter().map(|p| format!("{dest}:{p}\n")).collect();
+    let Ok(text) = run_with(c, "", input.into_bytes()) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for path in paths {
-        let mut c = git();
-        c.args(["show", &format!("{dest}:{path}")]);
-        let Ok(text) = run(c, "") else { continue };
+    let mut lines = text.lines();
+    let mut paths = paths.iter();
+    while let (Some(head), Some(path)) = (lines.next(), paths.next()) {
+        // `<id> blob <size>`, then the content; `<name> missing` alone.
+        let Some(size) = head
+            .rsplit(' ')
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let mut body = String::new();
+        while body.len() < size {
+            let Some(l) = lines.next() else { break };
+            body.push_str(l);
+            body.push('\n');
+        }
         let field = |name: &str| {
-            text.lines()
+            body.lines()
                 .find_map(|l| l.strip_prefix(name))
                 .map(str::to_string)
         };
@@ -320,7 +517,7 @@ pub(super) struct LfsLeft {
 /// `moved` counts the bytes copied.
 #[derive(Debug, Default)]
 pub(super) struct Progress {
-    pub stop: std::sync::atomic::AtomicBool,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub moved: std::sync::atomic::AtomicU64,
 }
 
@@ -773,6 +970,71 @@ mod tests {
         assert!(note.contains("refs/nanosb-more/x/stash-0"), "{note}");
         let incoming = git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]);
         assert!(incoming.is_empty());
+    }
+
+    /// Thousands of refs on one commit: one check for the commit, at most
+    /// MORE_MAX kept in one transaction, the rest named; nothing is left
+    /// under `refs/nanosb-incoming`.
+    #[test]
+    fn many_refs_are_kept_in_one_go_up_to_a_limit() {
+        let (_tmp, src, guest, shared) = case();
+        bundle(&guest, &shared, "on the branch");
+        git_in(&guest, &["checkout", "-q", "-b", "many", "main"]);
+        git_in(&guest, &["commit", "-q", "--allow-empty", "-m", "own"]);
+        let tip = git_in(&guest, &["rev-parse", "HEAD"]);
+        let refs: String = (0..1500)
+            .map(|n| format!("create refs/heads/b{n:04} {tip}\n"))
+            .collect();
+        let mut c = Command::new("git");
+        c.arg("-C").arg(&guest).args(["update-ref", "--stdin"]);
+        run_with(c, "", refs.into_bytes()).unwrap();
+        git_in(&guest, &["checkout", "-q", "nanosb/x"]);
+        let out = shared.join("out.bundle").display().to_string();
+        git_in(&guest, &["bundle", "create", "-q", &out, "--branches"]);
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let t = std::time::Instant::now();
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
+        assert_eq!(done.others.len(), MORE_MAX);
+        assert_eq!(
+            done.refused,
+            [format!("its refs beyond the first {MORE_MAX}")]
+        );
+        assert!(done.unsaved().is_some());
+        assert!(git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]).is_empty());
+    }
+
+    /// Names a guest can give that git refuses as refs.
+    #[test]
+    fn ref_names_are_checked_as_git_does() {
+        for good in [
+            "refs/nanosb-more/x/branch/a/b",
+            "refs/nanosb-more/x/stash-0",
+        ] {
+            assert!(ref_name_ok(good), "{good}");
+        }
+        for bad in [
+            "a..b", "a/.b", "a b", "a~1", "a.lock", "a/", "a//b", "a@{1}", "a\u{1b}",
+        ] {
+            assert!(!ref_name_ok(bad), "{bad}");
+        }
+    }
+
+    /// A stop ends a git under way and every one after it on that thread.
+    #[test]
+    fn a_stop_ends_git_at_once() {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let _on = Stopping::on(&stop);
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 30"]);
+        let t = std::time::Instant::now();
+        assert!(run(c, "").is_err());
+        assert!(t.elapsed() < Duration::from_secs(5));
     }
 
     /// Only a bundle that is one, and whole.

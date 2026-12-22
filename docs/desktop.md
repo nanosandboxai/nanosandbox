@@ -1810,8 +1810,10 @@ it): the launch clean-up, a later Remove and `nanosb gc` leave it, only
 saves and removes it. *Close pane, keep the clone* while a Kill still saves
 stops that save first (`Workspace::stop_saving`); what it saved stays. On
 Windows, where a sandbox's work lives on its own disk, a Remove of one whose
-work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Start*,
-or *Remove and lose its work* (`keepClones`). A new clone
+work is not all in its project answers `UnsavedWork` (sketch 2c⁗′): *Save and
+remove* (Start, then Remove, which stops and saves; the dialog comes again while
+the save is not complete), or *Remove and lose its work* (`keepClones`);
+`UnsavedWorkEnded` (its VM ended with its workload) offers only the latter. A new clone
 never takes the folder of one that is there (`<id>-2`); the other sub-repos of a multi-repo project are
 still saved and removed. A single-repo deferred `/sync` fetches and records
 the clone's own deferred name, like a multi-repo one (it used to pick a `-2`

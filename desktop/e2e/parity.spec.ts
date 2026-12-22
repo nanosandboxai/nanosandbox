@@ -503,8 +503,8 @@ test.describe("parity", () => {
     await dialog.waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/unsaved-work-app.png" });
-    // Start goes back to the sandbox; nothing was removed.
-    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Start" }).click();
+    // Cancel keeps it.
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Cancel" }).click();
     await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
   });
 

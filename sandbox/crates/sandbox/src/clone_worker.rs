@@ -439,8 +439,9 @@ fn sweep(temp: &Path) {
 /// Remove the locks a worker that was stopped may have left in the user's
 /// repository: git refuses a ref, or all of them, while one is there. Only one
 /// that came during the save and holds what libgit2 writes there (an id),
-/// under `refs/nanosb*` or `packed-refs.lock`. Such a lock elsewhere (a branch
-/// the save wrote) may be the user's: it is returned, to be named.
+/// under `refs/nanosb*`. Such a lock elsewhere (a branch the save wrote, or
+/// `packed-refs.lock`, which a git of the user's may hold) is returned, to be
+/// named.
 ///
 /// Known limit: a `git update-ref` of the user's that writes an id into a lock
 /// under `refs/nanosb*` while the save is stopped is taken for the worker's;
@@ -486,7 +487,7 @@ fn free_locks(job: &Job, since: std::time::SystemTime) -> Vec<PathBuf> {
             r.components()
                 .next()
                 .is_some_and(|c| c.as_os_str().to_string_lossy().starts_with("nanosb"))
-        }) || p.file_name().is_some_and(|n| n == "packed-refs.lock")
+        })
     };
     let mut left = Vec::new();
     for lock in locks.into_iter().filter(|l| ours(l)) {
@@ -661,8 +662,10 @@ mod tests {
         // One on a branch of the user's that looks the worker's: named.
         let branch = git.join("refs/heads/feature.lock");
         std::fs::write(&branch, &id).unwrap();
-        assert_eq!(free_locks(&job, before), std::slice::from_ref(&branch));
-        assert!(!ours.exists() && !packed.exists());
-        assert!(users.exists() && old.exists() && branch.exists());
+        let named = free_locks(&job, before);
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named.contains(&branch) && named.contains(&packed));
+        assert!(!ours.exists());
+        assert!(users.exists() && old.exists() && branch.exists() && packed.exists());
     }
 }
