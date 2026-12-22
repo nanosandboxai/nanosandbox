@@ -56,8 +56,9 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 3h′ · Connecting (`#panel-mcp-connecting`): 3h after Connect on sentry, the browser not back yet: its row says *Connecting* (spinner) and ends in **Cancel** (plain accent text) before its remove button, no More menu; the warning's tooltip closed | `panel-mcp-connecting-sketch.png` | `panel-mcp-connecting-app.png` (as 3h, `__NSB_MCP_SIGN_IN_WAITS__`, Connect sentry clicked; `-g "panel_mcp_connecting"`) |
 | 3h″ · Couldn't refresh (`#panel-mcp-refresh`): 3h with sentry signed in earlier but its sign-in not refreshed (the server or the network failed; the sign-in is kept): its row says *Couldn't refresh* (muted, the reason in its tooltip) and ends in **Try again** (plain accent text) before its remove button, no More menu | `panel-mcp-refresh-sketch.png` | `panel-mcp-refresh-app.png` (as 3h, `__NSB_MCP_AUTH__` sentry `refresh_failed`; `-g "panel_mcp_refresh"`) |
 | 3k · Sessions, many conversations and Delete (`#panel-sessions`): the newest 10 of 12 conversations then *Show all*, Skills, MCP servers and Changed files folded, Delete on *Fix the flaky upload test* asking first (the kit danger dialog *Delete this conversation?*, "“Fix the flaky upload test”. It is removed from Claude's saved conversations and can't be restored.", Cancel / Delete) | `panel-sessions-sketch.png` | `panel-sessions-app.png` (stub screen `ws`, `__NSB_MANY_SESSIONS__` 12, the three other sections folded by their headers, Delete clicked; `-g "panel_sessions"`) |
-| 3i · Changes screen (`#panel-changes`): the branch row opened, project · main → nanosb/a3f9c1, counts and `+/−`, five files with client.rs's diff open, Earlier work with two kept branches | `panel-changes-sketch.png` | `panel-changes-app.png` (the branch row clicked, client.rs opened; `-g "panel_changes"`) |
-| 3j · Create PR (`#panel-pr`): Title, Description, Base branch, Draft, Commit 3 uncommitted files first | `panel-pr-sketch.png` | `panel-pr-app.png` (Create PR on the Changes screen; `-g "panel_pr"`) |
+| 3i · Changes screen (`#panel-changes`): the branch row opened, project · main → nanosb/a3f9c1, counts and `+/−`, five files (client.rs's row marked: it is open beside the panel, 3q), Earlier work with two kept branches | `panel-changes-sketch.png` | `panel-changes-app.png` (the branch row clicked, client.rs opened; `-g "panel_changes"`) |
+| 3j · Create PR (`#panel-pr`): Title, Description, Base branch, Draft, What is pushed, Commit 3 uncommitted files first with whose commit and which files | `panel-pr-sketch.png` | `panel-pr-app.png` (Create PR on the Changes screen; `-g "panel_pr"`) |
+| 3j′ · Create PR of a folder (`#panel-pr-folder`): two ticks with old and new, the LFS server, Branch name, a commit from before the sandbox, a file only the history has, Create off until ticked | `panel-pr-folder-sketch.png` | `panel-pr-folder-app.png` (`__NSB_PR_DOUBTS__`; `-g "panel_pr_folder"`) |
 | 7 · Settings → Keyboard shortcuts (`#set`, section *Keyboard shortcuts*) | `settings-shortcuts-sketch.png` (`e2e/parity.spec.ts`) | `settings-shortcuts-app.png` (stub screen `settings`, section `shortcuts`, dark; `e2e/settings.spec.ts -g parity`) |
 | 7b · Runtime needs attention (`#rt-attn`): the red banner (reason, *Details* with the helper's last log line, Restart runtime / Repair installation / Open helper log as kit `nsb-button` ghost sm) and the Repair confirm saying it replaces a newer installed runtime | `runtime-attention-sketch.png` | `runtime-attention-app.png` (stub screen `sb`: `__NSB_RUNTIME__.setInstalled("0.5.0")`, `fail()`, Details open, Repair clicked) |
 | 7c · Older runtime (`#rt-old`, decision R2): the amber banner with Restart runtime and the Restart confirm (sandboxes running, another client connected) | `runtime-outdated-sketch.png` | `runtime-outdated-app.png` (stub screen `sb`: `setRunning(3)`, `setClients(1)`, `outdated("0.2.9")`, Restart clicked); both pairs from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g runtime` |
@@ -215,13 +216,23 @@ sketch too): re-captured `new-env-sketch.png` and `new-env-app.png`.
 
 Sketch 3q (a changed file in a drawer beside the panel, instead of the
 preview that unfolded under its row) was drawn as `panel-file-sketch.png`;
-the app's side follows with the feature.
+the app's side is `panel-file-app.png` at 1180 px and
+`panel-file-narrow-app.png` at 640 px, where it covers the panel.
 
 Sketches 3l to 3p (Changed files of a sandbox with no project, saved, and
 its Remove confirm; a row per Git repository; a folder with Git) were drawn
 as `panel-nofolder-sketch.png`, `panel-nofolder-saved-sketch.png`,
 `panel-nofolder-remove-sketch.png`, `panel-repos-sketch.png` and
-`panel-folder-git-sketch.png`; the app's side follows with the feature.
+`panel-folder-git-sketch.png`. The app's side of 3o and 3p is
+`panel-repos-app.png`, `panel-repos-narrow-app.png` (900 px) and
+`panel-folder-git-app.png`; 3l to 3n follow with the sandbox without a
+project.
+
+Sketch 3j (Create PR) now lists what is pushed, and 3j′ (a folder on its
+default branch: the ticks with old and new side by side, the LFS server,
+the branch name, a commit from before the sandbox, a file only the history
+has) was added: `panel-pr-sketch.png`, `panel-pr-app.png`,
+`panel-pr-folder-sketch.png` and `panel-pr-folder-app.png`.
 
 The agent-ready step (sketch 1d, a pane's last step "Starting <agent>"
 until the agent's UI is up) added `pane-agent-sketch.png` /
@@ -362,7 +373,9 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Edit server (5o) | no Transport row; Test connection's line in the muted help colour | the Transport segmented (Streamable HTTP / SSE) under Runs; the line in the success colour | The sketch folds the transport into the URL's help; the app marks a good test result like every other "ok" line. |
 | Workspace splitter | the grip always drawn, `.side` 340 px | the grip only on hover, focus or drag (the kit's `nsb-splitter`); the drawer 340 px by default, 260–560 px by dragging | The sketch draws the grip to show where the handle is; the kit shows it when it can be used. The captures use the default width. |
 | Sandbox panel, changed files | `+18 −2` | `+18 −2`, a long path ends in "…" (full path in its tooltip) | Counts from `git diff --numstat HEAD` in the clone; the sketch's paths are short. |
-| Sandbox panel, diff preview | two changed lines | the hunk header and context lines too (at most 40 lines) | `pane_file_diff` returns the file's diff from its first `@@`; context keeps the change readable. Long lines scroll sideways inside the preview. |
+| File view (3q) | opens on line 38, the first lines of the window | opens with its first change in the middle | The sketch draws the part around the change; the app scrolls to the first change of the whole file. |
+| Create PR (3j, 3j′), What is pushed | "What is pushed" in sentence case, its counts at the right | the kit disclosure's caps heading with the counts in it ("WHAT IS PUSHED · 2 COMMITS · 3 FILES") | The kit's `nsb-disclosure` takes a heading and one number; the dialog keeps the kit control. A dialog taller than the window scrolls its body, the heading and the buttons stay (kit `nsb-dialog`). |
+| Create PR (3j′) | the folder's repository is `notes` | the stub's claude pane, `nanosandbox` in the panel behind | The stub has one project; the dialog's contents are the sketch's. |
 | Sandbox panel, Env sheet (3d) | *Changed since start* with "An entry it uses was edited after it started."; Apply and recreate a neutral `.btn` | not shown in `panel-env-app.png`; Apply and recreate the kit's tonal `nsb-button` (sm) | The stub never edits an entry after a sandbox started (`changed_since_start` false); `tests/nsb-panel-env.test.ts` checks the chip. The tonal button is the one action of the strip. |
 | Sandbox panel, Env sheet (3d) | Env file row with the path `~/devdone-labs/nanosandbox/.env` + Remove | Env file row with its help + *Load .env file* | The stub's claude-a3f9c1 has no env file; Load .env file sets one (`sandbox_env_file_set`). |
 | Sandbox panel, actions bar | Diff, Upload, Env with labels | same; under 300 px icons only with tooltips (`panel-narrow-app.png`) | The sketch draws the 340 px default only. There is no Shell action: the pane's terminal beside the panel is the sandbox's exec PTY. |

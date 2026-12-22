@@ -26,6 +26,8 @@ vi.mock("../src/ipc/env", () => ({
   envVarsGet: async () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } })
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => dialog.picked }));
+// The panel's groups per repository have their own tests: here the plain list.
+vi.mock("../src/ipc/branch", async (importOriginal) => ({ ...(await importOriginal<object>()), paneRepos: async () => [] }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
@@ -67,7 +69,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return ipc.confirmed;
     },
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1 }],
-    paneFileDiff: async () => ({ lines: ["@@ -1 +1 @@", "-a", "+b"], truncated: false, binary: false, folder: false }),
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
     paneMcp: async () => [],

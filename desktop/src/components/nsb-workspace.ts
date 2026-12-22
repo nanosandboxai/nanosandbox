@@ -59,6 +59,9 @@ import "./nsb-ws-tabs";
 import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
+import "./nsb-file-view";
+import { FILE_VIEW_MIN, savedWidth, type FileTarget } from "./nsb-file-view";
+import type { OpenFileDetail } from "./nsb-ws-drawer";
 import "./nsb-cmd-output";
 import "@nanosandbox/ui/splitter";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
@@ -169,6 +172,8 @@ export class NsbWorkspace extends LitElement {
     dragWidth: { state: true },
     drawerReady: { state: true },
     wsWidth: { state: true },
+    file: { state: true },
+    fileWidth: { state: true },
     output: { state: true },
     confirmKill: { state: true },
     confirmCmd: { state: true }
@@ -192,6 +197,9 @@ export class NsbWorkspace extends LitElement {
   private drawerMoved = false;
   /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
   wsWidth = 0;
+  /** The changed file the file view shows beside the panel (sketch 3q), if any. */
+  file: FileTarget | null = null;
+  fileWidth = savedWidth();
   output: CmdResult | null = null;
   /** `unsaved`: its work is not saved, and it asks whether to close the pane and keep the clone. */
   confirmKill: { id: number; label: string; unsaved?: string } | null = null;
@@ -618,7 +626,48 @@ export class NsbWorkspace extends LitElement {
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
       @nsb-panel-conversation=${(e: CustomEvent<PanelConversationDetail>) => void this.panelConversation(e.detail)}
       @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}
+      @nsb-open-file=${(e: CustomEvent<OpenFileDetail>) => this.openFile(e.detail)}
+      .openFile=${this.file && this.file.paneId === pane?.id ? this.file : null}
     ></nsb-ws-drawer>`;
+  }
+
+  /** A file of the panel: shown beside it, or closed by a second click on it. */
+  private openFile(d: OpenFileDetail): void {
+    const pane = this.focusedPane();
+    if (!pane) return;
+    const f = this.file;
+    const same = f && f.paneId === pane.id && f.repo === d.repo && f.path === d.path && f.reference === d.reference;
+    this.file = same ? null : { paneId: pane.id, ...d };
+  }
+
+  /** The file view lies over the panes and keeps them their size; on a window too narrow for both it covers the panel. */
+  private renderFile(drawerW: number) {
+    const f = this.file;
+    const pane = this.focusedPane();
+    if (!f || !this.drawer || pane?.id !== f.paneId) return nothing;
+    const panes = Math.max(0, this.wsWidth - drawerW - 8);
+    const cover = panes < FILE_VIEW_MIN;
+    const width = cover ? drawerW : Math.min(this.fileWidth, panes);
+    return html`<nsb-file-view
+      class="file ${cover ? "cover" : ""}"
+      style=${cover ? `right: 0; width: ${drawerW}px` : `right: ${drawerW + 8}px; width: ${width}px`}
+      .target=${f}
+      .max=${panes}
+      ?cover=${cover}
+      @nsb-file-width=${(e: CustomEvent<number>) => (this.fileWidth = e.detail)}
+      @nsb-file-close=${() => this.closeFile()}
+    ></nsb-file-view>`;
+  }
+
+  /** Close the file view; the focus goes back to its row. */
+  private closeFile(): void {
+    const f = this.file;
+    this.file = null;
+    if (!f) return;
+    void this.updateComplete.then(() => {
+      const drawer = this.renderRoot.querySelector("nsb-ws-drawer");
+      drawer?.focusFile(f.repo, f.path);
+    });
   }
 
   /** The panel's Sessions Attach: the pane switches to that conversation (it must be rendered to). */
@@ -743,7 +792,7 @@ export class NsbWorkspace extends LitElement {
         <div class="col">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>
-        ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer(drawerW)}
+        ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer(drawerW)} ${this.renderFile(drawerW)}
       </div>
       ${this.renderConfirm()} ${this.renderCmdConfirm()}
     `;

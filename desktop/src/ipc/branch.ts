@@ -6,7 +6,7 @@ import { call } from "./client";
 import type { BranchChanges } from "./bindings/BranchChanges";
 import type { BranchSummary } from "./bindings/BranchSummary";
 import type { ChangedFile } from "./bindings/ChangedFile";
-import type { FileDiff } from "./bindings/FileDiff";
+import type { FileView } from "./bindings/FileView";
 import type { PrInfo } from "./bindings/PrInfo";
 import type { PrRequest } from "./bindings/PrRequest";
 import type { PrResult } from "./bindings/PrResult";
@@ -31,9 +31,9 @@ export function paneEarlierFiles(id: number, reference: string, repo = ""): Prom
   return call<ChangedFile[]>("pane_earlier_files", { id, repo, reference });
 }
 
-/** One file's diff against the branch's start, or (with `reference`) on an earlier branch. */
-export function paneBranchFileDiff(id: number, path: string, reference: string | null, repo = ""): Promise<FileDiff> {
-  return call<FileDiff>("pane_branch_file_diff", { id, repo, path, reference });
+/** A changed file of `repo` as the file view shows it: `whole` or its changes; with `reference`, of an earlier branch. */
+export function paneFileView(id: number, repo: string, path: string, whole: boolean, reference: string | null = null): Promise<FileView> {
+  return call<FileView>("pane_file_view", { id, repo, path, whole, reference });
 }
 
 /** Open a file of the clone with the system's default app, or show it in Finder (`reveal`). */

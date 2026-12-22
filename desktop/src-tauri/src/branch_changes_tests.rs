@@ -111,22 +111,6 @@ fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
 }
 
 #[test]
-fn a_files_diff_is_against_the_start_and_only_for_a_listed_path() {
-    let (_t, _source, clone, base) = project();
-    write(&clone, "a.txt", "new\nsame\n");
-    git(&clone, &["commit", "-qam", "edit"]);
-    write(&clone, "b.txt", "one\n");
-    let files = branch_files(&at(&clone), &base).unwrap();
-    let d = file_diff(DiffOf::Clone(&at(&clone)), &base, &files, "a.txt").unwrap();
-    assert!(d.lines[0].starts_with("@@"), "{:?}", d.lines);
-    assert!(d.lines.contains(&"-old".to_string()) && d.lines.contains(&"+new".to_string()));
-    let d = file_diff(DiffOf::Clone(&at(&clone)), &base, &files, "b.txt").unwrap();
-    assert_eq!(d.lines, vec!["+one"]);
-    let e = file_diff(DiffOf::Clone(&at(&clone)), &base, &files, "gone.txt").unwrap_err();
-    assert_eq!(e.code, ApiErrorCode::NotFound);
-}
-
-#[test]
 fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
     let (_t, source, _clone, _base) = project();
     // A killed sandbox's work, fetched to refs/nanosb/old.
@@ -147,14 +131,13 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
     assert!(e.committed_ms > 0);
     let (fork, files) = earlier_files(&own(&source), "refs/nanosb/old", "main").unwrap();
     assert_eq!(files[0].path, "c.txt");
-    let d = file_diff(
-        DiffOf::Earlier(&own(&source)),
-        &format!("{fork}..refs/nanosb/old"),
-        &files,
-        "c.txt",
-    )
-    .unwrap();
-    assert_eq!(d.lines[1..], ["+x".to_string(), "+y".to_string()]);
+    let range = format!("{fork}..refs/nanosb/old");
+    let d = crate::file_view::git_diff(At::Own(&own(&source)), &range, "c.txt", true).unwrap();
+    let crate::file_view::FileContent::Text { lines, .. } = d else {
+        panic!("{d:?}")
+    };
+    let texts: Vec<_> = lines.iter().map(|l| (&*l.kind, &*l.text)).collect();
+    assert_eq!(texts, [("+", "x"), ("+", "y")]);
     assert!(earlier_files(&own(&source), "refs/heads/main", "main").is_err());
     assert!(earlier_files(&own(&source), "refs/nanosb/none", "main").is_err());
 }

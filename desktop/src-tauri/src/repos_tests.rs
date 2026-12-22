@@ -128,13 +128,19 @@ fn each_repository_with_changes_is_a_group_and_the_other_files_come_last() {
     assert_eq!(rows(&all[2]), [("A", "a.txt")], "the Makefile was there");
     let diff = |repo: &str| {
         let g = group(&c.ws, &c.desktop(), c.id, repo).unwrap();
-        match g {
-            Group::Repo(t) => t.file_diff("a.txt"),
-            Group::Files(f) => f.file_diff("a.txt"),
+        let view = match g {
+            Group::Repo(t) => t.file_view("a.txt", true),
+            Group::Files(f) => f.file_view("a.txt"),
         }
-        .unwrap()
-        .lines
-        .join("\n")
+        .unwrap();
+        let crate::file_view::FileContent::Text { lines, .. } = view.content else {
+            panic!("{view:?}")
+        };
+        lines
+            .iter()
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     assert!(diff("web").contains("+new"));
     assert!(diff("api").contains("+other"));

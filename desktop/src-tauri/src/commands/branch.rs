@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use super::workspace::{ChangedFile, FileDiff, Workspace};
+use super::workspace::{ChangedFile, Workspace};
 use crate::branch_changes::{self as bc, BranchChanges, BranchSummary};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileView};
@@ -138,39 +138,6 @@ pub async fn pane_earlier_files(
 /// One file's diff on the Changes screen: the branch of `repo` against its
 /// start (a file with no repository: as the panel shows it), or
 /// (with `reference`) an earlier branch against where it left the project.
-#[tauri::command]
-pub async fn pane_branch_file_diff(
-    app: AppHandle,
-    id: u32,
-    repo: String,
-    path: String,
-    reference: Option<String>,
-) -> Result<FileDiff, ApiError> {
-    blocking(move || {
-        let desktop = desktop();
-        let group = repos::group(&app.state::<Workspace>(), &desktop, id, &repo)?;
-        match (group, reference) {
-            (Group::Repo(t), None) => t.file_diff(&path),
-            (Group::Files(f), None) => f.file_diff(&path),
-            (Group::Files(_), Some(_)) => Err(ApiError::new(
-                ApiErrorCode::NotFound,
-                "these files have no branch",
-            )),
-            (Group::Repo(t), Some(reference)) => {
-                let name = t.base_name();
-                let (fork, files) = bc::earlier_files(t.source()?, &reference, &name)?;
-                bc::file_diff(
-                    bc::DiffOf::Earlier(t.source()?),
-                    &format!("{fork}..{reference}"),
-                    &files,
-                    &path,
-                )
-            }
-        }
-    })
-    .await
-}
-
 /// A changed file of `repo` as the file view shows it (sketch 3q): `whole` or
 /// the changes only; with `reference`, of an earlier branch.
 #[tauri::command]

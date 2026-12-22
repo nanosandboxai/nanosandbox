@@ -164,8 +164,12 @@ fn a_folder_that_is_a_repository_shows_its_branch_against_the_default_one() {
     );
     assert_eq!(paths(one), ["a.txt", "mine.txt"]);
     assert!(one.pr_off.as_deref().unwrap().contains("no origin"));
-    let diff = c.target("").file_diff("a.txt").unwrap();
-    assert!(diff.lines.contains(&"+new".to_string()), "{diff:?}");
+    let diff = c.target("").file_view("a.txt", false).unwrap();
+    assert!(
+        matches!(&diff.content, crate::file_view::FileContent::Text { lines, .. }
+            if lines.iter().any(|l| l.kind == "+" && l.text == "new")),
+        "{diff:?}"
+    );
     // Another branch, from before that one: against where it left `main`.
     git(&c.folder, &["stash", "-q"]);
     git(&c.folder, &["checkout", "-q", "main"]);
@@ -284,7 +288,10 @@ fn the_folders_settings_and_hooks_have_no_effect() {
         ),
     );
     assert_eq!(paths(&c.changes()[0]), [".gitattributes", "a.txt"]);
-    assert!(!c.target("").file_diff("a.txt").unwrap().lines.is_empty());
+    assert!(matches!(
+        c.target("").file_view("a.txt", true).unwrap().content,
+        crate::file_view::FileContent::Text { ref lines, .. } if !lines.is_empty()
+    ));
     let info = c.info("", Some(&gh));
     assert_eq!(info.remote.as_deref(), Some("github.com/acme/app"));
     assert_eq!(

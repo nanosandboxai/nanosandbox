@@ -1,6 +1,6 @@
 // The Workspace's sandbox panel (panel-variants.html, variant C; sections
 // index.html 3f–3h): summary card, the folding Skills / MCP servers /
-// Changed files sections (inline diff preview), the shared changes bar,
+// Changed files sections (groups per repository, a click opens the file view), the shared changes bar,
 // the actions bar (icons only when narrow) and the Env / Snapshots sheets.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChangedFile } from "../src/ipc/bindings/ChangedFile";
@@ -8,7 +8,9 @@ import type { Pane } from "../src/ipc/bindings/Pane";
 import type { SandboxEnv } from "../src/ipc/bindings/SandboxEnv";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
-import { FOLDER_NO_CHANGES, NARROW_PANEL, deltaParts, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import { FOLDER_NO_CHANGES, NARROW_PANEL, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import { counts, statusName } from "../src/changed-files";
+import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
 import type { NsbDisclosure } from "@nanosandbox/ui/disclosure";
 import type { McpEntry } from "../src/ipc/bindings/McpEntry";
 import "../src/components/nsb-ws-drawer";
@@ -76,8 +78,35 @@ const ENV: SandboxEnv = {
 
 const ALL_CAPS = ["lifecycle", "exec_pty", "metrics", "snapshots", "fs", "fs_write_relay"];
 
-function handlers(over: IpcHandlers = {}): IpcHandlers {
+/** A repository's group of `files` as `pane_repos` gives it. */
+function repo(files: ChangedFile[], over: Partial<RepoChanges> = {}): RepoChanges {
   return {
+    kind: "Repository",
+    repo: "",
+    name: "examples",
+    branch: "nanosb/3cf31efa",
+    on_default: false,
+    head: "c0ffee",
+    base_name: "main",
+    commits: 2,
+    uncommitted: files.length,
+    added: files.reduce((n, f) => n + (f.added ?? 0), 0),
+    removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
+    large: false,
+    files,
+    truncated: false,
+    error: null,
+    pr: null,
+    pr_off: null,
+    github: "acme/examples",
+    ...over
+  };
+}
+
+function handlers(over: IpcHandlers = {}): IpcHandlers {
+  const list = over.pane_changed_files ?? (() => FILES);
+  return {
+    pane_repos: async (a) => [repo((await list(a)) as ChangedFile[])],
     pane_changed_files: () => FILES,
     sandbox_mcp_get: () => ({ sandbox: "claude-3cf31efa", managed: true, supported: true, agent: "claude", effective: [], picks: { picked: [], excluded: [] }, pending_changes: 0, pending_ids: [], restart_pending: false, yml: [{ name: "github", summary: "github-mcp", remote: false, enabled: true }], skipped_ids: [], conflict_ids: [], can_recreate: true }),
     mcp_list: () => [],
@@ -87,7 +116,6 @@ function handlers(over: IpcHandlers = {}): IpcHandlers {
       { id: "a", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 1, includes_memory: false },
       { id: "b", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 2, includes_memory: false }
     ],
-    pane_file_diff: (a) => ({ lines: ["@@ -1,2 +1,2 @@", " fn x() {", `-  old(${String(a.path)})`, "+  new()"], truncated: true, binary: false, folder: false }),
     ...over
   };
 }
@@ -101,7 +129,7 @@ async function mount(props: Partial<NsbWsDrawer> = {}, over: IpcHandlers = {}): 
   Object.assign(el, { pane: PANE, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 + 14 * 60_000, ...props });
   document.body.append(el);
   await el.updateComplete;
-  await vi.waitFor(() => expect(root(el).querySelectorAll("button.file").length).toBe(FILES.length));
+  await vi.waitFor(() => expect(root(el).querySelectorAll("button.file").length).toBeGreaterThan(0));
   await vi.waitFor(() => expect(el.env).not.toBeNull());
   return el;
 }
@@ -191,38 +219,29 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("a_folder_pane_lists_what_changed_since_the_sandbox_started", async () => {
-    stubIpc(
-      handlers({
-        pane_changed_files: () => [
-          { status: "M", path: "sandbox.yml", added: null, removed: null },
-          { status: "A", path: "todo-app/new.rs", added: 2, removed: 0 }
-        ],
-        pane_file_diff: (a) =>
-          a.path === "sandbox.yml"
-            ? { lines: [" a: 2"], truncated: false, binary: false, folder: false }
-            : { lines: ["+fn a() {}", "+fn b() {}"], truncated: false, binary: false, folder: false }
-      })
-    );
+    let files: ChangedFile[] = [
+      { status: "M", path: "sandbox.yml", added: null, removed: null },
+      { status: "A", path: "todo-app/new.rs", added: 2, removed: 0 }
+    ];
+    stubIpc(handlers({ pane_changed_files: () => files, pane_repos: () => [repo(files, { kind: "Files", name: "Files", branch: "" })] }));
     const el = document.createElement("nsb-ws-drawer");
     Object.assign(el, { pane: { ...PANE, branch: null, folder: true }, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 });
     document.body.append(el);
     await el.updateComplete;
     const r = root(el);
     await vi.waitFor(() => expect(r.querySelectorAll("button.file")).toHaveLength(2));
-    expect(ipcCalls).toContain("pane_changed_files");
+    expect(ipcCalls).toContain("pane_repos");
+    // A folder without Git: one list, no row.
+    expect(r.querySelector(".brow")).toBeNull();
     expect(filesSection(el).count).toBe(2);
     expect(filesSection(el).querySelector('nsb-icon-button[slot="actions"]')?.getAttribute("label")).toBe("Refresh changed files");
-    // A changed file previews as it is now (no earlier copy to diff).
-    r.querySelector<HTMLButtonElement>("button.file")?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("a: 2"));
-    r.querySelectorAll<HTMLButtonElement>("button.file")[1]?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("+fn a() {}+fn b() {}"));
     expect(text(r.querySelector(".where"))).toBe("examples ·folder");
     // Diff (the whole clone diff) stays off: there is no clone.
     const diff = [...r.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")].find((b) => b.textContent?.includes("Diff"));
     expect(diff?.disabled).toBe(true);
     // Nothing changed yet.
-    stubIpc(handlers({ pane_changed_files: () => [] }));
+    files = [];
+    stubIpc(handlers({ pane_repos: () => [repo(files, { kind: "Files", name: "Files", branch: "" })] }));
     await el.refreshFiles();
     await el.updateComplete;
     expect(text(r.querySelector(".files .note"))).toBe(FOLDER_NO_CHANGES);
@@ -263,46 +282,79 @@ describe("nsb-ws-drawer", () => {
     expect(r.querySelector<NsbMenu>("nsb-menu")?.items.some((i) => "value" in i && i.value === "snapshots")).toBe(false);
   });
 
-  it("lists_changed_files_with_counts_and_toggles_the_diff_preview", async () => {
+  it("lists_changed_files_with_both_counts_and_opens_a_file_beside_the_panel", async () => {
     const el = await mount();
     const r = root(el);
     const rows = [...r.querySelectorAll<HTMLButtonElement>("button.file")];
-    expect(rows.map((b) => text(b))).toEqual(["M src/supervisor/client.rs +18 −2", "M src/lib.rs +1", "? tests/retry.rs +42", "M logo.png"]);
+    expect(rows.map((b) => text(b))).toEqual(["M src/supervisor/client.rs +18 −2", "M src/lib.rs +1 −0", "? tests/retry.rs +42", "M logo.png"]);
+    expect([...rows[0].querySelectorAll(".delta span")].map((s) => [s.className, s.textContent])).toEqual([
+      ["add", "+18"],
+      ["del", "−2"]
+    ]);
+    // The status letter is named.
+    expect(rows[0].querySelector(".st")?.getAttribute("aria-label")).toBe("Changed");
+    expect(rows[2].querySelector(".st")?.getAttribute("title")).toBe("Added");
     expect(rows[0]?.querySelector(".path")?.getAttribute("title")).toBe("src/supervisor/client.rs");
     expect([filesSection(el).heading, filesSection(el).count]).toEqual(["Changed files", 4]);
+    // The repository's row: name, totals, Create PR with its menu.
+    expect(text(r.querySelector(".brow .nm"))).toBe("examples");
+    expect(text(r.querySelector(".brow .tot"))).toBe("+61 −2");
+    expect(r.querySelector(".brow .bmain")?.getAttribute("title")).toBe("examples: nanosb/3cf31efa → main · 2 commits, 4 uncommitted");
+    // A click asks the Workspace to show the file; no preview opens under it.
+    const opened: unknown[] = [];
+    el.addEventListener("nsb-open-file", (e) => opened.push((e as CustomEvent).detail));
     rows[0]?.click();
-    await vi.waitFor(() => expect(r.querySelectorAll(".diffprev div").length).toBe(5));
-    expect(rows[0]?.getAttribute("aria-expanded")).toBe("true");
-    const lines = [...r.querySelectorAll(".diffprev div")].map((d) => [d.className, d.textContent]);
-    expect(lines).toEqual([
-      ["h", "@@ -1,2 +1,2 @@"],
-      ["", " fn x() {"],
-      ["m", "-  old(src/supervisor/client.rs)"],
-      ["p", "+  new()"],
-      ["more", "Showing the first 4 lines · Diff shows all."]
-    ]);
-    // A second click hides it; opening it again does not read it again.
-    rows[0]?.click();
+    expect(opened).toEqual([{ repo: "", path: "src/supervisor/client.rs", reference: null }]);
     await el.updateComplete;
     expect(r.querySelector(".diffprev")).toBeNull();
-    expect(rows[0]?.getAttribute("aria-expanded")).toBe("false");
-    rows[0]?.click();
+    // The file the view shows is marked.
+    el.openFile = { paneId: PANE.id, repo: "", path: "src/lib.rs", reference: null };
     await el.updateComplete;
-    expect(ipcCalls.filter((c) => c === "pane_file_diff")).toHaveLength(1);
-    // Another file: the first closes.
-    rows[1]?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toContain("old(src/lib.rs)"));
-    expect(r.querySelectorAll(".diffprev")).toHaveLength(1);
+    expect([...r.querySelectorAll("button.file")].map((b) => b.getAttribute("aria-pressed"))).toEqual(["false", "true", "false", "false"]);
   });
 
-  it("shows_why_a_preview_or_the_list_cannot_be_read", async () => {
-    const el = await mount({}, { pane_file_diff: (a) => ({ lines: [], truncated: false, binary: a.path !== "tests/retry.rs", folder: a.path === "tests/retry.rs" }) });
+  it("folds_a_repository_and_remembers_it", async () => {
+    const el = await mount({}, { pane_repos: () => [repo(FILES.slice(0, 3)), repo(FILES.slice(0, 1), { repo: "web", name: "web" })] });
     const r = root(el);
-    r.querySelector<HTMLButtonElement>("button.file")?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Binary file: no preview."));
-    // An untracked folder (`dir/`) says so instead.
-    r.querySelectorAll<HTMLButtonElement>("button.file")[2]?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Folder: no preview."));
+    await vi.waitFor(() => expect(r.querySelectorAll(".group")).toHaveLength(2));
+    const fold = r.querySelectorAll<HTMLElement>(".brow nsb-icon-button.fold")[1];
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    fold.click();
+    await el.updateComplete;
+    expect(r.querySelectorAll("button.file")).toHaveLength(3);
+    expect(localStorage.getItem("panel.repo./Users/me/code/examples:web")).toBe("folded");
+    // A new panel for the same project starts folded the same way.
+    el.remove();
+    const again = await mount({}, { pane_repos: () => [repo(FILES.slice(0, 3)), repo(FILES.slice(0, 1), { repo: "web", name: "web" })] });
+    await vi.waitFor(() => expect(root(again).querySelectorAll(".group")).toHaveLength(2));
+    await vi.waitFor(() => expect(root(again).querySelectorAll("button.file")).toHaveLength(3));
+  });
+
+  it("offers_the_ways_to_share_a_branch_with_their_reasons", async () => {
+    const el = await mount({}, { pane_repos: () => [repo(FILES, { pr: { number: 42, url: "https://github.com/acme/examples/pull/42" } })] });
+    const r = root(el);
+    await vi.waitFor(() => expect(text(r.querySelector(".share nsb-button"))).toBe("Open PR #42"));
+    const menu = r.querySelector<NsbMenu>(".share nsb-menu")!;
+    expect(menu.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Push new changes", "Open branch on GitHub", "Copy branch name"]);
+    // No GitHub remote: Create PR off with the reason, the menu only copies.
+    stubIpc(handlers({ pane_repos: () => [repo(FILES, { github: null, pr_off: "origin is not on GitHub." })] }));
+    await el.refreshFiles();
+    await el.updateComplete;
+    const create = r.querySelector<HTMLElement & { disabled: boolean }>(".share nsb-button")!;
+    expect([text(create), create.disabled, create.getAttribute("title")]).toEqual(["Create PR", true, "origin is not on GitHub."]);
+    expect(r.querySelector<NsbMenu>(".share nsb-menu")!.items.map((i) => ("label" in i ? i.label : "-"))).toEqual(["Copy branch name"]);
+    // Draft opens the dialog as a draft for that repository.
+    stubIpc(handlers());
+    await el.refreshFiles();
+    await el.updateComplete;
+    r.querySelector<NsbMenu>(".share nsb-menu")!.dispatchEvent(new CustomEvent("select", { detail: { value: "draft" } }));
+    await el.updateComplete;
+    expect(el.prFor).toEqual({ repo: "", draft: true });
+  });
+
+  it("says_why_the_list_cannot_be_read", async () => {
+    const el = await mount();
+    const r = root(el);
     // A pane with no project clone keeps the list's empty state.
     stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "NotFound", message: "no project clone for this pane" }) }));
     el.pane = { ...PANE, id: 2, project: null, branch: null };
@@ -376,22 +428,6 @@ describe("nsb-ws-drawer", () => {
     expect(seen).toEqual(["claude-3cf31efa", { action: "kill", id: 1 }]);
   });
 
-  it("a_preview_answer_from_before_a_refresh_is_dropped", async () => {
-    let answer: (v: unknown) => void = () => undefined;
-    const el = await mount({}, { pane_file_diff: () => new Promise((res) => (answer = res)) });
-    const r = root(el);
-    r.querySelector<HTMLButtonElement>("button.file")?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Loading…"));
-    // Refresh while the preview is in flight, then reopen the same file.
-    filesSection(el).querySelector<HTMLElement>('nsb-icon-button[slot="actions"]')?.click();
-    await vi.waitFor(() => expect(r.querySelector(".diffprev")).toBeNull());
-    answer({ lines: ["@@ stale @@"], truncated: false, binary: false, folder: false });
-    await new Promise((res) => setTimeout(res, 0));
-    await el.updateComplete;
-    expect(r.querySelector(".diffprev")).toBeNull();
-    expect((el as unknown as { previews: Map<string, unknown> }).previews.size).toBe(0);
-  });
-
   it("works_before_the_sandbox_row_is_loaded", async () => {
     const el = await mount({ row: null, metrics: { name: "claude-3cf31efa", cpu_pct: 20, cpus: 2, host_mem_bytes: 0, mem_bytes: 1024 ** 3, mem_total_bytes: 0, disk_bytes: 0 } });
     const r = root(el);
@@ -434,24 +470,18 @@ describe("nsb-ws-drawer", () => {
 
   it("reads_the_changed_files_again_in_place_when_the_clone_changes", async () => {
     let files = FILES;
-    let diffs = 0;
-    const el = await mount({}, { pane_changed_files: () => files, pane_file_diff: (a) => ({ lines: [`+v${++diffs} ${String(a.path)}`], truncated: false, binary: false, folder: false }) });
+    const el = await mount({}, { pane_changed_files: () => files });
     const r = root(el);
-    r.querySelector<HTMLButtonElement>("button.file")?.click();
-    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("+v1 src/supervisor/client.rs"));
-    // The agent wrote a new file: the list grows, the open preview stays open and is read again.
+    // The agent wrote a new file: the list grows.
     files = [...FILES, { status: "?", path: "src/new.rs", added: 3, removed: 0 }];
     await el.refreshFiles();
     await el.updateComplete;
     expect(r.querySelectorAll("button.file")).toHaveLength(5);
     expect(filesSection(el).count).toBe(5);
-    expect(text(r.querySelector(".diffprev"))).toBe("+v2 src/supervisor/client.rs");
-    expect(r.querySelector("button.file")?.getAttribute("aria-expanded")).toBe("true");
-    // Its file is gone (reverted): the preview closes.
+    // One is reverted.
     files = FILES.slice(1);
     await el.refreshFiles();
     await el.updateComplete;
-    expect(r.querySelector(".diffprev")).toBeNull();
     expect(r.querySelectorAll("button.file")).toHaveLength(3);
     // A failed read keeps the list as it was.
     files = undefined as unknown as ChangedFile[];
@@ -608,8 +638,11 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("helpers", () => {
-    expect(deltaParts({ status: "D", path: "x", added: 0, removed: 9 })).toEqual({ add: null, del: "−9" });
-    expect(deltaParts({ status: "M", path: "x", added: null, removed: null })).toEqual({ add: null, del: null });
+    expect(counts({ status: "D", added: 0, removed: 9 })).toEqual({ add: null, del: "−9" });
+    expect(counts({ status: "M", added: 3, removed: 0 })).toEqual({ add: "+3", del: "−0" });
+    expect(counts({ status: "M", added: null, removed: null })).toEqual({ add: null, del: null });
+    expect(counts({ status: "A", added: 4, removed: 0 })).toEqual({ add: "+4", del: null });
+    expect(["A", "?", "M", "D", "R"].map(statusName)).toEqual(["Added", "Added", "Changed", "Deleted", "Renamed"]);
     expect(panelTone(PANE, null)).toBe("ok");
     expect(panelTone({ ...PANE, status: { kind: "Loading", step: "x" } }, null)).toBe("warn");
     expect(panelTone(PANE, { ...ROW, state: "error" })).toBe("error");

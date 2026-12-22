@@ -1,4 +1,5 @@
 use super::*;
+use crate::error::ApiErrorCode;
 
 fn write(dir: &Path, rel: &str, text: &str) {
     let p = dir.join(rel);
@@ -129,24 +130,33 @@ fn the_list_and_previews_say_what_changed_since_the_start() {
             ("A", "src/new.rs", Some(2), Some(0))
         ]
     );
-    let new = file_diff(&base, "src/new.rs", &[]).unwrap();
-    assert_eq!(new.lines, vec!["+fn a() {}", "+fn b() {}"]);
+    let lines = |v: &crate::file_view::FileView| match &v.content {
+        crate::file_view::FileContent::Text { lines, .. } => lines
+            .iter()
+            .map(|l| format!("{}{}", l.kind, l.text))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let new = file_view(&base, "src/new.rs", &[]).unwrap();
+    assert_eq!(lines(&new), ["+fn a() {}", "+fn b() {}"]);
     assert_eq!(new.note, None);
-    // A changed file: as it is now, with no note.
-    let edit = file_diff(&base, "edit.txt", &[]).unwrap();
-    assert_eq!(edit.lines, vec![" v2"]);
-    assert_eq!(edit.note, None);
+    // A changed file: as it is now, saying no earlier copy was kept.
+    let edit = file_view(&base, "edit.txt", &[]).unwrap();
+    assert_eq!(lines(&edit), [" v2"]);
+    assert_eq!(edit.note.as_deref(), Some(NO_EARLIER_COPY));
     assert_eq!(
-        file_diff(&base, "drop.txt", &[]).unwrap().note.as_deref(),
-        Some(DELETED_NOTE)
+        file_view(&base, "drop.txt", &[]).unwrap().content,
+        crate::file_view::FileContent::Nothing {
+            why: DELETED_NOTE.into()
+        }
     );
     // Only a listed path is read.
     assert_eq!(
-        file_diff(&base, "keep.txt", &[]).unwrap_err().code,
+        file_view(&base, "keep.txt", &[]).unwrap_err().code,
         ApiErrorCode::NotFound
     );
     assert_eq!(
-        file_diff(&base, "../etc/passwd", &[]).unwrap_err().code,
+        file_view(&base, "../etc/passwd", &[]).unwrap_err().code,
         ApiErrorCode::NotFound
     );
 }

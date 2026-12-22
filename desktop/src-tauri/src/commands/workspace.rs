@@ -1750,32 +1750,8 @@ pub struct ChangedFile {
     pub removed: Option<u32>,
 }
 
-/// The first lines of one changed file's diff (the panel's inline preview).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct FileDiff {
-    /// Hunk lines from the first `@@` on (an untracked file: its lines as
-    /// `+` lines), at most [`PREVIEW_LINES`].
-    pub lines: Vec<String>,
-    /// More lines follow.
-    pub truncated: bool,
-    /// A binary file (or one too large to read): no lines.
-    pub binary: bool,
-    /// An untracked folder (`git status` lists `dir/`): no lines.
-    pub folder: bool,
-    /// A line shown instead of a diff (a Folder pane's changed or deleted
-    /// file: no earlier version to compare, `folder_changes`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub note: Option<String>,
-}
-
-/// How many diff lines the panel's preview shows.
-pub const PREVIEW_LINES: usize = 40;
-/// Largest untracked file the panel counts or previews.
+/// Largest untracked file the panel counts.
 const UNTRACKED_MAX_BYTES: u64 = 1 << 20;
-/// Most `git diff` output the preview reads before it stops git.
-const DIFF_READ_MAX_BYTES: u64 = 256 * 1024;
 
 /// Parse `git status --porcelain -z` (v1) output: `XY path\0` records with
 /// raw (unquoted) paths; a rename or copy is followed by its source path's
@@ -1837,61 +1813,6 @@ pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The first [`PREVIEW_LINES`] of `lines`.
-pub(crate) fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
-    let mut lines: Vec<String> = lines.take(PREVIEW_LINES + 1).collect();
-    let truncated = lines.len() > PREVIEW_LINES;
-    lines.truncate(PREVIEW_LINES);
-    FileDiff {
-        lines,
-        truncated,
-        binary: false,
-        folder: false,
-        note: None,
-    }
-}
-
-/// The preview of a `git diff` stream: header lines are skipped up to the
-/// first `@@` (a `Binary files` line marks a binary), then at most
-/// [`PREVIEW_LINES`] are kept. Stops reading as soon as one more line shows
-/// there are more. Returns the preview and whether the stream ended.
-fn preview_from_diff<R: std::io::BufRead>(
-    mut r: R,
-    max: usize,
-) -> std::io::Result<(FileDiff, bool)> {
-    let mut diff = FileDiff {
-        lines: Vec::new(),
-        truncated: false,
-        binary: false,
-        folder: false,
-        note: None,
-    };
-    let mut in_body = false;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        if r.read_until(b'\n', &mut buf)? == 0 {
-            return Ok((diff, true));
-        }
-        let line = String::from_utf8_lossy(&buf);
-        let line = line.trim_end_matches('\n');
-        if !in_body {
-            if line.starts_with("Binary files ") {
-                diff.binary = true;
-            }
-            in_body = line.starts_with("@@");
-            if !in_body {
-                continue;
-            }
-        }
-        if diff.lines.len() == max {
-            diff.truncated = true;
-            return Ok((diff, false));
-        }
-        diff.lines.push(line.to_string());
-    }
 }
 
 /// One `/env` entry with its value masked.
@@ -2100,60 +2021,6 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
         }
     }
     Ok(files)
-}
-
-/// The panel's inline preview of one changed file: its diff against `HEAD`
-/// from the first hunk on (an untracked file: its lines as `+` lines), at
-/// most [`PREVIEW_LINES`]. Only a path `git status` lists is read.
-pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiError> {
-    if let Some(base) = folder_baseline(ws, id)? {
-        return crate::folder_changes::file_diff(&base, path, &[]);
-    }
-    let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    let git = open_clone(&clone.as_path().into())?;
-    let files = status_in(&git)?;
-    let file = files.iter().find(|f| f.path == path).ok_or_else(|| {
-        ApiError::new(
-            ApiErrorCode::NotFound,
-            format!("{path} has no uncommitted changes"),
-        )
-    })?;
-    if file.status == "?" {
-        let none = |binary: bool, folder: bool| FileDiff {
-            lines: Vec::new(),
-            truncated: false,
-            binary,
-            folder,
-            note: None,
-        };
-        if path.ends_with('/') {
-            return Ok(none(false, true));
-        }
-        return Ok(match read_untracked(&clone, path) {
-            Some(text) => preview(text.lines().map(|l| format!("+{l}"))),
-            None => none(true, false),
-        });
-    }
-    let mut cmd = diff_head(&git);
-    cmd.args(["HEAD", "--"]).arg(path);
-    stream_diff(cmd, PREVIEW_LINES)
-}
-
-/// Run a `git diff` command and keep its hunks from the first `@@` on, at
-/// most `max` lines. git is stopped after [`DIFF_READ_MAX_BYTES`].
-pub(crate) fn stream_diff(mut cmd: HostGit, max: usize) -> Result<FileDiff, ApiError> {
-    let done = cmd
-        .first(DIFF_READ_MAX_BYTES)
-        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    if !done.cut && !done.status.success() {
-        return Err(ApiError::internal("git diff failed"));
-    }
-    let (mut diff, _) = preview_from_diff(&mut &*done.stdout, max)
-        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    if done.cut && !diff.lines.is_empty() {
-        diff.truncated = true;
-    }
-    Ok(diff)
 }
 
 /// `/diff [--stat]`, like the TUI: the source repo's `refs/nanosb/<id>`
@@ -2771,11 +2638,6 @@ pub async fn pane_changed_files(
 }
 
 #[tauri::command]
-pub async fn pane_file_diff(app: AppHandle, id: u32, path: String) -> Result<FileDiff, ApiError> {
-    blocking(move || file_diff(&app.state::<Workspace>(), id, &path)).await
-}
-
-#[tauri::command]
 pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
     blocking(move || diff(&app.state::<Workspace>(), id, false)).await
 }
@@ -3108,45 +2970,13 @@ mod tests {
     }
 
     #[test]
-    fn diff_preview_stops_after_the_limit() {
-        let mut text = String::from("diff --git a/x b/x\nindex 1..2\n--- a/x\n+++ b/x\n");
-        for i in 0..1000 {
-            text.push_str(&format!("+line {i}\n"));
-        }
-        // The hunk header starts the body.
-        let text = text.replacen("+line 0\n", "@@ -0,0 +1,1000 @@\n+line 0\n", 1);
-        let mut r = std::io::Cursor::new(text.into_bytes());
-        let (d, ended) = preview_from_diff(&mut r, PREVIEW_LINES).unwrap();
-        assert_eq!(
-            (d.lines.len(), d.truncated, ended),
-            (PREVIEW_LINES, true, false)
-        );
-        assert_eq!(d.lines[0], "@@ -0,0 +1,1000 @@");
-        assert!(
-            (r.position() as usize) < 2000,
-            "stopped early: {}",
-            r.position()
-        );
-        let (d, ended) = preview_from_diff(
-            std::io::Cursor::new(b"diff --git a/p b/p\nBinary files a/p and b/p differ\n".to_vec()),
-            PREVIEW_LINES,
-        )
-        .unwrap();
-        assert!(d.binary && d.lines.is_empty() && ended);
-    }
-
-    #[test]
-    fn untracked_preview_is_capped_and_never_follows_symlinks() {
+    fn untracked_text_is_capped_and_never_follows_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
         std::fs::write(dir.path().join("long.txt"), long).unwrap();
         std::fs::write(dir.path().join("bin"), b"a\0b").unwrap();
         let text = read_untracked(dir.path(), "long.txt").unwrap();
-        let p = preview(text.lines().map(|l| format!("+{l}")));
-        assert_eq!(
-            (p.lines.len(), p.truncated, p.lines[0].as_str()),
-            (PREVIEW_LINES, true, "+line 0")
-        );
+        assert_eq!(text.lines().count(), 100);
         assert_eq!(read_untracked(dir.path(), "bin"), None, "binary");
         assert_eq!(
             read_untracked(dir.path(), "../long.txt"),
@@ -3165,7 +2995,7 @@ mod tests {
     /// or a file symlink is never followed out of the clone.
     #[cfg(windows)]
     #[test]
-    fn untracked_preview_never_follows_links_on_windows() {
+    fn untracked_text_never_follows_links_on_windows() {
         use crate::test_links::{file_link, junction};
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "s3cret").unwrap();
@@ -3274,27 +3104,7 @@ mod tests {
                 },
             ]
         );
-        // The inline preview: the hunk from `@@` on; an untracked file as `+` lines.
-        let d = file_diff(&ws, id, "README").unwrap();
-        assert!(d.lines[0].starts_with("@@"), "{d:?}");
-        assert_eq!(
-            &d.lines[1..],
-            [
-                "-hi",
-                "\\ No newline at end of file",
-                "+changed",
-                "\\ No newline at end of file"
-            ]
-        );
-        assert!(!d.truncated && !d.binary);
-        let d = file_diff(&ws, id, "new.txt").unwrap();
-        assert_eq!(d.lines, ["+x"]);
-        // An untracked folder has no preview; a quoted (non-ASCII) path gets
-        // its counts and preview from the raw `-z` paths.
-        std::fs::create_dir(clone.join("newdir")).unwrap();
-        std::fs::write(clone.join("newdir/a"), "a").unwrap();
-        let d = file_diff(&ws, id, "newdir/").unwrap();
-        assert!(d.folder && !d.binary && d.lines.is_empty(), "{d:?}");
+        // A quoted (non-ASCII) path gets its counts from the raw `-z` paths.
         // (`"` can't be in a Windows file name; `é` alone is quoted too.)
         let quoted = if cfg!(windows) {
             "é q.txt"
@@ -3305,14 +3115,7 @@ mod tests {
         let files = changed_files(&ws, id).unwrap();
         let f = files.iter().find(|f| f.path == quoted).unwrap();
         assert_eq!((f.added, f.removed), (Some(2), Some(0)));
-        assert_eq!(file_diff(&ws, id, quoted).unwrap().lines, ["+one", "+two"]);
-        std::fs::remove_dir_all(clone.join("newdir")).unwrap();
         std::fs::remove_file(clone.join(quoted)).unwrap();
-        // Only a listed path is read: nothing outside the clone, nothing unchanged.
-        assert_eq!(
-            file_diff(&ws, id, "../../etc/passwd").unwrap_err().code,
-            ApiErrorCode::NotFound
-        );
         git(&clone, &["add", "-A"]);
         git(&clone, &["commit", "-q", "-m", "work"]);
         let d = diff(&ws, id, false).unwrap();

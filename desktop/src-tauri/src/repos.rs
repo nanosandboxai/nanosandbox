@@ -17,7 +17,7 @@ use serde::Serialize;
 use ts_rs::TS;
 
 use crate::branch_changes::{self as bc, BranchSummary};
-use crate::commands::workspace::{ChangedFile, FileDiff, PaneProject, Workspace};
+use crate::commands::workspace::{ChangedFile, PaneProject, Workspace};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::file_view::{self, FileContent, FileView};
 use crate::folder_changes as fc;
@@ -29,8 +29,6 @@ use crate::review::{self, Review};
 /// The group of the files beside the repositories (no repository's folder has
 /// this name: one that starts with a dot is not looked at).
 pub const OTHER_FILES: &str = ".";
-/// What the file view says over a changed file of a folder without Git.
-pub const NO_EARLIER_COPY: &str = "No earlier copy to compare with.";
 const OTHER_NAME: &str = "Other files";
 
 /// What a group of changed files is.
@@ -79,6 +77,8 @@ pub struct RepoChanges {
     pub pr: Option<OpenPr>,
     /// Why a pull request can't be made, whatever the changes are.
     pub pr_off: Option<String>,
+    /// `owner/repo` on GitHub, where it is pushed to.
+    pub github: Option<String>,
 }
 
 /// A repository of a pane, and what the branch work needs of it.
@@ -487,15 +487,6 @@ impl BranchTarget {
         Ok(FileView::of(file, content))
     }
 
-    pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
-        let base = match &self.of {
-            Of::Clone { base, .. } => base.clone(),
-            Of::Folder(f) => f.checked_out()?.base,
-        };
-        let files = bc::branch_files(&self.place, &base)?;
-        bc::file_diff(bc::DiffOf::Clone(&self.place), &base, &files, path)
-    }
-
     /// The commit a push would take.
     pub fn head(&self) -> Result<String, ApiError> {
         let git = crate::commands::workspace::open_clone(&self.place)?;
@@ -512,7 +503,12 @@ impl BranchTarget {
             _ => RepoKind::Repository,
         };
         let mut out = RepoChanges::empty(kind, &self.repo, &self.name);
-        out.pr_off = pr::problem(self.address().as_deref());
+        let address = self.address();
+        out.pr_off = pr::problem(address.as_deref());
+        out.github = address
+            .as_deref()
+            .and_then(pr::github_slug)
+            .map(|(owner, repo)| format!("{owner}/{repo}"));
         // (The commit first: of one made meanwhile the files are shown, and Push
         // asks to look again.)
         match self.head().and_then(|head| Ok((head, self.read()?))) {
@@ -532,44 +528,15 @@ impl BranchTarget {
 }
 
 impl FilesTarget {
-    pub fn file_diff(&self, path: &str) -> Result<FileDiff, ApiError> {
-        fc::file_diff(&self.baseline(), path, &self.skip)
-    }
-
     fn baseline(&self) -> fc::Baseline {
         let skip = if self.whole { &[] } else { &self.skip[..] };
         let run = run_of(&self.sandbox);
         fc::baseline(&self.desktop, &self.sandbox, &self.folder, &run, skip)
     }
 
-    /// `path` of the list as the file view shows it: no earlier copy of a
-    /// changed file is kept.
+    /// `path` of the list as the file view shows it.
     pub fn file_view(&self, path: &str) -> Result<FileView, ApiError> {
-        let files = fc::changed_files(&self.baseline(), &self.skip);
-        let file = file_view::listed(&files, path)?;
-        let read = || file_view::read_file(&self.folder, path, file_view::MAX_BYTES);
-        let mut view = match file.status.as_str() {
-            "D" => FileView::of(
-                file,
-                FileContent::Nothing {
-                    why: fc::DELETED_NOTE.to_string(),
-                },
-            ),
-            "A" => {
-                let (size, bytes) = read()?;
-                FileView::of(file, file_view::bytes_as('+', size, bytes))
-            }
-            _ => {
-                let (size, bytes) = read()?;
-                let mut view = FileView::of(file, file_view::bytes_as(' ', size, bytes));
-                view.note = Some(NO_EARLIER_COPY.to_string());
-                view
-            }
-        };
-        if file.status == "A" {
-            view.note = None;
-        }
-        Ok(view)
+        fc::file_view(&self.baseline(), path, &self.skip)
     }
 
     fn changes(&self) -> RepoChanges {
@@ -600,6 +567,7 @@ impl RepoChanges {
             error: None,
             pr: None,
             pr_off: None,
+            github: None,
         }
     }
 

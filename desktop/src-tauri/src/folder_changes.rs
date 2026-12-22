@@ -20,8 +20,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::workspace::{ChangedFile, FileDiff};
-use crate::error::{ApiError, ApiErrorCode};
+use crate::commands::workspace::ChangedFile;
+use crate::error::ApiError;
+use crate::file_view::{self, FileContent, FileView};
 
 /// Where the baselines live, under the app's data folder.
 pub const BASELINE_DIR: &str = "folder-baseline";
@@ -232,44 +233,33 @@ pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
         .collect()
 }
 
-/// The preview of one changed file of a Folder pane (only a listed path is read).
-pub fn file_diff(base: &Baseline, path: &str, skip: &[String]) -> Result<FileDiff, ApiError> {
-    let status = differences(base, skip)
-        .into_iter()
-        .find(|(_, p)| p == path)
-        .map(|(s, _)| s)
-        .ok_or_else(|| {
-            ApiError::new(
-                ApiErrorCode::NotFound,
-                format!("{path} has not changed since the sandbox started"),
-            )
-        })?;
-    let note = |text: &str| FileDiff {
-        lines: Vec::new(),
-        truncated: false,
-        binary: false,
-        folder: false,
-        note: Some(text.to_string()),
-    };
-    // A new file as `+` lines; a changed one as it is now (context lines:
-    // there is no earlier copy to diff against).
-    let lines = |prefix: char| match crate::commands::workspace::read_untracked(&base.folder, path)
-    {
-        Some(text) => {
-            crate::commands::workspace::preview(text.lines().map(|l| format!("{prefix}{l}")))
+/// What the file view says over a changed file: no earlier copy was kept.
+pub const NO_EARLIER_COPY: &str = "No earlier copy to compare with.";
+
+/// One changed file of a folder for the file view (only a listed path is
+/// read, by handle): a new file all added, a changed one as it is now with
+/// [`NO_EARLIER_COPY`], a deleted one [`DELETED_NOTE`].
+pub fn file_view(base: &Baseline, path: &str, skip: &[String]) -> Result<FileView, ApiError> {
+    let files = changed_files(base, skip);
+    let file = file_view::listed(&files, path)?;
+    let read = || file_view::read_file(&base.folder, path, file_view::MAX_BYTES);
+    Ok(match file.status.as_str() {
+        "D" => FileView::of(
+            file,
+            FileContent::Nothing {
+                why: DELETED_NOTE.to_string(),
+            },
+        ),
+        "A" => {
+            let (size, bytes) = read()?;
+            FileView::of(file, file_view::bytes_as('+', size, bytes))
         }
-        None => FileDiff {
-            lines: Vec::new(),
-            truncated: false,
-            binary: true,
-            folder: false,
-            note: None,
-        },
-    };
-    Ok(match status {
-        "A" => lines('+'),
-        "D" => note(DELETED_NOTE),
-        _ => lines(' '),
+        _ => {
+            let (size, bytes) = read()?;
+            let mut view = FileView::of(file, file_view::bytes_as(' ', size, bytes));
+            view.note = Some(NO_EARLIER_COPY.to_string());
+            view
+        }
     })
 }
 

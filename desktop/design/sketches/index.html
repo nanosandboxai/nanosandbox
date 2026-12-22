@@ -2051,7 +2051,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 
 
 <!-- 3i SANDBOX PANEL · CHANGES -->
-<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click shows its diff against the base inline (first 400 lines), a second closes it (3q); on hover, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
+<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click opens the file beside the panel (3q) and marks its row, a second click closes it; added lines green and removed red in every row; on hover, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -2077,16 +2077,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="body" style="padding-top:6px">
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
             <div>
-              <div class="fr on"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="diffprev"><span class="h">@@ -41,6 +41,22 @@ impl SupervisorClient {</span>
-     pub fn connect(&amp;self) -&gt; Result&lt;Stream&gt; {
-<span class="mi">-        UnixStream::connect(&amp;self.sock)</span>
-<span class="pl">+        retry(3, || UnixStream::connect(&amp;self.sock))</span>
-     }</div>
-              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r">+4 −1</span></div>
-              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r">−2</span></div>
-              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −0</span></div>
+              <div class="fr on"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
             </div>
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
             <div class="earlier" style="display:block">
@@ -2130,11 +2125,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="body" style="padding-top:6px">
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
             <div>
-              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r">+4 −1</span></div>
-              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r">−2</span></div>
-              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −0</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
             </div>
             <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
             <div class="earlier"></div>
@@ -2194,11 +2189,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="body" style="padding-top:6px">
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
             <div>
-              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r">+4 −1</span></div>
-              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r">−2</span></div>
-              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −0</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
             </div>
             <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
             <div class="earlier"></div>

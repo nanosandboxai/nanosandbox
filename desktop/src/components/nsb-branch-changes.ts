@@ -3,22 +3,21 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { onPaneFiles, toApiError } from "../ipc/client";
-import { paneBranchChanges, paneBranchFileDiff, paneBranchOpen, paneEarlierFiles } from "../ipc/branch";
+import { paneBranchChanges, paneBranchOpen, paneEarlierFiles } from "../ipc/branch";
 import type { BranchChanges } from "../ipc/bindings/BranchChanges";
 import type { BranchSummary } from "../ipc/bindings/BranchSummary";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { EarlierWork } from "../ipc/bindings/EarlierWork";
-import type { FileDiff } from "../ipc/bindings/FileDiff";
+import type { FileTarget } from "./nsb-file-view";
+import type { OpenFileDetail } from "./nsb-ws-drawer";
 import { barIcon, kitIcon } from "./icons";
 import { wsDrawerStyles } from "./ws-drawer.styles";
-import { deltaParts } from "../drawer";
+import { counts, statusName } from "../changed-files";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/disclosure";
 import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/menu";
-
-type Preview = { kind: "loading" } | { kind: "diff"; diff: FileDiff } | { kind: "error"; text: string };
 
 /** `+N −M` of a summary or an earlier branch (nothing for no lines). */
 export function totalsText(added: number, removed: number): { add: string | null; del: string | null } {
@@ -53,28 +52,29 @@ export function ago(ms: number, now: number): string {
  * pane's branch against the commit it started from (`pane_branch_changes`:
  * commits and uncommitted work together, new files counted). Head: back
  * (`nsb-back`, also Esc), Changes, Refresh, Create PR (`nsb-create-pr`).
- * Files: a click shows the file's diff against the start inline (first 400
- * lines), a second hides it; Open in editor and More (Copy path, Show in
- * Finder). Earlier work: the project's branches kept from killed sandboxes
+ * Files: a click shows the file beside the panel (`nsb-open-file`, sketch
+ * 3q), a second closes it; Open in editor and More (Copy path, Show in
+ * Finder). `repo`: which repository of the project. Earlier work: the project's branches kept from killed sandboxes
  * (`refs/nanosb/*`); a click lists that branch's files the same way
  * (read-only), with a way back. Follows the clone live (`app://pane-files`).
  */
 export class NsbBranchChanges extends LitElement {
   static properties = {
     paneId: { type: Number },
+    repo: {},
+    openFile: { attribute: false },
     data: { state: true },
     error: { state: true },
-    expanded: { state: true },
-    previews: { state: true },
     viewing: { state: true },
     earlierFiles: { state: true }
   };
 
   paneId = -1;
+  repo = "";
+  /** The file the file view shows: its row is marked. */
+  openFile: FileTarget | null = null;
   data: BranchChanges | null = null;
   error: string | null = null;
-  expanded: string | null = null;
-  previews: Map<string, Preview> = new Map();
   /** The earlier branch whose files show, or null for the pane's own. */
   viewing: EarlierWork | null = null;
   earlierFiles: ChangedFile[] | null = null;
@@ -208,7 +208,7 @@ export class NsbBranchChanges extends LitElement {
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
-    if (changed.has("paneId")) {
+    if (changed.has("paneId") || changed.has("repo")) {
       this.viewing = null;
       this.earlierFiles = null;
       void this.load(false);
@@ -230,29 +230,19 @@ export class NsbBranchChanges extends LitElement {
     }
   }
 
-  /** Read the branch's changes; `keep` keeps the list and an open diff (a live refresh). */
+  /** Read the branch's changes; `keep` keeps the list (a live refresh). */
   async load(keep: boolean): Promise<void> {
     const gen = ++this.gen;
     const id = this.paneId;
     if (!keep) {
       this.data = null;
       this.error = null;
-      this.expanded = null;
-      this.previews = new Map();
     }
     try {
-      const data = await paneBranchChanges(id);
+      const data = await paneBranchChanges(id, this.repo);
       if (gen !== this.gen) return;
       this.data = data;
       this.error = null;
-      const open = this.expanded;
-      if (open === null || this.viewing !== null) return;
-      if (!data.files.some((f) => f.path === open)) {
-        this.expanded = null;
-        return;
-      }
-      const diff = await paneBranchFileDiff(id, open, null);
-      if (gen === this.gen && this.expanded === open) this.setPreview(open, { kind: "diff", diff });
     } catch (err) {
       if (gen !== this.gen) return;
       // (Conflict: the app won't read the clone for now, and says why.)
@@ -265,42 +255,23 @@ export class NsbBranchChanges extends LitElement {
     if (this.viewing) {
       this.viewing = null;
       this.earlierFiles = null;
-      this.expanded = null;
-      this.previews = new Map();
       return;
     }
     this.dispatchEvent(new CustomEvent("nsb-back", { bubbles: true, composed: true }));
   }
 
-  private setPreview(path: string, p: Preview): void {
-    this.previews = new Map(this.previews).set(path, p);
-  }
-
-  private async toggle(path: string): Promise<void> {
-    if (this.expanded === path) {
-      this.expanded = null;
-      return;
-    }
-    this.expanded = path;
-    const gen = this.gen;
-    const reference = this.viewing?.reference ?? null;
-    this.setPreview(path, { kind: "loading" });
-    try {
-      const diff = await paneBranchFileDiff(this.paneId, path, reference);
-      if (gen === this.gen) this.setPreview(path, { kind: "diff", diff });
-    } catch (err) {
-      if (gen === this.gen) this.setPreview(path, { kind: "error", text: errorText(err) });
-    }
+  /** Show `path` beside the panel (a second click closes it). */
+  private show(path: string): void {
+    const detail: OpenFileDetail = { repo: this.repo, path, reference: this.viewing?.reference ?? null };
+    this.dispatchEvent(new CustomEvent<OpenFileDetail>("nsb-open-file", { detail, bubbles: true, composed: true }));
   }
 
   private async openEarlier(e: EarlierWork): Promise<void> {
     this.viewing = e;
     this.earlierFiles = null;
-    this.expanded = null;
-    this.previews = new Map();
     const gen = ++this.gen;
     try {
-      const files = await paneEarlierFiles(this.paneId, e.reference);
+      const files = await paneEarlierFiles(this.paneId, e.reference, this.repo);
       if (gen === this.gen) this.earlierFiles = files;
     } catch (err) {
       if (gen === this.gen) {
@@ -312,7 +283,7 @@ export class NsbBranchChanges extends LitElement {
 
   private async open(path: string, reveal: boolean): Promise<void> {
     try {
-      await paneBranchOpen(this.paneId, path, reveal);
+      await paneBranchOpen(this.paneId, path, reveal, this.repo);
     } catch (err) {
       notifyError(reveal ? `Could not show ${path}` : `Could not open ${path}`, err, { source: "workspace-drawer" });
     }
@@ -328,28 +299,17 @@ export class NsbBranchChanges extends LitElement {
     }
   }
 
-  private renderPreview(path: string) {
-    const p = this.previews.get(path);
-    if (!p || p.kind === "loading") return html`<div class="diffprev" role="status"><div class="h">Loading…</div></div>`;
-    if (p.kind === "error") return html`<div class="diffprev"><div class="m">${p.text}</div></div>`;
-    const d = p.diff;
-    if (d.binary) return html`<div class="diffprev"><div class="h">Binary file: no preview.</div></div>`;
-    if (d.lines.length === 0) return html`<div class="diffprev"><div class="h">No line changes.</div></div>`;
-    return html`<div class="diffprev" aria-label="Diff of ${path}">
-      ${d.lines.map((l) => html`<div class=${l.startsWith("+") ? "p" : l.startsWith("-") ? "m" : l.startsWith("@@") || l.startsWith("\\") ? "h" : ""}>${l}</div>`)}
-      ${d.truncated ? html`<div class="more">Showing the first ${d.lines.length} lines.</div>` : nothing}
-    </div>`;
-  }
-
   private renderFile(f: ChangedFile, own: boolean) {
-    const open = this.expanded === f.path;
-    const { add, del } = deltaParts(f);
+    const reference = this.viewing?.reference ?? null;
+    const o = this.openFile;
+    const open = o !== null && o.repo === this.repo && o.path === f.path && o.reference === reference;
+    const { add, del } = counts(f);
     const menu = [{ value: "copy", label: "Copy path" }, ...(own && f.status !== "D" ? [{ value: "reveal", label: "Show in Finder" }] : [])];
     return html`<div class="row ${open ? "on" : ""}">
-        <button class="file" aria-expanded=${open ? "true" : "false"} @click=${() => void this.toggle(f.path)}>
-          <span class="st ${f.status}">${f.status}</span>
+        <button class="file ${open ? "on" : ""}" aria-pressed=${open ? "true" : "false"} data-path=${f.path} @click=${() => this.show(f.path)}>
+          <span class="st ${f.status}" title=${statusName(f.status)} aria-label=${statusName(f.status)}>${f.status}</span>
           <span class="path" title=${f.path}>${f.path}</span>
-          ${add || del ? html`<span class="delta">${[add, del].filter((x) => x !== null).join(" ")}</span>` : nothing}
+          ${add || del ? html`<span class="delta">${add ? html`<span class="add">${add}</span>` : nothing}${add && del ? " " : ""}${del ? html`<span class="del">${del}</span>` : nothing}</span>` : nothing}
         </button>
         <span class="ra">
           ${own && f.status !== "D"
@@ -359,8 +319,7 @@ export class NsbBranchChanges extends LitElement {
             <nsb-icon-button slot="trigger" size="sm" label="More" title="More: Copy path, Show in Finder">${barIcon("more")}</nsb-icon-button>
           </nsb-menu>
         </span>
-      </div>
-      ${open ? this.renderPreview(f.path) : nothing}`;
+      </div>`;
   }
 
   private renderFiles(files: ChangedFile[], own: boolean, truncated: boolean) {

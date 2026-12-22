@@ -19,7 +19,7 @@ use nanosb_host::gitcmd::{At, CloneGit, Place, UserRepo, NO_SUBMODULES};
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::commands::workspace::{parse_numstat_z, read_untracked, ChangedFile, FileDiff};
+use crate::commands::workspace::{parse_numstat_z, read_untracked, ChangedFile};
 use crate::error::{ApiError, ApiErrorCode};
 
 /// Past this many files, or [`LARGE_LINES`] changed lines, the screen says
@@ -351,77 +351,6 @@ fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
             format!("no earlier work {reference}"),
         ))
     }
-}
-
-/// What [`file_diff`] looks at.
-#[derive(Clone, Copy)]
-pub enum DiffOf<'a> {
-    /// The clone, untracked files included.
-    Clone(&'a Place),
-    /// Earlier work in the project's repository.
-    Earlier(&'a UserRepo),
-}
-
-/// One file's diff on the Changes screen (at most [`DIFF_LINES`]): in the
-/// clone against `base` (an untracked file as `+` lines), or, for an
-/// earlier branch, between its fork point and the ref. Only a listed path
-/// is read.
-pub fn file_diff(
-    of: DiffOf<'_>,
-    range: &str,
-    listed: &[ChangedFile],
-    path: &str,
-) -> Result<FileDiff, ApiError> {
-    if !listed.iter().any(|f| f.path == path) {
-        return Err(ApiError::new(
-            ApiErrorCode::NotFound,
-            format!("{path} is not among the changes"),
-        ));
-    }
-    let git = match of {
-        DiffOf::Clone(clone) => Some(crate::commands::workspace::open_clone(clone)?),
-        DiffOf::Earlier(_) => None,
-    };
-    let at = match (&git, of) {
-        (Some(git), _) => At::Clone(git),
-        (None, DiffOf::Earlier(source)) => At::Own(source),
-        (None, DiffOf::Clone(_)) => return Err(ApiError::internal("no clone")),
-    };
-    if let DiffOf::Clone(root) = of {
-        let tracked = git_out(at, &["ls-files", "--error-unmatch", "--", path]).is_some();
-        if !tracked {
-            return Ok(match read_untracked(&root.tree, path) {
-                Some(text) => {
-                    let mut lines: Vec<String> = text
-                        .lines()
-                        .take(DIFF_LINES + 1)
-                        .map(|l| format!("+{l}"))
-                        .collect();
-                    let truncated = lines.len() > DIFF_LINES;
-                    lines.truncate(DIFF_LINES);
-                    FileDiff {
-                        lines,
-                        truncated,
-                        binary: false,
-                        folder: false,
-                        note: None,
-                    }
-                }
-                None => FileDiff {
-                    lines: Vec::new(),
-                    truncated: false,
-                    binary: true,
-                    folder: false,
-                    note: None,
-                },
-            });
-        }
-    }
-    let mut cmd = at.git();
-    cmd.env("GIT_LITERAL_PATHSPECS", "1")
-        .args(DIFF)
-        .args([range, "--", path]);
-    crate::commands::workspace::stream_diff(cmd, DIFF_LINES)
 }
 
 /// The full path of `path` in the clone, refusing one that leaves it.

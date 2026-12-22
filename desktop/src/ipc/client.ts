@@ -26,7 +26,6 @@ import type { PtyHandle } from "./bindings/PtyHandle";
 import type { SessionList } from "./bindings/SessionList";
 import type { AttachPane } from "./bindings/AttachPane";
 import type { ChangedFile } from "./bindings/ChangedFile";
-import type { FileDiff } from "./bindings/FileDiff";
 import type { CommandOutcome } from "./bindings/CommandOutcome";
 import type { ConfirmAction } from "./bindings/ConfirmAction";
 import type { EnvVar } from "./bindings/EnvVar";
@@ -438,11 +437,6 @@ export function commandConfirm(action: ConfirmAction): Promise<CommandOutcome> {
 /** `now`: the user asks (Refresh), also while a clone that took too long is left alone. */
 export function paneChangedFiles(id: number, now = false): Promise<ChangedFile[]> {
   return call<ChangedFile[]>("pane_changed_files", { id, now });
-}
-
-/** The first lines of one changed file's diff (the panel's inline preview). */
-export function paneFileDiff(id: number, path: string): Promise<FileDiff> {
-  return call<FileDiff>("pane_file_diff", { id, path });
 }
 
 export function paneDiff(id: number): Promise<string> {

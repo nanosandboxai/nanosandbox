@@ -23,6 +23,15 @@ export const workspaceStyles = css`
     border-left: 0;
     min-width: 0;
   }
+  .ws {
+    position: relative;
+  }
+  .ws > nsb-file-view {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 5;
+  }
   .ws.nodrawer {
     grid-template-columns: 1fr;
   }

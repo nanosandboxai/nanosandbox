@@ -48,4 +48,8 @@ pr: OpenPr | null,
 /**
  * Why a pull request can't be made, whatever the changes are.
  */
-pr_off: string | null, };
+pr_off: string | null, 
+/**
+ * `owner/repo` on GitHub, where it is pushed to.
+ */
+github: string | null, };

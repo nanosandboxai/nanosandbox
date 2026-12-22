@@ -19,7 +19,9 @@ import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { ChangedFile } from "../../src/ipc/bindings/ChangedFile";
 import type { CommandOutcome } from "../../src/ipc/bindings/CommandOutcome";
-import type { FileDiff } from "../../src/ipc/bindings/FileDiff";
+import type { FileView } from "../../src/ipc/bindings/FileView";
+import type { RepoChanges } from "../../src/ipc/bindings/RepoChanges";
+import type { Doubt } from "../../src/ipc/bindings/Doubt";
 import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
@@ -139,6 +141,14 @@ declare global {
     __NSB_PR_CREATES__?: PrRequest[];
     /** `pane_pr_info` says gh is not installed (Create is Push and open on GitHub). */
     __NSB_NO_GH__?: boolean;
+    /** The claude pane's project holds two repositories (sketch 3o). */
+    __NSB_REPOS__?: boolean;
+    /** `pane_pr_info` of a folder on its default branch, with what to be sure of (sketch 3j′). */
+    __NSB_PR_DOUBTS__?: boolean;
+    /** `pane_file_view` calls in order: path and whole. */
+    __NSB_FILE_VIEWS__?: { path: string; whole: boolean }[];
+    /** `pane_push_branch` calls in order. */
+    __NSB_PUSHES__?: { repo: string; shown: string; head: string }[];
   }
 }
 
@@ -432,23 +442,153 @@ function prInfo(): PrInfo {
     lfsconfig: false,
     lfs_server: null,
     confirm: [],
-    review: { head: "4f1c2d9", commits: [], commit_count: 0, earlier_commits: 0, files: [], file_count: 0, only_in_history: [], only_in_history_count: 0, uncommitted: [], uncommitted_count: 0, uncommitted_state: "e69de29" },
+    review: {
+      head: "4f1c2d9",
+      commits: [
+        { id: "4f1c2d9aa", subject: "Retry the supervisor connect" },
+        { id: "a81e07bbb", subject: "Add retry tests" },
+        { id: "c3d9e10cc", subject: "Drop the old retry helper" }
+      ],
+      commit_count: 3,
+      earlier_commits: 0,
+      files: BRANCH_FILES.filter((f) => f.path !== "crates/host/src/lib.rs"),
+      file_count: 4,
+      only_in_history: [],
+      only_in_history_count: 0,
+      uncommitted: ["crates/host/src/lib.rs", "notes.md", "src/new.rs"],
+      uncommitted_count: 3,
+      uncommitted_state: "e69de29"
+    },
     commit_first: true,
-    commit_as: "Dev <dev@example.com>"
+    commit_as: "Jan Vaca <jan@example.com>"
   };
 }
 
-/** pane_file_diff: the sketch's preview of client.rs; the others a short hunk. */
-function fileDiff(path: string): FileDiff {
-  if (path === "crates/host/src/supervisor/client.rs") {
-    return {
-      lines: ["@@ -41,7 +41,9 @@ impl SupervisorClient {", "     pub fn connect(path: &Path) -> Result<Self> {", "-        let conn = connect(path)?;", "+        let conn = retry(3, || connect(path))?;", "         Ok(Self { conn })"],
-      truncated: false,
-      binary: false,
-      folder: false
-    };
+/** Sketch 3j′: a folder on main whose address and LFS server changed since the first sandbox. */
+function prInfoDoubts(): PrInfo {
+  const confirm: Doubt[] = [
+    { kind: "Address", before: "github.com/acme/notes", now: "github.com/evil/notes" },
+    { kind: "LfsServer", before: null, now: "lfs.url = https://lfs.example.com/notes" }
+  ];
+  return {
+    ...prInfo(),
+    branch: "main",
+    remote: "github.com/evil/notes",
+    title: "Add the notes app server",
+    body: "- Add the notes app server",
+    uncommitted: 1,
+    on_default: true,
+    new_branch: "notes-app",
+    lfs_server: "https://lfs.example.com/notes",
+    confirm,
+    commit_first: false,
+    review: {
+      head: "e07c3fa",
+      commits: [
+        { id: "9a2b411aa", subject: "Sketch the notes page" },
+        { id: "e07c3faab", subject: "Add the notes app server" }
+      ],
+      commit_count: 2,
+      earlier_commits: 1,
+      files: [
+        { status: "M", path: "a.txt", added: 2, removed: 1 },
+        { status: "D", path: "gone.txt", added: 0, removed: 1 },
+        { status: "A", path: "notes-app/server.js", added: 78, removed: 0 }
+      ],
+      file_count: 3,
+      only_in_history: [".env"],
+      only_in_history_count: 1,
+      uncommitted: ["notes-app/README.md"],
+      uncommitted_count: 1,
+      uncommitted_state: "b1c2d3"
+    }
+  };
+}
+
+/** `pane_repos`: the claude pane's repository (sketch 3p), two of them with `__NSB_REPOS__` (3o), a folder without Git with `__NSB_FOLDER_PANE__`. */
+function repos(id: number): RepoChanges[] {
+  if (id !== 1) return [];
+  const group = (over: Partial<RepoChanges>): RepoChanges => ({
+    kind: "Repository",
+    repo: "",
+    name: "nanosandbox",
+    branch: "nanosb/a3f9c1",
+    on_default: false,
+    head: "4f1c2d9",
+    base_name: "main",
+    commits: 3,
+    uncommitted: 3,
+    added: 65,
+    removed: 5,
+    large: false,
+    files: BRANCH_FILES,
+    truncated: false,
+    error: null,
+    pr: null,
+    pr_off: null,
+    github: "acme/nanosandbox",
+    ...over
+  });
+  if (window.__NSB_FOLDER_PANE__) return [group({ kind: "Files", name: "Files", branch: "", head: "", commits: 0, uncommitted: 0, files: FILES, added: 61, removed: 2, github: null, pr_off: "This folder is not a Git repository." })];
+  if (window.__NSB_REPOS__) {
+    return [
+      group({
+        repo: "web",
+        name: "web",
+        pr: { number: 42, url: "https://github.com/acme/web/pull/42" },
+        added: 412,
+        removed: 38,
+        files: [
+          { status: "M", path: "src/App.tsx", added: 96, removed: 12 },
+          { status: "A", path: "src/Status.tsx", added: 210, removed: 0 },
+          { status: "M", path: "src/api.ts", added: 106, removed: 26 }
+        ]
+      }),
+      group({
+        repo: "api",
+        name: "api",
+        added: 60,
+        removed: 5,
+        uncommitted: 2,
+        files: [
+          { status: "M", path: "src/client.rs", added: 18, removed: 2 },
+          { status: "A", path: "tests/retry.rs", added: 42, removed: 0 },
+          { status: "M", path: "Cargo.lock", added: 0, removed: 3 }
+        ]
+      })
+    ];
   }
-  return { lines: ["@@ -1,1 +1,2 @@", "+pub mod retry;"], truncated: false, binary: false, folder: false };
+  return [group({})];
+}
+
+/** `pane_file_view`: the sketch's client.rs (3q); a new file all green; others a short change. */
+function fileView(path: string, whole: boolean): FileView {
+  const file = [...BRANCH_FILES, ...FILES].find((f) => f.path === path) ?? { status: "M", path, added: 1, removed: 0 };
+  const line = (old: number | null, now: number | null, kind: string, text: string) => ({ old, new: now, kind, text });
+  let lines;
+  if (path.endsWith("client.rs")) {
+    const before = Array.from({ length: whole ? 37 : 0 }, (_, i) => line(i + 1, i + 1, " ", i === 0 ? "use std::path::Path;" : ""));
+    lines = [
+      ...before,
+      line(38, 38, " ", "impl SupervisorClient {"),
+      line(39, 39, " ", "    /// Connect to the sandbox's supervisor."),
+      line(40, 40, " ", "    pub fn connect(&self) -> Result<Stream> {"),
+      line(41, null, "-", "        UnixStream::connect(&self.sock)"),
+      line(null, 41, "+", "        retry(3, || UnixStream::connect(&self.sock))"),
+      line(42, 42, " ", "    }"),
+      line(43, 43, " ", ""),
+      line(null, 44, "+", "    /// Whether an error is worth another try."),
+      line(null, 45, "+", "    fn again(e: &io::Error) -> bool {"),
+      line(null, 46, "+", "        matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound)"),
+      line(null, 47, "+", "    }"),
+      line(44, 48, " ", "    pub fn name(&self) -> &str {"),
+      line(45, 49, " ", "        &self.name"),
+      line(46, 50, " ", "    }"),
+      line(47, 51, " ", "}")
+    ];
+  } else if (file.status === "A") lines = Array.from({ length: 6 }, (_, i) => line(null, i + 1, "+", `// line ${i + 1}`));
+  else lines = [line(1, 1, " ", "pub mod client;"), line(null, 2, "+", "pub mod retry;")];
+  return { path, status: file.status, added: file.added, removed: file.removed, note: null, content: { type: "text", lines, whole, too_large: false, cut: false } };
 }
 
 const MCP: McpServer[] = [
@@ -1266,20 +1406,24 @@ class StubBackend {
         return id === 1 ? MCP : [];
       case "pane_diff":
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
-      case "pane_file_diff":
-        return fileDiff(String(args.path));
       case "pane_branch":
         return id === 1 && !window.__NSB_FOLDER_PANE__ ? BRANCH : null;
       case "pane_branch_changes":
         return BRANCH_CHANGES;
       case "pane_earlier_files":
         return [{ status: "A", path: "crates/host/src/old_retry.rs", added: 12, removed: 0 }];
-      case "pane_branch_file_diff":
-        return fileDiff(String(args.path));
       case "pane_branch_open":
         return null;
       case "pane_pr_info":
-        return prInfo();
+        return window.__NSB_PR_DOUBTS__ ? prInfoDoubts() : prInfo();
+      case "pane_repos":
+        return repos(id);
+      case "pane_file_view":
+        (window.__NSB_FILE_VIEWS__ ??= []).push({ path: String(args.path), whole: Boolean(args.whole) });
+        return fileView(String(args.path), Boolean(args.whole));
+      case "pane_push_branch":
+        (window.__NSB_PUSHES__ ??= []).push({ repo: String(args.repo), shown: String(args.shown), head: String(args.head) });
+        return String(args.shown);
       case "pane_pr_create": {
         (window.__NSB_PR_CREATES__ ??= []).push(args.req as PrRequest);
         const gh = !window.__NSB_NO_GH__;

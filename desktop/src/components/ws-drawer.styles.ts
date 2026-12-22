@@ -157,13 +157,24 @@ export const wsDrawerStyles = css`
   button.file:hover {
     background: rgba(var(--accent-rgb), 0.05);
   }
-  button.file[aria-expanded="true"] {
-    background: rgba(var(--accent-rgb), 0.08);
+  button.file.on {
+    background: rgba(var(--accent-rgb), 0.1);
     border-radius: 6px;
     border-top-color: transparent;
+    color: var(--text);
   }
-  button.file[aria-expanded="true"] + .diffprev + button.file {
+  button.file.on + button.file {
     border-top-color: transparent;
+  }
+  .file.plain {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border-top: 1px solid var(--border-subtle);
+    color: var(--text-subtle);
+    font: 12.5px var(--sans);
+    min-width: 0;
   }
   button.file:focus-visible {
     outline: 1px solid var(--border-focus);
@@ -201,29 +212,6 @@ export const wsDrawerStyles = css`
     font: 11.5px var(--mono);
     color: var(--text-muted);
     white-space: nowrap;
-  }
-  .diffprev {
-    margin: 4px 0 6px;
-    font: 11.5px/1.55 var(--mono);
-    background: var(--bg-term);
-    border: 1px solid var(--border-subtle);
-    border-radius: 8px;
-    padding: 8px 10px;
-    color: var(--text-subtle);
-    overflow-x: auto;
-  }
-  .diffprev div {
-    white-space: pre;
-  }
-  .diffprev .p {
-    color: var(--ok);
-  }
-  .diffprev .m {
-    color: var(--err);
-  }
-  .diffprev .h,
-  .diffprev .more {
-    color: var(--text-muted);
   }
   /* ── branch row (sketch 3f): above the uncommitted files, opens the Changes screen ── */
   .brow {
@@ -267,9 +255,47 @@ export const wsDrawerStyles = css`
     font: 11.5px var(--mono);
     white-space: nowrap;
   }
+  /* ── a repository's group (sketches 3o / 3p) ── */
+  .group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .group + .group {
+    margin-top: 8px;
+  }
+  .brow.repo {
+    padding: 2px 4px 2px 2px;
+    gap: 4px;
+  }
+  .brow .nm {
+    color: var(--text);
+    font-weight: 600;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .brow .on {
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .brow span.bmain {
+    cursor: default;
+  }
+  .share {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+  }
+  .share {
+    gap: 2px;
+  }
+  .delta .add,
   .add {
     color: var(--ok);
   }
+  .delta .del,
   .del {
     color: var(--err);
   }
