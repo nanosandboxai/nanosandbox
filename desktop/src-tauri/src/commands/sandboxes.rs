@@ -731,6 +731,12 @@ pub(crate) fn remove_sandbox(
                 &mut notes,
             );
         } else {
+            // Work its stop could not bring to the project (Windows): only
+            // the user decides to remove it anyway.
+            let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
+            if let Some(why) = nanosb_host::deploy::unsaved_work(dir.sandbox_dir()) {
+                return Err(why);
+            }
             save_pane_work(&ws, &pane_ids, &mut notes)?;
         }
         let home = nanosb_host::supervisor::nanosb_home();

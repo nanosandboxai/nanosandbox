@@ -895,6 +895,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
             if force {
+                // On Windows the work is on the guest's disk alone: it goes
+                // to the project first, as the host's clone does elsewhere.
+                if !restart_failed {
+                    sb.save_work();
+                }
                 if let Some(runtime) = sb.runtime_ref() {
                     if let Err(e) = runtime.stop_vm(sb.id(), StopKind::Force) {
                         tracing::warn!("force kill failed for '{}': {e}", args.sandbox_name);
@@ -908,6 +913,15 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
+    // Work only the sandbox has now: a remove asks first.
+    let unsaved = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.unsaved_work());
+    if let Err(e) = nanosb_host::deploy::record_unsaved_work(&sandbox_dir, unsaved.as_deref()) {
+        warn!("recording the sandbox's unsaved work: {e}");
+    }
     // What the stop itself left undone (the workspace's last sync).
     for n in guest_text::clean_all(
         sandbox

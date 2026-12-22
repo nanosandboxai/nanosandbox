@@ -42,6 +42,13 @@ pub trait VmDriver: Send + Sync {
     /// [`VmDriver::stop`] asks the guest nothing from now on: its VM was
     /// killed.
     fn killed(&self, _id: &str) {}
+    /// Before a kill: bring the sandbox's work that only its guest has to the
+    /// project (Windows' isolated workspace). Elsewhere the host has it.
+    fn save_work(&self, _id: &str) {}
+    /// Why the sandbox has work the project lacks, after its last stop.
+    fn unsaved_work(&self, _id: &str) -> Option<String> {
+        None
+    }
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }

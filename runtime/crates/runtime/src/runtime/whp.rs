@@ -41,8 +41,10 @@ mod workspace;
 use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
 const STOP_GRACE: Duration = Duration::from_secs(10);
-/// How long a stop waits in all for the isolated workspace's last sync.
-const WORKSPACE_SYNC: Duration = Duration::from_secs(20);
+/// How long the isolated workspace's last save may go without progress, and
+/// how long in all, at a stop or a kill.
+const WORKSPACE_IDLE: Duration = Duration::from_secs(20);
+const WORKSPACE_MAX: Duration = Duration::from_secs(2 * 60 * 60);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 
@@ -64,6 +66,8 @@ struct WhpSandbox {
     ws_stop: Arc<AtomicBool>,
     /// What staging the single files wants the user to know.
     boot_notices: Vec<String>,
+    /// Why its work is not all in the project after the last save.
+    unsaved: Option<String>,
     /// The sign that this start's workload ran (`RAN_FILE`), on the host.
     ran_sign: Option<PathBuf>,
     /// Held while the VM has the user's disk images. The VM ends with this
@@ -769,6 +773,7 @@ impl WhpRuntime {
                 workspace,
                 ws_stop: Arc::new(AtomicBool::new(false)),
                 boot_notices: Vec::new(),
+                unsaved: None,
                 ran_sign: None,
                 disk_locks: Vec::new(),
             },
@@ -1028,6 +1033,40 @@ impl WhpRuntime {
 
     /// Graceful stop: flush the guest's file systems over the exec channel
     /// (best effort), then ask the boot process to stop (exit 143).
+    /// What is not committed yet, and the last commits, reach the project: the
+    /// sandbox may be removed next. As long as it moves on; a save that stalls
+    /// is ended, and waited for, before the VM goes. What is left is recorded.
+    fn save_workspace(&self, id: &str, ws: &Arc<Workspace>, sock: &str) {
+        let saving = ws.clone();
+        let moving = ws.clone();
+        let saved = crate::exec::ExecClient::new(sock).while_moving(
+            WORKSPACE_IDLE,
+            WORKSPACE_MAX,
+            move || moving.moved(),
+            move |client| Ok(saving.save(client)),
+        );
+        let failed = match saved {
+            Ok(Ok(())) => ws.left_behind(),
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(e) => {
+                ws.give_up();
+                Some(e.to_string())
+            }
+        };
+        if let Some(why) = &failed {
+            warn!("workspace save: {why}");
+        }
+        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            if let Some(why) = &failed {
+                // Told with the sandbox's state.
+                sb.boot_notices.push(format!(
+                    "The sandbox's last changes to its workspace were not all brought back to the project when it stopped ({why}). They are still in the sandbox: start it again to sync them before you remove it."
+                ));
+            }
+            sb.unsaved = failed;
+        }
+    }
+
     fn stop_impl(&self, id: &str) -> Result<()> {
         let (vm, exit_slot, sock, ws) = {
             let map = lock(&self.sandboxes);
@@ -1071,29 +1110,7 @@ impl WhpRuntime {
             // Each limited in all: the guest decides how long it takes to
             // answer, and a stop must not wait for ever.
             if let Some(ws) = ws {
-                // What is not committed yet, and the last commits, reach the
-                // project: the sandbox may be removed next.
-                let synced =
-                    crate::exec::ExecClient::new(&sock).within(WORKSPACE_SYNC, move |client| {
-                        Ok(ws.commit_guest(client).and_then(|()| match ws.auto_sync {
-                            true => ws.sync_changes(client),
-                            false => ws.pull_guest(client).map(|_| ()),
-                        }))
-                    });
-                let failed = match synced {
-                    Ok(Ok(())) => None,
-                    Ok(Err(e)) => Some(e.to_string()),
-                    Err(e) => Some(e.to_string()),
-                };
-                if let Some(why) = failed {
-                    warn!("workspace sync at stop: {why}");
-                    if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
-                        // Told with the sandbox's state.
-                        sb.boot_notices.push(format!(
-                            "The sandbox's last changes to its workspace were not brought back to the project when it stopped ({why}). They are still in the sandbox: start it again to sync them."
-                        ));
-                    }
-                }
+                self.save_workspace(id, &ws, &sock);
             }
             match crate::exec::sync_guest(Path::new(&sock), Duration::from_secs(5)) {
                 Ok(()) => debug!("guest file systems synced before stop"),
@@ -1231,6 +1248,28 @@ impl super::VmDriver for WhpRuntime {
             Some(p) => std::fs::metadata(p).is_ok_and(|m| m.len() > 0),
             None => self.vm_exit_code(id) == Some(0),
         }
+    }
+
+    fn save_work(&self, id: &str) {
+        let (ws, sock) = {
+            let map = lock(&self.sandboxes);
+            let Some(sb) = map.get(id) else { return };
+            let running = sb
+                .vm
+                .as_ref()
+                .is_some_and(|vm| matches!(lock(vm).try_wait(), Ok(None)));
+            match (&sb.workspace, &sb.config.vsock_socket, running) {
+                (Some(ws), Some(sock), true) => (ws.clone(), sock.clone()),
+                _ => return,
+            }
+        };
+        self.save_workspace(id, &ws, &sock);
+    }
+
+    fn unsaved_work(&self, id: &str) -> Option<String> {
+        lock(&self.sandboxes)
+            .get(id)
+            .and_then(|sb| sb.unsaved.clone())
     }
 
     fn boot_notices(&self, id: &str) -> Vec<String> {

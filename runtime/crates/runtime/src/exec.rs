@@ -854,6 +854,50 @@ impl ExecClient {
     }
 }
 
+impl ExecClient {
+    /// [`ExecClient::within`] for work whose length is not known: it goes on as
+    /// long as `moved` changes at least once every `idle`, for `max` in all.
+    /// `Err` and its connections cut otherwise.
+    pub fn while_moving<T: Send + 'static>(
+        mut self,
+        idle: Duration,
+        max: Duration,
+        moved: impl Fn() -> u64,
+        f: impl FnOnce(&ExecClient) -> ExecResultT<T> + Send + 'static,
+    ) -> ExecResultT<T> {
+        let cut = std::sync::Arc::new(Cut::default());
+        self.cut = Some(cut.clone());
+        self.io_timeout = Some(self.io_timeout.map_or(max, |t| t.min(max)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("guest-exec".into())
+            .spawn(move || {
+                let _ = tx.send(f(&self));
+            })?;
+        let until = std::time::Instant::now() + max;
+        let mut last = moved();
+        let out = loop {
+            match rx.recv_timeout(idle) {
+                Ok(out) => break out,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(ExecError::NotAvailable("it ended without an answer".into()))
+                }
+                Err(_) => {}
+            }
+            let now = moved();
+            if now == last || std::time::Instant::now() > until {
+                break Err(ExecError::NotAvailable(format!(
+                    "no progress for {} s",
+                    idle.as_secs()
+                )));
+            }
+            last = now;
+        };
+        cut.cut();
+        out
+    }
+}
+
 /// Ask the guest behind `sock` to write its page cache to its disks, for
 /// `within` in all. Its output is dropped.
 pub fn sync_guest(sock: &std::path::Path, within: Duration) -> ExecResultT<()> {

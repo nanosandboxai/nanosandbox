@@ -119,6 +119,28 @@ fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     v
 }
 
+/// [`Workspace::commit_guest`]'s script: `$1` is the checkout.
+const COMMIT_GUEST: &str = r#"cd "$1" || exit 1
+g() { git -c safe.directory=* -c core.hooksPath=/dev/null "$@"; }
+save() {
+  g add -A && { g diff --cached --quiet || g -c user.name=nanosandbox \
+    -c user.email=nanosandbox@localhost commit -q --no-verify \
+    -m 'nanosb: auto-save on sandbox stop'; }
+}
+save || exit 1
+for r in $(g for-each-ref --format='%(refname)' refs/nanosb-out); do g update-ref -d "$r"; done
+g symbolic-ref -q HEAD >/dev/null || g update-ref refs/nanosb-out/head HEAD
+i=0
+for s in $(g stash list --format=%H); do g update-ref "refs/nanosb-out/stash-$i" "$s"; i=$((i+1)); done
+here=$(pwd -P); n=0
+g worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r w; do
+  [ "$w" = "$here" ] && continue
+  n=$((n+1))
+  (cd "$w" 2>/dev/null && save && { g symbolic-ref -q HEAD >/dev/null || g update-ref "refs/nanosb-out/worktree-$n" HEAD; })
+done
+exit 0
+"#;
+
 /// Per-sandbox workspace state.
 #[derive(Debug)]
 pub(super) struct Workspace {
@@ -133,6 +155,13 @@ pub(super) struct Workspace {
     state: Mutex<(Option<String>, Option<String>)>,
     /// What the last fetch left in the guest (contents in Git LFS).
     lfs: Mutex<Option<String>>,
+    /// What the last fetch could not bring: then the sandbox has work the
+    /// project lacks.
+    left: Mutex<Option<String>>,
+    /// How a long save is followed and ended ([`Workspace::save`]).
+    pub progress: super::super::workspace_fetch::Progress,
+    /// Held while a save runs.
+    busy: Mutex<()>,
 }
 
 impl Workspace {
@@ -172,6 +201,9 @@ impl Workspace {
             auto_sync: project.auto_sync,
             state: Mutex::new((None, None)),
             lfs: Mutex::new(None),
+            left: Mutex::new(None),
+            progress: Default::default(),
+            busy: Mutex::new(()),
         })
     }
 
@@ -329,8 +361,19 @@ impl Workspace {
     pub fn pull_guest(&self, client: &ExecClient) -> Result<String> {
         let head = self.guest_head(client)?;
         let out = format!("{WS_GUEST_DIR}/{OUT}");
-        let r = format!("refs/heads/{}", self.branch);
-        let args = guest_git(&self.target, &["bundle", "create", "-q", &out, &r]);
+        // Its branches, and what `commit_guest` marked: a detached HEAD,
+        // stashes, other worktrees.
+        let args = guest_git(
+            &self.target,
+            &[
+                "bundle",
+                "create",
+                "-q",
+                &out,
+                "--branches",
+                "--glob=refs/nanosb-out/*",
+            ],
+        );
         Self::exec(client, &args, "guest bundle")?;
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
@@ -343,13 +386,26 @@ impl Workspace {
         )
         .map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
+        let mut over = None;
         if !done.pointers.is_empty() {
-            done.pointers = self.bring_lfs(client, &git, &done.dest, &done.pointers, &private);
+            let paths = std::mem::take(&mut done.pointers);
+            let left = self.bring_lfs(client, &git, &done.dest, &paths, &private);
+            over = done.left_lfs(left);
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.0 = Some(head);
-        *self.lfs.lock().unwrap_or_else(|p| p.into_inner()) = done.note();
+        let note = [done.note(), over.clone()].into_iter().flatten();
+        let note: Vec<String> = note.collect();
+        *self.lfs.lock().unwrap_or_else(|p| p.into_inner()) =
+            (!note.is_empty()).then(|| note.join(" "));
+        *self.left.lock().unwrap_or_else(|p| p.into_inner()) = over;
         Ok(done.dest)
+    }
+
+    /// What the last fetch could not bring to the project, which only the
+    /// sandbox has then.
+    pub fn left_behind(&self) -> Option<String> {
+        self.left.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// What the user has to know of the last fetch.
@@ -366,8 +422,8 @@ impl Workspace {
         dest: &str,
         paths: &[String],
         private: &Path,
-    ) -> Vec<String> {
-        use super::super::workspace_fetch::{lfs_files, take_lfs};
+    ) -> super::super::workspace_fetch::LfsLeft {
+        use super::super::workspace_fetch::{lfs_files, take_lfs, LfsLeft, LFS_TOTAL_MAX};
         let files = lfs_files(git, dest, paths);
         let out = format!("{WS_GUEST_DIR}/lfs");
         let lfs = format!("{}/.git/lfs/objects", self.target);
@@ -386,33 +442,83 @@ impl Workspace {
             .collect();
         args.extend(places.iter().map(String::as_str));
         let shared = self.dir.join("lfs");
-        let missing = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
-            Ok(_) => take_lfs(git, &shared, private, &files),
-            Err(_) => files.iter().map(|f| f.0.clone()).collect(),
+        let mut left = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
+            Ok(_) => take_lfs(git, &shared, private, &files, LFS_TOTAL_MAX, &self.progress),
+            Err(_) => LfsLeft {
+                missing: files.iter().map(|f| f.0.clone()).collect(),
+                over: Vec::new(),
+            },
         };
         let _ = std::fs::remove_dir_all(&shared);
         // A pointer that names nothing readable stays as it is too.
         let read: std::collections::HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
-        let mut left: Vec<String> = paths
-            .iter()
-            .filter(|p| !read.contains(p.as_str()))
-            .cloned()
-            .collect();
-        left.extend(missing);
+        let unread = paths.iter().filter(|p| !read.contains(p.as_str())).cloned();
+        left.missing.extend(unread);
         left
     }
 
-    /// Commit in the guest what is not committed yet, on the sandbox's branch:
-    /// the sandbox may be removed next, and its disk with it.
+    /// Commit in the guest what is not committed yet, in every worktree on its
+    /// branch (or detached HEAD), and mark what no branch holds under
+    /// `refs/nanosb-out/`: a detached HEAD, stashes, other worktrees' HEADs.
+    /// The sandbox may be removed next, and its disk with it. As the workload
+    /// user, with no hooks.
     pub fn commit_guest(&self, client: &ExecClient) -> Result<()> {
-        let script = "cd \"$1\" || exit 1; b=$2; g() { git -c safe.directory=* \"$@\"; }; \
-                      [ \"$(g symbolic-ref -q --short HEAD)\" = \"$b\" ] || exit 0; \
-                      g add -A && { g diff --cached --quiet || g -c user.name=nanosandbox \
-                      -c user.email=nanosandbox@localhost commit -q --no-verify \
-                      -m 'nanosb: auto-save on sandbox stop'; }; r=$?; \
-                      chown -R \"$(stat -c %u:%g .)\" .git 2>/dev/null; exit $r";
-        let args = ["-c", script, "sh", &self.target, &self.branch];
-        Self::exec_cmd(client, "sh", &args, "guest commit").map(|_| ())
+        let args = ["-c", COMMIT_GUEST, "sh", &self.target];
+        let r = client
+            .exec_with(
+                "sh",
+                &args,
+                crate::exec::ExecOptions::new().workload_user(true),
+            )
+            .map_err(|e| ws_error(format!("guest commit: exec: {e}")))?;
+        if r.exit_code != 0 {
+            return Err(ws_error(format!("guest commit: {}", r.stderr.trim())));
+        }
+        Ok(())
+    }
+
+    /// Commit, then bring the branch and the rest to the project ([`Self::sync_changes`]
+    /// with `auto_sync`, else [`Self::pull_guest`]). One at a time; ends at
+    /// the next step once [`Workspace::give_up`] was called.
+    pub fn save(&self, client: &ExecClient) -> Result<()> {
+        let _busy = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        self.progress.stop.store(false, Ordering::SeqCst);
+        self.commit_guest(client)?;
+        self.step()?;
+        match self.auto_sync {
+            true => self.sync_changes(client),
+            false => self.pull_guest(client).map(|_| ()),
+        }
+    }
+
+    fn step(&self) -> Result<()> {
+        match self.progress.stop.load(Ordering::SeqCst) {
+            true => Err(ws_error("stopped".to_string())),
+            false => Ok(()),
+        }
+    }
+
+    /// End a running [`Workspace::save`] and wait until it has.
+    pub fn give_up(&self) {
+        self.progress.stop.store(true, Ordering::SeqCst);
+        drop(self.busy.lock().unwrap_or_else(|p| p.into_inner()));
+    }
+
+    /// How far a save got: bytes copied, and what the guest wrote to the
+    /// shared folder.
+    pub fn moved(&self) -> u64 {
+        let mut n = self.progress.moved.load(Ordering::SeqCst);
+        let mut todo = vec![self.dir.clone()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                match e.metadata() {
+                    Ok(m) if m.is_dir() => todo.push(e.path()),
+                    Ok(m) => n = n.wrapping_add(m.len()),
+                    Err(_) => {}
+                }
+            }
+        }
+        n
     }
 
     /// One `auto_sync` round: move whatever changed since the last round.
@@ -467,6 +573,43 @@ pub(super) fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guest's save commits what is not committed in every worktree, with
+    /// no hooks, and marks a stash. Run by Git for Windows' `sh`, as the guest's.
+    #[test]
+    fn the_guest_save_commits_every_worktree_and_marks_the_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "nanosb/x"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "i"]);
+        let wt = tmp.path().join("wt").display().to_string();
+        git(&repo, &["worktree", "add", "-q", &wt, "-b", "other"]);
+        std::fs::write(tmp.path().join("wt/w"), "w").unwrap();
+        std::fs::write(repo.join("s"), "s").unwrap();
+        git(&repo, &["add", "s"]);
+        git(&repo, &["stash", "-q"]);
+        std::fs::write(repo.join("u"), "u").unwrap();
+        let hooks = repo.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+        let ok = Command::new("sh")
+            .args(["-c", COMMIT_GUEST, "sh"])
+            .arg(&repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert!(git(&repo, &["status", "--porcelain"]).trim().is_empty());
+        assert!(git(&repo, &["-C", &wt, "status", "--porcelain"])
+            .trim()
+            .is_empty());
+        let marked = git(
+            &repo,
+            &["for-each-ref", "--format=%(refname)", "refs/nanosb-out"],
+        );
+        assert_eq!(marked.trim(), "refs/nanosb-out/stash-0");
+    }
 
     fn project(path: &Path) -> ProjectConfig {
         ProjectConfig {

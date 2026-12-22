@@ -546,6 +546,34 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
     }
 }
 
+/// The file in a sandbox's folder that says its last stop left work the
+/// project lacks (Windows' isolated workspace), and why.
+const UNSAVED_WORK: &str = "unsaved-work";
+
+/// Record why the sandbox in `sandbox_dir` has work its project lacks, or that
+/// it has none.
+pub fn record_unsaved_work(sandbox_dir: &Path, why: Option<&str>) -> std::io::Result<()> {
+    let file = sandbox_dir.join(UNSAVED_WORK);
+    match why {
+        Some(why) => std::fs::write(&file, why),
+        None => match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// Why the sandbox in `sandbox_dir` has work its project lacks, if it has: a
+/// remove asks before it deletes that.
+pub fn unsaved_work(sandbox_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(sandbox_dir.join(UNSAVED_WORK)).ok()?;
+    let text: String = text.chars().take(2000).collect();
+    Some(format!(
+        "its last stop could not bring all its work to the project ({}). Start it again so that its work is saved, or remove it anyway",
+        text.trim()
+    ))
+}
+
 /// Before a boot: the project clones of the sandbox in `sandbox_dir` have
 /// object files of their own, no second names of the user's repository's.
 ///
@@ -932,6 +960,20 @@ pub fn wait_for_exec_channel_at(
 
 #[cfg(test)]
 mod tests {
+    /// A stop that left work behind is recorded until one that brought all.
+    #[test]
+    fn unsaved_work_is_recorded_until_a_stop_saves_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(super::unsaved_work(dir).is_none());
+        super::record_unsaved_work(dir, Some("no progress for 20 s")).unwrap();
+        let why = super::unsaved_work(dir).unwrap();
+        assert!(why.contains("(no progress for 20 s)"), "{why}");
+        super::record_unsaved_work(dir, None).unwrap();
+        super::record_unsaved_work(dir, None).unwrap();
+        assert!(super::unsaved_work(dir).is_none());
+    }
+
     use super::*;
 
     #[test]

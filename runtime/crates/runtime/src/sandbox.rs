@@ -417,6 +417,20 @@ impl Sandbox {
             .unwrap_or_default()
     }
 
+    /// Before a kill: see [`crate::runtime::Runtime::save_work`]. Blocks.
+    pub fn save_work(&self) {
+        if let Some(rt) = &self.runtime {
+            rt.save_work(&self.id);
+        }
+    }
+
+    /// Why the sandbox has work its project lacks, after its last stop.
+    pub fn unsaved_work(&self) -> Option<String> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.unsaved_work(&self.id))
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self) -> Option<i32> {
         self.runtime

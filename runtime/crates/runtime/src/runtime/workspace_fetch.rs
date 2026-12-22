@@ -97,28 +97,91 @@ fn fetch_file(git: &dyn Fn() -> Command, bundle: &Path, branch: &str) -> Result<
     let mut fetch = g(FETCH);
     fetch
         .arg(bundle)
-        .arg(format!("+refs/heads/{branch}:{incoming}"));
-    run(fetch, "fetch the sandbox branch")?;
-    let moved = (|| {
-        let tip = run(g(&["rev-parse", "--verify", &incoming]), "its commit")?;
-        let old = run(g(&["rev-parse", "-q", "--verify", &dest]), "").ok();
-        if let Some(old) = old.as_deref().filter(|o| *o != tip) {
-            let forward = run(g(&["merge-base", "--is-ancestor", old, &tip]), "").is_ok();
-            if !forward {
-                let free = (1..100_000)
-                    .map(|n| format!("{dest}-moved-{n}"))
-                    .find(|r| run(g(&["rev-parse", "-q", "--verify", r]), "").is_err())
-                    .ok_or("no free ref for the earlier work")?;
-                run(g(&["update-ref", &free, old, ""]), "keep the earlier work")?;
-            }
-        }
-        let was = old.unwrap_or_default();
-        run(g(&["update-ref", &dest, &tip, &was]), "write its ref")
-    })();
-    let _ = run(g(&["update-ref", "-d", &incoming]), "");
-    moved?;
+        .arg(format!("+refs/heads/*:{incoming}/heads/*"))
+        .arg(format!("+refs/nanosb-out/*:{incoming}/out/*"));
+    let fetched = run(fetch, "fetch the sandbox branch");
+    let written = fetched.and_then(|_| {
+        let main = format!("{incoming}/heads/{branch}");
+        let tip = run(g(&["rev-parse", "-q", "--verify", &main]), "")
+            .map_err(|_| format!("the sandbox has no branch {branch}"))?;
+        write_ref(&g, &dest, &tip)?;
+        Ok(others(&g, &incoming, &main, &dest))
+    });
+    for r in run(g(&["for-each-ref", "--format=%(refname)", &incoming]), "")
+        .unwrap_or_default()
+        .lines()
+    {
+        let _ = run(g(&["update-ref", "-d", r]), "");
+    }
+    let others = written?;
     let pointers = pointers(&g, &dest);
-    Ok(Fetched { dest, pointers })
+    Ok(Fetched {
+        dest,
+        pointers,
+        others,
+    })
+}
+
+/// Point `dest` at `tip`. Other work that was there (an earlier sandbox with
+/// that name, or a rewritten branch) is kept as `<dest>-moved-<n>`.
+fn write_ref(g: &dyn Fn(&[&str]) -> Command, dest: &str, tip: &str) -> Result<String, String> {
+    let old = run(g(&["rev-parse", "-q", "--verify", dest]), "").ok();
+    if let Some(old) = old.as_deref().filter(|o| *o != tip) {
+        let forward = run(g(&["merge-base", "--is-ancestor", old, tip]), "").is_ok();
+        if !forward {
+            let free = (1..100_000)
+                .map(|n| format!("{dest}-moved-{n}"))
+                .find(|r| run(g(&["rev-parse", "-q", "--verify", r]), "").is_err())
+                .ok_or("no free ref for the earlier work")?;
+            run(g(&["update-ref", &free, old, ""]), "keep the earlier work")?;
+        }
+    }
+    let was = old.unwrap_or_default();
+    run(g(&["update-ref", dest, tip, &was]), "write its ref")
+}
+
+/// The sandbox's other work that came in under `incoming`, besides `main`:
+/// its other branches, a detached HEAD, stashes and other worktrees. Each with
+/// commits no branch or tag of the project, nor `refs/nanosb/*`, has is kept as
+/// `<dest>-<what>`; returns those refs.
+fn others(g: &dyn Fn(&[&str]) -> Command, incoming: &str, main: &str, dest: &str) -> Vec<String> {
+    let list = run(g(&["for-each-ref", "--format=%(refname)", incoming]), "").unwrap_or_default();
+    let mut out = Vec::new();
+    for r in list.lines().filter(|r| *r != main) {
+        let Some(rest) = r.strip_prefix(incoming).and_then(|r| r.strip_prefix('/')) else {
+            continue;
+        };
+        let what = match rest.split_once('/') {
+            Some(("heads", b)) => format!("branch-{}", b.replace('/', "-")),
+            Some(("out", x)) => x.replace('/', "-"),
+            _ => continue,
+        };
+        let name = format!("{dest}-{what}");
+        let mut check = g(&["check-ref-format"]);
+        check.arg(&name);
+        if run(check, "").is_err() {
+            continue;
+        }
+        let own = run(
+            g(&[
+                "rev-list",
+                "-1",
+                r,
+                "--not",
+                "--branches",
+                "--tags",
+                "--glob=refs/nanosb/*",
+            ]),
+            "",
+        );
+        let Ok(tip) = run(g(&["rev-parse", "--verify", r]), "") else {
+            continue;
+        };
+        if own.is_ok_and(|o| !o.is_empty()) && write_ref(g, &name, &tip).is_ok() {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// What came of a fetch.
@@ -129,22 +192,47 @@ pub(super) struct Fetched {
     /// The files in Git LFS that the branch changed: a bundle has only their
     /// pointers.
     pub pointers: Vec<String>,
+    /// The refs of the sandbox's other work (see [`others`]).
+    pub others: Vec<String>,
 }
 
 impl Fetched {
     /// What the user has to know of [`Fetched::pointers`].
     pub fn note(&self) -> Option<String> {
-        let all = &self.pointers;
-        let more = match all.len() {
-            0 => return None,
-            n if n > 3 => format!(" and {} more", n - 3),
-            _ => String::new(),
+        let few = |all: &[String]| {
+            let more = match all.len() {
+                n if n > 3 => format!(" and {} more", n - 3),
+                _ => String::new(),
+            };
+            format!("{}{more}", all[..all.len().min(3)].join(", "))
         };
-        Some(format!(
-            "{}{more}: only the pointer (Git LFS) came to {}, without the content, which the sandbox does not have either.",
-            all[..all.len().min(3)].join(", "),
-            self.dest
-        ))
+        let mut notes = Vec::new();
+        if !self.others.is_empty() {
+            notes.push(format!(
+                "The sandbox's work beside its branch was saved as {}.",
+                few(&self.others)
+            ));
+        }
+        if !self.pointers.is_empty() {
+            notes.push(format!(
+                "{}: only the pointer (Git LFS) came to {}, without the content, which the sandbox does not have either.",
+                few(&self.pointers),
+                self.dest
+            ));
+        }
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    /// What [`take_lfs`] left out: those over the limit are said apart.
+    pub fn left_lfs(&mut self, left: LfsLeft) -> Option<String> {
+        self.pointers.extend(left.missing);
+        (!left.over.is_empty()).then(|| {
+            format!(
+                "{}: their contents in Git LFS stayed in the sandbox, over the {} GB taken at once. Push them from there (`git lfs push`).",
+                left.over.join(", "),
+                LFS_TOTAL_MAX >> 30
+            )
+        })
     }
 }
 
@@ -175,23 +263,47 @@ pub(super) fn lfs_files(git: &dyn Fn() -> Command, dest: &str, paths: &[String])
     out
 }
 
+/// The most taken of contents in Git LFS in one fetch, all files together, as
+/// on macOS and Linux.
+pub(super) const LFS_TOTAL_MAX: u64 = 64 << 30;
+
+/// What a fetch of contents in Git LFS left out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct LfsLeft {
+    /// Not there, or not what the pointer says.
+    pub missing: Vec<String>,
+    /// Over [`LFS_TOTAL_MAX`] for all of them together.
+    pub over: Vec<String>,
+}
+
+/// How a long copy is followed and ended: `stop` ends it at the next piece,
+/// `moved` counts the bytes copied.
+#[derive(Debug, Default)]
+pub(super) struct Progress {
+    pub stop: std::sync::atomic::AtomicBool,
+    pub moved: std::sync::atomic::AtomicU64,
+}
+
 /// Put the contents of `files` that the guest left in `from` (named by their
-/// SHA-256) into the LFS store of the repository `git` runs in, each checked.
-/// Returns the paths of those that are not there now.
+/// SHA-256) into the LFS store of the repository `git` runs in, each checked
+/// while it is copied, never read whole.
 pub(super) fn take_lfs(
     git: &dyn Fn() -> Command,
     from: &Path,
     private: &Path,
     files: &[LfsFile],
-) -> Vec<String> {
-    use sha2::{Digest, Sha256};
+    max: u64,
+    progress: &Progress,
+) -> LfsLeft {
     let ask = |args: &[&str]| {
         let mut c = git();
         c.args(args);
         run(c, "").ok().filter(|s| !s.is_empty())
     };
+    let mut left = LfsLeft::default();
     let Some(common) = ask(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) else {
-        return files.iter().map(|f| f.0.clone()).collect();
+        left.missing = files.iter().map(|f| f.0.clone()).collect();
+        return left;
     };
     let common = Path::new(&common).to_path_buf();
     let store = match ask(&["config", "--type=path", "--get", "lfs.storage"]) {
@@ -199,7 +311,7 @@ pub(super) fn take_lfs(
         None => common.join("lfs"),
     };
     let dir = Dir::open(from).ok();
-    let mut missing = Vec::new();
+    let mut total = 0u64;
     for (path, oid, size) in files {
         let to = store
             .join("objects")
@@ -209,19 +321,16 @@ pub(super) fn take_lfs(
         if std::fs::metadata(&to).is_ok_and(|m| m.len() == *size) {
             continue;
         }
+        if total.saturating_add(*size) > max {
+            left.over.push(path.clone());
+            continue;
+        }
+        total += size;
         let tmp = private.join(format!("lfs-{oid}"));
         let _ = std::fs::remove_file(&tmp);
-        let copied = dir
+        let good = dir
             .as_ref()
-            .is_some_and(|d| d.copy_out(oid, &tmp, *size).is_ok());
-        let good = copied
-            && std::fs::read(&tmp).is_ok_and(|b| {
-                let sum: String = Sha256::digest(&b)
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                b.len() as u64 == *size && sum == *oid
-            });
+            .is_some_and(|d| copy_checked(d, oid, *size, &tmp, progress).is_ok());
         let placed = good
             && to
                 .parent()
@@ -229,10 +338,58 @@ pub(super) fn take_lfs(
             && std::fs::rename(&tmp, &to).is_ok();
         let _ = std::fs::remove_file(&tmp);
         if !placed {
-            missing.push(path.clone());
+            left.missing.push(path.clone());
         }
     }
-    missing
+    left
+}
+
+/// Copy the file `oid` of `dir`, which must be `size` bytes whose SHA-256 is
+/// `oid`, to the new file `to`, hashing it on the way.
+fn copy_checked(
+    dir: &Dir,
+    oid: &str,
+    size: u64,
+    to: &Path,
+    progress: &Progress,
+) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let wrong = |what: &str| std::io::Error::other(what.to_string());
+    let from = dir.file(oid)?;
+    if from.metadata()?.len() != size {
+        return Err(wrong("not the size the pointer says"));
+    }
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let mut input = from.take(size + 1);
+    let mut sum = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut seen = 0u64;
+    loop {
+        if progress.stop.load(Ordering::SeqCst) {
+            return Err(wrong("stopped"));
+        }
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        seen += n as u64;
+        if seen > size {
+            return Err(wrong("larger than the pointer says"));
+        }
+        sum.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        progress.moved.fetch_add(n as u64, Ordering::SeqCst);
+    }
+    let hex: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if seen != size || hex != oid {
+        return Err(wrong("not the content the pointer names"));
+    }
+    out.sync_all()
 }
 
 /// See [`Fetched::pointers`].
@@ -435,8 +592,16 @@ mod tests {
         };
         let private = tmp.path().join("private");
         std::fs::create_dir(&private).unwrap();
-        let missing = take_lfs(&git, &from, &private, &files);
-        assert_eq!(missing, ["gone.bin", "wrong.bin"]);
+        let left = take_lfs(
+            &git,
+            &from,
+            &private,
+            &files,
+            LFS_TOTAL_MAX,
+            &Progress::default(),
+        );
+        assert_eq!(left.missing, ["gone.bin", "wrong.bin"]);
+        assert!(left.over.is_empty());
         let oid = &files[0].1;
         let at = src
             .join(".git/lfs/objects")
@@ -446,11 +611,118 @@ mod tests {
         assert_eq!(std::fs::read(at).unwrap(), b"good");
         // Where the user's settings say.
         git_in(&src, &["config", "lfs.storage", "elsewhere"]);
-        assert_eq!(
-            take_lfs(&git, &from, &private, &files[..1]),
-            Vec::<String>::new()
+        let left = take_lfs(
+            &git,
+            &from,
+            &private,
+            &files[..1],
+            LFS_TOTAL_MAX,
+            &Progress::default(),
         );
+        assert_eq!(left, LfsLeft::default());
         assert!(src.join(".git/elsewhere/objects").exists());
+    }
+
+    /// A content is copied only while it is what its pointer says, within the
+    /// limit for all of them, and not after a stop: never read whole.
+    #[test]
+    fn contents_in_git_lfs_are_taken_within_limits() {
+        use sha2::{Digest, Sha256};
+        let (tmp, src, _, _) = case();
+        let from = tmp.path().join("lfs");
+        std::fs::create_dir(&from).unwrap();
+        let sum = |b: &[u8]| -> String {
+            Sha256::digest(b)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let a = (sum(b"aaaa"), b"aaaa".to_vec());
+        let b = (sum(b"bbbbbb"), b"bbbbbb".to_vec());
+        std::fs::write(from.join(&a.0), &a.1).unwrap();
+        // Longer than the pointer says, under the right name.
+        std::fs::write(from.join(&b.0), b"bbbbbbbbbbbb").unwrap();
+        let files = [
+            ("a.bin".to_string(), a.0.clone(), 4),
+            ("b.bin".to_string(), b.0.clone(), 6),
+        ];
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = tmp.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        // b.bin is longer than it says.
+        let left = take_lfs(&git, &from, &private, &files[..2], 10, &Progress::default());
+        assert_eq!(left.missing, ["b.bin"]);
+        // Over the limit for all of them: named apart, as the sandbox keeps it.
+        let over = [("d.bin".to_string(), sum(b"dddddddd"), 8)];
+        let left = take_lfs(&git, &from, &private, &over, 7, &Progress::default());
+        assert_eq!(left.over, ["d.bin"]);
+        let mut done = Fetched {
+            dest: "refs/nanosb/x".into(),
+            pointers: Vec::new(),
+            others: Vec::new(),
+        };
+        let note = done.left_lfs(left).unwrap();
+        assert!(
+            note.starts_with("d.bin: their contents in Git LFS stayed"),
+            "{note}"
+        );
+        // A stop ends it before the next piece.
+        let stopped = Progress::default();
+        stopped
+            .stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        git_in(&src, &["config", "lfs.storage", "other"]);
+        let left = take_lfs(&git, &from, &private, &files[..1], 8, &stopped);
+        assert_eq!(left.missing, ["a.bin"]);
+        assert_eq!(std::fs::read_dir(&private).unwrap().count(), 0);
+    }
+
+    /// Other branches, a detached HEAD and stashes with work of their own come
+    /// too, each under the sandbox's ref; one the project has already does not.
+    #[test]
+    fn work_beside_the_branch_comes_along() {
+        let (_tmp, src, guest, shared) = case();
+        bundle(&guest, &shared, "on the branch");
+        git_in(&guest, &["checkout", "-q", "-b", "side/one"]);
+        std::fs::write(guest.join("g"), "side").unwrap();
+        git_in(&guest, &["add", "g"]);
+        git_in(&guest, &["commit", "-qm", "side"]);
+        git_in(&guest, &["branch", "plain", "main"]);
+        std::fs::write(guest.join("g"), "stashed").unwrap();
+        git_in(&guest, &["stash", "-q"]);
+        let stash = git_in(&guest, &["rev-parse", "refs/stash"]);
+        git_in(&guest, &["update-ref", "refs/nanosb-out/stash-0", &stash]);
+        let out = shared.join("out.bundle").display().to_string();
+        git_in(
+            &guest,
+            &[
+                "bundle",
+                "create",
+                "-q",
+                &out,
+                "--branches",
+                "--glob=refs/nanosb-out/*",
+            ],
+        );
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!(
+            done.others,
+            ["refs/nanosb/x-branch-side-one", "refs/nanosb/x-stash-0"]
+        );
+        let note = done.note().unwrap();
+        assert!(note.contains("refs/nanosb/x-stash-0"), "{note}");
+        let incoming = git_in(&src, &["for-each-ref", "refs/nanosb-incoming"]);
+        assert!(incoming.is_empty());
     }
 
     /// Only a bundle that is one, and whole.

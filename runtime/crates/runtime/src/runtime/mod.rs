@@ -168,6 +168,16 @@ impl Runtime {
         self.backend.vm_exit_code(id)
     }
 
+    /// See [`VmDriver::save_work`]; blocks.
+    pub fn save_work(&self, id: &str) {
+        self.backend.save_work(id)
+    }
+
+    /// See [`VmDriver::unsaved_work`].
+    pub fn unsaved_work(&self, id: &str) -> Option<String> {
+        self.backend.unsaved_work(id)
+    }
+
     /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.
     pub async fn kill(&self, id: &str) -> Result<()> {
         self.backend.stop(id).await

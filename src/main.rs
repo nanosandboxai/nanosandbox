@@ -336,6 +336,11 @@ mod cli {
             /// Force removal (stop if running)
             #[arg(short, long)]
             force: bool,
+
+            /// Remove it also when its last stop could not bring all its work
+            /// to the project (Windows), which is then lost
+            #[arg(long)]
+            discard_unsaved: bool,
         },
 
         /// Check runtime prerequisites
@@ -808,7 +813,11 @@ mod cli {
             Some(Commands::Stop { sandbox }) => cmd_stop(&sandbox, cli.verbose).await,
             Some(Commands::Pause { sandbox }) => cmd_pause(&sandbox, cli.verbose).await,
             Some(Commands::Resume { sandbox }) => cmd_resume(&sandbox, cli.verbose).await,
-            Some(Commands::Rm { sandbox, force }) => cmd_rm(&sandbox, force, cli.verbose).await,
+            Some(Commands::Rm {
+                sandbox,
+                force,
+                discard_unsaved,
+            }) => cmd_rm(&sandbox, force, discard_unsaved, cli.verbose).await,
             Some(Commands::Doctor) => cmd_doctor(cli.format).await,
             Some(Commands::Capacity) => cmd_capacity(cli.format).await,
             Some(Commands::Cleanup {
@@ -2185,7 +2194,12 @@ mod cli {
     }
 
     /// Remove a sandbox
-    async fn cmd_rm(sandbox_id: &str, force: bool, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_rm(
+        sandbox_id: &str,
+        force: bool,
+        discard_unsaved: bool,
+        verbose: bool,
+    ) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
@@ -2198,7 +2212,10 @@ mod cli {
                         );
                     }
                     let _ = client.stop(true);
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    // A stop brings the sandbox's work to the project first
+                    // (Windows), for as long as that moves on.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
                         if let Some(state) = client.read_state() {
@@ -2211,15 +2228,29 @@ mod cli {
                                 break;
                             }
                         }
-                        if std::time::Instant::now() > deadline {
+                        if std::time::Instant::now() > deadline || !client.is_running() {
+                            reached |= client.read_state().is_some_and(|s| {
+                                matches!(
+                                    s.state,
+                                    crate::supervisor::SandboxState::Stopped
+                                        | crate::supervisor::SandboxState::Error
+                                )
+                            });
                             break;
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
                     if !reached {
                         anyhow::bail!(
-                            "sandbox '{}' did not stop within 20s; leaving it on disk for `nanosb gc`",
+                            "sandbox '{}' did not stop; leaving it on disk for `nanosb gc`",
                             sandbox_id
+                        );
+                    }
+                }
+                if let Some(why) = nanosb_host::deploy::unsaved_work(client.sandbox_dir()) {
+                    if !discard_unsaved {
+                        anyhow::bail!(
+                            "sandbox '{sandbox_id}' was kept: {why} (`nanosb rm --discard-unsaved {sandbox_id}`)."
                         );
                     }
                 }

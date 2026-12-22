@@ -399,7 +399,7 @@ nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
                                #   --new-disk replaces a damaged disk, keeping its state
-nanosb rm [-f] <sandbox>       # Remove a sandbox
+nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one whose work its last stop could not save, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
@@ -898,9 +898,9 @@ stored twice there: in the file and in the clone's LFS store), and a line names
 the rest. A content that neither the clone nor the project has is no reason to
 keep the clone: the message names the file. `/apply` runs `git lfs checkout`
 (with your git-lfs) for the files that came, or says what to run. On Windows,
-where a sandbox has its own copy of the repository, every stop commits what is
-not committed yet and brings the branch and its contents to the project; a
-message names any content that did not come.
+where a sandbox has its own copy of the repository, every stop and kill commits
+what is not committed yet and brings its branches and their contents to the
+project (see `docs/windows.md`); a message names any content that did not come.
 Merge such work, or give it a branch (`git branch <name> refs/nanosb/<id>`),
 before you run `git lfs prune`: after some days that removes content which only
 `refs/nanosb/*` points to.

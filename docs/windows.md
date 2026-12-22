@@ -209,7 +209,16 @@ check that the pipe's server is the same user before sending anything; see
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
   that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
-  Windows.
+  Windows. Every stop and every kill first commits what is not committed yet
+  (in each worktree, as the sandbox's user, without hooks) and brings the
+  sandbox's branch to `refs/nanosb/<id>`, its other branches, a detached HEAD,
+  stashes and other worktrees with work of their own to
+  `refs/nanosb/<id>-<what>`, and its contents in Git LFS to your LFS store,
+  each checked (up to 64 GB at once). This goes on as long as it moves on
+  (20 s without progress end it). A stop that could not bring everything says
+  so, and `nanosb rm` and the desktop's Remove then keep the sandbox until you
+  start it again or remove it anyway (`nanosb rm --discard-unsaved`, the
+  desktop's *Remove, keep the clone*).
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes
