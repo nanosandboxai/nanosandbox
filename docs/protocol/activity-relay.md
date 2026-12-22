@@ -22,10 +22,13 @@ Every frame is `[kind u8][len u32 LE][payload]`, payload at most 64 KiB.
 | 2 Ack | host → guest | empty: stream accepted |
 | 3 Record | guest → host | `[frame u64 LE][type u16 LE][body]` |
 | 4 Heartbeat | guest → host | `[frame u64 LE]` + JSON status, every 2 s |
-| 5 Error | guest → host | UTF-8 text: a setup step failed |
+| 5 Error | guest → host | UTF-8 text: the sensor is not running (the relay exits) |
 
 `frame` numbers Record and Heartbeat frames from 1, so the host sees gaps.
-A frame that breaks this format ends the stream (`sensor.spoof`).
+A frame that breaks this format ends the stream (`sensor.spoof`), and so
+does a second hello on the same connection, or a Record or Heartbeat frame
+that does not follow a v2 hello (the decoder reads the frames after the
+first hello only).
 
 ## Relay start (v2)
 
@@ -51,24 +54,67 @@ the two. Boot does not start the workload without the relay's ack when the
 relay is configured, so these end in a failed sandbox start, never in an
 unrecorded workload.
 
-## Hello versions
+## Hello
 
-The hello's `v` decides how the Record and Heartbeat frames after it are
-decoded.
+`{"v":2,"arch":"x86_64"|"aarch64","pid":<relay tgid>,"abi":<record ABI>}`.
+`abi` is `ksensor_common::ABI_VERSION` (currently 1). Record `body` is one
+binary record and `type` its record kind; the heartbeat status is
+`{"lost":<u64>,"ringbuf_bytes":<u32>,"programs":<u32>}` (`lost`: ring-buffer
+reserve failures summed over CPUs since boot; the host emits `sensor.lost`
+for each increase).
 
-- **v2 (eBPF kernel sensor):**
-  `{"v":2,"arch":"x86_64"|"aarch64","pid":<relay tgid>,"abi":<record ABI>}`.
-  `abi` is `ksensor_common::ABI_VERSION` (currently 1). Record `body` is one
-  binary record and `type` its record kind; the heartbeat status is
-  `{"lost":<u64>,"ringbuf_bytes":<u32>,"programs":<u32>}` (`lost`: ring-buffer
-  reserve failures summed over CPUs since boot; the host emits `sensor.lost`
-  for each increase).
-- **v1 (audit relay, being removed):** `{"v":1,"arch":..,"pid":..}`; Record
-  `body` is one raw kernel audit record as text, `type` its audit type; the
-  heartbeat status is the kernel's audit status.
+The host accepts only v2 with its own `abi`, a known `arch`, as the first
+frame of the connection (`Hello::require_sensor`). Anything else (the
+removed audit relay's v1 hello included) is refused: `sensor.spoof`
+(`reason: "hello refused: …"`), no Ack, the connection closed, no events
+from it, and the sandbox is stopped (below).
 
-A kernel-sensor host accepts only v2 with its own `abi`
-(`Hello::require_sensor`); there is no fallback to v1.
+## Host behaviour: the `proc` layer fails closed
+
+A layer that is on must run. Directory mode has no guest-side hold-back
+(init starts the workload after 10 s whether or not the relay is ready), so
+the host is the last line: with the `proc` layer on, the supervisor
+**stops the sandbox** when the sensor is not running. The collector records
+the cause in the activity log first; the supervisor then tears the VM down
+without a Docker drain, logs `ERROR Stopping sandbox '<name>': monitoring
+layer 'proc' is on but cannot run: <cause>; turn it off with
+monitor.layers.proc: false` in `logs/supervisor.log`, writes state `error`
+and exits with code 1 (the log's `exec.exit` keeps the VM's own status, and
+`sensor.stop` closes the log as usual, so `nanosb activity verify` passes).
+A sandbox that failed before `wait_for_guest_exec` ended is never reported
+as `running`.
+
+| Cause | Recorded first | Deadline |
+|---|---|---|
+| An Error frame (any text) | `sensor.dead` (`reason: "relay error"`, `error`: the text, sanitised, at most 500 characters) | at once |
+| No hello **and** first heartbeat after the VM's start | `coverage.missing` (`reason`: the deadline) | **30 s** after the VM started (relay start measured at 0.72 s; the rest is margin for a loaded host) |
+| The connection ended while the VM runs | `sensor.dead` (`reason: "relay stream ended while the VM runs"`) | **5 s** grace: the stream also ends when the guest shuts down on its own, and the supervisor's stop within the grace makes it expected |
+| No heartbeat (the relay sends one every 2 s) | `sensor.gap` (`reason: "heartbeat"`, `state: "open"`) | **6 s** of silence (three missed heartbeats) |
+| A refused hello, a second hello, a frame without a v2 hello, a broken frame, an Ack from the guest | `sensor.spoof` (`reason`) | at once |
+| A heartbeat with `programs` 0 or lower than before | `sensor.dead` (`reason`) | at once |
+
+The known Error texts and what the supervisor's message says about them:
+
+- `sensor start: <reason>`: the eBPF kernel sensor did not start in the
+  guest (sent before any Record or Heartbeat frame, without the ready
+  byte);
+- `late start: init stopped waiting (…)`: the sensor became ready only
+  after the workload had started;
+- `disk-mode root: <boot did not connect within 30 s | peer pid N … |
+  receive root: connection closed before the root arrived | handoff failed
+  …>`: the disk-mode root handoff to the relay failed;
+- any other text: the relay reported an error.
+
+Paused time (a `SIGSTOP`ped VM) counts towards neither the boot deadline,
+the end-of-stream grace nor the heartbeat gap. While the supervisor stops
+or restarts the VM nothing fails; a restart accepts the new boot's relay
+(one connection per boot) and starts a new boot deadline. A sequence gap
+in `frame` is recorded as `sensor.gap` (`reason: "sequence"`) but does not
+stop the sandbox.
+
+`sensor.start` (`source: proc`) is recorded at the first heartbeat, with
+`programs` and `ringbuf_bytes`. Each increase of the heartbeat's `lost` is
+a `sensor.lost` (`reason: "kernel"`, `count`: the increase).
 
 ## v2 records
 
@@ -107,6 +153,12 @@ so after a failed exec `exe` is still the caller's (the attempted path is
 `argv[0]`). The map holds at most 65,536 processes; processes it had no room
 for are reported per heartbeat as `sensor.lost` (`source: proc`,
 `reason: "exe map full"`, `count`), and their events carry `exe: ""`.
+
+The kernel's one-time watched-mount table overflow record (`Tamper`, `op`
+`mount`, `arg` all ones, `target_pid` 0, `result` 0) is also reported as
+`sensor.lost` (`reason: "watched-mount table full"`, `count: 1`), before
+its `proc.tamper` event, even when the relay's own start-up tagging
+overflowed.
 
 Events keep the audit sensor's fields: `proc.*` carry `op` (the syscall
 name), `pid`, `ppid`, `uid`, `euid`, `exe`, `comm`, `success`, `exit`, plus

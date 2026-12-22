@@ -40,7 +40,7 @@ pub struct Capture {
     handle: RecorderHandle,
     console: Option<(ConsoleTap, JoinHandle<()>)>,
     net: Option<NetCollector>,
-    /// Guest kernel sensor (audit relay), when the firmware has the overlay.
+    /// Guest kernel sensor (eBPF sensor relay), when the `proc` layer is on.
     #[cfg(unix)]
     proc: Option<ProcCollector>,
     /// Virtiofs file activity from the VMM (design §6.5).
@@ -365,10 +365,8 @@ impl Capture {
         if on(MonitorSource::Proc) {
             #[cfg(unix)]
             {
-                let root_run =
-                    config.run_as_root || config.docker.as_ref().is_some_and(|d| d.enabled);
                 self.proc = Some(
-                    ProcCollector::start(sandbox_dir, handle.clone(), root_run)
+                    ProcCollector::start(sandbox_dir, handle.clone())
                         .map_err(|e| unavailable(MonitorSource::Proc, e.to_string()))?,
                 );
             }
@@ -457,13 +455,11 @@ impl Capture {
         self.console.as_ref().map(|(tap, _)| tap.clone())
     }
 
+    /// The VM booted and runs the workload: from here the kernel sensor
+    /// must start within its boot deadline.
     pub fn workload_started(&self, config: &SandboxConfig, pid: Option<i32>) {
+        self.vm_started(pid);
         if !self.exec_layer {
-            // Keep the pid for the kernel sensor, but record nothing.
-            #[cfg(unix)]
-            if let (Some(p), Some(pid)) = (&self.proc, pid) {
-                p.vm_pid.store(pid, Ordering::Relaxed);
-            }
             return;
         }
         let mut argv: Vec<&str> = config.command.iter().map(String::as_str).collect();
@@ -479,12 +475,43 @@ impl Capture {
         }
         if let Some(pid) = pid {
             e = e.field("vm_pid", pid);
-            #[cfg(unix)]
-            if let Some(p) = &self.proc {
-                p.vm_pid.store(pid, Ordering::Relaxed);
-            }
         }
         self.handle.record(e);
+    }
+
+    /// The VM runs again after a restart (records no workload start).
+    pub fn vm_started(&self, #[allow(unused_variables)] pid: Option<i32>) {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            p.vm_started(pid);
+        }
+    }
+
+    /// The supervisor starts stopping the VM (a stop or a restart): the
+    /// kernel sensor's stream ending is expected from here.
+    pub fn vm_stopping(&self) {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            p.vm_stopping();
+        }
+    }
+
+    /// The VM is about to boot again: the new boot's relay is accepted.
+    pub fn vm_rebooting(&self) {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            p.vm_rebooting();
+        }
+    }
+
+    /// A layer that is on stopped running: the sandbox must stop (fail
+    /// closed). The cause is already recorded in the activity log.
+    pub fn layer_failure(&self) -> Option<StartError> {
+        #[cfg(unix)]
+        if let Some(reason) = self.proc.as_ref().and_then(ProcCollector::failure) {
+            return Some(unavailable(MonitorSource::Proc, reason));
+        }
+        None
     }
 
     /// Call after the console readers ended.
@@ -945,46 +972,67 @@ impl FsCollector {
     }
 }
 
-/// The guest audit relay's stream (design §6.7): one authenticated
-/// connection per boot on `monitor.sock`, records into `proc.*` events.
+/// The guest kernel-sensor relay's stream (eBPF kernel-sensor design §4.3):
+/// one connection per boot on `monitor.sock`, binary records into `proc.*` /
+/// `fs.local.*` events.
+///
+/// Fails closed: with the `proc` layer on, a sensor that is not running is a
+/// reason to stop the sandbox ([`ProcCollector::failure`]; the supervisor
+/// polls it). Each cause is recorded in the activity log first.
 #[cfg(unix)]
 struct ProcCollector {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
     vm_pid: Arc<std::sync::atomic::AtomicI32>,
+    vm: std::sync::Mutex<std::sync::mpsc::Sender<VmEvent>>,
+    failure: Arc<std::sync::Mutex<Option<String>>>,
     thread: JoinHandle<()>,
 }
 
-/// The proc collector's timers.
+/// What the supervisor tells the proc collector about the VM.
+#[cfg(unix)]
+enum VmEvent {
+    /// The VM (re)started: the boot deadline runs from here.
+    Started(Instant),
+    /// The supervisor is stopping the VM: the stream's end is expected.
+    Stopping,
+    /// The VM is about to boot again: accept the new boot's relay.
+    Rebooting,
+}
+
+/// The proc collector's timers (design §4.3, `docs/protocol/activity-relay.md`).
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 struct RelayTimings {
-    /// Heartbeat silence that opens a `sensor.gap` (three missed heartbeats).
+    /// Heartbeat silence that stops the sandbox: three missed heartbeats
+    /// (the relay sends one every 2 s).
     gap: Duration,
-    /// A relay that has not connected this long after start is missing.
-    connect_deadline: Duration,
-    /// How long a stream end may precede the supervisor's stop before it
-    /// counts as the relay dying.
+    /// From the VM's start to the relay's hello and first heartbeat. The
+    /// relay is ready about 0.72 s after its start (design §4.4); the rest
+    /// is margin for a slow or loaded host.
+    boot: Duration,
+    /// How long the stream may have ended before the supervisor starts
+    /// stopping the VM, before it counts as the relay dying (the stream also
+    /// ends when the guest shuts down on its own).
     eof_grace: Duration,
 }
 
 #[cfg(unix)]
 const RELAY_TIMINGS: RelayTimings = RelayTimings {
     gap: Duration::from_secs(6),
-    connect_deadline: Duration::from_secs(30),
+    boot: Duration::from_secs(30),
     eof_grace: Duration::from_secs(5),
 };
 
 #[cfg(unix)]
 impl ProcCollector {
-    fn start(sandbox_dir: &Path, handle: RecorderHandle, root_run: bool) -> anyhow::Result<Self> {
-        Self::start_with(sandbox_dir, handle, root_run, RELAY_TIMINGS)
+    fn start(sandbox_dir: &Path, handle: RecorderHandle) -> anyhow::Result<Self> {
+        Self::start_with(sandbox_dir, handle, RELAY_TIMINGS)
     }
 
     fn start_with(
         sandbox_dir: &Path,
         handle: RecorderHandle,
-        root_run: bool,
         timings: RelayTimings,
     ) -> anyhow::Result<Self> {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
@@ -997,16 +1045,54 @@ impl ProcCollector {
         std::env::set_var(runtime::MONITOR_SOCKET_ENV, &socket);
         let stop = Arc::new(AtomicBool::new(false));
         let vm_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let (s, v) = (stop.clone(), vm_pid.clone());
+        let failure = Arc::new(std::sync::Mutex::new(None));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let io = ProcIo {
+            listener,
+            handle,
+            stop: stop.clone(),
+            vm_pid: vm_pid.clone(),
+            vm: rx,
+            failure: failure.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name("activity-proc".into())
-            .spawn(move || run_proc(listener, handle, s, v, root_run, timings))?;
+            .spawn(move || run_proc(io, timings))?;
         Ok(Self {
             socket,
             stop,
             vm_pid,
+            vm: std::sync::Mutex::new(tx),
+            failure,
             thread,
         })
+    }
+
+    fn send(&self, e: VmEvent) {
+        if let Ok(tx) = self.vm.lock() {
+            let _ = tx.send(e);
+        }
+    }
+
+    /// The VM runs (first boot or after a reboot): `pid` is its process.
+    fn vm_started(&self, pid: Option<i32>) {
+        if let Some(pid) = pid {
+            self.vm_pid.store(pid, Ordering::Relaxed);
+        }
+        self.send(VmEvent::Started(Instant::now()));
+    }
+
+    fn vm_stopping(&self) {
+        self.send(VmEvent::Stopping);
+    }
+
+    fn vm_rebooting(&self) {
+        self.send(VmEvent::Rebooting);
+    }
+
+    /// Why the sensor is not running, once it is known: the sandbox must stop.
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().ok().and_then(|f| f.clone())
     }
 
     fn stop(self) {
@@ -1025,38 +1111,352 @@ impl ProcCollector {
     }
 }
 
+/// What the collector does with the connection after a frame.
 #[cfg(unix)]
-fn run_proc(
+#[derive(Debug, PartialEq, Eq)]
+enum Reply {
+    Nothing,
+    /// The hello is accepted.
+    Ack,
+    /// The stream is not trusted (or ended with an Error): stop reading it.
+    Close,
+}
+
+/// The relay's stream as a state machine: frames, the stream's end and the
+/// passing of time (injected, so the deadlines are tested without waiting)
+/// in; events and a failure out.
+#[cfg(unix)]
+struct RelayState {
+    timings: RelayTimings,
+    health: nanosb_monitor::Health,
+    parser: Option<nanosb_monitor::ksensor::KsensorParser>,
+    /// A heartbeat arrived on this boot's connection: the sensor runs.
+    running: bool,
+    programs: u32,
+    /// Hello and first heartbeat are due by then (pause-adjusted).
+    boot_due: Option<Instant>,
+    eof_at: Option<Instant>,
+    paused_at: Option<Instant>,
+    stopping: bool,
+    failure: Option<String>,
+}
+
+#[cfg(unix)]
+impl RelayState {
+    fn new(timings: RelayTimings) -> Self {
+        Self {
+            timings,
+            health: nanosb_monitor::Health::default(),
+            parser: None,
+            running: false,
+            programs: 0,
+            boot_due: None,
+            eof_at: None,
+            paused_at: None,
+            stopping: false,
+            failure: None,
+        }
+    }
+
+    fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    /// The first reason wins; nothing fails while the VM is being stopped.
+    fn fail(&mut self, reason: String) {
+        if !self.stopping && self.failure.is_none() {
+            self.failure = Some(reason);
+        }
+    }
+
+    fn vm_started(&mut self, now: Instant) {
+        self.stopping = false;
+        if !self.running {
+            self.boot_due = Some(now + self.timings.boot);
+        }
+    }
+
+    fn vm_stopping(&mut self) {
+        self.stopping = true;
+        self.boot_due = None;
+        self.eof_at = None;
+    }
+
+    /// The old boot's stream is gone; the next connection is the new relay.
+    fn reboot(&mut self, out: &mut Vec<RawEvent>) {
+        self.end_stream(out);
+        self.health.forget("proc");
+        self.running = false;
+        self.programs = 0;
+        self.eof_at = None;
+    }
+
+    fn pause(&mut self, now: Instant) {
+        self.health.pause(now);
+        self.paused_at.get_or_insert(now);
+    }
+
+    fn resume(&mut self, now: Instant) {
+        self.health.resume(now);
+        if let Some(at) = self.paused_at.take() {
+            let paused = now.saturating_duration_since(at);
+            if let Some(d) = self.boot_due.as_mut() {
+                *d += paused;
+            }
+            if let Some(e) = self.eof_at.as_mut() {
+                *e += paused;
+            }
+        }
+    }
+
+    fn end_stream(&mut self, out: &mut Vec<RawEvent>) {
+        if let Some(mut p) = self.parser.take() {
+            p.flush(out);
+        }
+    }
+
+    /// A refused or broken stream: recorded, then the sandbox stops.
+    fn refuse(&mut self, reason: String, out: &mut Vec<RawEvent>) -> Reply {
+        out.push(
+            RawEvent::new(Source::Sensor, kind::SENSOR_SPOOF)
+                .field("source", "proc")
+                .field("reason", reason.as_str()),
+        );
+        self.end_stream(out);
+        self.health.forget("proc");
+        self.fail(format!(
+            "the kernel-sensor relay's stream was refused ({reason})"
+        ));
+        Reply::Close
+    }
+
+    fn frame(
+        &mut self,
+        frame: Result<
+            nanosb_protocol::activity_relay::Frame,
+            nanosb_protocol::activity_relay::DecodeError,
+        >,
+        now: Instant,
+        out: &mut Vec<RawEvent>,
+    ) -> Reply {
+        use nanosb_monitor::ksensor::{Arch, KsensorParser, ABI_VERSION};
+        use nanosb_protocol::activity_relay::{Frame, HelloRefused};
+        match frame {
+            // The decoder lets only the first hello of a connection through.
+            Ok(Frame::Hello(h)) => {
+                let arch = Arch::from_name(&h.arch);
+                match (h.require_sensor(ABI_VERSION), arch) {
+                    (Ok(()), Some(arch)) => {
+                        self.parser = Some(KsensorParser::new(arch, h.pid));
+                        // Until the first heartbeat the boot deadline rules;
+                        // watching now keeps the frame sequence from frame 1.
+                        self.health.watch("proc", self.timings.boot, now);
+                        Reply::Ack
+                    }
+                    (Err(HelloRefused::Version(v)), _) => {
+                        self.refuse(format!("hello refused: version {v}"), out)
+                    }
+                    (Err(HelloRefused::Abi { relay, host }), _) => self.refuse(
+                        format!("hello refused: record ABI {relay:?}, host {host}"),
+                        out,
+                    ),
+                    (Ok(()), None) => self.refuse(
+                        format!(
+                            "hello refused: architecture {}",
+                            nanosb_monitor::sanitize_for_display(&h.arch)
+                        ),
+                        out,
+                    ),
+                }
+            }
+            Ok(Frame::SensorRecord {
+                frame,
+                record_type,
+                bytes,
+            }) => {
+                self.health.beat("proc", Some(frame), now, out);
+                if let Some(p) = self.parser.as_mut() {
+                    p.push(record_type, &bytes, out);
+                }
+                Reply::Nothing
+            }
+            Ok(Frame::SensorHeartbeat { frame, status }) => {
+                self.health.beat("proc", Some(frame), now, out);
+                if !self.running {
+                    self.running = true;
+                    self.boot_due = None;
+                    self.health.set_gap_after("proc", self.timings.gap);
+                    out.push(
+                        RawEvent::new(Source::Sensor, kind::SENSOR_START)
+                            .field("source", "proc")
+                            .field("programs", status.programs)
+                            .field("ringbuf_bytes", status.ringbuf_bytes),
+                    );
+                }
+                self.health.lost("proc", status.lost, out);
+                if let Some(p) = self.parser.as_mut() {
+                    p.flush(out);
+                }
+                // A live relay never reports fewer programs (design §4.3).
+                if status.programs == 0 || status.programs < self.programs {
+                    let reason = format!(
+                        "the kernel sensor reports {} eBPF programs attached (was {})",
+                        status.programs, self.programs
+                    );
+                    out.push(
+                        RawEvent::new(Source::Sensor, kind::SENSOR_DEAD)
+                            .field("source", "proc")
+                            .field("reason", reason.as_str()),
+                    );
+                    self.fail(reason);
+                }
+                self.programs = self.programs.max(status.programs);
+                Reply::Nothing
+            }
+            Ok(Frame::Error(text)) => {
+                // Every Error frame ends the relay (the sensor is not running).
+                let text: String = nanosb_monitor::sanitize_for_display(&text)
+                    .chars()
+                    .take(500)
+                    .collect();
+                out.push(
+                    RawEvent::new(Source::Sensor, kind::SENSOR_DEAD)
+                        .field("source", "proc")
+                        .field("reason", "relay error")
+                        .field("error", text.as_str()),
+                );
+                self.end_stream(out);
+                self.health.forget("proc");
+                self.fail(format!(
+                    "{}: relay error \"{text}\"",
+                    relay_error_meaning(&text)
+                ));
+                Reply::Close
+            }
+            Ok(Frame::Ack) => self.refuse("unexpected ack from the guest".into(), out),
+            Err(e) => self.refuse(format!("{e:?}"), out),
+        }
+    }
+
+    /// The relay's connection ended.
+    fn eof(&mut self, now: Instant, out: &mut Vec<RawEvent>) {
+        self.end_stream(out);
+        self.health.forget("proc");
+        if !self.stopping {
+            self.eof_at.get_or_insert(now);
+        }
+    }
+
+    fn tick(&mut self, now: Instant, out: &mut Vec<RawEvent>) {
+        if self.stopping || self.paused_at.is_some() {
+            return;
+        }
+        self.health.tick(now, out);
+        if self.health.silent("proc") {
+            let reason = format!(
+                "no heartbeat from the kernel-sensor relay for {} s",
+                if self.running {
+                    self.timings.gap.as_secs()
+                } else {
+                    self.timings.boot.as_secs()
+                }
+            );
+            self.health.forget("proc");
+            self.fail(reason);
+        }
+        if self.boot_due.is_some_and(|d| now >= d) {
+            self.boot_due = None;
+            let reason = format!(
+                "the kernel-sensor relay did not start within {} s of the VM's start \
+                 (no hello and first heartbeat)",
+                self.timings.boot.as_secs()
+            );
+            out.push(
+                RawEvent::new(Source::Sensor, kind::COVERAGE_MISSING)
+                    .field("source", "proc")
+                    .field("reason", reason.as_str()),
+            );
+            self.fail(reason);
+        }
+        if self
+            .eof_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= self.timings.eof_grace)
+        {
+            self.eof_at = None;
+            out.push(
+                RawEvent::new(Source::Sensor, kind::SENSOR_DEAD)
+                    .field("source", "proc")
+                    .field("reason", "relay stream ended while the VM runs"),
+            );
+            self.fail("the kernel-sensor relay's stream ended while the VM runs".into());
+        }
+    }
+}
+
+/// What a relay Error frame means, by the texts the relay sends
+/// (`docs/protocol/activity-relay.md`): `sensor start: …` (the sensor did
+/// not load), `late start: …` (init started the workload first),
+/// `disk-mode root: …` (the root handoff from boot failed).
+#[cfg(unix)]
+fn relay_error_meaning(text: &str) -> &'static str {
+    if text.starts_with("sensor start:") {
+        "the eBPF kernel sensor did not start in the guest"
+    } else if text.starts_with("late start:") {
+        "the eBPF kernel sensor became ready only after the workload had started"
+    } else if text.starts_with("disk-mode root:") {
+        "the disk-mode root handoff to the kernel-sensor relay failed"
+    } else {
+        "the kernel-sensor relay reported an error"
+    }
+}
+
+/// The proc collector thread's ends.
+#[cfg(unix)]
+struct ProcIo {
     listener: std::os::unix::net::UnixListener,
     handle: RecorderHandle,
     stop: Arc<AtomicBool>,
     vm_pid: Arc<std::sync::atomic::AtomicI32>,
-    root_run: bool,
-    timings: RelayTimings,
-) {
-    use nanosb_monitor::audit::AuditParser;
-    use nanosb_monitor::Health;
-    use nanosb_protocol::activity_relay::{self as wire, Frame, Kind};
+    vm: std::sync::mpsc::Receiver<VmEvent>,
+    failure: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+#[cfg(unix)]
+fn run_proc(io: ProcIo, timings: RelayTimings) {
+    use nanosb_protocol::activity_relay::{self as wire, Kind};
     use std::io::{Read, Write};
 
-    let started_at = Instant::now();
+    let ProcIo {
+        listener,
+        handle,
+        stop,
+        vm_pid,
+        vm,
+        failure,
+    } = io;
+    let mut state = RelayState::new(timings);
     let mut stream: Option<std::os::unix::net::UnixStream> = None;
     let mut accepted = false;
-    let mut reported_missing = false;
     let mut spoofed = 0u64;
     let mut last_spoof = Instant::now();
-    let mut health = Health::default();
-    let mut parser: Option<AuditParser> = None;
     let mut decoder = wire::Decoder::new();
-    let mut eof_at: Option<Instant> = None;
-    let mut dead = false;
-    let mut last_lost = 0u32;
-    let mut unlocked_reported = false;
     let mut last_tick = Instant::now();
     let mut buf = vec![0u8; 64 * 1024];
     let mut out: Vec<RawEvent> = Vec::new();
 
     loop {
+        while let Ok(e) = vm.try_recv() {
+            match e {
+                VmEvent::Started(at) => state.vm_started(at),
+                VmEvent::Stopping => state.vm_stopping(),
+                VmEvent::Rebooting => {
+                    stream = None;
+                    accepted = false;
+                    decoder = wire::Decoder::new();
+                    state.reboot(&mut out);
+                }
+            }
+        }
         // One relay per boot; anyone else dialling the port is refused.
         loop {
             match listener.accept() {
@@ -1082,74 +1482,33 @@ fn run_proc(
             spoofed = 0;
             last_spoof = Instant::now();
         }
-        if !accepted && !reported_missing && started_at.elapsed() >= timings.connect_deadline {
-            missing(&handle, "proc", "the guest audit relay did not connect");
-            reported_missing = true;
-        }
 
-        let mut ended = false;
         if let Some(s) = stream.as_mut() {
+            let mut close = false;
             match s.read(&mut buf) {
-                Ok(0) => ended = true,
+                Ok(0) => {
+                    state.eof(Instant::now(), &mut out);
+                    close = true;
+                }
                 Ok(n) => {
                     decoder.push(&buf[..n]);
                     loop {
-                        let now = std::time::Instant::now();
-                        match decoder.next_frame() {
+                        let f = match decoder.next_frame() {
                             Ok(None) => break,
-                            Ok(Some(Frame::Hello(h))) if parser.is_none() => {
-                                parser = Some(AuditParser::new(
-                                    AuditParser::arch_from_name(&h.arch),
-                                    h.pid.map(u64::from),
-                                    root_run,
-                                ));
-                                let _ = s.write_all(&wire::encode(Kind::Ack, &[]));
-                                health.watch("proc", timings.gap, now);
-                                started(&handle, "proc");
-                            }
-                            Ok(Some(Frame::Record {
-                                frame,
-                                audit_type,
-                                text,
-                            })) => {
-                                health.beat("proc", Some(frame), now, &mut out);
-                                if let Some(p) = parser.as_mut() {
-                                    p.push(audit_type, &text, &mut out);
+                            Ok(Some(f)) => Ok(f),
+                            Err(e) => Err(e),
+                        };
+                        match state.frame(f, Instant::now(), &mut out) {
+                            Reply::Nothing => {}
+                            Reply::Ack => {
+                                if s.write_all(&wire::encode(Kind::Ack, &[])).is_err() {
+                                    state.eof(Instant::now(), &mut out);
+                                    close = true;
+                                    break;
                                 }
                             }
-                            Ok(Some(Frame::Heartbeat { frame, status })) => {
-                                health.beat("proc", Some(frame), now, &mut out);
-                                if status.lost > last_lost {
-                                    out.push(
-                                        RawEvent::new(Source::Sensor, kind::SENSOR_LOST)
-                                            .field("source", "proc")
-                                            .field("reason", "kernel")
-                                            .field("count", status.lost - last_lost),
-                                    );
-                                    last_lost = status.lost;
-                                }
-                                if status.enabled != 2 && !unlocked_reported {
-                                    out.push(
-                                        RawEvent::new(Source::Sensor, kind::SENSOR_GAP)
-                                            .field("source", "proc")
-                                            .field("reason", "audit not locked")
-                                            .field("enabled", status.enabled),
-                                    );
-                                    unlocked_reported = true;
-                                }
-                            }
-                            Ok(Some(Frame::Error(msg))) => {
-                                missing(&handle, "proc", &format!("relay setup: {msg}"));
-                            }
-                            Ok(Some(_)) => {}
-                            Err(e) => {
-                                // A stream that breaks framing is not trusted.
-                                out.push(
-                                    RawEvent::new(Source::Sensor, kind::SENSOR_SPOOF)
-                                        .field("source", "proc")
-                                        .field("reason", format!("{e:?}")),
-                                );
-                                ended = true;
+                            Reply::Close => {
+                                close = true;
                                 break;
                             }
                         }
@@ -1160,17 +1519,16 @@ fn run_proc(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) => {}
-                Err(_) => ended = true,
+                Err(_) => {
+                    state.eof(Instant::now(), &mut out);
+                    close = true;
+                }
+            }
+            if close {
+                stream = None;
             }
         } else {
             std::thread::sleep(Duration::from_millis(50));
-        }
-        if ended {
-            stream = None;
-            if let Some(p) = parser.as_mut() {
-                p.flush(&mut out);
-            }
-            eof_at.get_or_insert_with(Instant::now);
         }
 
         if last_tick.elapsed() >= TICK {
@@ -1178,36 +1536,35 @@ fn run_proc(
             last_tick = now;
             let pid = vm_pid.load(Ordering::Relaxed);
             if pid > 0 && nanosb_platform::process::is_suspended(pid).unwrap_or(false) {
-                health.pause(now);
+                state.pause(now);
             } else {
-                health.resume(now);
+                state.resume(now);
             }
-            health.tick(now, &mut out);
+            state.tick(now, &mut out);
         }
-
-        let stopping = stop.load(Ordering::SeqCst);
-        if let Some(t) = eof_at {
-            if !stopping && !dead && t.elapsed() >= timings.eof_grace {
-                // The VM still runs and the relay is gone: something had root
-                // (design §6.7). Never re-authenticated.
-                out.push(
-                    RawEvent::new(Source::Sensor, kind::SENSOR_DEAD)
-                        .field("source", "proc")
-                        .field("reason", "relay stream ended while the VM runs"),
-                );
-                health.forget("proc");
-                dead = true;
-            }
-        }
+        // Recorded before the failure is visible, so the log explains the
+        // stop that follows.
         for e in out.drain(..) {
             handle.record(e);
         }
-        if stopping {
+        if let Some(f) = state.failure() {
+            if let Ok(mut slot) = failure.lock() {
+                if slot.is_none() {
+                    *slot = Some(f.to_owned());
+                }
+            }
+        }
+        if stop.load(Ordering::SeqCst) {
             break;
         }
     }
-    if let Some(p) = parser.as_mut() {
-        p.flush(&mut out);
+    state.end_stream(&mut out);
+    if spoofed > 0 {
+        out.push(
+            RawEvent::new(Source::Sensor, kind::SENSOR_SPOOF)
+                .field("source", "proc")
+                .field("connections", spoofed),
+        );
     }
     for e in out {
         handle.record(e);
@@ -1629,90 +1986,585 @@ mod tests {
         assert_eq!(m["agent"], "/agent");
     }
 
+    /// Fake vsock peer and helpers for the proc collector (relay hello v2).
     #[cfg(unix)]
-    #[test]
-    fn proc_collector_takes_one_relay_and_reports_its_death() {
-        use nanosb_protocol::activity_relay::{self as wire, Kind};
+    mod relay {
+        use super::*;
+        use ksensor_common::{self as abi, kind, op, put_str, Record};
+        use nanosb_protocol::activity_relay::{self as wire, Hello, Kind, SensorStatus};
         use std::io::{Read, Write};
         use std::os::unix::net::UnixStream;
-        let d = tempfile::tempdir().unwrap();
-        let act = d.path().join("activity");
-        let (recorder, handle) = Recorder::start(
-            ActivityWriter::open(&act, WriterOptions::default()).unwrap(),
-            Arc::new(Redactor::with_random_key()),
-            RecorderOptions::default(),
-        );
-        let quick = RelayTimings {
+
+        pub const QUICK: RelayTimings = RelayTimings {
             gap: Duration::from_secs(60),
-            connect_deadline: Duration::from_secs(60),
+            boot: Duration::from_secs(60),
             eof_grace: Duration::from_millis(300),
         };
-        let c = ProcCollector::start_with(d.path(), handle.clone(), false, quick).unwrap();
-        let sock = d.path().join("monitor.sock");
-        let mut relay = UnixStream::connect(&sock).unwrap();
-        let hello = serde_json::to_vec(&wire::Hello {
-            v: 1,
-            arch: "x86_64".into(),
-            pid: Some(50),
-            abi: None,
-        })
-        .unwrap();
-        relay.write_all(&wire::encode(Kind::Hello, &hello)).unwrap();
-        let mut ack = [0u8; 5];
-        relay.read_exact(&mut ack).unwrap();
-        assert_eq!(ack[0], Kind::Ack as u8);
-        // A second dialler is refused.
-        let mut intruder = UnixStream::connect(&sock).unwrap();
-        intruder
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
-        let mut b = [0u8; 1];
-        assert_eq!(
-            intruder.read(&mut b).unwrap_or(0),
-            0,
-            "closed without an ack"
-        );
-        for (i, (t, text)) in [
-            (1300u16, r#"audit(1.0:9): arch=c000003e syscall=59 success=yes exit=0 pid=200 ppid=1 uid=1000 euid=1000 comm="ls" exe="/bin/ls""#),
-            (1309, r#"audit(1.0:9): argc=2 a0="ls" a1="-la""#),
-            (1320, "audit(1.0:9): "),
-        ]
-        .iter()
-        .enumerate()
-        {
-            relay.write_all(&wire::record(i as u64 + 1, *t, text.as_bytes())).unwrap();
+
+        pub struct Rig {
+            pub dir: tempfile::TempDir,
+            pub recorder: Recorder,
+            pub handle: RecorderHandle,
+            pub collector: ProcCollector,
         }
-        relay
-            .write_all(&wire::heartbeat(
-                4,
-                &wire::AuditStatus {
-                    enabled: 2,
-                    lost: 3,
-                    ..Default::default()
+
+        pub fn rig(timings: RelayTimings) -> Rig {
+            let dir = tempfile::tempdir().unwrap();
+            let (recorder, handle) = Recorder::start(
+                ActivityWriter::open(&dir.path().join("activity"), WriterOptions::default())
+                    .unwrap(),
+                Arc::new(Redactor::with_random_key()),
+                RecorderOptions::default(),
+            );
+            let collector = ProcCollector::start_with(dir.path(), handle.clone(), timings).unwrap();
+            Rig {
+                dir,
+                recorder,
+                handle,
+                collector,
+            }
+        }
+
+        impl Rig {
+            pub fn connect(&self) -> UnixStream {
+                let s = UnixStream::connect(self.dir.path().join("monitor.sock")).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                s
+            }
+
+            /// Waits until the collector reports a failure (or 5 s pass).
+            pub fn wait_failure(&self) -> Option<String> {
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(5) {
+                    if let Some(f) = self.collector.failure() {
+                        return Some(f);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None
+            }
+
+            /// Stops the collector, closes the log, returns its events.
+            pub fn finish(self) -> Vec<nanosb_monitor::StoredEvent> {
+                self.collector.stop();
+                drop(self.handle);
+                self.recorder.shutdown().unwrap();
+                let evs = events(self.dir.path());
+                assert!(verify(&self.dir.path().join("activity"))
+                    .unwrap()
+                    .breaks
+                    .is_empty());
+                evs
+            }
+        }
+
+        pub fn hello(s: &mut UnixStream, h: &Hello) {
+            s.write_all(&wire::encode(Kind::Hello, &serde_json::to_vec(h).unwrap()))
+                .unwrap();
+        }
+
+        /// Sends a v2 hello and reads the Ack.
+        pub fn open(s: &mut UnixStream) {
+            hello(s, &Hello::sensor("aarch64", 50, abi::ABI_VERSION));
+            let mut ack = [0u8; 5];
+            s.read_exact(&mut ack).unwrap();
+            assert_eq!(ack[0], Kind::Ack as u8);
+        }
+
+        /// Whether the host closed the connection (EOF, no further bytes).
+        pub fn closed(s: &mut UnixStream) -> bool {
+            let mut b = [0u8; 16];
+            matches!(s.read(&mut b), Ok(0))
+                || matches!(s.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset)
+        }
+
+        pub fn beat(frame: u64, lost: u64) -> Vec<u8> {
+            wire::sensor_heartbeat(
+                frame,
+                &SensorStatus {
+                    lost,
+                    ringbuf_bytes: 8 << 20,
+                    programs: 120,
                 },
-            ))
+            )
+        }
+
+        fn comm(c: &str) -> [u8; abi::COMM_LEN] {
+            let mut b = [0u8; abi::COMM_LEN];
+            put_str(&mut b, c.as_bytes());
+            b
+        }
+
+        fn hdr(k: u16, tgid: u32) -> abi::RecordHeader {
+            abi::RecordHeader {
+                kind: k,
+                flags: 0,
+                pid: tgid,
+                tgid,
+                ppid: 1,
+                uid: 1000,
+                euid: 1000,
+                ktime_ns: 5,
+                result: 0,
+            }
+        }
+
+        pub fn exec_record(frame: u64, tgid: u32, exe: &str, argv: &[&str]) -> Vec<u8> {
+            let mut r = abi::Exec::zeroed();
+            r.hdr = hdr(kind::EXEC, tgid);
+            r.op = op::EXECVE;
+            r.comm = comm(exe.rsplit('/').next().unwrap());
+            r.exe_len = put_str(&mut r.exe, exe.as_bytes()).0;
+            r.cwd_len = put_str(&mut r.cwd, b"/").0;
+            let mut packed = Vec::new();
+            for a in argv {
+                packed.extend_from_slice(a.as_bytes());
+                packed.push(0);
+            }
+            r.argv_len = put_str(&mut r.argv, &packed).0;
+            r.argc = argv.len() as u16;
+            wire::sensor_record(frame, kind::EXEC, r.as_bytes())
+        }
+
+        pub fn write_record(frame: u64, tgid: u32, path: &str) -> Vec<u8> {
+            let mut r = abi::FileChange::zeroed();
+            r.hdr = hdr(kind::FILE_CHANGE, tgid);
+            r.op = op::OPENAT;
+            r.comm = comm("sh");
+            r.path_len = put_str(&mut r.path, path.as_bytes()).0;
+            wire::sensor_record(frame, kind::FILE_CHANGE, r.as_bytes())
+        }
+
+        pub fn kinds(evs: &[nanosb_monitor::StoredEvent]) -> Vec<&str> {
+            evs.iter().map(|e| e.kind.as_str()).collect()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proc_collector_turns_records_into_events() {
+        use relay::*;
+        use std::io::{Read, Write};
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(1));
+        let mut s = r.connect();
+        open(&mut s);
+        // A second dialler is refused.
+        let mut intruder = r.connect();
+        let mut b = [0u8; 1];
+        assert_eq!(intruder.read(&mut b).unwrap_or(0), 0, "closed, no ack");
+        // Records may come before the first heartbeat.
+        s.write_all(&exec_record(1, 200, "/bin/ls", &["ls", "-la"]))
             .unwrap();
-        drop(relay); // the relay dies while the VM "runs"
-        std::thread::sleep(Duration::from_millis(1200));
-        c.stop();
-        drop(handle);
-        recorder.shutdown().unwrap();
-        let evs: Vec<_> = ActivityReader::open(&act)
-            .unwrap()
-            .iter_from(0)
-            .map(Result::unwrap)
-            .collect();
+        s.write_all(&beat(2, 0)).unwrap();
+        s.write_all(&write_record(3, 200, "/tmp/x")).unwrap();
+        s.write_all(&beat(4, 3)).unwrap();
+        // The relay's own records are dropped.
+        s.write_all(&exec_record(5, 50, "/bin/relay", &["relay"]))
+            .unwrap();
+        s.write_all(&beat(6, 3)).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        r.collector.vm_stopping();
+        drop(s); // the VM goes down: expected, not a death
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(r.collector.failure(), None);
+        let evs = r.finish();
         let find = |k: &str| evs.iter().find(|e| e.kind == k);
         let exec = find("proc.exec").expect("proc.exec");
         assert_eq!(exec.fields["argv"], serde_json::json!(["ls", "-la"]));
+        assert_eq!(exec.fields["exe"], "/bin/ls");
         assert_eq!(exec.origin, nanosb_monitor::Origin::Guest);
+        assert_eq!(
+            evs.iter().filter(|e| e.kind == "proc.exec").count(),
+            1,
+            "relay's own exec dropped"
+        );
+        let write = find("fs.local.write").expect("fs.local.write");
+        assert_eq!(write.fields["paths"], serde_json::json!(["/tmp/x"]));
+        assert_eq!(write.fields["exe"], "/bin/ls");
+        let start = evs
+            .iter()
+            .find(|e| e.kind == "sensor.start" && e.fields["source"] == "proc")
+            .expect("sensor.start at the first heartbeat");
+        assert_eq!(start.fields["programs"], 120);
+        let lost: Vec<_> = evs.iter().filter(|e| e.kind == "sensor.lost").collect();
+        assert_eq!(lost.len(), 1, "one increase");
+        assert_eq!(lost[0].fields["count"], 3);
+        assert_eq!(lost[0].fields["reason"], "kernel");
         assert!(evs
             .iter()
-            .any(|e| e.kind == "sensor.start" && e.fields["source"] == "proc"));
-        let lost = find("sensor.lost").expect("kernel lost count");
-        assert_eq!(lost.fields["count"], 3);
-        assert!(find("sensor.dead").is_some(), "relay death is reported");
-        assert!(!d.path().join("monitor.sock").exists());
+            .any(|e| e.kind == "sensor.spoof" && e.fields["connections"] == 1));
+        assert!(find("sensor.dead").is_none(), "{:?}", kinds(&evs));
+        assert!(find("sensor.gap").is_none(), "{:?}", kinds(&evs));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proc_collector_refuses_v1_hello() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        let mut s = r.connect();
+        hello(
+            &mut s,
+            &nanosb_protocol::activity_relay::Hello {
+                v: 1,
+                arch: "x86_64".into(),
+                pid: Some(50),
+                abi: None,
+            },
+        );
+        // Whatever follows is never read.
+        let _ = s.write_all(&exec_record(1, 200, "/bin/ls", &["ls"]));
+        assert!(closed(&mut s), "no ack: the connection is closed");
+        let failure = r.wait_failure().expect("a refused relay stops the sandbox");
+        assert!(failure.contains("hello"), "{failure}");
+        let evs = r.finish();
+        let spoof = evs
+            .iter()
+            .find(|e| e.kind == "sensor.spoof")
+            .expect("sensor.spoof");
+        assert_eq!(spoof.fields["source"], "proc");
+        assert!(
+            spoof.fields["reason"]
+                .as_str()
+                .unwrap()
+                .contains("version 1"),
+            "{spoof:?}"
+        );
+        assert!(
+            !evs.iter().any(|e| e.kind.starts_with("proc.")
+                || e.kind.starts_with("fs.")
+                || (e.kind == "sensor.start" && e.fields["source"] == "proc")),
+            "{:?}",
+            kinds(&evs)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proc_collector_refuses_a_second_hello() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        hello(
+            &mut s,
+            &nanosb_protocol::activity_relay::Hello::sensor("x86_64", 51, 1),
+        );
+        let _ = s.write_all(&exec_record(2, 200, "/bin/ls", &["ls"]));
+        assert!(closed(&mut s));
+        let failure = r.wait_failure().expect("stop requested");
+        assert!(failure.contains("second hello"), "{failure}");
+        let evs = r.finish();
+        assert!(evs.iter().any(|e| e.kind == "sensor.spoof"
+            && e.fields["reason"]
+                .as_str()
+                .unwrap()
+                .contains("second hello")));
+        assert!(
+            !evs.iter().any(|e| e.kind == "proc.exec"),
+            "nothing after it"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn error_frame_requests_a_stop_with_the_message() {
+        use nanosb_protocol::activity_relay::{encode, Kind};
+        use relay::*;
+        use std::io::Write;
+        for (text, says) in [
+            ("sensor start: BTF: no such file", "did not start"),
+            (
+                "late start: init stopped waiting (10 s)",
+                "after the workload",
+            ),
+            (
+                "disk-mode root: boot did not connect within 30 s",
+                "root handoff",
+            ),
+            ("something new\u{1b}[2J", "reported an error"),
+        ] {
+            let r = rig(QUICK);
+            r.collector.vm_started(Some(1));
+            let mut s = r.connect();
+            open(&mut s);
+            s.write_all(&encode(Kind::Error, text.as_bytes())).unwrap();
+            let failure = r.wait_failure().expect("an Error frame stops the sandbox");
+            assert!(failure.contains(says), "{failure}");
+            assert!(failure.contains(&text[..10]), "{failure}");
+            assert!(!failure.contains('\u{1b}'), "guest text is sanitised");
+            let err = StartError::LayerUnavailable {
+                layer: MonitorSource::Proc,
+                reason: failure,
+            };
+            assert!(err
+                .to_string()
+                .starts_with("monitoring layer 'proc' is on but cannot run: "));
+            let evs = r.finish();
+            let dead = evs
+                .iter()
+                .find(|e| e.kind == "sensor.dead")
+                .expect("recorded before the stop");
+            assert_eq!(dead.fields["source"], "proc");
+            assert!(dead.fields["error"]
+                .as_str()
+                .unwrap()
+                .starts_with(&text[..10]));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sensor_dead_on_disconnect() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(1));
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        drop(s); // the relay dies while the VM runs
+        let failure = r.wait_failure().expect("EOF stops the sandbox");
+        assert!(failure.contains("ended"), "{failure}");
+        let evs = r.finish();
+        assert!(evs
+            .iter()
+            .any(|e| e.kind == "sensor.dead" && e.fields["source"] == "proc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reboot_accepts_the_new_boots_relay() {
+        use relay::*;
+        use std::io::Write;
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(1));
+        let mut s = r.connect();
+        open(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        r.collector.vm_stopping();
+        drop(s);
+        std::thread::sleep(Duration::from_millis(500));
+        r.collector.vm_rebooting();
+        std::thread::sleep(Duration::from_millis(300));
+        let mut s = r.connect();
+        open(&mut s);
+        r.collector.vm_started(Some(2));
+        s.write_all(&beat(1, 0)).unwrap();
+        s.write_all(&exec_record(2, 300, "/bin/true", &["true"]))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(r.collector.failure(), None);
+        r.collector.vm_stopping();
+        drop(s);
+        let evs = r.finish();
+        assert!(evs.iter().any(|e| e.kind == "proc.exec"));
+        assert!(!evs
+            .iter()
+            .any(|e| e.kind == "sensor.dead" || e.kind == "sensor.spoof"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_is_removed_on_stop() {
+        let r = relay::rig(relay::QUICK);
+        let sock = r.dir.path().join("monitor.sock");
+        assert!(sock.exists());
+        r.collector.stop();
+        assert!(!sock.exists());
+    }
+
+    // State-machine tests: time is injected, nothing sleeps.
+
+    #[cfg(unix)]
+    fn state() -> RelayState {
+        RelayState::new(RELAY_TIMINGS)
+    }
+
+    #[cfg(unix)]
+    fn hello_v2() -> nanosb_protocol::activity_relay::Frame {
+        nanosb_protocol::activity_relay::Frame::Hello(
+            nanosb_protocol::activity_relay::Hello::sensor(
+                "aarch64",
+                50,
+                nanosb_monitor::ksensor::ABI_VERSION,
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn heartbeat(frame: u64, lost: u64) -> nanosb_protocol::activity_relay::Frame {
+        nanosb_protocol::activity_relay::Frame::SensorHeartbeat {
+            frame,
+            status: nanosb_protocol::activity_relay::SensorStatus {
+                lost,
+                ringbuf_bytes: 8 << 20,
+                programs: 120,
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    fn out_kinds(out: &mut Vec<RawEvent>) -> Vec<String> {
+        out.drain(..).map(|e| e.kind().to_owned()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_boot_deadline_is_thirty_seconds_after_the_vm_start() {
+        assert_eq!(RELAY_TIMINGS.boot, Duration::from_secs(30));
+        let t0 = Instant::now();
+        let s = |x: u64| t0 + Duration::from_secs(x);
+        // No hello at all.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.tick(s(100), &mut out);
+        assert!(st.failure().is_none(), "no deadline before the VM starts");
+        st.vm_started(s(100));
+        st.tick(s(129), &mut out);
+        assert!(st.failure().is_none());
+        st.tick(s(131), &mut out);
+        let f = st.failure().expect("no hello by the deadline");
+        assert!(f.contains("30 s"), "{f}");
+        assert_eq!(out_kinds(&mut out), ["coverage.missing"]);
+        // A hello but no heartbeat.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(s(0));
+        assert_eq!(st.frame(Ok(hello_v2()), s(1), &mut out), Reply::Ack);
+        st.tick(s(31), &mut out);
+        assert!(
+            st.failure().is_some(),
+            "a hello alone is not a running sensor"
+        );
+        // Hello and a heartbeat in time.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(s(0));
+        st.frame(Ok(hello_v2()), s(1), &mut out);
+        st.frame(Ok(heartbeat(1, 0)), s(2), &mut out);
+        for t in (3..=31).step_by(2) {
+            st.frame(Ok(heartbeat(t, 0)), s(t), &mut out);
+            st.tick(s(t), &mut out);
+        }
+        assert!(st.failure().is_none());
+        // Paused time does not count.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(s(0));
+        st.pause(s(10));
+        st.tick(s(100), &mut out);
+        st.resume(s(110));
+        st.tick(s(125), &mut out);
+        assert!(st.failure().is_none(), "20 s of running time");
+        st.tick(s(131), &mut out);
+        assert!(st.failure().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_heartbeat_gap_stops_the_sandbox() {
+        assert_eq!(RELAY_TIMINGS.gap, Duration::from_secs(6));
+        let t0 = Instant::now();
+        let s = |x: u64| t0 + Duration::from_secs(x);
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(s(0));
+        st.frame(Ok(hello_v2()), s(1), &mut out);
+        st.frame(Ok(heartbeat(1, 0)), s(2), &mut out);
+        out.clear();
+        st.tick(s(8), &mut out);
+        assert!(st.failure().is_none(), "6 s is the limit");
+        st.tick(s(9), &mut out);
+        let f = st.failure().expect("three missed heartbeats");
+        assert!(f.contains("6 s"), "{f}");
+        assert_eq!(out_kinds(&mut out), ["sensor.gap"], "recorded first");
+        // A paused VM sends no heartbeats and is not stopped for it.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(s(0));
+        st.frame(Ok(hello_v2()), s(1), &mut out);
+        st.frame(Ok(heartbeat(1, 0)), s(2), &mut out);
+        st.pause(s(3));
+        st.tick(s(60), &mut out);
+        st.resume(s(61));
+        st.tick(s(64), &mut out);
+        assert!(st.failure().is_none());
+        // Nor is one that is being stopped.
+        st.vm_stopping();
+        st.tick(s(200), &mut out);
+        assert!(st.failure().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lost_from_heartbeat_becomes_sensor_lost() {
+        let t0 = Instant::now();
+        let (mut st, mut out) = (state(), Vec::new());
+        st.frame(Ok(hello_v2()), t0, &mut out);
+        st.frame(Ok(heartbeat(1, 0)), t0, &mut out);
+        out.clear();
+        st.frame(Ok(heartbeat(2, 4)), t0, &mut out);
+        st.frame(Ok(heartbeat(3, 4)), t0, &mut out);
+        st.frame(Ok(heartbeat(4, 9)), t0, &mut out);
+        let r = Redactor::with_random_key();
+        let counts: Vec<_> = out
+            .drain(..)
+            .filter(|e| e.kind() == "sensor.lost")
+            .map(|e| r.apply(e).inner().fields()["count"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, [4, 5]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eof_while_the_vm_runs_is_a_dead_sensor_after_the_grace() {
+        let t0 = Instant::now();
+        let ms = |x: u64| t0 + Duration::from_millis(x);
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(ms(0));
+        st.frame(Ok(hello_v2()), ms(1), &mut out);
+        st.frame(Ok(heartbeat(1, 0)), ms(2), &mut out);
+        out.clear();
+        st.eof(ms(1000), &mut out);
+        st.tick(ms(5900), &mut out);
+        assert!(
+            st.failure().is_none(),
+            "the supervisor may still stop the VM"
+        );
+        st.tick(ms(6100), &mut out);
+        assert!(st.failure().is_some());
+        assert_eq!(out_kinds(&mut out), ["sensor.dead"]);
+        // The VM stopping within the grace: no death.
+        let (mut st, mut out) = (state(), Vec::new());
+        st.vm_started(ms(0));
+        st.frame(Ok(hello_v2()), ms(1), &mut out);
+        st.frame(Ok(heartbeat(1, 0)), ms(2), &mut out);
+        st.eof(ms(1000), &mut out);
+        st.vm_stopping();
+        st.tick(ms(60_000), &mut out);
+        assert!(st.failure().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_detaching_stops_the_sandbox() {
+        let t0 = Instant::now();
+        let (mut st, mut out) = (state(), Vec::new());
+        st.frame(Ok(hello_v2()), t0, &mut out);
+        st.frame(Ok(heartbeat(1, 0)), t0, &mut out);
+        st.frame(
+            Ok(nanosb_protocol::activity_relay::Frame::SensorHeartbeat {
+                frame: 2,
+                status: nanosb_protocol::activity_relay::SensorStatus {
+                    lost: 0,
+                    ringbuf_bytes: 8 << 20,
+                    programs: 119,
+                },
+            }),
+            t0,
+            &mut out,
+        );
+        let f = st.failure().expect("fewer programs attached");
+        assert!(f.contains("119"), "{f}");
     }
 
     #[cfg(unix)]

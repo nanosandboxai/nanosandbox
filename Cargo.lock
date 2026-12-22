@@ -2371,6 +2371,7 @@ dependencies = [
  "dirs 7.0.0",
  "env_logger",
  "indicatif",
+ "ksensor-common",
  "libc",
  "log",
  "nanosb-client",

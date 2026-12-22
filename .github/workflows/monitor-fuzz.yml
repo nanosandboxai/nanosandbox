@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [net_datagram, exec_v2_decoder, exec_tap, redact_stream, audit_records, ksensor_records, relay_frames, fs_records]
+        target: [net_datagram, exec_v2_decoder, exec_tap, redact_stream, ksensor_records, relay_frames, fs_records]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

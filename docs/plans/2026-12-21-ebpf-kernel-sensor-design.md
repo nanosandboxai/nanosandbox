@@ -271,8 +271,22 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   makes later events untrustworthy. `proc.priv` with gained root stays for
   detection. *My call.* The fuzz target
   `audit_records` becomes `ksensor_records`.
-- One connection per boot, heartbeats every 2 s, `sensor.dead` on
-  disconnect: unchanged.
+- One connection per boot (a restart accepts the new boot's relay),
+  heartbeats every 2 s, `sensor.dead` on disconnect.
+- **The host fails closed (Task 7).** Directory mode has no guest-side
+  hold-back, so with the `proc` layer on the supervisor stops the sandbox
+  (state `error`, exit code 1, `LayerUnavailable(proc)` message in
+  `supervisor.log`) on an Error frame (any text), no hello and first
+  heartbeat within 30 s of the VM's start, the stream ending while the VM
+  runs (5 s grace for the guest's own shutdown), 6 s without a heartbeat,
+  a refused or second hello, a broken frame, or fewer programs attached.
+  The cause is recorded first (`sensor.dead`, `coverage.missing`,
+  `sensor.gap`, `sensor.spoof`); paused time does not count. Details:
+  `docs/protocol/activity-relay.md` "Host behaviour".
+- `sensor.lost` (`source: proc`): increases of the heartbeat's `lost`
+  (`reason: "kernel"`), the host's exe map (`"exe map full"`) and the
+  kernel's watched-mount table overflow record (`"watched-mount table
+  full"`).
 - Record layouts (ABI 1): `guest/crates/ksensor-common` crate docs; wire
   and event mapping: `docs/protocol/activity-relay.md`. The hello is
   `{"v":2,"arch":..,"pid":<relay tgid>,"abi":1}`; the heartbeat status is

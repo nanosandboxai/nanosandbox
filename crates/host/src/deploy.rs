@@ -86,7 +86,7 @@ pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
 
 /// Guest-visible path of the staged exec agent: its own read-only share, so
 /// the workload cannot replace the binary init later runs as root (the exec
-/// agent and the audit relay; activity-monitoring design §6.6 item 2). The
+/// agent and the kernel-sensor relay; activity-monitoring design §6.6 item 2). The
 /// writable `agent` share at `/agent` only carries the boot env file.
 pub const EXEC_AGENT_GUEST_PATH: &str = "/.nanosb-bin/exec-agent";
 /// Host directory (under the sandbox directory) and guest target of that share.

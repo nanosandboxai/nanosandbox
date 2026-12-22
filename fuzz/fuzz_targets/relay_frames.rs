@@ -1,4 +1,4 @@
-//! Audit relay frames (`[kind u8][len u32 LE][payload]`) at fuzzer-chosen
+//! Kernel-sensor relay frames (`[kind u8][len u32 LE][payload]`) at fuzzer-chosen
 //! chunk boundaries.
 #![no_main]
 use libfuzzer_sys::fuzz_target;

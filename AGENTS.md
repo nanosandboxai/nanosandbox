@@ -138,8 +138,8 @@ NANOSB_TEST_EXPORT_CONFIG=/path/export.yml \
 
 # Fuzz the supervisor's guest-input parsers (nightly + cargo-fuzz; CI runs
 # each for 60 s in .github/workflows/monitor-fuzz.yml). Targets: net_datagram,
-# exec_v2_decoder, exec_tap, redact_stream, audit_records, ksensor_records,
-# relay_frames, fs_records. cargo-fuzz runs the `cargo` on PATH: put the
+# exec_v2_decoder, exec_tap, redact_stream, ksensor_records, relay_frames,
+# fs_records. cargo-fuzz runs the `cargo` on PATH: put the
 # nightly toolchain's first if `cargo` is not rustup's proxy.
 (cd fuzz && cargo +nightly fuzz run exec_tap -- -max_total_time=60)
 

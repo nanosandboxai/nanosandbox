@@ -52,13 +52,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "audit_records"
-path = "fuzz_targets/audit_records.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "ksensor_records"
 path = "fuzz_targets/ksensor_records.rs"
 test = false

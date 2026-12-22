@@ -208,6 +208,10 @@ pub struct SuperviseArgs {
 // cleanup path as a graceful stop instead of orphaning the gvproxy sidecar.
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
+/// Exit code of a sandbox the supervisor stopped because a monitoring layer
+/// that is on stopped running (its state is `error`).
+const MONITORING_FAILED_EXIT: i32 = 1;
+
 /// Compute the supervisor deadline for a timeout in seconds. `0` means
 /// "no timeout" (unlimited) and yields `None`.
 fn deadline_for(timeout_secs: u64) -> Option<Instant> {
@@ -414,28 +418,33 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if let Some(c) = &capture {
         c.workload_started(&config, vm_pid);
     }
+    let monitoring_failed = || capture.as_ref().and_then(|c| c.layer_failure());
     let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
-        sandbox
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|sb| sb.vm_exit_code())
-            .is_some()
+        monitoring_failed().is_some()
+            || sandbox
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|sb| sb.vm_exit_code())
+                .is_some()
     });
 
-    // Update state with PID
-    let state = SupervisorState {
-        sandbox_name: args.sandbox_name.clone(),
-        state: SandboxState::Running,
-        pid: vm_pid,
-        exit_code: None,
-        started_at: started_at.clone(),
-        config_hash: config_hash.clone(),
-        exited_at_ms: None,
-        supervisor_pid,
-        exec_ready,
-    };
-    write_state(&sandbox_dir, &state);
+    // Update state with PID. A monitoring layer that already failed never
+    // reports the sandbox as running: the loop below stops it at once.
+    if monitoring_failed().is_none() {
+        let state = SupervisorState {
+            sandbox_name: args.sandbox_name.clone(),
+            state: SandboxState::Running,
+            pid: vm_pid,
+            exit_code: None,
+            started_at: started_at.clone(),
+            config_hash: config_hash.clone(),
+            exited_at_ms: None,
+            supervisor_pid,
+            exec_ready,
+        };
+        write_state(&sandbox_dir, &state);
+    }
 
     // Start the timeout clock only now that the VM is running, so image pull,
     // rootfs extraction, and boot time are not charged against the budget.
@@ -571,14 +580,27 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed = false;
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
+    // A monitoring layer that is on stopped running (fail closed).
+    let mut monitoring_stopped = false;
     let mut restart_failed_at = Instant::now();
     loop {
+        if let Some(e) = capture.as_ref().and_then(|c| c.layer_failure()) {
+            // The cause is already in the activity log; the workload must
+            // not go on unmonitored, so the VM goes down without a drain.
+            error!("Stopping sandbox '{}': {e}", args.sandbox_name);
+            monitoring_stopped = true;
+            force_stop.store(true, Ordering::SeqCst);
+            break;
+        }
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
             break;
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
+            if let Some(c) = &capture {
+                c.vm_stopping();
+            }
             resume_vm_for_stop(&sandbox);
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
@@ -594,8 +616,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
+            if let Some(c) = &capture {
+                c.vm_rebooting();
+            }
             let outcome = match boot_existing(&rt, &sandbox, extra_mounts.clone()) {
                 Ok(booted) => {
+                    if let Some(c) = &capture {
+                        c.vm_started(booted.vm_pid);
+                    }
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
                     vm_threads = vec![
                         spawn_output_reader(
@@ -708,6 +736,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // get EOF and the endpoint lives until teardown ends; see
     // `serve_control_endpoint`.
     running.store(false, Ordering::SeqCst);
+    if let Some(c) = &capture {
+        c.vm_stopping();
+    }
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
@@ -767,6 +798,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if let Some(c) = capture {
         c.finish(exit_code);
     }
+    // The activity log keeps the VM's own status; the run failed, whatever
+    // that status was.
+    let exit_code = if monitoring_stopped {
+        MONITORING_FAILED_EXIT
+    } else {
+        exit_code
+    };
 
     broadcast_exit(&subscribers, exit_code);
 
@@ -794,7 +832,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if owned && !restart_failed {
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
-            state: SandboxState::Stopped,
+            state: if monitoring_stopped {
+                SandboxState::Error
+            } else {
+                SandboxState::Stopped
+            },
             pid: None,
             exit_code: Some(exit_code),
             started_at,
