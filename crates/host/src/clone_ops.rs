@@ -457,9 +457,26 @@ fn lfs_contents(source: &UserRepo, before: &str) -> String {
     }
     let mut cmd = crate::gitcmd::as_the_user("git", source);
     cmd.args(["lfs", "checkout"]);
-    // More than a command line may hold: then all that are here.
+    // Where an app that was opened from the Dock does not look by itself.
+    if let Some(path) = std::env::var_os("PATH") {
+        let mut all: Vec<_> = std::env::split_paths(&path).collect();
+        all.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from));
+        if let Ok(path) = std::env::join_paths(all) {
+            cmd.env("PATH", path);
+        }
+    }
+    // More than a command line may hold: then all that are here. Its names are
+    // patterns, so what would match others is taken as it is.
     if came.len() <= 500 {
-        cmd.args(&came);
+        cmd.arg("--");
+        cmd.args(came.iter().map(|p| {
+            p.chars()
+                .flat_map(|c| match c {
+                    '*' | '?' | '[' | ']' | '\\' => vec!['\\', c],
+                    c => vec![c],
+                })
+                .collect::<String>()
+        }));
     }
     let limits = Limits {
         time: std::time::Duration::from_secs(1800),
@@ -478,8 +495,13 @@ fn lfs_contents(source: &UserRepo, before: &str) -> String {
         n if n > 3 => format!(" and {} more", n - 3),
         _ => String::new(),
     };
+    // It says where git-lfs fetches from: the sandbox's work may have changed it.
+    let config = match changed.split('\0').any(|p| p == ".lfsconfig") {
+        true => " This merge changed .lfsconfig, which says where git-lfs fetches from: look at it first.",
+        false => "",
+    };
     format!(
-        " In your folder {}{more} still hold only a pointer (Git LFS). Run `git lfs install` once, then `git lfs pull` there.",
+        " In your folder {}{more} still hold only a pointer (Git LFS).{config} Run `git lfs install` once, then `git lfs pull` there.",
         left[..left.len().min(3)].join(", ")
     )
 }

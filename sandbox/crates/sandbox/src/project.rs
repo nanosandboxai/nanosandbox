@@ -687,6 +687,16 @@ fn give_lfs_contents(
     let store = Store::of(&source);
     let theirs = source.head().and_then(|h| h.peel_to_tree()).ok();
     let mut index = cloned.index().map_err(failed)?;
+    // Only where a `.gitattributes` gives something to Git LFS.
+    let mentions = index.iter().any(|e| {
+        e.path.ends_with(b".gitattributes")
+            && cloned
+                .find_blob(e.id)
+                .is_ok_and(|b| b.content().windows(10).any(|w| w == b"filter=lfs"))
+    });
+    if !mentions {
+        return Ok(Vec::new());
+    }
     let mut files = Vec::new();
     for entry in index.iter() {
         let Some(path) = clone_git::path_of(&entry.path) else {
@@ -1233,7 +1243,7 @@ impl std::fmt::Display for LooseSkipReason {
             LooseSkipReason::CopyFailed(e) => write!(f, "copy failed: {e}"),
             LooseSkipReason::LfsContent => write!(
                 f,
-                "its content in Git LFS, over the {} GB for all of them; the sandbox has its pointer",
+                "its content in Git LFS, over the {} GB for all of them (where the disk can't share it, each is stored twice); the sandbox has its pointer",
                 LFS_COPY_MAX >> 30
             ),
         }
@@ -1253,9 +1263,14 @@ pub struct SkippedLooseItem {
 pub fn skipped_loose_note(skipped: &[SkippedLooseItem]) -> String {
     let items: Vec<String> = skipped
         .iter()
+        .take(5)
         .map(|s| format!("{} ({})", s.path.display(), s.reason))
         .collect();
-    format!("Not copied into the sandbox: {}", items.join(", "))
+    let more = match skipped.len() {
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    format!("Not copied into the sandbox: {}{more}", items.join(", "))
 }
 
 /// Copy a multi-repo project's top-level loose files into its clone base
@@ -2106,7 +2121,9 @@ pub fn publish_branch(
 /// [`publish_branch`] into a repository `to` that the app made for it and that
 /// has nothing of the clone's yet: all of the branch's history is brought and
 /// checked, but contents in Git LFS only for what is new after the commit
-/// `known` (its id), whose files are known elsewhere.
+/// `known` (its id), whose files are known elsewhere. `known` must be the commit
+/// the sandbox began with as the host recorded it, never one named by the clone:
+/// what is before it is taken on trust.
 pub fn publish_branch_after(
     to: &UserRepo,
     clone: &Path,
@@ -2242,11 +2259,15 @@ fn elsewhere(source: &git2::Repository, id: git2::Oid, but: &str) -> bool {
 /// What the user is told of contents in Git LFS: `git lfs prune` keeps those of
 /// branches and tags only, and one that nobody has can't be saved.
 fn lfs_notes(git: &CloneGit, nanosb_ref: &str) -> Vec<String> {
-    let (missing, came) = git.lfs_result();
+    let (missing, refs) = git.lfs_result();
     let mut out = Vec::new();
-    if came {
+    if let Some(first) = refs.first() {
+        let and = match refs.len() {
+            1 => String::new(),
+            n => format!(" (and {} more refs of this save)", n - 1),
+        };
         out.push(format!(
-            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {nanosb_ref}`), before you run `git lfs prune`, which removes their content otherwise"
+            "it has files in Git LFS. Merge this work, or give it a branch (`git branch <name> {first}`{and}), before you run `git lfs prune`, which removes their content otherwise"
         ));
     }
     if !missing.is_empty() {
@@ -2314,6 +2335,7 @@ fn teardown_clone_with(
     let Answer {
         notes,
         mut problems,
+        over_a_limit,
     } = job.done();
     let mut out = CloneTeardown { notes, kept: false };
     if problems.is_empty() {
@@ -2332,7 +2354,7 @@ fn teardown_clone_with(
             "{label}: the clone was kept at {} because {}. {}",
             clone.display(),
             problems.join("; "),
-            way_out(&problems, clone)
+            way_out(&problems, over_a_limit, clone)
         ));
     }
     out
@@ -2353,9 +2375,9 @@ pub fn cleanup_command(clone: &str) -> String {
     format!("nanosb cleanup --clone {path}")
 }
 
-/// What to do about `problems`, for which `clone` was kept: what helps for the
-/// first of them. (No full stop at the end, as in a note.)
-fn way_out(problems: &[String], clone: &Path) -> String {
+/// What to do about `problems`, for which `clone` was kept (`over_a_limit`: one
+/// of them is a limit): what helps for the first of them. (No full stop at the end, as in a note.)
+fn way_out(problems: &[String], over_a_limit: bool, clone: &Path) -> String {
     let first = problems.first().map_or("", |p| p.as_str());
     let has = |what: &[&str]| what.iter().any(|w| first.contains(w));
     // Of a project of several repositories, the folder of all of them.
@@ -2364,7 +2386,7 @@ fn way_out(problems: &[String], clone: &Path) -> String {
         .find(|c| c.parent().is_some_and(is_clones_dir))
         .unwrap_or(clone);
     let again = cleanup_command(&whole.to_string_lossy());
-    if clone_worker::is_over_a_limit(first) {
+    if over_a_limit {
         return format!("`{again} --no-limits`, run in the project folder, saves it without limits on size, memory and time");
     }
     let first_do = if has(&["git was not run on it", "points to another place"]) {
@@ -5251,7 +5273,7 @@ pub(crate) mod tests {
     #[test]
     fn a_kept_clone_comes_with_the_way_out() {
         let clone = Path::new("/h/clones/0123456789abcdef/one/api");
-        let out = |why: &str| way_out(&[why.to_string()], clone);
+        let out = |why: &str| way_out(&[why.to_string()], why.contains("(over a limit)"), clone);
         let again = "`nanosb cleanup --clone /h/clones/0123456789abcdef/one";
         for (why, says, runs) in [
             ("saving it was stopped: it needed too much memory (over a limit)", "without limits", true),

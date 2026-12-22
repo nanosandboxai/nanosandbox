@@ -74,16 +74,16 @@ pub(crate) fn in_time() -> Result<(), String> {
     }
 }
 
-/// `what` as a problem that [`lift_limits`] solves.
+/// `what` as a problem that [`lift_limits`] solves: the [`Answer`] of the job
+/// that met it says so.
 pub(crate) fn over_a_limit(what: impl std::fmt::Display) -> String {
-    format!("{what}{OVER}")
+    OVER.set(true);
+    format!("{what} (over a limit)")
 }
 
-const OVER: &str = " (over a limit)";
-
-/// Whether [`over_a_limit`] made the problem `why`.
-pub(crate) fn is_over_a_limit(why: &str) -> bool {
-    why.contains(OVER)
+thread_local! {
+    /// The job on this thread met a limit ([`Answer::over_a_limit`]).
+    static OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// What a worker is asked.
@@ -134,6 +134,9 @@ pub(crate) struct Answer {
     pub notes: Vec<String>,
     /// Why not everything was saved.
     pub problems: Vec<String>,
+    /// A limit was in the way: [`lift_limits`] gets further.
+    #[serde(default)]
+    pub over_a_limit: bool,
 }
 
 impl From<Result<Vec<String>, String>> for Answer {
@@ -141,11 +144,11 @@ impl From<Result<Vec<String>, String>> for Answer {
         match r {
             Ok(notes) => Self {
                 notes,
-                problems: Vec::new(),
+                ..Self::default()
             },
             Err(e) => Self {
-                notes: Vec::new(),
                 problems: vec![e],
+                ..Self::default()
             },
         }
     }
@@ -192,6 +195,13 @@ impl Job {
     }
 
     fn do_it(self) -> Answer {
+        OVER.set(false);
+        let mut answer = self.do_it_here();
+        answer.over_a_limit |= OVER.get();
+        answer
+    }
+
+    fn do_it_here(self) -> Answer {
         match self {
             Job::Save {
                 source,
@@ -277,9 +287,11 @@ fn without_limits() {
 impl Versioned<Request> {
     fn sent_to(&self, program: &Path, limits: Limits) -> Answer {
         let failed = |why: String| Answer {
-            notes: Vec::new(),
+            over_a_limit: OVER.get(),
             problems: vec![why],
+            ..Answer::default()
         };
+        OVER.set(false);
         let input = match serde_json::to_vec(self) {
             Ok(i) => i,
             Err(e) => return failed(format!("asking for its work to be saved: {e}")),
@@ -299,6 +311,7 @@ impl Versioned<Request> {
         nanosb_platform::process::command_no_window(&mut cmd);
         nanosb_platform::process::no_inherited_fds(&mut cmd);
         let saving = Saving::of(self.rest.job.clone_dir());
+        let start = std::time::SystemTime::now();
         match limited::run_in(cmd, input, limits, Some(place.path()), &saving.1) {
             Ok(done) => serde_json::from_slice(&done.stdout).unwrap_or_else(|_| {
                 let said = String::from_utf8_lossy(&done.stderr);
@@ -307,28 +320,34 @@ impl Versioned<Request> {
                     said.lines().last().unwrap_or("no answer")
                 ))
             }),
-            Err(why) => failed(match why {
-                // By what is there, not by the time alone.
-                Stopped::Idle => match odd_file(self.rest.job.clone_dir()) {
-                    Some(file) => format!(
-                        "{} in it is a pipe or a device, where git reads a file: it waited for something that never came",
-                        file.display()
-                    ),
-                    None if limits.idle < SLOW => {
-                        let idle = SLOW;
-                        return self.sent_to(program, Limits { idle, ..limits });
-                    }
-                    None => format!(
-                        "its disk, or the project's, did not answer for {} s",
-                        limits.idle.as_secs()
-                    ),
-                },
-                Stopped::Asked => "saving it was stopped on request".to_string(),
-                Stopped::Time | Stopped::Memory | Stopped::Output => {
-                    over_a_limit(format!("saving it was stopped: {why}"))
+            Err(why) => {
+                // A worker that was stopped may have been writing a ref.
+                if !matches!(why, Stopped::Failed(_)) {
+                    free_locks(&self.rest.job, start);
                 }
-                _ => format!("its work could not be read: {why}"),
-            }),
+                failed(match why {
+                    // By what is there, not by the time alone.
+                    Stopped::Idle => match odd_file(self.rest.job.clone_dir()) {
+                        Some(file) => format!(
+                            "{} in it is a pipe or a device, where git reads a file: it waited for something that never came",
+                            file.display()
+                        ),
+                        None if limits.idle < SLOW => {
+                            let idle = SLOW;
+                            return self.sent_to(program, Limits { idle, ..limits });
+                        }
+                        None => format!(
+                            "its disk, or the project's, did not answer for {} s",
+                            limits.idle.as_secs()
+                        ),
+                    },
+                    Stopped::Asked => "saving it was stopped on request".to_string(),
+                    Stopped::Time | Stopped::Memory | Stopped::Output => {
+                        over_a_limit(format!("saving it was stopped: {why}"))
+                    }
+                    _ => format!("its work could not be read: {why}"),
+                })
+            }
         }
     }
 }
@@ -347,6 +366,48 @@ fn sweep(temp: &Path) {
         if pid.is_some_and(|pid| !nanosb_platform::process::is_alive(pid)) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
+    }
+}
+
+/// Remove the locks a worker that was stopped may have left in the user's
+/// repository: git refuses a ref, or all of them, while one is there. Only one
+/// that came during the save and holds what libgit2 writes there (an id).
+fn free_locks(job: &Job, since: std::time::SystemTime) {
+    let source = match job {
+        Job::Save { source, .. }
+        | Job::Suspend { source, .. }
+        | Job::Sync { source, .. }
+        | Job::Publish { source, .. } => source,
+        Job::LfsFiles { .. } => return,
+    };
+    let Ok(repo) = git2::Repository::open(source) else {
+        return;
+    };
+    let common = repo.commondir().to_path_buf();
+    let ours = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path);
+        let new = meta.is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t >= since));
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let id = |l: &str| l.len() >= 40 && l[..40].bytes().all(|b| b.is_ascii_hexdigit());
+        new && !text.is_empty()
+            && text
+                .lines()
+                .all(|l| l.starts_with('#') || l.starts_with('^') || id(l))
+    };
+    let mut todo = vec![common.join("refs")];
+    let mut locks = vec![common.join("packed-refs.lock")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(path),
+                _ if path.extension().is_some_and(|x| x == "lock") => locks.push(path),
+                _ => {}
+            }
+        }
+    }
+    for lock in locks.into_iter().filter(|l| ours(l)) {
+        let _ = std::fs::remove_file(lock);
     }
 }
 
@@ -476,4 +537,38 @@ pub fn run_if_asked() {
 /// Start `program`, which calls [`run_if_asked`], as the worker.
 pub fn use_program(program: PathBuf) {
     let _ = PROGRAM.set(program);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lock that a stopped worker left goes; one of the user's stays.
+    #[test]
+    fn locks_a_stopped_save_left_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(tmp.path()).unwrap();
+        let git = repo.path().to_path_buf();
+        let before = std::time::SystemTime::now() - Duration::from_secs(5);
+        let id = format!("{}\n", "1".repeat(40));
+        std::fs::create_dir_all(git.join("refs/nanosb")).unwrap();
+        let ours = git.join("refs/nanosb/x.lock");
+        let packed = git.join("packed-refs.lock");
+        let users = git.join("refs/heads/main.lock");
+        std::fs::write(&ours, &id).unwrap();
+        std::fs::write(&packed, format!("# pack-refs\n{id}")).unwrap();
+        std::fs::write(&users, "something else").unwrap();
+        let old = git.join("refs/nanosb/old.lock");
+        std::fs::write(&old, &id).unwrap();
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        file.set_modified(before - Duration::from_secs(60)).unwrap();
+        let job = Job::Sync {
+            source: tmp.path().to_path_buf(),
+            clone: tmp.path().join("clone"),
+            branch: "b".into(),
+        };
+        free_locks(&job, before);
+        assert!(!ours.exists() && !packed.exists());
+        assert!(users.exists() && old.exists());
+    }
 }

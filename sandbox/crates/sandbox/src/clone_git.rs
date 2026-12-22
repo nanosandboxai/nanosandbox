@@ -176,8 +176,8 @@ struct Lfs {
     good: HashSet<Pointer>,
     /// The files whose content is neither in the clone nor in the project.
     missing: BTreeSet<String>,
-    /// Some came from the clone to the project.
-    came: bool,
+    /// The refs that hold contents that came from the clone to the project.
+    came: BTreeSet<String>,
 }
 
 fn why(what: &str, e: &std::io::Error) -> String {
@@ -356,6 +356,13 @@ impl CloneGit {
         // (Before it is copied: one that changes meanwhile is another one then.)
         let index = index_state(own);
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
+        // Its time, as git compares it with the files'.
+        if let Some(time) = index.and_then(|i| i.1) {
+            let copy = std::fs::OpenOptions::new()
+                .write(true)
+                .open(at.join("index"));
+            let _ = copy.and_then(|f| f.set_modified(time));
+        }
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
@@ -685,22 +692,58 @@ impl CloneGit {
         good
     }
 
-    /// Where the clone may have the content of `pointer`: its LFS store, and the
-    /// file that was committed here.
-    fn lfs_places(&self, pointer: &Pointer) -> Vec<std::io::Result<std::fs::File>> {
+    /// Where the clone may have the content of `pointer`, of the file at `path`:
+    /// its LFS store, the file that was committed here, and that file in the
+    /// working tree (`git lfs pull` left it there; a store may be cleaned).
+    fn lfs_places(&self, pointer: &Pointer, path: &str) -> Vec<std::io::Result<std::fs::File>> {
         let dir = self.git.walk(&Path::new("lfs").join(pointer.folder()));
         let mut out = vec![dir.and_then(|d| d.file(&pointer.oid))];
-        if let Some(rel) = self.lfs.borrow().new.get(pointer) {
-            out.push(self.tree.parent(rel).and_then(|(d, name)| d.file(name)));
+        let mut rels: Vec<PathBuf> = self
+            .lfs
+            .borrow()
+            .new
+            .get(pointer)
+            .cloned()
+            .into_iter()
+            .collect();
+        rels.extend(path_of(path.as_bytes()).filter(|p| !rels.contains(p)));
+        for rel in rels {
+            let file = self.tree.parent(&rel).and_then(|(d, name)| d.file(name));
+            // The pointer itself is no content: only one of its size counts.
+            let right = |f: &std::fs::File| f.metadata().is_ok_and(|m| m.len() == pointer.size);
+            // (A link there, or no file, is no content either.)
+            out.push(match file {
+                Ok(f) if right(&f) => Ok(f),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            });
         }
         out
     }
 
+    /// Whether the clone's git keeps contents in Git LFS in another place
+    /// (`lfs.storage`), which is not looked into.
+    pub(crate) fn lfs_elsewhere(&self) -> bool {
+        let text = self.git.read("config", SMALL).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text).to_lowercase();
+        let mut inside = false;
+        text.lines().map(str::trim).any(|line| {
+            if line.starts_with('[') {
+                inside = line.starts_with("[lfs");
+                return false;
+            }
+            inside
+                && line
+                    .split('=')
+                    .next()
+                    .is_some_and(|k| k.trim() == "storage")
+        })
+    }
+
     /// Whether the clone has a content for `pointer`, right or not. `Err`: it
     /// can't be read.
-    pub(crate) fn has_lfs(&self, pointer: &Pointer) -> Result<bool, String> {
+    pub(crate) fn has_lfs(&self, pointer: &Pointer, path: &str) -> Result<bool, String> {
         let mut found = false;
-        for place in self.lfs_places(pointer) {
+        for place in self.lfs_places(pointer, path) {
             match place {
                 Ok(_) => found = true,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -718,12 +761,11 @@ impl CloneGit {
         store: &Store,
     ) -> Result<(), String> {
         let mut refused = None;
-        for file in self.lfs_places(pointer).into_iter().flatten() {
+        for file in self.lfs_places(pointer, path).into_iter().flatten() {
             match store.take(file, pointer) {
                 Ok(()) => {
                     let mut lfs = self.lfs.borrow_mut();
                     lfs.good.insert(pointer.clone());
-                    lfs.came = true;
                     return Ok(());
                 }
                 Err(Refused::Other) => refused = Some(Refused::Other),
@@ -746,10 +788,15 @@ impl CloneGit {
     }
 
     /// The files whose content is neither in the clone nor in the project; and
-    /// whether contents came from the clone to the project.
-    pub(crate) fn lfs_result(&self) -> (Vec<String>, bool) {
+    /// the refs that hold contents that came from the clone to the project.
+    pub(crate) fn lfs_result(&self) -> (Vec<String>, Vec<String>) {
         let lfs = self.lfs.borrow();
-        (lfs.missing.iter().cloned().collect(), lfs.came)
+        let came = lfs.came.iter().cloned().collect();
+        (lfs.missing.iter().cloned().collect(), came)
+    }
+
+    pub(crate) fn lfs_came_into(&self, refs: impl Iterator<Item = String>) {
+        self.lfs.borrow_mut().came.extend(refs);
     }
 
     /// `file` as a blob, its line ends as `.gitattributes` asks for.
@@ -1281,6 +1328,10 @@ fn quoted(value: &str) -> String {
 
 /// The settings of the host's git directory.
 fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
+    // A project with files in Git LFS: see BY_SIZE_AND_TIME.
+    let lfs = Dir::open(clone)
+        .and_then(|d| d.read(".gitattributes", SMALL))
+        .is_ok_and(|t| t.windows(10).any(|w| w == b"filter=lfs"));
     let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
     let clone = slashes(&clone);
     if clone.contains('\n') {
@@ -1294,12 +1345,15 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     if let Some(file) = &user.excludes {
         own.push_str(&format!("\texcludesFile = {}\n", quoted(file)));
     }
+    if lfs {
+        own.push_str("\tcheckStat = minimal\n\ttrustctime = false\n");
+    }
     // As git finds out for itself in a new repository.
     let ignore_case = git.kind("hEaD").is_ok();
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n\tcheckStat = minimal\n\ttrustctime = false\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",

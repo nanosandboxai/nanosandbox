@@ -219,7 +219,11 @@ struct Heir(Child);
 impl Heir {
     fn new(group: u32, scratch: &Path) -> Option<Self> {
         // Its stdin is open for as long as this process lives.
-        const WAIT: &str = "read -r _; kill -9 -- \"-$1\" 2>/dev/null; \
+        // Only while the group's first process is the one it was, or gone: a
+        // number can be another process's later.
+        const WAIT: &str = "s=$(ps -o lstart= -p \"$1\"); read -r _; \
+                            n=$(ps -o lstart= -p \"$1\"); \
+                            if [ -z \"$n\" ] || [ \"$n\" = \"$s\" ]; then kill -9 -- \"-$1\" 2>/dev/null; fi; \
                             rm -rf -- \"$2\"; sleep 1; rm -rf -- \"$2\"";
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", WAIT, "nanosb-heir"])
