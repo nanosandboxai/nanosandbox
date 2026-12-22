@@ -16,7 +16,7 @@ use ksensor_common::{
 
 use crate::{
     kern::{self, arg_at, comm, header, is_relay, regs_arg},
-    maps::{Pending, EVENTS, LOST, PENDING, SCRATCH},
+    maps::{Pending, CALL_STATE, EVENTS, LOST, PENDING, SCRATCH},
 };
 
 const PENDING_LEN: usize = core::mem::size_of::<Pending>();
@@ -67,6 +67,56 @@ fn tid() -> u32 {
 
 /// Offset of `op` (u16) in every record kind that has one.
 const OP_OFF: usize = 40;
+
+const DECIDED: u32 = 1 << 16;
+
+/// Note that the current file call `o` reached a decision on its resolved
+/// object (ruling R11: its failure is then not recorded as undecided).
+#[inline(always)]
+pub fn mark_decided(o: u16) {
+    let t = tid();
+    let v = o as u32 | DECIDED;
+    if CALL_STATE.get_ptr(&t).is_some_and(|p| unsafe { *p } == v) {
+        return;
+    }
+    let _ = CALL_STATE.insert(&t, &v, 0);
+}
+
+/// Whether the current file call `o` reached a decision.
+#[inline(always)]
+pub fn is_decided(o: u16) -> bool {
+    // SAFETY: plain value read.
+    CALL_STATE
+        .get_ptr(&tid())
+        .is_some_and(|p| unsafe { *p } == o as u32 | DECIDED)
+}
+
+/// `is_decided`, and forget the state (at the call's exit).
+#[inline(always)]
+fn take_decided(o: u16) -> bool {
+    let t = tid();
+    let Some(p) = CALL_STATE.get_ptr(&t) else {
+        return false;
+    };
+    // SAFETY: plain value read.
+    let d = unsafe { *p } == o as u32 | DECIDED;
+    let _ = CALL_STATE.remove(&t);
+    d
+}
+
+/// `O_WRONLY | O_RDWR | O_CREAT | O_TRUNC`.
+const O_WRITE_MASK: u64 = 0o1 | 0o2 | 0o100 | 0o1000;
+
+/// Whether call `o` may modify a file (open: write intent from the saved
+/// flags; `openat2` keeps its flags in user memory: assumed).
+#[inline(always)]
+fn modifying(o: u16, regs: u64) -> bool {
+    match o {
+        op::OPEN => regs_arg(regs, 1) & O_WRITE_MASK != 0,
+        op::OPENAT => regs_arg(regs, 2) & O_WRITE_MASK != 0,
+        _ => true,
+    }
+}
 
 /// The current thread's pending record for `o`, if one exists.
 #[inline(always)]
@@ -174,6 +224,20 @@ pub fn sys_bpf_exit(ctx: FExitContext) -> i32 {
         return 0;
     }
     let ret = crate::kern::arg(&ctx, ksensor_common::kern::SYS_BPF_RET) as i32 as i64;
+    let cmd = crate::kern::arg(&ctx, ksensor_common::kern::SYS_BPF_CMD) as u32 as u64;
+    if let Some(p) = existing(op::BPF) {
+        // A `bpf()` made by a BPF_PROG_TYPE_SYSCALL program inside the
+        // outer call (`bpf_sys_bpf`, never with the outer PROG_TEST_RUN
+        // cmd): the outer call's exit finishes the record.
+        // SAFETY: a pending Tamper record.
+        if unsafe { (*(p as *const Tamper)).arg } != cmd {
+            return 0;
+        }
+    } else if let Some((p, _)) = pending(op::BPF) {
+        // Failed before `lsm/bpf` (e.g. a bad attr size): the cmd from here.
+        // SAFETY: a fresh pending Tamper record.
+        unsafe { (*(p as *mut Tamper)).arg = cmd };
+    }
     sys_exit_with(op::BPF, 0, ret)
 }
 
@@ -188,6 +252,10 @@ pub fn sys_exit_with(o: u16, regs: u64, ret: i64) -> i32 {
         crate::exec::exec_exit(o, regs, ret);
         return 0;
     }
+    // A file call: whether it was decided on its resolved object (R11).
+    // Read-only opens never are, and never record: skip the state.
+    let file_mod = k == kind::FILE_CHANGE && modifying(o, regs);
+    let decided = file_mod && take_decided(o);
     if let Some(p) = PENDING.get_ptr_mut(&t) {
         let p = p as *mut u8;
         // SAFETY: map value of PENDING_LEN bytes, header first.
@@ -199,6 +267,12 @@ pub fn sys_exit_with(o: u16, regs: u64, ret: i64) -> i32 {
         }
         // Left over from a call whose exit we do not watch.
         let _ = PENDING.remove(&t);
+    }
+    if k == kind::FILE_CHANGE {
+        if file_mod && ret < 0 && !decided {
+            file_failure(o, regs, ret);
+        }
+        return 0;
     }
     fallback(k, o, regs, ret);
     0
@@ -283,17 +357,7 @@ fn fallback(k: u16, o: u16, regs: u64, ret: i64) {
         // connected socket), or without namespace flags (clone), there is
         // nothing to record. Fd-based file calls that failed before any
         // hook are recorded when the fd's file is watched.
-        kind::FILE_CHANGE => {
-            if ret < 0
-                && matches!(
-                    o,
-                    op::FTRUNCATE | op::FCHMOD | op::FCHOWN | op::FSETXATTR | op::FREMOVEXATTR
-                )
-            {
-                fd_file_failure(o, regs, ret);
-            }
-            return;
-        }
+        kind::FILE_CHANGE => return,
         kind::CONNECT if o != op::CONNECT => return,
         kind::NS if matches!(o, op::CLONE | op::CLONE3) => return,
         _ => {}
@@ -321,17 +385,28 @@ fn fallback(k: u16, o: u16, regs: u64, ret: i64) {
     let _ = PENDING.remove(&tid());
 }
 
-/// An fd-based file call that failed before any hook (e.g. `ftruncate` on
-/// a descriptor not open for writing), on a watched file.
+/// A modifying file call that failed without a decision on a resolved
+/// object and without a record from a name helper (ruling R11): an
+/// fd-based call is decided on the fd's file when there is one; anything
+/// else is recorded as undecided (`TRUNC_PATH`, no path).
 #[inline(always)]
-fn fd_file_failure(o: u16, regs: u64, ret: i64) {
-    let fd = regs_arg(regs, 0) as i32 as i64;
+fn file_failure(o: u16, regs: u64, ret: i64) {
     let Some((p, _)) = pending(o) else {
         return;
     };
-    // SAFETY: a fresh pending FileChange record.
-    let watched = unsafe { crate::files::fd_target(p as *mut FileChange, fd) };
-    if watched {
+    let fd_call = matches!(
+        o,
+        op::FTRUNCATE | op::FCHMOD | op::FCHOWN | op::FSETXATTR | op::FREMOVEXATTR
+    );
+    let fd = regs_arg(regs, 0) as i32 as i64;
+    let record = if fd_call && crate::files::fd_file(fd) != 0 {
+        // SAFETY: a fresh pending FileChange record.
+        unsafe { crate::files::fd_target(p as *mut FileChange, fd) }
+    } else {
+        set_flag(p, flags::TRUNC_PATH);
+        true
+    };
+    if record {
         // SAFETY: as above.
         unsafe { (*(p as *mut RecordHeader)).result = ret };
         emit(p, record_size(kind::FILE_CHANGE).unwrap_or(0));

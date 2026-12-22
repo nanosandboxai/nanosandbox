@@ -100,6 +100,7 @@ specs! {
     MOUNT_PARENT = F("mount", "mnt_parent");
     MOUNT_MOUNTPOINT = F("mount", "mnt_mountpoint");
     VFSMOUNT_ROOT = F("vfsmount", "mnt_root");
+    VFSMOUNT_SB = F("vfsmount", "mnt_sb");
     FILE_PATH = F("file", "f_path");
     FILE_FLAGS = F("file", "f_flags");
     FILE_MODE = F("file", "f_mode");
@@ -135,6 +136,7 @@ specs! {
     A_MOVE_FROM = A("move_mount", "from_path");
     A_MOVE_TO = A("move_mount", "to_path");
     A_UMOUNT_MNT = A("sb_umount", "mnt");
+    A_KERN_MOUNT_SB = A("sb_kern_mount", "sb");
     A_UMOUNT_FLAGS = A("sb_umount", "flags");
     A_KILL_TASK = A("task_kill", "p");
     A_KILL_SIG = A("task_kill", "sig");
@@ -234,6 +236,7 @@ specs! {
     MAY_OPEN_FLAG = FA("may_open", "flag");
     MAY_OPEN_RET = FR("may_open");
     SYS_BPF_RET = FR("__sys_bpf");
+    SYS_BPF_CMD = FA("__sys_bpf", "cmd");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

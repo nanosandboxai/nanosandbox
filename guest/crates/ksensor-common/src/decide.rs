@@ -70,13 +70,14 @@ pub fn mentions_watched(buf: &[u8; NAME_BUF], len: usize) -> bool {
         while p < PATTERNS.len() {
             let [p0, m0, p1, m1, plen] = PATTERNS[p];
             let miss = bb(((w0 ^ p0) & m0) | ((w1 ^ p1) & m1));
-            // Shift results go through `black_box` too: a bare sign shift
-            // becomes a compare and a branch again.
-            // (x | -x) >> 63 is x != 0; the compiler would branch on it.
+            // Shift inputs and results go through `black_box`: a bare sign
+            // shift becomes a compare and a branch again, and
+            // (x | -x) >> 63 is recognised as x != 0.
             let hit = 1 ^ bb(bb(miss | miss.wrapping_neg()) >> 63);
-            let fits = bb(bb((i + plen).wrapping_sub(len + 1)) >> 63); // i + plen <= len
-                                                                       // Opaque to the compiler: otherwise it stops the scan once
-                                                                       // `found` is set, a branch the verifier follows both ways.
+            // i + plen <= len
+            let fits = bb(bb((i + plen).wrapping_sub(len + 1)) >> 63);
+            // Opaque to the compiler: otherwise it stops the scan once
+            // `found` is set, a branch the verifier follows both ways.
             found = bb(found | (hit & fits));
             p += 1;
         }

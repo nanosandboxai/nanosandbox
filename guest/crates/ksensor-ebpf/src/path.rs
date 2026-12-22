@@ -22,7 +22,7 @@ use ksensor_common::{decide::WATCHED_DIRS, kern, PATH_LEN};
 
 use crate::{
     kern::{current_task, field, off},
-    maps::{SCRATCH, WATCHED},
+    maps::{SCRATCH, WATCHED, WATCHED_SB},
 };
 
 /// Most path components kept (a power of two: indexes are masked).
@@ -253,6 +253,14 @@ fn push(s: &mut crate::maps::Scratch, d: u64) {
     }
 }
 
+/// `UNDECIDED` with the components collected so far (path text).
+#[inline(always)]
+fn undecided(s: &crate::maps::Scratch) -> u64 {
+    // SAFETY: a field of the per-CPU scratch.
+    let n = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(s.walk_n)) };
+    UNDECIDED | (n & 0xff) << 8 | CUT
+}
+
 #[inline(always)]
 fn found(s: &crate::maps::Scratch, idx: u8) -> u64 {
     // SAFETY: a field of the per-CPU scratch.
@@ -298,13 +306,22 @@ pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
         }
         let parent: u64 = field(d, kern::DENTRY_PARENT);
         if parent == d {
+            // A filesystem mounted inside a watched directory (R12): under
+            // it, wherever the task sees it now (where below the watched
+            // directory is not known: cut).
+            let sb: u64 = field(d, kern::DENTRY_SB);
+            let dev: u32 = field(sb, kern::SB_DEV);
+            // SAFETY: plain value read.
+            if let Some(idx) = unsafe { WATCHED_SB.get(&(dev as u64)) } {
+                return found(s, *idx) | CUT;
+            }
             s.walk_root = d;
             return FS_ROOT;
         }
         push(s, d);
         d = parent;
     }
-    UNDECIDED
+    undecided(s)
 }
 
 /// Global function: the walk the task sees, crossing mount points up to
@@ -350,7 +367,7 @@ pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
         push(s, d);
         d = parent;
     }
-    UNDECIDED
+    undecided(s)
 }
 
 /// The root dentry of the current task's mount namespace.
@@ -381,6 +398,18 @@ pub extern "C" fn ks_watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
         let q = ks_mount_walk(dentry, vfsmnt);
         if q & UNDECIDED != 0 {
             return q | 0xff;
+        }
+        if q == NONE && p & UNDECIDED != 0 {
+            // The object's own filesystem was too deep to decide: the
+            // mount view alone cannot prove it outside (e.g. a deep /tmp
+            // directory bind-mounted elsewhere). Path text: the components
+            // the mount walk collected (the task's view).
+            let Some(s) = SCRATCH.get_ptr(0) else {
+                return NONE;
+            };
+            // SAFETY: a field of the per-CPU scratch.
+            let n = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*s).walk_n)) };
+            return UNDECIDED | 0xff | (n & 0xff) << 8 | CUT;
         }
         return q;
     }

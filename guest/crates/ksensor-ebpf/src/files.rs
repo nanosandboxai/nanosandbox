@@ -27,7 +27,7 @@ use crate::{
     },
     maps::{PENDING, SCRATCH},
     path::{full_path, kernel_str, watched, watched_path, Built, PathField, Watch},
-    record::{emit_denied_tamper, existing, pending},
+    record::{emit_denied_tamper, existing, is_decided, mark_decided, pending},
 };
 
 const EPERM: i32 = -1;
@@ -65,7 +65,10 @@ fn file_call(dentry: u64, mnt: u64, mode: u32, defer_unknown: bool) {
         }
     } else {
         match watched(dentry, mnt) {
-            Watch::No => return,
+            Watch::No => {
+                mark_decided(o);
+                return;
+            }
             Watch::Unknown if defer_unknown => return,
             _ => {}
         }
@@ -299,7 +302,11 @@ pub fn path_symlink(ctx: LsmContext) -> i32 {
         return 0;
     }
     let o = current_op();
-    if kind_of(o) != kind::FILE_CHANGE || existing(o).is_some() || watched(new, m) == Watch::No {
+    if kind_of(o) != kind::FILE_CHANGE || existing(o).is_some() {
+        return 0;
+    }
+    if watched(new, m) == Watch::No {
+        mark_decided(o);
         return 0;
     }
     let Some((p, _)) = pending(o) else {
@@ -335,6 +342,7 @@ fn two_paths(old: u64, old_mnt: u64, new: u64, new_mnt: u64, mode: u32) {
         return;
     }
     if watched(old, old_mnt) == Watch::No && watched(new, new_mnt) == Watch::No {
+        mark_decided(o);
         return;
     }
     let Some((p, _)) = pending(o) else {
@@ -414,10 +422,10 @@ pub extern "C" fn ks_dir_of_dfd(dfd: i64) -> u64 {
 }
 
 /// Global function: join `dfd`'s directory and the kernel copy of a name
-/// (`struct filename *`) in the scratch `join` buffer. When the result
-/// mentions a watched directory, or cannot be decided (the name or the
-/// directory path was cut, or the directory is unknown), copy it to `dst`.
-/// Returns `len | truncated << 16 | undecided << 17`, or `NONE`.
+/// (`struct filename *`) in the scratch `join` buffer and copy it to `dst`.
+/// Returns `len | truncated << 16 | undecided << 17` (undecided: the text
+/// does not mention a watched directory, or the name or the directory path
+/// was cut or unknown), or `NONE` when the name cannot be read.
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -> u64 {
@@ -470,7 +478,8 @@ pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -
     undecided |= name_cut;
     let total = pos + ((n as usize - 1) & (PATH_LEN - 1));
     if !undecided && ks_mentions(s.join.as_ptr() as *const NameBuf, total as u64) == 0 {
-        return NONE;
+        // Not provably anywhere: recorded as undecided (R11).
+        undecided = true;
     }
     let len = if total > PATH_LEN { PATH_LEN } else { total };
     if len > 0 {
@@ -512,7 +521,7 @@ fn failed_names(want: &[u16], ret: i64, a: (i64, u64), b: Option<(i64, u64)>, mo
         return;
     }
     let o = current_op();
-    if !want.contains(&o) || existing(o).is_some() {
+    if !want.contains(&o) || existing(o).is_some() || is_decided(o) {
         return;
     }
     let Some((p, _)) = pending(o) else {
@@ -529,19 +538,18 @@ fn failed_names(want: &[u16], ret: i64, a: (i64, u64), b: Option<(i64, u64)>, mo
         ),
         None => NONE,
     };
-    if v1 == NONE && v2 == NONE {
-        drop_pending();
-        return;
+    // Recorded whatever the names say (ruling R11): only an object can
+    // prove a call outside every watched directory. A name that does not
+    // mention one (or could not be read) marks the record undecided.
+    if v1 == NONE || v1 >> 16 & 3 != 0 {
+        r.hdr.flags |= flags::TRUNC_PATH;
     }
     if v1 != NONE {
         r.path_len = (v1 & 0xffff) as u16;
-        if v1 >> 16 & 1 != 0 {
-            r.hdr.flags |= flags::TRUNC_PATH;
-        }
     }
     if v2 != NONE {
         r.path2_len = (v2 & 0xffff) as u16;
-        if v2 >> 16 & 1 != 0 {
+        if v2 >> 16 & 3 != 0 {
             r.hdr.flags |= flags::TRUNC_PATH2;
         }
     }
@@ -556,7 +564,11 @@ fn failed_target(want: &[u16], ret: i64, dentry: u64, mnt: u64) {
         return;
     }
     let o = current_op();
-    if !want.contains(&o) || existing(o).is_some() || watched(dentry, mnt) == Watch::No {
+    if !want.contains(&o) || existing(o).is_some() {
+        return;
+    }
+    if watched(dentry, mnt) == Watch::No {
+        mark_decided(o);
         return;
     }
     let Some((p, _)) = pending(o) else {

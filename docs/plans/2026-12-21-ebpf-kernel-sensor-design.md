@@ -168,24 +168,35 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   the task's own root). When it cannot decide (deeper than its bound, or an
   inode-only hook on a filesystem other than the namespace root) the call is
   recorded anyway with `truncated`.
-- **Failures before any LSM hook (ruling R7).** An open with write access
-  refused on its resolved target (`fexit/may_open`, called once per open)
-  is decided on that target, with its mount, so symlinks, `..` and long or
-  relative names do not matter. Creating a file and
-  mkdir/unlink/rmdir/rename/link/symlink pass their LSM path hook before the
-  parent directory's permission check, so those refusals are recorded there.
-  Failures that never reach an object (a missing parent)
-  are recorded by `fexit` programs on the helpers that hold the caller's
-  name as a kernel copy (`struct filename`): `do_filp_open` (write intent),
-  `do_unlinkat`, `do_rmdir`, `do_mkdirat`, `do_mknodat`, `do_renameat2`,
-  `do_linkat`, `do_symlinkat`, and `filename_lookup` for
-  chmod/chown/truncate/xattr; the name is joined to its directory (cwd or
-  `dfd`) and recorded when it mentions a watched directory
-  (`decide::mentions_watched`), or when the name or the directory path was
-  cut (undecided, R8). `vfs_truncate`, `vfs_setxattr`, `vfs_removexattr`
-  and the fd-based calls' `fexit` cover refusals after the lookup. One
-  record per call: the first program that finds the call starts its
-  record, the syscall's exit adds the result.
+- **Failed file calls (rulings R7, R11).** A modifying file call (write
+  open/creat/`O_TRUNC`, unlink, rmdir, rename, mkdir, mknod, link, symlink,
+  chmod, chown, truncate, xattr) is decided on its resolved object where the
+  kernel reaches one: the LSM path hooks, `fexit/may_open` (a write-open
+  refused on its target), `vfs_truncate`, `vfs_setxattr`, `vfs_removexattr`,
+  or the fd's file for fd-based calls. Many refusals come before any of
+  these (a read-only mount's `mnt_want_write`, `may_create_in_sticky`,
+  `EISDIR`, `ETXTBSY`, a missing parent, a bad name pointer): a failed call
+  that reached no such decision is **recorded**, flagged `truncated`
+  (undecided), with the name the caller passed joined to its directory when
+  a name helper saw it (`do_filp_open`, `do_unlinkat`, `do_rmdir`,
+  `do_mkdirat`, `do_mknodat`, `do_renameat2`, `do_linkat`, `do_symlinkat`,
+  `filename_lookup`). A name cannot prove a call outside the watched
+  directories (symlinks, magic links, bind aliases, a chroot), so no name is
+  used to drop one. The decision is kept per thread (`CALL_STATE`) and
+  cleared at the call's exit. One record per call: the first program that
+  finds the call starts its record, the syscall's exit adds the result.
+- **Mounts inside watched directories (ruling R12).** A filesystem mounted on
+  a watched directory or below one (`sb_mount` + `sb_kern_mount`, or
+  `move_mount` of an `fsmount`) is tagged by device (`WATCHED_SB`); a walk
+  reaching its root counts as under that directory, wherever the task sees
+  it later (`pivot_root`, bind mounts).
+- **Syscall exits that never run.** On the 6.12 aarch64 guest an `fexit` on
+  `__arm64_sys_bpf`, `__arm64_sys_finit_module` and
+  `__arm64_sys_delete_module` attaches but never runs: arm64 keeps ftrace
+  records of overridden weak functions, so the symbol's range holds several
+  records and the trampoline can land on a dead one. `bpf()` is finished by
+  `fexit/__sys_bpf`; `runtime/scripts/ci/monitoring/ksensor-runcount.sh`
+  checks every exit program's run count.
 - **Program list and attach points:** `ksensor_common::programs`.
 
 ### 4.3 Transport and loss accounting

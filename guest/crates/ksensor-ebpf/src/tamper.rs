@@ -18,8 +18,8 @@ use ksensor_common::{
 
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
-    maps::RELAY_CRED,
     maps::SENSOR_IDS,
+    maps::{MOUNT_TAG, RELAY_CRED, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -177,6 +177,7 @@ pub fn sb_mount(ctx: LsmContext) -> i32 {
     }
     let path = arg(&ctx, kern::A_MOUNT_PATH);
     let dentry: u64 = field(path, kern::PATH_DENTRY);
+    tag_mount_target(dentry, field(path, kern::PATH_MNT));
     let denied = is_bpffs_target(dentry);
     let flags_ = arg(&ctx, kern::A_MOUNT_FLAGS);
     match tamper_call(&[op::MOUNT]) {
@@ -203,8 +204,18 @@ pub fn move_mount(ctx: LsmContext) -> i32 {
     if is_relay() {
         return 0;
     }
-    let from: u64 = field(arg(&ctx, kern::A_MOVE_FROM), kern::PATH_DENTRY);
-    let to: u64 = field(arg(&ctx, kern::A_MOVE_TO), kern::PATH_DENTRY);
+    let from_path = arg(&ctx, kern::A_MOVE_FROM);
+    let to_path = arg(&ctx, kern::A_MOVE_TO);
+    let from: u64 = field(from_path, kern::PATH_DENTRY);
+    let to: u64 = field(to_path, kern::PATH_DENTRY);
+    // A mount (e.g. from fsmount) moved into a watched directory: tag its
+    // filesystem (R12).
+    if let Some(idx) = watched_index(to, field(to_path, kern::PATH_MNT)) {
+        let mnt: u64 = field(from_path, kern::PATH_MNT);
+        let sb: u64 = field(mnt, kern::VFSMOUNT_SB);
+        let dev: u32 = field(sb, kern::SB_DEV);
+        let _ = WATCHED_SB.insert(&(dev as u64), &idx, 0);
+    }
     let denied =
         is_bpffs_target(to) || crate::kern::dentry_magic(from) == crate::kern::BPF_FS_MAGIC;
     match tamper_call(&[op::MOVE_MOUNT, op::MOUNT]) {
@@ -397,4 +408,53 @@ pub fn task_setioprio(ctx: LsmContext) -> i32 {
         return 0;
     }
     deny_against_relay(op::IOPRIO_SET, 0)
+}
+
+/// The watched index a mount point is (or may be, R8) under.
+#[inline(always)]
+fn watched_index(dentry: u64, mnt: u64) -> Option<u8> {
+    let w = crate::path::ks_watched_walk(dentry, mnt);
+    if w == u64::MAX {
+        return None;
+    }
+    let idx = (w & 0xff) as usize;
+    Some(if idx < decide::WATCHED_DIRS.len() {
+        idx as u8
+    } else {
+        0
+    })
+}
+
+/// `sb_mount`: remember whether this `mount()` targets a watched
+/// directory, for `sb_kern_mount` to tag the new filesystem (R12).
+#[inline(always)]
+fn tag_mount_target(dentry: u64, mnt: u64) {
+    let t = crate::kern::pid_tgid().0;
+    match watched_index(dentry, mnt) {
+        Some(idx) => {
+            let _ = MOUNT_TAG.insert(&t, &(idx + 1), 0);
+        }
+        None => {
+            let _ = MOUNT_TAG.remove(&t);
+        }
+    }
+}
+
+/// `lsm/sb_kern_mount`: the superblock of a new mount; tag it when the
+/// thread's `mount()` targets a watched directory (R12). Never denies.
+#[lsm(hook = "sb_kern_mount")]
+pub fn sb_kern_mount(ctx: LsmContext) -> i32 {
+    let t = crate::kern::pid_tgid().0;
+    // SAFETY: plain value read.
+    let Some(tag) = (unsafe { MOUNT_TAG.get(&t) }).copied() else {
+        return 0;
+    };
+    let _ = MOUNT_TAG.remove(&t);
+    if tag == 0 {
+        return 0;
+    }
+    let sb = arg(&ctx, kern::A_KERN_MOUNT_SB);
+    let dev: u32 = field(sb, kern::SB_DEV);
+    let _ = WATCHED_SB.insert(&(dev as u64), &(tag - 1), 0);
+    0
 }

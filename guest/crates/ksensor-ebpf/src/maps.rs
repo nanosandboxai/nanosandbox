@@ -32,6 +32,25 @@ pub static RELAY_CRED: Array<u64> = Array::with_max_entries(1, 0);
 #[map]
 pub static WATCHED: HashMap<[u64; 2], u8> = HashMap::with_max_entries(64, 0);
 
+/// Filesystems mounted inside a watched directory (kernel dev of the new
+/// superblock → watched index), tagged at mount time (ruling R12): a walk
+/// that reaches the root of such a filesystem is under that watched
+/// directory, wherever the task now sees it (pivot_root, bind mounts).
+#[map]
+pub static WATCHED_SB: HashMap<u64, u8> = HashMap::with_max_entries(1024, 0);
+
+/// Thread id → watched index + 1 of the mount point of the `mount()` it is
+/// in (from `sb_mount`), for `sb_kern_mount` to tag the new superblock.
+#[map]
+pub static MOUNT_TAG: LruHashMap<u32, u8> = LruHashMap::with_max_entries(1024, 0);
+
+/// Thread id → `op | DECIDED`: the current file call reached a decision
+/// on its resolved object (an LSM path hook or `may_open`), so a failure
+/// of it is not recorded again as undecided (ruling R11). Cleared at the
+/// call's exit.
+#[map]
+pub static CALL_STATE: LruHashMap<u32, u32> = LruHashMap::with_max_entries(8192, 0);
+
 /// The sensor's own program, map and link ids → `bpf::sensor_id` bits.
 #[map]
 pub static SENSOR_IDS: HashMap<u32, u8> = HashMap::with_max_entries(1024, 0);
