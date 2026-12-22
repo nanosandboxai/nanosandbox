@@ -184,28 +184,22 @@ pub const OTHER_FILES: &str = "The uncommitted files are not the same any more. 
 pub struct Agreed {
     /// The commit the branch was at.
     pub head: String,
-    /// [`state_of`] the uncommitted files.
+    /// [`CloneGit::fingerprint`] of the uncommitted files.
     pub state: String,
 }
 
 impl Agreed {
     /// `Err` when `head`, or what would be committed, is something else now.
-    pub(crate) fn still(&self, head: &str, uncommitted: Option<&[Vec<u8>]>) -> Result<(), String> {
+    /// `state`: [`CloneGit::fingerprint`] of what would be committed now.
+    pub(crate) fn still(&self, head: &str, state: Option<&str>) -> Result<(), String> {
         if self.head != head {
             return Err(NEW_COMMITS.to_string());
         }
-        match uncommitted {
-            Some(paths) if state_of(paths)? != self.state => Err(OTHER_FILES.to_string()),
+        match state {
+            Some(state) if state != self.state => Err(OTHER_FILES.to_string()),
             _ => Ok(()),
         }
     }
-}
-
-/// A short name for a list of files: another list has another one.
-fn state_of(paths: &[Vec<u8>]) -> Result<String, String> {
-    git2::Oid::hash_object(git2::ObjectType::Blob, &paths.join(&0))
-        .map(|id| id.to_string())
-        .map_err(|e| e.message().to_string())
 }
 
 /// What was taken over.
@@ -290,8 +284,9 @@ impl Take {
         };
         let (_, shown) = at()?;
         let mut paths = git.uncommitted()?;
+        let state = git.fingerprint(&paths)?;
         if let Some(agreed) = &self.agreed {
-            let all = self.commit.as_ref().map(|_| &paths[..]);
+            let all = self.commit.as_ref().map(|_| &*state);
             agreed.still(&shown.to_string(), all)?;
         }
         let mut committed = false;
@@ -347,7 +342,10 @@ impl Take {
         }
         Ok(Taken {
             head: head.to_string(),
-            state: state_of(&paths)?,
+            state: match committed {
+                true => git.fingerprint(&[])?,
+                false => state,
+            },
             uncommitted: paths
                 .iter()
                 .map(|p| String::from_utf8_lossy(p).into_owned())

@@ -590,6 +590,50 @@ impl CloneGit {
         Ok(paths)
     }
 
+    /// A name for `paths` and what each of them holds now: another content, or
+    /// another list, has another name.
+    pub fn fingerprint(&self, paths: &[Vec<u8>]) -> Result<String, String> {
+        use sha2::{Digest, Sha256};
+        let mut all = Sha256::new();
+        for path in paths {
+            all.update(path);
+            all.update([0]);
+            let shown = String::from_utf8_lossy(path);
+            let failed = |e: &dyn std::fmt::Display| format!("{shown} could not be read: {e}");
+            let rel = path_of(path.strip_suffix(b"/").unwrap_or(path))
+                .ok_or_else(|| format!("{shown} is not a name this computer can read"))?;
+            let at = self.tree.parent(&rel);
+            let kind = at
+                .as_ref()
+                .map_err(|e| e.kind())
+                .and_then(|(dir, name)| dir.kind(name).map_err(|e| e.kind()));
+            match (kind, &at) {
+                (Ok(Kind::File { exec }), Ok((dir, name))) => {
+                    all.update(if exec { b"x" } else { b"f" });
+                    let mut file = dir.file(name).map_err(|e| failed(&e))?;
+                    let mut one = Sha256::new();
+                    let mut buf = vec![0; 256 << 10];
+                    loop {
+                        let n = std::io::Read::read(&mut file, &mut buf).map_err(|e| failed(&e))?;
+                        if n == 0 {
+                            break;
+                        }
+                        one.update(&buf[..n]);
+                    }
+                    all.update(one.finalize());
+                }
+                (Ok(Kind::Link), Ok((dir, name))) => {
+                    all.update(b"l");
+                    all.update(dir.read_link(name).map_err(|e| failed(&e))?);
+                }
+                (Ok(Kind::Dir), _) => all.update(b"d"),
+                _ => all.update(b"-"),
+            }
+            all.update([0]);
+        }
+        Ok(all.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
     /// Commit every uncommitted change of the working tree onto its HEAD, in
     /// the host's git directory ([`CloneGit::write_back`] tells the clone).
     /// `None`: there was nothing to commit.

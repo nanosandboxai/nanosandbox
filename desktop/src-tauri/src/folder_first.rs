@@ -29,6 +29,9 @@ pub enum DoubtKind {
     NoEarlierRecord,
     /// A branch of this name is on GitHub, and this app did not push it.
     BranchExists,
+    /// The repository a sandbox's clone was made of was in a folder that a
+    /// sandbox worked in directly: its settings and hooks may be that agent's.
+    FolderHadSandbox,
 }
 
 /// One such thing, to be shown side by side and ticked.
@@ -44,6 +47,9 @@ pub struct Doubt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct First {
     origin: Option<String>,
+    /// Where the contents of files in Git LFS go, each setting.
+    #[serde(default)]
+    lfs_set: Vec<(String, String)>,
     lfs: Option<String>,
     default_branch: String,
     /// No sandbox had it before, or the user said that it is right.
@@ -72,10 +78,27 @@ pub fn lfs_server(set: &[(String, String)]) -> Option<String> {
     names.into_iter().find_map(one)
 }
 
+/// Every setting that names an LFS server, sorted.
+fn lfs_settings(set: &[(String, String)]) -> Vec<(String, String)> {
+    let mut all = set.to_vec();
+    all.sort();
+    all
+}
+
+/// Them as they are shown.
+fn lfs_text(set: &[(String, String)]) -> Option<String> {
+    let all = set
+        .iter()
+        .map(|(n, v)| format!("{n} = {}", crate::pull_request::without_secrets(v)));
+    let all: Vec<String> = all.collect();
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
 impl First {
     fn of(start: &Start, sure: bool) -> Self {
         Self {
             origin: start.origin.clone(),
+            lfs_set: lfs_settings(&start.lfs),
             lfs: lfs_server(&start.lfs),
             default_branch: start.default_branch.clone(),
             sure,
@@ -133,8 +156,56 @@ fn change(desktop: &Path, by: impl FnOnce(&mut Kept)) {
 }
 
 /// The folders of sandboxes from before this file, as far as something of them
-/// is left; but of `sandbox`.
+/// is left, of the app's and of others (the command line, the terminal app):
+/// what their configs name, and the projects the app was used with; but of
+/// `sandbox`.
 fn folders_of_others(desktop: &Path, sandbox: &str) -> Vec<PathBuf> {
+    let sandboxes = nanosb_host::supervisor::sandboxes_root();
+    let home = crate::fsio::home_var().map(PathBuf::from);
+    let users_folders = |p: &Path| {
+        let nanosb = nanosb_host::supervisor::nanosb_home();
+        home.as_ref().is_some_and(|h| p.starts_with(h) && p != h) && !p.starts_with(&nanosb)
+    };
+    let mut out: Vec<PathBuf> = nanosb_host::clone_ops::sandbox_config_texts(&sandboxes)
+        .iter()
+        .flat_map(|text| folders_in(text, &users_folders))
+        .collect();
+    let recent = desktop.join("recent.json");
+    out.extend(
+        crate::recent::read(&recent)
+            .into_iter()
+            .map(|r| r.path.into()),
+    );
+    out.extend(folders_of_records(desktop, sandbox));
+    out
+}
+
+/// What a sandbox's config names as host folders: every string in it that is a
+/// full path to a folder.
+/// `users`: whether a path is one of the user's folders (in their home, none of
+/// the app's).
+pub(crate) fn folders_in(text: &str, users: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    // (The config files are one JSON document each, one after the other.)
+    let all = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    let mut todo: Vec<serde_json::Value> = all.flatten().collect();
+    while let Some(v) = todo.pop() {
+        match v {
+            serde_json::Value::String(s) if Path::new(&s).is_absolute() => {
+                let p = PathBuf::from(s);
+                if users(&p) && p.is_dir() {
+                    out.push(p);
+                }
+            }
+            serde_json::Value::Array(a) => todo.extend(a),
+            serde_json::Value::Object(o) => todo.extend(o.into_iter().map(|(_, v)| v)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn folders_of_records(desktop: &Path, sandbox: &str) -> Vec<PathBuf> {
     #[derive(Deserialize)]
     struct Of {
         folder: PathBuf,
@@ -202,7 +273,15 @@ pub fn doubts(desktop: &Path, start: &Start) -> Vec<Doubt> {
         }
     };
     other(DoubtKind::Address, first.origin, now.origin);
-    other(DoubtKind::LfsServer, first.lfs, now.lfs);
+    // (Older records have only the one that is used.)
+    match first.lfs_set.is_empty() && first.lfs.is_some() {
+        true => other(DoubtKind::LfsServer, first.lfs, now.lfs),
+        false => other(
+            DoubtKind::LfsServer,
+            lfs_text(&first.lfs_set),
+            lfs_text(&now.lfs_set),
+        ),
+    }
     other(
         DoubtKind::DefaultBranch,
         Some(first.default_branch),
@@ -212,6 +291,27 @@ pub fn doubts(desktop: &Path, start: &Start) -> Vec<Doubt> {
         out.push(unknown);
     }
     out
+}
+
+/// What to ask before a push from the user's repository `source`, in which a
+/// clone was made: whether a sandbox had a folder it is in.
+pub fn clone_doubts(desktop: &Path, source: &Path) -> Vec<Doubt> {
+    let source = real(source);
+    let folders = match load(desktop) {
+        Ok(kept) => kept.folders,
+        // (Not known: asked.)
+        Err(_) => vec![source.clone()],
+    };
+    let had = folders
+        .iter()
+        .find(|f| source.starts_with(f) || f.starts_with(&source));
+    had.map(|f| Doubt {
+        kind: DoubtKind::FolderHadSandbox,
+        before: None,
+        now: Some(f.display().to_string()),
+    })
+    .into_iter()
+    .collect()
 }
 
 /// The user said that `start` is right.

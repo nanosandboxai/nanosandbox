@@ -3,4 +3,4 @@
 /**
  * What Create PR asks about.
  */
-export type DoubtKind = "Address" | "LfsServer" | "DefaultBranch" | "NoEarlierRecord" | "BranchExists";
+export type DoubtKind = "Address" | "LfsServer" | "DefaultBranch" | "NoEarlierRecord" | "BranchExists" | "FolderHadSandbox";

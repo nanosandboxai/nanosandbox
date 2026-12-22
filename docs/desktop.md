@@ -3420,6 +3420,16 @@ made in the folder too, unless it is in the middle of a merge or a rebase, git i
 at work there, or a file goes through a git filter. A shallow clone needs
 `git fetch --unshallow` first.
 
+A push from a folder goes from the app's own copy of its commits, so settings
+that your git chooses by the folder a repository is in (`includeIf "gitdir:"`,
+such as an SSH key or a name for work) don't apply to it; when such a push
+fails, the message says so. Choose them by the remote's address instead
+(`includeIf "hasconfig:remote.*.url:…"`), or push from the folder yourself. A
+clone of a repository that is in a folder a sandbox worked in directly is asked
+about before its push too: that folder's git settings and hooks may be the
+agent's. *Push branch only* is refused when a pushed file is otherwise on disk
+than committed; the dialog shows it.
+
 **Files in Git LFS** (both kinds of sandbox): when the branch has some that its
 start has not, Create PR and *Push branch only* run `git lfs push` before the
 `git push` (after it git-lfs sends nothing), and stop with its message, or when

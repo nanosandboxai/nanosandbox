@@ -317,7 +317,8 @@ fn shown(address: &str) -> String {
     }
 }
 
-fn without_secrets(address: &str) -> String {
+/// `address` without the name and password one may have in it.
+pub(crate) fn without_secrets(address: &str) -> String {
     match address.split_once("://") {
         Some((scheme, rest)) => {
             let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -427,11 +428,16 @@ fn lfs_server(t: &BranchTarget) -> Option<String> {
 /// `there`: the branch, when GitHub has it and this app did not push it.
 fn doubts(t: &BranchTarget, there: Option<&str>) -> Vec<Doubt> {
     let mut all = match &t.of {
-        Of::Clone { .. } => Vec::new(),
+        Of::Clone {
+            source, desktop, ..
+        } => folder_first::clone_doubts(desktop, source.path()),
         Of::Folder(f) => f.doubts(),
     };
     for d in &mut all {
-        if d.kind == DoubtKind::DefaultBranch {
+        if matches!(
+            d.kind,
+            DoubtKind::DefaultBranch | DoubtKind::LfsServer | DoubtKind::FolderHadSandbox
+        ) {
             continue;
         }
         // The same repository by another way is written out.
@@ -543,6 +549,23 @@ fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiE
         }
     }
     Ok(out)
+}
+
+/// Why a push from the app's repository may lack settings the user's git has.
+const BY_FOLDER: &str = "Your git settings choose some settings by the folder a repository is in (includeIf \"gitdir:\"), and this push goes from the app's own copy of the folder's commits, where those don't apply. Push from the folder yourself, or choose them by the remote's address instead (includeIf \"hasconfig:remote.*.url:…\").";
+
+/// Whether the user's own settings choose some by the folder of a repository.
+fn by_folder(repo: &UserRepo, tools: &Tools) -> bool {
+    let mut cmd = tools.run_in("git", repo);
+    cmd.args([
+        "config",
+        "--global",
+        "--name-only",
+        "--get-regexp",
+        "^includeif\\.gitdir",
+    ]);
+    cmd.output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
 }
 
 /// The contents of the files in Git LFS that `branch` has and `base` has not, to
@@ -660,6 +683,9 @@ pub fn push(
             true => conflict(format!(
                 "{name} is on GitHub already. Choose another branch name"
             )),
+            false if matches!(t.of, Of::Folder(_)) && by_folder(&from, tools) => {
+                conflict(format!("{} {BY_FOLDER}", e.message))
+            }
             false => e,
         }
     })?;

@@ -41,6 +41,7 @@ pub(crate) fn target(source: &Path, clone: &Path, base: &str) -> BranchTarget {
             branch: "nanosb/x".into(),
             review_ref: None,
             copy: clone.with_file_name("copy.git"),
+            desktop: clone.with_file_name("desktop"),
         },
     }
 }
@@ -236,6 +237,33 @@ fn a_clones_branch_is_not_the_remotes_own() {
     let e = go(&req).unwrap_err();
     assert!(e.message.contains("is the default branch"), "{}", e.message);
     git(&bare, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let yes = std::mem::take(&mut req.confirmed);
+    assert!(go(&req).unwrap_err().message.contains("confirmed first"));
+    req.confirmed = yes;
+    go(&req).unwrap();
+}
+
+/// A clone of a repository in a folder that a sandbox worked in directly: its
+/// settings and hooks may be that agent's.
+#[cfg(unix)]
+#[test]
+fn a_clone_of_a_folder_that_had_a_sandbox_is_asked_about() {
+    let (t, source, clone, base) = project();
+    let url = "https://github.com/acme/app.git";
+    git(&source, &["remote", "add", "origin", url]);
+    pushes_to(&source, &t.path().join("bare.git"), url);
+    let target = target(&source, &clone, &base);
+    assert_eq!(ask(&target).confirm, []);
+    let Of::Clone { desktop, .. } = &target.of else {
+        panic!("a clone")
+    };
+    let sandboxes = t.path().join("sandboxes");
+    crate::folder_git::note(desktop, &sandboxes, "folder", t.path(), false);
+    let info = ask(&target);
+    let kinds: Vec<_> = info.confirm.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [DoubtKind::FolderHadSandbox]);
+    let go = |req: &PrRequest| create(&target, req, &Tools::default(), None, &|_| {});
+    let mut req = answers(&info);
     let yes = std::mem::take(&mut req.confirmed);
     assert!(go(&req).unwrap_err().message.contains("confirmed first"));
     req.confirmed = yes;

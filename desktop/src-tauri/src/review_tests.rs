@@ -267,3 +267,31 @@ fn a_start_that_was_replaced_is_not_believed() {
     let info = c.info("", None);
     assert!(info.problem.is_some(), "{:?}", info.review);
 }
+
+/// Push alone sends what was committed: a file that is otherwise on disk is
+/// shown by the panel as it is there.
+#[test]
+fn push_alone_refuses_a_file_that_is_otherwise_on_disk() {
+    for w in both() {
+        write(&w.at, "a.txt", "committed\n");
+        w.commit("one");
+        write(&w.at, "a.txt", "on disk\n");
+        let review = w.info().review;
+        let e = review.is_shown_by(&w.panel()).unwrap_err();
+        assert!(e.message.contains("as it was committed"), "{}", e.message);
+    }
+}
+
+/// What is ticked to be committed is what was shown, content too.
+#[test]
+fn an_uncommitted_file_that_changed_is_not_committed() {
+    for w in both() {
+        write(&w.at, "b.txt", "shown\n");
+        let mut req = answers(&w.info());
+        req.commit_first = true;
+        write(&w.at, "b.txt", "other\n");
+        let e = w.create(&req).unwrap_err();
+        assert!(e.message.contains("not the same any more"), "{}", e.message);
+        assert_eq!(w.pushed(), "");
+    }
+}

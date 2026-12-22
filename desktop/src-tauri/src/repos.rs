@@ -105,6 +105,8 @@ pub enum Of {
         review_ref: Option<String>,
         /// Where the app looks at what would be pushed.
         copy: PathBuf,
+        /// The app's data folder.
+        desktop: PathBuf,
     },
     /// The user's own, which the sandbox works in directly.
     Folder(Box<FolderRepo>),
@@ -261,6 +263,7 @@ fn of_clones(sandbox: &str, project: &PaneProject, desktop: &Path) -> Vec<Group>
                 review_ref: Some(sandbox::project::branch_to_nanosb_ref(&t.branch)),
                 branch: t.branch,
                 copy: folder_git::own_repository(desktop, sandbox, &format!("clone-{n}")),
+                desktop: desktop.to_path_buf(),
             },
         })));
     }

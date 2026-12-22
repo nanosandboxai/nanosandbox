@@ -157,8 +157,24 @@ impl Review {
         Ok(out)
     }
 
-    /// `Err` when the push holds files that `shown`, the panel's list, has not.
+    /// `Err` when the push holds files that `shown`, the panel's list, has not,
+    /// or holds them otherwise than they are on disk: the panel shows what is on
+    /// disk.
     pub fn is_shown_by(&self, shown: &[ChangedFile]) -> Result<(), ApiError> {
+        let changed = |p: &str| {
+            self.uncommitted
+                .iter()
+                .any(|u| u.trim_end_matches('/') == p)
+        };
+        if let Some(f) = self.files.iter().find(|f| changed(&f.path)) {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{} is pushed as it was committed, not as the list of changed files shows it. Look at it with Create PR first",
+                    f.path
+                ),
+            ));
+        }
         let has = |path: &str| shown.iter().any(|f| f.path == path);
         let mut hidden = self
             .files

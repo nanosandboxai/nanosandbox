@@ -521,7 +521,11 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
             Some("github.com/acme/app"),
             Some("github.com/evil/app"),
         ),
-        doubt(DoubtKind::LfsServer, None, Some("https://lfs.example/x")),
+        doubt(
+            DoubtKind::LfsServer,
+            None,
+            Some("lfs.url = https://lfs.example/x"),
+        ),
         doubt(DoubtKind::DefaultBranch, Some("main"), Some("other")),
     ];
     assert_eq!(info.confirm, want);
@@ -775,4 +779,54 @@ fn a_remote_that_cannot_be_asked_says_so() {
     };
     pr::create(&c.target(""), &req, &tools(None), None, &|_| {}).unwrap_err();
     assert_eq!(git(&c.folder, &["status", "--porcelain"]), "M a.txt");
+}
+
+/// A sandbox of the command line or the terminal app on the folder, and the
+/// projects the app was used with, count as "had a sandbox" too.
+#[test]
+fn a_sandbox_the_app_did_not_make_counts() {
+    let c = Case::new("app", |at| {
+        repository(&at.join("app"));
+        git(&at.join("app"), &["remote", "add", "origin", URL]);
+        let recent = serde_json::json!([{ "path": at.join("app"), "last_used_ms": 1 }]);
+        write(&at.join("desktop"), "recent.json", &recent.to_string());
+    });
+    let kinds: Vec<_> = c.info("", None).confirm.iter().map(|d| d.kind).collect();
+    assert_eq!(kinds, [DoubtKind::NoEarlierRecord]);
+    // What a config names, in the user's folders only.
+    let config = serde_json::json!({
+        "project": { "path": c.folder },
+        "mounts": [{ "host": "/", "guest": "/home/developer" }],
+    });
+    let text = format!("{config}{{\"workdir\":\"/home/developer/app\"}}");
+    let users = |p: &Path| p.starts_with(c.tmp.path());
+    let found = crate::folder_first::folders_in(&text, &users);
+    assert_eq!(found, std::slice::from_ref(&c.folder));
+}
+
+/// The server for Git LFS is compared by each of its settings.
+#[test]
+fn each_lfs_setting_is_compared() {
+    let c = Case::app();
+    git(&c.folder, &["config", "lfs.url", "https://lfs.example/a"]);
+    let c = c.other("second");
+    let first = c.info("", None).confirm;
+    assert_eq!(first.len(), 1, "{first:?}");
+    let Of::Folder(f) = c.target("").of else {
+        panic!("a folder")
+    };
+    f.accept();
+    git(
+        &c.folder,
+        &["config", "lfs.pushurl", "https://other.example/b"],
+    );
+    let c = c.other("third");
+    let kinds: Vec<_> = c
+        .info("", None)
+        .confirm
+        .iter()
+        .map(|d| (d.kind, d.now.clone()))
+        .collect();
+    let now = "lfs.pushurl = https://other.example/b; lfs.url = https://lfs.example/a";
+    assert_eq!(kinds, [(DoubtKind::LfsServer, Some(now.to_string()))]);
 }

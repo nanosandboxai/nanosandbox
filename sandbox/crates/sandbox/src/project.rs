@@ -2164,7 +2164,7 @@ pub(crate) fn publish_here(
         }
         let paths = git.uncommitted()?;
         if let (Some(agreed), Some(before)) = (agreed, before) {
-            agreed.still(&before.to_string(), Some(&paths))?;
+            agreed.still(&before.to_string(), Some(&git.fingerprint(&paths)?))?;
         }
         committed = git
             .commit_paths(&paths, message, name, email)
