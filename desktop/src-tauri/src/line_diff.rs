@@ -3,8 +3,9 @@
 
 use crate::file_view::{FileContent, ViewLine, MAX_LINES};
 
-/// Past this many differing lines the diff is not worked out.
-pub const MAX_EDITS: usize = 4_000;
+/// Past this many differing lines the diff is not worked out (its memory
+/// grows with the square of it: about 16 MB at this many).
+pub const MAX_EDITS: usize = 2_000;
 
 /// One step from the old text to the new: `' '` both, `'-'` old only, `'+'` new only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,30 +16,57 @@ pub enum Step {
 }
 
 /// The steps from `a` to `b`, or `None` past [`MAX_EDITS`] differences.
+/// Lines the two share at the start and the end are not searched.
 pub fn steps(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    let max = (n + m) as usize;
-    let limit = max.min(MAX_EDITS);
-    let off = limit as isize + 1;
-    let mut v = vec![0isize; 2 * limit + 3];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (ma, mb) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    // At least this many lines differ: past the limit, nothing is allocated.
+    if ma.len().abs_diff(mb.len()) > MAX_EDITS {
+        return None;
+    }
+    let middle = myers(ma, mb)?;
+    let mut out: Vec<Step> = (0..head).map(|i| Step::Same(i, i)).collect();
+    out.extend(middle.into_iter().map(|s| match s {
+        Step::Same(i, j) => Step::Same(i + head, j + head),
+        Step::Old(i) => Step::Old(i + head),
+        Step::New(j) => Step::New(j + head),
+    }));
+    let (ea, eb) = (a.len() - tail, b.len() - tail);
+    out.extend((0..tail).map(|t| Step::Same(ea + t, eb + t)));
+    Some(out)
+}
+
+/// Myers' diff, keeping of each step only the cells the walk back reads.
+fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
+    let (n, m) = (a.len() as i64, b.len() as i64);
+    let limit = ((n + m) as usize).min(MAX_EDITS) as i64;
+    let off = limit + 1;
+    let mut v = vec![0i32; (2 * limit + 3) as usize];
+    // trace[d]: v[-d ..= d] before step d.
+    let mut trace: Vec<Vec<i32>> = Vec::new();
     let mut found = None;
-    'outer: for d in 0..=limit as isize {
-        trace.push(v.clone());
+    'outer: for d in 0..=limit {
+        trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
         let mut k = -d;
         while k <= d {
             let i = (k + off) as usize;
             let mut x = if k == -d || (k != d && v[i - 1] < v[i + 1]) {
-                v[i + 1]
+                v[i + 1] as i64
             } else {
-                v[i - 1] + 1
+                v[i - 1] as i64 + 1
             };
             let mut y = x - k;
             while x < n && y < m && a[x as usize] == b[y as usize] {
                 x += 1;
                 y += 1;
             }
-            v[i] = x;
+            v[i] = x as i32;
             if x >= n && y >= m {
                 found = Some(d);
                 break 'outer;
@@ -47,19 +75,18 @@ pub fn steps(a: &[&str], b: &[&str]) -> Option<Vec<Step>> {
         }
     }
     let d_end = found?;
-    // Walk back through the trace.
     let mut out = Vec::new();
     let (mut x, mut y) = (n, m);
     for d in (1..=d_end).rev() {
-        let v = &trace[d as usize];
+        let t = &trace[d as usize];
+        let at = |k: i64| t[(k + d) as usize] as i64;
         let k = x - y;
-        let i = (k + off) as usize;
-        let prev_k = if k == -d || (k != d && v[i - 1] < v[i + 1]) {
+        let prev_k = if k == -d || (k != d && at(k - 1) < at(k + 1)) {
             k + 1
         } else {
             k - 1
         };
-        let prev_x = v[(prev_k + off) as usize];
+        let prev_x = at(prev_k);
         let prev_y = prev_x - prev_k;
         while x > prev_x && y > prev_y {
             x -= 1;
@@ -190,6 +217,30 @@ mod tests {
         };
         let kinds: String = lines.iter().map(|l| l.kind.as_str()).collect();
         assert_eq!(kinds, " -+   @   -  ");
+    }
+
+    #[test]
+    fn a_change_in_a_long_file_is_found_past_what_both_share() {
+        let old: String = (0..20_000).map(|n| format!("{n}\n")).collect();
+        let new = old.replacen("\n10000\n", "\nten thousand\n", 1);
+        assert_eq!(counts(&old, &new), Some((1, 1)));
+        let FileContent::Text { lines, .. } = view(&old, &new, false).unwrap() else {
+            panic!()
+        };
+        let got: Vec<_> = lines
+            .iter()
+            .map(|l| (l.old, l.new, l.kind.as_str()))
+            .collect();
+        assert_eq!(got[3], (Some(10_001), None, "-"));
+        assert_eq!(got[4], (None, Some(10_001), "+"));
+    }
+
+    #[test]
+    fn far_apart_lengths_are_refused_before_any_work() {
+        let old: String = (0..MAX_EDITS + 10).map(|n| format!("{n}\n")).collect();
+        let t = std::time::Instant::now();
+        assert_eq!(counts(&old, ""), None);
+        assert!(t.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

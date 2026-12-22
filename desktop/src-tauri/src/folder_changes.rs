@@ -47,6 +47,9 @@ pub const SKIP_DIRS: &[&str] = &[
 ];
 /// The most files a baseline records; past it the list says it is partial.
 pub const MAX_FILES: usize = 50_000;
+/// How many changed files one listing works out counts for, and for how long.
+pub const DIFF_FILES: usize = 300;
+pub const DIFF_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 /// The largest file an earlier copy is kept of.
 pub const KEEP_FILE: u64 = 1 << 20;
 /// Earlier copies kept, at most, in bytes and in files.
@@ -410,6 +413,10 @@ fn differences(base: &Baseline, skip: &[String]) -> Vec<(&'static str, String)> 
 /// The panel's list for a Folder pane: what changed since `base`, a new
 /// text file with its line count. `skip`: top-level folders to leave out.
 pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
+    // A listing works out at most this many diffs, in this long; past it a
+    // changed file has no counts (the file view still has its diff).
+    let started = std::time::Instant::now();
+    let mut diffs = 0usize;
     differences(base, skip)
         .into_iter()
         .map(|(status, path)| {
@@ -424,11 +431,13 @@ pub fn changed_files(base: &Baseline, skip: &[String]) -> Vec<ChangedFile> {
                     Some(n) => (Some(0), Some(n)),
                     None => (None, None),
                 },
+                _ if diffs >= DIFF_FILES || started.elapsed() > DIFF_TIME => (None, None),
                 _ => match (earlier(base, &path), now()) {
-                    (Some(old), Some(new)) => match crate::line_diff::counts(&old, &new) {
-                        Some((a, r)) => (Some(a), Some(r)),
-                        None => (None, None),
-                    },
+                    (Some(old), Some(new)) => {
+                        diffs += 1;
+                        let c = crate::line_diff::counts(&old, &new);
+                        c.map_or((None, None), |(a, r)| (Some(a), Some(r)))
+                    }
                     _ => (None, None),
                 },
             };

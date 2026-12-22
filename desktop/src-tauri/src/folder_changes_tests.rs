@@ -310,3 +310,27 @@ fn files_of_a_repository_in_the_folder_get_no_copy() {
     // The whole folder is recorded, as the panel's list reads it.
     assert!(base.scan.files.contains_key("api/src/lib.rs"));
 }
+
+#[test]
+fn a_listing_works_out_counts_for_so_many_files_only() {
+    let d = tempfile::tempdir().unwrap();
+    let desk = tempfile::tempdir().unwrap();
+    for n in 0..DIFF_FILES + 5 {
+        write(d.path(), &format!("f{n:04}.txt"), "a\n");
+    }
+    record_before_start(desk.path(), "sb", d.path(), &[])
+        .unwrap()
+        .join()
+        .unwrap();
+    for n in 0..DIFF_FILES + 5 {
+        let p = d.path().join(format!("f{n:04}.txt"));
+        std::fs::write(&p, "b\n").unwrap();
+        touch_later(&p);
+    }
+    let base = baseline(desk.path(), "sb", d.path(), "", &[]);
+    let files = changed_files(&base, &[]);
+    assert_eq!(
+        files.iter().filter(|f| f.added.is_some()).count(),
+        DIFF_FILES
+    );
+}
