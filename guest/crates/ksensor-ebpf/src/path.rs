@@ -232,78 +232,176 @@ const UNDECIDED: u64 = 1 << 32;
 /// Result bit: more components than `DEPTH` were passed (path cut).
 const CUT: u64 = 1 << 16;
 
-/// Global function: walk up from `dentry` (on `vfsmnt`, 0 when the hook has
-/// no mount), crossing mount points, to the nearest watched directory.
-/// Returns its index (bits 0..8), the component count (8..16), `CUT`, or
-/// `NONE` (the task's root was reached: not watched), or `UNDECIDED`.
+/// Result of [`ks_phys_walk`] when it reached the root of the dentry's
+/// filesystem without a watched directory (the root is in `walk_root`).
+const FS_ROOT: u64 = 1 << 33;
+
+/// Push `d` onto the collected components (count in map memory, see
+/// `ks_full_walk`); past `DEPTH` the count keeps the cut bit.
+#[inline(always)]
+fn push(s: &mut crate::maps::Scratch, d: u64) {
+    let n_ptr = core::ptr::addr_of_mut!(s.walk_n);
+    // SAFETY: a field of the per-CPU scratch.
+    let n = unsafe { core::ptr::read_volatile(n_ptr) };
+    if n < DEPTH as u64 {
+        s.dentries[(n as usize) & (DEPTH - 1)] = d;
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(n_ptr, n + 1) };
+    } else {
+        // SAFETY: as above.
+        unsafe { core::ptr::write_volatile(n_ptr, DEPTH as u64 | 1 << 8) };
+    }
+}
+
+#[inline(always)]
+fn found(s: &crate::maps::Scratch, idx: u8) -> u64 {
+    // SAFETY: a field of the per-CPU scratch.
+    let n = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(s.walk_n)) };
+    (idx as u64 & 0xff) | (n & 0xff) << 8 | (n >> 8 & 1) * CUT
+}
+
+/// The watched index of `d`, if it is a watched directory.
+#[inline(always)]
+fn watched_idx(d: u64) -> Option<u8> {
+    let key = watch_key(d);
+    if key[0] == 0 {
+        return None;
+    }
+    // SAFETY: plain value read.
+    unsafe { WATCHED.get(&key) }.copied()
+}
+
+/// Global function: the *physical* walk, `d_parent` up to the root of the
+/// dentry's own filesystem, ignoring mounts. It finds a watched directory
+/// that holds the object even when the task sees it elsewhere (a chroot or
+/// `pivot_root` into a directory under `/tmp`, a bind mount of one).
+/// Returns a found result, `FS_ROOT` (root in `walk_root`) or `UNDECIDED`.
 #[inline(never)]
 #[unsafe(no_mangle)]
-pub extern "C" fn ks_watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
+pub extern "C" fn ks_phys_walk(dentry: u64) -> u64 {
     let Some(s) = SCRATCH.get_ptr_mut(0) else {
         return NONE;
     };
     // SAFETY: per-CPU scratch.
     let s = unsafe { &mut *s };
-    let fs: u64 = field(current_task(), kern::TASK_FS);
-    let root = if fs == 0 { 0 } else { fs + off(kern::FS_ROOT) };
-    let root_dentry: u64 = field(root, kern::PATH_DENTRY);
-    let root_mnt: u64 = field(root, kern::PATH_MNT);
-    let mnt_off = off(kern::MOUNT_MNT);
-    // The count lives in map memory (see `ks_full_walk`).
-    let n_ptr = core::ptr::addr_of_mut!(s.walk_n);
     // SAFETY: a field of the per-CPU scratch.
-    unsafe { core::ptr::write_volatile(n_ptr, 0) };
-    let (mut d, mut m) = (dentry, vfsmnt);
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(s.walk_n), 0) };
+    let mut d = dentry;
     let mut step = 0;
     while step < WALK_MAX {
         step += 1;
         if d == 0 {
             break;
         }
-        // SAFETY: as above.
-        let n = unsafe { core::ptr::read_volatile(n_ptr) };
-        let key = watch_key(d);
-        if key[0] != 0 {
-            // SAFETY: plain value read.
-            if let Some(idx) = unsafe { WATCHED.get(&key) } {
-                return (*idx as u64 & 0xff) | (n & 0xff) << 8 | (n >> 8 & 1) * CUT;
-            }
-        }
-        if d == root_dentry && (m == 0 || m == root_mnt) {
-            return NONE;
-        }
-        if m != 0 {
-            let mroot: u64 = field(m, kern::VFSMOUNT_ROOT);
-            if d == mroot {
-                let mount = m.wrapping_sub(mnt_off);
-                let parent: u64 = field(mount, kern::MOUNT_PARENT);
-                if parent == mount {
-                    // The global root, above the task's root: not watched.
-                    return NONE;
-                }
-                d = field(mount, kern::MOUNT_MOUNTPOINT);
-                m = parent.wrapping_add(mnt_off);
-                continue;
-            }
+        if let Some(idx) = watched_idx(d) {
+            return found(s, idx);
         }
         let parent: u64 = field(d, kern::DENTRY_PARENT);
         if parent == d {
-            // Root of a filesystem that is not the task's root, and no
-            // mount to cross (inode-only hook): cannot decide.
-            break;
+            s.walk_root = d;
+            return FS_ROOT;
         }
-        if n < DEPTH as u64 {
-            s.dentries[(n as usize) & (DEPTH - 1)] = d;
-            // SAFETY: as above.
-            unsafe { core::ptr::write_volatile(n_ptr, n + 1) };
-        } else {
-            // SAFETY: as above.
-            unsafe { core::ptr::write_volatile(n_ptr, DEPTH as u64 | 1 << 8) };
-        }
+        push(s, d);
         d = parent;
     }
-    // SAFETY: as above.
-    let n = unsafe { core::ptr::read_volatile(n_ptr) };
+    UNDECIDED
+}
+
+/// Global function: the walk the task sees, crossing mount points up to
+/// the root of its mount namespace (past the task's own root: a chroot
+/// does not hide a watched directory above it). Returns a found result,
+/// `NONE` (namespace root reached) or `UNDECIDED`.
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ks_mount_walk(dentry: u64, vfsmnt: u64) -> u64 {
+    let Some(s) = SCRATCH.get_ptr_mut(0) else {
+        return NONE;
+    };
+    // SAFETY: per-CPU scratch.
+    let s = unsafe { &mut *s };
+    // SAFETY: a field of the per-CPU scratch.
+    unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!(s.walk_n), 0) };
+    let mnt_off = off(kern::MOUNT_MNT);
+    let (mut d, mut m) = (dentry, vfsmnt);
+    let mut step = 0;
+    while step < WALK_MAX {
+        step += 1;
+        if d == 0 || m == 0 {
+            break;
+        }
+        if let Some(idx) = watched_idx(d) {
+            return found(s, idx);
+        }
+        let mroot: u64 = field(m, kern::VFSMOUNT_ROOT);
+        if d == mroot {
+            let mount = m.wrapping_sub(mnt_off);
+            let parent: u64 = field(mount, kern::MOUNT_PARENT);
+            if parent == mount {
+                return NONE;
+            }
+            d = field(mount, kern::MOUNT_MOUNTPOINT);
+            m = parent.wrapping_add(mnt_off);
+            continue;
+        }
+        let parent: u64 = field(d, kern::DENTRY_PARENT);
+        if parent == d {
+            break;
+        }
+        push(s, d);
+        d = parent;
+    }
+    UNDECIDED
+}
+
+/// The root dentry of the current task's mount namespace.
+#[inline(always)]
+fn ns_root_dentry() -> u64 {
+    let ns: u64 = field(current_task(), kern::TASK_NSPROXY);
+    let mnt_ns: u64 = field(ns, kern::NSPROXY_MNT_NS);
+    let root_mount: u64 = field(mnt_ns, kern::MNT_NS_ROOT);
+    if root_mount == 0 {
+        return 0;
+    }
+    field(root_mount + off(kern::MOUNT_MNT), kern::VFSMOUNT_ROOT)
+}
+
+/// Global function: whether `dentry` (on `vfsmnt`, 0 when the hook has no
+/// mount) is under a watched directory, physically or as the task sees it.
+/// Returns the watched index (bits 0..8), the component count (8..16) and
+/// `CUT`; `NONE` when decided not watched; `UNDECIDED` (with the components
+/// collected) when it cannot decide (R8: the caller records anyway).
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ks_watched_walk(dentry: u64, vfsmnt: u64) -> u64 {
+    let p = ks_phys_walk(dentry);
+    if p & (FS_ROOT | UNDECIDED) == 0 && p != NONE {
+        return p;
+    }
+    if vfsmnt != 0 {
+        let q = ks_mount_walk(dentry, vfsmnt);
+        if q & UNDECIDED != 0 {
+            return q | 0xff;
+        }
+        return q;
+    }
+    // Inode-only: decided only when the filesystem root reached is the
+    // namespace root (the object is on the root filesystem).
+    if p & FS_ROOT != 0 {
+        let Some(s) = SCRATCH.get_ptr(0) else {
+            return NONE;
+        };
+        // SAFETY: per-CPU scratch.
+        let root = unsafe { (*s).walk_root };
+        let ns_root = ns_root_dentry();
+        if ns_root != 0 && root == ns_root {
+            return NONE;
+        }
+    }
+    let Some(s) = SCRATCH.get_ptr(0) else {
+        return NONE;
+    };
+    // SAFETY: a field of the per-CPU scratch.
+    let n = unsafe { core::ptr::read_volatile(core::ptr::addr_of!((*s).walk_n)) };
     UNDECIDED | 0xff | (n & 0xff) << 8 | CUT
 }
 

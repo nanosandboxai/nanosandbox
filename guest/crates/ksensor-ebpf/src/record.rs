@@ -163,8 +163,24 @@ pub fn sys_exit(ctx: &FExitContext, o: u16) -> i32 {
     if is_relay() {
         return 0;
     }
-    let regs = arg_at(ctx, 0);
-    let ret = arg_at(ctx, 1) as i64;
+    sys_exit_with(o, arg_at(ctx, 0), arg_at(ctx, 1) as i64)
+}
+
+/// `bpf()`'s exit, from `fexit/__sys_bpf` (`ksensor_common::programs::
+/// EXIT_ELSEWHERE`): no saved registers there (the hook supplied `arg`).
+#[aya_ebpf::macros::fexit(function = "__sys_bpf")]
+pub fn sys_bpf_exit(ctx: FExitContext) -> i32 {
+    if is_relay() {
+        return 0;
+    }
+    let ret = crate::kern::arg(&ctx, ksensor_common::kern::SYS_BPF_RET) as i32 as i64;
+    sys_exit_with(op::BPF, 0, ret)
+}
+
+/// Finish the record of call `o` (`regs`: the saved user registers, 0 if
+/// unknown).
+#[inline(always)]
+pub fn sys_exit_with(o: u16, regs: u64, ret: i64) -> i32 {
     let k = kind_of(o);
     let t = tid();
     if k == kind::EXEC {
@@ -365,7 +381,6 @@ sys_exit_programs! {
     sys_exit_mount => MOUNT,
     sys_exit_umount2 => UMOUNT2,
     sys_exit_move_mount => MOVE_MOUNT,
-    sys_exit_bpf => BPF,
     sys_exit_perf_event_open => PERF_EVENT_OPEN,
     sys_exit_io_uring_setup => IO_URING_SETUP,
     sys_exit_init_module => INIT_MODULE,

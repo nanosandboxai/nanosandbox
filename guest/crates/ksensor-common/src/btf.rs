@@ -265,15 +265,44 @@ impl<'a> Btf<'a> {
         self.param(&self.proto(&["bpf_lsm_", hook])?, param)
     }
 
-    /// Position of parameter `param` of kernel function `func`.
+    /// Context slot of parameter `param` of kernel function `func` (a
+    /// struct passed by value before it takes two slots).
     fn fn_arg(&self, func: &str, param: &str) -> Option<u32> {
-        self.param(&self.proto(&[func])?, param)
+        let proto = self.proto(&[func])?;
+        let idx = self.param(&proto, param)? as usize;
+        let mut slots = 0;
+        for i in 0..idx {
+            let ty = u32_at(self.s.types, proto.data + 8 * i + 4)?;
+            slots += self.size_of(ty)?.div_ceil(8).max(1);
+        }
+        let ty = u32_at(self.s.types, proto.data + 8 * idx + 4)?;
+        // A struct argument itself cannot be read as one u64.
+        (self.size_of(ty)? <= 8).then_some(slots)
     }
 
-    /// Position of the return value in an `fexit` context of `func` (its
-    /// argument count).
+    /// Size in bytes of type `id` (after typedefs and qualifiers).
+    fn size_of(&self, id: u32) -> Option<u32> {
+        let (_, t) = self.skip_mods(id)?;
+        match t.kind {
+            KIND_PTR => Some(8),
+            KIND_INT | KIND_ENUM | KIND_ENUM64 | KIND_STRUCT | KIND_UNION | KIND_FLOAT => {
+                Some(t.st)
+            }
+            _ => None,
+        }
+    }
+
+    /// Position of the return value in an `fexit` context of `func`: after
+    /// its arguments, each taking one 8-byte slot (a struct passed by value
+    /// of up to 16 bytes takes two).
     fn fn_ret(&self, func: &str) -> Option<u32> {
-        self.proto(&[func]).map(|p| p.vlen as u32)
+        let proto = self.proto(&[func])?;
+        let mut slots = 0;
+        for i in 0..proto.vlen {
+            let ty = u32_at(self.s.types, proto.data + 8 * i + 4)?;
+            slots += self.size_of(ty)?.div_ceil(8).max(1);
+        }
+        Some(slots)
     }
 }
 
@@ -469,6 +498,18 @@ pub(crate) mod tests {
         let dptr = b.ptr(dentry);
         b.func("bpf_lsm_path_unlink", &[("dir", dptr), ("dentry", dptr)]);
         b.func("do_unlinkat", &[("dfd", int), ("name", dptr)]);
+        // bpfptr_t-like struct passed by value: two slots.
+        let ptr_int = b.ptr(int);
+        let bpfptr = b.composite(
+            false,
+            "bpfptr",
+            16,
+            &[("p", ptr_int, 0, 0), ("k", int, 64, 0)],
+        );
+        b.func(
+            "__sys_bpf",
+            &[("cmd", int), ("uattr", bpfptr), ("size", int)],
+        );
         b.func(
             "bpf_lsm_inode_setxattr",
             &[("idmap", dptr), ("dentry", dptr), ("name", dptr)],
@@ -521,6 +562,17 @@ pub(crate) mod tests {
                 "fexit: ret after the args"
             );
             assert_eq!(btf.fn_ret("do_unlinka"), None);
+            assert_eq!(btf.fn_ret("__sys_bpf"), Some(4), "16-byte struct = 2 slots");
+            assert_eq!(
+                btf.fn_arg("__sys_bpf", "size"),
+                Some(3),
+                "slot, after the 2-slot struct"
+            );
+            assert_eq!(
+                btf.fn_arg("__sys_bpf", "uattr"),
+                None,
+                "a struct is not one u64"
+            );
             assert_eq!(
                 btf.fn_arg("path_unlink", "dir"),
                 None,

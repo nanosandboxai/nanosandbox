@@ -98,72 +98,32 @@ fn protected(dentry: u64) -> bool {
     }
 }
 
-/// Whether a `/proc` dentry is inside `/proc/<relay tgid>/` (the relay's
-/// directory must be the direct child of the proc root, so `/proc/irq/<N>`
-/// or `/proc/sys/...` never match).
+/// Whether a `/proc` dentry belongs to the relay: its proc inode's task
+/// (any thread, `/proc/<tid>/...` included) is in the relay's thread group.
+/// Entries not tied to a task (`/proc/sys`, `/proc/irq`, ...) have no pid.
 #[inline(always)]
 fn under_relay_proc(dentry: u64) -> bool {
     let r = relay_tgid();
     if r == 0 {
         return false;
     }
-    let Some(s) = SCRATCH.get_ptr_mut(0) else {
-        return false;
-    };
-    // SAFETY: per-CPU scratch.
-    let s = unsafe { &mut *s };
-    // Decimal digits of the relay tgid.
-    let mut n = 0usize;
-    let mut v = r;
-    let mut tmp = [0u8; 10];
-    while n < 10 {
-        tmp[n] = b'0' + (v % 10) as u8;
-        v /= 10;
-        n += 1;
-        if v == 0 {
-            break;
-        }
-    }
-    let mut i = 0;
-    while i < 10 {
-        if i < n {
-            s.digits[i] = tmp[n - 1 - i];
-        }
-        i += 1;
-    }
-    // Find the ancestor that is a direct child of the proc root:
-    // /proc/<pid>/task/<tid>/<file> is at most 4 levels below it.
-    let mut child = dentry;
-    let mut d: u64 = field(dentry, kern::DENTRY_PARENT);
-    if d == dentry {
+    let inode: u64 = field(dentry, kern::DENTRY_INODE);
+    if inode == 0 {
         return false;
     }
-    let mut depth = 0;
-    while depth < 5 {
-        let parent: u64 = field(d, kern::DENTRY_PARENT);
-        if parent == d {
-            // `d` is the proc root, `child` its direct child.
-            let len: u32 = field(child, kern::DENTRY_NAME_LEN);
-            if len as usize != n {
-                return false;
-            }
-            let name: u64 = field(child, kern::DENTRY_NAME);
-            let got: [u8; 10] = rd(name);
-            let mut same = true;
-            let mut k = 0;
-            while k < 10 {
-                if k < n && got[k] != s.digits[k] {
-                    same = false;
-                }
-                k += 1;
-            }
-            return same;
-        }
-        child = d;
-        d = parent;
-        depth += 1;
+    // container_of(inode, struct proc_inode, vfs_inode)
+    let pi = inode.wrapping_sub(off(kern::PROC_INODE_VFS));
+    let pid: u64 = field(pi, kern::PROC_INODE_PID);
+    if pid == 0 {
+        return false;
     }
-    false
+    // pid->tasks[PIDTYPE_PID].first is the task's pid_links[PIDTYPE_PID].
+    let first: u64 = field(pid, kern::PID_TASKS);
+    if first == 0 {
+        return false;
+    }
+    let task = first.wrapping_sub(off(kern::TASK_PID_LINKS));
+    crate::kern::task_tgid(task) == r
 }
 
 /// Refuse a write into a protected place and record it as `proc.tamper`:
@@ -427,7 +387,7 @@ pub fn fd_file(fd: i64) -> u64 {
 
 /// Global function: the directory a relative name is resolved against
 /// (`dfd`: `AT_FDCWD` = the cwd, else that descriptor's file), written to
-/// the scratch `base`. Returns its length, or `NONE`.
+/// the scratch `base`. Returns `len | cut << 16`, or `NONE`.
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn ks_dir_of_dfd(dfd: i64) -> u64 {
@@ -450,13 +410,14 @@ pub extern "C" fn ks_dir_of_dfd(dfd: i64) -> u64 {
         path_parts(f + off(kern::FILE_PATH))
     };
     let b = full_path(d, m, dst);
-    b.len as u64
+    b.len as u64 | (b.truncated as u64) << 16
 }
 
 /// Global function: join `dfd`'s directory and the kernel copy of a name
-/// (`struct filename *`) into the scratch `join` buffer, and when the
-/// result mentions a watched directory copy it to `dst`. Returns
-/// `len | truncated << 16`, or `NONE` when it does not.
+/// (`struct filename *`) in the scratch `join` buffer. When the result
+/// mentions a watched directory, or cannot be decided (the name or the
+/// directory path was cut, or the directory is unknown), copy it to `dst`.
+/// Returns `len | truncated << 16 | undecided << 17`, or `NONE`.
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -> u64 {
@@ -468,15 +429,17 @@ pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -
         return NONE;
     }
     let first: u8 = rd(name);
-    let base_len = if first == b'/' { 0 } else { ks_dir_of_dfd(dfd) };
+    let base = if first == b'/' { 0 } else { ks_dir_of_dfd(dfd) };
     let Some(s) = SCRATCH.get_ptr_mut(0) else {
         return NONE;
     };
     // SAFETY: per-CPU scratch.
     let s = unsafe { &mut *s };
+    let mut undecided = first != b'/' && (base == NONE || base >> 16 & 1 != 0);
     let mut pos = 0usize;
-    if base_len != NONE && base_len > 0 {
-        let bl = (base_len as usize) & (PATH_LEN - 1);
+    if first != b'/' && base != NONE {
+        let bl = (base & 0xffff) as usize;
+        let bl = if bl > PATH_LEN - 1 { PATH_LEN - 1 } else { bl };
         if bl > 0 {
             // SAFETY: `bl` ≤ PATH_LEN - 1 bytes from the scratch `base`.
             unsafe {
@@ -488,9 +451,10 @@ pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -
             }
         }
         s.join[bl & (NAME_BUF - 1)] = b'/';
+        // At most PATH_LEN, so the name read below stays inside `join`.
         pos = bl + 1;
     }
-    let pos = pos & (PATH_LEN - 1);
+    let pos = if pos > PATH_LEN { PATH_LEN } else { pos };
     // SAFETY: `pos + PATH_LEN` ≤ NAME_BUF; the helper NUL-terminates.
     let n = unsafe {
         bpf_probe_read_kernel_str(
@@ -502,8 +466,10 @@ pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -
     if n <= 0 {
         return NONE;
     }
+    let name_cut = n as usize >= PATH_LEN;
+    undecided |= name_cut;
     let total = pos + ((n as usize - 1) & (PATH_LEN - 1));
-    if !mentions_watched(&s.join, total) {
+    if !undecided && ks_mentions(s.join.as_ptr() as *const NameBuf, total as u64) == 0 {
         return NONE;
     }
     let len = if total > PATH_LEN { PATH_LEN } else { total };
@@ -513,8 +479,28 @@ pub extern "C" fn ks_name_record(dfd: i64, filename: u64, dst: *mut PathField) -
             bpf_probe_read_kernel(dst as *mut _, len as u32, s.join.as_ptr() as *const _);
         }
     }
-    let cut = total > PATH_LEN || n as usize >= PATH_LEN;
-    len as u64 | (cut as u64) << 16
+    let cut = total > PATH_LEN || name_cut || undecided;
+    len as u64 | (cut as u64) << 16 | (undecided as u64) << 17
+}
+
+/// The joined name buffer, as a struct so a global function knows its size.
+#[repr(C)]
+pub struct NameBuf {
+    pub b: [u8; NAME_BUF],
+}
+
+/// Global function (verified once, with an unknown length): whether the
+/// first `len` bytes of `buf` mention a watched directory
+/// (`ksensor_common::decide::mentions_watched`).
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn ks_mentions(buf: *const NameBuf, len: u64) -> u64 {
+    if buf.is_null() {
+        return 0;
+    }
+    // SAFETY: `buf` points at NAME_BUF bytes (its type, checked by the
+    // verifier at the call).
+    mentions_watched(unsafe { &(*buf).b }, len as usize) as u64
 }
 
 /// Start the pending record of a failed file call from one or two names,
@@ -815,4 +801,37 @@ pub unsafe fn fd_target(r: *mut FileChange, fd: i64) -> bool {
         }
         None => false,
     }
+}
+
+/// `MAY_WRITE` (`linux/fs.h`).
+const MAY_WRITE: u32 = 0x2;
+/// `O_TRUNC`.
+const O_TRUNC: u32 = 0o1000;
+
+/// `fexit/may_open`: an open with write access refused on the resolved
+/// target (DAC, read-only mount, ...), before `file_open` runs. The decision
+/// uses the target itself (its path, with the mount), so a name that
+/// reaches a watched directory through a symlink, `..`, or a long or
+/// relative name is still matched (ruling R7). Called once per open, not
+/// per path component; a success returns at once. (Creating a file, and
+/// mkdir/unlink/rmdir/rename/link/symlink, pass their LSM path hook before
+/// the parent directory's permission check, so those are recorded there.)
+#[fexit(function = "may_open")]
+pub fn may_open(ctx: FExitContext) -> i32 {
+    let ret = arg(&ctx, kern::MAY_OPEN_RET) as i32;
+    if ret == 0 {
+        return 0;
+    }
+    let acc = arg(&ctx, kern::MAY_OPEN_ACC) as u32;
+    let oflag = arg(&ctx, kern::MAY_OPEN_FLAG) as u32;
+    if acc & MAY_WRITE == 0 && oflag & O_TRUNC == 0 {
+        return 0;
+    }
+    failed_target(
+        &[op::OPEN, op::OPENAT, op::OPENAT2, op::CREAT],
+        ret as i64,
+        field(arg(&ctx, kern::MAY_OPEN_PATH), kern::PATH_DENTRY),
+        field(arg(&ctx, kern::MAY_OPEN_PATH), kern::PATH_MNT),
+    );
+    0
 }

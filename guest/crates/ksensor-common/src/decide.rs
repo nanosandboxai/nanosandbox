@@ -46,8 +46,10 @@ const PATTERNS: [[u64; 5]; WATCHED_DIRS.len()] = {
 /// (`/etc`, `/tmp`, ...) anywhere. Used for calls that fail before any LSM
 /// hook, where only the name the caller passed is known: a substring match
 /// over-records (`/x/etc/y`, `/var/run`) but never misses `//etc`,
-/// `/./etc` or `a/../../etc` (ruling R8). A name that reaches a watched
-/// directory only through a symlink is not matched.
+/// `/./etc` or `a/../../etc` (ruling R8). Only for failures that never
+/// reach a resolved object (a missing parent): refusals on an existing
+/// object are decided on the object itself (`may_open`, LSM path hooks), which
+/// also covers symlinks.
 ///
 /// Branch-free (masks behind `black_box`), so the verifier walks the scan
 /// once.
@@ -70,9 +72,12 @@ pub fn mentions_watched(buf: &[u8; NAME_BUF], len: usize) -> bool {
             let miss = bb(((w0 ^ p0) & m0) | ((w1 ^ p1) & m1));
             // Shift results go through `black_box` too: a bare sign shift
             // becomes a compare and a branch again.
-            let hit = 1 ^ bb((miss | miss.wrapping_neg()) >> 63);
+            // (x | -x) >> 63 is x != 0; the compiler would branch on it.
+            let hit = 1 ^ bb(bb(miss | miss.wrapping_neg()) >> 63);
             let fits = bb(bb((i + plen).wrapping_sub(len + 1)) >> 63); // i + plen <= len
-            found |= hit & fits;
+                                                                       // Opaque to the compiler: otherwise it stops the scan once
+                                                                       // `found` is set, a branch the verifier follows both ways.
+            found = bb(found | (hit & fits));
             p += 1;
         }
         i += 1;

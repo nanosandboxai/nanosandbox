@@ -63,6 +63,8 @@ pub struct Scratch {
     pub dentries: [u64; crate::path::DEPTH],
     /// Component count of the current full walk (see `path::ks_full_walk`).
     pub walk_n: u64,
+    /// Filesystem root a physical walk ended at (see `path::ks_phys_walk`).
+    pub walk_root: u64,
     /// Decimal digits of the relay's tgid.
     pub digits: [u8; 16],
     /// A directory path (`files::ks_dir_of_dfd`).

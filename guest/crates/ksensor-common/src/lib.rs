@@ -934,6 +934,7 @@ mod tests {
             prog::TRACING,
             prog::EXT,
             prog::LSM,
+            prog::STRUCT_OPS,
         ] {
             assert!(
                 !bpf_cmd_allowed(cmd::PROG_LOAD, t, false, false),

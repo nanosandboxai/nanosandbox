@@ -161,22 +161,31 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
 - **Watched directories** are keyed by (kernel device number, inode)
   (`ksensor_common::decide::watch_key`): inode numbers alone repeat across
   filesystems (every tmpfs/devtmpfs root is a small number).
-- **Never under-record (ruling R8).** The watched walk crosses mount points
-  (in hooks that have a mount) up to the task's root. When it cannot
-  decide (deeper than its bound, or an inode-only hook reaching the root of
-  another filesystem) the call is recorded anyway with `truncated`.
-- **Failures before any LSM hook (ruling R7).** A file call refused before a
-  hook runs (DAC on the target, a missing parent) is recorded by `fexit`
-  programs on the helpers that hold the caller's name as a kernel copy
-  (`struct filename`): `do_filp_open` (write intent), `do_unlinkat`,
-  `do_rmdir`, `do_mkdirat`, `do_mknodat`, `do_renameat2`, `do_linkat`,
-  `do_symlinkat`, and `filename_lookup` for chmod/chown/truncate/xattr; plus
-  `vfs_truncate`, `vfs_setxattr`, `vfs_removexattr` (refused after the
-  lookup) and the fd-based calls from their `fexit`. The name is joined to
-  its directory (cwd or `dfd`) and recorded when it mentions a watched
-  directory anywhere (`decide::mentions_watched`, a substring match that
-  over-records). A name that reaches a watched directory only through a
-  symlink is not matched.
+- **Never under-record (ruling R8).** The watched decision walks the
+  object's own filesystem (`d_parent` to its root, so a chroot, `pivot_root`
+  or bind mount of a directory under `/tmp` still counts) and, where the
+  hook has a mount, the mounts up to the root of the mount namespace (past
+  the task's own root). When it cannot decide (deeper than its bound, or an
+  inode-only hook on a filesystem other than the namespace root) the call is
+  recorded anyway with `truncated`.
+- **Failures before any LSM hook (ruling R7).** An open with write access
+  refused on its resolved target (`fexit/may_open`, called once per open)
+  is decided on that target, with its mount, so symlinks, `..` and long or
+  relative names do not matter. Creating a file and
+  mkdir/unlink/rmdir/rename/link/symlink pass their LSM path hook before the
+  parent directory's permission check, so those refusals are recorded there.
+  Failures that never reach an object (a missing parent)
+  are recorded by `fexit` programs on the helpers that hold the caller's
+  name as a kernel copy (`struct filename`): `do_filp_open` (write intent),
+  `do_unlinkat`, `do_rmdir`, `do_mkdirat`, `do_mknodat`, `do_renameat2`,
+  `do_linkat`, `do_symlinkat`, and `filename_lookup` for
+  chmod/chown/truncate/xattr; the name is joined to its directory (cwd or
+  `dfd`) and recorded when it mentions a watched directory
+  (`decide::mentions_watched`), or when the name or the directory path was
+  cut (undecided, R8). `vfs_truncate`, `vfs_setxattr`, `vfs_removexattr`
+  and the fd-based calls' `fexit` cover refusals after the lookup. One
+  record per call: the first program that finds the call starts its
+  record, the syscall's exit adds the result.
 - **Program list and attach points:** `ksensor_common::programs`.
 
 ### 4.3 Transport and loss accounting

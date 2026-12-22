@@ -117,6 +117,13 @@ specs! {
     FILES_FDT = F("files_struct", "fdt");
     FDT_MAX_FDS = F("fdtable", "max_fds");
     FDT_FD = F("fdtable", "fd");
+    TASK_NSPROXY = F("task_struct", "nsproxy");
+    NSPROXY_MNT_NS = F("nsproxy", "mnt_ns");
+    MNT_NS_ROOT = F("mnt_namespace", "root");
+    PROC_INODE_PID = F("proc_inode", "pid");
+    PROC_INODE_VFS = F("proc_inode", "vfs_inode");
+    PID_TASKS = F("pid", "tasks");
+    TASK_PID_LINKS = F("task_struct", "pid_links");
 
     A_BPF_CMD = A("bpf", "cmd");
     A_BPF_ATTR = A("bpf", "attr");
@@ -222,6 +229,11 @@ specs! {
     VFS_SETXATTR_RET = FR("vfs_setxattr");
     VFS_REMOVEXATTR_DENTRY = FA("vfs_removexattr", "dentry");
     VFS_REMOVEXATTR_RET = FR("vfs_removexattr");
+    MAY_OPEN_PATH = FA("may_open", "path");
+    MAY_OPEN_ACC = FA("may_open", "acc_mode");
+    MAY_OPEN_FLAG = FA("may_open", "flag");
+    MAY_OPEN_RET = FR("may_open");
+    SYS_BPF_RET = FR("__sys_bpf");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).

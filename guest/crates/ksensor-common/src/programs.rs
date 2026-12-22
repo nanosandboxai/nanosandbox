@@ -83,6 +83,9 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("vfs_truncate", Attach::FExit("vfs_truncate")),
     ("vfs_setxattr", Attach::FExit("vfs_setxattr")),
     ("vfs_removexattr", Attach::FExit("vfs_removexattr")),
+    ("may_open", Attach::FExit("may_open")),
+    // The result of `bpf()` (see `EXIT_ELSEWHERE`).
+    ("sys_bpf_exit", Attach::FExit("__sys_bpf")),
 ];
 
 /// Every syscall operation ([`op::is_syscall`]) has a `sys_exit_<op::name>` `fexit` program, attached to
@@ -96,6 +99,12 @@ pub fn sys_exit_program(o: u16) -> Option<&'static str> {
         .find(|(x, _)| *x == o)
         .map(|(_, n)| *n)
 }
+
+/// Syscalls whose result is taken by another program than a
+/// `sys_exit_<name>` on the wrapper: an `fexit` on `__arm64_sys_bpf` is
+/// attached but never runs on the 6.12 guest kernel (measured: run count 0
+/// over 119 calls), so `bpf()` is finished by `fexit/__sys_bpf`.
+pub const EXIT_ELSEWHERE: &[(u16, &str)] = &[(op::BPF, "sys_bpf_exit")];
 
 /// The kernel function name of a syscall (`SYSCALL_DEFINE<n>(name, ..)`)
 /// where it differs from the syscall's name.
@@ -144,7 +153,6 @@ sys_exit_names! {
     MOUNT => "sys_exit_mount",
     UMOUNT2 => "sys_exit_umount2",
     MOVE_MOUNT => "sys_exit_move_mount",
-    BPF => "sys_exit_bpf",
     PERF_EVENT_OPEN => "sys_exit_perf_event_open",
     IO_URING_SETUP => "sys_exit_io_uring_setup",
     INIT_MODULE => "sys_exit_init_module",
@@ -198,7 +206,7 @@ mod tests {
     fn every_syscall_op_has_a_sys_exit_program_named_after_it() {
         let syscalls: Vec<_> = op::NAMES
             .iter()
-            .filter(|(o, _)| op::is_syscall(*o))
+            .filter(|(o, _)| op::is_syscall(*o) && !EXIT_ELSEWHERE.iter().any(|(x, _)| x == o))
             .collect();
         assert_eq!(SYS_EXIT_NAMES.len(), syscalls.len());
         for (o, name) in syscalls {
@@ -207,6 +215,10 @@ mod tests {
         }
         for o in op::DENIAL_ONLY {
             assert_eq!(sys_exit_program(*o), None);
+        }
+        for (o, p) in EXIT_ELSEWHERE {
+            assert_eq!(sys_exit_program(*o), None);
+            assert!(HOOKS.iter().any(|(n, _)| n == p), "{p}");
         }
         assert_eq!(sys_exit_program(0), None);
     }
@@ -224,7 +236,8 @@ mod tests {
             assert!(HOOKS[i + 1..].iter().all(|(m, _)| m != n), "{n}");
             match a {
                 Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) | Attach::FExit(h) => {
-                    assert_eq!(n, h)
+                    let elsewhere = EXIT_ELSEWHERE.iter().any(|(_, p)| p == n);
+                    assert!(n == h || elsewhere, "{n} attaches to {h}")
                 }
             }
         }
