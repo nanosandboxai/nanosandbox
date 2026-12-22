@@ -380,6 +380,11 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   to 5 s: `stat` can show the old size, or a file that was deleted, so `set -C` in
   a shell can say "File exists". For a single mounted file (`file: true`),
   `fstat`, `SEEK_END` and `sendfile` can give the old size too.
+  A change by a path (`chmod`, `chown`, `truncate`, `utimes`, xattrs) of a file
+  that the host has replaced, while a program in the sandbox still has the old
+  one open, can reach the old file: the guest's kernel sends such calls with the
+  inode only, as it does for `fchmod`. A small patch to the guest kernel, so that
+  calls by a descriptor pass its handle, would let the server tell them apart.
   What the host moves out of the share is gone for the guest, unless a program has
   it open. A network drive shared from macOS may give the number of a deleted file to
   a new one, and the guest can then take the one for the other.
