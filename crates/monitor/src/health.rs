@@ -1,5 +1,6 @@
 //! Sensor health (design §6.8): heartbeat state per source, kept in memory;
-//! only transitions reach the log as `sensor.gap` events.
+//! only transitions reach the log as `sensor.gap` events, and increases of a
+//! source's lost count as `sensor.lost` events.
 //!
 //! Pause and sleep awareness: timers use the monotonic clock ([`Instant`]),
 //! which stops while the host sleeps on Linux and macOS, so a closed lid never
@@ -16,6 +17,8 @@ struct Watched {
     /// Since when the source has been silent past `gap_after`, if it is.
     gap_since: Option<Instant>,
     next_frame: Option<u64>,
+    /// The source's cumulative lost count already reported.
+    lost: u64,
 }
 
 /// Heartbeat tracker for the sources that send them.
@@ -39,6 +42,7 @@ impl Health {
                 last: now,
                 gap_since: None,
                 next_frame: None,
+                lost: 0,
             },
         );
     }
@@ -79,6 +83,40 @@ impl Health {
             );
         }
         w.last = now;
+    }
+
+    /// Change how long `source` may stay silent (e.g. a longer limit until
+    /// its first heartbeat). Keeps its frame sequence.
+    pub fn set_gap_after(&mut self, source: &str, gap_after: Duration) {
+        if let Some(w) = self.sources.get_mut(source) {
+            w.gap_after = gap_after;
+        }
+    }
+
+    /// Whether `source` is silent past its limit (a gap is open).
+    pub fn silent(&self, source: &str) -> bool {
+        self.sources
+            .get(source)
+            .is_some_and(|w| w.gap_since.is_some())
+    }
+
+    /// The cumulative count of records `source` could not deliver (a
+    /// heartbeat's `lost`): each increase is one `sensor.lost` event
+    /// (`reason: "kernel"`, `count`: the increase). A lower value adds
+    /// nothing.
+    pub fn lost(&mut self, source: &str, total: u64, out: &mut Vec<RawEvent>) {
+        let Some(w) = self.sources.get_mut(source) else {
+            return;
+        };
+        if total > w.lost {
+            out.push(
+                RawEvent::new(Source::Sensor, kind::SENSOR_LOST)
+                    .field("source", source)
+                    .field("reason", "kernel")
+                    .field("count", total - w.lost),
+            );
+            w.lost = total;
+        }
     }
 
     /// The VM was paused: stop every timer.
@@ -177,6 +215,51 @@ mod tests {
         h.tick(t0 + Duration::from_secs(68), &mut out);
         drain(&mut out, &mut log);
         assert_eq!(states(&log), ["heartbeat:open"]);
+    }
+
+    #[test]
+    fn lost_from_heartbeat_becomes_sensor_lost() {
+        let t0 = Instant::now();
+        let (mut h, mut out) = (Health::default(), Vec::new());
+        h.lost("proc", 5, &mut out);
+        assert!(out.is_empty(), "an unwatched source reports nothing");
+        h.watch("proc", SIX, t0);
+        h.lost("proc", 0, &mut out);
+        assert!(out.is_empty());
+        h.lost("proc", 3, &mut out);
+        h.lost("proc", 3, &mut out);
+        h.lost("proc", 10, &mut out);
+        // The count is cumulative: a lower value adds nothing.
+        h.lost("proc", 4, &mut out);
+        h.lost("proc", 11, &mut out);
+        let evs: Vec<_> = out.into_iter().map(|e| e.into_parts()).collect();
+        assert!(evs.iter().all(|e| e.1 == kind::SENSOR_LOST));
+        let counts: Vec<_> = evs.iter().map(|e| e.4["count"].clone()).collect();
+        assert_eq!(counts, [3, 7, 1]);
+        assert_eq!(evs[0].4["source"], "proc");
+        assert_eq!(evs[0].4["reason"], "kernel");
+    }
+
+    #[test]
+    fn the_gap_limit_can_change_and_silence_is_visible() {
+        let t0 = Instant::now();
+        let (mut h, mut out, mut log) = (Health::default(), Vec::new(), Vec::new());
+        assert!(!h.silent("proc"));
+        h.watch("proc", Duration::from_secs(30), t0);
+        h.beat("proc", Some(1), t0, &mut out);
+        h.tick(t0 + Duration::from_secs(10), &mut out);
+        assert!(
+            out.is_empty() && !h.silent("proc"),
+            "within the start limit"
+        );
+        h.set_gap_after("proc", SIX);
+        h.beat("proc", Some(2), t0 + Duration::from_secs(10), &mut out);
+        h.tick(t0 + Duration::from_secs(17), &mut out);
+        assert!(h.silent("proc"));
+        drain(&mut out, &mut log);
+        assert_eq!(states(&log), ["heartbeat:open"], "the sequence kept going");
+        h.beat("proc", Some(3), t0 + Duration::from_secs(18), &mut out);
+        assert!(!h.silent("proc"));
     }
 
     #[test]

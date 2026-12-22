@@ -1,7 +1,7 @@
 //! Kernel-sensor records from the guest relay into `proc.*` / `fs.local.*`
-//! events (eBPF kernel-sensor design §4.2–4.3). Replaces `audit` (the audit
-//! sensor's text parser) with the same events and fields, plus `denied` on
-//! `proc.tamper`.
+//! events (eBPF kernel-sensor design §4.2–4.3). It replaced the removed
+//! audit sensor's text parser and keeps its events and fields, plus `denied`
+//! on `proc.tamper`.
 //!
 //! Each record is one fixed-layout binary struct of `ksensor-common`
 //! (layouts documented there), forwarded unchanged by the relay. Everything
@@ -9,6 +9,13 @@
 //! reads every field with explicit little-endian reads at fixed offsets,
 //! accepts only the exact record size, validates every length, flag and
 //! operation, and never panics (fuzz target `ksensor_records`).
+//!
+//! Signals that the sensor is degraded become `sensor.lost` (`source:
+//! proc`): processes the exe map had no room for (`reason: "exe map
+//! full"`, at [`KsensorParser::flush`]) and the kernel's watched-mount table
+//! overflow record (`reason: "watched-mount table full"`, before its
+//! `proc.tamper` event). The relay's heartbeat `lost` count is turned into
+//! `sensor.lost` by the collector ([`crate::Health::lost`]).
 //!
 //! Every event is guest-asserted (`origin: guest`). There is no
 //! `integrity: degraded` marking: guest root can no longer blind the sensor
@@ -23,6 +30,9 @@ use ksensor_common::{self as abi, flags, kind, op};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::mem::offset_of;
+
+/// The record ABI this parser reads (the relay's hello v2 must carry it).
+pub const ABI_VERSION: u16 = abi::ABI_VERSION;
 
 /// Processes whose executable is remembered at most (for events of later
 /// records of the same process; entries leave on `Exit`).
@@ -317,6 +327,7 @@ impl KsensorParser {
         let mut extra: Vec<(&'static str, Value)> = Vec::new();
         let mut exec_exe = None;
         let mut target = None;
+        let mut overflow = false;
         match k {
             kind::EXEC => {
                 use abi::Exec as T;
@@ -398,7 +409,11 @@ impl KsensorParser {
             kind::TAMPER => {
                 use abi::Tamper as T;
                 let t = r.u32(offset_of!(T, target_pid))?;
-                r.u64(offset_of!(T, arg))?;
+                let arg = r.u64(offset_of!(T, arg))?;
+                // The kernel's one-time note that the watched-mount table is
+                // full (design §4.2): from then on undecided writes are
+                // recorded, so the sensor is degraded.
+                overflow = o == op::MOUNT && arg == u64::MAX && h.result == 0 && t == 0;
                 if matches!(o, op::KILL | op::TGKILL | op::TKILL) {
                     // Only signals to init or the relay are tampering.
                     let hits = t == 1 || Some(t) == self.relay_tgid;
@@ -437,6 +452,15 @@ impl KsensorParser {
             _ => {}
         }
 
+        // Reported even when the relay's own start-up tagging overflowed.
+        if overflow {
+            out.push(
+                RawEvent::new(Source::Sensor, ev::SENSOR_LOST)
+                    .field("source", "proc")
+                    .field("reason", "watched-mount table full")
+                    .field("count", 1u64),
+            );
+        }
         if relay {
             return Some(());
         }
@@ -869,6 +893,29 @@ mod tests {
     }
 
     #[test]
+    fn tag_table_overflow_is_reported_as_sensor_lost() {
+        let mut p = parser();
+        let mut over = tamper(11, op::MOUNT, 0, 0, false);
+        over.arg = u64::MAX;
+        let mut mount = tamper(11, op::MOUNT, 0, 0, false);
+        mount.arg = 4096;
+        let mut recs = one(&over);
+        recs.extend(one(&mount));
+        let ev = run(&mut p, &recs);
+        let kinds: Vec<_> = ev.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["sensor.lost", "proc.tamper", "proc.tamper"]);
+        assert_eq!(ev[0]["source"], "proc");
+        assert_eq!(ev[0]["reason"], "watched-mount table full");
+        assert_eq!(ev[0]["count"], 1);
+        // Also when the relay's own start-up tagging overflowed.
+        let mut relay_over = tamper(RELAY, op::MOUNT, 0, 0, false);
+        relay_over.arg = u64::MAX;
+        let ev = run(&mut p, &one(&relay_over));
+        let kinds: Vec<_> = ev.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["sensor.lost"]);
+    }
+
+    #[test]
     fn tamper_denied_flag() {
         let mut p = parser();
         let mut memfd = abi::Memfd::zeroed();
@@ -1038,12 +1085,77 @@ mod tests {
         assert!(out.is_empty(), "nothing left to report");
     }
 
+    /// The syscalls the replaced sensor recorded (its rule set v1, both
+    /// architectures): each must still have an operation and an event.
+    const V1_SYSCALLS: &[&str] = &[
+        "execve",
+        "execveat",
+        "connect",
+        "bind",
+        "accept",
+        "accept4",
+        "sendto",
+        "setuid",
+        "setgid",
+        "setreuid",
+        "setregid",
+        "setresuid",
+        "setresgid",
+        "setfsuid",
+        "setfsgid",
+        "capset",
+        "unshare",
+        "setns",
+        "ptrace",
+        "process_vm_writev",
+        "kill",
+        "tgkill",
+        "tkill",
+        "mount",
+        "umount2",
+        "pivot_root",
+        "chroot",
+        "bpf",
+        "perf_event_open",
+        "memfd_create",
+        "io_uring_setup",
+        "reboot",
+        "init_module",
+        "finit_module",
+        "delete_module",
+        "open",
+        "openat",
+        "openat2",
+        "creat",
+        "unlink",
+        "unlinkat",
+        "rename",
+        "renameat",
+        "renameat2",
+        "truncate",
+        "ftruncate",
+        "mkdir",
+        "mkdirat",
+        "rmdir",
+        "link",
+        "linkat",
+        "symlink",
+        "symlinkat",
+        "chmod",
+        "fchmod",
+        "fchmodat",
+        "chown",
+        "fchown",
+        "lchown",
+        "fchownat",
+        "setxattr",
+        "lsetxattr",
+        "fsetxattr",
+    ];
+
     #[test]
-    fn every_audit_v1_syscall_has_an_op_and_an_event_kind() {
-        // Parity: the syscall tables of audit rule set v1 (shared by the
-        // audit relay and its parser) all map to a record operation.
-        use nanosb_protocol::activity_relay::syscalls;
-        for (name, _) in syscalls::X86_64.iter().chain(syscalls::AARCH64) {
+    fn every_v1_syscall_has_an_op_and_an_event_kind() {
+        for name in V1_SYSCALLS {
             let o = op::by_name(name).unwrap_or_else(|| panic!("no op for {name}"));
             let k = [
                 kind::EXEC,
