@@ -334,7 +334,7 @@ impl Workspace {
         Self::exec(client, &args, "guest bundle")?;
         let private = self.dir.with_file_name("ws-host");
         let git = || self.repo.git();
-        let done = super::super::workspace_fetch::fetch_bundle(
+        let mut done = super::super::workspace_fetch::fetch_bundle(
             &git,
             &self.dir,
             OUT,
@@ -343,6 +343,9 @@ impl Workspace {
         )
         .map_err(ws_error)?;
         let _ = std::fs::remove_file(self.dir.join(OUT));
+        if !done.pointers.is_empty() {
+            done.pointers = self.bring_lfs(client, &git, &done.dest, &done.pointers, &private);
+        }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.0 = Some(head);
         *self.lfs.lock().unwrap_or_else(|p| p.into_inner()) = done.note();
@@ -352,6 +355,64 @@ impl Workspace {
     /// What the user has to know of the last fetch.
     pub fn note(&self) -> Option<String> {
         self.lfs.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Bring the contents in Git LFS of the files at `paths` of `dest` from the
+    /// guest to the project's store. Returns those that did not come.
+    fn bring_lfs(
+        &self,
+        client: &ExecClient,
+        git: &dyn Fn() -> std::process::Command,
+        dest: &str,
+        paths: &[String],
+        private: &Path,
+    ) -> Vec<String> {
+        use super::super::workspace_fetch::{lfs_files, take_lfs};
+        let files = lfs_files(git, dest, paths);
+        let out = format!("{WS_GUEST_DIR}/lfs");
+        let lfs = format!("{}/.git/lfs/objects", self.target);
+        // Each by its name, from the guest's store to the shared folder.
+        let mut args = vec![
+            "-c",
+            "out=$1; shift; mkdir -p \"$out\" && cd \"$1\" 2>/dev/null || exit 0; shift; \
+             for p; do [ -f \"$p\" ] && cp \"$p\" \"$out/${p##*/}\"; done; exit 0",
+            "sh",
+            &out,
+            &lfs,
+        ];
+        let places: Vec<String> = files
+            .iter()
+            .map(|(_, oid, _)| format!("{}/{}/{oid}", &oid[..2], &oid[2..4]))
+            .collect();
+        args.extend(places.iter().map(String::as_str));
+        let shared = self.dir.join("lfs");
+        let missing = match Self::exec_cmd(client, "sh", &args, "guest LFS contents") {
+            Ok(_) => take_lfs(git, &shared, private, &files),
+            Err(_) => files.iter().map(|f| f.0.clone()).collect(),
+        };
+        let _ = std::fs::remove_dir_all(&shared);
+        // A pointer that names nothing readable stays as it is too.
+        let read: std::collections::HashSet<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        let mut left: Vec<String> = paths
+            .iter()
+            .filter(|p| !read.contains(p.as_str()))
+            .cloned()
+            .collect();
+        left.extend(missing);
+        left
+    }
+
+    /// Commit in the guest what is not committed yet, on the sandbox's branch:
+    /// the sandbox may be removed next, and its disk with it.
+    pub fn commit_guest(&self, client: &ExecClient) -> Result<()> {
+        let script = "cd \"$1\" || exit 1; b=$2; g() { git -c safe.directory=* \"$@\"; }; \
+                      [ \"$(g symbolic-ref -q --short HEAD)\" = \"$b\" ] || exit 0; \
+                      g add -A && { g diff --cached --quiet || g -c user.name=nanosandbox \
+                      -c user.email=nanosandbox@localhost commit -q --no-verify \
+                      -m 'nanosb: auto-save on sandbox stop'; }; r=$?; \
+                      chown -R \"$(stat -c %u:%g .)\" .git 2>/dev/null; exit $r";
+        let args = ["-c", script, "sh", &self.target, &self.branch];
+        Self::exec_cmd(client, "sh", &args, "guest commit").map(|_| ())
     }
 
     /// One `auto_sync` round: move whatever changed since the last round.

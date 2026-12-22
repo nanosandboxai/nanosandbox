@@ -140,11 +140,98 @@ impl Fetched {
             _ => String::new(),
         };
         Some(format!(
-            "{}{more}: only the pointer (Git LFS) came to {}, not the content, which is in the sandbox alone. Push it from there (`git lfs push`) before you remove the sandbox.",
+            "{}{more}: only the pointer (Git LFS) came to {}, without the content, which the sandbox does not have either.",
             all[..all.len().min(3)].join(", "),
             self.dest
         ))
     }
+}
+
+/// A file in Git LFS: its path, and the content's SHA-256 and size.
+pub(super) type LfsFile = (String, String, u64);
+
+/// What the pointers at `paths` of `dest` say.
+pub(super) fn lfs_files(git: &dyn Fn() -> Command, dest: &str, paths: &[String]) -> Vec<LfsFile> {
+    let mut out = Vec::new();
+    for path in paths {
+        let mut c = git();
+        c.args(["show", &format!("{dest}:{path}")]);
+        let Ok(text) = run(c, "") else { continue };
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(name))
+                .map(str::to_string)
+        };
+        let oid = field("oid sha256:").filter(|o| {
+            o.len() == 64
+                && o.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        });
+        if let (Some(oid), Some(Ok(size))) = (oid, field("size ").map(|s| s.parse())) {
+            out.push((path.clone(), oid, size));
+        }
+    }
+    out
+}
+
+/// Put the contents of `files` that the guest left in `from` (named by their
+/// SHA-256) into the LFS store of the repository `git` runs in, each checked.
+/// Returns the paths of those that are not there now.
+pub(super) fn take_lfs(
+    git: &dyn Fn() -> Command,
+    from: &Path,
+    private: &Path,
+    files: &[LfsFile],
+) -> Vec<String> {
+    use sha2::{Digest, Sha256};
+    let ask = |args: &[&str]| {
+        let mut c = git();
+        c.args(args);
+        run(c, "").ok().filter(|s| !s.is_empty())
+    };
+    let Some(common) = ask(&["rev-parse", "--path-format=absolute", "--git-common-dir"]) else {
+        return files.iter().map(|f| f.0.clone()).collect();
+    };
+    let common = Path::new(&common).to_path_buf();
+    let store = match ask(&["config", "--type=path", "--get", "lfs.storage"]) {
+        Some(set) => common.join(set),
+        None => common.join("lfs"),
+    };
+    let dir = Dir::open(from).ok();
+    let mut missing = Vec::new();
+    for (path, oid, size) in files {
+        let to = store
+            .join("objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(oid);
+        if std::fs::metadata(&to).is_ok_and(|m| m.len() == *size) {
+            continue;
+        }
+        let tmp = private.join(format!("lfs-{oid}"));
+        let _ = std::fs::remove_file(&tmp);
+        let copied = dir
+            .as_ref()
+            .is_some_and(|d| d.copy_out(oid, &tmp, *size).is_ok());
+        let good = copied
+            && std::fs::read(&tmp).is_ok_and(|b| {
+                let sum: String = Sha256::digest(&b)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                b.len() as u64 == *size && sum == *oid
+            });
+        let placed = good
+            && to
+                .parent()
+                .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+            && std::fs::rename(&tmp, &to).is_ok();
+        let _ = std::fs::remove_file(&tmp);
+        if !placed {
+            missing.push(path.clone());
+        }
+    }
+    missing
 }
 
 /// See [`Fetched::pointers`].
@@ -225,7 +312,10 @@ mod tests {
     #[test]
     fn files_in_git_lfs_are_named() {
         let (_t, src, guest, shared) = case();
-        let text = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n";
+        let oid = "a".repeat(64);
+        let text =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 1\n");
+        let text = text.as_str();
         std::fs::write(src.join("theirs.bin"), text).unwrap();
         git_in(&src, &["add", "."]);
         git_in(&src, &["commit", "-qm", "theirs"]);
@@ -244,6 +334,8 @@ mod tests {
         assert_eq!(done.pointers, ["a b/new.bin"]);
         let note = done.note().unwrap();
         assert!(note.starts_with("a b/new.bin: only the pointer"), "{note}");
+        let files = lfs_files(&git, &done.dest, &done.pointers);
+        assert_eq!(files, [("a b/new.bin".to_string(), oid, 1)]);
     }
 
     #[test]
@@ -307,6 +399,57 @@ mod tests {
         assert_eq!(std::fs::read(src.join(".git/shallow")).unwrap(), shallow);
         assert_eq!(git_in(&src, &["rev-list", "--count", "refs/nanosb/x"]), "2");
         git_in(&src, &["fsck", "--strict"]);
+    }
+
+    /// What the guest left of contents in Git LFS goes to the project's store,
+    /// checked; what is missing or wrong is named.
+    #[test]
+    fn contents_in_git_lfs_come_along() {
+        use sha2::{Digest, Sha256};
+        let (tmp, src, _, _) = case();
+        let from = tmp.path().join("lfs");
+        std::fs::create_dir(&from).unwrap();
+        let sum = |b: &[u8]| -> String {
+            Sha256::digest(b)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let file = |path: &str, content: &[u8], there: Option<&[u8]>| {
+            let oid = sum(content);
+            if let Some(there) = there {
+                std::fs::write(from.join(&oid), there).unwrap();
+            }
+            (path.to_string(), oid, content.len() as u64)
+        };
+        let files = [
+            file("good.bin", b"good", Some(b"good")),
+            file("gone.bin", b"gone", None),
+            file("wrong.bin", b"right", Some(b"wrong")),
+        ];
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = tmp.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        let missing = take_lfs(&git, &from, &private, &files);
+        assert_eq!(missing, ["gone.bin", "wrong.bin"]);
+        let oid = &files[0].1;
+        let at = src
+            .join(".git/lfs/objects")
+            .join(&oid[..2])
+            .join(&oid[2..4])
+            .join(oid);
+        assert_eq!(std::fs::read(at).unwrap(), b"good");
+        // Where the user's settings say.
+        git_in(&src, &["config", "lfs.storage", "elsewhere"]);
+        assert_eq!(
+            take_lfs(&git, &from, &private, &files[..1]),
+            Vec::<String>::new()
+        );
+        assert!(src.join(".git/elsewhere/objects").exists());
     }
 
     /// Only a bundle that is one, and whole.

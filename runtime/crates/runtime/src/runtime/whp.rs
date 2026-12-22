@@ -1016,7 +1016,7 @@ impl WhpRuntime {
                     vm.clone(),
                     sb.exit_code.clone(),
                     sb.config.vsock_socket.clone(),
-                    sb.workspace.clone().filter(|w| w.auto_sync),
+                    sb.workspace.clone(),
                 ),
                 None => return Ok(()),
             }
@@ -1047,9 +1047,15 @@ impl WhpRuntime {
             // Each limited in all: the guest decides how long it takes to
             // answer, and a stop must not wait for ever.
             if let Some(ws) = ws {
-                // auto_sync: the guest's last commits reach the project.
-                let synced = crate::exec::ExecClient::new(&sock)
-                    .within(WORKSPACE_SYNC, move |client| Ok(ws.sync_changes(client)));
+                // What is not committed yet, and the last commits, reach the
+                // project: the sandbox may be removed next.
+                let synced =
+                    crate::exec::ExecClient::new(&sock).within(WORKSPACE_SYNC, move |client| {
+                        Ok(ws.commit_guest(client).and_then(|()| match ws.auto_sync {
+                            true => ws.sync_changes(client),
+                            false => ws.pull_guest(client).map(|_| ()),
+                        }))
+                    });
                 let failed = match synced {
                     Ok(Ok(())) => None,
                     Ok(Err(e)) => Some(e.to_string()),
