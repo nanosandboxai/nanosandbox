@@ -307,6 +307,13 @@ pub fn hold(dir: &Path) -> Result<Hold, SnapshotError> {
 }
 
 /// Whether a snapshot of the sandbox in `dir` is being taken.
+///
+/// It asks by taking a shared lock for a moment. A process forked in that
+/// moment holds a copy of it (flock locks belong to the open file, which a
+/// fork shares) until it runs its program, whose start closes the descriptor
+/// (opened close-on-exec, as every file std opens): microseconds, or as long
+/// as a test's bare fork lives. [`hold`] waits [`HOLD_WAIT`] for such a
+/// lock, so a Pause, Resume or snapshot at most waits that moment.
 pub fn being_taken(dir: &Path) -> bool {
     // One that can't be locked could not be taken either.
     nanosb_platform::sys::is_locked(&dir.join(HOLD_FILE)).unwrap_or(false)

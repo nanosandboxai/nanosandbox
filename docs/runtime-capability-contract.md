@@ -422,7 +422,9 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   unsaved. One such save per run; a Stop or Restart during it ends it and keeps
   the guest held for its own save, a Kill releases it. A guest that runs on for
   more than 20 s after its release had said too early that its workload ended:
-  the run is recorded as unsaved. Processes outside the workload's group (an
+  the run is recorded as unsaved. From the guest's word until its VM is gone,
+  the supervisor keeps `.saving` fresh, so a Stop's or Restart's own save holds
+  the guest as long as it moves on. Processes outside the workload's group (an
   interactive shell's jobs, `setsid` daemons, containers under dockerd) can
   still write during the save; it takes what is there when it reads. macOS, Linux, the shared mode, the cloud node agent and the shim
   are unchanged, and so is the `SandboxSpec`.

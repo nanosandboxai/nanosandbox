@@ -496,7 +496,7 @@ pub(super) fn lfs_files(
     dest: &str,
     paths: &[String],
 ) -> Result<Vec<LfsFile>, String> {
-    let paths: Vec<Vec<u8>> = paths.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let paths: Vec<&[u8]> = paths.iter().map(|p| p.as_bytes()).collect();
     lfs_files_of(git, dest, &paths)
 }
 
@@ -506,9 +506,9 @@ pub(super) fn lfs_files(
 fn lfs_files_of(
     git: &dyn Fn() -> Command,
     dest: &str,
-    paths: &[Vec<u8>],
+    paths: &[&[u8]],
 ) -> Result<Vec<LfsFile>, String> {
-    let mut small: Vec<(&Vec<u8>, String)> = Vec::new();
+    let mut small: Vec<(&[u8], String)> = Vec::new();
     for chunk in paths.chunks(2000) {
         let mut input = Vec::new();
         for p in chunk {
@@ -715,27 +715,21 @@ fn copy_checked(
 
 /// The files in Git LFS the sandbox's branch changed (see
 /// [`Fetched::pointers`]); `Err` when that could not be found out. Only where
-/// a `.gitattributes` of the branch gives files to Git LFS.
+/// Git LFS is in use: a `.gitattributes` of the branch gives files to it, or
+/// a file of it is a pointer (attributes from elsewhere, or after an untrack).
 fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, String> {
-    let attributes = run_bytes(
-        g(&[
-            "grep",
-            "-l",
-            "-z",
-            "-F",
-            "filter=lfs",
-            dest,
-            "--",
-            ":(glob)**/.gitattributes",
-        ]),
-        "its .gitattributes",
-        Vec::new(),
-    );
-    match attributes {
-        // `git grep` says 1 when nothing is found.
-        Ok(found) if found.is_empty() => return Ok(Vec::new()),
-        Err(e) if e.ends_with(": ") || e.ends_with(':') => return Ok(Vec::new()),
-        _ => {}
+    let attributes = finds(g(&[
+        "grep",
+        "-q",
+        "-F",
+        "filter=lfs",
+        dest,
+        "--",
+        ":(glob)**/.gitattributes",
+    ]))?;
+    let version = "version https://git-lfs.github.com/spec/v1";
+    if !attributes && !finds(g(&["grep", "-q", "-F", version, dest, "--"]))? {
+        return Ok(Vec::new());
     }
     let range = format!("HEAD...{dest}");
     let changed = run_bytes_up_to(
@@ -744,14 +738,37 @@ fn pointers(g: &dyn Fn(&[&str]) -> Command, dest: &str) -> Result<Vec<LfsFile>, 
         Vec::new(),
         CHANGED_MAX,
     )?;
-    let paths: Vec<Vec<u8>> = changed
+    let paths: Vec<&[u8]> = changed
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
         .collect();
+    if paths.len() > PATHS_MAX {
+        return Err(format!("it changed more than {PATHS_MAX} files"));
+    }
     let git = || g(&[]);
     lfs_files_of(&git, dest, &paths)
 }
+
+/// Whether `git grep -q` found something: its exit status 0, and 1 for
+/// nothing; anything else is an error.
+fn finds(c: Command) -> Result<bool, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let stop = STOP.with(|s| s.borrow().clone());
+    let flag = stop.as_deref().unwrap_or(&never);
+    let out =
+        limited::run_in(c, Vec::new(), LIMITS, None, flag).map_err(|e| format!("git grep: {e}"))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!(
+            "git grep: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}
+
+/// The most changed files looked at for pointers.
+const PATHS_MAX: usize = 200_000;
 
 /// The most of the list of a branch's changed files read at once.
 const CHANGED_MAX: u64 = 64 << 20;
@@ -1144,6 +1161,27 @@ mod tests {
         let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
         assert_eq!(done.lfs_unread, None);
         assert_eq!(done.lfs, [("sub/real.bin".to_string(), oid, 9)]);
+    }
+
+    /// A pointer with no `.gitattributes` that names Git LFS (attributes from
+    /// elsewhere, or a file left after `git lfs untrack`) still counts.
+    #[test]
+    fn a_pointer_without_attributes_is_found() {
+        let (_tmp, src, guest, shared) = case();
+        let oid = "d".repeat(64);
+        let pointer =
+            format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 4\n");
+        std::fs::write(guest.join("left.bin"), pointer).unwrap();
+        git_in(&guest, &["add", "."]);
+        bundle(&guest, &shared, "left");
+        let git = || {
+            let mut c = Command::new("git");
+            c.arg("-C").arg(&src);
+            c
+        };
+        let private = shared.with_file_name("private");
+        let done = fetch_bundle(&git, &shared, "out.bundle", &private, "nanosb/x").unwrap();
+        assert_eq!(done.lfs, [("left.bin".to_string(), oid, 4)]);
     }
 
     /// Without Git LFS in the branch's `.gitattributes`, many changed files

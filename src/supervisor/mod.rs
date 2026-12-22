@@ -722,6 +722,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // The save after a held workload ran ([`runtime::runtime::VmDriver::workload_ended`]).
     // One per run: when the guest was released after it.
     let mut workload_saved: Option<Option<Instant>> = None;
+    // Keeps a held guest waiting while any save of it runs (the held one, a
+    // Stop's or a Restart's own), from its word until its VM is gone.
+    let mut keep_alive: Option<KeepAlive> = None;
     let mut last_hold_look = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
@@ -741,6 +744,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             let ended_run = started_at.clone();
             // A new run: its workload's end is waited for anew.
             workload_saved = None;
+            keep_alive = None;
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
@@ -895,6 +899,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     "Workload of '{}' ended ({code}); saving its work",
                     args.sandbox_name
                 );
+                keep_alive = sandbox
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|sb| sb.saver())
+                    .map(KeepAlive::start);
                 let released = save_held_work(
                     &sandbox,
                     &sandbox_dir,
@@ -906,6 +916,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     &|| force_stop.load(Ordering::SeqCst),
                 );
                 workload_saved = Some(released.then(Instant::now));
+                if released {
+                    keep_alive = None;
+                }
             }
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
@@ -992,6 +1005,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
+    // The stop's own save is over, and the VM gone.
+    drop(keep_alive);
     // Whether its work is all in the project: a remove asks first otherwise.
     // Released after the save, the guest ends the VM at once; one that runs on
     // for long was told the workload ended before it had.
@@ -1384,6 +1399,47 @@ fn releases(cancelled: bool, killed: bool) -> bool {
     !cancelled || killed
 }
 
+/// Tells a held guest every 2 s that a save of it goes on, until dropped.
+struct KeepAlive {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl KeepAlive {
+    fn start(saver: runtime::runtime::WorkSaver) -> Self {
+        Self::every(Duration::from_secs(2), move || {
+            saver.signal(runtime::runtime::HoldSignal::Saving)
+        })
+    }
+
+    fn every(each: Duration, say: impl Fn() + Send + 'static) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                say();
+                let until = Instant::now() + each;
+                while Instant::now() < until && !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for KeepAlive {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
 /// How often the supervisor looks whether a held workload ended.
 const HOLD_LOOK: Duration = Duration::from_secs(1);
 
@@ -1411,22 +1467,7 @@ fn save_held_work(
         told.notices.push(saving.clone());
         write_state(sandbox_dir, &told);
     }
-    let done = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            while !done.load(Ordering::SeqCst) {
-                saver.signal(HoldSignal::Saving);
-                for _ in 0..20 {
-                    if done.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        });
-        saver.save(false, cancel);
-        done.store(true, Ordering::SeqCst);
-    });
+    saver.save(false, cancel);
     {
         let _live = live_notices();
         let mut told = read_current_state(sandbox_dir);
@@ -3901,5 +3942,23 @@ exit 0
         assert!(releases(false, false));
         assert!(!releases(true, false));
         assert!(releases(true, true));
+    }
+
+    /// The keep-alive says its word until it is dropped, also through a long
+    /// save after the first one ended (a Stop's own), and then no more.
+    #[test]
+    fn a_keep_alive_lasts_until_dropped() {
+        let said = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = said.clone();
+        let keep = KeepAlive::every(Duration::from_millis(20), move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let during = said.load(Ordering::SeqCst);
+        assert!(during >= 5, "{during}");
+        drop(keep);
+        let after = said.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(said.load(Ordering::SeqCst), after);
     }
 }
