@@ -32,6 +32,10 @@ export class NsbDialog extends OverlayElement {
       .panel {
         width: var(--dialog-width, 400px);
         max-width: calc(100% - 32px);
+        /* A tall body scrolls; the heading and the actions stay in view. */
+        max-height: calc(100dvh - 32px);
+        display: flex;
+        flex-direction: column;
         border-radius: var(--_r-xl);
         opacity: 0;
         transform: scale(var(--_pop-scale));
@@ -74,8 +78,14 @@ export class NsbDialog extends OverlayElement {
         color: var(--_text-subtle);
         font-size: 12.5px;
       }
+      header,
+      footer {
+        flex: none;
+      }
       .body {
         padding: 14px 18px 0;
+        min-height: 0;
+        overflow: auto;
       }
       .body.indent {
         padding-left: 62px;

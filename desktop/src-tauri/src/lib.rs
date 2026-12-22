@@ -15,15 +15,20 @@ pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
+pub mod file_view;
 pub mod files_watch;
 pub mod folder_changes;
+pub mod folder_first;
+pub mod folder_git;
 pub mod force_stop;
 pub mod fsio;
+pub mod guest_files;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
 pub mod keys;
 pub mod launch;
+pub mod line_diff;
 pub mod looks;
 pub mod mcp_broker;
 pub mod mcp_catalog;
@@ -34,15 +39,19 @@ pub mod preflight;
 pub mod project_setup;
 pub mod pty_bridge;
 pub mod pull_request;
+pub mod pushed;
 pub mod recent;
 pub mod reconcile;
 pub mod remove;
+pub mod repos;
 pub mod restart;
 pub mod resume;
+pub mod review;
 pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod sandbox_mcp;
 pub mod sandbox_skills;
+pub mod save_out;
 pub mod self_check;
 pub mod sessions;
 pub mod sessions_watch;
@@ -224,14 +233,19 @@ pub fn run() {
             commands::workspace::pane_changed_files,
             commands::workspace::pane_look_now,
             commands::workspace::pane_diff,
-            commands::workspace::pane_file_diff,
-            commands::branch::pane_branch,
+            commands::branch::pane_repos,
             commands::branch::pane_branch_changes,
             commands::branch::pane_earlier_files,
-            commands::branch::pane_branch_file_diff,
             commands::branch::pane_branch_open,
+            commands::branch::pane_file_view,
+            commands::branch::pane_save_files,
+            commands::branch::pane_save_cancel,
+            commands::branch::pane_saved_reveal,
+            commands::branch::sandbox_save_files,
+            commands::branch::sandboxes_unsaved_files,
             commands::branch::pane_pr_info,
             commands::branch::pane_pr_create,
+            commands::branch::pane_push_branch,
             commands::workspace::project_branches,
             commands::workspace::pane_env_list,
             commands::workspace::pane_env_set,

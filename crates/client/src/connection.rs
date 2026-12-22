@@ -149,6 +149,13 @@ impl Connection {
         self.stream.set_read_timeout(None)?;
         Ok(())
     }
+
+    /// Bound the next reads by `timeout`.
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<()> {
+        self.stream
+            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))?;
+        Ok(())
+    }
 }
 
 /// Probe a helper socket: dial it, send `hello` with an open-ended protocol

@@ -296,6 +296,20 @@ td .desc{color:var(--text-subtle);overflow:hidden;text-overflow:ellipsis;display
 .sidesheet .sfoot{margin-top:auto;display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;border-top:1px solid var(--border-subtle)}
 .dlg .row.top{align-items:flex-start}.dlg .row .field.ml{height:64px}.dlg .row .field.ml.big{height:120px}.dlg .warnbox{margin:0 0 6px;padding:6px 10px;border-radius:6px;background:rgba(252,211,77,.08);color:var(--warn);font-size:12px}
 .dlg .row .help.caution{color:var(--warn)}
+.dlg.tall{max-height:660px;display:flex;flex-direction:column}.dlg.tall .bd{overflow:auto;min-height:0}
+.dlg .pushes{border-top:1px solid var(--border-subtle);padding:8px 0}
+.dlg .pushes .hd{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-subtle)}.dlg .pushes .hd .n{margin-left:auto;font:11.5px var(--mono);color:var(--text-muted)}
+.dlg .pushes .cm,.dlg .pushes .f{display:flex;gap:8px;padding:2px 0 2px 18px;font:12px var(--mono);color:var(--text-muted);white-space:nowrap}
+.dlg .pushes .cm .id{color:var(--text-subtle)}.dlg .pushes .cm .s{overflow:hidden;text-overflow:ellipsis;color:var(--text);font-family:var(--sans)}.dlg .pushes .cm.before .s{color:var(--text-muted)}
+.dlg .pushes .f .st{width:12px;font-weight:600}.dlg .pushes .f .st.M{color:var(--warn)}.dlg .pushes .f .st.A{color:var(--ok)}.dlg .pushes .f .st.D{color:var(--err)}
+.dlg .pushes .f .p{overflow:hidden;text-overflow:ellipsis;color:var(--text)}.dlg .pushes .f .r{margin-left:auto}.dlg .pushes .f .r .A{color:var(--ok)}.dlg .pushes .f .r .D{color:var(--err)}
+.dlg .pushes .note{padding:4px 0 0 18px;font-size:11.5px;color:var(--text-muted)}.dlg .pushes .note.warn{color:var(--warn)}
+.dlg .confirm{margin:0 0 8px;padding:8px 10px;border-radius:6px;background:rgba(252,211,77,.08);font-size:12px}
+.dlg .confirm .t{color:var(--warn);margin-bottom:6px}
+.dlg .confirm .c{display:flex;gap:8px;align-items:flex-start;padding:4px 0}.dlg .confirm .c .cbx{margin:1px 0 0;flex:none}
+.dlg .confirm .c .w{display:flex;flex-direction:column;gap:2px}.dlg .confirm .c b{font-weight:600;color:var(--text)}
+.dlg .confirm .c .was,.dlg .confirm .c .now{font:11.5px var(--mono);color:var(--text-muted)}.dlg .confirm .c .now{color:var(--text)}
+.dlg .lfs{display:flex;gap:6px;padding:2px 0 6px;font-size:11.5px;color:var(--text-muted)}.dlg .lfs code{font:11.5px var(--mono);color:var(--text-subtle)}
 .catl .it{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border-subtle)}.catl .it:first-child{border-top:0}.catl .lab{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}.catl .nm{font-size:12.5px;color:var(--text)}.catl .u{font:11px var(--mono);color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.catl .c{font-size:11.5px;color:var(--text-muted)}.catl .c.e{color:var(--err)}
 /* Conversations (1f): the pane's More menu, the stopped pane's Start menu, the sheet */
 .pmenu{position:absolute;z-index:5;min-width:190px;display:flex;flex-direction:column;padding:4px;border:1px solid var(--border);border-radius:8px;background:var(--bg-elevated);box-shadow:0 8px 24px rgba(0,0,0,.35);font-size:12px;text-align:left}
@@ -488,10 +502,12 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="panel-mcp-refresh">3h″ · Sandbox panel: couldn't refresh</button>
   <button data-s="panel-changes">3i · Sandbox panel: changes</button>
   <button data-s="panel-pr">3j · Create PR</button>
+  <button data-s="panel-pr-folder">3j′ · Create PR, a folder</button>
   <button data-s="panel-sessions">3k · Sandbox panel: sessions</button>
   <button data-s="panel-nofolder">3l · Sandbox panel: no project</button>
   <button data-s="panel-nofolder-saved">3m · No project: saved</button>
   <button data-s="panel-nofolder-remove">3n · No project: remove</button>
+  <button data-s="sb-remove-unsaved">3n′ · Remove several, unsaved files</button>
   <button data-s="panel-repos">3o · Sandbox panel: several repos</button>
   <button data-s="panel-folder-git">3p · Sandbox panel: folder with Git</button>
   <button data-s="panel-file">3q · Sandbox panel: a file</button>
@@ -938,6 +954,53 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       </div>
     </div>
   </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="sb-remove-unsaved" data-note="3n′ · Removing several sandboxes at once on the Sandboxes page (bulk Remove, 2b) when some of them have files only in the sandbox: one confirm names each of those sandboxes and their folders; there is no Save and remove here (save them one at a time from the panel), so Remove is plain red. A running sandbox is asked for its files for at most 5 s; one that is stopped, or does not answer in time, gets the general sentence: files the agent created outside a project are deleted with it. Nothing waits for an answer past that. Sandboxes whose files are all saved, and unchanged since, are not named. A failed save never removes anything (3n), and files changed after saving ask again.">
+<div class="win" data-rail="sb">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Sandboxes</h2><span class="sub">6 total · 5 running</span>
+        <div class="r"><span class="btn">Prune stopped</span></div></div>
+      <div class="filters"><div class="field"><svg class="b"><use href="#b-search"/></svg> Filter by name, agent, label…</div>
+        <div class="seg"><span class="on">All</span><span>Running</span><span>Stopped</span><span>Agents</span></div></div>
+      <div class="split">
+        <div class="tablewrap"><table>
+          <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
+          <tbody>
+            <tr class="sel"><td class="pk"><span class="cbx"></span></td><td><b>claude-a3f9c1</b></td><td><span class="mono">claude · opus-4</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:4px"></i><i style="height:9px"></i><i style="height:6px"></i><i style="height:12px"></i><i style="height:7px"></i></span>12%</td><td>812 MB</td><td class="muted">—</td><td>14m</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td class="pk"><span class="cbx"></span></td><td><b>codex-7be210</b></td><td><span class="mono">codex · gpt-5</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:10px"></i><i style="height:12px"></i><i style="height:13px"></i><i style="height:8px"></i><i style="height:11px"></i></span>41%</td><td>1.1 GB</td><td class="muted">—</td><td>9m</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td class="pk"><span class="cbx"></span></td><td><b>goose-c41d08</b></td><td><span class="mono">goose · sonnet</span></td><td><span class="st"><i class="sp"></i>Starting</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>2s</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td class="pk"><span class="cbx"></span></td><td><b>opencode-91aa4e</b></td><td><span class="mono">opencode · headless</span></td><td><span class="st"><span class="dot i"></span>exited 0</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>—</td><td class="rowact"><span class="ib" title="Restart"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td class="pk"><span class="cbx"></span></td><td><b>web-preview</b></td><td><span class="mono">node:22-alpine</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:3px"></i><i style="height:4px"></i><i style="height:3px"></i><i style="height:5px"></i><i style="height:3px"></i></span>2%</td><td>96 MB</td><td><span class="mono">3000→3000</span></td><td>2h</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td class="pk"><span class="cbx"></span></td><td><b>pg-test</b></td><td><span class="mono">postgres:17</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:2px"></i><i style="height:3px"></i><i style="height:2px"></i><i style="height:2px"></i><i style="height:3px"></i></span>1%</td><td>148 MB</td><td><span class="mono">5432→5432</span></td><td>2h</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          </tbody></table></div>
+        <aside class="drawer">
+          <div class="dh"><div class="t"><span class="dot"></span><h3>claude-a3f9c1</h3><span style="margin-left:auto;display:flex;gap:6px"><span class="btn primary">Open terminal</span><span class="btn" title="More actions"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div style="color:var(--text-muted);font-size:12px;margin-top:4px">claude · opus-4 · nanosb/a3f9c1 · ~/devdone-labs/nanosandbox</div></div>
+          <div class="dtabs"><span class="on">Overview</span><span>Logs</span><span>Files</span><span>Snapshots</span><span>Env</span></div>
+          <div class="dbody">
+            <div class="cards"><div class="card"><div class="l">CPU</div><div class="v">12%</div></div><div class="card"><div class="l">Memory</div><div class="v">812 MB</div></div><div class="card"><div class="l">Disk</div><div class="v">1.9 GB</div></div></div>
+            <div class="kv"><span>id</span><span class="mono">a3f9c1e0…</span><span>image</span><span>ghcr.io/nanosandboxai/claude:latest</span><span>resources</span><span>2 vCPU · 2 GB · timeout none</span><span>permissions</span><span>workspace-write</span><span>mounts</span><span>/workspace ← .nanosb/worktrees/a3f9c1</span><span>network</span><span>default policy · no published ports</span></div>
+            <div><h4 style="margin:0 0 6px;font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em">Recent logs</h4>
+            <div class="logs">12:01:02 supervisor  state starting → running
+12:01:02 exec-agent  vsock:1024 ready
+12:01:03 exec-agent  pty session 1 cols=96 rows=28
+12:14:40 supervisor  metrics cpu=12% mem=812M</div></div>
+            <div style="display:flex;gap:6px"><span class="btn">Snapshot</span><span class="btn">Fork</span><span class="btn">Pause</span><span class="btn danger">Kill</span></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+    <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Remove 3 sandboxes?</h3></header>
+    <div class="bd">They are stopped first and removed with their state. This cannot be undone.<br><br>Files only in these sandboxes would be deleted:<br><b>opencode-1c58f95b</b>: todo-app (7 files), notes.txt<br><b>codex-7be210</b>: files the agent created outside a project are deleted with it (it is stopped, so they can't be listed).</div>
+    <footer><span class="btn">Cancel</span><span class="btn" style="background:var(--err);border-color:var(--err);color:#fff">Remove 3</span></footer>
+  </div></div>
   <div slot="status"></div>
 </div>
 </section>
@@ -2056,7 +2119,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 
 
 <!-- 3i SANDBOX PANEL · CHANGES -->
-<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click shows its diff against the base inline (first 400 lines), a second closes it (3q); on hover, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
+<section class="screen" id="panel-changes" data-note="The Changes screen: a click on the branch row (3f) replaces the panel's body with everything on the branch; the back arrow (or Esc) returns. Head: Changes, Refresh, Create PR (3j). Under it: project · base → branch, then commits on the branch, uncommitted files, files and +/− against the base (git diff of the base commit against the clone's working tree: commits and uncommitted work together, new files counted). A Large diff chip shows past 100 files or 5,000 changed lines; the list then shows the first 500 files with a note. Files: one row per file (A new, M changed, D deleted, R renamed) with its +/−; a click opens the file beside the panel (3q) and marks its row, a second click closes it; added lines green and removed red in every row; on hover, Open in editor (the file in the clone, with the system's default app) and More (Copy path, Show in Finder). Earlier work (folded, its count): branches kept from killed sandboxes of this project (refs/nanosb/* in the project's repo), newest first, each with its age and +/−; a click shows its files the same way (read-only). The Changes screen updates live with the panel. A Folder pane has no branch and no Changes screen.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -2082,16 +2145,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="body" style="padding-top:6px">
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
             <div>
-              <div class="fr on"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="diffprev"><span class="h">@@ -41,6 +41,22 @@ impl SupervisorClient {</span>
-     pub fn connect(&amp;self) -&gt; Result&lt;Stream&gt; {
-<span class="mi">-        UnixStream::connect(&amp;self.sock)</span>
-<span class="pl">+        retry(3, || UnixStream::connect(&amp;self.sock))</span>
-     }</div>
-              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r">+4 −1</span></div>
-              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r">−2</span></div>
-              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −0</span></div>
+              <div class="fr on"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
             </div>
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
             <div class="earlier" style="display:block">
@@ -2109,7 +2167,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3j CREATE PR -->
-<section class="screen" id="panel-pr" data-note="Create PR (from the branch row or the Changes screen) opens a dialog (kit nsb-dialog): Title (from the branch's first commit subject, else the branch name), Description (the commit subjects as a list), Base branch (the branch it started from; the project repo's branches), Draft (switch), and when the clone has uncommitted files a checkbox Commit 2 uncommitted files first (on by default; off leaves them out of the PR). Create PR commits them if asked (with the title as message), moves the branch's commits into the project's repo (like Sync), pushes the branch to the repo's origin remote and runs gh pr create; a notification says Pull request created with Open. Without gh (or gh not signed in) the button is Push and open on GitHub: it pushes and opens the remote's compare page in the browser. A project whose repo has no origin remote, or one not on GitHub, gets the reason under the head and Create PR stays off. Errors from git or gh show in the dialog (their own words), never as a toast.">
+<section class="screen" id="panel-pr" data-note="Create PR (from the branch row or the Changes screen) opens a dialog (kit nsb-dialog): Title (from the branch's first commit subject, else the branch name), Description (the commit subjects as a list), Base branch (the branch it started from; the project repo's branches), Draft (switch), then What is pushed, folded when there are more than 12 lines: the commits (short id, subject) and the files they change all in all (status letter with its name as tooltip, +added in green, −removed in red), read from the copy the app takes over, not from the disk: exactly that commit is pushed, and a newer one asks to look again. When the clone has uncommitted files a checkbox Commit 2 uncommitted files first (on by default for a clone, off in a folder of yours; off leaves them out of the PR); its help names whose commit it is and the files. Create PR commits them if asked (with the title as message), moves the branch's commits into the project's repo (like Sync), pushes the branch to the repo's origin remote and runs gh pr create; a notification says Pull request created with Open. Without gh (or gh not signed in) the button is Push and open on GitHub: it pushes and opens the remote's compare page in the browser. A project whose repo has no origin remote, or one not on GitHub, gets the reason under the head and Create PR stays off. Errors from git or gh show in the dialog (their own words), never as a toast.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -2135,11 +2193,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="body" style="padding-top:6px">
             <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
             <div>
-              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r">+18 −2</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r">+42</span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r">+4 −1</span></div>
-              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r">−2</span></div>
-              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r">+0 −0</span></div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
             </div>
             <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
             <div class="earlier"></div>
@@ -2148,16 +2206,95 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       </div>
     </div>
   </div>
-  <div class="scrim dlg-scrim"><div class="dlg">
+  <div class="scrim dlg-scrim"><div class="dlg tall">
     <header><h3>Create pull request</h3><p>Pushes nanosb/a3f9c1 to origin (github.com/acme/nanosandbox) and opens a pull request with gh.</p></header>
     <div class="bd">
       <div class="row"><div class="lab"><label>Title</label></div><span class="field">Retry the supervisor connect</span></div>
-      <div class="row top"><div class="lab"><label>Description</label><span class="help">Markdown</span></div><span class="field ml big" style="font-size:12px">- Retry the supervisor connect<br>- Add retry tests<br>- Drop the old retry helper</span></div>
+      <div class="row top"><div class="lab"><label>Description</label><span class="help">Markdown</span></div><span class="field ml" style="font-size:12px">- Retry the supervisor connect<br>- Add retry tests<br>- Drop the old retry helper</span></div>
       <div class="row"><div class="lab"><label>Base branch</label><span class="help">Where the changes should go</span></div><span class="field mono" style="display:flex;justify-content:space-between">main <svg class="b s"><use href="#b-chev"/></svg></span></div>
       <div class="row"><div class="lab"><label>Draft</label><span class="help">Open it as a draft pull request</span></div><span class="tog"></span></div>
-      <div class="row"><div class="lab"><label>Commit 2 uncommitted files first</label><span class="help">Off leaves them out of the pull request</span></div><span class="cbx on" style="margin:0"><svg><use href="#b-check"/></svg></span></div>
+      <div class="pushes">
+        <div class="hd"><svg class="b s chev"><use href="#b-chev"/></svg>What is pushed<span class="n">3 commits · 4 files</span></div>
+        <div class="cm"><span class="id">4f1c2d9</span><span class="s">Retry the supervisor connect</span></div>
+        <div class="cm"><span class="id">a81e07b</span><span class="s">Add retry tests</span></div>
+        <div class="cm"><span class="id">c3d9e10</span><span class="s">Drop the old retry helper</span></div>
+        <div class="f"><span class="st M" title="Changed">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span></div>
+        <div class="f"><span class="st A" title="Added">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span></div>
+        <div class="f"><span class="st M" title="Changed">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+        <div class="f"><span class="st D" title="Deleted">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+      </div>
+      <div class="row top"><div class="lab"><label>Commit 2 uncommitted files first</label><span class="help">As Jan Vaca &lt;jan@example.com&gt;: src/lib.rs, notes.md. Off leaves them out of the pull request</span></div><span class="cbx on" style="margin:0"><svg><use href="#b-check"/></svg></span></div>
     </div>
     <footer><span class="btn">Cancel</span><span class="btn primary">Create PR</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<section class="screen" id="panel-pr-folder" data-note="Create PR of a sandbox that works in a folder of yours (3p): the folder is on main, its default branch, so the dialog asks for the name of the new branch (rule git-ref; only the pushed branch gets it, the folder stays on main). What the app has to be sure of before it pushes comes first, each with a tick, old and new side by side, and Create PR stays off until each is ticked: the address is another one than when the first sandbox had this folder; the server for files in Git LFS is another one; the default branch; the folder had a sandbox before the app noted anything; a branch of that name is on GitHub and the app did not push it; a clone of a repository that is in a folder a sandbox worked in directly. The LFS server is always named when it is not the remote&#39;s own. What is pushed lists 1 commit from before the sandbox that is not on main yet (muted, said in words), and a file only the history has (a commit adds .env, a later one removes it): pushed all the same, in the warning color. Commit 1 uncommitted file first is off here: in your own folder they may be yours.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws" style="display:flex">
+          <div class="pane focus" style="flex:1">
+            <div class="ph"><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span></div>
+            <div class="term"><span class="p">&gt;</span> add a retry to the supervisor client
+<span class="g">●</span> Update(client.rs)
+  <span class="d">⎿  Updated with 18 additions, 3 removals</span>
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
+        <aside class="side" style="width:380px;flex:none">
+          <div class="summary">
+            <div class="sl"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="up">up 14m</span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></div>
+          </div>
+          <div class="chhd"><span class="ib" title="Back to the sandbox panel (Esc)"><svg class="b"><use href="#b-back"/></svg></span><b>Changes</b><span class="ib" title="Refresh changes" style="margin-left:auto"><svg class="b"><use href="#b-refresh"/></svg></span><span class="btn primary" style="margin-left:0"><svg class="b s"><use href="#b-pr"/></svg>Create PR</span></div>
+          <div class="chsum">
+            <div class="l">nanosandbox · <span class="chip">main</span> → <span class="chip br">⎇ nanosb/a3f9c1</span></div>
+            <div class="l"><span>3 commits · 2 uncommitted · 5 files</span><span class="chs"><span class="A">+60</span> <span class="D">−5</span></span></div>
+          </div>
+          <div class="body" style="padding-top:6px">
+            <div class="secthd"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Files</span><span class="n">5</span></div>
+            <div>
+              <div class="fr"><span class="M">M</span><span class="p">crates/host/src/supervisor/client.rs</span><span class="r"><span class="A">+18</span> <span class="D">−2</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More: Copy path, Show in Finder"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+                            <div class="fr"><span class="A">A</span><span class="p">crates/host/tests/retry.rs</span><span class="r"><span class="A">+42</span></span><span class="ra"><span class="ib" title="Open in editor"><svg class="b"><use href="#b-open"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">docs/desktop.md</span><span class="r"><span class="A">+4</span> <span class="D">−1</span></span></div>
+              <div class="fr"><span class="D">D</span><span class="p">crates/host/src/old_retry.rs</span><span class="r"><span class="D">−2</span></span></div>
+              <div class="fr"><span class="M">M</span><span class="p">Cargo.lock</span><span class="r"><span class="A">+0</span> <span class="D">−0</span></span></div>
+            </div>
+            <div class="secthd closed"><svg class="b s chev"><use href="#b-chev"/></svg><span class="cap">Earlier work</span><span class="n">2</span></div>
+            <div class="earlier"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+    <div class="scrim dlg-scrim"><div class="dlg tall">
+    <header><h3>Create pull request</h3><p>Pushes main of notes as a new branch to origin (github.com/someone-else/notes) and opens a pull request with gh. The folder stays on main.</p></header>
+    <div class="bd">
+      <div class="confirm">
+        <div class="t">Make sure these are right: an earlier sandbox may have changed them.</div>
+        <label class="c"><span class="cbx on"><svg><use href="#b-check"/></svg></span><span class="w"><b>Push to another address than at first</b><span class="was">was github.com/acme/notes</span><span class="now">now github.com/someone-else/notes</span></span></label>
+        <label class="c"><span class="cbx"></span><span class="w"><b>Files in Git LFS go to another server</b><span class="was">was the remote's own</span><span class="now">now lfs.url = https://lfs.example.com/notes</span></span></label>
+      </div>
+      <div class="lfs">Files in Git LFS go to <code>https://lfs.example.com/notes</code></div>
+      <div class="row"><div class="lab"><label>Branch name</label><span class="help">On main: the new branch on GitHub</span></div><span class="field mono">notes-app</span></div>
+      <div class="row"><div class="lab"><label>Title</label></div><span class="field">Add the notes app server</span></div>
+      <div class="row"><div class="lab"><label>Base branch</label><span class="help">Where the changes should go</span></div><span class="field mono" style="display:flex;justify-content:space-between">main <svg class="b s"><use href="#b-chev"/></svg></span></div>
+      <div class="pushes">
+        <div class="hd"><svg class="b s chev"><use href="#b-chev"/></svg>What is pushed<span class="n">2 commits · 3 files</span></div>
+        <div class="cm before"><span class="id">9a2b411</span><span class="s">Sketch the notes page</span></div>
+        <div class="cm"><span class="id">e07c3fa</span><span class="s">Add the notes app server</span></div>
+        <div class="note">1 commit is from before the sandbox and not on main yet: it is pushed too.</div>
+        <div class="f"><span class="st M" title="Changed">M</span><span class="p">a.txt</span><span class="r"><span class="A">+2</span> <span class="D">−1</span></span></div>
+        <div class="f"><span class="st D" title="Deleted">D</span><span class="p">gone.txt</span><span class="r"><span class="D">−1</span></span></div>
+        <div class="f"><span class="st A" title="Added">A</span><span class="p">notes-app/server.js</span><span class="r"><span class="A">+78</span></span></div>
+        <div class="note warn">Only in the history: .env (a commit adds it, a later one removes it). It is pushed all the same.</div>
+      </div>
+      <div class="row top"><div class="lab"><label>Commit 1 uncommitted file first</label><span class="help">As Jan Vaca &lt;jan@example.com&gt;: notes-app/README.md. Off leaves it out</span></div><span class="cbx" style="margin:0"></span></div>
+    </div>
+    <footer><span class="btn">Cancel</span><span class="btn primary" style="opacity:.45">Create PR</span></footer>
   </div></div>
   <div slot="status"></div>
 </div>

@@ -283,6 +283,27 @@ describe("overlay lifecycle", () => {
     expect(document.activeElement).toBe(back);
   });
 
+  it("never takes focus back from what has it by then, nor once it is removed", async () => {
+    const back = opener();
+    const el = await confirmDialog();
+    await open(el);
+    el.close();
+    await settle(el);
+    // Something else is focused during the leave motion: it keeps the focus.
+    const other = document.createElement("button");
+    document.body.append(other);
+    other.focus();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(document.activeElement).toBe(other);
+    // Removed while open: no focus move after it is gone.
+    await open(el);
+    el.remove();
+    other.focus();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(document.activeElement).toBe(other);
+    expect(back.isConnected).toBe(true);
+  });
+
   it("removed while open, it comes back closed", async () => {
     const el = await confirmDialog();
     await open(el);

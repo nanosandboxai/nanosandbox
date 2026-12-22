@@ -494,6 +494,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
 | `watchers` | Sandbox list poll (1 s while visible, 5 s hidden, 300 ms while an action is under way), per-row metrics (none while a sandbox is paused or stopping) |
 | `activity` | What the app is doing to each sandbox, laid over that list: the one place a row's state is decided (*Sandbox states*) |
+| `repos`, `folder_git`, `pushed`, `commands::branch` | A pane's changes as one group for each Git repository (`pane_repos`; the other files of a project with several come last, compared with `folder-baseline`), Create PR and *Push branch only* for each; a Folder pane's repositories as noted before its sandbox started; the branches the app pushed (`desktop/pushed/<sandbox>.json`) and their open pull request, asked from `gh` at most once a minute |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
 | `vault`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`) — paths, counts and names only cross IPC |
@@ -1164,7 +1165,7 @@ and the empty Workspace show it); Settings sits at its bottom.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files with an inline diff preview; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card; folding [Skills](#skills-in-the-sandbox-panel), MCP servers and changed files, one group for each repository, a click on a file opening it beside the panel; one changes bar; actions bar: Diff, **Upload**, Env). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder; for a sandbox whose project has its own folder it is beside the project, not in the clone; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions that follow the sandbox's real state (*Sandbox states*), [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env, Skills — the [Skills section](#skills-in-the-sandbox-panel) of the sandbox panel — and MCP, the sandbox's [MCP servers](#mcp-servers-per-sandbox)), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
@@ -3004,35 +3005,117 @@ splitter's 260–560 px:
   create that failed).
 - **MCP servers** — the sandbox's [MCP servers](#mcp-servers-per-sandbox)
   (the MCP picker on its store servers and its sandbox.yml's).
-- **Branch row** (Git repo panes, above the files; `pane_branch` →
-  `BranchSummary`, `desktop/src-tauri/src/branch_changes.rs`): the
-  clone's branch, → the project repo's branch it started from (its
-  current branch, else the start commit's short id), and `+N −M` of
-  everything on the branch against the commit the pane started from
-  (`git diff <base>` of the working tree: commits and uncommitted work
-  together, `--no-renames`, plus untracked files counted as new), with
-  **Create PR**. A click on the row opens the **Changes screen**
-  (`nsb-branch-changes`, sketch 3i) in the panel: the panel's sections are
-  hidden (not removed, so staged ticks stay) under the summary card; the
-  back arrow or Esc returns. It shows project · base → branch, commits /
-  uncommitted / files and `+/−`, a *Large diff* chip past 100 files or
-  5,000 changed lines (the list stops at 500 files with a note), the
-  files (a click shows the file's diff against the start inline, at most
-  400 lines, `pane_branch_file_diff`; on hover *Open in editor* opens the
-  clone's file with the system's default app and *More* has *Copy path*
-  and *Show in Finder*, `pane_branch_open`, both refusing a path that
-  leaves the clone), and **Earlier work**: the project's branches kept
-  from killed sandboxes (`refs/nanosb/*` in the project repo, newest first,
-  at most 20, not the pane's own), each with its age and `+/−` against
-  where it left the base branch; a click lists its files the same way,
-  read-only (`pane_earlier_files`). The screen follows the clone live
+- **Changed files, one group for each repository** (`pane_repos` →
+  `RepoChanges`, `repos.rs`; sketches 3o / 3p): a row for each Git
+  repository of the project that has changes (its name, `+N −M` of its
+  branch against the commit it started from, commits and uncommitted work
+  together, new files counted), its files under it, then the files beside
+  the repositories under *Other files*. A project that is one repository
+  looks the same with one row; a Folder pane on a Git repository or
+  worktree gets the same row (on the default branch it says *On main*); a
+  folder without Git is one list with no row. The row's chevron folds its
+  files (remembered per project and repository, `localStorage`
+  `panel.repo.<project>:<repo>`); a click on the row opens that
+  repository's **Changes screen**; its tooltip names the branch, where it
+  goes and its commits. At the row's right end: **Create PR** (the dialog
+  below), or **Open PR #n** once one is open, and a menu: *Create draft
+  PR*, *Push branch only* (`pane_push_branch`, with the commit the panel
+  showed), *Open branch on GitHub*, *Copy branch name*; with a pull
+  request open, *Push new changes*, and a note under the row when the
+  branch has commits the pull request doesn't have yet (`unpushed`). A push
+  works for any remote (GitLab and others); only a pull request needs
+  GitHub, so a repository not on GitHub keeps *Push branch only*. Why
+  Create PR or a push is off is a note under the row with what to do ("Add
+  one with `git remote add origin <url>`", `pr_off` / `push_off`), and a
+  menu item that is off says why in its own text. On a narrow panel the
+  actions move to a line of their own. With several repositories the
+  summary says "<project> · N repositories"; a Folder pane on Git shows
+  `folder` or `worktree` and its branch.
+  Every file row, in every group, shows its added lines in green and
+  removed ones in red (`+18 −2`; a changed file both numbers whenever they
+  are known), and its status letter is named in its tooltip and for a
+  screen reader (Added, Changed, Deleted, Renamed). The **Changes
+  screen** (`nsb-branch-changes`, sketch 3i, `pane_branch_changes(id,
+  repo)`) hides the panel's sections (not removed, so staged ticks stay)
+  under the summary card; the back arrow or Esc returns. It shows
+  project · base → branch, commits / uncommitted / files and `+/−`, a
+  *Large diff* chip past 100 files or 5,000 changed lines (the list stops
+  at 500 files with a note), the files (on hover *Open in editor* opens
+  the file with the system's default app and *More* has *Copy path* and
+  *Show in Finder*, `pane_branch_open`, both refusing a path that leaves
+  the repository), and **Earlier work**: the project's branches kept from
+  killed sandboxes (`refs/nanosb/*` in the project repo, newest first, at
+  most 20, not the pane's own), each with its age and `+/−` against where
+  it left the base branch; a click lists its files the same way, read-only
+  (`pane_earlier_files`). The screen follows the clone live
   (`app://pane-files`). Every git command is the hardened `host_git`.
-- **Create PR** (`nsb-pr-dialog`, sketch 3j; `pull_request.rs`) — a kit
-  dialog: Title (the branch's first commit subject, else the branch name;
-  required, ≤ 256), Description (the commit subjects as a list), Base
-  branch (the project repo's branches but `nanosb/*`, the start branch
-  first), Draft (only with `gh`), and *Commit N uncommitted files first*
-  (on; off leaves them out). `pane_pr_create` commits them if asked (the
+- **File view** (`nsb-file-view`, sketch 3q; `file_view.rs`,
+  `pane_file_view(id, repo, path, whole, reference)` → `FileView`) — a
+  click on a file in the panel or on the Changes screen opens the whole
+  file in a drawer beside the panel, over the terminal, which keeps its
+  size; the row is marked, and a second click, Close or Esc closes it and
+  the focus goes back to the row. Its lines carry their old and new
+  numbers, added ones green and removed ones red where they were (across
+  the whole width of a long line)
+  (`git diff -U<all>` against the start, or, for an earlier branch,
+  between its fork point and the ref); *Whole file* / *Changes only*
+  (three lines around each change) is remembered, and so is the width (its
+  left edge drags, 320 px up to the terminal's width). Previous and Next
+  change (Alt+↓ / Alt+↑ inside the view; "Change 2 of 5", the last one
+  said so), Open in editor, More (Copy path, Show in Finder); the lines
+  left out between changes are a row that names how many and shows the
+  whole file. Esc closes the view only when it comes from inside it or
+  from its file's row: an Esc in a terminal stays the agent's (it
+  interrupts Claude Code). The opened file and its number of changes are
+  announced to a screen reader. A path keeps the file's name whole and
+  shortens its folders from the left (the full path is the tooltip), in the
+  view, the panel, the Changes screen and the dialog. Up to 5 MB or
+  20,000 lines are drawn whole; past that it opens on the changes and says
+  so. A new file is all green; a deleted one shows its old lines in red. A
+  PNG, JPEG, GIF or WebP up to 10 MB (text up to 5 MB) is shown as a picture, known by its
+  first bytes and drawn from them (never SVG as markup); another binary
+  file says its type and size. In a folder without Git, a changed file is
+  shown as it is now with "No earlier copy to compare with." and a deleted
+  one says "Deleted since the sandbox started.". Only a listed path is
+  read, by handle, never through a link. It follows the file live and
+  keeps its place. On a window too narrow for both, it covers the panel
+  and has a back arrow. The list no longer unfolds a preview under a row.
+- **Create PR** (`nsb-pr-dialog`, sketch 3j / 3j′; `pull_request.rs`) — a kit
+  dialog for one repository. The line under the heading says where it
+  goes (not naming an address that changed: the ticks show it) and that
+  git pushes with the user's own credentials and `gh` opens the pull
+  request as its account (`PrInfo.gh_account`, from `gh auth status`).
+  What the app has to be sure of comes first, each with a tick and its
+  old and new value side by side, "Tick each to go on." while one is
+  missing (`PrInfo.confirm`:
+  another address than when the first sandbox had the folder, another
+  server for files in Git LFS, another default branch, a folder that had a
+  sandbox before the app noted anything, a branch of that name on GitHub
+  that the app did not push, a clone of a repository in such a folder);
+  Create stays off until each is ticked. The LFS server is named when it is
+  not the remote's own (`lfs_server`; once: in its tick when it changed),
+  and a remote that moved since the
+  sandbox was created is said (`other_remote`). On the default branch of a
+  folder the dialog asks for the new branch's name (rule `git-ref`; only
+  the pushed branch gets it, the folder stays on its branch). Then Title
+  (the branch's first commit subject, else the branch name; required,
+  ≤ 256), Description (the commit subjects as a list), Base branch (the
+  project repo's branches but `nanosb/*`, the start branch first), Draft
+  (only with `gh`; on when opened as *Create draft PR*), **What is pushed**
+  (folded past 12 lines: the commits with their short ids, the files with
+  their `+/−`, how many commits are from before the sandbox and not on the
+  base yet, files only the history has, and a change to `.lfsconfig`), and
+  *Commit N uncommitted files first* (on for a clone, off in a folder of
+  yours; its help names whose commit it is, `commit_as`, and the files; off
+  leaves them out).
+  What a push would hold is read from a copy taken over to a repository of the
+  app's own (`review.rs`: the commits, their files, files that only the history
+  has, the uncommitted files, how many commits are from before the sandbox).
+  Only that commit is pushed and only those files are committed; if either is
+  another one by then: "The branch has new commits. Look again." Before that the
+  remote is asked for its default branch and for this one (`git ls-remote`):
+  nothing goes to its default branch, and a branch that is there but was not
+  pushed by the app has to be confirmed. `pane_pr_create` commits them if asked (the
   title as message, the project repo's `user.name` / `user.email`, hooks
   and signing off), moves the branch into the project repo (`git fetch
   <clone> +refs/heads/<branch>:refs/heads/<branch>`, as Sync), pushes it
@@ -3045,19 +3128,14 @@ splitter's 260–560 px:
   and opens the remote's compare page in the browser. A project with no
   `origin`, or one not on GitHub, says so in the dialog and Create stays
   off; git's or gh's own error stays in the dialog.
-- **Changed files** — `pane_changed_files`: `git status --porcelain -z` (raw,
-  unquoted paths, so non-ASCII and quoted names get counts and previews) of the
+- **Changed files without a repository group** — `pane_changed_files`
+  (shown when `pane_repos` has no group): `git status --porcelain -z` (raw,
+  unquoted paths, so non-ASCII and quoted names get counts) of the
   pane's project clone with +/− line counts from `git diff --numstat -z
   --no-renames HEAD` (an untracked text file counts its lines; a binary or
   unreadable file shows none; the counts never fail the list), all through
   the hardened `nanosb_host::gitcmd::host_git` with `--no-ext-diff
-  --no-textconv` and literal pathspecs. A click on a file shows its first 40
-  diff lines inline (`pane_file_diff` → `FileDiff { lines, truncated,
-  binary, folder }`; git's output is streamed and git is stopped once the
-  preview has its lines or after 256 KiB, so a huge diff is never buffered: the hunks from the first `@@` on, `+` green, `−` red; an
-  untracked file as `+` lines, read without following symlinks and at most
-  1 MiB; an untracked folder says "Folder: no preview"); a second click hides
-  it, and an answer that arrives after a refresh is dropped. Only a path `git status` lists is read. A
+  --no-textconv` and literal pathspecs. A
   pane with no project clone says so. A [Folder](#project-as-git-repo-or-folder)
   pane, which has no clone and maybe no git history, lists what changed in
   the folder **since its sandbox started** (`folder_changes.rs`): when the
@@ -3068,11 +3146,19 @@ splitter's 260–560 px:
   earlier changes stay listed; the sandbox's removal deletes it. It leaves out `.git`, `node_modules`,
   `target`, `.venv`, `venv`, `__pycache__`, `.next`, `.cache`, `.gradle`
   and `.terraform`, at most 50,000 files (past that, new files are not
-  told apart). The list is `A` new, `M` changed, `D` deleted since then;
-  a new text file shows its line count and previews as `+` lines; a
-  changed one previews as it is now (no earlier copy is kept to diff
-  against); a deleted one says "Deleted since the sandbox started."
-  (`FileDiff.note`); symlinks are never followed. With nothing changed it
+  told apart). The list is `A` new, `M` changed, `D` deleted since then.
+  A sandbox the app creates records this before it starts, and also keeps
+  an earlier copy of each text file (1 MiB each, 200 MB and 20,000 files
+  in all, the Git repositories in the folder left out) in
+  `folder-baseline/<sandbox>.files/` (0700, files 0600, a clone where the
+  file system can), read by handle and never through a link, copied beside
+  the start: the start waits only for the list (about 0.13 s for 20,000
+  files on a Mac; the copies take about 3.5 s beside it). A changed file
+  then has both counts and a real diff in the file view (`line_diff.rs`),
+  a deleted one its old lines in red; a new text file shows its line
+  count; a file with no copy is shown as it is now ("No earlier copy to
+  compare with.", also for sandboxes from before), a deleted one "Deleted
+  since the sandbox started."; symlinks are never followed. With nothing changed it
   says "No changes since the sandbox started." Its summary shows a `folder`
   chip instead of a branch, and **Diff** (the whole clone diff) is off.
   The list follows the agent live: one thread watches every pane's clone
@@ -3083,9 +3169,8 @@ splitter's 260–560 px:
   own internals, of which the index, `HEAD` and refs count) is reported
   once the pane's changes settle (0.4 s quiet, at most every 2 s in a
   burst) as `app://pane-files` with the pane id; the panel then reads the
-  list again in place (`refreshFiles`: an open preview stays open and is
-  read again, and closes when its file is gone; a failed read keeps the
-  list). The watched clones follow the workspace's panes every 3 s.
+  list again in place (`refreshFiles`; a failed read keeps the list), and
+  an open file view reads its file again and keeps its place. The watched clones follow the workspace's panes every 3 s.
   Refresh stays for a host without a file watcher. One read of a clone runs
   at a time, and one more after it if something changed meanwhile
   (`looks.rs`). A read that hits a limit (10 s and 300,000 names and refs for
@@ -3094,6 +3179,60 @@ splitter's 260–560 px:
   (`sandbox::looks`, shared with the TUI's sidebar and the commit poller): the
   list says why, and is read again by itself when that is over, or at once
   with Refresh.
+- **A sandbox with no project** (sketches 3l / 3m; `guest_files.rs`,
+  `save_out.rs`) — its files are only on the sandbox's own disk, so the
+  panel asks the running guest, as the workload user, what is new or
+  changed in that user's home since the sandbox was created (`pane_repos`:
+  one `RepoKind::Guest` group per top folder, then *Other files*). One
+  POSIX `sh` script with `find`, `xargs`, `od`, `stat` and `grep` (GNU or
+  BusyBox): hidden names and the generated folders above left out, other
+  file systems and links never entered, names sent back as hex so any byte
+  of a name survives; a name that is not UTF-8, leaves the home or has an
+  empty part is left out. At most 5,000 files, about 20,000 names walked
+  (2 MB of names) and 10 s; past that the group says the list is partial.
+  Files up to 1 MiB get their line count (all added). It is asked when the
+  panel shows it, on Refresh, and every 5 s while the panel shows a running
+  sandbox; a stopped or paused one says "Start the sandbox to see its
+  files.", one with nothing yet "No files yet. What the agent creates here
+  stays only in this sandbox." A click on a file opens it in the file view
+  (read with `FsStat` and `FsRead`, a link refused, only a listed path).
+  Each group's row has **Save to a folder** (`pane_save_files(id, group,
+  dest, replace)` → `SaveResult`): the system's folder dialog, then the group
+  is copied there as a folder of its name (the loose files as
+  "<sandbox> files"). Each file is read whole through `FsRead` after an
+  `FsStat` that refuses a link or a folder, and stat'ed again: one that
+  changed meanwhile is left out and named. Files are written with the
+  `beneath` `Dir` (no link followed) into a folder
+  beside the destination that is moved into place at the end (never
+  executable: the user decides that), so a stop
+  halfway leaves nothing; *Cancel* (`pane_save_cancel`) keeps nothing.
+  It writes only into a new folder, or into the folder the app made at
+  the group's last save (recorded with its file id and birth time): a folder of
+  that name of any other origin gets `<name> 2` (`<name> 3` …), and the
+  notification says so. In the app's own folder new files are added, and
+  files that differ only after *Replace the files that differ* (only those
+  listed then; else *Choose another*); nothing there is ever deleted, and a
+  link there is replaced, never written through. Hidden names (`.git`,
+  `.config` …) are never listed or saved, whatever the guest answers, and
+  the group must be one plain name of the listing. Names this computer can't hold (Windows), and two names
+  that are one here, are skipped and named. Limits: 2 GB, 50,000 files,
+  256 MB a file, and enough free disk. The notification says what was
+  copied, what was left out (`node_modules`, `.git` …) and has *Show in
+  Finder* (`pane_saved_reveal`, the remembered folder only); the group's
+  line then says where the copy is, and the button is **Save again**
+  (*Save to another folder* in its menu). Where each group was saved, with
+  each file's size and change time, is kept in
+  `$NANOSB_HOME/desktop/saved-files/<sandbox>.json` (0600) until the
+  sandbox is removed, so the panel can tell what changed since.
+  Removing such a sandbox asks first (sketch 3n, `sandboxes_unsaved_files`:
+  a running sandbox is asked for at most 5 s): when some of its files were
+  never saved, or changed since, the confirm names its folders and offers
+  **Save and remove** (the folder dialog, every group saved with
+  `sandbox_save_files`, then the removal, which never runs unless every file
+  was saved) or *Remove without saving*. One that can't be asked (stopped,
+  or no answer in time) gets "Files the agent created outside a project are
+  deleted with it." Removing several at once (3n′) names each sandbox with
+  such files in the one confirm.
 - **Changes bar** (above the actions, only when there is something to
   say) — Skills and MCP servers stage their ticks and report them
   (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It
@@ -3398,6 +3537,46 @@ in the folder."; `/mounts` lists the folder's `RW` mount. *Apply and
 recreate* is allowed (`check_recreate` accepts Folder with no pane clone or
 branch: the work is the folder itself) while the Git cases keep their
 refusals. The folder is recorded as a recent project like a clone's source.
+
+**Git in a Folder pane** (`folder_git.rs`, `sandbox::folder_repo`). The agent can
+write the folder's own `.git`, so it is read like a clone's (`CloneGit`: none of
+its settings, hooks or filters run on the host). Before the sandbox first starts
+the app notes, for each repository in the folder (itself, or its direct
+subfolders), its `origin`, its default branch, the checked-out branch and the
+commit where that left the default one, and for a git worktree where its git
+directory is: `$NANOSB_HOME/desktop/folder-git/<sandbox>.json` (0600). It is kept
+over a recreate and removed with the sandbox. The first record of each
+repository is kept for good (`desktop/folder-first.json`): Create PR asks when
+the address, the server for Git LFS or the default branch is another one, or when
+the folder had a sandbox before that record. A sandbox without it (from an
+earlier version, a fork) lists its files without Create PR. A push takes the
+commits to a bare repository of the app's own first
+(`desktop/folder-git-repos/<sandbox>/<n>.git`, a copy of the branch's history, made
+when Create PR is first opened) and goes from there with your own git and
+credentials to the noted address, also when the folder's `origin` is another one
+by then. On the default branch the pushed branch needs a name that GitHub does
+not have yet; the folder stays on its branch. With *Commit … first* the commit is
+made in the folder too, unless it is in the middle of a merge or a rebase, git is
+at work there, or a file goes through a git filter. A shallow clone needs
+`git fetch --unshallow` first.
+
+A push from a folder goes from the app's own copy of its commits, so settings
+that your git chooses by the folder a repository is in (`includeIf "gitdir:"`,
+such as an SSH key or a name for work) don't apply to it; when such a push
+fails, the message says so. Choose them by the remote's address instead
+(`includeIf "hasconfig:remote.*.url:…"`), or push from the folder yourself. A
+clone of a repository that is in a folder a sandbox worked in directly is asked
+about before its push too: that folder's git settings and hooks may be the
+agent's. *Push branch only* is refused when a pushed file is otherwise on disk
+than committed; the dialog shows it.
+
+**Files in Git LFS** (both kinds of sandbox): when the branch has some that its
+start has not, Create PR and *Push branch only* run `git lfs push` before the
+`git push` (after it git-lfs sends nothing), and stop with its message, or when
+git-lfs is not installed. Their content goes to the server of your own settings:
+those of your repository and account, else the `.lfsconfig` of what you have
+checked out (of a folder: as committed before its sandbox started), else the
+remote's. A `.lfsconfig` the sandbox changed is not read, and the dialog says so.
 
 ### Start-up progress
 

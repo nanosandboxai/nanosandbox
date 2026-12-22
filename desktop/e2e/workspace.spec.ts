@@ -164,19 +164,46 @@ test("panel_splitter_keeps_the_saved_width_on_a_narrow_window", async ({ page })
 });
 
 // The sandbox panel (panel-variants.html C): the changed files with +/−
-// counts; a click shows the file's diff inline, a second click hides it.
-test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
+// counts; a click shows the file beside the panel (sketch 3q), a second
+// click, Close or Esc closes it and the focus goes back to the row.
+test("panel_opens_a_changed_file_beside_it", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-workspace nsb-ws-drawer");
   const row = drawer.getByRole("button", { name: /client\.rs/ });
   await expect(row).toContainText("+18 −2");
+  const term = page.locator("nsb-workspace .col");
+  const before = await term.boundingBox();
   await row.click();
-  await expect(row).toHaveAttribute("aria-expanded", "true");
-  const preview = drawer.locator(".diffprev");
-  await expect(preview).toContainText("+        let conn = retry(3, || connect(path))?;");
-  await expect(preview.locator(".m")).toHaveText("-        let conn = connect(path)?;");
+  await expect(row).toHaveAttribute("aria-pressed", "true");
+  const view = page.locator("nsb-workspace nsb-file-view");
+  await expect(view.locator(".code")).toContainText("retry(3, || UnixStream::connect(&self.sock))");
+  await expect(view.locator(".l.m").first()).toContainText("UnixStream::connect(&self.sock)");
+  await expect(view.locator(".l.p").first().locator("i").nth(1)).toHaveText("41");
+  // The terminal keeps its size.
+  expect(await term.boundingBox()).toEqual(before);
+  await expect(drawer.locator(".diffprev")).toHaveCount(0);
+  // Changes only is remembered.
+  await view.getByRole("radio", { name: "Changes only" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1))).toEqual({ path: "crates/host/src/supervisor/client.rs", whole: false });
+  // Esc in the terminal is the agent's: it reaches it and the view stays.
+  await page.locator("nsb-pane[data-id=\"1\"] .xterm").click({ position: { x: 40, y: 40 } });
+  await page.evaluate(() => (window.__NSB_PTY_INPUT__ = []));
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => window.__NSB_PTY_INPUT__)).toEqual([27]);
+  await expect(view).toHaveCount(1);
+  // A second click closes it.
   await row.click();
-  await expect(preview).toHaveCount(0);
+  await expect(view).toHaveCount(0);
+  // Esc closes it and the focus goes back to the row.
+  await row.click();
+  await expect(view).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(view).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await row.click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_FILE_VIEWS__?.at(-1)?.whole)).toBe(false);
+  await view.getByRole("button", { name: "Close" }).click();
+  await expect(view).toHaveCount(0);
   // The summary card: name, model, branch, meters from the metrics feed (no count chips).
   const summary = drawer.locator(".summary");
   await expect(summary).toContainText("claude");
@@ -187,6 +214,20 @@ test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
   const picker = drawer.locator(".body > nsb-sandbox-mcp nsb-mcp-picker");
   await expect(picker.locator(".it[data-id]")).toContainText(["github"]);
   await expect(picker.locator(".it.yml")).toContainText("fs");
+});
+
+// A window too narrow for both: the file view covers the panel, with a back arrow.
+test("file_view_covers_the_panel_on_a_narrow_window", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 720 });
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  await drawer.getByRole("button", { name: /client\.rs/ }).click();
+  const view = page.locator("nsb-workspace nsb-file-view");
+  await expect(view).toHaveAttribute("cover", "");
+  const [v, d] = await Promise.all([view.boundingBox(), drawer.boundingBox()]);
+  expect(Math.round(v!.x)).toBe(Math.round(d!.x));
+  await view.getByRole("button", { name: "Back to the sandbox panel" }).click();
+  await expect(view).toHaveCount(0);
 });
 
 // Narrow panel (< 300 px): the actions bar shows icons only, each named.

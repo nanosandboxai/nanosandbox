@@ -10,10 +10,20 @@ const info = (over: Partial<PrInfo> = {}): PrInfo => ({
   bases: ["main"],
   remote: "github.com/acme/app",
   gh: true,
+  gh_account: null,
   title: "t",
   body: "",
   uncommitted: 0,
   problem: null,
+  on_default: false,
+  new_branch: null,
+  other_remote: null,
+  lfsconfig: false,
+  lfs_server: null,
+  confirm: [],
+  review: { head: "h", commits: [], commit_count: 0, earlier_commits: 0, files: [], file_count: 0, only_in_history: [], only_in_history_count: 0, uncommitted: [], uncommitted_count: 0, uncommitted_state: "s" },
+  commit_first: true,
+  commit_as: "Dev <dev@example.com>",
   ...over
 });
 
@@ -41,7 +51,10 @@ describe("create pr", () => {
     expect(prButton(null)).toBe("Create PR");
     expect(prButton(info())).toBe("Create PR");
     expect(prButton(info({ gh: false }))).toBe("Push and open on GitHub");
-    expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh.");
+    expect(prLead(info())).toBe("Pushes nanosb/a3f9c1 to origin (github.com/acme/app) and opens a pull request with gh. git pushes with your own credentials.");
+    expect(prLead(info({ gh_account: "jan" }))).toContain("gh opens it as jan.");
+    // A changed address is not named before the ticks show it.
+    expect(prLead(info({ confirm: [{ kind: "Address", before: "github.com/acme/app", now: "github.com/someone-else/app" }] }))).toContain("to origin and opens");
     expect(prLead(info({ gh: false }))).toContain("opens GitHub's page for a new pull request");
     expect(commitFirstLabel(1)).toBe("Commit 1 uncommitted file first");
     expect(commitFirstLabel(3)).toBe("Commit 3 uncommitted files first");

@@ -3,6 +3,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProjectSetup } from "./bindings/ProjectSetup";
+import type { UnsavedFiles } from "./bindings/UnsavedFiles";
+import type { SaveResult } from "./bindings/SaveResult";
 import type { Layout } from "./bindings/Layout";
 import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
@@ -26,7 +28,6 @@ import type { PtyHandle } from "./bindings/PtyHandle";
 import type { SessionList } from "./bindings/SessionList";
 import type { AttachPane } from "./bindings/AttachPane";
 import type { ChangedFile } from "./bindings/ChangedFile";
-import type { FileDiff } from "./bindings/FileDiff";
 import type { CommandOutcome } from "./bindings/CommandOutcome";
 import type { ConfirmAction } from "./bindings/ConfirmAction";
 import type { EnvVar } from "./bindings/EnvVar";
@@ -226,6 +227,16 @@ export function sandboxStopAndRemove(name: string, keepClones = false): Promise<
 }
 
 /** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
+/** Of `names`, the sandboxes with no project whose files a remove would lose (3n / 3n′). */
+export function sandboxesUnsavedFiles(names: string[]): Promise<UnsavedFiles[]> {
+  return call<UnsavedFiles[]>("sandboxes_unsaved_files", { names });
+}
+
+/** Save a group of the sandbox `name` into `dest` (Save and remove). */
+export function sandboxSaveFiles(name: string, group: string, dest: string | null, replace: string[] = []): Promise<SaveResult> {
+  return call<SaveResult>("sandbox_save_files", { name, group, dest, replace });
+}
+
 /** Start `name` without its workload, only to save its work, and stop it, which saves (Windows). */
 export function sandboxSaveWork(name: string): Promise<void> {
   return call<void>("sandbox_save_work", { name });
@@ -450,11 +461,6 @@ export function paneChangedFiles(id: number, now = false): Promise<ChangedFile[]
 /** The user asks for something of pane `id`'s clone: the app reads it now, also after one that took too long (never fails). */
 export function paneLookNow(id: number): Promise<void> {
   return call<void>("pane_look_now", { id }).catch(() => undefined);
-}
-
-/** The first lines of one changed file's diff (the panel's inline preview). */
-export function paneFileDiff(id: number, path: string): Promise<FileDiff> {
-  return call<FileDiff>("pane_file_diff", { id, path });
 }
 
 export function paneDiff(id: number): Promise<string> {

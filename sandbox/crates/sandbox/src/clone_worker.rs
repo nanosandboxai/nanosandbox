@@ -162,6 +162,7 @@ pub(crate) enum Job {
         branch: String,
         /// Message, name and e-mail of a commit of what is not committed.
         commit: Option<(String, String, String)>,
+        agreed: Option<crate::folder_repo::Agreed>,
         /// See [`project::publish_branch_after`].
         known: Option<String>,
     },
@@ -171,6 +172,10 @@ pub(crate) enum Job {
         branch: String,
         base: String,
     },
+    /// Note what a folder of the user's is before a sandbox has it.
+    Start { folder: PathBuf, tree: PathBuf },
+    /// Take what a folder of the user's is on to a repository of the app's.
+    Take(crate::folder_repo::Take),
 }
 
 /// What it answers.
@@ -239,6 +244,8 @@ impl Job {
             | Job::Sync { clone, .. }
             | Job::Publish { clone, .. } => clone,
             Job::LfsFiles { repo, .. } => repo,
+            Job::Start { tree, .. } => tree,
+            Job::Take(take) => &take.place.tree,
         }
     }
 
@@ -281,15 +288,32 @@ impl Job {
                 clone,
                 branch,
                 commit,
+                agreed,
                 known,
             } => UserRepo::of(&source, Some(&clone))
                 .and_then(|source| {
                     let commit = commit
                         .as_ref()
                         .map(|(m, n, e)| (m.as_str(), n.as_str(), e.as_str()));
-                    project::publish_here(&source, &clone, &branch, commit, known.as_deref())
+                    project::publish_here(
+                        &source,
+                        &clone,
+                        &branch,
+                        commit,
+                        known.as_deref(),
+                        agreed.as_ref(),
+                    )
                 })
-                .map(|()| Vec::new())
+                .map(|tip| vec![tip])
+                .into(),
+            Job::Start { folder, tree } => crate::folder_repo::Start::here(&folder, &tree)
+                .and_then(|s| serde_json::to_string(&s).map_err(|e| e.to_string()))
+                .map(|s| vec![s])
+                .into(),
+            Job::Take(take) => take
+                .here()
+                .and_then(|t| serde_json::to_string(&t).map_err(|e| e.to_string()))
+                .map(|t| vec![t])
                 .into(),
         }
     }
@@ -304,6 +328,13 @@ impl Job {
                         time: Duration::from_secs(7 * 24 * 3600),
                         idle: SLOW,
                         memory: u64::MAX,
+                        ..LIMITS
+                    },
+                    // Somebody waits for a sandbox to start.
+                    // (No second, slower try either.)
+                    false if matches!(self, Job::Start { .. }) => Limits {
+                        time: Duration::from_secs(60),
+                        idle: SLOW,
                         ..LIMITS
                     },
                     false => LIMITS,
@@ -453,6 +484,8 @@ fn free_locks(job: &Job, since: std::time::SystemTime) -> Vec<PathBuf> {
         | Job::Sync { source, .. }
         | Job::Publish { source, .. } => source,
         Job::LfsFiles { .. } => return Vec::new(),
+        // A folder a sandbox works in: its locks are left as they are.
+        Job::Start { .. } | Job::Take(_) => return Vec::new(),
     };
     // The user's own repository: never a folder a sandbox works in.
     let Ok(repo) = crate::user_repo::UserRepo::of(source, None).and_then(|r| r.open()) else {

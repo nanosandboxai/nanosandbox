@@ -32,6 +32,10 @@ pub(crate) fn write(dir: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
+pub(crate) fn at(clone: &Path) -> Place {
+    clone.into()
+}
+
 /// A project repo on `main` and a `git clone --local` of it on `nanosb/x`:
 pub(crate) fn own(source: &Path) -> UserRepo {
     UserRepo::of(source, None).unwrap()
@@ -67,13 +71,13 @@ pub(crate) fn project() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
 
 #[test]
 fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
-    let (_t, source, clone, base) = project();
+    let (_t, _source, clone, base) = project();
     write(&clone, "a.txt", "new\nsame\n");
     std::fs::remove_file(clone.join("gone.txt")).unwrap();
     git(&clone, &["add", "-A"]);
     git(&clone, &["commit", "-q", "-m", "Retry the connect"]);
     write(&clone, "b.txt", "one\ntwo\n");
-    let files = branch_files(&clone, &base).unwrap();
+    let files = branch_files(&at(&clone), &base).unwrap();
     let got: Vec<(&str, &str, Option<u32>, Option<u32>)> = files
         .iter()
         .map(|f| (f.status.as_str(), f.path.as_str(), f.added, f.removed))
@@ -86,14 +90,14 @@ fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
             ("D", "gone.txt", Some(0), Some(1)),
         ]
     );
-    let s = summary(&clone, &own(&source), &base, "nanosb/x", &files).unwrap();
+    let s = summary(&at(&clone), "app", "main", &base, "nanosb/x", &files).unwrap();
     // What git can't read is not "nothing uncommitted".
     let index = clone.join(".git/index");
     let good = std::fs::read(&index).unwrap();
     std::fs::write(&index, "no index").unwrap();
-    let e = summary(&clone, &own(&source), &base, "nanosb/x", &files).unwrap_err();
+    let e = summary(&at(&clone), "app", "main", &base, "nanosb/x", &files).unwrap_err();
     assert!(e.message.contains("could not be read"), "{}", e.message);
-    assert!(branch_files(&clone, &base).is_err());
+    assert!(branch_files(&at(&clone), &base).is_err());
     std::fs::write(&index, good).unwrap();
 
     assert_eq!(
@@ -104,22 +108,6 @@ fn the_branch_lists_commits_uncommitted_and_new_files_against_its_start() {
         (s.project.as_str(), s.base_name.as_str(), s.large),
         ("app", "main", false)
     );
-}
-
-#[test]
-fn a_files_diff_is_against_the_start_and_only_for_a_listed_path() {
-    let (_t, _source, clone, base) = project();
-    write(&clone, "a.txt", "new\nsame\n");
-    git(&clone, &["commit", "-qam", "edit"]);
-    write(&clone, "b.txt", "one\n");
-    let files = branch_files(&clone, &base).unwrap();
-    let d = file_diff(DiffOf::Clone(&clone), &base, &files, "a.txt").unwrap();
-    assert!(d.lines[0].starts_with("@@"), "{:?}", d.lines);
-    assert!(d.lines.contains(&"-old".to_string()) && d.lines.contains(&"+new".to_string()));
-    let d = file_diff(DiffOf::Clone(&clone), &base, &files, "b.txt").unwrap();
-    assert_eq!(d.lines, vec!["+one"]);
-    let e = file_diff(DiffOf::Clone(&clone), &base, &files, "gone.txt").unwrap_err();
-    assert_eq!(e.code, ApiErrorCode::NotFound);
 }
 
 #[test]
@@ -143,14 +131,13 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
     assert!(e.committed_ms > 0);
     let (fork, files) = earlier_files(&own(&source), "refs/nanosb/old", "main").unwrap();
     assert_eq!(files[0].path, "c.txt");
-    let d = file_diff(
-        DiffOf::Earlier(&own(&source)),
-        &format!("{fork}..refs/nanosb/old"),
-        &files,
-        "c.txt",
-    )
-    .unwrap();
-    assert_eq!(d.lines[1..], ["+x".to_string(), "+y".to_string()]);
+    let range = format!("{fork}..refs/nanosb/old");
+    let d = crate::file_view::git_diff(At::Own(&own(&source)), &range, "c.txt", true).unwrap();
+    let crate::file_view::FileContent::Text { lines, .. } = d else {
+        panic!("{d:?}")
+    };
+    let texts: Vec<_> = lines.iter().map(|l| (&*l.kind, &*l.text)).collect();
+    assert_eq!(texts, [("+", "x"), ("+", "y")]);
     assert!(earlier_files(&own(&source), "refs/heads/main", "main").is_err());
     assert!(earlier_files(&own(&source), "refs/nanosb/none", "main").is_err()); // A Windows sandbox's work beside its branch is listed too.
     git(
@@ -171,7 +158,7 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
 fn a_planted_git_file_and_paths_leaving_the_clone_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join(".git"), "gitdir: /etc").unwrap();
-    assert!(branch_files(tmp.path(), "HEAD").is_err());
+    assert!(branch_files(&at(tmp.path()), "HEAD").is_err());
     assert!(path_in(tmp.path(), "../x").is_err());
     assert!(path_in(tmp.path(), "/etc/passwd").is_err());
     assert_eq!(

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use nanosb_commands::{format_help, parse, Command, ParseResult};
-use nanosb_host::gitcmd::{At, CloneGit, HostGit, UserRepo, NO_SUBMODULES};
+use nanosb_host::gitcmd::{At, CloneGit, HostGit, Place, UserRepo, NO_SUBMODULES};
 use sandbox::ProjectMount;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -41,6 +41,33 @@ pub struct PaneProject {
     pub mount: ProjectMount,
     /// Clone `HEAD` when the pane was created (`/diff` base).
     pub base: Option<String>,
+    /// The same for each repository of a project with several, by its path in
+    /// the project.
+    pub bases: BTreeMap<String, String>,
+}
+
+impl PaneProject {
+    /// A clone that was just made (it is read here: not under the lock).
+    fn new(mount: ProjectMount) -> Self {
+        let bases = match &mount.layout {
+            sandbox::ProjectLayout::MultiRepo { repos, .. } => repos
+                .iter()
+                .zip(crate::repos::clone_targets(&mount))
+                .filter_map(|(r, t)| {
+                    Some((
+                        crate::repos::key_of(&r.relative_path),
+                        clone_head(&t.clone)?,
+                    ))
+                })
+                .collect(),
+            _ => BTreeMap::new(),
+        };
+        Self {
+            base: mount.worktree_base.as_deref().and_then(clone_head),
+            bases,
+            mount,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -185,10 +212,7 @@ impl Workspace {
     /// Add a pane (with its project clone, if the creator made one).
     pub fn add(&self, pane: NewPane, project: Option<ProjectMount>) -> u32 {
         // Read the clone's HEAD before taking the lock (it runs git).
-        let project = project.map(|mount| {
-            let base = mount.worktree_base.as_deref().and_then(clone_head);
-            PaneProject { mount, base }
-        });
+        let project = project.map(PaneProject::new);
         let mut inner = self.lock();
         let id = inner.store.add(pane);
         if let Some(project) = project {
@@ -250,16 +274,16 @@ impl Workspace {
         let Some(mount) = project else {
             return if self.has_pane(id) { Ok(()) } else { Err(None) };
         };
-        let base = mount.worktree_base.as_deref().and_then(clone_head);
         let branch = nanosb_host::agent::mount_branch(&mount);
+        let project = PaneProject::new(mount);
         let mut inner = self.lock();
         let Some(pane) = inner.store.panes.iter_mut().find(|p| p.id == id) else {
-            return Err(Some(Box::new(mount)));
+            return Err(Some(Box::new(project.mount)));
         };
         if branch.is_some() {
             pane.branch = branch;
         }
-        inner.projects.insert(id, PaneProject { mount, base });
+        inner.projects.insert(id, project);
         Ok(())
     }
 
@@ -282,10 +306,10 @@ impl Workspace {
                     project: p.project.clone(),
                     branch: p.branch.clone(),
                     folder: p.folder,
-                    project_clone: inner
-                        .projects
-                        .get(&p.id)
-                        .map(|pp| PersistedClone::from_mount(&pp.mount, pp.base.clone())),
+                    project_clone: inner.projects.get(&p.id).map(|pp| PersistedClone {
+                        bases: pp.bases.clone(),
+                        ..PersistedClone::from_mount(&pp.mount, pp.base.clone())
+                    }),
                     created: inner.created.contains(&p.id),
                 })
                 .collect(),
@@ -368,6 +392,7 @@ impl Workspace {
                     PaneProject {
                         mount: clone.to_mount(),
                         base: clone.base.clone(),
+                        bases: clone.bases.clone(),
                     },
                 );
             }
@@ -1337,6 +1362,23 @@ impl Workspace {
         self.lock().store.panes.clone()
     }
 
+    /// What pane `id` works on.
+    pub(crate) fn work_of(&self, id: u32) -> Result<crate::repos::PaneWork, ApiError> {
+        let inner = self.lock();
+        let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
+        Ok(crate::repos::PaneWork {
+            sandbox: pane.sandbox.clone(),
+            folder: match pane.folder {
+                true => pane.project.as_ref().map(PathBuf::from),
+                false => None,
+            },
+            project: match pane.folder {
+                true => None,
+                false => inner.projects.get(&id).cloned(),
+            },
+        })
+    }
+
     /// The commit poller's input: every pane with a project clone.
     pub(crate) fn commit_inputs(&self) -> Vec<(u32, nanosb_host::clone_ops::CommitSyncInput)> {
         let inner = self.lock();
@@ -1736,32 +1778,8 @@ pub struct ChangedFile {
     pub removed: Option<u32>,
 }
 
-/// The first lines of one changed file's diff (the panel's inline preview).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct FileDiff {
-    /// Hunk lines from the first `@@` on (an untracked file: its lines as
-    /// `+` lines), at most [`PREVIEW_LINES`].
-    pub lines: Vec<String>,
-    /// More lines follow.
-    pub truncated: bool,
-    /// A binary file (or one too large to read): no lines.
-    pub binary: bool,
-    /// An untracked folder (`git status` lists `dir/`): no lines.
-    pub folder: bool,
-    /// A line shown instead of a diff (a Folder pane's changed or deleted
-    /// file: no earlier version to compare, `folder_changes`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub note: Option<String>,
-}
-
-/// How many diff lines the panel's preview shows.
-pub const PREVIEW_LINES: usize = 40;
-/// Largest untracked file the panel counts or previews.
+/// Largest untracked file the panel counts.
 const UNTRACKED_MAX_BYTES: u64 = 1 << 20;
-/// Most `git diff` output the preview reads before it stops git.
-const DIFF_READ_MAX_BYTES: u64 = 256 * 1024;
 
 /// Parse `git status --porcelain -z` (v1) output: `XY path\0` records with
 /// raw (unquoted) paths; a rename or copy is followed by its source path's
@@ -1823,61 +1841,6 @@ pub(crate) fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-/// The first [`PREVIEW_LINES`] of `lines`.
-pub(crate) fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
-    let mut lines: Vec<String> = lines.take(PREVIEW_LINES + 1).collect();
-    let truncated = lines.len() > PREVIEW_LINES;
-    lines.truncate(PREVIEW_LINES);
-    FileDiff {
-        lines,
-        truncated,
-        binary: false,
-        folder: false,
-        note: None,
-    }
-}
-
-/// The preview of a `git diff` stream: header lines are skipped up to the
-/// first `@@` (a `Binary files` line marks a binary), then at most
-/// [`PREVIEW_LINES`] are kept. Stops reading as soon as one more line shows
-/// there are more. Returns the preview and whether the stream ended.
-fn preview_from_diff<R: std::io::BufRead>(
-    mut r: R,
-    max: usize,
-) -> std::io::Result<(FileDiff, bool)> {
-    let mut diff = FileDiff {
-        lines: Vec::new(),
-        truncated: false,
-        binary: false,
-        folder: false,
-        note: None,
-    };
-    let mut in_body = false;
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        if r.read_until(b'\n', &mut buf)? == 0 {
-            return Ok((diff, true));
-        }
-        let line = String::from_utf8_lossy(&buf);
-        let line = line.trim_end_matches('\n');
-        if !in_body {
-            if line.starts_with("Binary files ") {
-                diff.binary = true;
-            }
-            in_body = line.starts_with("@@");
-            if !in_body {
-                continue;
-            }
-        }
-        if diff.lines.len() == max {
-            diff.truncated = true;
-            return Ok((diff, false));
-        }
-        diff.lines.push(line.to_string());
-    }
 }
 
 /// One `/env` entry with its value masked.
@@ -1990,47 +1953,6 @@ fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
     })
 }
 
-/// What a pane's branch work needs: its clone, the commit it started from,
-/// the project repo and the clone's branch (`None` for a Folder pane, a pane
-/// with no clone or no recorded base).
-pub(crate) struct BranchTarget {
-    pub clone: PathBuf,
-    pub base: String,
-    pub source: UserRepo,
-    pub branch: String,
-    /// The project repo's ref the clone's work is fetched to (`refs/nanosb/<id>`).
-    pub review_ref: Option<String>,
-}
-
-pub(crate) fn branch_target(ws: &Workspace, id: u32) -> Result<Option<BranchTarget>, ApiError> {
-    let inner = ws.lock();
-    let pane = inner.store.get(id).ok_or_else(|| not_found(id))?;
-    if pane.folder {
-        return Ok(None);
-    }
-    let Some(project) = inner.projects.get(&id) else {
-        return Ok(None);
-    };
-    let (Some(clone), Some(base), Some((source, branch))) = (
-        project.mount.worktree_base.clone(),
-        project.base.clone(),
-        project.mount.created_branches.first().cloned(),
-    ) else {
-        return Ok(None);
-    };
-    // A copied folder has no repository but the clone.
-    let Ok(source) = UserRepo::of(&source, Some(&clone)) else {
-        return Ok(None);
-    };
-    Ok(Some(BranchTarget {
-        clone,
-        base,
-        source,
-        branch,
-        review_ref: project.mount.review_target().map(|(_, r)| r),
-    }))
-}
-
 /// A Folder pane's baseline (what its folder held when its sandbox was
 /// started, `folder_changes`); `None` for any other pane.
 fn folder_baseline(
@@ -2045,20 +1967,21 @@ fn folder_baseline(
             _ => return Ok(None),
         }
     };
-    let run = nanosb_host::supervisor::client::SupervisorClient::new(&sandbox)
-        .read_state()
-        .map(|s| s.started_at)
-        .unwrap_or_default();
+    let run = crate::repos::run_of(&sandbox);
     let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
     Ok(Some(crate::folder_changes::baseline(
-        &desktop, &sandbox, &folder, &run,
+        &desktop,
+        &sandbox,
+        &folder,
+        &run,
+        &[],
     )))
 }
 
 /// The host's view of a clone, or why git is not run on it (one that has too
 /// much in it is left alone for a while, [`sandbox::looks`]).
-pub(crate) fn open_clone(clone: &Path) -> Result<CloneGit, ApiError> {
-    CloneGit::look(clone)
+pub(crate) fn open_clone(clone: &Place) -> Result<CloneGit, ApiError> {
+    CloneGit::look_at(clone)
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, format!("Refused: {e}.")))
 }
 
@@ -2102,10 +2025,10 @@ fn diff_head(clone: &CloneGit) -> HostGit {
 /// null: the list itself never fails on them.
 pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
     if let Some(base) = folder_baseline(ws, id)? {
-        return Ok(crate::folder_changes::changed_files(&base));
+        return Ok(crate::folder_changes::changed_files(&base, &[]));
     }
     let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
+    let git = open_clone(&clone.as_path().into())?;
     let mut files = status_in(&git)?;
     let counts = diff_head(&git)
         .args(["--numstat", "-z", "HEAD"])
@@ -2128,60 +2051,6 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
     Ok(files)
 }
 
-/// The panel's inline preview of one changed file: its diff against `HEAD`
-/// from the first hunk on (an untracked file: its lines as `+` lines), at
-/// most [`PREVIEW_LINES`]. Only a path `git status` lists is read.
-pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiError> {
-    if let Some(base) = folder_baseline(ws, id)? {
-        return crate::folder_changes::file_diff(&base, path);
-    }
-    let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
-    let files = status_in(&git)?;
-    let file = files.iter().find(|f| f.path == path).ok_or_else(|| {
-        ApiError::new(
-            ApiErrorCode::NotFound,
-            format!("{path} has no uncommitted changes"),
-        )
-    })?;
-    if file.status == "?" {
-        let none = |binary: bool, folder: bool| FileDiff {
-            lines: Vec::new(),
-            truncated: false,
-            binary,
-            folder,
-            note: None,
-        };
-        if path.ends_with('/') {
-            return Ok(none(false, true));
-        }
-        return Ok(match read_untracked(&clone, path) {
-            Some(text) => preview(text.lines().map(|l| format!("+{l}"))),
-            None => none(true, false),
-        });
-    }
-    let mut cmd = diff_head(&git);
-    cmd.args(["HEAD", "--"]).arg(path);
-    stream_diff(cmd, PREVIEW_LINES)
-}
-
-/// Run a `git diff` command and keep its hunks from the first `@@` on, at
-/// most `max` lines. git is stopped after [`DIFF_READ_MAX_BYTES`].
-pub(crate) fn stream_diff(mut cmd: HostGit, max: usize) -> Result<FileDiff, ApiError> {
-    let done = cmd
-        .first(DIFF_READ_MAX_BYTES)
-        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    if !done.cut && !done.status.success() {
-        return Err(ApiError::internal("git diff failed"));
-    }
-    let (mut diff, _) = preview_from_diff(&mut &*done.stdout, max)
-        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
-    if done.cut && !diff.lines.is_empty() {
-        diff.truncated = true;
-    }
-    Ok(diff)
-}
-
 /// `/diff [--stat]`, like the TUI: the source repo's `refs/nanosb/<id>`
 /// against the base first, else the (hardened) clone-local diff.
 pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
@@ -2190,7 +2059,7 @@ pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
         base,
         review,
     } = clone_of(ws, id)?;
-    let git = open_clone(&clone)?;
+    let git = open_clone(&clone.as_path().into())?;
     let base = base.ok_or_else(|| {
         ApiError::new(
             ApiErrorCode::Conflict,
@@ -2797,7 +2666,7 @@ pub async fn pane_changed_files(
         }
     }
     LOOKS
-        .look(id, move || changed_files(&app.state::<Workspace>(), id))
+        .look(id, "", move || changed_files(&app.state::<Workspace>(), id))
         .await
 }
 
@@ -2808,11 +2677,6 @@ pub fn pane_look_now(app: AppHandle, id: u32) {
     if let Ok(info) = clone_of(&app.state::<Workspace>(), id) {
         sandbox::looks::no_wait(&info.clone);
     }
-}
-
-#[tauri::command]
-pub async fn pane_file_diff(app: AppHandle, id: u32, path: String) -> Result<FileDiff, ApiError> {
-    blocking(move || file_diff(&app.state::<Workspace>(), id, &path)).await
 }
 
 #[tauri::command]
@@ -3148,45 +3012,13 @@ mod tests {
     }
 
     #[test]
-    fn diff_preview_stops_after_the_limit() {
-        let mut text = String::from("diff --git a/x b/x\nindex 1..2\n--- a/x\n+++ b/x\n");
-        for i in 0..1000 {
-            text.push_str(&format!("+line {i}\n"));
-        }
-        // The hunk header starts the body.
-        let text = text.replacen("+line 0\n", "@@ -0,0 +1,1000 @@\n+line 0\n", 1);
-        let mut r = std::io::Cursor::new(text.into_bytes());
-        let (d, ended) = preview_from_diff(&mut r, PREVIEW_LINES).unwrap();
-        assert_eq!(
-            (d.lines.len(), d.truncated, ended),
-            (PREVIEW_LINES, true, false)
-        );
-        assert_eq!(d.lines[0], "@@ -0,0 +1,1000 @@");
-        assert!(
-            (r.position() as usize) < 2000,
-            "stopped early: {}",
-            r.position()
-        );
-        let (d, ended) = preview_from_diff(
-            std::io::Cursor::new(b"diff --git a/p b/p\nBinary files a/p and b/p differ\n".to_vec()),
-            PREVIEW_LINES,
-        )
-        .unwrap();
-        assert!(d.binary && d.lines.is_empty() && ended);
-    }
-
-    #[test]
-    fn untracked_preview_is_capped_and_never_follows_symlinks() {
+    fn untracked_text_is_capped_and_never_follows_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
         std::fs::write(dir.path().join("long.txt"), long).unwrap();
         std::fs::write(dir.path().join("bin"), b"a\0b").unwrap();
         let text = read_untracked(dir.path(), "long.txt").unwrap();
-        let p = preview(text.lines().map(|l| format!("+{l}")));
-        assert_eq!(
-            (p.lines.len(), p.truncated, p.lines[0].as_str()),
-            (PREVIEW_LINES, true, "+line 0")
-        );
+        assert_eq!(text.lines().count(), 100);
         assert_eq!(read_untracked(dir.path(), "bin"), None, "binary");
         assert_eq!(
             read_untracked(dir.path(), "../long.txt"),
@@ -3205,7 +3037,7 @@ mod tests {
     /// or a file symlink is never followed out of the clone.
     #[cfg(windows)]
     #[test]
-    fn untracked_preview_never_follows_links_on_windows() {
+    fn untracked_text_never_follows_links_on_windows() {
         use crate::test_links::{file_link, junction};
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "s3cret").unwrap();
@@ -3314,27 +3146,7 @@ mod tests {
                 },
             ]
         );
-        // The inline preview: the hunk from `@@` on; an untracked file as `+` lines.
-        let d = file_diff(&ws, id, "README").unwrap();
-        assert!(d.lines[0].starts_with("@@"), "{d:?}");
-        assert_eq!(
-            &d.lines[1..],
-            [
-                "-hi",
-                "\\ No newline at end of file",
-                "+changed",
-                "\\ No newline at end of file"
-            ]
-        );
-        assert!(!d.truncated && !d.binary);
-        let d = file_diff(&ws, id, "new.txt").unwrap();
-        assert_eq!(d.lines, ["+x"]);
-        // An untracked folder has no preview; a quoted (non-ASCII) path gets
-        // its counts and preview from the raw `-z` paths.
-        std::fs::create_dir(clone.join("newdir")).unwrap();
-        std::fs::write(clone.join("newdir/a"), "a").unwrap();
-        let d = file_diff(&ws, id, "newdir/").unwrap();
-        assert!(d.folder && !d.binary && d.lines.is_empty(), "{d:?}");
+        // A quoted (non-ASCII) path gets its counts from the raw `-z` paths.
         // (`"` can't be in a Windows file name; `é` alone is quoted too.)
         let quoted = if cfg!(windows) {
             "é q.txt"
@@ -3345,14 +3157,7 @@ mod tests {
         let files = changed_files(&ws, id).unwrap();
         let f = files.iter().find(|f| f.path == quoted).unwrap();
         assert_eq!((f.added, f.removed), (Some(2), Some(0)));
-        assert_eq!(file_diff(&ws, id, quoted).unwrap().lines, ["+one", "+two"]);
-        std::fs::remove_dir_all(clone.join("newdir")).unwrap();
         std::fs::remove_file(clone.join(quoted)).unwrap();
-        // Only a listed path is read: nothing outside the clone, nothing unchanged.
-        assert_eq!(
-            file_diff(&ws, id, "../../etc/passwd").unwrap_err().code,
-            ApiErrorCode::NotFound
-        );
         git(&clone, &["add", "-A"]);
         git(&clone, &["commit", "-q", "-m", "work"]);
         let d = diff(&ws, id, false).unwrap();

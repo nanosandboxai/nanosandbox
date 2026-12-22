@@ -445,6 +445,9 @@ enum Open<'a> {
     SessionAttach { id: &'a str, since: u64 },
 }
 
+/// The most output [`ExecClient::exec_with`] buffers.
+pub const MAX_BUFFERED: usize = 64 << 20;
+
 /// Host-side exec client bound to one sandbox's exec socket.
 pub struct ExecClient {
     socket: PathBuf,
@@ -501,12 +504,14 @@ impl ExecClient {
         self.socket.exists()
     }
 
-    /// Run a command and buffer all output.
+    /// Run a command and buffer its output (see [`Self::exec_with`]).
     pub fn exec(&self, command: &str, args: &[&str]) -> ExecResultT<ExecResult> {
         self.exec_with(command, args, ExecOptions::default())
     }
 
-    /// Run a command with options and buffer all output.
+    /// Run a command with options and buffer its output, at most
+    /// [`MAX_BUFFERED`] bytes of stdout and stderr together: past that the
+    /// call ends with an error (stream the output instead).
     pub fn exec_with(
         &self,
         command: &str,
@@ -519,10 +524,18 @@ impl ExecClient {
         let mut stderr = String::new();
         loop {
             match handle.next_event(None)? {
-                Some(ExecEvent::Output(chunk)) => match chunk.stream {
-                    Stream::Stdout => stdout.push_str(&chunk.data),
-                    Stream::Stderr => stderr.push_str(&chunk.data),
-                },
+                Some(ExecEvent::Output(chunk)) => {
+                    if stdout.len() + stderr.len() + chunk.data.len() > MAX_BUFFERED {
+                        return Err(ExecError::Protocol(format!(
+                            "the command's output is larger than {} MB",
+                            MAX_BUFFERED >> 20
+                        )));
+                    }
+                    match chunk.stream {
+                        Stream::Stdout => stdout.push_str(&chunk.data),
+                        Stream::Stderr => stderr.push_str(&chunk.data),
+                    }
+                }
                 Some(ExecEvent::Exit { code }) => {
                     return Ok(ExecResult {
                         exit_code: code,
@@ -1892,6 +1905,23 @@ mod tests {
         assert_eq!(res.exit_code, 0);
         assert!(res.success());
         h.join().unwrap();
+    }
+
+    #[test]
+    fn buffered_output_has_a_limit() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            let chunk = "x".repeat(1 << 20);
+            for _ in 0..(MAX_BUFFERED >> 20) + 2 {
+                write_frame(s, &serde_json::json!({"type":"stdout","data":chunk}));
+            }
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+        });
+        let client = ExecClient::new(&path);
+        let err = client.exec("yes", &[]).unwrap_err();
+        assert!(err.to_string().contains("larger than 64 MB"), "{err}");
+        drop(client);
+        let _ = h.join();
     }
 
     #[test]

@@ -51,7 +51,7 @@ async function panelSketch(page: Page, file: string): Promise<void> {
   await page.locator("#C .win").screenshot({ path: `design/parity/${file}` });
 }
 
-/** The app's sandbox panel at 1180 × 640 (the sketch window), the first changed file's preview open. */
+/** The app's sandbox panel at 1180 × 640 (the sketch window), the first changed file open beside it. */
 async function panelApp(page: Page, file: string, width?: number): Promise<void> {
   await page.setViewportSize({ width: 1180, height: 640 });
   await openScreen(page, "ws");
@@ -62,7 +62,7 @@ async function panelApp(page: Page, file: string, width?: number): Promise<void>
     await page.keyboard.press(width <= 260 ? "Home" : "End");
   }
   await drawer.getByRole("button", { name: /client\.rs/ }).click();
-  await drawer.locator(".diffprev .p").first().waitFor();
+  await page.locator("nsb-workspace nsb-file-view .l.p").first().waitFor();
   await page.waitForTimeout(1200);
   await page.locator("nsb-workspace .ws").screenshot({ path: `design/parity/${file}` });
 }
@@ -463,6 +463,7 @@ test.describe("parity", () => {
     ["panel-nofolder", "panel-nofolder-sketch.png"],
     ["panel-nofolder-saved", "panel-nofolder-saved-sketch.png"],
     ["panel-nofolder-remove", "panel-nofolder-remove-sketch.png"],
+    ["sb-remove-unsaved", "sb-remove-unsaved-sketch.png"],
     ["panel-repos", "panel-repos-sketch.png"],
     ["panel-folder-git", "panel-folder-git-sketch.png"],
     ["panel-file", "panel-file-sketch.png"],
@@ -780,7 +781,8 @@ test.describe("parity", () => {
   // The panel's Changes screen (sketch 3i) and Create PR (3j).
   for (const [id, file] of [
     ["panel-changes", "panel-changes-sketch.png"],
-    ["panel-pr", "panel-pr-sketch.png"]
+    ["panel-pr", "panel-pr-sketch.png"],
+    ["panel-pr-folder", "panel-pr-folder-sketch.png"]
   ] as const) {
     test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
       await sketch(page, id, file);
@@ -793,11 +795,91 @@ test.describe("parity", () => {
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator(".brow .bmain").click();
     const screen = drawer.locator("nsb-branch-changes");
-    await screen.locator("button.file", { hasText: "client.rs" }).click();
-    await screen.locator(".diffprev").waitFor();
+    await screen.locator(".sum").waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/panel-changes-app.png" });
   });
+
+  test("parity_panel_pr_folder_app", async ({ page }) => {
+    await page.addInitScript(() => (window.__NSB_PR_DOUBTS__ = true));
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    await drawer.locator(".brow").getByRole("button", { name: "Create PR" }).click();
+    await drawer.locator("nsb-pr-dialog .confirm").waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/panel-pr-folder-app.png" });
+  });
+
+  // A sandbox with no project (3l) and after Save to a folder (3m).
+  for (const [file, saved] of [
+    ["panel-nofolder-app.png", false],
+    ["panel-nofolder-saved-app.png", true]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      await page.addInitScript(() => {
+        window.__NSB_NO_PROJECT__ = true;
+        ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed"));
+      });
+      await page.setViewportSize({ width: 1180, height: 720 });
+      await openScreen(page, "ws");
+      const bar = page.locator("nsb-titlebar");
+      await bar.locator(".proj").click();
+      await bar.getByRole("menuitem", { name: /All projects/ }).click();
+      await page.locator("nsb-ws-tabs").getByText("claude").first().click();
+      const row = page.locator("nsb-ws-drawer .brow.onlyin");
+      await row.waitFor();
+      if (saved) {
+        await row.getByRole("button", { name: "Save to a folder" }).click();
+        await page.locator("nsb-app-toaster").getByText("Saved todo-app").waitFor();
+      }
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `design/parity/${file}` });
+    });
+  }
+
+  // Changed files per repository (3o, 3p) and the file view (3q), at 1180 px and narrow.
+  for (const [file, width, flag, panel] of [
+    ["panel-repos-app.png", 1180, "repos", 0],
+    ["panel-folder-git-app.png", 1180, "folder-git", 0],
+    ["panel-repos-narrow-app.png", 1180, "repos", 260],
+    ["panel-repos-light-app.png", 1180, "repos", 0]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      if (flag === "repos") await page.addInitScript(() => (window.__NSB_REPOS__ = true));
+      if (flag === "folder-git") await page.addInitScript(() => (window.__NSB_FOLDER_GIT__ = true));
+      // As the sketch: Sessions, Skills and MCP servers folded.
+      await page.addInitScript(() => ["panel.sessions", "panel.skills", "panel.mcp"].forEach((k) => localStorage.setItem(`nsb-disclosure:${k}`, "closed")));
+      await page.setViewportSize({ width, height: 720 });
+      await openScreen(page, "ws");
+      await page.locator("nsb-workspace nsb-ws-drawer .brow").first().waitFor();
+      if (panel) {
+        const split = page.getByRole("separator", { name: "Resize the sandbox panel" });
+        await split.focus();
+        await page.keyboard.press("Home");
+      }
+      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `design/parity/${file}` });
+    });
+  }
+  for (const [file, width] of [
+    ["panel-file-app.png", 1180],
+    ["panel-file-narrow-app.png", 640],
+    ["panel-file-light-app.png", 1180]
+  ] as const) {
+    test(`parity_${file.replace(/\.png$/, "").replace(/-/g, "_")}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 720 });
+      await openScreen(page, "ws");
+      await page.locator("nsb-workspace nsb-ws-drawer").getByRole("button", { name: /client\.rs/ }).click();
+      await page.locator("nsb-workspace nsb-file-view .l.p").first().waitFor();
+      if (file.includes("light")) await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
+      await page.waitForTimeout(800);
+      await page.screenshot({ path: `design/parity/${file}` });
+    });
+  }
 
   test("parity_panel_pr_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });

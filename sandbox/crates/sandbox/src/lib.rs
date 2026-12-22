@@ -34,6 +34,7 @@ pub mod clone_worker;
 pub mod config;
 pub mod deploy;
 pub mod error;
+pub mod folder_repo;
 mod lfs;
 pub mod looks;
 pub mod project;

@@ -247,11 +247,17 @@ export abstract class OverlayElement extends LitElement {
     // The dialog stays up for the leave motion; focus goes back once it is
     // closed (the page behind is inert until then). Reopened meanwhile, it
     // keeps `returnTo` for the next close.
+    // Focus goes back only to a page it was taken from: not from a removed
+    // overlay, and not once something else has it.
     this.leaveTimer = setTimeout(() => {
       this.dialog?.close();
       const back = this.returnTo;
       this.returnTo = null;
-      if (back?.isConnected) back.focus();
+      const now = deepActive();
+      let at: Node | null = now;
+      while (at && at !== this) at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null);
+      const lost = !now || now === document.body || at === this;
+      if (back?.isConnected && this.isConnected && lost) back.focus();
     }, this.leaveMs);
     const value = this.closeValue;
     this.closeValue = "";

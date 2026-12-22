@@ -1105,7 +1105,7 @@ fn a_branch_goes_to_an_empty_repository() {
     let to = UserRepo::of(&to, None).unwrap();
     let branch = "nanosb/safe0001";
     for _ in 0..2 {
-        crate::project::publish_branch_after(&to, &c.clone, branch, None, &known).unwrap();
+        crate::project::publish_branch_after(&to, &c.clone, branch, None, &known, None).unwrap();
         let there = contents(&to.path().join("lfs"));
         assert_eq!(there.iter().map(|f| &*f.1).collect::<Vec<_>>(), [b"new"]);
     }
@@ -1325,7 +1325,7 @@ fn a_shallow_project_stays_whole() {
         mount.create_source_branch_and_fetch().unwrap();
         good("sync");
         let own = UserRepo::of(&source, Some(&clone)).unwrap();
-        crate::project::publish_branch(&own, &clone, "nanosb/safe0001", None).unwrap();
+        crate::project::publish_branch(&own, &clone, "nanosb/safe0001", None, None).unwrap();
         good("publish");
         git(&source, &["branch", "-qD", "nanosb/safe0001"]);
         std::fs::write(clone.join("late"), "l").unwrap();

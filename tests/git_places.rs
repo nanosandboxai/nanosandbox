@@ -22,8 +22,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "desktop/src-tauri/src/pull_request.rs",
-        2,
-        "as_the_user in a UserRepo: identity, push",
+        5,
+        "as_the_user in a UserRepo: identity; Tools::run_in: the remote's address, its branches, push, and whether the user's settings go by folder",
     ),
     (
         "runtime/crates/runtime/src/runtime/whp/workspace.rs",
@@ -47,8 +47,8 @@ const PLACES: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/user_repo.rs",
-        1,
-        "UserRepo::open",
+        2,
+        "UserRepo::open, and one of the app's own to push a folder's commits from",
     ),
 ];
 
@@ -56,6 +56,7 @@ const MARKS: &[&str] = &[
     "Command::new(\"git\")",
     "command(\"git\")",
     "as_the_user(\"git\"",
+    "run_in(\"git\"",
     "Repository::open",
     "Repository::init",
     "Repository::discover",
@@ -123,8 +124,8 @@ const READS: &[(&str, usize, &str)] = &[
     ),
     (
         "sandbox/crates/sandbox/src/clone_git.rs",
-        3,
-        "the host's git directory, the user's settings",
+        4,
+        "the host's git directory (and the copy of its index as it was read), the user's settings",
     ),
     (
         "sandbox/crates/sandbox/src/clone_worker.rs",

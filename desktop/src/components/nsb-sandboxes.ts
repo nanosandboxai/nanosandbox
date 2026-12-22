@@ -11,6 +11,8 @@ import {
   sandboxAction,
   sandboxSaveWork,
   sandboxStopAndRemove,
+  sandboxesUnsavedFiles,
+  sandboxSaveFiles,
   sandboxesDrawerWidthGet,
   sandboxesDrawerWidthSet,
   sandboxesProjectWork,
@@ -19,6 +21,9 @@ import {
 } from "../ipc/client";
 import { SANDBOXES_DRAWER_WIDTH, SLOW, clampSandboxesDrawer, pushUsage, sandboxesDrawerBounds, savingWords, type UsageSample } from "../sandbox-drawer";
 import { notify } from "../notices";
+import { LOST_WITH_IT, lossText } from "../changed-files";
+import type { UnsavedFiles } from "../ipc/bindings/UnsavedFiles";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
@@ -678,14 +683,23 @@ export class NsbSandboxes extends LitElement {
     const row = this.rows.find((r) => r.name === name);
     const running = !!row && !isStopped(row);
     // If the core cannot tell, say so anyway (the save runs whenever there is a clone).
-    const work = await sandboxesProjectWork([name]).catch((): string[] => [name]);
+    const [work, lost] = await Promise.all([
+      sandboxesProjectWork([name]).catch((): string[] => [name]),
+      sandboxesUnsavedFiles([name]).catch((): UnsavedFiles[] => [])
+    ]);
+    const files = lost.find((u) => u.sandbox === name) ?? null;
+    if (files && !files.unknown) {
+      this.confirm = this.saveAndRemove(name, drawer, running, files);
+      return;
+    }
     this.confirm = {
       title: `Remove ${name}?`,
       body: [
         "It is removed with its state.",
         ...(running ? [`It is stopped first.${snapshotLost(row)}`] : []),
         ...(work.includes(name) ? ["Project work is saved to its branch first."] : []),
-        "This cannot be undone."
+        "This cannot be undone.",
+        ...(files?.unknown ? [LOST_WITH_IT] : [])
       ].join(" "),
       label: running ? "Stop and remove" : "Remove",
       stay: true,
@@ -702,6 +716,44 @@ export class NsbSandboxes extends LitElement {
         } finally {
           this.focusAfterConfirm(name, drawer, at);
         }
+      }
+    };
+  }
+
+  /**
+   * A sandbox with no project whose files are only in it (sketch 3n): Save
+   * and remove (the folder dialog, every group copied, then the removal;
+   * nothing is removed unless every file was saved), or Remove without
+   * saving.
+   */
+  private saveAndRemove(name: string, drawer: boolean, running: boolean, files: UnsavedFiles): Confirm {
+    const remove = async () => {
+      const at = this.visibleRows.findIndex((r) => r.name === name);
+      try {
+        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+      } finally {
+        this.focusAfterConfirm(name, drawer, at);
+      }
+    };
+    const one = files.groups.length === 1;
+    return {
+      title: `Remove ${name}?`,
+      body: `${running ? "It is stopped first and removed" : "It is removed"} with its state. This cannot be undone. ${lossText(files)} ${one ? "is" : "are"} only in this sandbox and would be deleted.`,
+      label: "Save and remove",
+      stay: true,
+      alt: { label: "Remove without saving", run: remove },
+      run: async (progress) => {
+        const dest = await openDialog({ directory: true, multiple: false, title: `Save the files of ${name} to a folder` });
+        if (dest === null || Array.isArray(dest)) throw { code: "Cancelled", message: "No folder was chosen: nothing was removed." };
+        for (const g of files.groups) {
+          progress?.(`Saving ${g.name}…`);
+          const res = await sandboxSaveFiles(name, g.group, dest);
+          if (res.differs.length > 0) throw { code: "Conflict", message: `${res.dest} has other copies of ${res.differs.length} ${res.differs.length === 1 ? "file" : "files"}: choose another folder. Nothing was removed.` };
+          if (res.skipped.length > 0) throw { code: "Conflict", message: `Not every file was saved (${res.skipped.map((x) => x.path).join(", ")}). Nothing was removed.` };
+        }
+        progress?.(running ? "Stopping…" : "Removing…");
+        await remove();
+        notify({ tone: "success", title: `Saved and removed ${name}`, detail: `Its files are in ${dest}.`, source: "sandboxes" });
       }
     };
   }
@@ -797,11 +849,15 @@ export class NsbSandboxes extends LitElement {
     // A pane's clone or one the sandbox's config names is committed and
     // fetched back before removal. If the core cannot tell, say so anyway
     // (the save runs whenever there is a clone).
-    const withWork = await sandboxesProjectWork(names).catch((): string[] => names);
+    const [withWork, lost] = await Promise.all([
+      sandboxesProjectWork(names).catch((): string[] => names),
+      sandboxesUnsavedFiles(names).catch((): UnsavedFiles[] => [])
+    ]);
     const saves = withWork.length > 0 ? " Project work is saved to its branch first." : "";
+    const loses = lost.length > 0 ? ` Files only in ${lost.length === 1 ? "this sandbox" : "these sandboxes"} would be deleted: ${lost.map((u) => `${u.sandbox}: ${lossText(u)}`).join("; ")}.` : "";
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
-      body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.`,
+      body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.${loses}`,
       label: running.length > 0 ? "Stop and delete" : "Delete",
       // Busy with its progress until every row was tried.
       stay: true,
