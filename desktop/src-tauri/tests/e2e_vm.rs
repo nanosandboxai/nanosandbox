@@ -598,6 +598,161 @@ fn a_kill_saves_what_the_agent_wrote_until_the_end() {
     }
 }
 
+/// A shallow project with files in Git LFS: what the agent commits, a new
+/// file in Git LFS with its content in the clone's store among it, reaches
+/// the project at the kill, content included and checked; the project stays
+/// shallow and whole. A second sandbox on the saved branch gets the content.
+/// Then a kill whose save the user ends with Close pane, keep the clone: the
+/// clone stays, marked as kept.
+#[test]
+#[ignore = "needs a nanosb-runtime (NANOSB_BINARY_PATH; macOS: codesigned), the runtime files, git-lfs and network"]
+fn a_shallow_lfs_project_is_saved_whole() {
+    use sha2::{Digest, Sha256};
+    let status = helper();
+    sandbox::clone_worker::use_program(std::env::var_os("NANOSB_BINARY_PATH").unwrap().into());
+    let state = tempfile::tempdir().unwrap();
+    let root = state.path().canonicalize().unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let origin = root.join("origin");
+    std::fs::create_dir(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["lfs", "install", "--local"]);
+    git(&origin, &["lfs", "track", "*.bin"]);
+    std::fs::write(origin.join("old.bin"), "old content\n").unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "-m", "one"]);
+    std::fs::write(origin.join("README"), "two").unwrap();
+    git(&origin, &["add", "-A"]);
+    git(&origin, &["commit", "-q", "-m", "two"]);
+    let url = format!("file://{}", origin.display());
+    git(&root, &["clone", "-q", "--depth", "1", &url, "project"]);
+    let src = root.join("project");
+    git(&src, &["lfs", "install", "--local"]);
+    git(&src, &["lfs", "pull"]);
+    assert_eq!(git(&src, &["rev-parse", "--is-shallow-repository"]), "true");
+
+    let content = "made in the sandbox\n";
+    let oid: String = Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let req = NewAgentReq {
+        agent: "opencode".into(),
+        project: Some(src.clone()),
+        cpus: Some(2),
+        memory_mb: Some(1024),
+        timeout_secs: Some(900),
+        ..NewAgentReq::default()
+    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    // As git-lfs does it: the pointer is committed, the content is in the
+    // clone's store.
+    let work = format!(
+        "git config user.name a; git config user.email a@a; \
+         test \"$(cat old.bin)\" = 'old content' && echo had-old; \
+         d=.git/lfs/objects/{a}/{b}; mkdir -p $d; printf '{content_esc}' > $d/{oid}; \
+         printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:{oid}\\nsize {size}\\n' > new.bin; \
+         git add new.bin; git commit -qm lfs; echo did-$((6*7))",
+        a = &oid[..2],
+        b = &oid[2..4],
+        content_esc = "made in the sandbox\\n",
+        size = content.len(),
+    );
+    run_and_expect(&name, shell_command(), Some(&work), "lfs work", |s| {
+        s.contains("did-42")
+    });
+    let shown = ws.snapshot();
+    let branch = shown
+        .panes
+        .iter()
+        .find(|p| p.id == pane)
+        .and_then(|p| p.branch.clone())
+        .expect("a branch");
+    let (_, teardown) = ws.kill_pane(pane, &killer).expect("kill");
+    assert!(matches!(teardown, Teardown::Done { .. }), "{teardown:?}");
+    let saved = format!("refs/nanosb/{}", branch.trim_start_matches("nanosb/"));
+    let store = src
+        .join(".git/lfs/objects")
+        .join(&oid[..2])
+        .join(&oid[2..4])
+        .join(&oid);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), content);
+    git(&src, &["cat-file", "-e", &format!("{saved}:new.bin")]);
+    assert_eq!(git(&src, &["rev-parse", "--is-shallow-repository"]), "true");
+    git(&src, &["fsck", "--connectivity-only", "--no-dangling"]);
+
+    // Merged, the next sandbox has the content in its working file.
+    git(&src, &["merge", "-q", "--ff-only", &saved]);
+    assert_eq!(
+        std::fs::read_to_string(src.join("new.bin")).unwrap(),
+        content
+    );
+    let ws = Workspace::default();
+    let (name, pane) = create(&status, &ws, state.path(), &Mutex::default(), &req);
+    let _guard2 = KillOnDrop {
+        name: name.clone(),
+        socket: status.helper_socket.clone(),
+    };
+    run_and_expect(
+        &name,
+        shell_command(),
+        Some("cat new.bin; echo end-$((6*7))"),
+        "content",
+        |s| s.contains("made in the sandbox") && s.contains("end-42"),
+    );
+    // A save that takes long (300 MB that is nowhere else), which the user
+    // ends by keeping the clone as it is.
+    run_and_expect(
+        &name,
+        shell_command(),
+        Some("head -c 300000000 /dev/urandom > big.dat; sync; echo big-$((6*7))"),
+        "big",
+        |s| s.contains("big-42"),
+    );
+    let clone = ws.referenced_clones().into_iter().next().unwrap();
+    let saving = std::thread::scope(|scope| {
+        let kill = scope.spawn(|| ws.kill_pane(pane, &killer));
+        // Once the save runs.
+        let until = Instant::now() + Duration::from_secs(60);
+        while !ws.is_saving(pane) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        let t = Instant::now();
+        let kept = ws.kill_pane_keeping_clone(pane, &killer);
+        let took = t.elapsed();
+        let killed = kill.join().unwrap();
+        eprintln!("the kill that saved: {killed:?}");
+        (kept.map(|(_, t)| t), took)
+    });
+    eprintln!(
+        "keep the clone during a save: {:?} after {:?}",
+        saving.0, saving.1
+    );
+    assert!(saving.0.is_ok(), "{:?}", saving.0);
+    assert!(saving.1 < Duration::from_secs(30), "{:?}", saving.1);
+    assert!(sandbox::project::is_kept_clone(std::path::Path::new(
+        &clone
+    )));
+    let _ = std::fs::remove_dir_all(&clone);
+}
+
 /// The meters of a sandbox: its vCPUs busy and idle, the memory its programs
 /// take and give back, and its disk without the holes of its image.
 #[test]
@@ -824,6 +979,9 @@ fn the_work_of_a_real_sandbox_reaches_the_project() {
         let (theirs, mine) = (src.join(&rel), clone.join(&rel));
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
         std::fs::hard_link(&theirs, &mine).unwrap();
+        // As an older version left it: never given files of its own.
+        let name_of = clone.file_name().unwrap().to_string_lossy().to_string();
+        let _ = std::fs::remove_file(clone.with_file_name(format!(".own-{name_of}")));
         let before = std::fs::read(&theirs).unwrap();
         let shown = ask(
             &name,

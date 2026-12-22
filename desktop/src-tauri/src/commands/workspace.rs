@@ -1112,6 +1112,11 @@ impl Workspace {
         Ok((sandbox, teardown))
     }
 
+    /// Whether a Kill saves pane `id`'s clone now.
+    pub fn is_saving(&self, id: u32) -> bool {
+        self.lock().saving.contains(&id)
+    }
+
     /// End a save of pane `id`'s clone that runs (a Kill), and wait until it
     /// has: the user keeps the clone as it is instead. What it saved stays.
     pub fn stop_saving(&self, id: u32) {
