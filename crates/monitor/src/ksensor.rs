@@ -157,6 +157,11 @@ pub struct KsensorParser {
     pub unknown: u64,
     /// Fork records (no event of their own).
     pub forks: u64,
+    /// Processes not remembered because the exe map was full.
+    pub exe_dropped: u64,
+    /// `exe_dropped` already reported.
+    exe_dropped_reported: u64,
+    max_procs: usize,
 }
 
 impl KsensorParser {
@@ -171,6 +176,9 @@ impl KsensorParser {
             malformed: 0,
             unknown: 0,
             forks: 0,
+            exe_dropped: 0,
+            exe_dropped_reported: 0,
+            max_procs: MAX_PROCS,
         }
     }
 
@@ -194,7 +202,19 @@ impl KsensorParser {
 
     /// Report the invalid records summed since the first of their reason.
     /// Call it at every heartbeat and at the end of the stream.
+    /// Also reports processes the exe map had no room for (`sensor.lost`,
+    /// `reason: "exe map full"`).
     pub fn flush(&mut self, out: &mut Vec<RawEvent>) {
+        let dropped = self.exe_dropped - self.exe_dropped_reported;
+        if dropped > 0 {
+            out.push(
+                RawEvent::new(Source::Sensor, ev::SENSOR_LOST)
+                    .field("source", "proc")
+                    .field("reason", "exe map full")
+                    .field("count", dropped),
+            );
+            self.exe_dropped_reported = self.exe_dropped;
+        }
         for (reason, count, rtype) in std::mem::take(&mut self.spoof) {
             if count > 0 {
                 out.push(spoof(reason, rtype).field("count", count));
@@ -213,8 +233,12 @@ impl KsensorParser {
     }
 
     fn remember(&mut self, tgid: u32, exe: String) {
-        if self.exe.len() < MAX_PROCS || self.exe.contains_key(&tgid) {
+        if self.exe.len() < self.max_procs || self.exe.contains_key(&tgid) {
             self.exe.insert(tgid, exe);
+        } else {
+            // Its later events get `exe: ""`; reported by `flush`.
+            self.exe.remove(&tgid);
+            self.exe_dropped += 1;
         }
     }
 
@@ -255,8 +279,13 @@ impl KsensorParser {
                 r.comm(offset_of!(T, comm))?;
                 self.forks += 1;
                 if child != h.tgid {
-                    if let Some(exe) = self.exe.get(&h.tgid).cloned() {
-                        self.remember(child, exe);
+                    match self.exe.get(&h.tgid).cloned() {
+                        Some(exe) => self.remember(child, exe),
+                        // Unknown parent: forget whatever a reused pid had
+                        // (its Exit may have been lost).
+                        None => {
+                            self.exe.remove(&child);
+                        }
                     }
                 }
                 return Some(());
@@ -411,14 +440,15 @@ impl KsensorParser {
         if relay {
             return Some(());
         }
+        // As audit's `exe`: the process's image at syscall exit. After a
+        // failed exec that is still the caller's (the attempted path stays
+        // in `argv[0]`).
         let exe = match exec_exe {
-            Some(exe) => {
-                if success {
-                    self.remember(h.tgid, exe.clone());
-                }
+            Some(exe) if success => {
+                self.remember(h.tgid, exe.clone());
                 exe
             }
-            None => self.exe.get(&h.tgid).cloned().unwrap_or_default(),
+            _ => self.exe.get(&h.tgid).cloned().unwrap_or_default(),
         };
 
         let mut e = if k == kind::FILE_CHANGE {
@@ -616,6 +646,65 @@ mod tests {
         assert_eq!(ev[0]["success"], false);
         assert_eq!(ev[0]["exit"], "-2");
         assert_eq!(ev[0]["argv"], json!(["/nope"]));
+        assert_eq!(ev[0]["exe"], "", "caller unknown: not the attempted path");
+        // A known caller keeps its own executable, before and after.
+        let mut p = parser();
+        let mut recs = one(&exec(201, 0, "/bin/sh", &["sh"], "/"));
+        recs.extend(one(&exec(201, -13, "/nope", &["/nope"], "/")));
+        recs.extend(one(&tamper(201, op::IO_URING_SETUP, 0, -1, false)));
+        let ev = run(&mut p, &recs);
+        assert_eq!(ev[0]["exe"], "/bin/sh", "success: the new image");
+        assert_eq!(ev[1]["exe"], "/bin/sh", "failure: the caller's image");
+        assert_eq!(ev[1]["argv"], json!(["/nope"]));
+        assert_eq!(ev[2]["exe"], "/bin/sh");
+    }
+
+    #[test]
+    fn fork_from_unknown_parent_forgets_a_stale_child() {
+        let mut p = parser();
+        // pid 300 ran /old; its Exit was lost; the pid is reused by a child
+        // of a process the parser never saw exec.
+        let mut fork = abi::Fork::zeroed();
+        fork.hdr = hdr(kind::FORK, 200, 0);
+        fork.child_pid = 300;
+        fork.child_tgid = 300;
+        let mut recs = one(&exec(300, 0, "/old", &["old"], "/"));
+        recs.extend(one(&fork));
+        recs.extend(one(&tamper(300, op::IO_URING_SETUP, 0, -1, false)));
+        let ev = run(&mut p, &recs);
+        assert_eq!(ev[1]["exe"], "", "not the dead process's exe");
+    }
+
+    #[test]
+    fn exe_map_full_is_counted_and_reported() {
+        let mut p = parser();
+        p.max_procs = 1;
+        let mut out = Vec::new();
+        for tgid in [201, 202, 203] {
+            p.push(
+                kind::EXEC,
+                exec(tgid, 0, "/bin/x", &["x"], "/").as_bytes(),
+                &mut out,
+            );
+        }
+        assert_eq!(p.exe_dropped, 2);
+        assert_eq!(out.len(), 3);
+        p.flush(&mut out);
+        let f = out.pop().unwrap();
+        assert_eq!(f.kind(), "sensor.lost");
+        let f = f.into_parts().4;
+        assert_eq!(f["source"], "proc");
+        assert_eq!(f["reason"], "exe map full");
+        assert_eq!(f["count"], 2);
+        p.flush(&mut out);
+        assert_eq!(out.len(), 3, "reported once");
+        // Updating a known process still works when full.
+        p.push(
+            kind::EXEC,
+            exec(201, 0, "/bin/y", &["y"], "/").as_bytes(),
+            &mut out,
+        );
+        assert_eq!(p.exe_dropped, 2);
     }
 
     #[test]

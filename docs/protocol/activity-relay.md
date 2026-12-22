@@ -76,6 +76,14 @@ type or an invalid record is reported as `sensor.spoof`
 `count`): the first of each reason at once, later ones summed per
 heartbeat.
 
+`exe` is the process's image at syscall exit, as with audit: the host keeps
+a process → executable map fed by successful `Exec`, `Fork` (the child
+inherits; a child of an unknown parent starts unknown) and `Exit` records,
+so after a failed exec `exe` is still the caller's (the attempted path is
+`argv[0]`). The map holds at most 65,536 processes; processes it had no room
+for are reported per heartbeat as `sensor.lost` (`source: proc`,
+`reason: "exe map full"`, `count`), and their events carry `exe: ""`.
+
 Events keep the audit sensor's fields: `proc.*` carry `op` (the syscall
 name), `pid`, `ppid`, `uid`, `euid`, `exe`, `comm`, `success`, `exit`, plus
 `argv`/`cwd` (exec), `family`/`dst_ip`/`dst_port` (connect) and `target_pid`
