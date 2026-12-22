@@ -3213,6 +3213,15 @@ splitter's 260–560 px:
   each file's size and change time, is kept in
   `$NANOSB_HOME/desktop/saved-files/<sandbox>.json` (0600) until the
   sandbox is removed, so the panel can tell what changed since.
+  Removing such a sandbox asks first (sketch 3n, `sandboxes_unsaved_files`:
+  a running sandbox is asked for at most 5 s): when some of its files were
+  never saved, or changed since, the confirm names its folders and offers
+  **Save and remove** (the folder dialog, every group saved with
+  `sandbox_save_files`, then the removal, which never runs unless every file
+  was saved) or *Remove without saving*. One that can't be asked (stopped,
+  or no answer in time) gets "Files the agent created outside a project are
+  deleted with it." Removing several at once (3n′) names each sandbox with
+  such files in the one confirm.
 - **Changes bar** (above the actions, only when there is something to
   say) — Skills and MCP servers stage their ticks and report them
   (`shared-bar`, event `nsb-pending`, `desktop/src/panel-changes.ts`). It

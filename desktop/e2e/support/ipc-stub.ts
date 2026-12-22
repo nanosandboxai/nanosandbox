@@ -151,6 +151,11 @@ declare global {
     __NSB_NO_PROJECT__?: boolean;
     /** The first save of a group finds other copies at the destination (sketch 3l's ask). */
     __NSB_SAVE_DIFFERS__?: boolean;
+    /** What `sandboxes_unsaved_files` answers, by sandbox (sketch 3n / 3n′). */
+    __NSB_LOST_FILES__?: Record<string, { groups: { group: string; name: string; files: number }[]; unknown: boolean }>;
+    /** `sandbox_save_files` calls in order, and `sandbox_stop_and_remove`'s. */
+    __NSB_SB_SAVES__?: { name: string; group: string; dest: string | null }[];
+    __NSB_REMOVED__?: string[];
     /** `pane_save_files` calls in order. */
     __NSB_SAVES__?: { group: string; dest: string | null; mode: string }[];
     /** `pane_pr_info` of a folder on its default branch, with what to be sure of (sketch 3j′). */
@@ -1471,6 +1476,16 @@ class StubBackend {
       case "pty_close":
       case "plugin:opener|open_url":
         return null;
+      case "sandboxes_unsaved_files": {
+        const all = window.__NSB_LOST_FILES__ ?? {};
+        return (Array.isArray(args.names) ? args.names : []).filter((n) => String(n) in all).map((n) => ({ sandbox: String(n), ...all[String(n)] }));
+      }
+      case "sandbox_save_files": {
+        const name = String(args.name);
+        const group = String(args.group);
+        (window.__NSB_SB_SAVES__ ??= []).push({ name, group, dest: args.dest === null ? null : String(args.dest) });
+        return { dest: `${String(args.dest)}/${group}`, saved: 7, same: 0, skipped: [], differs: [], left_out: [], note: null };
+      }
       case "sandboxes_project_work":
         // The stub's sandboxes with a project have a clone to save.
         return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
@@ -1482,6 +1497,7 @@ class StubBackend {
           void this.setRow("goose-c41d08", { state: "stopping", overdue: true });
           throw { code: "Conflict", message: "goose-c41d08 is still stopping, so it was not removed. Try again in a moment." } satisfies ApiError;
         }
+        (window.__NSB_REMOVED__ ??= []).push(String(args.name));
         return this.removeRow(String(args.name));
       case "sandbox_action":
         if (window.__NSB_HOLD_ACTIONS__) {

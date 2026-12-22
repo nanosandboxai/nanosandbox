@@ -6,7 +6,7 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import type { FileView } from "../src/ipc/bindings/FileView";
 import { changeStarts, savedWhole, savedWidth, sizeText, FILE_VIEW_DEFAULT, type NsbFileView } from "../src/components/nsb-file-view";
 import "../src/components/nsb-file-view";
-import { prMenu, prOff, groupTitle, branchUrl, rowNote, onlyNote, savedNotice, shortHome, revealLabel } from "../src/changed-files";
+import { prMenu, prOff, groupTitle, branchUrl, rowNote, onlyNote, savedNotice, shortHome, revealLabel, lossText } from "../src/changed-files";
 import type { RepoChanges } from "../src/ipc/bindings/RepoChanges";
 
 const TEXT: FileView = {
@@ -164,5 +164,10 @@ describe("changed-files", () => {
     );
     expect(shortHome("C:\\Users\\me\\x", "C:\\Users\\me")).toBe("~\\x");
     expect(revealLabel("windows")).toBe("Show in Explorer");
+  });
+
+  it("says_what_a_remove_would_lose", () => {
+    expect(lossText({ sandbox: "a", unknown: false, groups: [{ group: "app", name: "app", files: 7 }, { group: ".", name: "Other files", files: 1 }] })).toBe("app (7 files), 1 file in its home folder");
+    expect(lossText({ sandbox: "a", unknown: true, groups: [] })).toContain("can't be asked");
   });
 });
