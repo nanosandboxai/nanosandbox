@@ -677,12 +677,20 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
 /// The notice for a recreate whose teardown saved work the agent had left
 /// on another branch or a detached HEAD (`None` when there was none).
 pub(crate) fn recreate_saved_notice(sandbox: &str, notes: &[String]) -> Option<String> {
-    (!notes.is_empty()).then(|| {
-        format!(
-            "Recreating {sandbox}: {}. The new sandbox resumes from its own branch.",
-            notes.join("; ")
-        )
-    })
+    // The agent worked on another branch: the newest work is there.
+    let elsewhere = notes.iter().find_map(|n| {
+        let (before, saved_as) = n.split_once("; its work")?;
+        (before.contains("the clone was on") || before.contains("was renamed or deleted"))
+            .then(|| saved_as.rsplit(" was saved as ").next())
+            .flatten()
+    });
+    let then = match elsewhere {
+        Some(r) => format!(
+            " The newest work is in {r}: the new sandbox opens without it, from its own branch (`git merge {r}` there brings it in)."
+        ),
+        None => " The new sandbox resumes from its own branch.".to_string(),
+    };
+    (!notes.is_empty()).then(|| format!("Recreating {sandbox}: {}.{then}", notes.join("; ")))
 }
 
 /// Recreate a sandbox so its saved variables apply (see [`start_recreate`]).
