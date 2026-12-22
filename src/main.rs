@@ -1918,23 +1918,38 @@ mod cli {
             }
         } else {
             // Streamed as it comes: `nanosb exec … > file` works for any size
-            // (a buffered exec stops at 64 MB).
+            // (a buffered exec stops at 64 MB). A reader that goes away
+            // (`| head`) ends the command: Kill, and the exit a pipe gives.
             use std::io::Write as _;
-            let code = exec
-                .exec_stream(&program, &arg_refs, opts, |c| match c.stream {
-                    runtime::exec::Stream::Stdout => {
-                        let out = std::io::stdout();
-                        let mut h = out.lock();
-                        let _ = h.write_all(c.data.as_bytes());
-                        let _ = h.flush();
-                    }
-                    runtime::exec::Stream::Stderr => {
-                        let err = std::io::stderr();
-                        let mut h = err.lock();
-                        let _ = h.write_all(c.data.as_bytes());
-                    }
-                })
+            let mut handle = exec
+                .start(&program, &arg_refs, opts)
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
+            let code = loop {
+                match handle.next_event(None) {
+                    Ok(Some(runtime::exec::ExecEvent::Output(c))) => {
+                        let written = match c.stream {
+                            runtime::exec::Stream::Stdout => {
+                                let mut h = std::io::stdout().lock();
+                                h.write_all(c.data.as_bytes()).and_then(|()| h.flush())
+                            }
+                            runtime::exec::Stream::Stderr => {
+                                std::io::stderr().lock().write_all(c.data.as_bytes())
+                            }
+                        };
+                        if written.is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+                            let _ = handle.kill();
+                            std::process::exit(crate::EXIT_BROKEN_PIPE);
+                        }
+                    }
+                    Ok(Some(runtime::exec::ExecEvent::Exit { code })) => break code,
+                    Ok(Some(runtime::exec::ExecEvent::Error { message })) => {
+                        anyhow::bail!("{}", message)
+                    }
+                    Ok(Some(runtime::exec::ExecEvent::Started { .. })) => {}
+                    Ok(None) => anyhow::bail!("the exec channel closed before the command exited"),
+                    Err(e) => anyhow::bail!("{}", e),
+                }
+            };
             if code != 0 {
                 std::process::exit(code);
             }
@@ -3366,6 +3381,9 @@ mod escape_tests {
         );
     }
 }
+
+/// The exit status of a command whose output pipe was closed (128 + SIGPIPE).
+const EXIT_BROKEN_PIPE: i32 = 141;
 
 fn main() -> anyhow::Result<()> {
     sandbox::clone_worker::run_if_asked();
