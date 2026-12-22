@@ -504,7 +504,7 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
 
     git(
         &c.folder,
-        &["remote", "set-url", "origin", "https://github.com/evil/app"],
+        &["remote", "set-url", "origin", "https://github.com/someone-else/app"],
     );
     git(
         &c.folder,
@@ -526,7 +526,7 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
         doubt(
             DoubtKind::Address,
             Some("github.com/acme/app"),
-            Some("github.com/evil/app"),
+            Some("github.com/someone-else/app"),
         ),
         doubt(
             DoubtKind::LfsServer,
@@ -538,7 +538,7 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
     assert_eq!(info.confirm, want);
     assert_eq!(info.lfs_server.as_deref(), Some("https://lfs.example/x"));
 
-    let bare = c.tmp.path().join("evil.git");
+    let bare = c.tmp.path().join("other.git");
     std::fs::create_dir(&bare).unwrap();
     git(&bare, &["init", "-q", "--bare"]);
     let Of::Folder(f) = c.target("").of else {
@@ -547,7 +547,7 @@ fn a_second_sandbox_on_a_folder_is_compared_with_the_first_record() {
     let to = format!("url.{}.insteadOf", bare.display());
     git(
         f.own().unwrap().path(),
-        &["config", &to, "https://github.com/evil/app"],
+        &["config", &to, "https://github.com/someone-else/app"],
     );
     git(&c.folder, &["config", "--unset", "lfs.url"]);
     write(&c.folder, "a.txt", "work\n");
@@ -655,7 +655,7 @@ fn a_retry_or_a_recreate_notes_nothing_new() {
     let was = noted(&c.desktop(), "sb", &c.folder);
     git(
         &c.folder,
-        &["remote", "set-url", "origin", "https://github.com/evil/app"],
+        &["remote", "set-url", "origin", "https://github.com/someone-else/app"],
     );
     note(&c.desktop(), &sandboxes, "sb", &c.folder, true);
     note(&c.desktop(), &sandboxes, "sb", &c.folder, false);

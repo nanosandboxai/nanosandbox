@@ -74,7 +74,7 @@ test("create_pr_asks_to_tick_each_doubt_and_for_a_branch_name", async ({ page })
   const create = dialog.getByRole("button", { name: "Create PR" });
   await expect(dialog.locator(".confirm .c")).toHaveCount(2);
   await expect(dialog.locator(".confirm .c").first()).toContainText("was github.com/acme/notes");
-  await expect(dialog.locator(".confirm .c").first()).toContainText("now github.com/evil/notes");
+  await expect(dialog.locator(".confirm .c").first()).toContainText("now github.com/someone-else/notes");
   await expect(dialog.locator(".lfs")).toContainText("https://lfs.example.com/notes");
   await expect(dialog).toContainText("1 commit is from before the sandbox and not on main yet");
   await expect(dialog).toContainText("Only in the history: .env.");

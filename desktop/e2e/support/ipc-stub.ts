@@ -467,13 +467,13 @@ function prInfo(): PrInfo {
 /** Sketch 3j′: a folder on main whose address and LFS server changed since the first sandbox. */
 function prInfoDoubts(): PrInfo {
   const confirm: Doubt[] = [
-    { kind: "Address", before: "github.com/acme/notes", now: "github.com/evil/notes" },
+    { kind: "Address", before: "github.com/acme/notes", now: "github.com/someone-else/notes" },
     { kind: "LfsServer", before: null, now: "lfs.url = https://lfs.example.com/notes" }
   ];
   return {
     ...prInfo(),
     branch: "main",
-    remote: "github.com/evil/notes",
+    remote: "github.com/someone-else/notes",
     title: "Add the notes app server",
     body: "- Add the notes app server",
     uncommitted: 1,
@@ -567,10 +567,49 @@ function fileView(path: string, whole: boolean): FileView {
   const line = (old: number | null, now: number | null, kind: string, text: string) => ({ old, new: now, kind, text });
   let lines;
   if (path.endsWith("client.rs")) {
-    const before = Array.from({ length: whole ? 37 : 0 }, (_, i) => line(i + 1, i + 1, " ", i === 0 ? "use std::path::Path;" : ""));
+    const head = [
+      "//! A client of a sandbox's supervisor: its control socket.",
+      "",
+      "use std::io::{self, ErrorKind};",
+      "use std::os::unix::net::UnixStream;",
+      "use std::path::{Path, PathBuf};",
+      "use std::time::Duration;",
+      "",
+      "use crate::retry::retry;",
+      "",
+      "/// How long one connect may take.",
+      "const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);",
+      "",
+      "/// The stream to a supervisor.",
+      "pub type Stream = UnixStream;",
+      "",
+      "/// What the client needs to reach one supervisor.",
+      "#[derive(Debug, Clone)]",
+      "pub struct SupervisorClient {",
+      "    /// The sandbox's name.",
+      "    name: String,",
+      "    /// Its control socket.",
+      "    sock: PathBuf,",
+      "}",
+      "",
+      "impl SupervisorClient {",
+      "    /// The client of the sandbox in `dir`.",
+      "    pub fn new(name: &str, dir: &Path) -> Self {",
+      "        Self {",
+      "            name: name.to_string(),",
+      "            sock: dir.join(\"control.sock\"),",
+      "        }",
+      "    }",
+      "",
+      "    /// The control socket's path.",
+      "    pub fn socket(&self) -> &Path {",
+      "        &self.sock",
+      "    }"
+    ];
+    const before = whole ? head.map((t, i) => line(i + 1, i + 1, " ", t)) : [];
     lines = [
       ...before,
-      line(38, 38, " ", "impl SupervisorClient {"),
+      line(38, 38, " ", ""),
       line(39, 39, " ", "    /// Connect to the sandbox's supervisor."),
       line(40, 40, " ", "    pub fn connect(&self) -> Result<Stream> {"),
       line(41, null, "-", "        UnixStream::connect(&self.sock)"),
