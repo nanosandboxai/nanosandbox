@@ -165,6 +165,9 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
     crate::folder_changes::forget(&desktop, sandbox);
     crate::folder_git::forget(&desktop, sandbox);
     crate::pushed::forget(&desktop, sandbox);
+    // What its files were saved as, and its last listing.
+    crate::save_out::forget(&desktop, sandbox);
+    crate::guest_files::forget(sandbox);
 }
 
 // ── Store pages ───────────────────────────────────────────────────────────

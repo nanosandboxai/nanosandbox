@@ -239,6 +239,8 @@ pub fn run() {
             commands::branch::pane_save_files,
             commands::branch::pane_save_cancel,
             commands::branch::pane_saved_reveal,
+            commands::branch::sandbox_save_files,
+            commands::branch::sandboxes_unsaved_files,
             commands::branch::pane_pr_info,
             commands::branch::pane_pr_create,
             commands::branch::pane_push_branch,

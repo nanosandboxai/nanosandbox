@@ -315,3 +315,35 @@ fn what_was_saved_tells_what_changed_since() {
     forget(t.path(), "sb");
     assert!(last(t.path(), "sb", "app").is_none());
 }
+
+#[test]
+fn a_remove_names_what_it_would_lose_or_that_it_could_not_ask() {
+    let t = tempfile::tempdir().unwrap();
+    let unknown = unsaved_of(t.path(), "sb", None).unwrap();
+    assert!(unknown.unknown && unknown.groups.is_empty());
+    let listing = Listing {
+        home: "/home/dev".into(),
+        files: found(&["app/a", "app/b", "notes.txt"]),
+        partial: false,
+        refused: 0,
+    };
+    let lost = unsaved_of(t.path(), "sb", Some(&listing)).unwrap();
+    let names: Vec<_> = lost.groups.iter().map(|g| (&*g.name, g.files)).collect();
+    assert_eq!(names, [("Other files", 1), ("app", 2)]);
+    // All saved and unchanged: nothing to ask.
+    for (g, paths) in [("app", vec!["app/a", "app/b"]), (".", vec!["notes.txt"])] {
+        let files = paths.iter().map(|p| (p.to_string(), (1, 1))).collect();
+        remember(
+            t.path(),
+            "sb",
+            g,
+            Saved {
+                dest: "/x".into(),
+                saved_ms: 1,
+                files,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(unsaved_of(t.path(), "sb", Some(&listing)), None);
+}

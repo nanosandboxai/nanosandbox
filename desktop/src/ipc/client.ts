@@ -3,6 +3,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ProjectSetup } from "./bindings/ProjectSetup";
+import type { UnsavedFiles } from "./bindings/UnsavedFiles";
+import type { SaveResult } from "./bindings/SaveResult";
 import type { Layout } from "./bindings/Layout";
 import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
@@ -223,6 +225,16 @@ export function sandboxStopAndRemove(name: string, keepClones = false): Promise<
 }
 
 /** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
+/** Of `names`, the sandboxes with no project whose files a remove would lose (3n / 3n′). */
+export function sandboxesUnsavedFiles(names: string[]): Promise<UnsavedFiles[]> {
+  return call<UnsavedFiles[]>("sandboxes_unsaved_files", { names });
+}
+
+/** Save a group of the sandbox `name` into `dest` (Save and remove). */
+export function sandboxSaveFiles(name: string, group: string, dest: string | null, mode: "ask" | "replace"): Promise<SaveResult> {
+  return call<SaveResult>("sandbox_save_files", { name, group, dest, mode });
+}
+
 export function sandboxesProjectWork(names: string[]): Promise<string[]> {
   return call<string[]>("sandboxes_project_work", { names });
 }

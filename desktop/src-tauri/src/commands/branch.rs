@@ -17,7 +17,7 @@ use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
 use crate::repos::{self, BranchTarget, Group, Of, RepoChanges};
-use crate::save_out::{self, Mode, SaveResult};
+use crate::save_out::{self, Mode, SaveResult, UnsavedFiles};
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -362,74 +362,149 @@ pub async fn pane_save_files(
                 "This sandbox's files are in a project on this computer.",
             ));
         }
-        let desktop = desktop();
-        let sandbox = work.sandbox;
-        let parent = match dest {
-            Some(d) => PathBuf::from(d),
-            None => save_out::last(&desktop, &sandbox, &group)
-                .and_then(|s| PathBuf::from(s.dest).parent().map(PathBuf::from))
-                .ok_or_else(|| {
-                    ApiError::new(
-                        ApiErrorCode::NotFound,
-                        "These files were not saved before: choose a folder.",
-                    )
-                })?,
-        };
-        let (client, _) = super::sandboxes::connect(&app)?;
-        super::sandboxes::refuse_paused(&client, &sandbox, "save its files")?;
-        let listing = guest_files::list(&client, &sandbox)?;
-        let files = save_out::of_group(&listing, &group);
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let key = (id, group.clone());
-        {
-            let mut all = SAVING.lock().unwrap_or_else(|e| e.into_inner());
-            if all.contains_key(&key) {
-                return Err(ApiError::new(
-                    ApiErrorCode::Conflict,
-                    "These files are being saved already.",
-                ));
-            }
-            all.insert(key.clone(), cancel.clone());
-        }
-        let from = save_out::Guest {
-            client: &client,
-            sandbox: &sandbox,
-        };
-        let progress = |done: u64, total: u64| {
-            let _ = app.emit(
-                SAVE_EVENT,
-                SaveProgress {
-                    id,
-                    group: group.clone(),
-                    done,
-                    total,
-                },
-            );
-        };
-        let done = save_out::save(
-            &from,
-            &listing.home,
-            &sandbox,
-            &group,
-            &files,
-            &parent,
-            mode,
-            &cancel,
-            &progress,
-        );
-        SAVING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&key);
-        let (mut result, saved) = done?;
-        result.left_out = guest_files::left_out(&client, &sandbox, &group);
+        let result = save_group(&app, &work.sandbox, id, &group, dest, mode)?;
         if result.differs.is_empty() {
-            if let Err(e) = save_out::remember(&desktop, &sandbox, &group, saved) {
-                eprintln!("nanosb-desktop: where {group} was saved is not kept: {e}");
-            }
             let _ = app.emit(crate::files_watch::FILES_EVENT, id);
         }
         Ok(result)
+    })
+    .await
+}
+
+/// [`pane_save_files`] by the sandbox's name (Save and remove, 3n).
+#[tauri::command]
+pub async fn sandbox_save_files(
+    app: AppHandle,
+    name: String,
+    group: String,
+    dest: Option<String>,
+    mode: Mode,
+) -> Result<SaveResult, ApiError> {
+    blocking(move || save_group(&app, &name, u32::MAX, &group, dest, mode)).await
+}
+
+/// Save `group` of `sandbox`; `id`: its pane, for progress and Cancel.
+fn save_group(
+    app: &AppHandle,
+    sandbox: &str,
+    id: u32,
+    group: &str,
+    dest: Option<String>,
+    mode: Mode,
+) -> Result<SaveResult, ApiError> {
+    let desktop = desktop();
+    let parent = match dest {
+        Some(d) => PathBuf::from(d),
+        None => save_out::last(&desktop, sandbox, group)
+            .and_then(|s| PathBuf::from(s.dest).parent().map(PathBuf::from))
+            .ok_or_else(|| {
+                ApiError::new(
+                    ApiErrorCode::NotFound,
+                    "These files were not saved before: choose a folder.",
+                )
+            })?,
+    };
+    let (client, _) = super::sandboxes::connect(app)?;
+    super::sandboxes::refuse_paused(&client, sandbox, "save its files")?;
+    let listing = guest_files::list(&client, sandbox)?;
+    let files = save_out::of_group(&listing, group);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let key = (id, group.to_string());
+    {
+        let mut all = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+        if all.contains_key(&key) {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                "These files are being saved already.",
+            ));
+        }
+        all.insert(key.clone(), cancel.clone());
+    }
+    let from = save_out::Guest {
+        client: &client,
+        sandbox,
+    };
+    let progress = |done: u64, total: u64| {
+        let _ = app.emit(
+            SAVE_EVENT,
+            SaveProgress {
+                id,
+                group: group.to_string(),
+                done,
+                total,
+            },
+        );
+    };
+    let done = save_out::save(
+        &from,
+        &listing.home,
+        sandbox,
+        group,
+        &files,
+        &parent,
+        mode,
+        &cancel,
+        &progress,
+    );
+    SAVING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key);
+    let (mut result, saved) = done?;
+    result.left_out = guest_files::left_out(&client, sandbox, group);
+    if result.differs.is_empty() {
+        if let Err(e) = save_out::remember(&desktop, sandbox, group, saved) {
+            eprintln!("nanosb-desktop: where {group} was saved is not kept: {e}");
+        }
+    }
+    Ok(result)
+}
+
+/// How long a remove waits for a running sandbox to list its files.
+pub const ASK_BEFORE_REMOVE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Of `names`, the sandboxes with no project whose files would be lost.
+#[tauri::command]
+pub async fn sandboxes_unsaved_files(
+    app: AppHandle,
+    names: Vec<String>,
+) -> Result<Vec<UnsavedFiles>, ApiError> {
+    blocking(move || {
+        let (client, _) = super::sandboxes::connect(&app)?;
+        let infos = client.list(true)?;
+        let desktop = desktop();
+        let mut asks = Vec::new();
+        for name in names {
+            let Some(info) = infos.iter().find(|i| i.name == name) else {
+                continue;
+            };
+            // A project's work is saved by the remove itself.
+            if info.labels.contains_key(crate::dto::label_keys::PROJECT) {
+                continue;
+            }
+            let running =
+                info.state == nanosb_protocol::SandboxState::Running && !info.paused && !info.held;
+            let (tx, rx) = std::sync::mpsc::channel();
+            if running {
+                let client = client.clone();
+                let n = name.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(guest_files::list(&client, &n).ok());
+                });
+            }
+            asks.push((name, running.then_some(rx)));
+        }
+        let until = std::time::Instant::now() + ASK_BEFORE_REMOVE;
+        let mut out = Vec::new();
+        for (name, rx) in asks {
+            let listing = rx.and_then(|rx| {
+                rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
+                    .ok()
+                    .flatten()
+            });
+            out.extend(save_out::unsaved_of(&desktop, &name, listing.as_ref()));
+        }
+        Ok(out)
     })
     .await
 }

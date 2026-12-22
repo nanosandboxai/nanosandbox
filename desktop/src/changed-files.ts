@@ -2,6 +2,7 @@
 // status letter, a group's line and its actions.
 import type { ChangedFile } from "./ipc/bindings/ChangedFile";
 import type { RepoChanges } from "./ipc/bindings/RepoChanges";
+import type { UnsavedFiles } from "./ipc/bindings/UnsavedFiles";
 
 /** What a status letter means, for its tooltip and accessible name. */
 export function statusName(status: string): string {
@@ -96,6 +97,15 @@ export function branchUrl(r: RepoChanges, branch: string): string | null {
 export function foldKey(project: string | null, repo: string): string {
   return `panel.repo.${project ?? ""}:${repo}`;
 }
+
+/** What removing a sandbox loses, in one sentence (3n / 3n′). */
+export function lossText(u: UnsavedFiles): string {
+  if (u.unknown) return "files the agent created outside a project are deleted with it (it can't be asked for them now)";
+  return u.groups.map((g) => (g.name === "Other files" ? `${g.files} ${g.files === 1 ? "file" : "files"} in its home folder` : `${g.name} (${g.files} ${g.files === 1 ? "file" : "files"})`)).join(", ");
+}
+
+/** The general sentence for a sandbox that can't be asked. */
+export const LOST_WITH_IT = "Files the agent created outside a project are deleted with it.";
 
 /** What the reveal action is called here. */
 export function revealLabel(platform: "mac" | "windows" | "linux"): string {

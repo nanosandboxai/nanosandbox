@@ -516,6 +516,56 @@ pub fn unsaved(desktop: &Path, sandbox: &str, listing: &Listing) -> Vec<String> 
     out
 }
 
+/// A sandbox with files only in it, before it is removed (3n / 3n′).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct UnsavedFiles {
+    pub sandbox: String,
+    /// Its groups with files never saved or changed since: name and file count.
+    pub groups: Vec<UnsavedGroup>,
+    /// It could not be asked (stopped, or no answer in 5 s): its files may be lost.
+    pub unknown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct UnsavedGroup {
+    pub group: String,
+    pub name: String,
+    pub files: u32,
+}
+
+/// What a remove of `sandbox` loses, from its `listing` (none: not known).
+pub fn unsaved_of(
+    desktop: &Path,
+    sandbox: &str,
+    listing: Option<&Listing>,
+) -> Option<UnsavedFiles> {
+    let Some(listing) = listing else {
+        return Some(UnsavedFiles {
+            sandbox: sandbox.to_string(),
+            groups: Vec::new(),
+            unknown: true,
+        });
+    };
+    let groups: Vec<UnsavedGroup> = unsaved(desktop, sandbox, listing)
+        .into_iter()
+        .map(|g| UnsavedGroup {
+            files: of_group(listing, &g).len() as u32,
+            name: match g.as_str() {
+                OTHER_FILES => crate::repos::OTHER_NAME.to_string(),
+                _ => g.clone(),
+            },
+            group: g,
+        })
+        .collect();
+    (!groups.is_empty()).then(|| UnsavedFiles {
+        sandbox: sandbox.to_string(),
+        groups,
+        unknown: false,
+    })
+}
+
 #[cfg(test)]
 #[path = "save_out_tests.rs"]
 mod tests;
