@@ -17,7 +17,7 @@ use crate::looks::Looks;
 use crate::pull_request::{self as pr, PrInfo, PrRequest, PrResult, Push};
 use crate::pushed::{self, OpenPr, Pushed};
 use crate::repos::{self, BranchTarget, Group, Of, RepoChanges};
-use crate::save_out::{self, Mode, SaveResult, UnsavedFiles};
+use crate::save_out::{self, SaveResult, UnsavedFiles};
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -352,7 +352,7 @@ pub async fn pane_save_files(
     id: u32,
     group: String,
     dest: Option<String>,
-    mode: Mode,
+    replace: Vec<String>,
 ) -> Result<SaveResult, ApiError> {
     blocking(move || {
         let work = app.state::<Workspace>().work_of(id)?;
@@ -362,7 +362,7 @@ pub async fn pane_save_files(
                 "This sandbox's files are in a project on this computer.",
             ));
         }
-        let result = save_group(&app, &work.sandbox, id, &group, dest, mode)?;
+        let result = save_group(&app, &work.sandbox, id, &group, dest, &replace)?;
         if result.differs.is_empty() {
             let _ = app.emit(crate::files_watch::FILES_EVENT, id);
         }
@@ -378,9 +378,9 @@ pub async fn sandbox_save_files(
     name: String,
     group: String,
     dest: Option<String>,
-    mode: Mode,
+    replace: Vec<String>,
 ) -> Result<SaveResult, ApiError> {
-    blocking(move || save_group(&app, &name, u32::MAX, &group, dest, mode)).await
+    blocking(move || save_group(&app, &name, u32::MAX, &group, dest, &replace)).await
 }
 
 /// Save `group` of `sandbox`; `id`: its pane, for progress and Cancel.
@@ -390,8 +390,14 @@ fn save_group(
     id: u32,
     group: &str,
     dest: Option<String>,
-    mode: Mode,
+    replace: &[String],
 ) -> Result<SaveResult, ApiError> {
+    if !save_out::valid_group(group) {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("{group} is not a folder of the sandbox's files"),
+        ));
+    }
     let desktop = desktop();
     let parent = match dest {
         Some(d) => PathBuf::from(d),
@@ -408,6 +414,13 @@ fn save_group(
     super::sandboxes::refuse_paused(&client, sandbox, "save its files")?;
     let listing = guest_files::list(&client, sandbox)?;
     let files = save_out::of_group(&listing, group);
+    if files.is_empty() {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("The sandbox has no files in {group} now."),
+        ));
+    }
+    let previous = save_out::last(&desktop, sandbox, group);
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let key = (id, group.to_string());
     {
@@ -442,7 +455,8 @@ fn save_group(
         group,
         &files,
         &parent,
-        mode,
+        previous.as_ref(),
+        replace,
         &cancel,
         &progress,
     );

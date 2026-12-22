@@ -66,10 +66,23 @@ fn run(
     files: &[Found],
     group: &str,
     parent: &Path,
-    mode: Mode,
+    agreed: &[&str],
 ) -> Result<SaveResult, ApiError> {
+    run_after(fake, files, group, parent, None, agreed).map(|(r, _)| r)
+}
+
+/// A save after `previous`, the record of the last one.
+fn run_after(
+    fake: &Fake,
+    files: &[Found],
+    group: &str,
+    parent: &Path,
+    previous: Option<&Saved>,
+    agreed: &[&str],
+) -> Result<(SaveResult, Saved), ApiError> {
     let refs: Vec<&Found> = files.iter().collect();
     let cancel = AtomicBool::new(false);
+    let agreed: Vec<String> = agreed.iter().map(|s| s.to_string()).collect();
     save(
         fake,
         "/home/dev",
@@ -77,12 +90,14 @@ fn run(
         group,
         &refs,
         parent,
-        mode,
+        previous,
+        &agreed,
         &cancel,
         &|_, _| {},
     )
-    .map(|(r, _)| r)
 }
+
+const ASK: &[&str] = &[];
 
 #[test]
 fn a_group_is_saved_as_a_new_folder_with_its_executable_bit() {
@@ -94,7 +109,7 @@ fn a_group_is_saved_as_a_new_folder_with_its_executable_bit() {
         &found(&["app/a.txt", "app/src/run.sh"]),
         "app",
         t.path(),
-        Mode::Ask,
+        ASK,
     )
     .unwrap();
     assert_eq!((r.saved, r.same, r.skipped.len()), (2, 0, 0));
@@ -123,53 +138,89 @@ fn a_group_is_saved_as_a_new_folder_with_its_executable_bit() {
 fn files_directly_in_the_home_go_to_a_folder_named_for_the_sandbox() {
     let t = tempfile::tempdir().unwrap();
     let fake = Fake::with(&[("notes.txt", "n")]);
-    let r = run(
-        &fake,
-        &found(&["notes.txt"]),
-        OTHER_FILES,
-        t.path(),
-        Mode::Ask,
-    )
-    .unwrap();
+    let r = run(&fake, &found(&["notes.txt"]), OTHER_FILES, t.path(), ASK).unwrap();
     assert!(r.dest.ends_with("sb files"), "{}", r.dest);
     assert!(t.path().join("sb files/notes.txt").is_file());
 }
 
 #[test]
-fn a_folder_that_is_there_gets_new_files_and_asks_before_replacing() {
+fn a_folder_of_the_users_is_never_written_into() {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(t.path().join("app")).unwrap();
-    std::fs::write(t.path().join("app/same.txt"), "s").unwrap();
     std::fs::write(t.path().join("app/mine.txt"), "edited by me").unwrap();
-    std::fs::write(t.path().join("app/only-mine.txt"), "x").unwrap();
-    let fake = Fake::with(&[
-        ("app/same.txt", "s"),
-        ("app/mine.txt", "agent"),
-        ("app/new.txt", "n"),
-    ]);
-    let files = found(&["app/same.txt", "app/mine.txt", "app/new.txt"]);
-    let r = run(&fake, &files, "app", t.path(), Mode::Ask).unwrap();
-    assert_eq!(r.differs, ["mine.txt"]);
-    assert_eq!(r.saved, 0);
-    // Nothing was written.
-    assert!(!t.path().join("app/new.txt").exists());
+    let fake = Fake::with(&[("app/mine.txt", "agent"), ("app/new.txt", "n")]);
+    let files = found(&["app/mine.txt", "app/new.txt"]);
+    let r = run(&fake, &files, "app", t.path(), ASK).unwrap();
+    assert!(r.dest.ends_with("app 2"), "{}", r.dest);
+    assert_eq!(
+        r.note.as_deref(),
+        Some("A folder named app was there already: saved as app 2.")
+    );
     assert_eq!(
         std::fs::read_to_string(t.path().join("app/mine.txt")).unwrap(),
         "edited by me"
     );
-    let r = run(&fake, &files, "app", t.path(), Mode::Replace).unwrap();
+    assert!(!t.path().join("app/new.txt").exists());
+    assert!(t.path().join("app 2/new.txt").exists());
+}
+
+#[test]
+fn the_apps_own_folder_gets_new_files_and_replaces_only_what_was_agreed() {
+    let t = tempfile::tempdir().unwrap();
+    let fake = Fake::with(&[("app/mine.txt", "agent"), ("app/same.txt", "s")]);
+    let files = found(&["app/mine.txt", "app/same.txt"]);
+    let (_, first) = run_after(&fake, &files, "app", t.path(), None, ASK).unwrap();
+    assert!(first.made.is_some());
+    // The user edits the copy; the agent adds a file.
+    std::fs::write(t.path().join("app/mine.txt"), "edited by me").unwrap();
+    std::fs::write(t.path().join("app/only-mine.txt"), "x").unwrap();
+    let fake = Fake::with(&[
+        ("app/mine.txt", "agent"),
+        ("app/same.txt", "s"),
+        ("app/new.txt", "n"),
+    ]);
+    let files = found(&["app/mine.txt", "app/same.txt", "app/new.txt"]);
+    let (r, _) = run_after(&fake, &files, "app", t.path(), Some(&first), ASK).unwrap();
+    assert_eq!(
+        (r.differs.clone(), r.saved),
+        (vec!["mine.txt".to_string()], 0)
+    );
+    assert!(!t.path().join("app/new.txt").exists(), "nothing written");
+    // Agreeing to another file replaces nothing.
+    let (r, _) = run_after(&fake, &files, "app", t.path(), Some(&first), &["same.txt"]).unwrap();
+    assert_eq!(r.saved, 0);
+    let (r, again) =
+        run_after(&fake, &files, "app", t.path(), Some(&first), &["mine.txt"]).unwrap();
     assert_eq!((r.saved, r.same), (2, 1));
     assert_eq!(
         std::fs::read_to_string(t.path().join("app/mine.txt")).unwrap(),
         "agent"
     );
-    // Nothing there is deleted.
-    assert!(t.path().join("app/only-mine.txt").exists());
-    let names: Vec<_> = std::fs::read_dir(t.path())
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(names, ["app"]);
+    assert!(
+        t.path().join("app/only-mine.txt").exists(),
+        "nothing deleted"
+    );
+    assert_eq!(again.made, first.made);
+    // A folder that was swapped for another of the same name is not ours.
+    std::fs::rename(t.path().join("app"), t.path().join("old")).unwrap();
+    std::fs::create_dir(t.path().join("app")).unwrap();
+    let (r, _) = run_after(&fake, &files, "app", t.path(), Some(&first), ASK).unwrap();
+    assert!(r.dest.ends_with("app 2"), "{}", r.dest);
+}
+
+#[test]
+fn hidden_paths_and_odd_groups_are_never_saved() {
+    let t = tempfile::tempdir().unwrap();
+    let fake = Fake::with(&[("app/.git/hooks/pre-commit", "x"), ("app/a.txt", "a")]);
+    let files = found(&["app/.git/hooks/pre-commit", "app/a.txt"]);
+    let r = run(&fake, &files, "app", t.path(), ASK).unwrap();
+    assert_eq!(r.saved, 1);
+    assert_eq!(r.skipped[0].why, "hidden: not copied");
+    assert!(!t.path().join("app/.git").exists());
+    for g in [".git", "a/b", "..", ""] {
+        assert!(run(&fake, &files, g, t.path(), ASK).is_err(), "{g}");
+    }
+    assert!(valid_group(OTHER_FILES) && valid_group("todo-app"));
 }
 
 #[cfg(unix)]
@@ -180,15 +231,17 @@ fn a_link_at_the_destination_is_never_followed() {
     std::os::unix::fs::symlink(elsewhere.path(), t.path().join("app")).unwrap();
     let fake = Fake::with(&[("app/a.txt", "a")]);
     let files = found(&["app/a.txt"]);
-    assert!(run(&fake, &files, "app", t.path(), Mode::Replace).is_err());
+    let r = run(&fake, &files, "app", t.path(), ASK).unwrap();
+    assert!(r.dest.ends_with("app 2"), "{}", r.dest);
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-    // A link inside a folder that is there is replaced, not written through.
-    std::fs::remove_file(t.path().join("app")).unwrap();
-    std::fs::create_dir(t.path().join("app")).unwrap();
+    // A link planted in the app's own folder is replaced, not written through.
+    let t = tempfile::tempdir().unwrap();
+    let (_, first) = run_after(&fake, &files, "app", t.path(), None, ASK).unwrap();
+    std::fs::remove_file(t.path().join("app/a.txt")).unwrap();
     let target = elsewhere.path().join("target.txt");
     std::fs::write(&target, "keep").unwrap();
     std::os::unix::fs::symlink(&target, t.path().join("app/a.txt")).unwrap();
-    let r = run(&fake, &files, "app", t.path(), Mode::Replace).unwrap();
+    let (r, _) = run_after(&fake, &files, "app", t.path(), Some(&first), &["a.txt"]).unwrap();
     assert_eq!(r.saved, 1);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     assert!(!std::fs::symlink_metadata(t.path().join("app/a.txt"))
@@ -208,7 +261,7 @@ fn a_file_that_changes_while_it_is_read_or_became_a_link_is_left_out() {
         &found(&["app/a.txt", "app/b.txt", "app/c"]),
         "app",
         t.path(),
-        Mode::Ask,
+        ASK,
     )
     .unwrap();
     let why: Vec<_> = r.skipped.iter().map(|s| (&*s.path, &*s.why)).collect();
@@ -236,7 +289,8 @@ fn cancel_leaves_nothing() {
         "app",
         &refs,
         t.path(),
-        Mode::Ask,
+        None,
+        &[],
         &cancel,
         &|_, _| {},
     )
@@ -251,7 +305,7 @@ fn too_much_is_refused_before_anything_is_written() {
     let fake = Fake::default();
     let mut files = found(&["app/a"]);
     files[0].size = Some(MAX_BYTES + 1);
-    assert!(run(&fake, &files, "app", t.path(), Mode::Ask)
+    assert!(run(&fake, &files, "app", t.path(), ASK)
         .unwrap_err()
         .message
         .contains("2 GB"));
@@ -267,7 +321,7 @@ fn two_names_that_are_one_here_keep_the_first() {
         &found(&["app/A.txt", "app/a.txt"]),
         "app",
         t.path(),
-        Mode::Ask,
+        ASK,
     )
     .unwrap();
     // Case-insensitive file systems (macOS, Windows) hold one of them.
@@ -302,6 +356,7 @@ fn what_was_saved_tells_what_changed_since() {
         dest: "/x/app".into(),
         saved_ms: 1,
         files: BTreeMap::new(),
+        made: None,
     };
     saved.files.insert("app/a".into(), (1, 1));
     saved.files.insert("app/b".into(), (1, 1));
@@ -341,6 +396,7 @@ fn a_remove_names_what_it_would_lose_or_that_it_could_not_ask() {
                 dest: "/x".into(),
                 saved_ms: 1,
                 files,
+                made: None,
             },
         )
         .unwrap();

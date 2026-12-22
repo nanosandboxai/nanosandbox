@@ -6,7 +6,6 @@ import { call } from "./client";
 import type { BranchChanges } from "./bindings/BranchChanges";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { FileView } from "./bindings/FileView";
-import type { Mode } from "./bindings/Mode";
 import type { SaveProgress } from "./bindings/SaveProgress";
 import type { SaveResult } from "./bindings/SaveResult";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -53,9 +52,9 @@ export function panePushBranch(id: number, repo: string, shown: string, head: st
   return call<string>("pane_push_branch", { id, repo, shown, head, newBranch });
 }
 
-/** Save a group of a sandbox with no project into the folder `dest` (null: where it was saved last). */
-export function paneSaveFiles(id: number, group: string, dest: string | null, mode: Mode): Promise<SaveResult> {
-  return call<SaveResult>("pane_save_files", { id, group, dest, mode });
+/** Save a group of a sandbox with no project into the folder `dest` (null: where it was saved last); `replace`: the files that differ the user agreed to replace. */
+export function paneSaveFiles(id: number, group: string, dest: string | null, replace: string[] = []): Promise<SaveResult> {
+  return call<SaveResult>("pane_save_files", { id, group, dest, replace });
 }
 
 /** Stop a save under way: nothing of it is kept. */

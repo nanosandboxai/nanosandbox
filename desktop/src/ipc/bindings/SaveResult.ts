@@ -24,4 +24,8 @@ differs: Array<string>,
 /**
  * Hidden and generated folders and files that were not copied.
  */
-left_out: Array<string>, };
+left_out: Array<string>, 
+/**
+ * Said beside it: a folder of that name was there, so it got another.
+ */
+note: string | null, };

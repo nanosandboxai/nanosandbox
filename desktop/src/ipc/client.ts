@@ -231,8 +231,8 @@ export function sandboxesUnsavedFiles(names: string[]): Promise<UnsavedFiles[]> 
 }
 
 /** Save a group of the sandbox `name` into `dest` (Save and remove). */
-export function sandboxSaveFiles(name: string, group: string, dest: string | null, mode: "ask" | "replace"): Promise<SaveResult> {
-  return call<SaveResult>("sandbox_save_files", { name, group, dest, mode });
+export function sandboxSaveFiles(name: string, group: string, dest: string | null, replace: string[] = []): Promise<SaveResult> {
+  return call<SaveResult>("sandbox_save_files", { name, group, dest, replace });
 }
 
 export function sandboxesProjectWork(names: string[]): Promise<string[]> {

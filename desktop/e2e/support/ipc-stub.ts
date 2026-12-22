@@ -1537,15 +1537,16 @@ class StubBackend {
       case "pane_save_files": {
         const group = String(args.group);
         const dest = args.dest === null ? null : String(args.dest);
-        (window.__NSB_SAVES__ ??= []).push({ group, dest, mode: String(args.mode) });
+        const replace = (args.replace as string[] | undefined) ?? [];
+        (window.__NSB_SAVES__ ??= []).push({ group, dest, mode: replace.length > 0 ? "replace" : "ask" });
         const parent = dest ?? (SAVED.get(group) ?? "/Users/me/Projects/x").replace(/\/[^/]*$/, "");
         const to = `${parent}/${group}`;
-        if (window.__NSB_SAVE_DIFFERS__ && args.mode === "ask") {
+        if (window.__NSB_SAVE_DIFFERS__ && replace.length === 0) {
           window.__NSB_SAVE_DIFFERS__ = false;
-          return { dest: to, saved: 0, same: 0, skipped: [], differs: ["src/App.jsx"], left_out: [] };
+          return { dest: to, saved: 0, same: 0, skipped: [], differs: ["src/App.jsx"], left_out: [], note: null };
         }
         SAVED.set(group, to);
-        return { dest: to, saved: 7, same: 0, skipped: [], differs: [], left_out: ["node_modules"] };
+        return { dest: to, saved: 7, same: 0, skipped: [], differs: [], left_out: ["node_modules"], note: null };
       }
       case "pane_saved_reveal":
       case "pane_save_cancel":

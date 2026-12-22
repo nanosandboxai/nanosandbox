@@ -11,8 +11,8 @@
 //! as it was, then their sizes and, for those up to 1 MiB, their line counts.
 //! The walk stops after [`MAX_NAMES`] names' worth of output or
 //! [`WALK_SECS`]; the list then says it is partial. Everything the guest
-//! answers is checked here: a name that leaves the home, is not UTF-8 or has
-//! an empty part is left out (and counted).
+//! answers is checked here: a name that leaves the home, is not UTF-8, has
+//! an empty part or a hidden one is left out (and counted).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -110,10 +110,12 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 fn relative(raw: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(raw).ok()?;
     let rest = text.strip_prefix("./")?;
+    // A hidden part (`.git`, `.config` …) is never listed, whatever the guest
+    // says: it is not saved either.
     let ok = !rest.is_empty()
         && rest
             .split('/')
-            .all(|c| !c.is_empty() && c != "." && c != ".." && !c.contains('\0'));
+            .all(|c| !c.is_empty() && !c.starts_with('.') && !c.contains('\0'));
     ok.then(|| rest.to_string())
 }
 

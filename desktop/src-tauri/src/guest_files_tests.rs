@@ -54,9 +54,11 @@ fn odd_names_come_back_as_they_were_or_are_left_out() {
     let latin1: &[u8] = b"./caf\xe9.txt";
     let up: &[u8] = b"./../etc/passwd";
     let empty: &[u8] = b"./a//b";
+    let hook: &[u8] = b"./myproj/.git/hooks/pre-commit";
+    let dot: &[u8] = b"./.config/x";
     let out = answer(
-        &[nl, latin1, up, empty],
-        &["1.1", "1.1", "1.1", "1.1"],
+        &[nl, latin1, up, empty, hook, dot],
+        &["1.1", "1.1", "1.1", "1.1", "1.1", "1.1"],
         &[nl],
         &["7"],
     );
@@ -64,7 +66,7 @@ fn odd_names_come_back_as_they_were_or_are_left_out() {
     assert_eq!(l.files.len(), 1);
     assert_eq!(l.files[0].path, "a\nb.txt");
     assert_eq!(l.files[0].lines, Some(7));
-    assert_eq!(l.refused, 3);
+    assert_eq!(l.refused, 5);
     assert!(!accepts(b"/etc/passwd") && !accepts(b".") && !accepts(b"./"));
 }
 

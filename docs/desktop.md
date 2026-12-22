@@ -3195,10 +3195,15 @@ splitter's 260–560 px:
   `beneath` `Dir` (no link followed, the executable bit kept) into a folder
   beside the destination that is moved into place at the end, so a stop
   halfway leaves nothing; *Cancel* (`pane_save_cancel`) keeps nothing.
-  A destination that has files gets the new ones, and the ones that differ
-  only after *Replace the files that differ* (else *Choose another*);
-  nothing there is ever deleted, and a link there is replaced, never
-  written through. Names this computer can't hold (Windows), and two names
+  It writes only into a new folder, or into the folder the app made at
+  the group's last save (recorded with its device and inode): a folder of
+  that name of any other origin gets `<name> 2` (`<name> 3` …), and the
+  notification says so. In the app's own folder new files are added, and
+  files that differ only after *Replace the files that differ* (only those
+  listed then; else *Choose another*); nothing there is ever deleted, and a
+  link there is replaced, never written through. Hidden names (`.git`,
+  `.config` …) are never listed or saved, whatever the guest answers, and
+  the group must be one plain name of the listing. Names this computer can't hold (Windows), and two names
   that are one here, are skipped and named. Limits: 2 GB, 50,000 files,
   256 MB a file, and enough free disk. The notification says what was
   copied, what was left out (`node_modules`, `.git` …) and has *Show in

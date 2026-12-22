@@ -59,17 +59,8 @@ pub struct SaveResult {
     pub differs: Vec<String>,
     /// Hidden and generated folders and files that were not copied.
     pub left_out: Vec<String>,
-}
-
-/// What to do with a destination that has files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    /// Write new files only; if any differ, write nothing and say which.
-    Ask,
-    /// Write new files and replace those that differ.
-    Replace,
+    /// Said beside it: a folder of that name was there, so it got another.
+    pub note: Option<String>,
 }
 
 /// The folder a group is saved as: its own name, the sandbox's for the files
@@ -179,6 +170,75 @@ pub struct Saved {
     pub dest: String,
     pub saved_ms: u64,
     pub files: BTreeMap<String, (u64, u64)>,
+    /// The folder the app made ([`identity`]): only that one is written into
+    /// again.
+    #[serde(default)]
+    pub made: Option<(u64, u64)>,
+}
+
+/// Which folder `dir` is: its device and inode (Windows: its creation time),
+/// never through a link.
+pub fn identity(dir: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::symlink_metadata(dir).ok()?;
+    if !m.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let t = m
+            .created()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some((0, t.as_nanos() as u64))
+    }
+}
+
+/// Whether `group` is a group a listing can have: one plain, visible name,
+/// or [`OTHER_FILES`].
+pub fn valid_group(group: &str) -> bool {
+    group == OTHER_FILES
+        || (!group.is_empty()
+            && !group.starts_with('.')
+            && !group.contains(['/', '\\', '\0'])
+            && unfit(group).is_none())
+}
+
+/// Where in `parent` the folder `name` is written: a new folder, or the one
+/// the app made the last time (`previous`); a folder of that name of any
+/// other origin gets `<name> 2`, `<name> 3` …. The name, and whether it is
+/// there already (the app's own).
+fn destination(
+    top: &Dir,
+    parent: &Path,
+    name: &str,
+    previous: Option<&Saved>,
+) -> Option<(String, bool)> {
+    for n in 1..=100 {
+        let candidate = match n {
+            1 => name.to_string(),
+            n => format!("{name} {n}"),
+        };
+        match top.kind(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some((candidate, false)),
+            Ok(Kind::Dir) => {
+                let path = parent.join(&candidate);
+                let ours = previous.is_some_and(|p| {
+                    Path::new(&p.dest) == path && p.made.is_some() && p.made == identity(&path)
+                });
+                if ours {
+                    return Some((candidate, true));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Copy `files` (under the guest `home`) of `group` into `parent`, as the
@@ -191,7 +251,8 @@ pub fn save(
     group: &str,
     files: &[&Found],
     parent: &Path,
-    mode: Mode,
+    previous: Option<&Saved>,
+    agreed: &[String],
     cancel: &AtomicBool,
     progress: &Progress<'_>,
 ) -> Result<(SaveResult, Saved), ApiError> {
@@ -216,11 +277,22 @@ pub fn save(
             )));
         }
     }
-    let name = folder_name(sandbox, group);
-    if let Some(why) = unfit(&name) {
-        return Err(conflict(format!("{name} can't be a folder here: {why}.")));
+    if !valid_group(group) {
+        return Err(conflict(format!(
+            "{group} is not a folder of the sandbox's files."
+        )));
+    }
+    let wanted = folder_name(sandbox, group);
+    if let Some(why) = unfit(&wanted) {
+        return Err(conflict(format!("{wanted} can't be a folder here: {why}.")));
     }
     let top = Dir::open(parent).map_err(|e| conflict(format!("{}: {e}", parent.display())))?;
+    let (name, _) = destination(&top, parent, &wanted, previous).ok_or_else(|| {
+        conflict(format!(
+            "{wanted} and 99 more names are taken in {}.",
+            parent.display()
+        ))
+    })?;
     let staging = format!(".{name}.saving-{}", std::process::id());
     let _ = std::fs::remove_dir_all(parent.join(&staging));
     let stage = top
@@ -236,11 +308,14 @@ pub fn save(
         skipped: Vec::new(),
         differs: Vec::new(),
         left_out: Vec::new(),
+        note: (name != wanted)
+            .then(|| format!("A folder named {wanted} was there already: saved as {name}.")),
     };
     let mut record = Saved {
         dest: out.dest.clone(),
         saved_ms: now_ms(),
         files: BTreeMap::new(),
+        made: None,
     };
     let mut written: Vec<(String, bool)> = Vec::new();
     let mut done = 0u64;
@@ -255,6 +330,10 @@ pub fn save(
             path: f.path.clone(),
             why: why.to_string(),
         };
+        if rel.split('/').any(|c| c.is_empty() || c.starts_with('.')) {
+            out.skipped.push(skip("hidden: not copied"));
+            continue;
+        }
         if let Some(why) = rel.split('/').find_map(unfit) {
             out.skipped.push(skip(why));
             continue;
@@ -313,6 +392,7 @@ pub fn save(
             top.rename(&staging, &name)
                 .map_err(|e| conflict(format!("Not saved: {e}")))?;
             out.saved = written.len() as u32;
+            record.made = identity(&parent.join(&name));
         }
         Ok(Kind::Dir) => {
             let there = top
@@ -330,11 +410,13 @@ pub fn save(
                     }),
                 }
             }
-            if !out.differs.is_empty() && mode == Mode::Ask {
+            // Only what the user agreed to is replaced.
+            if out.differs.iter().any(|d| !agreed.contains(d)) {
                 cleanup();
                 out.same = 0;
                 return Ok((out, record));
             }
+            record.made = previous.and_then(|p| p.made);
             let replace: Vec<(String, bool)> = out
                 .differs
                 .drain(..)

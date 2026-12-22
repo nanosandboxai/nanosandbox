@@ -1009,7 +1009,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   /** Save `r` to a folder: one chosen now (`choose`), else where it was saved last. */
-  async saveGroup(r: RepoChanges, choose: boolean, dest: string | null = null, replace = false): Promise<void> {
+  async saveGroup(r: RepoChanges, choose: boolean, dest: string | null = null, replace: string[] = []): Promise<void> {
     const pane = this.pane;
     if (!pane) return;
     let to = dest;
@@ -1025,7 +1025,7 @@ export class NsbWsDrawer extends LitElement {
     }
     this.saving = new Map(this.saving).set(r.repo, { done: 0, total: 0 });
     try {
-      const res: SaveResult = await paneSaveFiles(pane.id, r.repo, to, replace ? "replace" : "ask");
+      const res: SaveResult = await paneSaveFiles(pane.id, r.repo, to, replace);
       if (res.differs.length > 0) {
         this.replaceAsk = { group: r, dest: res.dest, differs: res.differs };
         return;
@@ -1035,7 +1035,7 @@ export class NsbWsDrawer extends LitElement {
       notify({
         tone: res.skipped.length > 0 ? "warning" : "success",
         title: n.title,
-        detail: n.detail,
+        detail: res.note ? `${res.note} ${n.detail}` : n.detail,
         action: { label: revealLabel(isMac() ? "mac" : isWindows() ? "windows" : "linux"), run: () => void paneSavedReveal(id, r.repo).catch((err: unknown) => notifyError("Could not show the folder", err, { source: "workspace-drawer" })) },
         source: "workspace-drawer"
       });
@@ -1054,7 +1054,7 @@ export class NsbWsDrawer extends LitElement {
     this.replaceAsk = null;
     if (!ask) return;
     const parent = ask.dest.replace(/[\\/][^\\/]*$/, "");
-    if (value === "replace") void this.saveGroup(ask.group, true, parent, true);
+    if (value === "replace") void this.saveGroup(ask.group, true, parent, ask.differs);
     else if (value === "other") void this.saveGroup(ask.group, true);
   }
 
