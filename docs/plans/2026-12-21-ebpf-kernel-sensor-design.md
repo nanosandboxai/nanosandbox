@@ -278,8 +278,11 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   (state `error`, exit code 1, `LayerUnavailable(proc)` message in
   `supervisor.log`) on an Error frame (any text), no hello and first
   heartbeat within 30 s of the VM's start, the stream ending while the VM
-  runs (5 s grace for the guest's own shutdown), 6 s without a heartbeat,
-  a refused or second hello, a broken frame, or fewer programs attached.
+  runs (5 s grace for the guest's own shutdown), 6 s without a heartbeat
+  (records do not count), a refused or second hello, a broken frame, a
+  frame-number gap, another connection on the relay port, or fewer
+  programs attached. Deadlines are checked every 250 ms. A VM that exited
+  on its own wins over a failure.
   The cause is recorded first (`sensor.dead`, `coverage.missing`,
   `sensor.gap`, `sensor.spoof`); paused time does not count. Details:
   `docs/protocol/activity-relay.md` "Host behaviour".

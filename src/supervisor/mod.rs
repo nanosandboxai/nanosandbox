@@ -212,6 +212,14 @@ static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 /// that is on stopped running (its state is `error`).
 const MONITORING_FAILED_EXIT: i32 = 1;
 
+/// Whether a monitoring layer's failure stops the sandbox. A VM that has
+/// already exited on its own wins: its end explains the relay's, so the run
+/// ends as the workload ended it (a normal exit is never turned into a
+/// monitoring failure).
+fn monitoring_failure_stops(vm_exited: bool) -> bool {
+    !vm_exited
+}
+
 /// Compute the supervisor deadline for a timeout in seconds. `0` means
 /// "no timeout" (unlimited) and yields `None`.
 fn deadline_for(timeout_secs: u64) -> Option<Instant> {
@@ -585,12 +593,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed_at = Instant::now();
     loop {
         if let Some(e) = capture.as_ref().and_then(|c| c.layer_failure()) {
-            // The cause is already in the activity log; the workload must
-            // not go on unmonitored, so the VM goes down without a drain.
-            error!("Stopping sandbox '{}': {e}", args.sandbox_name);
-            monitoring_stopped = true;
-            force_stop.store(true, Ordering::SeqCst);
-            break;
+            let vm_exited = !restart_failed && vm_threads.iter().all(|t| t.is_finished());
+            if monitoring_failure_stops(vm_exited) {
+                // The cause is already in the activity log; the workload
+                // must not go on unmonitored, so the VM goes down without a
+                // drain.
+                error!("Stopping sandbox '{}': {e}", args.sandbox_name);
+                monitoring_stopped = true;
+                force_stop.store(true, Ordering::SeqCst);
+                break;
+            }
+            // Otherwise the VM's own exit, handled below, explains the
+            // relay's end: the run ends as the workload ended it.
         }
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
@@ -651,28 +665,38 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             log_redactor.clone(),
                         ),
                     ];
-                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
-                        sandbox
-                            .lock()
-                            .unwrap()
+                    let failed = || {
+                        capture
                             .as_ref()
-                            .and_then(|sb| sb.vm_exit_code())
-                            .is_some()
+                            .is_some_and(|c| c.layer_failure().is_some())
+                    };
+                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config, || {
+                        failed()
+                            || sandbox
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .and_then(|sb| sb.vm_exit_code())
+                                .is_some()
                     });
-                    write_state(
-                        &sandbox_dir,
-                        &SupervisorState {
-                            sandbox_name: args.sandbox_name.clone(),
-                            state: SandboxState::Running,
-                            pid: booted.vm_pid,
-                            exit_code: None,
-                            started_at: chrono::Utc::now().to_rfc3339(),
-                            config_hash: config_hash.clone(),
-                            exited_at_ms: None,
-                            supervisor_pid,
-                            exec_ready,
-                        },
-                    );
+                    // As at the first boot: a sandbox whose monitoring
+                    // already failed is never reported as running.
+                    if !failed() {
+                        write_state(
+                            &sandbox_dir,
+                            &SupervisorState {
+                                sandbox_name: args.sandbox_name.clone(),
+                                state: SandboxState::Running,
+                                pid: booted.vm_pid,
+                                exit_code: None,
+                                started_at: chrono::Utc::now().to_rfc3339(),
+                                config_hash: config_hash.clone(),
+                                exited_at_ms: None,
+                                supervisor_pid,
+                                exec_ready,
+                            },
+                        );
+                    }
                     deadline = deadline_for(args.timeout_secs);
                     restart_failed = false;
                     Ok(())
@@ -2060,6 +2084,15 @@ mod tests {
     fn graceful_stop_wait_covers_drain_and_stop() {
         assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
         assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn a_vm_exit_wins_over_a_monitoring_failure() {
+        // The failure and the VM's exit seen in the same loop iteration:
+        // the exit decides, in either order of arrival.
+        assert!(!monitoring_failure_stops(true));
+        // The VM still runs: the failure stops it.
+        assert!(monitoring_failure_stops(false));
     }
 
     #[test]

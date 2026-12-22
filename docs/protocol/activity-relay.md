@@ -12,7 +12,8 @@ and the supervisor's proc collector. Source of truth:
 
 The relay dials guest vsock port **1025**; libkrun bridges it to
 `<sandbox_dir>/monitor.sock`. The host accepts exactly one connection per
-boot; any other dialler is closed and counted as `sensor.spoof`.
+boot; any other dialler is closed, recorded as `sensor.spoof`, and stops the
+sandbox (see "Host behaviour" below).
 
 Every frame is `[kind u8][len u32 LE][payload]`, payload at most 64 KiB.
 
@@ -81,17 +82,33 @@ layer 'proc' is on but cannot run: <cause>; turn it off with
 monitor.layers.proc: false` in `logs/supervisor.log`, writes state `error`
 and exits with code 1 (the log's `exec.exit` keeps the VM's own status, and
 `sensor.stop` closes the log as usual, so `nanosb activity verify` passes).
-A sandbox that failed before `wait_for_guest_exec` ended is never reported
-as `running`.
+A sandbox that failed before `wait_for_guest_exec` ended (at the first
+boot or after an in-place restart) is never reported as `running`.
 
 | Cause | Recorded first | Deadline |
 |---|---|---|
 | An Error frame (any text) | `sensor.dead` (`reason: "relay error"`, `error`: the text, sanitised, at most 500 characters) | at once |
 | No hello **and** first heartbeat after the VM's start | `coverage.missing` (`reason`: the deadline) | **30 s** after the VM started (relay start measured at 0.72 s; the rest is margin for a loaded host) |
 | The connection ended while the VM runs | `sensor.dead` (`reason: "relay stream ended while the VM runs"`) | **5 s** grace: the stream also ends when the guest shuts down on its own, and the supervisor's stop within the grace makes it expected |
-| No heartbeat (the relay sends one every 2 s) | `sensor.gap` (`reason: "heartbeat"`, `state: "open"`) | **6 s** of silence (three missed heartbeats) |
+| No **heartbeat** (the relay sends one every 2 s); Record frames do not count | `sensor.gap` (`reason: "heartbeat"`, `state: "open"`) | **6 s** since the last heartbeat (three missed heartbeats) |
 | A refused hello, a second hello, a frame without a v2 hello, a broken frame, an Ack from the guest | `sensor.spoof` (`reason`) | at once |
+| A `frame` number other than the one due (a gap, a repeat): over a reliable stream only a misbehaving relay does that | `sensor.spoof` (`reason: "frame N where M was due"`) | at once |
+| Another connection on the relay port during a boot (the first dialler is accepted, so a second one means something else got there, first or now) | `sensor.spoof` (`reason: "another connection on the relay port"`, `connections: 1`; further ones summed at the end) | at once |
 | A heartbeat with `programs` 0 or lower than before | `sensor.dead` (`reason`) | at once |
+
+**Real bounds.** The collector checks its deadlines every **250 ms** and the
+supervisor polls every 25 ms, so a deadline failure stops the VM at most
+about 275 ms after the deadline (for example 6.0 to 6.3 s of heartbeat
+silence; the message gives the measured value: `no heartbeat from the
+kernel-sensor relay for 6.2 s (limit 6 s)`, `… stream ended while the VM
+runs (5.1 s ago; grace 5 s)`). Frame-driven causes (Error frame, spoof) are
+seen within the 100 ms read timeout.
+
+**The VM's own exit wins.** A VM process that has exited (or is a zombie)
+explains the relay's end: the collector does not fail on the end of the
+stream, silence or the boot deadline once the VM process is gone, and the
+supervisor checks for the VM's exit before it acts on a failure, so a
+workload that ends never turns into an `error` state.
 
 The known Error texts and what the supervisor's message says about them:
 
@@ -108,9 +125,8 @@ The known Error texts and what the supervisor's message says about them:
 Paused time (a `SIGSTOP`ped VM) counts towards neither the boot deadline,
 the end-of-stream grace nor the heartbeat gap. While the supervisor stops
 or restarts the VM nothing fails; a restart accepts the new boot's relay
-(one connection per boot) and starts a new boot deadline. A sequence gap
-in `frame` is recorded as `sensor.gap` (`reason: "sequence"`) but does not
-stop the sandbox.
+(one connection per boot, numbered from frame 1 again) and starts a new
+boot deadline.
 
 `sensor.start` (`source: proc`) is recorded at the first heartbeat, with
 `programs` and `ringbuf_bytes`. Each increase of the heartbeat's `lost` is
