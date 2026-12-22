@@ -3906,12 +3906,12 @@ sandbox that keeps running is not recorded. The session's stream then ends while
 supervisor still tears the VM down (its network and disk take a few
 seconds); a pane that is `Stopping` is never set to `Error` or `Exited` by
 that end (`pty::session_end`), and its terminal's last line is a plain
-"[sandbox stopped]". Once the sandbox has stopped (waited for up to 30 s,
-`REQUESTED_STOP_GRACE`) the pane is `Stopped` — **Stopped**, or **Failed**
+"[sandbox stopped]". Once the sandbox has stopped (waited for up to 30 s, 50 s on
+Windows: a normal stop's longest time and a margin, `REQUESTED_STOP_GRACE`) the pane is `Stopped` — **Stopped**, or **Failed**
 only when `state.json` records a start failure: the exit a requested stop
 causes (137 / 143 when it ends in a kill, an `error` state) is not a failure
 and quotes no VM lines (`stopped::status` with `requested`; an unrequested
-exit keeps the rule above); a sandbox still stopping after 30 s says so.
+exit keeps the rule above); a sandbox still stopping after that says so.
 A stop request that fails gives the panes their status back (Live for
 one whose terminal finished attaching meanwhile; or `Stopped`, when the
 sandbox did stop) and the error is reported as before — except a pane whose session already ended (the VM began
@@ -4035,7 +4035,7 @@ answer, when the pressed button shows its spinner and the others are off.
 | Snapshotting (a Snapshot or Fork, also one from elsewhere) | Open terminal, Kill; Pause: off (Open terminal too while its VM is on hold) | Open terminal (off while on hold), Restart, Stop |
 | Stopping (after Stop, Kill, Remove or Recreate) | "Stopping" with the spinner, no buttons | Open terminal, Restart, Stop (spinner): all off |
 | Restarting (after Restart, or a Recreate's create) | "Restarting" with the spinner, no buttons | Open terminal, Restart (spinner), Stop: all off |
-| Stopping or Restarting for over 30 s | Kill | the same, and Kill; the status line adds "taking longer than usual" |
+| Stopping or Restarting for over 30 s (50 s on Windows) | Kill | the same, and Kill; the status line adds "taking longer than usual" |
 | Removing (stopped; its work is saved, then it goes) | "Removing" with the spinner, no buttons | Start: off |
 | Stopped, Failed | Restart, Remove | Start (and Show log when failed) |
 
@@ -4055,8 +4055,9 @@ palette's `/stop` and `/kill`, bulk delete, Recreate, `/destroy`), and the
 row goes out at once, without waiting for a list:
 
 - A stop's row reads `stopping` until a list **begun after** the stop was
-  taken says stopped, failed or gone, however long that takes. Past 30 s
-  (`OVERDUE`, the panes' `REQUESTED_STOP_GRACE`) it stays `stopping` with
+  taken says stopped, failed or gone, however long that takes. Past 30 s, 50 s
+  on Windows (`OVERDUE`, the panes' `REQUESTED_STOP_GRACE`: a normal stop's
+  longest time and a margin) it stays `stopping` with
   `overdue` set, and Kill is offered again.
 - A refused or failed request is forgotten at once: the row shows the real
   state again and the error is a notification. A Remove whose stop was taken

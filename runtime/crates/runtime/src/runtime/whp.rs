@@ -40,9 +40,9 @@ mod workspace;
 #[cfg(test)]
 use super::disk_boot::GUEST_AGENT;
 /// Grace period for a graceful stop before the VM is killed.
-const STOP_GRACE: Duration = Duration::from_secs(10);
+const STOP_GRACE: Duration = Duration::from_secs(nanosb_protocol::exec_v2::VM_END_SECS);
 /// How long a stop waits in all for the isolated workspace's last sync.
-const WORKSPACE_SYNC: Duration = Duration::from_secs(20);
+const WORKSPACE_SYNC: Duration = Duration::from_secs(nanosb_protocol::exec_v2::WORKSPACE_SYNC_SECS);
 /// The exec agent's file name in a staged agent dir or the guest-bin dir.
 const AGENT_FILE: &str = "exec-agent";
 

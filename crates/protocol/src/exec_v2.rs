@@ -132,6 +132,21 @@ impl HelloAck {
 /// Every wait for a stop to end includes it.
 pub const FLUSH_WITHIN_SECS: u64 = 15;
 
+/// How long a stop gives the VM to end after SIGTERM (the stop event on
+/// Windows) before it is killed, in seconds.
+pub const VM_END_SECS: u64 = 10;
+
+/// How long a stop on Windows waits in all for the isolated workspace's last
+/// sync, before the flush, in seconds.
+pub const WORKSPACE_SYNC_SECS: u64 = 20;
+
+/// The longest a normal stop takes on this OS once any Docker drain is done:
+/// Windows' workspace sync, the guest's flush and the VM's end.
+pub const fn stop_budget_secs(windows: bool) -> u64 {
+    let sync = if windows { WORKSPACE_SYNC_SECS } else { 0 };
+    sync + FLUSH_WITHIN_SECS + VM_END_SECS
+}
+
 /// Write everything the guest still keeps in memory to its disks.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Flush {

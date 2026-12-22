@@ -32,9 +32,12 @@ const QUOTED: usize = 2;
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// How long a stop the app asked for is waited for before its panes say it
-/// is still under way: a busy VM drains (and its network and disk are torn
-/// down) for longer than [`STOP_GRACE`].
-pub const REQUESTED_STOP_GRACE: Duration = Duration::from_secs(30);
+/// is still under way, and its row offers Kill (`activity::OVERDUE`): a normal
+/// stop's longest time on this OS plus a margin, so one is never "taking
+/// longer than usual" (macOS, Linux: flush 15 s + the VM's end 10 s + 5 s =
+/// 30 s; Windows: + the workspace's sync 20 s, 50 s).
+pub const REQUESTED_STOP_GRACE: Duration =
+    Duration::from_secs(nanosb_protocol::exec_v2::stop_budget_secs(cfg!(windows)) + 5);
 
 /// What [`requested_stop`] needs from the app.
 pub struct StopHooks<'a> {
@@ -813,6 +816,27 @@ mod tests {
         assert_eq!(status_of(&ws, ids[0]), plain());
     }
 
+    /// A normal stop is never "still stopping": the grace is its longest time on
+    /// this OS (Windows' workspace sync, the guest's flush, the VM's end) and a
+    /// margin, and within what `nanosb apply` and Remove wait for a stop.
+    #[test]
+    fn the_grace_covers_a_normal_stop() {
+        use nanosb_protocol::exec_v2::{
+            stop_budget_secs, FLUSH_WITHIN_SECS, VM_END_SECS, WORKSPACE_SYNC_SECS,
+        };
+        let sync = if cfg!(windows) {
+            WORKSPACE_SYNC_SECS
+        } else {
+            0
+        };
+        let grace = REQUESTED_STOP_GRACE.as_secs();
+        assert!(grace > sync + FLUSH_WITHIN_SECS + VM_END_SECS, "{grace} s");
+        assert!(grace > stop_budget_secs(cfg!(windows)));
+        assert!(grace <= nanosb_host::apply::STOP_WAIT_SECS);
+        assert_eq!(crate::activity::OVERDUE, REQUESTED_STOP_GRACE);
+        assert_eq!(grace, if cfg!(windows) { 50 } else { 30 });
+    }
+
     /// A stop that is still under way after the grace: the pane says so
     /// (its terminal is gone), not a silent `Stopping` forever.
     #[test]
@@ -824,7 +848,8 @@ mod tests {
             panic!("not an error");
         };
         // It says what is known: the stop is not done (not that the terminal closed).
-        assert_eq!(msg, "box is still stopping after 30 s.");
+        let grace = REQUESTED_STOP_GRACE.as_secs();
+        assert_eq!(msg, format!("box is still stopping after {grace} s."));
         // A pane changed meanwhile (closed, recreated) is not touched.
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
         let (_, panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();

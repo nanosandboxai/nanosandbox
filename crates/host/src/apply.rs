@@ -20,7 +20,7 @@ use crate::supervisor::SandboxState;
 /// running then is not recreated. The supervisor's `GRACEFUL_STOP_WAIT`:
 /// the worst-case dockerd drain (25 s) plus the longest stop (the guest's
 /// flush, the VM's end after SIGTERM, Windows' workspace sync: 50 s).
-pub const STOP_WAIT_SECS: u64 = 25 + nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS + 35;
+pub const STOP_WAIT_SECS: u64 = 25 + nanosb_protocol::exec_v2::stop_budget_secs(true) + 5;
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
 pub fn sha256_hex(data: &str) -> String {

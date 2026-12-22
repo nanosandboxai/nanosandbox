@@ -1171,11 +1171,11 @@ const DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS: u64 = 20;
 /// Upper bound for the drain exec round trip (script itself is capped above).
 const DOCKER_DRAIN_IO_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// Time a graceful stop needs at most once any drain is done: the guest's
-/// flush, then 10 s for the VM to end after SIGTERM, and on Windows the
-/// workspace's sync (20 s) before both, plus a margin.
+/// Time a graceful stop needs at most once any drain is done: the longest
+/// stop of any OS (`stop_budget_secs`, Windows' 45 s) plus a margin, the same
+/// on every OS as `nanosb apply`'s wait.
 const STOP_BASE_WAIT: Duration =
-    Duration::from_secs(nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS + 35);
+    Duration::from_secs(nanosb_protocol::exec_v2::stop_budget_secs(true) + 5);
 
 /// How long a client must wait for a graceful stop to reach a terminal state:
 /// the worst-case dockerd drain plus the normal stop time.
