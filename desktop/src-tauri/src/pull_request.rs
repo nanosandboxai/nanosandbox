@@ -579,7 +579,7 @@ fn ask_remote(repo: &UserRepo, name: &str, tools: &Tools) -> Result<Remote, ApiE
         output: 1 << 20,
         cut_output: false,
     };
-    let failed = |why: &str| conflict(format!("GitHub can't be asked for its branches: {why}"));
+    let failed = |why: &str| conflict(format!("origin can't be asked for its branches: {why}"));
     let done = limited::run(cmd, Vec::new(), limits).map_err(|e| failed(&e.to_string()))?;
     if !done.status.success() {
         return Err(failed(String::from_utf8_lossy(&done.stderr).trim()));
