@@ -983,9 +983,8 @@ mod tests {
         );
     }
 
-    /// A folder without git was copied for its sandbox, and an earlier version
-    /// (an old session, a pane from before) took that copy for the project's
-    /// repository. The host runs no git there: the agent wrote its settings.
+    /// The copy of a folder without git is the sandbox's: no command takes it
+    /// for the project's repository, and the host runs no git there.
     #[cfg(unix)]
     #[test]
     fn a_copied_folder_is_no_repository_to_work_in() {

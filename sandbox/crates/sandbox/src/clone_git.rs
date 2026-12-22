@@ -1558,6 +1558,29 @@ pub fn own_files(clone: &Path, done: &dyn Fn(usize)) -> std::io::Result<usize> {
             }
         }
     }
+    // Any other file with another name: an agent may have linked one to an
+    // object file while that was the project's too.
+    let mut todo = vec![PathBuf::new()];
+    while let Some(at) = todo.pop() {
+        let Ok(dir) = root.walk(&at) else { continue };
+        for name in dir.names_up_to(1_000_000)? {
+            late()?;
+            let inner = at.join(&name);
+            match dir.kind(&name) {
+                Ok(Kind::Dir) if name != ".git" => todo.push(inner),
+                Ok(Kind::File { .. }) => match dir.make_own_up_to(&name, up_to(FILE_MAX)) {
+                    Ok(own) => n += usize::from(own),
+                    Err(e) if is_refusal(&e) || e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                },
+                _ => {}
+            }
+            looked += 1;
+            if looked % 1000 == 0 {
+                done(looked);
+            }
+        }
+    }
     Ok(n)
 }
 

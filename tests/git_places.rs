@@ -102,6 +102,68 @@ fn walk(dir: &Path, root: &Path, found: &mut BTreeMap<String, usize>) {
     }
 }
 
+/// Where a file is read or copied by its path in the code that saves a clone:
+/// each one is looked at, as git's places are, for whether the agent can put a
+/// link or a pipe there.
+const READS: &[(&str, usize, &str)] = &[
+    (
+        "crates/host/src/clone_ops.rs",
+        6,
+        "the host's sandbox records",
+    ),
+    (
+        "sandbox/crates/sandbox/src/big_blob.rs",
+        5,
+        "the host's side folder, the user's objects",
+    ),
+    (
+        "sandbox/crates/sandbox/src/bring.rs",
+        4,
+        "the user's repository, the host's side folder",
+    ),
+    (
+        "sandbox/crates/sandbox/src/clone_git.rs",
+        3,
+        "the host's git directory, the user's settings",
+    ),
+    (
+        "sandbox/crates/sandbox/src/clone_worker.rs",
+        3,
+        "the host's temp folder, the user's locks",
+    ),
+    (
+        "sandbox/crates/sandbox/src/lfs.rs",
+        2,
+        "the user's LFS store",
+    ),
+];
+
+const READ_MARKS: &[&str] = &[
+    "fs::read(",
+    "fs::read_to_string(",
+    "File::open(",
+    "fs::copy(",
+    "fs::read_dir(",
+];
+
+#[test]
+fn every_read_by_path_is_known() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, known, _) in READS {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        let end = ["\nmod tests", "\n#[cfg(test)]"];
+        let end = end.iter().filter_map(|m| text.find(m)).min();
+        let code = &text[..end.unwrap_or(text.len())];
+        let n = code
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| !l.starts_with("//"))
+            .filter(|l| READ_MARKS.iter().any(|m| l.contains(m)))
+            .count();
+        assert_eq!(n, *known, "{file}: read the top of this file");
+    }
+}
+
 #[test]
 fn every_place_that_runs_git_is_known() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

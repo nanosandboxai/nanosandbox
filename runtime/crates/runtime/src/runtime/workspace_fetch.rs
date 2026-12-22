@@ -2,8 +2,9 @@
 //! workspace) into the user's repository.
 //!
 //! The bundle is the guest's. It is read by handle into a file of the host's,
-//! fetched without tags within limits, checked whole by git, and only `refs/nanosb/*` is written: the user's branches change when
-//! they merge it, as on macOS and Linux.
+//! fetched without tags within limits, checked whole by git, and only
+//! `refs/nanosb/*` is written: the user's branches change when they merge it, as
+//! on macOS and Linux.
 
 use std::path::Path;
 use std::process::Command;

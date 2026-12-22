@@ -1,9 +1,8 @@
 //! A repository of the user's own, as opposed to a sandbox's clone.
 //!
 //! The host runs git, with the user's settings where that matters, only where
-//! a [`UserRepo`] says it may, and there is no way to one but
-//! [`UserRepo::of`]: a folder without git is copied for its sandbox, and that
-//! copy, which its agent writes, was once taken for the project itself.
+//! a [`UserRepo`] says it may, and [`UserRepo::of`] is the only way to one: it
+//! refuses every folder a sandbox works in.
 
 use std::path::{Path, PathBuf};
 

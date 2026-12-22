@@ -5304,6 +5304,24 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(clone.join("large.bin")).unwrap().len(), 100);
     }
 
+    /// A file anywhere in a clone that is another name of one of the project's
+    /// gets a content of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_anywhere_gets_its_own() {
+        let _home = TestHome::new();
+        let (_tmp, repo, _pm, clone) = worked_clone("linked01");
+        let theirs = repo.join("theirs.txt");
+        std::fs::write(&theirs, "the user's").unwrap();
+        std::fs::hard_link(&theirs, clone.join("work-link")).unwrap();
+        std::fs::create_dir(clone.join("deep")).unwrap();
+        std::fs::hard_link(&theirs, clone.join("deep/again")).unwrap();
+        let n = crate::clone_git::own_files(&clone, &|_| {}).unwrap();
+        assert_eq!(n, 2);
+        std::fs::write(clone.join("deep/again"), "the agent's").unwrap();
+        assert_ne!(std::fs::read_to_string(&theirs).unwrap(), "the agent's");
+    }
+
     /// A new clone is known to have files of its own, so no boot looks again;
     /// another one in its place is not.
     #[test]

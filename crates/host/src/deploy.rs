@@ -546,10 +546,8 @@ pub fn mark_state_shares(sandbox_dir: &Path, extra_mounts: &mut [runtime_config:
     }
 }
 
-/// Before a boot: give the project clones of the sandbox in `sandbox_dir`
-/// object files of their own. Those of a clone an earlier version made are
-/// second names of the user's repository's files, and the agent, who owns its
-/// clone, could write to them.
+/// Before a boot: the project clones of the sandbox in `sandbox_dir` have
+/// object files of their own, no second names of the user's repository's.
 ///
 /// Once done for a clone, later boots skip it. `done` hears how many files were
 /// looked at, now and then: an old clone may have many.

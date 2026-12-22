@@ -380,7 +380,8 @@ fn free_locks(job: &Job, since: std::time::SystemTime) {
         | Job::Publish { source, .. } => source,
         Job::LfsFiles { .. } => return,
     };
-    let Ok(repo) = git2::Repository::open(source) else {
+    // The user's own repository: never a folder a sandbox works in.
+    let Ok(repo) = crate::user_repo::UserRepo::of(source, None).and_then(|r| r.open()) else {
         return;
     };
     let common = repo.commondir().to_path_buf();
