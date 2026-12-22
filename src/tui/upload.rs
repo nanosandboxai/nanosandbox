@@ -620,11 +620,15 @@ mod tests {
 
         spawn_file_upload(Some(mount_dir.path().to_path_buf()), path, None, 0, tx);
 
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        // Drain all events — expect UploadStarted then UploadComplete.
+        // Events until it is over (a busy machine may take a while).
         let mut started = false;
         let mut completed = false;
-        while let Ok(event) = rx.try_recv() {
+        let wait = std::time::Duration::from_secs(30);
+        while let Ok(Some(event)) = tokio::time::timeout(wait, rx.recv()).await {
+            let over = matches!(
+                event,
+                AppEvent::UploadComplete { .. } | AppEvent::UploadFailed { .. }
+            );
             match event {
                 AppEvent::UploadStarted { .. } => started = true,
                 AppEvent::UploadComplete { size, .. } => {
@@ -635,6 +639,9 @@ mod tests {
                     panic!("unexpected UploadFailed: {}", error);
                 }
                 _ => {}
+            }
+            if over {
+                break;
             }
         }
         assert!(started, "expected UploadStarted");

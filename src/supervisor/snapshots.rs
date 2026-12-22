@@ -858,6 +858,12 @@ mod tests {
         assert!(e.to_string().contains("is being taken"), "{e}");
         assert!(store.list().is_empty());
         drop(held);
+        // A process another test forks meanwhile holds a copy of the lock
+        // until it has started its program: a moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while being_taken(&sb) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!being_taken(&sb));
         // What a helper that died left behind goes with the next one.
         let left = store.root().join("mine");

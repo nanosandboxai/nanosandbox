@@ -2391,25 +2391,36 @@ mod tests {
             handle(&mut server, &mut reader, &ctx, req).unwrap();
             recv_resp(&mut client)
         };
+        // What get and list say, once they agree. They can disagree for a
+        // moment: a process another test forks while this one probes the
+        // snapshot lock (`being_taken`) holds a copy of that probe's lock
+        // until it has started its program.
         let seen = || {
-            let Response::Sandbox(get) = ask(Request::Get { name: "t".into() }) else {
-                panic!("not a sandbox")
-            };
-            let Response::List(mut list) = ask(Request::List {
-                all: true,
-                label: None,
-                limit: None,
-                cursor: None,
-            }) else {
-                panic!("not a list")
-            };
-            let listed = list.sandboxes.remove(0);
-            assert_eq!((get.state, get.paused), (listed.state, listed.paused));
-            assert_eq!(get.state, nanosb_protocol::SandboxState::Running);
-            get.paused
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let Response::Sandbox(get) = ask(Request::Get { name: "t".into() }) else {
+                    panic!("not a sandbox")
+                };
+                let Response::List(mut list) = ask(Request::List {
+                    all: true,
+                    label: None,
+                    limit: None,
+                    cursor: None,
+                }) else {
+                    panic!("not a list")
+                };
+                let listed = list.sandboxes.remove(0);
+                assert_eq!(get.state, nanosb_protocol::SandboxState::Running);
+                let agree = (get.paused, get.snapshotting) == (listed.paused, listed.snapshotting);
+                if (agree && !get.snapshotting) || std::time::Instant::now() > deadline {
+                    assert_eq!((get.state, get.paused), (listed.state, listed.paused));
+                    return get.paused;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
         };
         let wait_for = |want: bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
             while process_is_stopped(pid) != want && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -2438,7 +2449,12 @@ mod tests {
         };
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!((before, paused, resumed), (false, true, false));
+        assert_eq!(
+            (before, paused, resumed),
+            (false, true, false),
+            "pid {pid} stopped now: {}",
+            process_is_stopped(pid)
+        );
     }
 
     /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the
