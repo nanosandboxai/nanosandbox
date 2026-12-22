@@ -27,7 +27,7 @@ const READ: Duration = Duration::from_secs(30);
 const TRIES: u32 = 3;
 
 /// The pause after the first failure; the next is twice as long.
-const PAUSE: Duration = Duration::from_secs(1);
+const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
 
 /// Report every this many bytes.
 const PROGRESS_STEP: u64 = 256 * 1024;

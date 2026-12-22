@@ -468,6 +468,7 @@ test.describe("parity", () => {
     ["panel-file", "panel-file-sketch.png"],
     ["pal", "pal-sketch.png"],
     ["save-failed", "save-failed-sketch.png"],
+    ["unsaved-work", "unsaved-work-sketch.png"],
     ["first", "first-sketch.png"]
   ];
   for (const [id, file] of SKETCHES) {
@@ -487,6 +488,24 @@ test.describe("parity", () => {
     await page.getByRole("alertdialog", { name: "Close claude without saving its work?" }).waitFor();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/save-failed-app.png" });
+  });
+
+  // Remove of a sandbox whose work is only on its disk (Windows, 2c⁗′).
+  test("parity_unsaved_work_app", async ({ page }) => {
+    await openScreen(page, "sb");
+    await page.evaluate(() => (window.__NSB_DISK_ONLY__ = "opencode-91aa4e"));
+    const view = page.locator("nsb-sandboxes");
+    await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
+    await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => el.requestAction("opencode-91aa4e", "remove"));
+    await page.getByRole("alertdialog", { name: "Remove opencode-91aa4e?" }).waitFor();
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
+    const dialog = page.getByRole("alertdialog", { name: "opencode-91aa4e's work is only on its disk" });
+    await dialog.waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/unsaved-work-app.png" });
+    // Cancel keeps it.
+    await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Cancel" }).click();
+    await view.getByRole("row", { name: /opencode-91aa4e/ }).waitFor();
   });
 
   // New sandbox with the Model suggestions open (the kit combobox; the

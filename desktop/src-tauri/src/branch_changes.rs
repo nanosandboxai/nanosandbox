@@ -270,7 +270,8 @@ fn fork_point(source: &UserRepo, reference: &str, base_name: &str) -> Option<Str
         .filter(|s| !s.is_empty())
 }
 
-/// The project's earlier branches (`refs/nanosb/*`, newest first, at most
+/// The project's earlier branches (`refs/nanosb/*`, and `refs/nanosb-more/*`
+/// for the work a Windows sandbox had beside its branch; newest first, at most
 /// [`MAX_EARLIER`]), but `skip` (the pane's own).
 pub fn earlier(source: &UserRepo, base_name: &str, skip: Option<&str>) -> Vec<EarlierWork> {
     let Some(list) = git_out(
@@ -280,6 +281,7 @@ pub fn earlier(source: &UserRepo, base_name: &str, skip: Option<&str>) -> Vec<Ea
             "--sort=-committerdate",
             "--format=%(refname)%00%(committerdate:unix)",
             "refs/nanosb/",
+            "refs/nanosb-more/",
         ],
     ) else {
         return Vec::new();
@@ -332,9 +334,9 @@ pub fn earlier_files(
     ))
 }
 
-/// Only a `refs/nanosb/<id>` that exists is read.
+/// Only a `refs/nanosb/<id>` (or `refs/nanosb-more/…`) that exists is read.
 fn check_reference(source: &UserRepo, reference: &str) -> Result<(), ApiError> {
-    let ok = reference.starts_with("refs/nanosb/")
+    let ok = (reference.starts_with("refs/nanosb/") || reference.starts_with("refs/nanosb-more/"))
         && !reference.contains("..")
         && git_out(
             At::Own(source),

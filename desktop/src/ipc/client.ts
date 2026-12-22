@@ -71,6 +71,8 @@ const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "NotFound",
   "Conflict",
   "SaveFailed",
+  "UnsavedWork",
+  "UnsavedWorkStuck",
   "Unsupported",
   "Internal"
 ];
@@ -224,6 +226,11 @@ export function sandboxStopAndRemove(name: string, keepClones = false): Promise<
 }
 
 /** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
+/** Start `name` without its workload, only to save its work, and stop it, which saves (Windows). */
+export function sandboxSaveWork(name: string): Promise<void> {
+  return call<void>("sandbox_save_work", { name });
+}
+
 export function sandboxesProjectWork(names: string[]): Promise<string[]> {
   return call<string[]>("sandboxes_project_work", { names });
 }
@@ -438,6 +445,11 @@ export function commandConfirm(action: ConfirmAction): Promise<CommandOutcome> {
 /** `now`: the user asks (Refresh), also while a clone that took too long is left alone. */
 export function paneChangedFiles(id: number, now = false): Promise<ChangedFile[]> {
   return call<ChangedFile[]>("pane_changed_files", { id, now });
+}
+
+/** The user asks for something of pane `id`'s clone: the app reads it now, also after one that took too long (never fails). */
+export function paneLookNow(id: number): Promise<void> {
+  return call<void>("pane_look_now", { id }).catch(() => undefined);
 }
 
 /** The first lines of one changed file's diff (the panel's inline preview). */

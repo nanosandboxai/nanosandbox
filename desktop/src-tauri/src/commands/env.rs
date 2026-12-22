@@ -342,11 +342,24 @@ impl Recreating {
     }
 }
 
-/// How long a recreate waits for the killed sandbox's supervisor to exit: a
-/// kill's flush (1 s), the VM's end, its teardown, and room for a stop that
-/// was already under way with the guest's flush.
-pub const STOP_WAIT: Duration =
-    Duration::from_secs(15 + nanosb_protocol::exec_v2::FLUSH_WITHIN_SECS);
+/// How long a recreate waits for the killed sandbox's supervisor to exit: the
+/// longer of a kill (on Windows its save first) and a stop that was already
+/// under way, on this OS, and a margin: 30 s on macOS and Linux, 50 s on
+/// Windows.
+pub const STOP_WAIT: Duration = Duration::from_secs(
+    5 + {
+        use nanosb_protocol::exec_v2::{kill_budget_secs, stop_budget_secs};
+        let (kill, stop) = (
+            kill_budget_secs(cfg!(windows)),
+            stop_budget_secs(cfg!(windows)),
+        );
+        if kill > stop {
+            kill
+        } else {
+            stop
+        }
+    },
+);
 
 /// What a recreate says when the old sandbox outlives [`STOP_WAIT`].
 pub const STILL_STOPPING: &str =
@@ -680,12 +693,20 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
 /// The notice for a recreate whose teardown saved work the agent had left
 /// on another branch or a detached HEAD (`None` when there was none).
 pub(crate) fn recreate_saved_notice(sandbox: &str, notes: &[String]) -> Option<String> {
-    (!notes.is_empty()).then(|| {
-        format!(
-            "Recreating {sandbox}: {}. The new sandbox resumes from its own branch.",
-            notes.join("; ")
-        )
-    })
+    // The agent worked on another branch: the newest work is there.
+    let elsewhere = notes.iter().find_map(|n| {
+        let (before, saved_as) = n.split_once("; its work")?;
+        (before.contains("the clone was on") || before.contains("was renamed or deleted"))
+            .then(|| saved_as.rsplit(" was saved as ").next())
+            .flatten()
+    });
+    let then = match elsewhere {
+        Some(r) => format!(
+            " The newest work is in {r}: the new sandbox opens without it, from its own branch (`git merge {r}` there brings it in)."
+        ),
+        None => " The new sandbox resumes from its own branch.".to_string(),
+    };
+    (!notes.is_empty()).then(|| format!("Recreating {sandbox}: {}.{then}", notes.join("; ")))
 }
 
 /// Recreate a sandbox so its saved variables apply (see [`start_recreate`]).
@@ -697,6 +718,15 @@ pub async fn sandbox_recreate(app: AppHandle, name: String) -> Result<u32, ApiEr
 
 #[cfg(test)]
 mod tests {
+
+    /// A recreate waits out a kill, or a stop already under way, on this OS.
+    #[test]
+    fn a_recreate_waits_out_a_kill_and_a_stop() {
+        use nanosb_protocol::exec_v2::{kill_budget_secs, stop_budget_secs};
+        let wait = super::STOP_WAIT.as_secs();
+        assert!(wait > kill_budget_secs(cfg!(windows)) && wait > stop_budget_secs(cfg!(windows)));
+        assert_eq!(wait, if cfg!(windows) { 50 } else { 30 });
+    }
     use super::*;
     use std::cell::Cell;
 

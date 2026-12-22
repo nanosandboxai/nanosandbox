@@ -655,6 +655,13 @@ describe("nsb-workspace", () => {
       subject: "codex-1",
       detail: "Work committed and fetched back to the project; clone removed. HEAD saved under refs/nanosb/x-moved-1."
     });
+    // Many: the first three, and all of them under the details.
+    const notes = Array.from({ length: 40 }, (_, n) => `its branch b${n} was saved as refs/nanosb/x-moved-${n + 1}`);
+    const many = killedNotice("codex-1", { teardown: { kind: "Done", clone: "/c", notes }, message: "" });
+    expect(many.detail).toContain("x-moved-3.");
+    expect(many.detail).not.toContain("x-moved-4.");
+    expect(many.detail).toContain("And 37 more");
+    expect(many.raw?.split("\n")).toHaveLength(40);
     expect(killedNotice("codex-1", { teardown: { kind: "Failed", error: "git fetch failed" }, message: "" })).toMatchObject({
       tone: "error",
       title: "Killed, but the project teardown failed",

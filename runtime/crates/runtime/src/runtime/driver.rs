@@ -5,6 +5,28 @@ use crate::error::Result;
 use std::path::Path;
 
 /// A hypervisor backend that can create, run and tear down sandbox VMs.
+/// What the host tells a guest that holds its VM up after the workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldSignal {
+    /// The save goes on: hold on.
+    Saving,
+    /// It is over: end the VM.
+    Release,
+}
+
+/// What the last save of a sandbox's work that only its guest holds came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkState {
+    /// All of it is in the project, the sandbox's branch at commit `head`.
+    Saved { head: String },
+    /// Not all of it: why, and what stayed in the sandbox.
+    Unsaved(String),
+    /// Not all of it, for what saving again does not change (a commit that
+    /// fails, a repository inside the project, names git refuses): what to fix
+    /// in the sandbox.
+    Stuck(String),
+}
+
 #[async_trait::async_trait]
 pub trait VmDriver: Send + Sync {
     fn name(&self) -> &'static str;
@@ -47,6 +69,23 @@ pub trait VmDriver: Send + Sync {
     fn writes_to_disks(&self, _id: &str) -> bool {
         true
     }
+    /// Before a stop or kill: bring the sandbox's work that only its guest has
+    /// to the project (Windows' isolated workspace). Elsewhere the host has it.
+    /// A `kill` gives it little time; `cancel` ends it at once.
+    fn save_work(&self, _id: &str, _kill: bool, _cancel: &dyn Fn() -> bool) {}
+    /// What the last save of the sandbox's work came to; `None` where only
+    /// the guest never holds work (no isolated workspace).
+    fn work_state(&self, _id: &str) -> Option<WorkState> {
+        None
+    }
+    /// The workload's exit code, and when the guest said so, once it ended
+    /// while the guest holds the VM up for the save
+    /// ([`runtime_config::WORKLOAD_HOLD_ENV`]).
+    fn workload_ended(&self, _id: &str) -> Option<(i32, std::time::SystemTime)> {
+        None
+    }
+    /// Tell the guest that holds the VM after its workload what the host does.
+    fn signal_workload(&self, _id: &str, _signal: HoldSignal) {}
     async fn stop(&self, id: &str) -> Result<()>;
     async fn destroy(&self, id: &str) -> Result<()>;
 }

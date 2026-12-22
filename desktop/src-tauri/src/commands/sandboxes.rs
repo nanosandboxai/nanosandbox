@@ -691,6 +691,82 @@ pub(crate) fn settle_in_background(
 /// pane's clone, or the clones its saved config names: auto-commit, fetch
 /// back, remove), then remove it; close its panes and forget its env. On a
 /// stop that times out, a failed stop or a failed save nothing is removed.
+/// Remove refused: `name`'s work is on its disk alone (`why`).
+pub(crate) fn unsaved_work(name: &str, why: &str) -> ApiError {
+    let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    let stuck = nanosb_host::deploy::work_stuck(dir.sandbox_dir());
+    let why = why.strip_prefix("its ").unwrap_or(why);
+    let why = why.split(". Start it").next().unwrap_or(why);
+    let why = format!("Its {why}.");
+    match stuck {
+        true => ApiError::new(
+            ApiErrorCode::UnsavedWorkStuck,
+            format!("{why} Fix that in the sandbox, then stop it to save its work."),
+        ),
+        false => ApiError::new(ApiErrorCode::UnsavedWork, why),
+    }
+}
+
+/// How long [`save_work`] waits for the guest to come up, and for the stop
+/// that saves, while its supervisor runs.
+const SAVE_START: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+const SAVE_STOP: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+
+/// Save the work only `name`'s disk holds (Windows): start it without its
+/// workload, wait for its guest, and stop it, which saves. Remove then checks
+/// that all of it was saved.
+fn save_work(app: &AppHandle, name: &str) -> Result<(), ApiError> {
+    let sup = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    let asked = nanosb_host::deploy::ask_save_only(sup.sandbox_dir())
+        .map_err(|e| ApiError::internal(format!("{name}: {e}")))?;
+    if !asked {
+        return Err(ApiError::new(
+            ApiErrorCode::Unsupported,
+            format!("{name}'s work is not on its disk alone"),
+        ));
+    }
+    let failed = |why: String| {
+        nanosb_host::deploy::drop_save_only(sup.sandbox_dir());
+        ApiError::new(
+            ApiErrorCode::UnsavedWorkStuck,
+            format!("{name} did not start ({why}), so its work could not be saved."),
+        )
+    };
+    let before = sup.read_state().map(|s| s.started_at);
+    run_action(app, name, SandboxAction::Restart).map_err(|e| failed(e.message))?;
+    // The new run's own state, never the one before it.
+    let until = std::time::Instant::now() + SAVE_START;
+    loop {
+        let state = sup
+            .read_state()
+            .filter(|s| Some(&s.started_at) != before.as_ref());
+        match state {
+            Some(s)
+                if s.state == nanosb_host::supervisor::SandboxState::Running && s.exec_ready =>
+            {
+                break
+            }
+            Some(s) if !s.state.is_active() => return Err(failed("it stopped again".into())),
+            _ if std::time::Instant::now() > until => {
+                return Err(failed("its guest did not come up".into()))
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(250)),
+        }
+    }
+    run_action(app, name, SandboxAction::Stop)?;
+    let until = std::time::Instant::now() + SAVE_STOP;
+    while sup.is_running() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+/// The desktop's Save and remove, its first half: see [`save_work`].
+#[tauri::command]
+pub async fn sandbox_save_work(app: AppHandle, name: String) -> Result<(), ApiError> {
+    blocking(move || save_work(&app, &name)).await
+}
+
 pub(crate) fn remove_sandbox(
     app: &AppHandle,
     client: &SandboxClient,
@@ -718,6 +794,7 @@ pub(crate) fn remove_sandbox(
     // Work the agents had left elsewhere, saved under `-moved-` refs: one
     // notice per remove.
     let mut notes = Vec::new();
+    let mut unsaved = None;
     let mut save = || -> Result<(), String> {
         let keep = |clones: Vec<String>, notes: &mut Vec<String>| {
             notes.extend(clones.iter().map(|c| {
@@ -731,6 +808,15 @@ pub(crate) fn remove_sandbox(
                 &mut notes,
             );
         } else {
+            // Work its stop could not bring to the project (Windows): only
+            // the user decides to remove it anyway.
+            // Work its stop could not bring to the project (Windows): only
+            // the user decides to remove it anyway.
+            let dir = nanosb_host::supervisor::client::SupervisorClient::new(name);
+            if let Some(why) = nanosb_host::deploy::unsaved_work(dir.sandbox_dir()) {
+                unsaved = Some(why);
+                return Err(String::new());
+            }
             save_pane_work(&ws, &pane_ids, &mut notes)?;
         }
         let home = nanosb_host::supervisor::nanosb_home();
@@ -765,6 +851,10 @@ pub(crate) fn remove_sandbox(
         let telling = TellingOps { ops: &ops, taken };
         stop_and_remove(&telling, name, STOP_WAIT, &mut save)
     });
+    let removed = match (removed, unsaved) {
+        (Err(e), Some(why)) if e.code == ApiErrorCode::SaveFailed => Err(unsaved_work(name, &why)),
+        (r, _) => r,
+    };
     if ops.forced.get() {
         super::app::notify(app, crate::force_stop::forced_notice(name));
     }

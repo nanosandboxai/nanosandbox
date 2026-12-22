@@ -399,12 +399,13 @@ nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running);
                                #   --new-disk replaces a damaged disk, keeping its state
-nanosb rm [-f] <sandbox>       # Remove a sandbox
+nanosb rm [-f] [--discard-unsaved] <sandbox>  # Remove a sandbox (--discard-unsaved: also one whose work its last stop could not save, Windows)
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
-nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one)
+nanosb cleanup [--dry-run]     # Clean up stale project clones (--clone <path>: only that one;
+                               #   with --no-limits however large it is)
 nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
 nanosb projects-forget <path>  # Forget a registered project
@@ -886,8 +887,28 @@ multi-repo project are still saved and removed. `/kill` tries again;
 *Remove, keep the clone*) goes on without saving. Nothing removes such a clone
 any more but `nanosb cleanup`, which saves it first;
 `nanosb cleanup --clone <path>`, run in the project folder (or with
-`--project`), does that for one clone, also after the project was moved. The
-clone is saved only once the sandbox has stopped, so
+`--project`), does that for one clone, also after the project was moved. A save
+has limits (15 minutes, 4 GB of memory, 4 GB for a file, 64 GB in all), since a
+clone holds what the agent made it hold: one that hits them is kept, and
+`--no-limits` with `--clone` saves it without them.
+
+Files in **Git LFS** are saved with their content, which goes to the project's
+own LFS store (`lfs.storage`, else `.git/lfs`); `git-lfs` is not needed for that.
+A new clone gets the contents the project has, those of the project's other
+branches too when the sandbox's commits point to them: where the file system
+can share them (APFS, Btrfs, XFS) all of them, elsewhere up to 2 GB (each is
+stored twice there: in the file and in the clone's LFS store), and a line names
+the rest. A content that neither the clone nor the project has is no reason to
+keep the clone: the message names the file. `/apply` runs `git lfs checkout`
+(with your git-lfs) for the files that came, or says what to run. On Windows,
+where a sandbox has its own copy of the repository, every stop and kill commits
+what is not committed yet and brings its branches and their contents to the
+project (see `docs/windows.md`); a message names any content that did not come.
+Merge such work, or give it a branch (`git branch <name> refs/nanosb/<id>`),
+before you run `git lfs prune`: after some days that removes content which only
+`refs/nanosb/*` points to.
+
+The clone is saved only once the sandbox has stopped, so
 what its agent writes until then is on the branch; if it does not stop in time
 (15 s in the TUI, 30 s in the desktop app) the panel and the clone stay and a
 message says so. The copy of a folder that is not a git repository is never

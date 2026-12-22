@@ -152,7 +152,19 @@ fn earlier_work_lists_the_projects_kept_branches_but_the_panes_own() {
     .unwrap();
     assert_eq!(d.lines[1..], ["+x".to_string(), "+y".to_string()]);
     assert!(earlier_files(&own(&source), "refs/heads/main", "main").is_err());
-    assert!(earlier_files(&own(&source), "refs/nanosb/none", "main").is_err());
+    assert!(earlier_files(&own(&source), "refs/nanosb/none", "main").is_err()); // A Windows sandbox's work beside its branch is listed too.
+    git(
+        &source,
+        &[
+            "update-ref",
+            "refs/nanosb-more/old/stash-0",
+            "refs/nanosb/old",
+        ],
+    );
+    let list = earlier(&own(&source), "main", Some("refs/nanosb/mine"));
+    let names: Vec<&str> = list.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"nanosb-more/old/stash-0"), "{names:?}");
+    assert!(earlier_files(&own(&source), "refs/nanosb-more/old/stash-0", "main").is_ok());
 }
 
 #[test]

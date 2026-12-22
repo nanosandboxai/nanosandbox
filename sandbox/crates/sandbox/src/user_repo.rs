@@ -1,9 +1,8 @@
 //! A repository of the user's own, as opposed to a sandbox's clone.
 //!
 //! The host runs git, with the user's settings where that matters, only where
-//! a [`UserRepo`] says it may, and there is no way to one but
-//! [`UserRepo::of`]: a folder without git is copied for its sandbox, and that
-//! copy, which its agent writes, was once taken for the project itself.
+//! a [`UserRepo`] says it may, and [`UserRepo::of`] is the only way to one: it
+//! refuses every folder a sandbox works in.
 
 use std::path::{Path, PathBuf};
 
@@ -30,7 +29,12 @@ impl UserRepo {
         let at = path
             .canonicalize()
             .map(|p| nanosb_platform::path::simplify(&p))
-            .map_err(|e| format!("the project repo cannot be opened: {}: {e}", path.display()))?;
+            .map_err(|e| {
+                crate::clone_worker::problem(
+                    crate::clone_worker::Problem::NoProject,
+                    format!("the project repo cannot be opened: {}: {e}", path.display()),
+                )
+            })?;
         let same = |other: &Path| at.starts_with(other) || other.starts_with(&at);
         let clones = crate::project::clones_roots();
         if clone.is_some_and(|c| same(&real(c)))
@@ -51,8 +55,13 @@ impl UserRepo {
 
     /// It in libgit2.
     pub fn open(&self) -> Result<git2::Repository, String> {
-        git2::Repository::open(&self.0)
-            .map_err(|e| format!("the project repo cannot be opened: {e}"))
+        crate::bring::few_files();
+        git2::Repository::open(&self.0).map_err(|e| {
+            crate::clone_worker::problem(
+                crate::clone_worker::Problem::NoProject,
+                format!("the project repo cannot be opened: {e}"),
+            )
+        })
     }
 }
 

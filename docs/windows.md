@@ -209,7 +209,33 @@ check that the pipe's server is the same user before sending anything; see
   branches into the guest (`refs/remotes/host/*`), the sandbox's branch into
   your repository's `refs/nanosb/<id>`. No branch of yours is written; merge
   that ref (`/apply`, or `git merge refs/nanosb/<id>`) as on macOS and Linux. None of the share limits below apply. Recommended on
-  Windows.
+  Windows. Every stop first commits what is not committed yet (in each
+  worktree, as the sandbox's user, without hooks) and brings the sandbox's
+  branch to `refs/nanosb/<id>`, its other branches, a detached HEAD, stashes
+  and other worktrees with work of their own to `refs/nanosb-more/<id>/…`, and
+  its contents in Git LFS to your LFS store, each checked (up to 64 GB at
+  once). A stop goes on as long as the host makes progress (20 s without any
+  end it); a kill does the same within 30 s, and a second kill ends it at
+  once: a large save then usually stays on the sandbox's disk until its next
+  Stop. After the save the guest writes its disks and holds them (`FLUSH`, 15 s
+  at most, a kill's 1 s), then the VM ends (10 s). Waits for a stop count the
+  save's 20 s without progress, the flush and the VM's end (45 s, the
+  desktop's "taking longer than usual" after 50 s); Remove waits as long as a
+  save moves on. A start that never brings the guest up changes nothing. When a
+  headless workload ends by itself, the guest keeps the VM up (2 minutes at
+  most if the host does not answer, as long as it saves otherwise) while the
+  host saves, then the VM ends with the workload's exit code. A save the host
+  can't finish then stays on the disk, and *Save and remove* does it later.
+  The desktop's *Save and remove* starts the sandbox without its workload,
+  only for its stop to save. Repositories inside the project (a clone, a submodule) with work of
+  their own are named, not brought. Each complete save is recorded for its
+  run; without one (a forced stop, a supervisor or a computer that stopped
+  meanwhile, or a save that could not bring everything) the sandbox's work
+  counts as unsaved: `nanosb rm`, `nanosb gc`, the TUI's `/gc` and the
+  desktop's Remove, Prune and clean-up keep it. Start it, then stop it, to
+  save its work (the desktop's *Save and remove* does both, then removes it);
+  `nanosb rm --discard-unsaved` or the desktop's *Remove and lose its work*
+  removes it anyway.
 - **`shared` (best effort)**: the project directory itself is mounted over
   virtio-fs from NTFS. Guest writes land at once, but: names differing only by
   case become distinct files (the share is made case-sensitive), POSIX modes

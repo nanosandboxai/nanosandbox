@@ -1096,6 +1096,7 @@ impl Workspace {
         killer: &dyn crate::agents::SandboxKiller,
     ) -> Result<(String, Teardown), ApiError> {
         let sandbox = self.sandbox_of(id)?;
+        self.stop_saving(id);
         let clone = self.save_project(id, |mount| match killer.kill(&sandbox) {
             Err(e) if e.code != ApiErrorCode::NotFound => Err(e),
             _ => Ok(mount.and_then(keep_clone)),
@@ -1109,6 +1110,33 @@ impl Workspace {
             None => Teardown::NoClone,
         };
         Ok((sandbox, teardown))
+    }
+
+    /// Whether a Kill saves pane `id`'s clone now.
+    pub fn is_saving(&self, id: u32) -> bool {
+        self.lock().saving.contains(&id)
+    }
+
+    /// End a save of pane `id`'s clone that runs (a Kill), and wait until it
+    /// has: the user keeps the clone as it is instead. What it saved stays.
+    pub fn stop_saving(&self, id: u32) {
+        let clone = {
+            let inner = self.lock();
+            let saving = inner.saving.contains(&id);
+            let clone = inner
+                .projects
+                .get(&id)
+                .and_then(|p| p.mount.worktree_base.clone());
+            clone.filter(|_| saving)
+        };
+        let Some(clone) = clone else {
+            return;
+        };
+        sandbox::clone_worker::stop_saving(&clone);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.lock().saving.contains(&id) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// Mark the clones of panes `ids` as kept by the user (a Remove that
@@ -2200,6 +2228,7 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
             "--format=%(refname:short)",
             "refs/heads/nanosb/",
             "refs/nanosb/",
+            "refs/nanosb-more/",
         ])
         .output()
         .map_err(|e| ApiError::internal(format!("git for-each-ref: {e}")))?;
@@ -2712,6 +2741,10 @@ pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
 #[tauri::command]
 pub async fn pane_kill(app: AppHandle, id: u32, keep_clone: bool) -> Result<PaneKilled, ApiError> {
     blocking(move || {
+        // A Kill that saves meanwhile ends first: the user keeps the clone.
+        if keep_clone {
+            app.state::<Workspace>().stop_saving(id);
+        }
         let status = super::sandboxes::current_status(&app)?;
         let killer = ProtocolKiller::new(status.helper_socket);
         let ws = app.state::<Workspace>();
@@ -2766,6 +2799,15 @@ pub async fn pane_changed_files(
     LOOKS
         .look(id, move || changed_files(&app.state::<Workspace>(), id))
         .await
+}
+
+/// The user asks for something of pane `id`'s clone (a file's diff, the Changes
+/// screen, Create PR): a pause after a look that hit a limit ends.
+#[tauri::command]
+pub fn pane_look_now(app: AppHandle, id: u32) {
+    if let Ok(info) = clone_of(&app.state::<Workspace>(), id) {
+        sandbox::looks::no_wait(&info.clone);
+    }
 }
 
 #[tauri::command]

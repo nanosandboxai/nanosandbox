@@ -21,8 +21,16 @@ pub trait SandboxKiller {
     fn wait_down(&self, sandbox: &str, within: Duration) -> bool;
 }
 
-/// How long a save waits for its sandbox to stop.
-pub const DOWN_WAIT: Duration = Duration::from_secs(30);
+/// How long a save waits for its sandbox to stop after a kill: 30 s, or a
+/// kill's longest time and a margin where that is longer (Windows saves the
+/// workspace first: 30 s, the flush and the VM's end).
+pub const DOWN_WAIT: Duration = Duration::from_secs(
+    if nanosb_protocol::exec_v2::kill_budget_secs(cfg!(windows)) + 5 > 30 {
+        nanosb_protocol::exec_v2::kill_budget_secs(cfg!(windows)) + 5
+    } else {
+        30
+    },
+);
 
 /// Protocol `kill` through the runtime helper. A sandbox whose own control
 /// socket refuses the kill is stopped by force
@@ -90,8 +98,8 @@ pub enum Teardown {
 /// What a clone the user chose to keep needs, for a message.
 pub fn left_clone(clone: &str) -> String {
     format!(
-        "Its work was not saved to the project: it is only in the clone at {clone}. `{}`, run in the project folder, saves it and removes the clone; nothing else does.",
-        nanosb_host::clone_ops::cleanup_command(clone)
+        "Its work was not saved to the project: it is only in the clone at {clone}. {}; nothing else does.",
+        nanosb_host::clone_ops::how_to_save(clone)
     )
 }
 

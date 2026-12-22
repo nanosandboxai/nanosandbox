@@ -45,19 +45,51 @@ fn add_commits(repo: &Path, prefix: &str, n: usize) {
     assert!(git.wait().unwrap().success());
 }
 
+/// The most memory this process ever had.
+#[cfg(unix)]
+fn most_memory() -> u64 {
+    // SAFETY: plain data, and a buffer of that type.
+    let used = unsafe {
+        let mut used: libc::rusage = std::mem::zeroed();
+        libc::getrusage(libc::RUSAGE_SELF, &mut used);
+        used
+    };
+    // In KB, but on macOS in bytes.
+    used.ru_maxrss as u64 * if cfg!(target_os = "macos") { 1 } else { 1024 }
+}
+
+#[cfg(not(unix))]
+fn most_memory() -> u64 {
+    0
+}
+
+/// A file of `mb` MB that does not get smaller.
+fn noise(at: &Path, mb: usize) {
+    let mut random = std::io::Read::take(
+        std::fs::File::open("/dev/urandom").unwrap(),
+        (mb as u64) << 20,
+    );
+    std::io::copy(&mut random, &mut std::fs::File::create(at).unwrap()).unwrap();
+}
+
 #[test]
 #[ignore = "a measurement"]
 fn measure() {
-    for (what, files, big_mb, tags, own, pack) in [
-        ("small", 10, 0, 0, 0, false),
-        ("20,000 files, packed", 20_000, 0, 0, 0, true),
-        ("20,000 files, loose objects", 20_000, 0, 0, 0, false),
-        ("a 300 MB pack", 10, 300, 0, 0, true),
-        ("1,000 tags", 10, 0, 1_000, 0, false),
-        ("10,000 tags", 10, 0, 10_000, 0, false),
-        ("1,000 tags of the agent's", 10, 0, 0, 1_000, false),
-        ("10,000 tags of the agent's", 10, 0, 0, 10_000, false),
+    for (what, files, big_mb, tags, own, pack, new_mb) in [
+        ("small", 10, 0, 0, 0, false, 0),
+        ("20,000 files, packed", 20_000, 0, 0, 0, true, 0),
+        ("20,000 files, loose objects", 20_000, 0, 0, 0, false, 0),
+        ("a 300 MB pack", 10, 300, 0, 0, true, 0),
+        ("1,000 tags", 10, 0, 1_000, 0, false, 0),
+        ("10,000 tags", 10, 0, 10_000, 0, false, 0),
+        ("1,000 tags of the agent's", 10, 0, 0, 1_000, false, 0),
+        ("10,000 tags of the agent's", 10, 0, 0, 10_000, false, 0),
+        ("a new file of 1.5 GB", 10, 0, 0, 0, false, 1536),
     ] {
+        // NANOSB_MEASURE=<a part of a name>: only those.
+        if std::env::var("NANOSB_MEASURE").is_ok_and(|only| !what.contains(&only)) {
+            continue;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("app");
         std::fs::create_dir(&repo).unwrap();
@@ -68,10 +100,7 @@ fn measure() {
             std::fs::write(dir.join(format!("f{n}")), format!("{n}\n").repeat(100)).unwrap();
         }
         if big_mb > 0 {
-            let mut noise = vec![0; big_mb << 20];
-            let mut random = std::fs::File::open("/dev/urandom").unwrap();
-            std::io::Read::read_exact(&mut random, &mut noise).unwrap();
-            std::fs::write(repo.join("big"), noise).unwrap();
+            noise(&repo.join("big"), big_mb);
         }
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-qm", "init"]);
@@ -91,11 +120,15 @@ fn measure() {
         let made = t.elapsed();
         std::fs::write(clone.join("work"), "w").unwrap();
         add_commits(&clone, "refs/tags/own", own);
+        if new_mb > 0 {
+            noise(&clone.join("new"), new_mb);
+        }
         let t = Instant::now();
         let all = pm.teardown().is_ok();
         println!(
-            "{what}: made in {made:.2?}, saved in {:.2?}{}",
+            "{what}: made in {made:.2?}, saved in {:.2?}, at most {} MB of memory so far{}",
             t.elapsed(),
+            most_memory() >> 20,
             if all { "" } else { " (not all of it at once)" }
         );
     }

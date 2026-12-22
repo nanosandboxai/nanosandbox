@@ -1292,7 +1292,7 @@ fn stop_for_recreate_returns_moved_work_notes_for_the_notice() {
     );
     assert_eq!(
         crate::commands::env::recreate_saved_notice("claude-1", &notes).unwrap(),
-        format!("Recreating claude-1: {note}. The new sandbox resumes from its own branch.")
+        format!("Recreating claude-1: {note}. The newest work is in refs/nanosb/rcr00001-moved-1: the new sandbox opens without it, from its own branch (`git merge refs/nanosb/rcr00001-moved-1` there brings it in).")
     );
     assert!(crate::commands::env::recreate_saved_notice("claude-1", &[]).is_none());
 }

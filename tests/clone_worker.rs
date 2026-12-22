@@ -85,7 +85,7 @@ fn a_pipe_ends_in_time() {
         let all = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten();
         all.filter(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.starts_with("nanosb-work-")
+            name.starts_with(&format!("nanosb-work-{}-", std::process::id()))
         })
         .map(|e| e.path())
         .collect::<std::collections::HashSet<_>>()
@@ -159,4 +159,30 @@ fn an_object_that_grows_is_stopped() {
     git(&c.clone, &["commit", "-qm", "grown"]);
     std::fs::write(c.clone.join("grown"), "").unwrap();
     c.kept("could not be read: it");
+}
+
+/// A save that takes long ends when the user keeps the clone: nothing is lost,
+/// and the next one goes through.
+#[test]
+fn a_save_ends_on_request() {
+    let mut c = case();
+    // A pipe: it waits, for long enough to be asked.
+    let pipe = c.clone.join(".gitignore");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    assert!(!sandbox::clone_worker::stop_saving(&c.clone));
+    let clone = c.clone.clone();
+    let t = Instant::now();
+    let asker = std::thread::spawn(move || {
+        while !sandbox::clone_worker::stop_saving(&clone) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    asker.join().unwrap();
+    assert!(said.contains("stopped on request"), "{said}");
+    assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
+    std::fs::remove_file(pipe).unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    assert!(!c.clone.exists());
 }

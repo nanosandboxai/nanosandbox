@@ -9,12 +9,16 @@
 //! directory of the host's own with settings the host wrote. Every host git,
 //! libgit2 or the command, works on that one.
 //!
+//! Attributes come from the `.gitattributes` files of the working tree alone:
+//! `.git/info/attributes` is not looked at, so a file that only that one gives
+//! to Git LFS is committed whole.
+//!
 //! Content that is saved is read by handle too, so a folder swapped for a
 //! link while the agent runs leads nowhere. What git itself reads by path
 //! (status, diff) is only shown to the user.
 
-use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -22,6 +26,9 @@ use std::time::{Duration, Instant};
 use git2::Oid;
 use nanosb_platform::beneath::{is_refusal, Dir, Kind};
 
+use crate::big_blob;
+use crate::clone_worker::{in_time, io_problem, over_a_limit, problem, up_to, Problem};
+use crate::lfs::{Pointer, Refused, Store, POINTER_MAX};
 use crate::looks::{self, Turn};
 use crate::user_repo::UserRepo;
 
@@ -32,7 +39,8 @@ const REFS_MAX: u64 = 64 << 20;
 const INDEX_MAX: u64 = 1 << 30;
 /// The largest file whose line ends are converted.
 const TEXT_MAX: u64 = 100 << 20;
-/// The largest file that is committed, and the largest pack that is taken over.
+/// The largest file that is committed, and the largest pack that is taken over,
+/// or file that goes to Git LFS.
 const FILE_MAX: u64 = 4 << 30;
 const PACK_MAX: u64 = 64 << 30;
 
@@ -61,7 +69,10 @@ impl Budget {
 
     /// To save it, in a worker.
     fn save() -> Self {
-        Self::new(Duration::from_secs(600), 5_000_000)
+        Self::new(
+            Duration::from_secs(up_to(600).min(1 << 30)),
+            up_to(5_000_000) as usize,
+        )
     }
 
     fn new(time: Duration, count: usize) -> Self {
@@ -77,11 +88,11 @@ impl Budget {
         self.left.set(left.unwrap_or(0));
         if left.is_none() {
             self.hit.set(true);
-            return Err("its .git has too much in it".to_string());
+            return Err(over_a_limit("its .git has too much in it"));
         }
         if Instant::now() > self.until {
             self.hit.set(true);
-            return Err("reading its .git took too long".to_string());
+            return Err(over_a_limit("reading its .git took too long"));
         }
         Ok(())
     }
@@ -97,6 +108,12 @@ impl Budget {
         Ok(names)
     }
 }
+
+/// A setting for a repository with files in Git LFS: git tells whether a file
+/// changed by its size and time alone, which are the same in the guest and on
+/// the host. Without `git-lfs` it would compare the content with the pointer
+/// otherwise, and the next `git add -A` would commit the whole file.
+pub(crate) const BY_SIZE_AND_TIME: &str = "[core]\n\tcheckStat = minimal\n\ttrustctime = false\n";
 
 /// Git's file modes.
 const FILE: u32 = 0o100_644;
@@ -115,6 +132,8 @@ pub struct CloneGit {
     clone: PathBuf,
     /// The clone's `HEAD`, as `ref: …` or an id.
     head: String,
+    /// Its index when it was read.
+    index: Option<IndexState>,
     /// What each of the clone's refs holds.
     refs: BTreeMap<String, Oid>,
     /// Refs whose name or content git would not write.
@@ -128,17 +147,54 @@ pub struct CloneGit {
     /// The agent's extra git worktrees: their name and where they are in the
     /// clone, if they are.
     worktrees: Vec<(String, Option<PathBuf>)>,
+    /// Contents in Git LFS: see [`Lfs`].
+    lfs: RefCell<Lfs>,
     /// Of a look that comes by itself.
     _turn: Option<Turn>,
 }
 
+/// What tells one state of a git index from another: its length, its time, and
+/// the sum at its end.
+type IndexState = (u64, Option<std::time::SystemTime>, [u8; 20]);
+
+fn index_state(git: &Dir) -> Option<IndexState> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = git.file("index").ok()?;
+    let meta = file.metadata().ok()?;
+    let mut sum = [0; 20];
+    file.seek(SeekFrom::End(-20)).ok()?;
+    file.read_exact(&mut sum).ok()?;
+    Some((meta.len(), meta.modified().ok(), sum))
+}
+
+/// What is known of a clone's contents in Git LFS.
+#[derive(Debug, Default)]
+struct Lfs {
+    /// Of files that were committed here: where they are in the working tree.
+    new: HashMap<Pointer, PathBuf>,
+    /// The project has them, checked.
+    good: HashSet<Pointer>,
+    /// The files whose content is neither in the clone nor in the project.
+    missing: BTreeSet<String>,
+    /// The refs that hold contents that came from the clone to the project.
+    came: BTreeSet<String>,
+}
+
 fn why(what: &str, e: &std::io::Error) -> String {
     if is_refusal(e) {
-        format!(
-            "{what} in its .git is a link or not what git makes there, so git was not run on it"
+        problem(
+            Problem::Untouchable,
+            format!(
+                "{what} in its .git is a link or not what git makes there, so git was not run on it"
+            ),
         )
     } else {
-        format!("{what} in its .git could not be read: {e}")
+        let why = format!("{what} in its .git could not be read: {e}");
+        match e.kind() {
+            // Larger, or more, than was asked for.
+            std::io::ErrorKind::Other => over_a_limit(why),
+            _ => io_problem(e, why),
+        }
     }
 }
 
@@ -155,7 +211,7 @@ fn is_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn slashes(p: &Path) -> String {
+pub(crate) fn slashes(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) {
         s.replace('\\', "/")
@@ -222,7 +278,10 @@ impl CloneGit {
             .map_err(|e| format!("{} could not be opened: {e}", clone.display()))?;
         let git = tree.dir(".git").map_err(|e| {
             if is_refusal(&e) {
-                ".git is not a real directory, so git was not run on it".to_string()
+                problem(
+                    Problem::Untouchable,
+                    ".git is not a real directory, so git was not run on it",
+                )
             } else if e.kind() == std::io::ErrorKind::NotFound {
                 "it has no .git directory any more".to_string()
             } else {
@@ -245,9 +304,10 @@ impl CloneGit {
     ) -> Result<Self, String> {
         // Its refs and objects would be another repository's.
         if optional("commondir", git.kind("commondir"))?.is_some() {
-            return Err(
-                "its .git points to another repository, so git was not run on it".to_string(),
-            );
+            return Err(problem(
+                Problem::Untouchable,
+                "its .git points to another repository, so git was not run on it",
+            ));
         }
         let made = |e: std::io::Error| format!("the host's copy of its .git: {e}");
         let dir = tempfile::Builder::new()
@@ -297,22 +357,23 @@ impl CloneGit {
             }
         }
         let index_max = match source_objects {
-            Some(_) => INDEX_MAX,
+            Some(_) => up_to(INDEX_MAX),
             None => INDEX_MAX / 4,
         };
+        // (Before it is copied: one that changes meanwhile is another one then.)
+        let index = index_state(own);
         optional("index", own.copy_out("index", &at.join("index"), index_max))?;
+        // Its time, as git compares it with the files'.
+        if let Some(time) = index.and_then(|i| i.1) {
+            let copy = std::fs::OpenOptions::new()
+                .write(true)
+                .open(at.join("index"));
+            let _ = copy.and_then(|f| f.set_modified(time));
+        }
         if let Some(shallow) = optional("shallow", git.read("shallow", REFS_MAX))? {
             let shallow = String::from_utf8_lossy(&shallow).into_owned();
             if !shallow.lines().all(|l| is_hex(l, 40)) {
                 return Err("its .git/shallow is not one git writes".to_string());
-            }
-            // Where its history ends, also in the project's repository only
-            // where that one's does.
-            let theirs = source_objects
-                .and_then(Path::parent)
-                .map(|s| std::fs::read_to_string(s.join("shallow")).unwrap_or_default());
-            if theirs.is_some_and(|t| !shallow.lines().all(|l| t.lines().any(|t| t == l))) {
-                return Err("its history was cut short in the sandbox".to_string());
             }
             std::fs::write(at.join("shallow"), shallow).map_err(made)?;
         }
@@ -323,7 +384,8 @@ impl CloneGit {
         }
 
         let taken = take_objects(&git, git_path, &at, source_objects, budget)?;
-        std::fs::write(at.join("config"), config(&git, clone, &settings)?).map_err(made)?;
+        let nested = nested_lfs(&at.join("index"), &tree);
+        std::fs::write(at.join("config"), config(&git, clone, &settings, nested)?).map_err(made)?;
         // Only a save has a use for them.
         let worktrees = match (&worktree, source_objects) {
             (None, Some(_)) => find_worktrees(&tree, &git)?,
@@ -335,6 +397,7 @@ impl CloneGit {
             git,
             clone: clone.to_path_buf(),
             head,
+            index,
             refs,
             odd_refs,
             taken,
@@ -342,6 +405,7 @@ impl CloneGit {
             source_objects: source_objects.map(Path::to_path_buf),
             settings,
             worktrees,
+            lfs: RefCell::default(),
             _turn: None,
         })
     }
@@ -358,6 +422,7 @@ impl CloneGit {
 
     /// libgit2 on the host's git directory.
     pub fn repo(&self) -> Result<git2::Repository, String> {
+        crate::bring::few_files();
         git2::Repository::open(self.dir.path())
             .map_err(|e| format!("the clone cannot be opened: {e}"))
     }
@@ -430,6 +495,18 @@ impl CloneGit {
         name: &str,
         email: &str,
     ) -> Result<Option<Oid>, String> {
+        self.commit_all_or(message, name, email, &[])
+    }
+
+    /// [`CloneGit::commit_all`], but one of `known` if it is that very commit
+    /// but for its time: an earlier try made it, and could not save the rest.
+    pub(crate) fn commit_all_or(
+        &self,
+        message: &str,
+        name: &str,
+        email: &str,
+        known: &[Oid],
+    ) -> Result<Option<Oid>, String> {
         let by = &git2::Signature::now(name, email).map_err(|e| e.to_string())?;
         let repo = self.repo()?;
         let e = |what: &str| {
@@ -476,6 +553,21 @@ impl CloneGit {
         }
         let tree = repo.find_tree(tree).map_err(e("its tree"))?;
         let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+        let before: Vec<Oid> = parents.iter().map(|p| p.id()).collect();
+        let same = known.iter().find(|id| {
+            repo.find_commit(**id).is_ok_and(|c| {
+                c.tree_id() == tree.id()
+                    && c.message().ok() == Some(message)
+                    && c.parent_ids().eq(before.iter().copied())
+            })
+        });
+        if let Some(id) = same {
+            let on = match self.head.strip_prefix("ref: ") {
+                Some(name) => repo.reference(name, *id, true, "").map(|_| ()),
+                None => repo.set_head_detached(*id),
+            };
+            return on.map(|()| Some(*id)).map_err(e("its HEAD"));
+        }
         repo.commit(Some("HEAD"), by, by, message, &tree, &parents)
             .map(Some)
             .map_err(e("the commit"))
@@ -526,13 +618,30 @@ impl CloneGit {
                     _ if exec && self.settings.file_mode => EXEC,
                     _ => FILE,
                 };
-                let file = dir.file(name).map_err(|e| failed(&e))?;
+                let mut file = dir.file(name).map_err(|e| failed(&e))?;
                 let size = file.metadata().map_err(|e| failed(&e))?.len();
-                if size > FILE_MAX {
-                    return Err(format!(
+                if !self.settings.symlinks && matches!(was, Some((LINK, _))) && size < SMALL {
+                    let mut to = Vec::new();
+                    std::io::Read::read_to_end(&mut file, &mut to).map_err(|e| failed(&e))?;
+                    let id = repo.blob(&to).map_err(|e| failed(&e))?;
+                    return add(index, path, LINK, id, None);
+                }
+                let lfs = is_lfs(repo, &rel);
+                if size > up_to(if lfs { PACK_MAX } else { FILE_MAX }) {
+                    return Err(over_a_limit(format!(
                         "{shown} is too large to commit ({} GB)",
                         size >> 30
-                    ));
+                    )));
+                }
+                in_time()?;
+                if lfs {
+                    let seen = file.metadata().map_err(|e| failed(&e))?;
+                    let id = self
+                        .lfs_blob(repo, file, size, &rel)
+                        .map_err(|e| failed(&e))?;
+                    // Git compares such a file by its size and time, or it would
+                    // be a change for ever where there is no `git-lfs`.
+                    return add(index, path, mode, id, Some(&seen));
                 }
                 let id = self
                     .blob(repo, &rel, file, was.map(|w| w.1))
@@ -550,23 +659,160 @@ impl CloneGit {
             }
             Ok(Kind::Other) => return gone(index),
         };
-        let entry = git2::IndexEntry {
-            ctime: git2::IndexTime::new(0, 0),
-            mtime: git2::IndexTime::new(0, 0),
-            dev: 0,
-            ino: 0,
-            mode,
-            uid: 0,
-            gid: 0,
-            file_size: 0,
-            id,
-            flags: 0,
-            flags_extended: 0,
-            path: path.strip_suffix(b"/").unwrap_or(path).to_vec(),
-        };
-        index
-            .add(&entry)
-            .map_err(|e| format!("adding {shown}: {e}"))
+        add(index, path, mode, id, None)
+    }
+
+    /// The pointer to `file` (at `rel`), which `.gitattributes` gives to Git LFS,
+    /// as a blob. Its content is taken from where it is when the commit is
+    /// saved ([`CloneGit::give_lfs`]). Nothing is run for it, `git-lfs` neither.
+    fn lfs_blob(
+        &self,
+        repo: &git2::Repository,
+        mut file: std::fs::File,
+        size: u64,
+        rel: &Path,
+    ) -> Result<Oid, String> {
+        let e = |e: std::io::Error| e.to_string();
+        // It may be the pointer itself: nobody got the content.
+        if size < POINTER_MAX as u64 {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes).map_err(e)?;
+            if bytes.is_empty() || Pointer::parse(&bytes).is_some() {
+                return repo.blob(&bytes).map_err(|e| e.to_string());
+            }
+            std::io::Seek::rewind(&mut file).map_err(e)?;
+        }
+        let pointer = Pointer::of(&mut file, &mut std::io::sink()).map_err(e)?;
+        let text = pointer.text();
+        self.lfs.borrow_mut().new.insert(pointer, rel.to_path_buf());
+        repo.blob(text.as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// Whether `store` has the content of `pointer`, checked once.
+    pub(crate) fn has_good(&self, store: &Store, pointer: &Pointer) -> bool {
+        if self.lfs.borrow().good.contains(pointer) {
+            return store.has(pointer);
+        }
+        let good = store.has_good(pointer);
+        if good {
+            self.lfs.borrow_mut().good.insert(pointer.clone());
+        }
+        good
+    }
+
+    /// Where the clone may have the content of `pointer`, of the file at `path`:
+    /// its LFS store, the file that was committed here, and that file in the
+    /// working tree (`git lfs pull` left it there; a store may be cleaned).
+    fn lfs_places(&self, pointer: &Pointer, path: &str) -> Vec<std::io::Result<std::fs::File>> {
+        let dir = self.git.walk(&Path::new("lfs").join(pointer.folder()));
+        let mut out = vec![dir.and_then(|d| d.file(&pointer.oid))];
+        let mut rels: Vec<PathBuf> = self
+            .lfs
+            .borrow()
+            .new
+            .get(pointer)
+            .cloned()
+            .into_iter()
+            .collect();
+        rels.extend(path_of(path.as_bytes()).filter(|p| !rels.contains(p)));
+        for rel in rels {
+            let file = self.tree.parent(&rel).and_then(|(d, name)| d.file(name));
+            // The pointer itself is no content: only one of its size counts.
+            let right = |f: &std::fs::File| f.metadata().is_ok_and(|m| m.len() == pointer.size);
+            // (A link there, or no file, is no content either.)
+            out.push(match file {
+                Ok(f) if right(&f) => Ok(f),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            });
+        }
+        out
+    }
+
+    /// Whether the clone's git keeps contents in Git LFS in another place
+    /// (`lfs.storage`), which is not looked into.
+    pub(crate) fn lfs_elsewhere(&self) -> bool {
+        let text = self.git.read("config", SMALL).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text).to_lowercase();
+        let mut inside = false;
+        text.lines().map(str::trim).any(|line| {
+            if line.starts_with('[') {
+                inside = line.starts_with("[lfs");
+                return false;
+            }
+            inside
+                && line
+                    .split('=')
+                    .next()
+                    .is_some_and(|k| k.trim() == "storage")
+        })
+    }
+
+    /// Whether the clone has a content for `pointer`, right or not. `Err`: it
+    /// can't be read.
+    pub(crate) fn has_lfs(&self, pointer: &Pointer, path: &str) -> Result<bool, String> {
+        let mut found = false;
+        for place in self.lfs_places(pointer, path) {
+            match place {
+                Ok(_) => found = true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(why("lfs", &e)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Put the content of `pointer`, that of the file at `path`, into `store`.
+    pub(crate) fn give_lfs(
+        &self,
+        pointer: &Pointer,
+        path: &str,
+        store: &Store,
+    ) -> Result<(), String> {
+        let mut refused = None;
+        for file in self.lfs_places(pointer, path).into_iter().flatten() {
+            match store.take(file, pointer) {
+                Ok(()) => {
+                    let mut lfs = self.lfs.borrow_mut();
+                    lfs.good.insert(pointer.clone());
+                    return Ok(());
+                }
+                Err(Refused::Other) => refused = Some(Refused::Other),
+                Err(e) => {
+                    return Err(problem(
+                        Problem::Lfs,
+                        format!("the content (Git LFS) of {path} {e}"),
+                    ))
+                }
+            }
+        }
+        let place = Path::new(".git/lfs").join(pointer.folder());
+        let place = self.clone.join(place).join(&pointer.oid);
+        Err(problem(
+            Problem::Lfs,
+            match refused {
+                Some(why) => format!(
+                    "the content (Git LFS) of {path} {why}: delete {} if nobody needs it",
+                    place.display()
+                ),
+                None => format!("the content (Git LFS) of {path} went away meanwhile"),
+            },
+        ))
+    }
+
+    pub(crate) fn lfs_is_missing(&self, path: &str) {
+        self.lfs.borrow_mut().missing.insert(path.to_string());
+    }
+
+    /// The files whose content is neither in the clone nor in the project; and
+    /// the refs that hold contents that came from the clone to the project.
+    pub(crate) fn lfs_result(&self) -> (Vec<String>, Vec<String>) {
+        let lfs = self.lfs.borrow();
+        let came = lfs.came.iter().cloned().collect();
+        (lfs.missing.iter().cloned().collect(), came)
+    }
+
+    pub(crate) fn lfs_came_into(&self, refs: impl Iterator<Item = String>) {
+        self.lfs.borrow_mut().came.extend(refs);
     }
 
     /// `file` as a blob, its line ends as `.gitattributes` asks for.
@@ -625,6 +871,9 @@ impl CloneGit {
             }
             return repo.blob(&bytes).map_err(|e| e.to_string());
         }
+        if size >= big_blob::BIG as u64 {
+            return big_blob::put(file, size, &self.dir.path().join("objects"));
+        }
         let mut to = repo.blob_writer(None).map_err(|e| e.to_string())?;
         std::io::copy(&mut file, &mut to).map_err(|e| e.to_string())?;
         to.commit().map_err(|e| e.to_string())
@@ -645,7 +894,10 @@ impl CloneGit {
                 let text = String::from_utf8_lossy(&text).into_owned();
                 let to = text.strip_prefix("gitdir:").map(str::trim).unwrap_or("");
                 let (module, at) = self.module(rel, to).ok_or_else(|| {
-                    format!("the repository {shown} inside it points to another place")
+                    problem(
+                        Problem::Untouchable,
+                        format!("the repository {shown} inside it points to another place"),
+                    )
                 })?;
                 git_path = at;
                 module
@@ -694,7 +946,12 @@ impl CloneGit {
         if clean && head.is_none() && its.refs.is_empty() {
             return Ok(None);
         }
-        let own = || format!("the repository {shown} inside it has work that is nowhere else");
+        let own = || {
+            problem(
+                Problem::Unpushed,
+                format!("the repository {shown} inside it has work that is nowhere else"),
+            )
+        };
         // What this project's own submodule entry names, if it is one.
         let known = self
             .repo()?
@@ -754,11 +1011,49 @@ impl CloneGit {
         }
     }
 
+    /// Give the clone the contents of its new files in Git LFS from the
+    /// project's `store`, and have git know those files by size and time.
+    fn write_back_lfs(&self, store: &Store) -> std::io::Result<()> {
+        let lfs = self.lfs.borrow();
+        if lfs.new.is_empty() {
+            return Ok(());
+        }
+        for pointer in lfs.new.keys().filter(|p| store.has(p)) {
+            let mut to = self.git.make_dir("lfs")?;
+            for part in pointer.folder().iter() {
+                to = to.make_dir(part)?;
+            }
+            if to.kind(&pointer.oid).is_ok() {
+                continue;
+            }
+            let tmp = format!("tmp_nanosb{}", std::process::id());
+            let _ = to.remove(&tmp);
+            to.copy_in(&store.place(pointer), &tmp)?;
+            to.rename(&tmp, &pointer.oid)?;
+        }
+        let text = self.git.read("config", SMALL)?;
+        let mut text = String::from_utf8_lossy(&text).into_owned();
+        if !text.contains(BY_SIZE_AND_TIME) {
+            text.push_str(&format!("\n{BY_SIZE_AND_TIME}"));
+            let tmp = format!("config.nanosb{}", std::process::id());
+            let _ = self.git.remove(&tmp);
+            self.git.create(&tmp, text.as_bytes())?;
+            self.git.rename(&tmp, "config")?;
+        }
+        Ok(())
+    }
+
+    /// [`CloneGit::write_back_with`] where no file was committed.
+    pub fn write_back(&self, down: bool) -> Result<(), String> {
+        self.write_back_with(down, None)
+    }
+
     /// Tell the clone, which lives on, what was committed here: the new
     /// objects, its branch (or detached HEAD) and its index. Only over what
     /// was read, so nothing the agent did since is lost. `down`: its VM is
     /// gone, so a lock file that is there is stale.
-    pub fn write_back(&self, down: bool) -> Result<(), String> {
+    /// `lfs`: the project's store, which has the contents of new files in Git LFS.
+    pub(crate) fn write_back_with(&self, down: bool, lfs: Option<&Store>) -> Result<(), String> {
         let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let Some(new) = self.host_head() else {
             return Ok(());
@@ -786,54 +1081,121 @@ impl CloneGit {
                 to.rename(&tmp, &rest).map_err(e)?;
             }
         }
-        let locked = |dir: &Dir, name: &str, bytes: &[u8], same: &dyn Fn() -> bool| {
-            let lock = format!("{name}.lock");
-            if down {
-                let _ = dir.remove(&lock);
+        if let Some(store) = lfs {
+            self.write_back_lfs(store).map_err(e)?;
+        }
+        // Its index is locked first, as its own git does: while that is at work,
+        // or after it was, nothing is changed.
+        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
+        const LOCK: &str = "index.lock";
+        if down {
+            let _ = self.git.remove(LOCK);
+        }
+        self.git.create(LOCK, &index).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                return "its git is at work".to_string();
             }
-            dir.create(&lock, bytes).map_err(e)?;
-            if !same() {
-                let _ = dir.remove(&lock);
-                return Err("the agent changed it meanwhile".to_string());
-            }
-            dir.rename(&lock, name).map_err(e)
-        };
+            e(err)
+        })?;
+        let done = self
+            .move_head(new, down)
+            .and_then(|()| self.git.rename(LOCK, "index").map_err(e));
+        if done.is_err() {
+            let _ = self.git.remove(LOCK);
+        }
+        done
+    }
+
+    /// Have the clone's branch, or its detached HEAD, hold `new`, if it is as it
+    /// was read, while the agent runs its index too.
+    fn move_head(&self, new: Oid, down: bool) -> Result<(), String> {
+        let e = |e: std::io::Error| format!("writing to its .git: {e}");
         let head_same = || {
             let now = self.git.read("HEAD", SMALL).unwrap_or_default();
             let now = String::from_utf8_lossy(&now).trim().to_string();
             now.replacen("ref:", "", 1).trim() == self.head.replacen("ref:", "", 1).trim()
+                && (down || index_state(&self.git) == self.index)
         };
-        let line = format!("{new}\n");
-        match self.head.strip_prefix("ref: ") {
-            None => locked(&self.git, "HEAD", line.as_bytes(), &head_same)?,
-            Some(name) => {
-                let mut dir = self.git.walk(Path::new("")).map_err(e)?;
-                let parts: Vec<&str> = name.split('/').collect();
-                let (last, folders) = parts.split_last().ok_or("its HEAD names no branch")?;
-                for f in folders {
-                    dir = dir.make_dir(f).map_err(e)?;
-                }
-                let same = || {
-                    head_same()
-                        && read_refs(&self.git, &Budget::save())
-                            .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
-                };
-                locked(&dir, last, line.as_bytes(), &same)?;
+        let locked = |dir: &Dir, name: &str, same: &dyn Fn() -> bool| {
+            let lock = format!("{name}.lock");
+            if down {
+                let _ = dir.remove(&lock);
             }
+            dir.create(&lock, format!("{new}\n").as_bytes())
+                .map_err(e)?;
+            let done = match same() {
+                true => dir.rename(&lock, name).map_err(e),
+                false => Err("the agent changed it meanwhile".to_string()),
+            };
+            if done.is_err() {
+                let _ = dir.remove(&lock);
+            }
+            done
+        };
+        let Some(name) = self.head.strip_prefix("ref: ") else {
+            return locked(&self.git, "HEAD", &head_same);
+        };
+        let mut dir = self.git.walk(Path::new("")).map_err(e)?;
+        let parts: Vec<&str> = name.split('/').collect();
+        let (last, folders) = parts.split_last().ok_or("its HEAD names no branch")?;
+        for f in folders {
+            dir = dir.make_dir(f).map_err(e)?;
         }
-        let index = std::fs::read(self.dir.path().join("index")).map_err(e)?;
-        locked(&self.git, "index", &index, &|| true)
+        locked(&dir, last, &|| {
+            head_same()
+                && read_refs(&self.git, &Budget::save())
+                    .is_ok_and(|(refs, _)| refs.get(name) == self.refs.get(name))
+        })
     }
 }
 
+/// Put `path` in `index`.
+/// With the size and time of the file as `seen`, if git is not to look into it.
+pub(crate) fn add(
+    index: &mut git2::Index,
+    path: &[u8],
+    mode: u32,
+    id: Oid,
+    seen: Option<&std::fs::Metadata>,
+) -> Result<(), String> {
+    let shown = String::from_utf8_lossy(path);
+    let time = seen
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| git2::IndexTime::new(t.as_secs() as i32, t.subsec_nanos()));
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: time.unwrap_or(git2::IndexTime::new(0, 0)),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: seen.map_or(0, |m| m.len() as u32),
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.strip_suffix(b"/").unwrap_or(path).to_vec(),
+    };
+    index
+        .add(&entry)
+        .map_err(|e| format!("adding {shown}: {e}"))
+}
+
+/// Whether `.gitattributes` gives the file at `rel` to Git LFS.
+pub(crate) fn is_lfs(repo: &git2::Repository, rel: &Path) -> bool {
+    let filter = repo.get_attr_bytes(rel, "filter", git2::AttrCheckFlags::FILE_THEN_INDEX);
+    filter.ok().flatten() == Some(b"lfs")
+}
+
 #[cfg(unix)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     Some(PathBuf::from(OsStr::from_bytes(bytes)))
 }
 
 #[cfg(windows)]
-fn path_of(bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn path_of(bytes: &[u8]) -> Option<PathBuf> {
     std::str::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
@@ -870,8 +1232,8 @@ fn find_worktrees(tree: &Dir, git: &Dir) -> Result<Vec<(String, Option<PathBuf>)
     };
     let mut out = Vec::new();
     let names = all
-        .names_up_to(WORKTREES)
-        .map_err(|e| format!("its git worktrees: {e}"))?;
+        .names_up_to(up_to(WORKTREES as u64) as usize)
+        .map_err(|e| over_a_limit(format!("its git worktrees: {e}")))?;
     for name in names {
         let shown = name.to_string_lossy().into_owned();
         let Ok(text) = all.dir(&name).and_then(|d| d.read("gitdir", WORKTREE_PATH)) else {
@@ -940,6 +1302,8 @@ struct Settings {
     autocrlf: String,
     eol: Option<String>,
     file_mode: bool,
+    /// Off: a link is a file with its target in it.
+    symlinks: bool,
     /// Their global list of ignored files.
     excludes: Option<String>,
 }
@@ -968,6 +1332,10 @@ impl Settings {
                     .as_ref()
                     .and_then(|c| c.get_bool("core.filemode").ok())
                     .unwrap_or(true),
+            symlinks: config
+                .as_ref()
+                .and_then(|c| c.get_bool("core.symlinks").ok())
+                .unwrap_or(true),
             excludes: config
                 .as_ref()
                 .and_then(|c| c.get_path("core.excludesfile").ok())
@@ -983,7 +1351,40 @@ fn quoted(value: &str) -> String {
 }
 
 /// The settings of the host's git directory.
-fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
+/// Whether a `.gitattributes` below the top of the clone (as its index, the
+/// host's copy at `index`, lists them) gives files to Git LFS. Read by handle,
+/// at most 200 of them.
+fn nested_lfs(index: &Path, tree: &Dir) -> bool {
+    let Ok(index) = git2::Index::open(index) else {
+        return false;
+    };
+    index
+        .iter()
+        .filter(|e| e.path.ends_with(b"/.gitattributes"))
+        .take(200)
+        .filter_map(|e| path_of(&e.path))
+        .any(|p| {
+            tree.parent(&p)
+                .and_then(|(d, name)| d.read(name, SMALL))
+                .is_ok_and(|t| t.windows(10).any(|w| w == b"filter=lfs"))
+        })
+}
+
+fn config(git: &Dir, clone: &Path, user: &Settings, nested: bool) -> Result<String, String> {
+    // A project with files in Git LFS: see BY_SIZE_AND_TIME. The top
+    // `.gitattributes`, a nested one in its index, or one a new clone found
+    // (`give_lfs_contents` sets it in the clone's own settings).
+    let root = Dir::open(clone);
+    let says = |d: &Dir, name: &str, what: &[u8]| {
+        d.read(name, SMALL)
+            .is_ok_and(|t| t.windows(what.len()).any(|w| w == what))
+    };
+    let lfs = nested
+        || root.is_ok_and(|d| {
+            says(&d, ".gitattributes", b"filter=lfs")
+                || d.dir(".git")
+                    .is_ok_and(|g| says(&g, "config", b"checkStat = minimal"))
+        });
     let clone = std::path::absolute(clone).map_err(|e| format!("{}: {e}", clone.display()))?;
     let clone = slashes(&clone);
     if clone.contains('\n') {
@@ -997,17 +1398,21 @@ fn config(git: &Dir, clone: &Path, user: &Settings) -> Result<String, String> {
     if let Some(file) = &user.excludes {
         own.push_str(&format!("\texcludesFile = {}\n", quoted(file)));
     }
+    if lfs {
+        own.push_str("\tcheckStat = minimal\n\ttrustctime = false\n");
+    }
     // As git finds out for itself in a new repository.
     let ignore_case = git.kind("hEaD").is_ok();
     Ok(format!(
         "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = {}\n\
          \tworktree = {clone}\n\tignorecase = {ignore_case}\n\tprecomposeunicode = {}\n\
-         \tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
+         \tsymlinks = {}\n\tautocrlf = {}\n\tlongpaths = true\n{own}\tfsmonitor = false\n\tuntrackedCache = false\n\
          \tsparseCheckout = false\n\tlogAllRefUpdates = false\n\
          [diff]\n\tignoreSubmodules = all\n[submodule]\n\trecurse = false\n\
          [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
         user.file_mode,
         cfg!(target_os = "macos"),
+        user.symlinks,
         user.autocrlf,
     ))
 }
@@ -1029,7 +1434,8 @@ fn read_refs(git: &Dir, budget: &Budget) -> Result<(BTreeMap<String, Oid>, Vec<S
             _ => odd.push(name),
         }
     };
-    let packed = optional("packed-refs", git.read("packed-refs", REFS_MAX))?.unwrap_or_default();
+    let packed =
+        optional("packed-refs", git.read("packed-refs", up_to(REFS_MAX)))?.unwrap_or_default();
     for line in String::from_utf8_lossy(&packed).lines() {
         budget.spend(1)?;
         if line.starts_with(['#', '^']) || line.is_empty() {
@@ -1096,9 +1502,10 @@ fn take_objects(
         let theirs = source.and_then(|s| std::fs::read(s.join("info/alternates")).ok());
         // Those of the project's own repository are read there.
         if file.is_some_and(|f| !f.trim_ascii().is_empty() && Some(f) != theirs) {
-            return Err(
-                "its .git keeps objects in another place, so git was not run on it".to_string(),
-            );
+            return Err(problem(
+                Problem::Untouchable,
+                "its .git keeps objects in another place, so git was not run on it",
+            ));
         }
     }
     for name in budget.names("objects", &objects)? {
@@ -1129,13 +1536,16 @@ fn take_objects(
                 Ok(_) => return Err(why(&what, &std::io::ErrorKind::InvalidInput.into())),
             }
             let Some(source) = source else { continue };
-            // Named after their content: the project's own is the same one.
-            if source.join(&shown).join(&f).is_file() {
+            // Named after their content: the project's own is the same one,
+            // unless it is damaged.
+            let size = std::fs::metadata(source.join(&shown).join(&f)).map(|m| m.len());
+            let ours = dir.file(&file).and_then(|f| f.metadata()).map(|m| m.len());
+            if size.is_ok_and(|n| ours.is_ok_and(|m| m == n)) {
                 continue;
             }
             let to = at.join("objects").join(&shown);
             std::fs::create_dir_all(&to).map_err(made)?;
-            match dir.copy_out(&file, &to.join(&f), PACK_MAX) {
+            match dir.copy_out(&file, &to.join(&f), up_to(PACK_MAX)) {
                 Ok(()) => {
                     if !pack {
                         taken.insert(format!("{shown}/{f}"));
@@ -1164,29 +1574,64 @@ fn take_objects(
 /// name somewhere a content of their own ([`Dir::make_own`]). Returns how many
 /// had one. What is not as git makes it is passed over: it is no file of the
 /// user's.
-pub fn own_files(clone: &Path) -> std::io::Result<usize> {
+pub fn own_files(clone: &Path, done: &dyn Fn(usize)) -> std::io::Result<usize> {
+    // Limits as for a save: a clone of an older version is the agent's too.
+    let until = Instant::now() + Duration::from_secs(up_to(600).min(1 << 30));
+    let late = || match Instant::now() > until {
+        true => Err(std::io::Error::other(over_a_limit("it took too long"))),
+        false => Ok(()),
+    };
     let root = Dir::open(clone)?;
     let mut gits: Vec<Dir> = root.dir(".git").into_iter().collect();
-    for name in root.names()? {
+    for name in root.names_up_to(100_000)? {
         if name != ".git" {
             gits.extend(root.dir(&name).and_then(|d| d.dir(".git")));
         }
     }
     let mut n = 0;
+    let mut looked = 0;
     for git in gits {
         let Ok(objects) = git.dir("objects") else {
             continue;
         };
-        for two in objects.names()? {
+        for two in objects.names_up_to(10_000)? {
             let Ok(dir) = objects.dir(&two) else {
                 continue;
             };
-            for file in dir.names()? {
-                match dir.make_own(&file) {
+            for file in dir.names_up_to(1_000_000)? {
+                late()?;
+                match dir.make_own_up_to(&file, up_to(PACK_MAX)) {
                     Ok(own) => n += usize::from(own),
                     Err(e) if is_refusal(&e) => {}
                     Err(e) => return Err(e),
                 }
+                looked += 1;
+                if looked % 1000 == 0 {
+                    done(looked);
+                }
+            }
+        }
+    }
+    // Any other file with another name: an agent may have linked one to an
+    // object file while that was the project's too.
+    let mut todo = vec![PathBuf::new()];
+    while let Some(at) = todo.pop() {
+        let Ok(dir) = root.walk(&at) else { continue };
+        for name in dir.names_up_to(1_000_000)? {
+            late()?;
+            let inner = at.join(&name);
+            match dir.kind(&name) {
+                Ok(Kind::Dir) if name != ".git" => todo.push(inner),
+                Ok(Kind::File { .. }) => match dir.make_own_up_to(&name, up_to(FILE_MAX)) {
+                    Ok(own) => n += usize::from(own),
+                    Err(e) if is_refusal(&e) || e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                },
+                _ => {}
+            }
+            looked += 1;
+            if looked % 1000 == 0 {
+                done(looked);
             }
         }
     }

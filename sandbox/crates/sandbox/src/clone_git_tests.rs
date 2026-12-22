@@ -323,6 +323,18 @@ fn the_exclude_list_is_not_written_through_a_link() {
 /// can't check out, does not get there: nothing is written, the clone is kept.
 #[test]
 fn a_history_that_is_not_whole_is_refused() {
+    odd_histories();
+}
+
+/// The same where git is not installed: its own look is one more, no part of it.
+#[test]
+fn a_history_that_is_not_whole_is_refused_without_git() {
+    crate::bring::WITHOUT_GIT.set(true);
+    odd_histories();
+    crate::bring::WITHOUT_GIT.set(false);
+}
+
+fn odd_histories() {
     let commit = |c: &Case, tree: &str, parents: &[&str]| {
         let mut args = vec!["commit-tree", "-m", "x", tree];
         parents.iter().for_each(|p| args.extend(["-p", p]));
@@ -358,8 +370,10 @@ fn a_history_that_is_not_whole_is_refused() {
         git(&c.clone, &["commit", "-q", "--allow-empty", "-m", n]);
     }
     let head = git(&c.clone, &["rev-parse", "HEAD"]);
+    let before = git(&c.clone, &["rev-parse", "HEAD~"]);
     std::fs::write(c.dot("shallow"), format!("{head}\n")).unwrap();
-    refused(c, &["history was cut short"]);
+    drop_object(&c, &before);
+    refused(c, &["not complete"]);
     for gone in ["HEAD~:late", "HEAD~:dir", "HEAD~"] {
         let c = Case::new();
         std::fs::create_dir(c.clone.join("dir")).unwrap();
@@ -615,24 +629,27 @@ fn a_look_that_hits_a_limit_is_not_repeated_at_once() {
     let many: String = (0..300_001).map(|n| format!("{line}{n}\n")).collect();
     std::fs::write(c.dot("packed-refs"), many).unwrap();
     let why = CloneGit::look(&c.clone).unwrap_err();
-    assert_eq!(why, "its .git has too much in it");
+    assert_eq!(why, "its .git has too much in it (over a limit)");
     let t = std::time::Instant::now();
     let why = CloneGit::look(&c.clone).unwrap_err();
     assert!(
-        why.ends_with("too much in it; it is looked at again in 1 min"),
+        why.ends_with("too much in it (over a limit); it is looked at again in 1 min"),
         "{why}"
     );
     assert!(t.elapsed().as_millis() < 50);
     crate::looks::no_wait(&c.clone);
     let why = CloneGit::look(&c.clone).unwrap_err();
-    assert_eq!(why, "its .git has too much in it");
+    assert_eq!(why, "its .git has too much in it (over a limit)");
     // What the user asks for is done all the same.
     let own = c.own();
     assert!(CloneGit::open_to_save(&c.clone, &own).is_ok());
     c.mount.created_branches.clear();
     c.mount.deferred_branch = Some((c.source.clone(), "nanosb/safe0001".into()));
     let said = c.mount.create_source_branch_and_fetch().unwrap_err();
-    assert_eq!(said, "not synced: its .git has too much in it");
+    assert_eq!(
+        said,
+        "not synced: its .git has too much in it (over a limit)"
+    );
 }
 
 /// More folders of refs than a program may have files open.
@@ -674,4 +691,953 @@ fn the_projects_path_is_the_hosts_word() {
     assert_eq!(of(&clone).as_deref(), Some(&*c.source));
     std::fs::write(dir.join(".source"), "x".repeat(20 << 10)).unwrap();
     assert_eq!(of(&clone), None);
+}
+
+/// Every file of the project's `.git`, with its size.
+fn all_files(source: &Path) -> std::collections::BTreeMap<PathBuf, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![source.join(".git")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let meta = e.metadata().unwrap();
+            match meta.is_dir() {
+                true => todo.push(e.path()),
+                false => {
+                    out.insert(e.path(), meta.len());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What is refused never was in the project, not even as an object that no ref
+/// holds; what is saved leaves nothing else there.
+#[test]
+fn nothing_refused_reaches_the_project() {
+    let mut c = Case::new();
+    let before = all_files(&c.source);
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "1"]);
+    let work = git(&c.clone, &["rev-parse", "HEAD:work"]);
+    let object = c.dot("objects").join(&work[..2]).join(&work[2..]);
+    std::fs::rename(&object, c._tmp.path().join("aside")).unwrap();
+    git(&c.clone, &["rm", "-q", "--cached", "work"]);
+    git(&c.clone, &["commit", "-qm", "2"]);
+    std::fs::remove_file(c.clone.join("work")).unwrap();
+    c.mount.teardown_with_notes().unwrap_err();
+    assert_eq!(all_files(&c.source), before);
+
+    // Whole again, and another branch's work with it, which a sync leaves out.
+    std::fs::rename(c._tmp.path().join("aside"), &object).unwrap();
+    let tree = git(&c.clone, &["rev-parse", "HEAD^{tree}"]);
+    let other = git(&c.clone, &["commit-tree", "-m", "other", &tree]);
+    git(&c.clone, &["branch", "other", &other]);
+    // Left by one that was killed, and by one that runs.
+    let objects = c.source.join(".git/objects");
+    let (dead, mine) = (i32::MAX - 7, std::process::id());
+    let left = |pid: String| objects.join(format!("tmp_objdir-nanosb-{pid}-x"));
+    let (dead, mine) = (left(dead.to_string()), left(mine.to_string()));
+    std::fs::create_dir_all(dead.join("objects/pack")).unwrap();
+    std::fs::create_dir(&mine).unwrap();
+    crate::project::sync_clone(&c.source, &c.clone, "nanosb/safe0001").unwrap();
+    assert!(!dead.exists() && mine.exists());
+    std::fs::remove_dir(&mine).unwrap();
+    let repo = git2::Repository::open(&c.source).unwrap();
+    assert!(repo
+        .find_commit(git2::Oid::from_str(&other).unwrap())
+        .is_err());
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}~:work")]), "mine");
+    let names = std::fs::read_dir(&objects).unwrap().flatten();
+    let mut names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+    assert!(names.all(|n| !n.starts_with("tmp_")));
+    assert_eq!(
+        git(&c.source, &["for-each-ref", "refs/nanosb-incoming"]),
+        ""
+    );
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
+
+/// An object the project has, but that none of its refs holds, may go at its
+/// next clean-up: the saved work brings its own.
+#[test]
+fn nothing_relies_on_what_the_project_may_drop() {
+    let mut c = Case::new();
+    let theirs = std::fs::write(c.source.join("loose"), "mine");
+    theirs.unwrap();
+    let blob = git(&c.source, &["hash-object", "-w", "loose"]);
+    std::fs::remove_file(c.source.join("loose")).unwrap();
+    assert_eq!(git(&c.clone, &["hash-object", "work"]), blob);
+    c.mount.teardown_with_notes().unwrap();
+    git(&c.source, &["prune", "--expire=now"]);
+    let loose = c
+        .source
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    // Its own copy is in the pack.
+    git(&c.source, &["prune-packed"]);
+    assert!(!loose.exists());
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:work")]), "mine");
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
+
+/// A branch of the user's that leads nowhere is no reason not to save.
+#[test]
+fn a_broken_ref_of_the_users_is_passed_over() {
+    let mut c = Case::new();
+    let at = c.source.join(".git/refs/heads/old");
+    std::fs::write(&at, format!("{}\n", "1".repeat(40))).unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    std::fs::remove_file(at).unwrap();
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:work")]), "mine");
+}
+
+/// Files that are copied piece by piece: not committed yet (loose), and as git
+/// puts them away itself (in a pack).
+#[test]
+fn large_files_are_saved() {
+    let mut c = Case::new();
+    let numbers = (0..9_000_000u32).map(|i| i.wrapping_mul(2_654_435_761));
+    let mut bytes: Vec<u8> = numbers.flat_map(u32::to_le_bytes).collect();
+    std::fs::write(c.clone.join("packed"), &bytes).unwrap();
+    git(
+        &c.clone,
+        &["-c", "core.bigFileThreshold=1m", "add", "packed"],
+    );
+    git(&c.clone, &["commit", "-qm", "packed"]);
+    let packs = std::fs::read_dir(c.dot("objects/pack")).unwrap().count();
+    assert!(packs > 0, "git packs it");
+    bytes.reverse();
+    std::fs::write(c.clone.join("loose"), &bytes).unwrap();
+    let ids = git(&c.clone, &["hash-object", "packed", "loose"]);
+    c.mount.teardown_with_notes().unwrap();
+    let names = [format!("{SAVED}:packed"), format!("{SAVED}:loose")];
+    let saved = git(&c.source, &["rev-parse", &names[0], &names[1]]);
+    assert_eq!(saved, ids);
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+}
+
+/// The files of an LFS store, with their contents.
+fn contents(lfs: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![lfs.join("objects")];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            match e.path().is_dir() {
+                true => todo.push(e.path()),
+                false => out.push((
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )),
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Commit a file as `git-lfs` does in the clone; its content's name.
+fn commit_lfs(c: &Case, name: &str, content: &[u8]) -> PathBuf {
+    let p = Pointer::of(&mut &content[..], &mut std::io::sink()).unwrap();
+    let at = c.dot("lfs").join(p.folder());
+    std::fs::create_dir_all(&at).unwrap();
+    std::fs::write(at.join(&p.oid), content).unwrap();
+    std::fs::write(c.clone.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    std::fs::write(c.clone.join(name), p.text()).unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", name]);
+    at.join(&p.oid)
+}
+
+/// Git holds only a pointer to a file in Git LFS: its content comes too, also
+/// that of an earlier commit and of another branch, to where the user's
+/// settings put it.
+#[test]
+fn contents_in_git_lfs_are_saved() {
+    for storage in [None, Some("elsewhere"), Some("/")] {
+        let mut c = Case::new();
+        let store = match storage {
+            None => c.source.join(".git/lfs"),
+            Some("/") => {
+                let dir = c._tmp.path().join("store");
+                git(&c.source, &["config", "lfs.storage", dir.to_str().unwrap()]);
+                dir
+            }
+            Some(dir) => {
+                git(&c.source, &["config", "lfs.storage", dir]);
+                c.source.join(".git").join(dir)
+            }
+        };
+        commit_lfs(&c, "a.bin", b"first\r\n");
+        commit_lfs(&c, "a.bin", b"second");
+        git(&c.clone, &["checkout", "-q", "-b", "other"]);
+        commit_lfs(&c, "b.bin", b"other");
+        git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+        // The agent's settings have no say.
+        git(&c.clone, &["config", "lfs.storage", "/nowhere"]);
+        c.mount.teardown_with_notes().unwrap();
+        let mut got: Vec<_> = contents(&store).into_iter().map(|f| f.1).collect();
+        got.sort();
+        assert_eq!(got, [&b"first\r\n"[..], b"other", b"second"], "{storage:?}");
+        assert!(!c.clone.exists());
+        c.untouched();
+    }
+}
+
+/// What is not committed yet goes the same way: a pointer and its content. The
+/// clone that lives on has both too.
+#[test]
+fn an_uncommitted_file_goes_to_git_lfs() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"old");
+    let kept = std::fs::read(c.clone.join("a.bin")).unwrap();
+    std::fs::write(c.clone.join("new.bin"), "new \r\n content").unwrap();
+    std::fs::write(c.clone.join("empty.bin"), "").unwrap();
+    std::fs::write(c.clone.join("plain"), "plain").unwrap();
+    // As `git lfs pull` leaves one: the content, which is no change.
+    std::fs::write(c.clone.join("a.bin"), "old").unwrap();
+    // (Git looks into a file that is as new as its list.)
+    let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+    for name in ["a.bin", "new.bin"] {
+        let file = std::fs::File::open(c.clone.join(name)).unwrap();
+        file.set_modified(before).unwrap();
+    }
+    c.mount.suspend().unwrap();
+    let show = |of: &Path, name: &str| {
+        let out = Command::new("git")
+            .args(["show", &format!("{SAVED}:{name}")])
+            .current_dir(of)
+            .output();
+        out.unwrap().stdout
+    };
+    let of_new = Pointer::of(&mut &b"new \r\n content"[..], &mut std::io::sink()).unwrap();
+    assert_eq!(show(&c.source, "new.bin"), of_new.text().as_bytes());
+    assert_eq!(show(&c.source, "a.bin"), kept);
+    assert_eq!(show(&c.source, "empty.bin"), b"");
+    assert_eq!(show(&c.source, "plain"), b"plain");
+    let both = contents(&c.source.join(".git/lfs"));
+    assert_eq!(both.len(), 2);
+    assert_eq!(contents(&c.dot("lfs")), both);
+    // And they are no change for its git, which has no `git-lfs`.
+    assert_eq!(git(&c.clone, &["status", "--porcelain"]), "");
+    git(&c.clone, &["add", "-A"]);
+    assert_eq!(git(&c.clone, &["diff", "--cached", "--name-only"]), "");
+    let head = git(&c.clone, &["rev-parse", "HEAD:new.bin"]);
+    assert_eq!(
+        head,
+        git(&c.source, &["rev-parse", &format!("{SAVED}:new.bin")])
+    );
+}
+
+/// A content that the clone has, but wrong, keeps the clone and leaves the
+/// project as it was; once the project has it, the clone is saved.
+#[test]
+fn a_content_that_is_wrong_keeps_the_clone() {
+    enum Is {
+        Short,
+        Other,
+        Link,
+    }
+    for (is, why) in [
+        (Is::Short, "of b.bin is not what its pointer says"),
+        (Is::Other, "of b.bin is not what its pointer says"),
+        (Is::Link, "lfs in its .git is a link"),
+    ] {
+        let mut c = Case::new();
+        let good = commit_lfs(&c, "a.bin", b"good");
+        let bad = commit_lfs(&c, "b.bin", b"content");
+        std::fs::remove_file(&bad).unwrap();
+        let secret = c.private.join("secret");
+        std::fs::write(&secret, "content").unwrap();
+        match is {
+            Is::Short => std::fs::write(&bad, "conten").unwrap(),
+            Is::Other => std::fs::write(&bad, "CONTENT").unwrap(),
+            Is::Link => symlink(&secret, &bad).unwrap(),
+        }
+        let before = all_files(&c.source);
+        let said = c.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains(why), "{said}");
+        assert_eq!(all_files(&c.source), before);
+        assert!(good.exists() && c.clone.exists());
+        // `git lfs fetch` in the project, say.
+        let there = bad.strip_prefix(c.dot("")).unwrap();
+        let there = c.source.join(".git").join(there);
+        std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+        std::fs::write(&there, "content").unwrap();
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(contents(&c.source.join(".git/lfs")).len(), 2);
+    }
+}
+
+/// A file whose content nobody has, moved by the agent: keeping the clone would
+/// not bring it back. The message names it by its whole path.
+#[test]
+fn a_content_that_nobody_has_does_not_keep_the_clone() {
+    let mut c = Case::new();
+    let at = commit_lfs(&c, "b.bin", b"content");
+    std::fs::remove_file(at).unwrap();
+    commit_lfs(&c, "a.bin", b"there");
+    std::fs::create_dir_all(c.clone.join("deep/down")).unwrap();
+    git(&c.clone, &["mv", "b.bin", "deep/down/c.bin"]);
+    git(&c.clone, &["commit", "-qm", "mv"]);
+    let said = c.mount.teardown_with_notes().unwrap().join("; ");
+    assert!(!c.clone.exists());
+    assert!(
+        said.contains("only the pointer (Git LFS) was saved"),
+        "{said}"
+    );
+    assert!(
+        said.contains("deep/down/c.bin") || said.contains("b.bin"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("git branch <name> {SAVED}")),
+        "{said}"
+    );
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 1);
+}
+
+/// A save that went wrong after its ref was written leaves no ref that says the
+/// work is there; what an older version left without contents, or lost since,
+/// is brought before the clone goes.
+#[test]
+fn a_ref_is_no_proof_that_the_work_is_there() {
+    // The check after the refs fails: they are as before.
+    for earlier in [false, true] {
+        let mut c = Case::new();
+        if earlier {
+            git(
+                &c.clone,
+                &["commit", "-q", "--allow-empty", "-m", "earlier"],
+            );
+            c.mount.create_source_branch_and_fetch().unwrap();
+        }
+        let was = git(
+            &c.source,
+            &["for-each-ref", "--format=%(objectname)", SAVED],
+        );
+        commit_lfs(&c, "a.bin", b"content");
+        let own = c.own();
+        let source = own.open().unwrap();
+        {
+            let clone = CloneGit::open_to_save(&c.clone, &own).unwrap();
+            let tip = clone.head_id().unwrap();
+            let held = crate::bring::bring(&source, &clone, &[("HEAD".into(), tip)]).unwrap();
+            source.reference(SAVED, tip, true, "").unwrap();
+            for e in std::fs::read_dir(c.source.join(".git/objects/pack")).unwrap() {
+                let path = e.unwrap().path();
+                if !earlier
+                    || path.metadata().unwrap().modified().unwrap()
+                        > std::time::SystemTime::now() - std::time::Duration::from_secs(1)
+                {
+                    std::fs::remove_file(path).unwrap();
+                }
+            }
+            let written = crate::bring::Written {
+                name: SAVED.to_string(),
+                id: tip,
+                was: git2::Oid::from_str(&was).ok(),
+            };
+            held.settled(&[written]).unwrap_err();
+        }
+        let now = git(
+            &c.source,
+            &["for-each-ref", "--format=%(objectname)", SAVED],
+        );
+        assert_eq!(now, was);
+        if earlier {
+            continue;
+        }
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+        assert_eq!(contents(&c.source.join(".git/lfs")).len(), 1);
+    }
+
+    // As an older version left it: the commits, without the contents. The last
+    // save finds them all there, or adds a commit, or another branch.
+    for more in ["", "commit", "branch"] {
+        let mut c = Case::new();
+        std::fs::remove_file(c.clone.join("work")).unwrap();
+        commit_lfs(&c, "a.bin", b"content");
+        let from = c.clone.display().to_string();
+        let refs = format!("refs/heads/nanosb/safe0001:{SAVED}");
+        git(&c.source, &["fetch", "-q", "--no-tags", &from, &refs]);
+        match more {
+            "commit" => {
+                git(&c.clone, &["commit", "-q", "--allow-empty", "-m", "more"]);
+            }
+            "branch" => {
+                git(&c.clone, &["branch", "other"]);
+                git(&c.clone, &["reset", "-q", "--hard", &c.main]);
+            }
+            _ => {}
+        }
+        assert!(contents(&c.source.join(".git/lfs")).is_empty());
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(contents(&c.source.join(".git/lfs")).len(), 1, "{more:?}");
+        assert!(!c.clone.exists());
+    }
+
+    // The ref is there, an object is not.
+    let mut c = Case::new();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "1"]);
+    c.mount.create_source_branch_and_fetch().unwrap();
+    for e in std::fs::read_dir(c.source.join(".git/objects/pack")).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    c.mount.teardown_with_notes().unwrap();
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+    assert_eq!(git(&c.source, &["show", &format!("{SAVED}:work")]), "mine");
+}
+
+/// Into an empty repository of the app's: all of the history, and the contents
+/// of what is new after the known commit only.
+#[test]
+fn a_branch_goes_to_an_empty_repository() {
+    let c = Case::new();
+    commit_lfs(&c, "old.bin", b"old");
+    let known = git(&c.clone, &["rev-parse", "HEAD"]);
+    commit_lfs(&c, "new.bin", b"new");
+    let to = c._tmp.path().join("own.git");
+    git(&c.source, &["init", "-q", "--bare", to.to_str().unwrap()]);
+    let to = UserRepo::of(&to, None).unwrap();
+    let branch = "nanosb/safe0001";
+    for _ in 0..2 {
+        crate::project::publish_branch_after(&to, &c.clone, branch, None, &known).unwrap();
+        let there = contents(&to.path().join("lfs"));
+        assert_eq!(there.iter().map(|f| &*f.1).collect::<Vec<_>>(), [b"new"]);
+    }
+    assert_eq!(git(to.path(), &["fsck", "--strict"]), "");
+    assert_eq!(git(to.path(), &["rev-list", "--count", branch]), "3");
+}
+
+/// A clean-up that began before the save knows nothing of its refs and removes
+/// what is old: nothing the save brought is, whatever its files were in the
+/// clone, or in the project already.
+#[test]
+fn a_clean_up_that_runs_meanwhile_finds_nothing_old() {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86400);
+    let age = |at: &Path| {
+        let file = std::fs::File::open(at).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    let mut c = Case::new();
+    let large = |n: u8| vec![n; 40 << 20];
+    let place = |id: &str| Path::new("objects").join(&id[..2]).join(&id[2..]);
+    // One of the clone's, one that the project has too but no ref holds, and
+    // one that was cut short there.
+    let mut ids = Vec::new();
+    for (n, name) in ["one", "two", "three"].iter().enumerate() {
+        std::fs::write(c.clone.join(name), large(n as u8)).unwrap();
+        ids.push(git(&c.clone, &["hash-object", "-w", name]));
+        age(&c.dot("").join(place(&ids[n])));
+    }
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "large"]);
+    let theirs = |id: &str| c.source.join(".git").join(place(id));
+    for id in &ids[1..] {
+        std::fs::create_dir_all(theirs(id).parent().unwrap()).unwrap();
+        std::fs::copy(c.dot("").join(place(id)), theirs(id)).unwrap();
+        age(&theirs(id));
+    }
+    let mode = std::fs::Permissions::from_mode(0o644);
+    std::fs::set_permissions(theirs(&ids[2]), mode).unwrap();
+    let cut = std::fs::OpenOptions::new()
+        .write(true)
+        .open(theirs(&ids[2]));
+    cut.unwrap().set_len(20_000).unwrap();
+    age(&theirs(&ids[2]));
+    let theirs: Vec<PathBuf> = ids.iter().map(|id| theirs(id)).collect();
+    c.mount.teardown_with_notes().unwrap();
+    // As a clean-up that does not know the new refs.
+    let refs = c.source.join(".git/refs/nanosb");
+    std::fs::rename(&refs, c._tmp.path().join("refs")).unwrap();
+    git(&c.source, &["prune", "--expire=2.weeks.ago"]);
+    std::fs::rename(c._tmp.path().join("refs"), &refs).unwrap();
+    for file in &theirs {
+        let mode = file.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o222, 0, "read only");
+        assert_eq!(mode & 0o400, 0o400);
+    }
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+    assert_eq!(
+        git(&c.source, &["rev-parse", &format!("{SAVED}:one")]),
+        ids[0]
+    );
+}
+
+/// What came is looked for once more before the clone may go.
+#[test]
+fn what_is_gone_again_keeps_the_clone() {
+    let c = Case::new();
+    let own = c.own();
+    let source = own.open().unwrap();
+    let clone = CloneGit::open_to_save(&c.clone, &own).unwrap();
+    clone.commit_all("m", "t", "t@t").unwrap();
+    let tip = clone.repo().unwrap().head().unwrap().target().unwrap();
+    let bring = || crate::bring::bring(&source, &clone, &[("HEAD".into(), tip)]).unwrap();
+    bring().settled(&[]).unwrap();
+    let held = bring();
+    for e in std::fs::read_dir(c.source.join(".git/objects/pack")).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    let why = held.settled(&[]).unwrap_err();
+    assert!(why.contains("is gone from the project again"), "{why}");
+}
+
+/// A history that was cut short in the sandbox is saved if the project has the
+/// rest: what decides is whether anything is missing in the end.
+#[test]
+fn a_shallow_history_is_saved_when_the_project_has_the_rest() {
+    // The project goes on; the agent takes only its last commit over.
+    let shallow = |rest: bool| {
+        let c = Case::new();
+        for n in ["1", "2", "3"] {
+            git(&c.source, &["commit", "-q", "--allow-empty", "-m", n]);
+        }
+        let main = c.source.display().to_string();
+        let main = format!("file://{main}");
+        git(&c.clone, &["fetch", "-q", "--depth=1", &main, "main"]);
+        git(&c.clone, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+        assert_eq!(git(&c.clone, &["rev-list", "--count", "HEAD"]), "1");
+        std::fs::write(c.clone.join("work"), "mine").unwrap();
+        if !rest {
+            // Not in the project after all: say, it was only on a remote.
+            git(&c.source, &["reset", "-q", "--hard", &c.main]);
+            git(&c.source, &["reflog", "expire", "--expire=now", "--all"]);
+            git(&c.source, &["gc", "-q", "--prune=now"]);
+        }
+        c
+    };
+    let mut c = shallow(true);
+    c.mount.teardown_with_notes().unwrap();
+    assert!(!c.clone.exists());
+    assert_eq!(git(&c.source, &["rev-list", "--count", SAVED]), "5");
+    assert!(!c.source.join(".git/shallow").exists());
+    assert_eq!(git(&c.source, &["fsck", "--strict"]), "");
+
+    let mut c = shallow(false);
+    let before = all_files(&c.source);
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("history is not complete"), "{said}");
+    assert!(
+        said.contains("`git fetch` in the project gets it"),
+        "{said}"
+    );
+    assert_eq!(all_files(&c.source), before);
+}
+
+/// Which files in Git LFS a branch adds, in a repository of the user's or of the
+/// app's; none that the base has, wherever the branch has them.
+#[test]
+fn the_lfs_files_of_a_branch_are_known() {
+    let c = Case::new();
+    let files = |branch: &str, base: &str| {
+        crate::project::lfs_files(&c.own(), branch, base).map_err(|e| e.to_string())
+    };
+    let write = |name: &str, text: &str| {
+        let at = c.source.join(name);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+        git(&c.source, &["add", "-A"]);
+        git(&c.source, &["commit", "-qm", name]);
+    };
+    let pointer = |text: &str| {
+        let p = Pointer::of(&mut text.as_bytes(), &mut std::io::sink());
+        p.unwrap().text()
+    };
+    write("old.bin", &pointer("old"));
+    git(&c.source, &["checkout", "-q", "-b", "work"]);
+    write("plain", "plain");
+    assert_eq!(files("refs/heads/work", "refs/heads/main"), Ok(Vec::new()));
+    write("a/b/new.bin", &pointer("new"));
+    write("gone.bin", &pointer("gone"));
+    git(&c.source, &["rm", "-q", "gone.bin"]);
+    git(&c.source, &["commit", "-qm", "rm"]);
+    let both = vec!["a/b/new.bin".to_string(), "gone.bin".to_string()];
+    assert_eq!(
+        files("refs/heads/work", "refs/heads/main"),
+        Ok(both.clone())
+    );
+    assert_eq!(files("work", &c.main).unwrap().len(), 3);
+    assert_eq!(files("refs/heads/main", "refs/heads/work"), Ok(Vec::new()));
+    let why = files("refs/heads/none", "refs/heads/main").unwrap_err();
+    assert!(why.contains("refs/heads/none could not be read"), "{why}");
+    // One of the app's own, without a working folder.
+    let bare = c._tmp.path().join("own.git");
+    let from = c.source.display().to_string();
+    git(
+        &c.source,
+        &["clone", "-q", "--bare", &from, bare.to_str().unwrap()],
+    );
+    let own = UserRepo::of(&bare, None).unwrap();
+    let got = crate::project::lfs_files(&own, "refs/heads/work", "refs/heads/main");
+    assert_eq!(got, Ok(both));
+}
+
+/// A project that was cloned with `--depth 1`: its `shallow` file is what tells
+/// git where its history ends. Nothing we do to the project may touch it, and a
+/// sandbox's clone needs one too.
+#[test]
+fn a_shallow_project_stays_whole() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let far = root.join("far");
+    std::fs::create_dir(&far).unwrap();
+    git(&far, &["init", "-q", "-b", "main"]);
+    for n in ["1", "2", "3"] {
+        std::fs::write(far.join("f"), n).unwrap();
+        git(&far, &["add", "."]);
+        git(&far, &["commit", "-qm", n]);
+    }
+    let url = format!("file://{}", far.display());
+    git(&root, &["clone", "-q", "--depth=1", &url, "app"]);
+    let source = root.join("app");
+    let shallow = std::fs::read(source.join(".git/shallow")).unwrap();
+    let good = |what: &str| {
+        let now = std::fs::read(source.join(".git/shallow"));
+        assert_eq!(now.ok().as_ref(), Some(&shallow), "{what}");
+        git(&source, &["log", "--all"]);
+        assert_eq!(git(&source, &["fsck", "--strict"]), "", "{what}");
+    };
+    for resume in [false, true] {
+        let mut mount = ProjectMount::detect(&source).unwrap();
+        let clones = root.join(format!("clones{resume}"));
+        let clone = match resume {
+            false => mount.setup_in(&clones, "safe0001", &BranchStrategy::Auto),
+            true => {
+                let branch = BranchStrategy::Resume("nanosb/safe0001".into());
+                mount.setup_in(&clones, "safe0002", &branch)
+            }
+        }
+        .unwrap();
+        good("making the clone");
+        assert_eq!(
+            git(&clone, &["log", "--format=%s"]).lines().last(),
+            Some("3")
+        );
+        assert_eq!(git(&clone, &["fsck", "--strict"]), "");
+        std::fs::write(clone.join(format!("work{resume}")), "w").unwrap();
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "-qm", "work"]);
+        mount.create_source_branch_and_fetch().unwrap();
+        good("sync");
+        let own = UserRepo::of(&source, Some(&clone)).unwrap();
+        crate::project::publish_branch(&own, &clone, "nanosb/safe0001", None).unwrap();
+        good("publish");
+        git(&source, &["branch", "-qD", "nanosb/safe0001"]);
+        std::fs::write(clone.join("late"), "l").unwrap();
+        mount.teardown_with_notes().unwrap();
+        good("save");
+        assert!(!clone.exists());
+    }
+    assert_eq!(git(&source, &["rev-list", "--count", SAVED]), "4");
+}
+
+/// The next sandbox can read what the last one left in Git LFS, without
+/// `git-lfs`, and its git sees no change.
+#[test]
+fn a_new_clone_has_the_contents_in_git_lfs() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"committed");
+    std::fs::create_dir(c.clone.join("dir")).unwrap();
+    std::fs::write(c.clone.join("dir/late.bin"), "not committed").unwrap();
+    let nobodys = Pointer::of(&mut &b"nobody has it"[..], &mut std::io::sink());
+    let nobodys = nobodys.unwrap().text();
+    std::fs::write(c.clone.join("gone.bin"), &nobodys).unwrap();
+    let run = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(c.clone.join("dir/late.bin"), run).unwrap();
+    c.mount.teardown_with_notes().unwrap();
+
+    let mut next = ProjectMount::detect(&c.source).unwrap();
+    let resume = BranchStrategy::Resume("nanosb/safe0001".into());
+    let clone = next
+        .setup_in(&c._tmp.path().join("clones"), "safe0002", &resume)
+        .unwrap();
+    let read = |name: &str| std::fs::read_to_string(clone.join(name)).unwrap();
+    assert_eq!(read("a.bin"), "committed");
+    assert_eq!(read("dir/late.bin"), "not committed");
+    assert_eq!(read("gone.bin"), nobodys);
+    let mode = clone.join("dir/late.bin").metadata().unwrap().permissions();
+    assert_eq!(mode.mode() & 0o111, 0o111);
+    assert_eq!(
+        contents(&clone.join(".git/lfs")),
+        contents(&c.source.join(".git/lfs"))
+    );
+    assert!(next.skipped_loose_items().is_empty());
+    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    git(&clone, &["add", "-A"]);
+    assert_eq!(git(&clone, &["diff", "--cached", "--name-only"]), "");
+    // They are its own: the project's stay as they are.
+    std::fs::write(clone.join("a.bin"), "changed by the agent").unwrap();
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 2);
+    let saved = |name: &str| {
+        let text = git(&c.source, &["show", &format!("{SAVED}:{name}")]);
+        Pointer::parse(format!("{text}\n").as_bytes()).unwrap()
+    };
+    next.teardown_with_notes().unwrap();
+    let changed = Pointer::of(&mut &b"changed by the agent"[..], &mut std::io::sink());
+    assert_eq!(saved("a.bin"), changed.unwrap());
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 3);
+}
+
+/// Histories in which a folder or a file comes again are saved with all that is
+/// in them, by our own look alone.
+#[test]
+fn a_history_with_repeats_is_saved_whole_without_git() {
+    crate::bring::WITHOUT_GIT.set(true);
+    for how in ["revert", "again", "moved", "merged"] {
+        let mut c = Case::new();
+        let write = |name: &str, text: &str| {
+            let at = c.clone.join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+            git(&c.clone, &["add", "-A"]);
+            git(&c.clone, &["commit", "-qm", name]);
+        };
+        write("dir/first", "first");
+        write("dir/second", "second");
+        match how {
+            "revert" => {
+                git(&c.clone, &["revert", "--no-edit", "HEAD"]);
+            }
+            "again" => {
+                git(&c.clone, &["rm", "-rq", "dir"]);
+                git(&c.clone, &["commit", "-qm", "rm"]);
+                git(&c.clone, &["revert", "--no-edit", "HEAD"]);
+            }
+            "moved" => {
+                git(&c.clone, &["mv", "dir", "other"]);
+                git(&c.clone, &["commit", "-qm", "mv"]);
+                git(&c.clone, &["mv", "other", "dir"]);
+                git(&c.clone, &["commit", "-qm", "back"]);
+            }
+            _ => {
+                git(&c.clone, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+                write("dir/first", "first");
+                write("side", "side");
+                git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+                git(&c.clone, &["merge", "-q", "-m", "m", "side"]);
+            }
+        }
+        let all = git(&c.clone, &["rev-list", "--objects", "HEAD"]);
+        c.mount.teardown_with_notes().unwrap();
+        assert_eq!(
+            git(&c.source, &["rev-list", "--objects", SAVED]),
+            all,
+            "{how}"
+        );
+        assert_eq!(git(&c.source, &["fsck", "--strict"]), "", "{how}");
+    }
+    crate::bring::WITHOUT_GIT.set(false);
+}
+
+/// A save that could not save everything leaves the clone, and the commit it
+/// made there: trying again adds no second copy of that work, and later work
+/// builds on it. So does a git worktree in the clone.
+#[test]
+fn trying_again_leaves_no_copies() {
+    for later in [false, true] {
+        let mut c = Case::new();
+        git(&c.clone, &["worktree", "add", "-q", "--detach", "tree"]);
+        std::fs::write(c.clone.join("tree/extra"), "extra").unwrap();
+        // Another branch lacks a file.
+        git(&c.clone, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(c.clone.join("lost"), "lost").unwrap();
+        git(&c.clone, &["add", "lost"]);
+        git(&c.clone, &["commit", "-qm", "lost"]);
+        let id = git(&c.clone, &["rev-parse", "HEAD:lost"]);
+        git(&c.clone, &["checkout", "-q", "nanosb/safe0001"]);
+        let object = c.dot("objects").join(&id[..2]).join(&id[2..]);
+        let aside = c._tmp.path().join("aside");
+        std::fs::rename(&object, &aside).unwrap();
+        let said = c.mount.teardown_with_notes().unwrap_err();
+        assert!(said.contains("saving its other branches failed"), "{said}");
+        let refs = || {
+            git(
+                &c.source,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/nanosb",
+                ],
+            )
+        };
+        let first = refs();
+        assert_eq!(first.lines().count(), 2, "it and the worktree: {first}");
+        assert!(c.mount.teardown_with_notes().is_err());
+        assert_eq!(refs(), first);
+        assert_eq!(git(&c.clone, &["status", "--porcelain", "work"]), "");
+        if later {
+            std::fs::write(c.clone.join("work"), "more").unwrap();
+        }
+        std::fs::rename(&aside, &object).unwrap();
+        c.mount.teardown_with_notes().unwrap();
+        // One more: the other branch.
+        let last = refs();
+        assert_eq!(last.lines().count(), 3, "{last}");
+        let commits = git(&c.source, &["rev-list", "--count", SAVED]);
+        assert_eq!(commits, if later { "3" } else { "2" });
+    }
+}
+
+/// While the agent's git is at work, or after it changed what is staged, Create
+/// PR takes nothing from it and leaves nothing behind.
+#[test]
+fn the_index_of_the_agents_git_is_its_own() {
+    let c = Case::new();
+    let own = c.own();
+    let lock = c.dot("index.lock");
+    for busy in [true, false] {
+        let mine = CloneGit::open_to_save(&c.clone, &own).unwrap();
+        mine.commit_all("m", "t", "t@t").unwrap().unwrap();
+        let head = git(&c.clone, &["rev-parse", "HEAD"]);
+        if busy {
+            std::fs::write(&lock, "its own").unwrap();
+        } else {
+            std::fs::write(c.clone.join("staged"), "s").unwrap();
+            git(&c.clone, &["add", "staged"]);
+        }
+        let before = std::fs::read(c.dot("index")).unwrap();
+        assert!(mine.write_back(false).is_err());
+        assert_eq!(std::fs::read(c.dot("index")).unwrap(), before);
+        assert_eq!(git(&c.clone, &["rev-parse", "HEAD"]), head);
+        assert!(!c.dot("refs/heads/nanosb/safe0001.lock").exists());
+        assert_eq!(lock.exists(), busy);
+        let _ = std::fs::remove_file(&lock);
+    }
+}
+
+/// Where the user has links as files, a link stays one.
+#[test]
+fn links_as_files_stay_links() {
+    let mut c = Case::new();
+    symlink("file", c.clone.join("link")).unwrap();
+    git(&c.clone, &["add", "link"]);
+    git(&c.clone, &["commit", "-qm", "link"]);
+    git(&c.source, &["config", "core.symlinks", "false"]);
+    std::fs::remove_file(c.clone.join("link")).unwrap();
+    std::fs::write(c.clone.join("link"), "elsewhere").unwrap();
+    c.mount.teardown_with_notes().unwrap();
+    let entry = git(&c.source, &["ls-tree", SAVED, "link"]);
+    assert!(entry.starts_with("120000"), "{entry}");
+    assert_eq!(
+        git(&c.source, &["show", &format!("{SAVED}:link")]),
+        "elsewhere"
+    );
+}
+
+/// The sandbox's own commits may hold links where the contents of a new clone
+/// are put, or be one: nothing is written where they point.
+#[test]
+fn a_new_clone_writes_through_no_link() {
+    let mut c = Case::new();
+    commit_lfs(&c, "a.bin", b"content");
+    let outside = c._tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("there"), "theirs").unwrap();
+    let pointer = std::fs::read_to_string(c.clone.join("a.bin")).unwrap();
+    // A link whose target reads as a pointer, and links where files are made.
+    symlink(&pointer, c.clone.join("link.bin")).unwrap();
+    symlink(outside.join("new"), c.clone.join(".nanosb-lfs-content")).unwrap();
+    symlink(outside.join("there"), c.clone.join("there")).unwrap();
+    git(&c.clone, &["add", "-A"]);
+    git(&c.clone, &["commit", "-qm", "links"]);
+    c.mount.teardown_with_notes().unwrap();
+    let mut next = ProjectMount::detect(&c.source).unwrap();
+    let resume = BranchStrategy::Resume("nanosb/safe0001".into());
+    let clones = c._tmp.path().join("clones2");
+    let clone = next.setup_in(&clones, "safe0002", &resume).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(clone.join("a.bin")).unwrap(),
+        "content"
+    );
+    assert!(next.skipped_loose_items().is_empty());
+    let link = std::fs::read_link(clone.join("link.bin")).unwrap();
+    assert_eq!(link.to_string_lossy(), pointer);
+    let names: Vec<_> = std::fs::read_dir(&outside)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(names, ["there"]);
+    assert_eq!(
+        std::fs::read_to_string(outside.join("there")).unwrap(),
+        "theirs"
+    );
+}
+
+/// A content that the clone's store no longer has but its working file does is
+/// taken from there, checked; one whose git keeps contents elsewhere keeps the
+/// clone. The note names the ref that holds them.
+#[test]
+fn contents_come_from_where_the_clone_has_them() {
+    let mut c = Case::new();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    std::fs::write(c.clone.join("a.bin"), "content").unwrap();
+    let said = c.mount.teardown_with_notes().unwrap().join("; ");
+    assert_eq!(contents(&c.source.join(".git/lfs")).len(), 1);
+    assert!(
+        said.contains(&format!("git branch <name> {SAVED}")),
+        "{said}"
+    );
+
+    let mut c = Case::new();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    git(&c.clone, &["config", "lfs.storage", "/somewhere"]);
+    let said = c.mount.teardown_with_notes().unwrap_err();
+    assert!(said.contains("lfs.storage names another place"), "{said}");
+    assert!(c.clone.exists());
+}
+
+/// A ref of an earlier save whose content nobody has: the note says so, and the
+/// clone goes, which would not bring it back.
+#[test]
+fn a_content_missing_behind_an_earlier_ref_is_named() {
+    let mut c = Case::new();
+    std::fs::remove_file(c.clone.join("work")).unwrap();
+    let stored = commit_lfs(&c, "a.bin", b"content");
+    std::fs::remove_file(&stored).unwrap();
+    let from = c.clone.display().to_string();
+    let refs = format!("refs/heads/nanosb/safe0001:{SAVED}");
+    git(&c.source, &["fetch", "-q", "--no-tags", &from, &refs]);
+    let said = c.mount.teardown_with_notes().unwrap().join("; ");
+    assert!(
+        said.contains("a.bin: only the pointer (Git LFS) was saved"),
+        "{said}"
+    );
+    assert!(!c.clone.exists());
+}
+
+/// Git in the clone compares files by size and time only where Git LFS is used.
+#[test]
+fn files_are_compared_by_content_where_there_is_no_lfs() {
+    let c = Case::new();
+    let config = || {
+        let git = CloneGit::open(&c.clone).unwrap();
+        std::fs::read_to_string(git.git_dir().join("config")).unwrap()
+    };
+    assert!(!config().contains("checkStat"));
+    commit_lfs(&c, "a.bin", b"content");
+    assert!(config().contains("checkStat = minimal"));
+}
+
+/// So also where the agent added a `.gitattributes` for Git LFS in a folder.
+#[test]
+fn a_nested_gitattributes_for_lfs_is_seen() {
+    let c = Case::new();
+    std::fs::create_dir(c.clone.join("assets")).unwrap();
+    std::fs::write(
+        c.clone.join("assets/.gitattributes"),
+        "*.psd filter=lfs -text\n",
+    )
+    .unwrap();
+    git(&c.clone, &["add", "-A"]);
+    let git = CloneGit::open(&c.clone).unwrap();
+    let config = std::fs::read_to_string(git.git_dir().join("config")).unwrap();
+    assert!(config.contains("checkStat = minimal"), "{config}");
 }

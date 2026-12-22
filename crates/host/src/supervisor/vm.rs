@@ -47,6 +47,8 @@ pub fn vm_of(dir: &Path) -> Vm {
         // its supervisor says so.
         return match state() {
             Some(s) if !s.state.is_active() => Vm::Gone,
+            // No state and nothing that answers: no supervisor, so no VM.
+            None if !SupervisorClient::at(dir.to_path_buf()).is_running() => Vm::Gone,
             _ => Vm::Unknown { pid: None },
         };
     };

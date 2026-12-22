@@ -417,6 +417,25 @@ impl Sandbox {
             .unwrap_or_default()
     }
 
+    /// What saves the sandbox's work before a stop or kill, without this
+    /// sandbox's lock (see [`crate::runtime::WorkSaver`]).
+    pub fn saver(&self) -> Option<crate::runtime::WorkSaver> {
+        self.runtime.as_ref().map(|rt| rt.saver(&self.id))
+    }
+
+    /// See [`crate::runtime::Runtime::workload_ended`].
+    pub fn workload_ended(&self) -> Option<(i32, std::time::SystemTime)> {
+        self.runtime
+            .as_ref()
+            .and_then(|rt| rt.workload_ended(&self.id))
+    }
+
+    /// What the last save of its work came to (see
+    /// [`crate::runtime::WorkState`]).
+    pub fn work_state(&self) -> Option<crate::runtime::WorkState> {
+        self.runtime.as_ref().and_then(|rt| rt.work_state(&self.id))
+    }
+
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self) -> Option<i32> {
         self.runtime

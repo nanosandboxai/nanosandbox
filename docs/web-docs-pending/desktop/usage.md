@@ -89,7 +89,9 @@ stashes with commits of their own. If the work can't be saved (the project was
 moved, the disk is full) the pane and its clone stay, and the app asks whether
 to **Close pane, keep the clone**, which shows where the clone is; **Remove**
 asks the same. Such a clone stays until you run
-`nanosb cleanup --clone <path>` in the project folder, which saves it first.
+`nanosb cleanup --clone <path>` in the project folder, which saves it first
+(with `--no-limits` also if it is very large). Files in Git LFS are saved with
+their content; merge such work before you run `git lfs prune`.
 **Closing** the app does neither — sandboxes keep running and their panes come
 back on the next launch.
 

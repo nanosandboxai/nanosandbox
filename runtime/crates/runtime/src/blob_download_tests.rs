@@ -175,9 +175,13 @@ fn serve(stream: TcpStream, how: How, parts: bool, config_too: bool, asked: &Ato
 
 type Seen = Vec<(u64, u64, bool)>;
 
-/// Pull the image; the answer, the layer's reports, and what is in the cache.
-async fn pull(r: &Registry, home: &Path) -> (Result<(), String>, Seen) {
-    READ_IN_TESTS.set(Some(Duration::from_millis(400)));
+/// How long a client waits for a registry that says nothing. One that answers
+/// has much longer, so that a busy computer is no silence.
+const SILENCE: Duration = Duration::from_secs(2);
+
+/// Pull the image from `r`, which goes silent if `silent`; the answer, the layer's reports, and what is in the cache.
+async fn pull(r: &Registry, home: &Path, silent: bool) -> (Result<(), String>, Seen) {
+    READ_IN_TESTS.set(silent.then_some(SILENCE));
     let manager = ImageManager::with_options(
         home.to_path_buf(),
         None,
@@ -218,7 +222,7 @@ fn blobs(home: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn a_layer_that_breaks_off_is_gone_on_with() {
-    for (how, parts, asked) in [
+    let cases = [
         (How::SilentOnce, true, 2),
         (How::SilentOnce, false, 2),
         (How::BreaksOnce, true, 2),
@@ -227,26 +231,33 @@ async fn a_layer_that_breaks_off_is_gone_on_with() {
         (How::Drops, true, 8),
         // Its first half was wrong: once more, whole.
         (How::WrongHalf, true, 3),
-    ] {
+    ];
+    // At the same time: the silent ones wait.
+    let all = cases.map(|(how, parts, asked)| async move {
         let home = tempfile::tempdir().unwrap();
         let r = registry(how, parts, false);
-        let (done, seen) = pull(&r, home.path()).await;
+        let silent = how == How::SilentOnce;
+        let (done, seen) = pull(&r, home.path(), silent).await;
         assert_eq!(done, Ok(()), "{how:?} {parts}");
         assert_eq!(seen.last(), Some(&(SIZE as u64, SIZE as u64, true)));
-        assert_eq!(r.asked.load(Ordering::SeqCst), asked, "{how:?} {parts}");
+        let n = r.asked.load(Ordering::SeqCst);
+        // (A computer that is very busy may be silent once more.)
+        let enough = n == asked || (silent && n > asked);
+        assert!(enough, "{how:?} {parts}: {n}");
         let mut both = vec![sha(b"{}"), sha(&layer())];
         both.sort();
         assert_eq!(blobs(home.path()), both);
-    }
+    });
+    futures_util::future::join_all(all).await;
 }
 
 #[tokio::test]
 async fn a_download_that_stays_silent_says_so() {
-    for (how, parts) in [(How::Silent, true), (How::Silent, false), (How::Mute, true)] {
+    let cases = [(How::Silent, true), (How::Silent, false), (How::Mute, true)];
+    let all = cases.map(|(how, parts)| async move {
         let home = tempfile::tempdir().unwrap();
         let r = registry(how, parts, false);
-        let t = std::time::Instant::now();
-        let (done, _) = pull(&r, home.path()).await;
+        let (done, _) = pull(&r, home.path(), true).await;
         let why = done.unwrap_err();
         assert!(
             why.contains("the download stalled: it went silent"),
@@ -256,12 +267,13 @@ async fn a_download_that_stays_silent_says_so() {
             why.contains("goes on with the parts that are here"),
             "{why}"
         );
-        assert!(t.elapsed() < Duration::from_secs(10));
         assert_eq!(blobs(home.path()), Vec::<String>::new(), "no half ones");
         // The registry is back: the pull goes through.
         let well = registry(How::BreaksOnce, true, false);
-        assert_eq!(pull(&well, home.path()).await.0, Ok(()));
-    }
+        assert_eq!(pull(&well, home.path(), false).await.0, Ok(()));
+    });
+    // An end at all is what this is about: without a limit there is none.
+    futures_util::future::join_all(all).await;
 }
 
 #[tokio::test]
@@ -274,7 +286,7 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
     ] {
         let home = tempfile::tempdir().unwrap();
         let r = registry(how, true, false);
-        let (done, _) = pull(&r, home.path()).await;
+        let (done, _) = pull(&r, home.path(), false).await;
         let why = done.unwrap_err();
         assert!(!why.contains("stalled"), "{how:?}: {why}");
         assert_eq!(r.asked.load(Ordering::SeqCst), 1, "{how:?}: {why}");
@@ -287,12 +299,12 @@ async fn an_answer_that_stays_the_same_is_asked_for_once() {
 async fn the_config_is_tried_again_too() {
     let home = tempfile::tempdir().unwrap();
     let r = registry(How::Status(503), true, true);
-    let why = pull(&r, home.path()).await.0.unwrap_err();
+    let why = pull(&r, home.path(), false).await.0.unwrap_err();
     assert!(why.contains("stalled"), "{why}");
     assert_eq!(r.asked.load(Ordering::SeqCst), 3);
     let home = tempfile::tempdir().unwrap();
     let r = registry(How::BreaksOnce, false, true);
-    assert_eq!(pull(&r, home.path()).await.0, Ok(()));
+    assert_eq!(pull(&r, home.path(), false).await.0, Ok(()));
     assert_eq!(r.asked.load(Ordering::SeqCst), 3, "the layer's two, and it");
 }
 

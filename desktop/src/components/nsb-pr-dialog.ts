@@ -5,6 +5,7 @@ import { notify } from "../notices";
 import { errorText } from "../errors";
 import { RULES, fieldRules, problem } from "../validation";
 import { panePrCreate, panePrInfo } from "../ipc/branch";
+import { paneLookNow } from "../ipc/client";
 import type { PrInfo } from "../ipc/bindings/PrInfo";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
@@ -107,6 +108,7 @@ export class NsbPrDialog extends LitElement {
     this.tried = false;
     this.busy = false;
     try {
+      await paneLookNow(this.paneId);
       const info = await panePrInfo(this.paneId);
       if (seq !== this.seq) return;
       this.info = info;

@@ -37,7 +37,7 @@ pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime
 #[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
 
-pub use self::driver::{detect_driver, VmDriver};
+pub use self::driver::{detect_driver, HoldSignal, VmDriver, WorkState};
 
 #[cfg(windows)]
 mod whp;
@@ -83,13 +83,35 @@ use std::path::Path;
 /// The runtime manages VM lifecycle (create, start, stop, exec).
 /// Gateway communication, SSH, and orchestration belong in the sandbox layer.
 pub struct Runtime {
-    backend: Box<dyn VmDriver>,
+    backend: std::sync::Arc<dyn VmDriver>,
+}
+
+/// Saves one sandbox's work ([`VmDriver::save_work`]) without its owner's
+/// lock: status and other requests answer meanwhile.
+#[derive(Clone)]
+pub struct WorkSaver {
+    backend: std::sync::Arc<dyn VmDriver>,
+    id: String,
+}
+
+impl WorkSaver {
+    /// See [`VmDriver::save_work`]; blocks.
+    pub fn save(&self, kill: bool, cancel: &dyn Fn() -> bool) {
+        self.backend.save_work(&self.id, kill, cancel)
+    }
+
+    /// See [`VmDriver::signal_workload`].
+    pub fn signal(&self, signal: HoldSignal) {
+        self.backend.signal_workload(&self.id, signal)
+    }
 }
 
 impl Runtime {
     pub async fn new() -> Result<Self> {
         let backend = detect_driver().await?;
-        Ok(Self { backend })
+        Ok(Self {
+            backend: backend.into(),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -171,6 +193,29 @@ impl Runtime {
     /// Get the VM exit code (if the VM has exited).
     pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
         self.backend.vm_exit_code(id)
+    }
+
+    /// A [`WorkSaver`] for sandbox `id`.
+    pub fn saver(&self, id: &str) -> WorkSaver {
+        WorkSaver {
+            backend: self.backend.clone(),
+            id: id.to_string(),
+        }
+    }
+
+    /// See [`VmDriver::work_state`].
+    pub fn work_state(&self, id: &str) -> Option<WorkState> {
+        self.backend.work_state(id)
+    }
+
+    /// See [`VmDriver::workload_ended`].
+    pub fn workload_ended(&self, id: &str) -> Option<(i32, std::time::SystemTime)> {
+        self.backend.workload_ended(id)
+    }
+
+    /// See [`VmDriver::signal_workload`].
+    pub fn signal_workload(&self, id: &str, signal: HoldSignal) {
+        self.backend.signal_workload(id, signal)
     }
 
     /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.

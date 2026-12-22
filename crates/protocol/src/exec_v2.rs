@@ -136,15 +136,29 @@ pub const FLUSH_WITHIN_SECS: u64 = 15;
 /// Windows) before it is killed, in seconds.
 pub const VM_END_SECS: u64 = 10;
 
-/// How long a stop on Windows waits in all for the isolated workspace's last
-/// sync, before the flush, in seconds.
-pub const WORKSPACE_SYNC_SECS: u64 = 20;
+/// How long a stop on Windows lets the isolated workspace's last save go
+/// without progress, before the flush, in seconds. A save that moves on goes on
+/// (up to 2 h); waits that see one running wait for it (`holds_work_here`).
+pub const WORKSPACE_SAVE_IDLE_SECS: u64 = 20;
+
+/// How long a kill on Windows gives the workspace's save in all, in seconds.
+pub const KILL_SAVE_SECS: u64 = 30;
+
+/// How long a kill gives the guest's flush in all, in seconds.
+pub const KILL_FLUSH_SECS: u64 = 1;
 
 /// The longest a normal stop takes on this OS once any Docker drain is done:
-/// Windows' workspace sync, the guest's flush and the VM's end.
+/// Windows' workspace save (one that stays idle that long ends), the guest's
+/// flush and the VM's end.
 pub const fn stop_budget_secs(windows: bool) -> u64 {
-    let sync = if windows { WORKSPACE_SYNC_SECS } else { 0 };
-    sync + FLUSH_WITHIN_SECS + VM_END_SECS
+    let save = if windows { WORKSPACE_SAVE_IDLE_SECS } else { 0 };
+    save + FLUSH_WITHIN_SECS + VM_END_SECS
+}
+
+/// The longest a kill takes on this OS: Windows' save, the flush, the VM's end.
+pub const fn kill_budget_secs(windows: bool) -> u64 {
+    let save = if windows { KILL_SAVE_SECS } else { 0 };
+    save + KILL_FLUSH_SECS + VM_END_SECS
 }
 
 /// Write everything the guest still keeps in memory to its disks.
@@ -335,6 +349,16 @@ impl Decoder {
 
 #[cfg(test)]
 mod tests {
+
+    /// Every wait for a stop or a kill is derived from these: Windows saves its
+    /// workspace before the flush, the others have nothing to save.
+    #[test]
+    fn stop_and_kill_budgets_add_up() {
+        assert_eq!(stop_budget_secs(false), 25);
+        assert_eq!(stop_budget_secs(true), 45);
+        assert_eq!(kill_budget_secs(false), 11);
+        assert_eq!(kill_budget_secs(true), 41);
+    }
     use super::*;
 
     /// Deterministic xorshift so the roundtrip test needs no dependency.

@@ -336,6 +336,11 @@ mod cli {
             /// Force removal (stop if running)
             #[arg(short, long)]
             force: bool,
+
+            /// Remove it also with work that only the sandbox's disk holds
+            /// (Windows): that work is lost
+            #[arg(long)]
+            discard_unsaved: bool,
         },
 
         /// Check runtime prerequisites
@@ -353,6 +358,10 @@ mod cli {
             /// With --project it is found even after the project was moved
             #[arg(long, value_name = "PATH")]
             clone: Option<String>,
+            /// With --clone: save it however large it is and however long that
+            /// takes. All checks of what the sandbox wrote stay
+            #[arg(long, default_value_t = false, requires = "clone")]
+            no_limits: bool,
             /// Show what would be cleaned without removing anything
             #[arg(long, default_value_t = false)]
             dry_run: bool,
@@ -804,14 +813,24 @@ mod cli {
             Some(Commands::Stop { sandbox }) => cmd_stop(&sandbox, cli.verbose).await,
             Some(Commands::Pause { sandbox }) => cmd_pause(&sandbox, cli.verbose).await,
             Some(Commands::Resume { sandbox }) => cmd_resume(&sandbox, cli.verbose).await,
-            Some(Commands::Rm { sandbox, force }) => cmd_rm(&sandbox, force, cli.verbose).await,
+            Some(Commands::Rm {
+                sandbox,
+                force,
+                discard_unsaved,
+            }) => cmd_rm(&sandbox, force, discard_unsaved, cli.verbose).await,
             Some(Commands::Doctor) => cmd_doctor(cli.format).await,
             Some(Commands::Capacity) => cmd_capacity(cli.format).await,
             Some(Commands::Cleanup {
                 project,
                 clone,
+                no_limits,
                 dry_run,
-            }) => cmd_cleanup(project.as_deref(), clone.as_deref(), dry_run).await,
+            }) => {
+                if no_limits {
+                    sandbox::clone_worker::lift_limits();
+                }
+                cmd_cleanup(project.as_deref(), clone.as_deref(), dry_run).await
+            }
             Some(Commands::Sessions { project }) => {
                 cmd_sessions(project.as_deref(), cli.format).await
             }
@@ -2175,7 +2194,12 @@ mod cli {
     }
 
     /// Remove a sandbox
-    async fn cmd_rm(sandbox_id: &str, force: bool, verbose: bool) -> anyhow::Result<()> {
+    async fn cmd_rm(
+        sandbox_id: &str,
+        force: bool,
+        discard_unsaved: bool,
+        verbose: bool,
+    ) -> anyhow::Result<()> {
         {
             use crate::supervisor::client::SupervisorClient;
             let client = SupervisorClient::new(sandbox_id);
@@ -2188,7 +2212,10 @@ mod cli {
                         );
                     }
                     let _ = client.stop(true);
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    // A stop brings the sandbox's work to the project first
+                    // (Windows), for as long as that moves on.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(2 * 60 * 60);
                     let mut reached = false;
                     loop {
                         if let Some(state) = client.read_state() {
@@ -2201,15 +2228,29 @@ mod cli {
                                 break;
                             }
                         }
-                        if std::time::Instant::now() > deadline {
+                        if std::time::Instant::now() > deadline || !client.is_running() {
+                            reached |= client.read_state().is_some_and(|s| {
+                                matches!(
+                                    s.state,
+                                    crate::supervisor::SandboxState::Stopped
+                                        | crate::supervisor::SandboxState::Error
+                                )
+                            });
                             break;
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     }
                     if !reached {
                         anyhow::bail!(
-                            "sandbox '{}' did not stop within 20s; leaving it on disk for `nanosb gc`",
+                            "sandbox '{}' did not stop; leaving it on disk for `nanosb gc`",
                             sandbox_id
+                        );
+                    }
+                }
+                if let Some(why) = nanosb_host::deploy::unsaved_work(client.sandbox_dir()) {
+                    if !discard_unsaved {
+                        anyhow::bail!(
+                            "sandbox '{sandbox_id}' was kept: {why} (`nanosb rm --discard-unsaved {sandbox_id}`)."
                         );
                     }
                 }
@@ -2221,9 +2262,9 @@ mod cli {
                 println!("{} Removed {}", "✓".green(), sandbox_id.bold());
                 for clone in clones {
                     println!(
-                        "Its project clone stays at {}. `{}`, run in the project folder, saves its work and removes it.",
+                        "Its project clone stays at {}. {}.",
                         clone.display(),
-                        nanosb_host::clone_ops::cleanup_command(&clone.to_string_lossy())
+                        nanosb_host::clone_ops::how_to_save(&clone.to_string_lossy())
                     );
                 }
                 return Ok(());
@@ -2787,7 +2828,7 @@ mod cli {
         }
         if kept > 0 && only.is_none() {
             println!(
-                "Once what is in the way is gone, `nanosb cleanup` saves them. If the project was moved: `nanosb cleanup --project <folder> --clone <path>`."
+                "If the project was moved: `nanosb cleanup --project <folder> --clone <path>`."
             );
         }
 
@@ -2800,7 +2841,13 @@ mod cli {
         let output = nanosb_cli::gitcmd::UserRepo::of(&project_path, None).and_then(|repo| {
             nanosb_cli::gitcmd::At::Own(&repo)
                 .git()
-                .args(["branch", "--list", "nanosb/*"])
+                .args([
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/heads/nanosb/",
+                    "refs/nanosb/",
+                    "refs/nanosb-more/",
+                ])
                 .output()
                 .map_err(|e| e.to_string())
         });
@@ -2808,11 +2855,13 @@ mod cli {
         if let Ok(out) = output {
             let branches = String::from_utf8_lossy(&out.stdout);
             if !branches.trim().is_empty() {
-                println!("\nRemaining nanosb branches:");
+                println!("\nNanosb branches and saved work:");
                 for line in branches.lines() {
                     println!("  {}", line.trim());
                 }
-                println!("\nTo delete a merged branch: git branch -d <branch-name>");
+                println!(
+                    "\nTo merge saved work: git merge <ref>. To delete what is merged: git branch -d <branch>, git update-ref -d <ref>"
+                );
             }
         }
 
@@ -2875,6 +2924,9 @@ mod cli {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
+        if let Some(line) = nanosb_host::disk::kept_line(&scan.kept) {
+            println!("{line}");
+        }
         let mut removed_dirs = 0usize;
         let mut failed_dirs = 0usize;
         if dry_run {

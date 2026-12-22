@@ -35,7 +35,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// is still under way, and its row offers Kill (`activity::OVERDUE`): a normal
 /// stop's longest time on this OS plus a margin, so one is never "taking
 /// longer than usual" (macOS, Linux: flush 15 s + the VM's end 10 s + 5 s =
-/// 30 s; Windows: + the workspace's sync 20 s, 50 s).
+/// 30 s; Windows: + the workspace's save, 20 s without progress, 50 s; a
+/// save that moves on for longer is marked, as Remove then waits for it).
 pub const REQUESTED_STOP_GRACE: Duration =
     Duration::from_secs(nanosb_protocol::exec_v2::stop_budget_secs(cfg!(windows)) + 5);
 
@@ -822,10 +823,10 @@ mod tests {
     #[test]
     fn the_grace_covers_a_normal_stop() {
         use nanosb_protocol::exec_v2::{
-            stop_budget_secs, FLUSH_WITHIN_SECS, VM_END_SECS, WORKSPACE_SYNC_SECS,
+            stop_budget_secs, FLUSH_WITHIN_SECS, VM_END_SECS, WORKSPACE_SAVE_IDLE_SECS,
         };
         let sync = if cfg!(windows) {
-            WORKSPACE_SYNC_SECS
+            WORKSPACE_SAVE_IDLE_SECS
         } else {
             0
         };

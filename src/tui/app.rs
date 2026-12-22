@@ -245,6 +245,10 @@ pub struct Kill {
     pub keep_clone: bool,
 }
 
+/// Saves of panels' project work that run in the background: the panel and its
+/// clone.
+pub type Saving = HashMap<u64, std::path::PathBuf>;
+
 /// Which file list tab is active in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarFilesTab {
@@ -542,6 +546,8 @@ pub struct App {
     pub should_quit: bool,
     /// The panel whose sandbox is being killed.
     pub killing: Option<Kill>,
+    /// See [`Saving`].
+    pub saving: Saving,
     /// Panels whose sandbox ended while another was being killed: they are
     /// next, one at a time.
     pub kill_next: std::collections::VecDeque<Kill>,
@@ -716,6 +722,7 @@ impl App {
             focused_panel: 0,
             should_quit: false,
             killing: None,
+            saving: HashMap::new(),
             kill_next: Default::default(),
             show_mcp_sidebar: false,
             show_sandbox_sidebar: true,

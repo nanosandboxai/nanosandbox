@@ -294,6 +294,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::env::remove_var("NANOSB_BOOT_ENV");
     }
 
+    // Started only to save its work (the desktop's Save and remove): the VM
+    // boots without its workload, and the stop saves.
+    let save_only = nanosb_host::deploy::take_save_only(&sandbox_dir, std::time::SystemTime::now());
+    if save_only {
+        info!(
+            "Sandbox '{}' starts only to save its work",
+            args.sandbox_name
+        );
+        config.command = None;
+        config.command_args.clear();
+    }
+
     vm_log::set_disks(&config);
 
     // Parse extra mounts
@@ -563,7 +575,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
     // Every start that did not reach a ready agent ended above.
     let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+    if exec_ready {
+        work_running(&sandbox_dir, &started_at);
+    }
     let mut notices = boot_notices(&sandbox, &sandbox_dir, exec_ready);
+    if save_only {
+        notices.push(
+            "Started without its workload, only for its work to be saved when it stops."
+                .to_string(),
+        );
+    }
 
     // Update state with PID
     let state = SupervisorState {
@@ -698,6 +719,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let mut restart_failed = false;
     // The VM ended without a stop request (workload exit or a VMM crash).
     let mut vm_exited_on_its_own = false;
+    // The save after a held workload ran ([`runtime::runtime::VmDriver::workload_ended`]).
+    // One per run: when the guest was released after it.
+    let mut workload_saved: Option<Option<Instant>> = None;
+    // Keeps a held guest waiting while any save of it runs (the held one, a
+    // Stop's or a Restart's own), from its word until its VM is gone.
+    let mut keep_alive: Option<KeepAlive> = None;
+    let mut last_hold_look = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
             info!("Stop requested for sandbox '{}'", args.sandbox_name);
@@ -713,6 +741,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
             // A new run: the states written for it (Running, error, the
             // final stopped) name it as its Starting state does.
+            let ended_run = started_at.clone();
+            // A new run: its workload's end is waited for anew.
+            workload_saved = None;
             started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
                 chrono::Utc::now().to_rfc3339()
             });
@@ -727,112 +758,124 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             }
             drop(cut);
             let undone = left_undone(&sandbox, &notices);
+            // Its own save is over and its VM gone: no more keep-alive.
+            keep_alive = None;
+            record_work_of(&sandbox, &sandbox_dir, &ended_run, false);
             if stop_requested.load(Ordering::SeqCst) {
                 // Stopped or killed instead: nothing boots again.
                 continue;
             }
             *exec_session.lock().unwrap() = None;
             restore_docker_data_disk(&config, &sandbox_dir);
-            let outcome =
-                match boot_existing(&rt, &sandbox, &sandbox_dir, &agent, extra_mounts.clone()) {
-                    Ok(booted) => {
-                        *stdin_writer.lock().unwrap() = booted.stdin_writer;
-                        vm_threads = vec![
-                            spawn_output_reader(
-                                booted.stdout_read,
-                                running.clone(),
-                                scrollback.clone(),
-                                log_file.clone(),
-                                current_log_size.clone(),
-                                logs_dir.clone(),
-                                subscribers.clone(),
-                                nanosb_protocol::LogSource::Stdout,
-                            ),
-                            spawn_output_reader(
-                                booted.stderr_read,
-                                running.clone(),
-                                scrollback.clone(),
-                                log_file.clone(),
-                                current_log_size.clone(),
-                                logs_dir.clone(),
-                                subscribers.clone(),
-                                nanosb_protocol::LogSource::Stderr,
-                            ),
-                        ];
-                        // A VM that exits here is seen by the loop below, and so
-                        // is a stop asked for meanwhile.
-                        let guest = wait_for_guest_exec(
-                            &config,
-                            &sandbox_dir,
-                            guest_wait(),
-                            &|| vm_has_exited(&sandbox),
-                            &|| {
-                                stop_requested.load(Ordering::SeqCst)
-                                    || STOP_SIGNAL.load(Ordering::SeqCst)
-                            },
+            // The restart's Starting state, with how far the boot got.
+            let starting = read_current_state(&sandbox_dir);
+            let restart_boot = (starting.state == SandboxState::Starting)
+                .then(|| boot_progress_fn(&boot_recorder(&sandbox_dir, &starting)));
+            let report = move |ev: runtime::BootEvent| {
+                if let Some(f) = &restart_boot {
+                    f(ev);
+                }
+            };
+            let outcome = match boot_existing(
+                &rt,
+                &sandbox,
+                &sandbox_dir,
+                &agent,
+                extra_mounts.clone(),
+                &report,
+            ) {
+                Ok(booted) => {
+                    *stdin_writer.lock().unwrap() = booted.stdin_writer;
+                    vm_threads = vec![
+                        spawn_output_reader(
+                            booted.stdout_read,
+                            running.clone(),
+                            scrollback.clone(),
+                            log_file.clone(),
+                            current_log_size.clone(),
+                            logs_dir.clone(),
+                            subscribers.clone(),
+                            nanosb_protocol::LogSource::Stdout,
+                        ),
+                        spawn_output_reader(
+                            booted.stderr_read,
+                            running.clone(),
+                            scrollback.clone(),
+                            log_file.clone(),
+                            current_log_size.clone(),
+                            logs_dir.clone(),
+                            subscribers.clone(),
+                            nanosb_protocol::LogSource::Stderr,
+                        ),
+                    ];
+                    // A VM that exits here is seen by the loop below, and so
+                    // is a stop asked for meanwhile.
+                    let guest = wait_for_guest_exec(
+                        &config,
+                        &sandbox_dir,
+                        guest_wait(),
+                        &|| vm_has_exited(&sandbox),
+                        &|| {
+                            stop_requested.load(Ordering::SeqCst)
+                                || STOP_SIGNAL.load(Ordering::SeqCst)
+                        },
+                    );
+                    let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
+                    if exec_ready {
+                        work_running(&sandbox_dir, &started_at);
+                    }
+                    // What the stop before it left undone, then this boot's.
+                    notices = undone;
+                    notices.extend(boot_notices(&sandbox, &sandbox_dir, exec_ready));
+                    let state = SupervisorState {
+                        sandbox_name: args.sandbox_name.clone(),
+                        state: SandboxState::Running,
+                        pid: booted.vm_pid,
+                        exit_code: None,
+                        started_at: started_at.clone(),
+                        config_hash: config_hash.clone(),
+                        exited_at_ms: None,
+                        supervisor_pid,
+                        supervisor_created: supervisor_pid
+                            .and(crate::supervisor::own_creation_stamp()),
+                        boot: None,
+                        failure: None,
+                        workload_ended: false,
+                        notices: notices.clone(),
+                        exec_ready,
+                    };
+                    if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
+                        // As at the first start: it did not come back.
+                        error!(
+                            "Failed to restart sandbox '{}': {}",
+                            args.sandbox_name, reason
                         );
-                        let exec_ready = guest == GuestWait::Ready && config.vsock_socket.is_some();
-                        notices = undone;
-                        notices.extend(boot_notices(&sandbox, &sandbox_dir, exec_ready));
-                        let state = SupervisorState {
-                            sandbox_name: args.sandbox_name.clone(),
-                            state: SandboxState::Running,
-                            pid: booted.vm_pid,
-                            exit_code: None,
-                            started_at: started_at.clone(),
-                            config_hash: config_hash.clone(),
-                            exited_at_ms: None,
-                            supervisor_pid,
-                            supervisor_created: supervisor_pid
-                                .and(crate::supervisor::own_creation_stamp()),
-                            boot: None,
-                            failure: None,
-                            workload_ended: false,
-                            notices: notices.clone(),
-                            exec_ready,
+                        let failure = StartFailure {
+                            phase: boot::GUEST.to_string(),
+                            reason: reason.clone(),
                         };
-                        if let Some((reason, exit_code)) = never_ran(guest, &sandbox, &config) {
-                            // As at the first start: it did not come back.
-                            error!(
-                                "Failed to restart sandbox '{}': {}",
-                                args.sandbox_name, reason
-                            );
-                            let failure = StartFailure {
-                                phase: boot::GUEST.to_string(),
-                                reason: reason.clone(),
-                            };
-                            let live = live_notices();
-                            write_failed_start(
-                                &sandbox_dir,
-                                &state,
-                                failure,
-                                exit_code.unwrap_or(1),
-                            );
-                            drop(live);
-                            restart_failed = true;
-                            Err(reason)
-                        } else {
-                            let live = live_notices();
-                            write_state(&sandbox_dir, &state);
-                            drop(live);
-                            deadline = deadline_for(args.timeout_secs);
-                            restart_failed = false;
-                            Ok(())
-                        }
-                    }
-                    Err(e) => {
-                        error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
-                        let _live = live_notices();
-                        write_error_state(
-                            &sandbox_dir,
-                            &args.sandbox_name,
-                            &started_at,
-                            &config_hash,
-                        );
+                        let live = live_notices();
+                        write_failed_start(&sandbox_dir, &state, failure, exit_code.unwrap_or(1));
+                        drop(live);
                         restart_failed = true;
-                        Err(e)
+                        Err(reason)
+                    } else {
+                        let live = live_notices();
+                        write_state(&sandbox_dir, &state);
+                        drop(live);
+                        deadline = deadline_for(args.timeout_secs);
+                        restart_failed = false;
+                        Ok(())
                     }
-                };
+                }
+                Err(e) => {
+                    error!("Failed to restart sandbox '{}': {}", args.sandbox_name, e);
+                    let _live = live_notices();
+                    write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+                    restart_failed = true;
+                    Err(e)
+                }
+            };
             if let Some(tx) = restart_reply.lock().unwrap().take() {
                 let _ = tx.send(outcome);
             }
@@ -843,6 +886,44 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // new disk perhaps, needs this one to be gone.
             info!("Sandbox '{}' did not come back", args.sandbox_name);
             break;
+        }
+        // Windows' isolated workspace: the workload ended and the guest
+        // holds the VM up for the save. Looked at once a second; a new word
+        // from the guest (its boot writes it once the workload really ended)
+        // is acted on again. Without the sandbox's lock.
+        if last_hold_look.elapsed() >= HOLD_LOOK {
+            last_hold_look = Instant::now();
+            let ended = sandbox
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|sb| sb.workload_ended());
+            if let (Some((code, _)), None) = (ended, workload_saved) {
+                info!(
+                    "Workload of '{}' ended ({code}); saving its work",
+                    args.sandbox_name
+                );
+                keep_alive = sandbox
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(|sb| sb.saver())
+                    .map(KeepAlive::start);
+                let released = save_held_work(
+                    &sandbox,
+                    &sandbox_dir,
+                    &|| {
+                        stop_requested.load(Ordering::SeqCst)
+                            || force_stop.load(Ordering::SeqCst)
+                            || restart_requested.load(Ordering::SeqCst)
+                    },
+                    &|| force_stop.load(Ordering::SeqCst),
+                );
+                workload_saved = Some(released.then(Instant::now));
+                if released {
+                    keep_alive = None;
+                }
+            }
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
             info!("VM exited for sandbox '{}'", args.sandbox_name);
@@ -894,6 +975,20 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force || restart_failed);
+    // On Windows the work is on the guest's disk alone: it goes to the
+    // project first, as the host's clone does elsewhere. Without the
+    // sandbox's lock, so that status and the like answer meanwhile. A Kill has
+    // little time for it, and a second Kill ends it; a Kill ends a Stop's.
+    if !restart_failed {
+        let saver = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver());
+        if let Some(saver) = saver {
+            let kills = KILLS.load(Ordering::SeqCst);
+            match force {
+                true => saver.save(true, &|| KILLS.load(Ordering::SeqCst) > kills),
+                false => saver.save(false, &|| force_stop.load(Ordering::SeqCst)),
+            }
+        }
+    }
     if force && !restart_failed {
         notices.extend(flush_guest_before_kill(&sandbox, &sandbox_dir));
     }
@@ -914,8 +1009,39 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = t.join();
     }
     drop(cut);
-    // The disk's last writes, or the workspace's last sync.
-    notices.extend(left_undone(&sandbox, &notices));
+    // The stop's own save is over, and the VM gone.
+    drop(keep_alive);
+    // Whether its work is all in the project: a remove asks first otherwise.
+    // Released after the save, the guest ends the VM at once; one that runs on
+    // for long was told the workload ended before it had.
+    let late = vm_exited_on_its_own
+        && workload_saved
+            .flatten()
+            .is_some_and(|t| t.elapsed() > LATE_END);
+    if late {
+        let why = "its workload went on after its work was saved".to_string();
+        if let Err(e) =
+            nanosb_host::deploy::record_work(&sandbox_dir, &started_at, Err((why, false)))
+        {
+            warn!("recording whether the sandbox's work was saved: {e}");
+        }
+    } else {
+        record_work_of(&sandbox, &sandbox_dir, &started_at, vm_exited_on_its_own);
+    }
+    // What the stop itself left undone: the disks' last writes, the
+    // workspace's last save.
+    for n in guest_text::clean_all(
+        sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|sb| sb.boot_notices())
+            .unwrap_or_default(),
+    ) {
+        if !notices.contains(&n) {
+            notices.push(n);
+        }
+    }
 
     // Give the boot thread a moment to record the VM exit code, then read it.
     let mut vm_exit_code = None;
@@ -940,6 +1066,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // A VM that ended on its own reports its status; a requested stop
     // (graceful or kill, on every OS) records 0. See `final_exit_code`.
     let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
+    // A restart that failed is no clean end, whatever the VM says.
+    let exit_code = match (restart_failed, exit_code) {
+        (true, 0) => 1,
+        (_, code) => code,
+    };
     if vm_exited_on_its_own && exit_code > 128 && exit_code != 255 {
         warn!(
             "VM for sandbox '{}' died from signal {}",
@@ -1258,8 +1389,150 @@ impl Drop for KillWatch {
     }
 }
 
+/// How long after its release a held guest may take to end its VM before the
+/// save counts as one from before the workload's end.
+const LATE_END: Duration = Duration::from_secs(20);
+
+/// Whether a held guest is released after its save: not after a save that a
+/// Stop or Restart ended, whose own save is still to come; after a Kill, which
+/// ends the VM anyway.
+fn releases(cancelled: bool, killed: bool) -> bool {
+    !cancelled || killed
+}
+
+/// Tells a held guest every 2 s that a save of it goes on, until dropped.
+struct KeepAlive {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl KeepAlive {
+    fn start(saver: runtime::runtime::WorkSaver) -> Self {
+        Self::every(Duration::from_secs(2), move || {
+            saver.signal(runtime::runtime::HoldSignal::Saving)
+        })
+    }
+
+    fn every(each: Duration, say: impl Fn() + Send + 'static) -> Self {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                say();
+                let until = Instant::now() + each;
+                while Instant::now() < until && !flag.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for KeepAlive {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// How often the supervisor looks whether a held workload ended.
+const HOLD_LOOK: Duration = Duration::from_secs(1);
+
+/// Save the work of a sandbox whose guest holds its VM up after the workload
+/// ended: `state.json` says so meanwhile, the guest is told the save goes on
+/// every few seconds, and released at the end. `cancel` ends the save; one a
+/// Stop or Restart ended leaves the guest held, for that stop's own save
+/// (`killed`: a Kill, which ends the VM anyway). Returns whether the guest
+/// was released.
+fn save_held_work(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    cancel: &dyn Fn() -> bool,
+    killed: &dyn Fn() -> bool,
+) -> bool {
+    use runtime::runtime::HoldSignal;
+    let Some(saver) = sandbox.lock().unwrap().as_ref().and_then(|sb| sb.saver()) else {
+        return false;
+    };
+    let saving = "The workload ended; its work is being saved to the project.".to_string();
+    {
+        let _live = live_notices();
+        let mut told = read_current_state(sandbox_dir);
+        told.workload_ended = true;
+        told.notices.push(saving.clone());
+        write_state(sandbox_dir, &told);
+    }
+    saver.save(false, cancel);
+    {
+        let _live = live_notices();
+        let mut told = read_current_state(sandbox_dir);
+        told.notices.retain(|n| *n != saving);
+        write_state(sandbox_dir, &told);
+    }
+    let release = releases(cancel(), killed());
+    if release {
+        saver.signal(HoldSignal::Release);
+    }
+    release
+}
+
+/// The run `run` has a guest that works ([`nanosb_host::deploy::record_work_running`]).
+fn work_running(sandbox_dir: &Path, run: &str) {
+    if let Err(e) = nanosb_host::deploy::record_work_running(sandbox_dir, run) {
+        warn!("recording the sandbox's run: {e}");
+    }
+}
+
+/// Record what the save at the end of the run `run` came to, where one ran;
+/// a VM that `ended` by itself with no save left its work on its disk.
+fn record_work_of(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    run: &str,
+    ended: bool,
+) {
+    let work = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.work_state())
+        .map(|w| match w {
+            runtime::runtime::WorkState::Saved { head } => Ok(head),
+            runtime::runtime::WorkState::Unsaved(why) => Err((why, false)),
+            runtime::runtime::WorkState::Stuck(why) => Err((why, true)),
+        });
+    // A workload that ran with a guest that never answered changed the disk.
+    let ran = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|sb| sb.workload_ran());
+    if work.is_none() && ran {
+        if let Err(e) = nanosb_host::deploy::record_work_ran(sandbox_dir, run) {
+            warn!("recording the sandbox's run: {e}");
+        }
+    }
+    let done = match work {
+        Some(work) => nanosb_host::deploy::record_work(sandbox_dir, run, work),
+        None if ended => nanosb_host::deploy::record_work_ended(sandbox_dir, run),
+        None => Ok(()),
+    };
+    if let Err(e) = done {
+        warn!("recording whether the sandbox's work was saved: {e}");
+    }
+}
+
+/// Kills asked for so far: a second one ends what the first lets finish.
+pub(crate) static KILLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// How long a kill waits for the guest to write its disk.
-const KILL_FLUSH: Duration = Duration::from_secs(1);
+const KILL_FLUSH: Duration = Duration::from_secs(nanosb_protocol::exec_v2::KILL_FLUSH_SECS);
 
 /// A kill drops what the guest has not written to its disk yet, up to half a
 /// minute of it. Ask it to write first, for [`KILL_FLUSH`] in all, whatever it
@@ -1646,10 +1919,14 @@ fn first_boot(
     on_boot: runtime::BootProgressFn,
 ) -> std::result::Result<BootedVm, String> {
     let sb = rt
-        .block_on(RuntimeSandbox::create_with_boot_progress(config, on_boot))
+        .block_on(RuntimeSandbox::create_with_boot_progress(
+            config,
+            on_boot.clone(),
+        ))
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
-    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts)
+    let report = |ev| on_boot(ev);
+    boot_existing(rt, sandbox, sandbox_dir, agent, extra_mounts, &report)
 }
 
 fn boot_existing(
@@ -1658,6 +1935,7 @@ fn boot_existing(
     sandbox_dir: &Path,
     agent: &RuntimeAgent,
     mut extra_mounts: Vec<ExtraMount>,
+    report: &dyn Fn(runtime::BootEvent),
 ) -> std::result::Result<BootedVm, String> {
     // Every boot goes through here, whatever started it.
     match nanosb_host::deploy::refresh_exec_agent(
@@ -1673,7 +1951,14 @@ fn boot_existing(
         Err(e) => return Err(format!("guest agent: {e}")),
     }
     nanosb_host::deploy::mark_state_shares(sandbox_dir, &mut extra_mounts);
-    let own = nanosb_host::deploy::own_clone_files(sandbox_dir)?;
+    let copying = |n: usize| {
+        report(runtime::BootEvent {
+            phase: runtime::BootPhase::Rootfs,
+            detail: Some(format!("giving the project's clone files of its own ({n})")),
+            bytes: None,
+        })
+    };
+    let own = nanosb_host::deploy::own_clone_files(sandbox_dir, &copying)?;
     if own > 0 {
         info!("gave the sandbox's project clone {own} object files of its own");
     }
@@ -2317,6 +2602,7 @@ fn handle_connection(
                     }
                     ControlRequest::Stop { force } => {
                         if force.unwrap_or(false) {
+                            KILLS.fetch_add(1, Ordering::SeqCst);
                             force_stop.store(true, Ordering::SeqCst);
                         }
                         stop_requested.store(true, Ordering::SeqCst);
@@ -3675,5 +3961,31 @@ exit 0
         on_boot(runtime::BootEvent::phase(runtime::BootPhase::Network));
         assert_eq!(read().boot.unwrap().phase, "guest");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A held guest stays held for a Stop's or Restart's own save.
+    #[test]
+    fn a_held_guest_is_released_only_after_its_whole_save() {
+        assert!(releases(false, false));
+        assert!(!releases(true, false));
+        assert!(releases(true, true));
+    }
+
+    /// The keep-alive says its word until it is dropped, also through a long
+    /// save after the first one ended (a Stop's own), and then no more.
+    #[test]
+    fn a_keep_alive_lasts_until_dropped() {
+        let said = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = said.clone();
+        let keep = KeepAlive::every(Duration::from_millis(20), move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let during = said.load(Ordering::SeqCst);
+        assert!(during >= 5, "{during}");
+        drop(keep);
+        let after = said.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(said.load(Ordering::SeqCst), after);
     }
 }

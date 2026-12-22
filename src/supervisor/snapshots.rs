@@ -321,6 +321,13 @@ pub fn hold(dir: &Path) -> Result<Hold, SnapshotError> {
 }
 
 /// Whether a snapshot of the sandbox in `dir` is being taken.
+///
+/// It asks by taking a shared lock for a moment. A process forked in that
+/// moment holds a copy of it (flock locks belong to the open file, which a
+/// fork shares) until it runs its program, whose start closes the descriptor
+/// (opened close-on-exec, as every file std opens): microseconds, or as long
+/// as a test's bare fork lives. [`hold`] waits [`HOLD_WAIT`] for such a
+/// lock, so a Pause, Resume or snapshot at most waits that moment.
 pub fn being_taken(dir: &Path) -> bool {
     // One that can't be locked could not be taken either.
     nanosb_platform::sys::is_locked(&dir.join(HOLD_FILE)).unwrap_or(false)
@@ -869,6 +876,12 @@ mod tests {
         assert!(e.to_string().contains("is being taken"), "{e}");
         assert!(store.list().is_empty());
         drop(held);
+        // A process another test forks meanwhile holds a copy of the lock
+        // until it has started its program: a moment.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while being_taken(&sb) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!being_taken(&sb));
         // What a helper that died left behind goes with the next one.
         let left = store.root().join("mine");

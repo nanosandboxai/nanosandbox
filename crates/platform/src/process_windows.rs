@@ -29,9 +29,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
-    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectBasicAndIoAccountingInformation, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -59,8 +59,9 @@ pub struct OwnedChildGuard {
 }
 
 impl OwnedChildGuard {
-    /// The CPU time all processes of the job used so far (100 ns), and the
-    /// memory committed by those that run.
+    /// The CPU time all processes of the job used so far (100 ns) and the bytes
+    /// they read and wrote, as one number that grows, and the memory committed by
+    /// those that run.
     pub fn usage(&self) -> io::Result<(u64, u64)> {
         let query = |class, to: *mut core::ffi::c_void, size: usize| {
             // SAFETY: the job is held; the buffer is of the size given.
@@ -79,11 +80,11 @@ impl OwnedChildGuard {
             }
         };
         // SAFETY: plain data; all-zero is a valid value.
-        let mut times: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut used: JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
         query(
-            JobObjectBasicAccountingInformation,
-            (&mut times as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-            std::mem::size_of_val(&times),
+            JobObjectBasicAndIoAccountingInformation,
+            (&mut used as *mut JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION).cast(),
+            std::mem::size_of_val(&used),
         )?;
         // SAFETY: as above.
         let mut ids: JobPids = unsafe { std::mem::zeroed() };
@@ -102,7 +103,10 @@ impl OwnedChildGuard {
             let ok = unsafe { K32GetProcessMemoryInfo(raw(&handle), &mut memory, size) };
             (ok != 0).then_some(memory.PagefileUsage as u64)
         });
-        let cpu = times.TotalUserTime.wrapping_add(times.TotalKernelTime) as u64;
+        let times = used.BasicInfo;
+        let cpu = (times.TotalUserTime.wrapping_add(times.TotalKernelTime) as u64)
+            .wrapping_add(used.IoInfo.ReadTransferCount)
+            .wrapping_add(used.IoInfo.WriteTransferCount);
         Ok((cpu, memory.sum()))
     }
 }

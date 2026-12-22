@@ -139,10 +139,31 @@ impl Dir {
         copy(from, &Dir::open(dir)?, name, max)
     }
 
+    /// Have the host's file `from` also as `name`, which must not exist, without
+    /// using space for it: each keeps its own content when the other changes.
+    /// `false`: the file system can't.
+    pub fn share_in(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<bool> {
+        one(name.as_ref())?;
+        self.0.share(&File::open(from)?, name.as_ref())
+    }
+
+    /// Copy the host's file `from` to `name`, which must not exist (also not as
+    /// a link).
+    pub fn copy_in(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
+        one(name.as_ref())?;
+        copy(File::open(from)?, self, name.as_ref(), u64::MAX - 1)
+    }
+
     /// Give the regular file `name` a content of its own: another name it may
     /// have, anywhere, is then another file. It is there, whole, at any time.
     /// `false`: it had no other name.
     pub fn make_own(&self, name: impl AsRef<OsStr>) -> io::Result<bool> {
+        self.make_own_up_to(name, u64::MAX - 1)
+    }
+
+    /// [`Dir::make_own`] for a file of at most `max` bytes; a larger one is
+    /// an error.
+    pub fn make_own_up_to(&self, name: impl AsRef<OsStr>, max: u64) -> io::Result<bool> {
         let name = name.as_ref();
         let from = self.file(name)?;
         if imp::names_of(&from)? < 2 {
@@ -152,7 +173,7 @@ impl Dir {
         let mut tmp = OsString::from("tmp_obj_own_");
         tmp.push(name);
         let _ = self.remove(&tmp);
-        let done = copy(from, self, &tmp, u64::MAX - 1)
+        let done = copy(from, self, &tmp, max)
             .and_then(|()| self.file(&tmp)?.set_permissions(mode))
             .and_then(|()| self.rename(&tmp, name));
         if done.is_err() {
@@ -365,10 +386,18 @@ mod imp {
         #[cfg(target_os = "macos")]
         pub fn share(&self, from: &File, name: &OsStr) -> io::Result<bool> {
             let name = c(name)?;
+            // Not where a link of that name points, which may not exist yet. A
+            // system that does not know it says no, and the file is copied.
+            const CLONE_NOFOLLOW_ANY: u32 = 0x0008;
             // SAFETY: an open file, an open directory and a NUL-terminated
             // name, which must not exist.
             let done = unsafe {
-                libc::fclonefileat(from.as_raw_fd(), self.0.as_raw_fd(), name.as_ptr(), 0)
+                libc::fclonefileat(
+                    from.as_raw_fd(),
+                    self.0.as_raw_fd(),
+                    name.as_ptr(),
+                    CLONE_NOFOLLOW_ANY,
+                )
             };
             let e = io::Error::last_os_error();
             match done {
@@ -642,5 +671,38 @@ mod tests {
         link(outside.path(), "e");
         assert_eq!(e.read("f", 10).unwrap(), b"mine");
         assert!(root.dir("e").is_err());
+    }
+
+    /// A link where a file is to be made, to a file that exists or not: nothing
+    /// is written where it points, however the file comes there.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_way_leads_nowhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (inside, outside) = (tmp.path().join("in"), tmp.path().join("out"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let source = tmp.path().join("source");
+        std::fs::write(&source, "content").unwrap();
+        let there = outside.join("there");
+        std::fs::write(&there, "theirs").unwrap();
+        let dir = Dir::open(&inside).unwrap();
+        for (n, to) in [outside.join("new"), there.clone()].iter().enumerate() {
+            let link = format!("link{n}");
+            std::os::unix::fs::symlink(to, inside.join(&link)).unwrap();
+            let shared = dir.share_in(&source, &link);
+            assert!(shared.is_err() || shared.is_ok_and(|s| !s), "{to:?}");
+            assert!(dir.copy_in(&source, &link).is_err(), "{to:?}");
+            let file = std::fs::File::open(&source).unwrap();
+            assert!(copy(file, &dir, OsStr::new(&link), 1 << 20).is_err());
+        }
+        assert!(!outside.join("new").exists());
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "theirs");
+        // Where there is none, it is made.
+        dir.copy_in(&source, "plain").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(inside.join("plain")).unwrap(),
+            "content"
+        );
     }
 }
