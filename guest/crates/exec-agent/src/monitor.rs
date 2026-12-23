@@ -113,9 +113,10 @@ unsafe impl Pod for Koff {}
 /// A relay failure on cue, for the live check `relay-failure-e2e.sh` only:
 /// compiled in when the build sets `NANOSB_RELAY_TEST` to `error` (an Error
 /// frame), `exit`, `hang` (no more frames), `noheartbeat` (records keep
-/// flowing, heartbeats stop), each [`TEST_AFTER`] after the ready byte, or
-/// before it: `nohello` (dials the host 120 s late) and `early` (exits
-/// without the ready byte). `None` in every normal build.
+/// flowing, heartbeats stop), `vanish` (ends like an uncatchable SIGKILL,
+/// without `end_ctl`), each [`TEST_AFTER`] after the ready byte, or before
+/// it: `nohello` (dials the host 120 s late) and `early` (exits without the
+/// ready byte). `None` in every normal build.
 const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
 const TEST_AFTER: Duration = Duration::from_secs(10);
 
@@ -210,9 +211,9 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     if args.first().map(String::as_str) == Some("--to-file") {
         let path = args.get(1).ok_or("--to-file needs a path")?;
-        let ready: Option<RawFd> = args.get(2).and_then(|f| f.parse().ok());
+        let ready: Option<RawFd> = args.get(2).and_then(|f| f.parse().ok()).map(move_high);
         let mut out = std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?;
-        out.write_all(&hello_frame())
+        out.write_all(&hello_frame(ready_is_socket(ready)))
             .map_err(|e| format!("{path}: {e}"))?;
         return serve(&mut out, ready, handoff);
     }
@@ -220,7 +221,8 @@ fn run(args: &[String]) -> Result<(), String> {
         .first()
         .and_then(|p| p.parse().ok())
         .unwrap_or(wire::PORT);
-    let ready: Option<RawFd> = args.get(1).and_then(|f| f.parse().ok());
+    // First of all: the control socket becomes the highest fd (I1).
+    let ready: Option<RawFd> = args.get(1).and_then(|f| f.parse().ok()).map(move_high);
 
     if let Some(mode) = TEST_FAILURE {
         // Also the marker release builds are checked for (release.yml,
@@ -238,7 +240,8 @@ fn run(args: &[String]) -> Result<(), String> {
     // reports the missing sensor, and in disk mode boot refuses to start
     // the workload without the relay's ack).
     let mut host = VsockStream::connect_host(port)?;
-    host.write_all(&hello_frame()).map_err(|e| e.to_string())?;
+    host.write_all(&hello_frame(ready_is_socket(ready)))
+        .map_err(|e| e.to_string())?;
     host.set_read_timeout(10)?;
     let mut dec = wire::Decoder::new();
     let mut b = [0u8; 64];
@@ -257,12 +260,53 @@ fn run(args: &[String]) -> Result<(), String> {
     serve(&mut host, ready, handoff)
 }
 
-fn hello_frame() -> Vec<u8> {
-    let hello = wire::Hello::sensor(ARCH.1, std::process::id(), ABI_VERSION);
+/// The hello; `drain`: init passed a control socket, so it drains the relay
+/// at the workload's end and the stream ends with a final heartbeat.
+fn hello_frame(drain: bool) -> Vec<u8> {
+    let hello = wire::Hello::sensor(ARCH.1, std::process::id(), ABI_VERSION).with_drain(drain);
     wire::encode(
         Kind::Hello,
         &serde_json::to_vec(&hello).expect("hello serializes"),
     )
+}
+
+fn ready_is_socket(ready: Option<RawFd>) -> bool {
+    // SAFETY: borrowed only for the fstat; init passed us this fd.
+    ready.is_some_and(|fd| is_socket(unsafe { BorrowedFd::borrow_raw(fd) }))
+}
+
+/// Highest fd number the control socket is moved to (below
+/// `RLIMIT_NOFILE`, capped so the fd table stays small).
+const CTL_FD_CEILING: libc::rlim_t = 4096;
+
+/// Move `fd` to the highest number this process may use and return it (the
+/// same fd if that fails).
+///
+/// An exiting task closes its fds in ascending order and releases the files
+/// last-closed first, so the highest fd is released first: the control
+/// socket's end then reaches init at once on every death of the relay, an
+/// uncatchable SIGKILL (`cgroup.kill`, the OOM killer) included, before the
+/// ~120 eBPF link releases that take seconds (each trampoline detach waits
+/// for an RCU grace period). Every fd the relay opens later is a lower one
+/// (the kernel hands out the lowest free number).
+fn move_high(fd: RawFd) -> RawFd {
+    let mut lim: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid out-pointer.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 || lim.rlim_cur < 2 {
+        return fd;
+    }
+    let top = (lim.rlim_cur.min(CTL_FD_CEILING) - 1) as libc::c_int;
+    if fd >= top {
+        return fd;
+    }
+    // SAFETY: duplicates an fd init passed us; the original is closed only
+    // when the duplicate exists.
+    let high = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, top) };
+    if high < 0 {
+        return fd;
+    }
+    unsafe { libc::close(fd) };
+    high
 }
 
 fn disk_mode() -> bool {
@@ -296,10 +340,64 @@ fn is_socket(fd: BorrowedFd<'_>) -> bool {
     }
 }
 
-/// Init's request on the control socket: the workload ended, drain.
+/// Init's request on the control socket: the workload ended, drain. A
+/// nonce byte follows; the answer repeats it, so no earlier answer can pass
+/// for this one.
 const END_BYTE: u8 = b'E';
-/// The relay's answer: every record in the ring and a last heartbeat sent.
+/// The relay's answer: every record in the ring, a final heartbeat, and the
+/// host's Ack of it.
 const DRAINED_BYTE: u8 = b'D';
+
+/// How long the relay waits for the host's Ack of its final heartbeat.
+const FINAL_ACK_WAIT: Duration = Duration::from_secs(2);
+
+/// The relay's stream to the host.
+trait HostLink: Write {
+    /// Wait at most `timeout` for the host's Ack (of the final heartbeat).
+    /// `Ok(false)`: none came in time (an older host).
+    fn wait_ack(&mut self, timeout: Duration) -> Result<bool, String>;
+}
+
+impl HostLink for VsockStream {
+    fn wait_ack(&mut self, timeout: Duration) -> Result<bool, String> {
+        self.set_read_timeout(timeout.as_secs().max(1))?;
+        let mut dec = wire::Decoder::new();
+        let mut b = [0u8; 64];
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            match self.read(&mut b) {
+                Ok(0) => return Err("host closed the stream before the final Ack".into()),
+                Ok(n) => {
+                    dec.push(&b[..n]);
+                    if let Ok(Some(Frame::Ack)) = dec.next_frame() {
+                        return Ok(true);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(false)
+                }
+                Err(e) => return Err(format!("waiting for the final Ack: {e}")),
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// `--to-file`: nobody answers.
+impl HostLink for std::fs::File {
+    fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// How often the relay checks that it is still in its own cgroups.
+const CGROUP_CHECK: Duration = Duration::from_millis(10);
 
 /// Close the ready pipe without the byte.
 fn withhold_ready(ready: Option<RawFd>) {
@@ -330,7 +428,7 @@ fn fail(out: &mut impl Write, msg: String) -> String {
 
 /// Start the sensor, then forward its records to `out` until `out` fails.
 fn serve(
-    out: &mut impl Write,
+    out: &mut impl HostLink,
     ready: Option<RawFd>,
     handoff: Result<Option<Handoff>, String>,
 ) -> Result<(), String> {
@@ -341,7 +439,7 @@ fn serve(
 /// byte; a failed start sends an Error frame and no ready byte; a ready
 /// byte nobody waits for any more is an Error too (the workload may have
 /// started unrecorded).
-fn serve_with<W: Write, S>(
+fn serve_with<W: HostLink, S>(
     out: &mut W,
     ready: Option<RawFd>,
     start: impl FnOnce() -> Result<S, String>,
@@ -851,7 +949,7 @@ enum RootHandoff {
 }
 
 fn forward(
-    out: &mut impl Write,
+    out: &mut impl HostLink,
     started: Started,
     ctl: Option<BorrowedFd<'static>>,
 ) -> Result<(), String> {
@@ -865,6 +963,8 @@ fn forward(
         None => RootHandoff::None,
     };
     let mut ctl = ctl;
+    let cgroups = Cgroups::open();
+    let mut cgroup_checked = Instant::now();
     let ready_at = Instant::now();
     let mut frame: u64 = 0;
     let mut buf: Vec<u8> = Vec::new();
@@ -886,6 +986,10 @@ fn forward(
                 end_ctl();
                 std::process::exit(3)
             }
+            // Ends like an uncatchable SIGKILL: no handler, no `end_ctl`.
+            Some("vanish") if test_due => unsafe {
+                libc::syscall(libc::SYS_exit_group, 3);
+            },
             Some("hang") if test_due => loop {
                 std::thread::sleep(Duration::from_secs(3600));
             },
@@ -898,9 +1002,35 @@ fn forward(
         }
         if last_beat.elapsed() >= beat && !(test_due && TEST_FAILURE == Some("noheartbeat")) {
             last_beat = Instant::now();
-            let status = sensor_status(&sensor.lost()?, sensor.ringbuf_bytes, sensor.programs);
+            let lost = match sensor.lost() {
+                Ok(l) => l,
+                Err(e) => {
+                    return Err(fail_after_drain(
+                        out,
+                        &mut rb,
+                        &mut frame,
+                        &mut buf,
+                        format!("lost counter: {e}"),
+                    ))
+                }
+            };
+            let status = sensor_status(&lost, sensor.ringbuf_bytes, sensor.programs);
             frame += 1;
             buf.extend(wire::sensor_heartbeat(frame, &status));
+        }
+        if cgroup_checked.elapsed() >= CGROUP_CHECK {
+            cgroup_checked = Instant::now();
+            if let Some(now) = cgroups.as_ref().and_then(Cgroups::moved) {
+                // Guest root moved the relay (a step towards cgroup.kill or
+                // a freeze, which the sensor refuses): end, init stops the VM.
+                return Err(fail_after_drain(
+                    out,
+                    &mut rb,
+                    &mut frame,
+                    &mut buf,
+                    format!("tamper: the relay was moved to another cgroup ({now})"),
+                ));
+            }
         }
         send_buf(out, &mut buf)?;
         if matches!(handoff, RootHandoff::Listening(_)) && connect_overdue(ready_at.elapsed()) {
@@ -964,21 +1094,23 @@ fn forward(
             continue;
         }
         // Init's control socket: the workload ended (or init closed it).
-        if ctl_at.is_some_and(|i| fds[i].revents != 0) {
-            let c = ctl.take().expect("polled");
-            // Any other byte or the end of the socket: nothing more comes
-            // on it (it is no longer polled, but stays open: init reads its
-            // shutdown, `end_ctl`, as the relay ending).
-            if let Ok(END_BYTE) = read_byte(c) {
-                drain_on_end(out, &mut rb, &mut frame, &mut buf, c, || {
-                    Ok(sensor_status(
-                        &sensor.lost()?,
-                        sensor.ringbuf_bytes,
-                        sensor.programs,
-                    ))
-                })?;
-                last_beat = Instant::now();
-                ctl = Some(c);
+        if let Some(c) = ctl.filter(|_| ctl_at.is_some_and(|i| fds[i].revents != 0)) {
+            match ctl_request(c) {
+                Ctl::End(nonce) => {
+                    drain_on_end(out, &mut rb, &mut frame, &mut buf, c, nonce, || {
+                        Ok(sensor_status(
+                            &sensor.lost()?,
+                            sensor.ringbuf_bytes,
+                            sensor.programs,
+                        ))
+                    })
+                    .map_err(|e| fail(out, format!("end-of-workload drain: {e}")))?;
+                    last_beat = Instant::now();
+                }
+                Ctl::Ignore => {}
+                // Not polled any more; it stays open: init reads its
+                // shutdown (`end_ctl`) as the relay ending.
+                Ctl::Closed => ctl = None,
             }
         }
         if handoff_at.is_none_or(|i| fds[i].revents == 0) {
@@ -1074,24 +1206,108 @@ fn fail_after_drain(
     }
 }
 
-/// The workload ended (init's [`END_BYTE`]): send every record left in the
-/// ring and a last heartbeat (its `lost` read after the drain), then answer
-/// [`DRAINED_BYTE`] so init may power off. An error leaves init without the
-/// answer: it stops the VM as a monitoring failure.
+/// The workload ended (init's [`END_BYTE`] and `nonce`): send every record
+/// left in the ring and the final heartbeat (`last`, its `lost` read after
+/// the drain), wait for the host's Ack of it ([`FINAL_ACK_WAIT`]), then
+/// answer [`DRAINED_BYTE`] and `nonce` so init may power off. An error
+/// leaves init without the answer: it stops the VM as a monitoring failure.
 fn drain_on_end(
-    out: &mut impl Write,
+    out: &mut impl HostLink,
     ring: &mut impl Ring,
     frame: &mut u64,
     buf: &mut Vec<u8>,
     ctl: BorrowedFd<'_>,
+    nonce: u8,
     status: impl FnOnce() -> Result<SensorStatus, String>,
 ) -> Result<(), String> {
     drain_all(out, ring, frame, buf)?;
-    let status = status()?;
+    let status = SensorStatus {
+        last: true,
+        ..status()?
+    };
     *frame += 1;
     buf.extend(wire::sensor_heartbeat(*frame, &status));
     send_buf(out, buf)?;
-    write_byte(ctl, DRAINED_BYTE).map_err(|e| format!("drained ack: {e}"))
+    // Only an Ack proves the host holds the final heartbeat; without one
+    // (an older host) init is answered anyway, and a host that needed the
+    // marker reports the run as unmonitored at its end.
+    out.wait_ack(FINAL_ACK_WAIT)?;
+    write_bytes(ctl, &[DRAINED_BYTE, nonce]).map_err(|e| format!("drained answer: {e}"))
+}
+
+/// What init sent on the control socket.
+#[derive(Debug, PartialEq, Eq)]
+enum Ctl {
+    /// [`END_BYTE`] and its nonce.
+    End(u8),
+    /// A stray byte, or nothing after all (`EINTR`, `EAGAIN`): keep polling.
+    Ignore,
+    /// The socket ended or failed: stop polling it.
+    Closed,
+}
+
+fn ctl_request(c: BorrowedFd<'_>) -> Ctl {
+    let mut b = [0u8; 2];
+    let n = loop {
+        // SAFETY: reads into a valid 2-byte buffer.
+        let n = unsafe { libc::recv(c.as_raw_fd(), b.as_mut_ptr().cast(), 2, libc::MSG_DONTWAIT) };
+        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        break n;
+    };
+    match n {
+        0 => Ctl::Closed,
+        n if n < 0 => match io::Error::last_os_error().kind() {
+            io::ErrorKind::WouldBlock => Ctl::Ignore,
+            _ => Ctl::Closed,
+        },
+        // The nonce is sent with it; wait for it if the two came apart.
+        1 if b[0] == END_BYTE => match read_byte(c) {
+            Ok(nonce) => Ctl::End(nonce),
+            Err(_) => Ctl::Closed,
+        },
+        _ if b[0] == END_BYTE => Ctl::End(b[1]),
+        _ => Ctl::Ignore,
+    }
+}
+
+fn write_bytes(fd: BorrowedFd<'_>, b: &[u8]) -> io::Result<()> {
+    // SAFETY: writes from a valid buffer.
+    let n = unsafe { libc::write(fd.as_raw_fd(), b.as_ptr().cast(), b.len()) };
+    if n != b.len() as isize {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The relay's `/proc/self/cgroup` as it was at start: any change means
+/// guest root moved it (no LSM hook sees a cgroup migration).
+struct Cgroups {
+    file: std::fs::File,
+    start: Vec<u8>,
+}
+
+impl Cgroups {
+    fn open() -> Option<Self> {
+        let file = std::fs::File::open("/proc/self/cgroup").ok()?;
+        let start = Self::read(&file)?;
+        Some(Self { file, start })
+    }
+
+    fn read(file: &std::fs::File) -> Option<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        let mut b = vec![0u8; 4096];
+        let n = file.read_at(&mut b, 0).ok()?;
+        b.truncate(n);
+        Some(b)
+    }
+
+    /// The new membership, if it changed.
+    fn moved(&self) -> Option<String> {
+        let now = Self::read(&self.file)?;
+        (now != self.start).then(|| String::from_utf8_lossy(&now).trim().replace('\n', "; "))
+    }
 }
 
 /// How long the forward loop may sleep in `poll`: until the next heartbeat
@@ -1807,7 +2023,7 @@ mod tests {
 
     fn frames(out: &[u8]) -> Vec<Frame> {
         let mut dec = wire::Decoder::new();
-        dec.push(&hello_frame());
+        dec.push(&hello_frame(false));
         dec.push(out);
         dec.next_frame().unwrap();
         std::iter::from_fn(|| dec.next_frame().unwrap()).collect()
@@ -1898,6 +2114,18 @@ mod tests {
         )
     }
 
+    impl HostLink for Vec<u8> {
+        fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    impl HostLink for Breaks {
+        fn wait_ack(&mut self, _timeout: Duration) -> Result<bool, String> {
+            Err("host write: gone".into())
+        }
+    }
+
     /// A host link that takes `ok` bytes, then fails every write.
     struct Breaks {
         got: Vec<u8>,
@@ -1979,17 +2207,23 @@ mod tests {
             &mut frame,
             &mut buf,
             relay.as_fd(),
+            0x5a,
             || Ok(sensor_status(&[2, 3], 8 << 20, 61)),
         )
         .unwrap();
         assert_eq!(read_byte(init.as_fd()).unwrap(), DRAINED_BYTE);
+        assert_eq!(
+            read_byte(init.as_fd()).unwrap(),
+            0x5a,
+            "the nonce is echoed"
+        );
         let got = frames(&out);
         assert_eq!(got.len(), 4);
         assert!(matches!(got[0], Frame::SensorRecord { frame: 5, .. }));
         assert!(matches!(got[2], Frame::SensorRecord { frame: 7, .. }));
         assert!(
-            matches!(&got[3], Frame::SensorHeartbeat { frame: 8, status } if status.lost == 5),
-            "{:?}",
+            matches!(&got[3], Frame::SensorHeartbeat { frame: 8, status } if status.lost == 5 && status.last),
+            "the final heartbeat: {:?}",
             got[3]
         );
 
@@ -2005,6 +2239,7 @@ mod tests {
             &mut 0,
             &mut Vec::new(),
             relay.as_fd(),
+            1,
             || panic!("no heartbeat without the records"),
         )
         .unwrap_err();
@@ -2015,6 +2250,50 @@ mod tests {
             revents: 0,
         };
         assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0, "no DRAINED_BYTE");
+    }
+
+    #[test]
+    fn init_requests_are_read_with_their_nonce_and_strays_ignored() {
+        let mut sv = [0; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) },
+            0
+        );
+        let (init, relay) = unsafe { (OwnedFd::from_raw_fd(sv[0]), OwnedFd::from_raw_fd(sv[1])) };
+        assert_eq!(ctl_request(relay.as_fd()), Ctl::Ignore, "nothing waiting");
+        write_bytes(init.as_fd(), b"x").unwrap();
+        assert_eq!(ctl_request(relay.as_fd()), Ctl::Ignore, "a stray byte");
+        write_bytes(init.as_fd(), &[END_BYTE, 7]).unwrap();
+        assert_eq!(ctl_request(relay.as_fd()), Ctl::End(7));
+        write_bytes(init.as_fd(), &[END_BYTE]).unwrap();
+        let w = std::thread::spawn({
+            let fd = init.as_raw_fd();
+            move || {
+                std::thread::sleep(Duration::from_millis(50));
+                write_bytes(unsafe { BorrowedFd::borrow_raw(fd) }, &[9]).unwrap();
+            }
+        });
+        assert_eq!(ctl_request(relay.as_fd()), Ctl::End(9), "a split nonce");
+        w.join().unwrap();
+        drop(init);
+        assert_eq!(ctl_request(relay.as_fd()), Ctl::Closed);
+    }
+
+    #[test]
+    fn the_control_socket_moves_above_every_other_fd() {
+        let (r, w) = pipe();
+        let high = move_high(w);
+        assert!(high > w, "{high} > {w}");
+        // A later fd gets a lower number.
+        let (r2, w2) = pipe();
+        assert!(w2 < high && r2.as_raw_fd() < high);
+        // The pipe still works under its new number.
+        write_byte(unsafe { BorrowedFd::borrow_raw(high) }, b'1').unwrap();
+        assert_eq!(pending(&r), b"1");
+        unsafe {
+            libc::close(high);
+            libc::close(w2);
+        }
     }
 
     #[test]
@@ -2097,7 +2376,7 @@ mod tests {
             push_record(i, &mut frame, &mut out);
         }
         let mut dec = wire::Decoder::new();
-        dec.push(&hello_frame());
+        dec.push(&hello_frame(false));
         dec.push(&out);
         assert!(
             matches!(dec.next_frame(), Ok(Some(Frame::Hello(h))) if h.v == wire::HELLO_V2 && h.abi == Some(ABI_VERSION))
@@ -2143,7 +2422,7 @@ mod tests {
             }
         );
         let mut dec = wire::Decoder::new();
-        dec.push(&hello_frame());
+        dec.push(&hello_frame(false));
         dec.push(&wire::sensor_heartbeat(4, &s));
         dec.next_frame().unwrap();
         assert_eq!(
