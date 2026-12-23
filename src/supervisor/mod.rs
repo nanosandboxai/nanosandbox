@@ -437,9 +437,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 .is_some()
     });
 
-    // Update state with PID. A monitoring layer that already failed never
-    // reports the sandbox as running: the loop below stops it at once.
-    if monitoring_failed().is_none() {
+    // Update state with PID. A monitoring layer that already failed, or a
+    // VM that already ended (the guest init stops it when the relay is not
+    // ready), never reports the sandbox as running: the loop below ends it.
+    let vm_already_exited = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|sb| sb.vm_exit_code())
+        .is_some();
+    if monitoring_failed().is_none() && !vm_already_exited {
         let state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Running,
@@ -681,7 +688,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     });
                     // As at the first boot: a sandbox whose monitoring
                     // already failed is never reported as running.
-                    if !failed() {
+                    let exited = sandbox
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|sb| sb.vm_exit_code())
+                        .is_some();
+                    if !failed() && !exited {
                         write_state(
                             &sandbox_dir,
                             &SupervisorState {
