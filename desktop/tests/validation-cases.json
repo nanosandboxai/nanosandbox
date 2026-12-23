@@ -109,7 +109,7 @@
   {"field": "catalog_url", "value": "", "error": "Fill in this field."},
   {"field": "catalog_url", "value": "http://example.com", "error": "Use an https:// address (http:// only for localhost)"},
   {"field": "catalog_url", "value": "http://localhost.example.com/x", "error": "Use an https:// address (http:// only for localhost)"},
-  {"field": "catalog_url", "value": "http://localhost@evil.example/x", "error": "Use an https:// address (http:// only for localhost)"},
+  {"field": "catalog_url", "value": "http://localhost@other.example/x", "error": "Use an https:// address (http:// only for localhost)"},
   {"field": "catalog_url", "value": "http://localhost:/x", "error": "Use an https:// address (http:// only for localhost)"},
   {"field": "catalog_url", "value": "https://?x", "error": "Use an https:// address (http:// only for localhost)"},
   {"field": "catalog_url", "value": "ftp://example.com", "error": "Enter a full URL (https://…)"},

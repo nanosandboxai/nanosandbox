@@ -198,8 +198,8 @@ const MAX_SYMLINK_HOPS: usize = 40;
 ///
 /// The `tar` crate does not unlink an existing destination before creating a
 /// hard link, so OCI layers that replace a file with a hard link fail with
-/// `EEXIST` (seen with Debian's `perl5.36.0`). The entry path is
-/// attacker-controlled and the unlink runs before `unpack_in`'s own path
+/// `EEXIST` (seen with Debian's `perl5.36.0`). The entry path
+/// comes from the image and the unlink runs before `unpack_in`'s own path
 /// checks, so it is confined by [`confined_entry_target`]; only a regular
 /// file or a symlink (never a directory) is returned.
 fn hardlink_unlink_target(dest: &Path, rel: &Path) -> Option<PathBuf> {
@@ -2284,9 +2284,9 @@ mod tests {
 
     /// Build a tar holding regular file `a`, then `extra` entries, where each
     /// extra is `(entry type, raw path bytes, link target)`. Raw header bytes
-    /// are written directly so hostile paths (absolute, `..`) the builder would
+    /// are written directly so unusual paths (absolute, `..`) the builder would
     /// refuse can be crafted.
-    fn hostile_tar(extra: &[(tar::EntryType, &[u8], &str)]) -> Vec<u8> {
+    fn unusual_tar(extra: &[(tar::EntryType, &[u8], &str)]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(5);
@@ -2311,7 +2311,7 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
-    fn unpack_hostile(bytes: Vec<u8>, dest: &Path) {
+    fn unpack_unusual(bytes: Vec<u8>, dest: &Path) {
         // The result does not matter: what matters is that nothing outside
         // `dest` was touched.
         // Canonical parent (tempdirs sit under the `/var` symlink on macOS);
@@ -2331,8 +2331,8 @@ mod tests {
         let dest = tempfile::tempdir().unwrap();
 
         let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
-        unpack_hostile(
-            hostile_tar(&[(tar::EntryType::Link, &abs, "a")]),
+        unpack_unusual(
+            unusual_tar(&[(tar::EntryType::Link, &abs, "a")]),
             dest.path(),
         );
 
@@ -2347,8 +2347,8 @@ mod tests {
         let dest = root.path().join("dest");
         std::fs::create_dir(&dest).unwrap();
 
-        unpack_hostile(
-            hostile_tar(&[(tar::EntryType::Link, b"../sentinel", "a")]),
+        unpack_unusual(
+            unusual_tar(&[(tar::EntryType::Link, b"../sentinel", "a")]),
             &dest,
         );
 
@@ -2362,14 +2362,14 @@ mod tests {
         std::fs::write(&sentinel, b"keep").unwrap();
         let dest = tempfile::tempdir().unwrap();
 
-        unpack_hostile(
-            hostile_tar(&[
+        unpack_unusual(
+            unusual_tar(&[
                 (
                     tar::EntryType::Symlink,
-                    b"evil",
+                    b"out",
                     outside.path().to_str().unwrap(),
                 ),
-                (tar::EntryType::Link, b"evil/sentinel", "a"),
+                (tar::EntryType::Link, b"out/sentinel", "a"),
             ]),
             dest.path(),
         );
@@ -2383,8 +2383,8 @@ mod tests {
         std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
         std::fs::write(dest.path().join("usr/bin/perl"), b"stale").unwrap();
 
-        unpack_hostile(
-            hostile_tar(&[(tar::EntryType::Link, b"./usr/bin/perl", "a")]),
+        unpack_unusual(
+            unusual_tar(&[(tar::EntryType::Link, b"./usr/bin/perl", "a")]),
             dest.path(),
         );
 
@@ -2400,8 +2400,8 @@ mod tests {
         std::fs::create_dir(dest.path().join("d")).unwrap();
         std::fs::write(dest.path().join("d").join("inner"), b"keep").unwrap();
 
-        unpack_hostile(
-            hostile_tar(&[(tar::EntryType::Link, b"d", "a")]),
+        unpack_unusual(
+            unusual_tar(&[(tar::EntryType::Link, b"d", "a")]),
             dest.path(),
         );
 
@@ -2417,8 +2417,8 @@ mod tests {
     /// Apply `bytes` onto `dest` (errors ignored): `apply_layer` records
     /// each entry's ownership xattr as it unpacks it.
     #[cfg(target_os = "macos")]
-    fn unpack_and_xattr_hostile(bytes: Vec<u8>, dest: &Path) {
-        unpack_hostile(bytes, dest);
+    fn unpack_and_xattr_unusual(bytes: Vec<u8>, dest: &Path) {
+        unpack_unusual(bytes, dest);
     }
 
     #[cfg(target_os = "macos")]
@@ -2435,8 +2435,8 @@ mod tests {
         let dest = tempfile::tempdir().unwrap();
 
         let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
-        unpack_and_xattr_hostile(
-            hostile_tar(&[(tar::EntryType::Regular, &abs, "a")]),
+        unpack_and_xattr_unusual(
+            unusual_tar(&[(tar::EntryType::Regular, &abs, "a")]),
             dest.path(),
         );
 
@@ -2452,8 +2452,8 @@ mod tests {
         let dest = root.path().join("dest");
         std::fs::create_dir(&dest).unwrap();
 
-        unpack_and_xattr_hostile(
-            hostile_tar(&[(tar::EntryType::Regular, b"../sentinel", "a")]),
+        unpack_and_xattr_unusual(
+            unusual_tar(&[(tar::EntryType::Regular, b"../sentinel", "a")]),
             &dest,
         );
 
@@ -2468,14 +2468,14 @@ mod tests {
         std::fs::write(&sentinel, b"keep").unwrap();
         let dest = tempfile::tempdir().unwrap();
 
-        unpack_and_xattr_hostile(
-            hostile_tar(&[
+        unpack_and_xattr_unusual(
+            unusual_tar(&[
                 (
                     tar::EntryType::Symlink,
-                    b"evil",
+                    b"out",
                     outside.path().to_str().unwrap(),
                 ),
-                (tar::EntryType::Regular, b"evil/sentinel", "a"),
+                (tar::EntryType::Regular, b"out/sentinel", "a"),
             ]),
             dest.path(),
         );
@@ -2491,8 +2491,8 @@ mod tests {
         std::fs::write(&sentinel, b"keep").unwrap();
         let dest = tempfile::tempdir().unwrap();
 
-        unpack_and_xattr_hostile(
-            hostile_tar(&[(tar::EntryType::Symlink, b"link", sentinel.to_str().unwrap())]),
+        unpack_and_xattr_unusual(
+            unusual_tar(&[(tar::EntryType::Symlink, b"link", sentinel.to_str().unwrap())]),
             dest.path(),
         );
 
@@ -2527,7 +2527,7 @@ mod tests {
             .unwrap();
         let bytes = builder.into_inner().unwrap();
 
-        unpack_and_xattr_hostile(bytes, dest.path());
+        unpack_and_xattr_unusual(bytes, dest.path());
 
         assert_eq!(
             xattr::get(dest.path().join("usr/tool"), OVERRIDE_STAT)
@@ -2639,7 +2639,7 @@ mod tests {
         let dest = root.path().join("dest");
         symlink(real.to_str().unwrap(), &dest);
 
-        unpack_hostile(hostile_tar(&[(tar::EntryType::Link, b"./", "a")]), &dest);
+        unpack_unusual(unusual_tar(&[(tar::EntryType::Link, b"./", "a")]), &dest);
 
         assert!(std::fs::symlink_metadata(&dest)
             .unwrap()
@@ -2656,7 +2656,7 @@ mod tests {
         symlink("usr/bin", &dest.path().join("bin"));
 
         apply_layer(
-            std::io::Cursor::new(hostile_tar(&[(tar::EntryType::Link, b"bin/perl", "a")])),
+            std::io::Cursor::new(unusual_tar(&[(tar::EntryType::Link, b"bin/perl", "a")])),
             &dest.path().canonicalize().unwrap(),
         )
         .unwrap();
@@ -2696,7 +2696,7 @@ mod tests {
             .unwrap();
         let bytes = builder.into_inner().unwrap();
 
-        unpack_and_xattr_hostile(bytes, dest.path());
+        unpack_and_xattr_unusual(bytes, dest.path());
 
         assert_eq!(
             std::fs::read(dest.path().join("usr/bin/foo")).unwrap(),
@@ -2721,8 +2721,8 @@ mod tests {
         symlink("sub/hop", &dest.join("up"));
         symlink("../..", &dest.join("sub/hop"));
 
-        unpack_and_xattr_hostile(
-            hostile_tar(&[(tar::EntryType::Regular, b"up/sentinel", "a")]),
+        unpack_and_xattr_unusual(
+            unusual_tar(&[(tar::EntryType::Regular, b"up/sentinel", "a")]),
             &dest,
         );
 
@@ -2743,7 +2743,7 @@ mod tests {
             .unwrap();
         let bytes = builder.into_inner().unwrap();
 
-        unpack_and_xattr_hostile(bytes, dest.path());
+        unpack_and_xattr_unusual(bytes, dest.path());
 
         assert_eq!(
             xattr::get(dest.path(), OVERRIDE_STAT).unwrap().unwrap(),
@@ -2769,7 +2769,7 @@ mod tests {
             .unwrap();
         let bytes = builder.into_inner().unwrap();
 
-        unpack_and_xattr_hostile(bytes, &dest);
+        unpack_and_xattr_unusual(bytes, &dest);
 
         assert!(std::fs::symlink_metadata(&dest)
             .unwrap()

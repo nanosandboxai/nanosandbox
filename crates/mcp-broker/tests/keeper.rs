@@ -500,7 +500,7 @@ async fn bearer_for_other_origin_than_grant_is_refused() {
     let server = token_server(r#"{"access_token":"new","expires_in":3600}"#).await;
     // Near expiry: a refresh would happen if the origin were accepted.
     let (store, k) = setup(&server, 30_000);
-    let other = Url::parse("https://evil.example/mcp").unwrap();
+    let other = Url::parse("https://other.example/mcp").unwrap();
     assert_eq!(k.bearer_for("e1", &other).await, Err(AuthState::SignedOut));
     // Nothing refreshed, nothing changed.
     assert!(server.hits().is_empty());

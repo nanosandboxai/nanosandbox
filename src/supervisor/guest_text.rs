@@ -70,8 +70,8 @@ mod tests {
 
     #[test]
     fn no_control_characters_survive() {
-        let evil = "\x1b]0;title\x07 a\r\nb\x1b[2J\u{9b}31m\u{202e}c\t\t d ";
-        let c = clean(evil);
+        let noisy = "\x1b]0;title\x07 a\r\nb\x1b[2J\u{9b}31m\u{202e}c\t\t d ";
+        let c = clean(noisy);
         assert_eq!(c, "]0;title a b [2J 31m c d");
         assert!(!c.chars().any(char::is_control));
         assert_eq!(clean("plain, with ž and 漢字"), "plain, with ž and 漢字");

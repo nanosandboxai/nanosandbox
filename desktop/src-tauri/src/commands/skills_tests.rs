@@ -928,7 +928,7 @@ fn url_rule() {
     for bad in [
         "http://example.com",
         "http://localhost.example.com/x",
-        "http://localhost@evil.example/x",
+        "http://localhost@other.example/x",
         "https://?x",
     ] {
         assert_eq!(catalog_url(bad).unwrap_err(), msg, "{bad}");

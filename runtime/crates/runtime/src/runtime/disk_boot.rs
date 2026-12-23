@@ -271,13 +271,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let rw = d.path().join(RW_DISK);
         let mode = |m| std::fs::set_permissions(&rw, PermissionsExt::from_mode(m)).unwrap();
-        let hostile = vec![0xff; 64 << 20];
-        std::fs::write(&rw, &hostile).unwrap();
+        let garbage = vec![0xff; 64 << 20];
+        std::fs::write(&rw, &garbage).unwrap();
         // Not even readable (root reads it all the same).
         mode(0o000);
         prepare_writable_disk("t", d.path(), 64, false, None).unwrap();
         mode(0o600);
-        assert!(std::fs::read(&rw).unwrap() == hostile, "changed");
+        assert!(std::fs::read(&rw).unwrap() == garbage, "changed");
         let names: Vec<_> = std::fs::read_dir(d.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())

@@ -156,7 +156,7 @@ async fn wrong_state_is_refused_and_listener_keeps_waiting() {
             tokio::spawn(async move {
                 let http = http_client();
                 let q = form(url.query().unwrap());
-                let bad = format!("{}?code=evil&state=nope", q["redirect_uri"]);
+                let bad = format!("{}?code=wrong&state=nope", q["redirect_uri"]);
                 let r = http.get(bad).send().await.unwrap();
                 assert_eq!(r.status().as_u16(), 400);
                 let r = http.get(url).send().await.unwrap();

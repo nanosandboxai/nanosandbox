@@ -141,7 +141,7 @@ describe("isAuthUrl", () => {
     expect(isAuthUrl("https://www.cursor.com/auth?client_id=123")).toBe(true);
     expect(isAuthUrl("https://authenticator.cursor.sh/authorize?code=abc")).toBe(true);
     expect(isAuthUrl("https://cursor.sh/device?code=xyz")).toBe(true);
-    expect(isAuthUrl("https://evil-cursor.com/login")).toBe(false);
+    expect(isAuthUrl("https://other-cursor.com/login")).toBe(false);
   });
 
   it("covers every built-in agent", () => {

@@ -704,13 +704,13 @@ mod tests {
     fn upstream_url_keeps_host_and_port() {
         let up = Url::parse("https://user:pw@mcp.example:8443/v1/mcp#f").unwrap();
         for path in [
-            "//evil.com/x",
+            "//other.com/x",
             "/..%2f..",
             "/../../x",
-            "\\\\evil.com",
-            "/\\evil.com",
-            "/@evil.com",
-            "/x@evil.com:1/y",
+            "\\\\other.com",
+            "/\\other.com",
+            "/@other.com",
+            "/x@other.com:1/y",
             "",
         ] {
             let url = upstream_url(&up, path, Some("a=1"));
@@ -728,7 +728,7 @@ mod tests {
         }
         // An absolute-form request target: only its path and query count.
         let t = "a".repeat(64);
-        let uri: hyper::Uri = format!("http://evil.com:9/r/{t}/mcp?q=1").parse().unwrap();
+        let uri: hyper::Uri = format!("http://other.com:9/r/{t}/mcp?q=1").parse().unwrap();
         let (_, rest) = split_route(uri.path()).unwrap();
         let url = upstream_url(&up, rest, uri.query());
         assert_eq!(url.as_str(), "https://mcp.example:8443/mcp?q=1");

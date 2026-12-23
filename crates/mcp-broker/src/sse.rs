@@ -363,11 +363,11 @@ mod tests {
 
     #[test]
     fn endpoint_elsewhere_ends_the_stream() {
-        assert!(run("event: endpoint\ndata: http://evil.example/m\n\n", &[]).is_err());
+        assert!(run("event: endpoint\ndata: http://other.example/m\n\n", &[]).is_err());
         assert!(run("event: endpoint\ndata: http://up.example:9001/m\n\n", &[]).is_err());
         // Events before it still go out, nothing after it does, and a
         // stopped parser stays stopped.
-        let s = "data: a\n\nevent: endpoint\ndata: http://evil.example/m\n\ndata: b\n\n";
+        let s = "data: a\n\nevent: endpoint\ndata: http://other.example/m\n\ndata: b\n\n";
         assert_eq!(run(s, &[]), Err("data: a\n\n".into()));
         let mut rw = SseRewriter::new(up(), "/r/t".into());
         assert!(rw.feed(s.as_bytes()).stop);
@@ -378,11 +378,11 @@ mod tests {
     #[test]
     fn event_type_changes_follow_the_last_event_field() {
         // Endpoint then message: an ordinary event, passed unchanged.
-        let s = "event: endpoint\nevent: message\ndata: http://evil.example/\n\n";
+        let s = "event: endpoint\nevent: message\ndata: http://other.example/\n\n";
         assert_eq!(run_all_splits(s).unwrap(), s);
         // Message then endpoint: its data already went out unchanged, so
         // the stream ends before the event completes.
-        let s = "event: message\ndata: http://evil.example/\nevent: endpoint\n\n";
+        let s = "event: message\ndata: http://other.example/\nevent: endpoint\n\n";
         let got = run(s, &[]);
         assert!(got.is_err());
     }

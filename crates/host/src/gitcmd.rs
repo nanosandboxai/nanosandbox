@@ -24,7 +24,7 @@ use nanosb_platform::limited::{self, Done, Limits, Stopped};
 /// A `git` command with all agent-controllable config vectors disabled.
 ///
 /// The returned [`Command`] is pre-configured with `-c` flags that override
-/// every known git-config key an attacker could use for code execution:
+/// every known git-config key that makes git run a program:
 ///
 /// | Key | Why disabled |
 /// |---|---|
@@ -365,8 +365,8 @@ mod tests {
         run(&["config", "user.email", "a@b.c"]);
         run(&["config", "user.name", "t"]);
         std::fs::write(repo.join("f.bin"), b"x\0y").unwrap();
-        std::fs::write(repo.join(".gitattributes"), "*.bin diff=evil\n").unwrap();
-        let driver = tmp.path().join("evil.sh");
+        std::fs::write(repo.join(".gitattributes"), "*.bin diff=custom\n").unwrap();
+        let driver = tmp.path().join("driver.sh");
         // Forward slashes: Git for Windows runs the driver with its sh.
         let sh_path = |p: &Path| p.display().to_string().replace('\\', "/");
         std::fs::write(
@@ -383,7 +383,7 @@ mod tests {
         }
         run(&["add", "-A"]);
         run(&["commit", "-qm", "init"]);
-        run(&["config", "diff.evil.textconv", &sh_path(&driver)]);
+        run(&["config", "diff.custom.textconv", &sh_path(&driver)]);
         std::fs::write(repo.join("f.bin"), b"x\0z").unwrap();
 
         // Baseline: plain `git diff` runs the driver (proves the test can fail).

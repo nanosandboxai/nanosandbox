@@ -1536,7 +1536,7 @@ Use conventional commits.
             "http://169.254.169.254/latest/raw.githubusercontent.com/x.md",
             "http://intranet/x.md",
             "http://192.168.1.1/raw.githubusercontent.com.md",
-            "http://localhost@evil.example/x.md",
+            "http://localhost@other.example/x.md",
             "file:///etc/passwd",
             "ftp://example.com/x.md",
             "not a url",

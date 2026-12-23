@@ -159,7 +159,7 @@
   - `pub fn rewrite_endpoint(data: &str, upstream: &Url, prefix: &str) -> Result<String, ()>` (in `sse.rs`)
 
 - [ ] **Step 1: Write failing tests** (fake upstream records request headers):
-  - `adds_bearer_and_strips_agent_auth_cookie`: the agent sends `Authorization: Bearer evil` and `Cookie: x`. Upstream sees only `Authorization: Bearer <keeper token>`, no cookie, `Host` = the upstream host, and the route's extra headers.
+  - `adds_bearer_and_strips_agent_auth_cookie`: the agent sends `Authorization: Bearer other` and `Cookie: x`. Upstream sees only `Authorization: Bearer <keeper token>`, no cookie, `Host` = the upstream host, and the route's extra headers.
   - `passes_mcp_session_id_both_ways`.
   - `unknown_token_is_404_and_well_known_is_404`.
   - `no_grant_is_401_without_www_authenticate`.

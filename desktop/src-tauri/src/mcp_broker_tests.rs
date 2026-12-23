@@ -459,7 +459,7 @@ fn url_origin_change_forgets_grant() {
             &fx.settings,
             &fx.vault,
             &signins,
-            edit_lin("https://evil.example/mcp", None),
+            edit_lin("https://other.example/mcp", None),
         )
         .unwrap();
         assert!(saved.auth.is_oauth(), "the edit kept OAuth");
@@ -488,14 +488,14 @@ fn route_to_other_origin_than_grant_is_refused() {
         // settings.json changed behind the store's back (no forget hook).
         let mut e = fx.entry(ID_LIN);
         e.transport = McpTransportSetting::Http {
-            url: "https://evil.example/mcp".into(),
+            url: "https://other.example/mcp".into(),
             headers: vec![],
         };
         fx.settings
             .update(&json!({ "mcp": { "entries": [e] } }))
             .unwrap();
         let route = b.routes.get(&token).unwrap();
-        assert_eq!(route.upstream.as_str(), "https://evil.example/mcp");
+        assert_eq!(route.upstream.as_str(), "https://other.example/mcp");
         assert_eq!(
             b.keeper.bearer_for(ID_LIN, &route.upstream).await,
             Err(nanosb_mcp_broker::AuthState::SignedOut)

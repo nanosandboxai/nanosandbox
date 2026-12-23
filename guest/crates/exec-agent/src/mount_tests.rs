@@ -151,7 +151,7 @@ fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
     apply_one_mount(&plan("/share", "tmpfs", None), &tree).unwrap();
     std::fs::write(root.at("share/conf"), "conf").unwrap();
     std::fs::write(root.at("etc/shadow"), "secret").unwrap();
-    symlink(root.at("etc/shadow"), root.at("share/evil")).unwrap();
+    symlink(root.at("etc/shadow"), root.at("share/link")).unwrap();
     symlink("conf", root.at("share/same")).unwrap();
 
     symlink("/etc/shadow", root.at("home/dev/conf")).unwrap();
@@ -167,8 +167,8 @@ fn a_file_mount_covers_no_link_and_takes_no_source_out_of_its_share() {
     );
     assert!(!root.at("home/dev/conf").is_symlink());
 
-    let evil = root.at("share/evil");
-    let e = apply_one_mount(&plan("/home/dev/evil", "file", Some(&evil)), &tree).unwrap_err();
+    let link = root.at("share/link");
+    let e = apply_one_mount(&plan("/home/dev/link", "file", Some(&link)), &tree).unwrap_err();
     assert!(e.contains("out of its share"), "{e}");
     let same = root.at("share/same");
     apply_one_mount(&plan("/home/dev/same", "file", Some(&same)), &tree).unwrap();

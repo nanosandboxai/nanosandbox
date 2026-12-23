@@ -169,7 +169,7 @@ async fn adds_bearer_and_strips_agent_auth_cookie() {
     let resp = s
         .agent
         .post(s.url("/mcp/tools?a=1&b=2"))
-        .header("authorization", "Bearer evil")
+        .header("authorization", "Bearer other")
         .header("cookie", "x")
         .header("x-forwarded-for", "10.0.0.1")
         .header("forwarded", "for=10.0.0.1")
@@ -496,7 +496,7 @@ async fn sse_endpoint_on_other_origin_ends_stream() {
     // clean end) and nothing after it is sent. `tx` stays alive, so the proxy
     // itself must end it.
     tx.send(
-        "event: message\ndata: pre\n\nevent: endpoint\ndata: https://evil.example/messages\n\nevent: message\ndata: after\n\n"
+        "event: message\ndata: pre\n\nevent: endpoint\ndata: https://other.example/messages\n\nevent: message\ndata: after\n\n"
             .into(),
     )
     .unwrap();
@@ -526,7 +526,7 @@ async fn sse_endpoint_on_other_origin_in_its_own_write_aborts_after_earlier_even
     let mut resp = s.agent.get(s.url("/sse")).send().await.unwrap();
     // Two separate upstream writes, sent before the agent reads anything.
     tx.send("event: message\ndata: pre\n\n".into()).unwrap();
-    tx.send("event: endpoint\ndata: https://evil.example/messages\n\n".into())
+    tx.send("event: endpoint\ndata: https://other.example/messages\n\n".into())
         .unwrap();
     let mut got = String::new();
     while !got.ends_with("data: pre\n\n") {
@@ -593,8 +593,8 @@ fn rewrite_endpoint_cases() {
     assert_eq!(ok("https://MCP.example:8443/m").unwrap(), "/r/abc/m");
     assert!(ok("https://mcp.example/m").is_err(), "other port");
     assert!(ok("http://mcp.example:8443/m").is_err(), "other scheme");
-    assert!(ok("https://evil.example:8443/m").is_err(), "other host");
-    assert!(ok("//evil.example/m").is_err(), "scheme-relative");
+    assert!(ok("https://other.example:8443/m").is_err(), "other host");
+    assert!(ok("//other.example/m").is_err(), "scheme-relative");
     assert!(ok("javascript:alert(1)").is_err());
 }
 
