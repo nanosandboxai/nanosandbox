@@ -31,9 +31,13 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - macOS virtiofs raw-FUSE traversal hardening
 #   - background workload exec agent (KRUN_EXEC_AGENT)
 #   - workload env from NANOSB_ENV_FILE (unlinked once loaded) + KRUN_SCRUB_ENV
+#   - virtiofs: appends at the host's end of file, opens see the host's changes,
+#     and checks of what the guest asks for
+#   - activity records: virtio-net and virtiofs audit fds, and the init's
+#     relay for them (KRUN_MONITOR)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="9fbc842609e00e42d4b55b6f96909f2e655e89e8"
+LIBKRUN_SHA="46a493a76f51eaaf71dfc42478ed755825841d83"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"

@@ -14,9 +14,41 @@
   on failure) and unset the `KRUN_SCRUB_ENV` names (plus `NANOSB_ENV_FILE` /
   `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
   first, keeps them
+- `be8be873`, `45d236e3`, `4fb8691a`, `318bec16` — activity records: a tap of
+  virtio-net (`krun_set_net_audit_fd`) and of virtiofs (`krun_set_fs_audit_fd`),
+  their relay started from init (`KRUN_MONITOR`), and the workload-user file made
+  root-owned before the workload runs
+- `f357a6ff`, `0eb5eda6`, `de5e41b2` — virtiofs: a guest's append goes to the
+  host's end of the file, not to the guest's offset (backports of upstream
+  `5588fae1`, `c65ef3e1`, `34885dec`)
+- `2a0ba011` — virtiofs: a file the host replaced by rename is looked up again
+  (ESTALE) instead of failing, or on Linux opening the old file, for up to 5 s
+- `d124c2d2` — virtiofs: an open sees the size a file has on the host now, so an
+  edit in the guest does not cut off what was just added there
+- `3f7d9641` — virtiofs: an open checks that the name still leads to the file (an
+  editor's backup, a replaced folder)
+- `90fd6af9`..`1d732bbf` — virtiofs: at most one ESTALE for an open, how that fits
+  the guest kernel's lookups, files without a name, sizes that another thread was
+  told, and a clock that leaves pauses out
+- `789f789b`..`46a493a7` — virtiofs: plain names only, only regular files and folders are
+  opened, checked mapping ranges, errors for malformed requests, read-only shares,
+  entries moved out of the share, a memory limit for each VM, and changes by name
+  that reach only the file of that name
+
+  Cost of the name checks of the last commit (`check_change` before a change by
+  name, the check before `readlink`), measured on macOS with a pnpm workspace of
+  2,206 links and 1.2 GB in a share: about 27 µs per `check_change` (about 18
+  host lookups each), about 43,000 of them per `pnpm install --offline`, 1.16 s
+  in all, at most about 4 % of the 26.5 s install; about 8 µs per `readlink`
+  check, 1.37 s for five `find -L` walks of the workspace (about 4 %). A later
+  improvement: when every level up to the share's root has one name the guest
+  may still go by, check its whole path with one `fstatat` (no symlink
+  followed) instead of one lookup per level; prototyped at about 3 µs per
+  `readlink` check and 21 µs per `check_change`, with the same answers.
 
 `runtime/scripts/build-libkrun.sh` fetches that branch's pinned commit by SHA
-(`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+(`46a493a7`, the virtiofs work on top of the `nanosandbox` tip `318bec16`; it
+contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
