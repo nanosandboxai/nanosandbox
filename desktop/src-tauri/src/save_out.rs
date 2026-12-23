@@ -312,7 +312,10 @@ pub fn save(
     let stage = top
         .make_dir(&staging)
         .map_err(|e| conflict(format!("Can't write in {}: {e}", parent.display())))?;
-    let cleanup = || {
+    // The staging folder's handle goes first: Windows can neither rename
+    // nor remove a folder a `Dir` holds open.
+    let cleanup = |stage: Dir| {
+        drop(stage);
         let _ = std::fs::remove_dir_all(parent.join(&staging));
     };
     let mut out = SaveResult {
@@ -336,7 +339,7 @@ pub fn save(
     let home = home.trim_end_matches('/');
     for f in files {
         if cancel.load(Ordering::Relaxed) {
-            cleanup();
+            cleanup(stage);
             return Err(conflict("Cancelled: nothing was saved.".into()));
         }
         let rel = inside(f, group);
@@ -370,14 +373,14 @@ pub fn save(
         }
         // By the sizes the files have now, not those the listing said.
         if done.checked_add(before.size).is_none_or(|n| n > budget) {
-            cleanup();
+            cleanup(stage);
             return Err(conflict(
                 "More than 2 GB: copy them from the sandbox another way.".into(),
             ));
         }
         let free = nanosb_platform::sys::disk_free_bytes(parent);
         if free.is_some_and(|free| free < before.size.saturating_add(SPARE)) {
-            cleanup();
+            cleanup(stage);
             return Err(conflict(format!(
                 "Not enough free disk in {}: nothing was saved.",
                 parent.display()
@@ -414,7 +417,7 @@ pub fn save(
                 .skipped
                 .push(skip("another name is the same one on this computer")),
             Err(e) => {
-                cleanup();
+                cleanup(stage);
                 return Err(conflict(format!("Not saved: {e}")));
             }
         }
@@ -424,6 +427,7 @@ pub fn save(
     // In place: the whole folder at once, or file by file into one that is there.
     match top.kind(&name) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            drop(stage);
             top.rename(&staging, &name)
                 .map_err(|e| conflict(format!("Not saved: {e}")))?;
             out.saved = written.len() as u32;
@@ -447,7 +451,7 @@ pub fn save(
             }
             // Only what the user agreed to is replaced.
             if out.differs.iter().any(|d| !agreed.contains(d)) {
-                cleanup();
+                cleanup(stage);
                 out.same = 0;
                 return Ok((out, record));
             }
@@ -459,17 +463,17 @@ pub fn save(
                 put(&there, &rel, &bytes).map_err(|e| conflict(format!("Not saved: {e}")))?;
                 out.saved += 1;
             }
-            cleanup();
+            cleanup(stage);
         }
         Ok(_) => {
-            cleanup();
+            cleanup(stage);
             return Err(conflict(format!(
                 "{} is there and is not a folder: choose another.",
                 parent.join(&name).display()
             )));
         }
         Err(e) => {
-            cleanup();
+            cleanup(stage);
             return Err(conflict(format!("Not saved: {e}")));
         }
     }
