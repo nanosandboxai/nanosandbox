@@ -3815,6 +3815,7 @@ mod tests {
             },
             ..Default::default()
         });
+        no_proc(&mut config);
         assert!(
             Capture::start_with_policy(d.path(), &config, &d.path().join("no-policy.yml")).is_ok()
         );
