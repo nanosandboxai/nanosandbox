@@ -118,6 +118,12 @@ scripts/ci/install-ksensor-ebpf-toolchain.sh
 (cd guest/crates/ksensor-ebpf && \
   RUSTFLAGS='--cfg bpf_target_arch="aarch64" -C debuginfo=2 -C link-arg=--btf' \
   cargo +nightly-2026-12-21 build --release --target bpfel-unknown-none -Z build-std=core)
+# Where the sensor's overhead goes, in one proc-off guest (informational;
+# writes ksensor-profile.md): the overhead workloads with nothing loaded, in
+# the init's cgroup set-up, with every program attached, and per-program
+# run counts and times. KSENSOR_PROFILE_VARIANTS="name=prog1,prog2" adds a
+# variant without those programs. Same needs as ksensor-runcount.sh.
+#   runtime/scripts/ci/monitoring/ksensor-profile.sh target/debug/nanosb [runs]
 # Resolve the sensor's relocation table against a real kernel's BTF (a copy
 # of a guest's /sys/kernel/btf/vmlinux); skipped when the variable is unset.
 (cd guest/crates/ksensor-common && KSENSOR_TEST_BTF=/path/vmlinux.btf cargo test real_kernel)
