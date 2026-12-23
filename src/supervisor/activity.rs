@@ -2242,12 +2242,39 @@ mod tests {
     use super::*;
     use nanosb_monitor::{verify, ActivityReader};
 
+    /// The proc layer off. Off Unix also the file layer: this target has
+    /// no file tap yet (design 2026-12-21 §6A), so a sandbox with it on
+    /// refuses to start (`fs_on_refuses_start_without_a_file_tap`).
     fn no_proc(config: &mut SandboxConfig) {
-        config
-            .monitor
-            .get_or_insert_with(Default::default)
-            .layers
-            .proc = Some(false);
+        let layers = &mut config.monitor.get_or_insert_with(Default::default).layers;
+        layers.proc = Some(false);
+        if cfg!(not(unix)) {
+            layers.fs = Some(false);
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn fs_on_refuses_start_without_a_file_tap() {
+        let d = tempfile::tempdir().unwrap();
+        let mut config = SandboxConfig::builder().name("t").image("i").build();
+        config.network.enabled = false;
+        no_proc(&mut config);
+        config.monitor.as_mut().unwrap().layers.fs = Some(true);
+        let err = match Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml")) {
+            Ok(_) => panic!("must refuse"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(
+                err,
+                StartError::LayerUnavailable {
+                    layer: MonitorSource::Fs,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -2623,10 +2650,19 @@ mod tests {
         }
 
         /// Whether the host closed the connection (EOF, no further bytes).
+        /// A close with our bytes still unread reads as a reset on Linux
+        /// (the reset once, then EOF) and as EOF on macOS.
         pub fn closed(s: &mut UnixStream) -> bool {
             let mut b = [0u8; 16];
-            matches!(s.read(&mut b), Ok(0))
-                || matches!(s.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset)
+            let end = |r: std::io::Result<usize>| match r {
+                Ok(0) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+                Ok(_) => false,
+            };
+            match s.read(&mut b) {
+                Ok(n) if n > 0 => end(s.read(&mut b)),
+                r => end(r),
+            }
         }
 
         pub fn beat(frame: u64, lost: u64) -> Vec<u8> {
@@ -3811,8 +3847,10 @@ mod tests {
                 "pty" => l.pty = Some(false),
                 _ => l.exec = Some(false),
             });
-            // Networking on, so `net` is a real layer and not "not applicable".
-            config.network.enabled = true;
+            // Networking on, so `net` is a real layer and not "not applicable"
+            // (where there is a network tap: off Unix a sandbox with the net
+            // layer on refuses to start, design §6A).
+            config.network.enabled = cfg!(unix);
             let c = Capture::start_with_policy(d.path(), &config, &d.path().join("no.yml"))
                 .unwrap()
                 .unwrap();
