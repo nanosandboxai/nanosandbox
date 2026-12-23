@@ -5,7 +5,8 @@ import type { Pane } from "./Pane";
 /**
  * What the frontend renders. Panes keep their creation order; `hidden`
  * panes and, while one is zoomed, every other pane are not shown. In
- * [`Layout::Tabs`] only the active tab ([`Store::active_tab`]) is placed.
+ * [`Layout::Tabs`] only the active tab (the focused pane when visible, else
+ * the first visible) is placed.
  * `rows` × `cols` is the grid for the placed panes ([`grid_dims`]).
  */
 export type WorkspaceSnapshot = { panes: Array<Pane>, focused: number | null, zoomed: number | null, hidden: Array<number>, rows: number, cols: number, layout: Layout, };
