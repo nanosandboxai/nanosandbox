@@ -22,10 +22,10 @@ use ksensor_common::{
 
 use crate::{
     kern::{
-        arg, current_op, current_task, dentry_magic, field, is_relay, off, rd, relay_tgid,
-        BPF_FS_MAGIC, PROC_SUPER_MAGIC,
+        arg, current_op, current_task, dentry_magic, field, is_relay, name_is16, off, rd,
+        relay_tgid, BPF_FS_MAGIC, CGROUP2_SUPER_MAGIC, CGROUP_SUPER_MAGIC, PROC_SUPER_MAGIC,
     },
-    maps::{PENDING, SCRATCH},
+    maps::{PENDING, RELAY_TASK, SCRATCH},
     path::{full_path, kernel_str, watched, watched_path, Built, PathField, Watch},
     record::{emit_denied_tamper, existing, is_decided, mark_decided, pending},
 };
@@ -101,6 +101,56 @@ fn protected(dentry: u64) -> bool {
     }
 }
 
+/// Whether a write to `dentry` would kill or freeze the relay through its
+/// cgroup: `cgroup.kill` or `cgroup.freeze` of a cgroup v2 that holds the
+/// relay (its own or an ancestor), or a cgroup v1 `freezer.state`. Guest
+/// root must first move the relay out of the root cgroup (which has
+/// neither file); no LSM hook sees that move, and the relay ends itself
+/// when it notices one.
+#[inline(always)]
+fn stops_the_relay(dentry: u64) -> bool {
+    if is_relay() || relay_tgid() == 0 {
+        return false;
+    }
+    match dentry_magic(dentry) {
+        CGROUP_SUPER_MAGIC => name_is16(dentry, b"freezer.state"),
+        CGROUP2_SUPER_MAGIC => {
+            if !(name_is16(dentry, b"cgroup.kill") || name_is16(dentry, b"cgroup.freeze")) {
+                return false;
+            }
+            // The cgroup directory's kernfs node, and the relay's cgroup's.
+            let dir: u64 = field(dentry, kern::DENTRY_PARENT);
+            let dir_inode: u64 = field(dir, kern::DENTRY_INODE);
+            let target: u64 = field(dir_inode, kern::INODE_PRIVATE);
+            let Some(task) = RELAY_TASK.get(0).copied() else {
+                return true;
+            };
+            let css_set: u64 = field(task, kern::TASK_CGROUPS);
+            let cgrp: u64 = field(css_set, kern::CSS_SET_DFL_CGRP);
+            let mut kn: u64 = field(cgrp, kern::CGROUP_KN);
+            let parent = if off(kern::KN_PARENT) != u32::MAX as u64 {
+                off(kern::KN_PARENT)
+            } else {
+                off(kern::KN_PARENT_NEW)
+            };
+            let mut i = 0;
+            while i < 16 {
+                if kn == 0 {
+                    return false;
+                }
+                if kn == target {
+                    return true;
+                }
+                kn = rd(kn.wrapping_add(parent));
+                i += 1;
+            }
+            // Deeper than 16 levels: refuse rather than guess.
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Whether a `/proc` dentry belongs to the relay: its proc inode's task
 /// (any thread, `/proc/<tid>/...` included) is in the relay's thread group.
 /// Entries not tied to a task (`/proc/sys`, `/proc/irq`, ...) have no pid.
@@ -146,7 +196,10 @@ fn deny_write(dentry: u64) -> i32 {
         // Decided: the tamper record is the call's record.
         mark_decided(o);
     }
-    let target = if dentry_magic(dentry) == PROC_SUPER_MAGIC {
+    let target = if matches!(
+        dentry_magic(dentry),
+        PROC_SUPER_MAGIC | CGROUP_SUPER_MAGIC | CGROUP2_SUPER_MAGIC
+    ) {
         relay_tgid()
     } else {
         0
@@ -250,6 +303,9 @@ pub fn file_open(ctx: LsmContext) -> i32 {
         return 0;
     }
     let (d, m) = path_parts(file + off(kern::FILE_PATH));
+    if stops_the_relay(d) {
+        return deny_write(d);
+    }
     let flags_: u32 = field(file, kern::FILE_FLAGS);
     one_path(d, m, flags_, false)
 }

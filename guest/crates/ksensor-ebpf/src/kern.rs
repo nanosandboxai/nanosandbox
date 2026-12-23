@@ -207,6 +207,27 @@ pub fn dentry_magic(dentry: u64) -> u64 {
 pub const BPF_FS_MAGIC: u64 = 0xcafe_4a11;
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
 pub const PROC_SUPER_MAGIC: u64 = 0x9fa0;
+pub const CGROUP_SUPER_MAGIC: u64 = 0x27e0eb;
+pub const CGROUP2_SUPER_MAGIC: u64 = 0x6367_7270;
+
+/// Whether `dentry`'s name is exactly `want` (at most 16 bytes).
+#[inline(always)]
+pub fn name_is16(dentry: u64, want: &[u8]) -> bool {
+    let len: u32 = field(dentry, kern::DENTRY_NAME_LEN);
+    if len as usize != want.len() || want.len() > 16 {
+        return false;
+    }
+    let name: u64 = field(dentry, kern::DENTRY_NAME);
+    let got: [u8; 16] = rd(name);
+    let mut i = 0;
+    while i < 16 {
+        if i < want.len() && got[i] != want[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
 
 /// Whether `dentry`'s name is exactly `want` (at most 8 bytes).
 #[inline(always)]

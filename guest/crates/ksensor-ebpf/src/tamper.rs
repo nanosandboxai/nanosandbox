@@ -19,7 +19,7 @@ use ksensor_common::{
 use crate::{
     kern::{arg, arg_at, current_op, field, is_bpffs_target, is_relay, rd, relay_tgid, task_tgid},
     maps::SENSOR_IDS,
-    maps::{OVERFLOW, RELAY_CRED, TAGGED, TAGGED_SB, TAG_REQ, WATCHED_SB},
+    maps::{OVERFLOW, RELAY_CRED, RELAY_TASK, TAGGED, TAGGED_SB, TAG_REQ, WATCHED_SB},
     record::{emit_denied_tamper, pending},
 };
 
@@ -48,8 +48,10 @@ fn deny(r: &mut Tamper) -> i32 {
 pub fn bpf(ctx: LsmContext) -> i32 {
     if is_relay() {
         // Note the relay's credentials for `task_prlimit`.
-        let cred: u64 = field(crate::kern::current_task(), kern::TASK_CRED);
+        let task = crate::kern::current_task();
+        let cred: u64 = field(task, kern::TASK_CRED);
         let _ = RELAY_CRED.set(0, &cred, 0);
+        let _ = RELAY_TASK.set(0, &task, 0);
         return 0;
     }
     let cmd = arg(&ctx, kern::A_BPF_CMD) as u32;
@@ -103,8 +105,9 @@ pub fn perf_event_open(ctx: LsmContext) -> i32 {
 /// `PTRACE_MODE_ATTACH` and `PTRACE_MODE_NOAUDIT` (`linux/ptrace.h`).
 const PTRACE_MODE_NOAUDIT: u64 = 0x04;
 
-/// `lsm/ptrace_access_check`: nobody but the relay may ptrace it, read or
-/// write its memory, or reach its fds through `/proc` or `pidfd_getfd`.
+/// `lsm/ptrace_access_check`: nobody but the relay may ptrace it or init
+/// (PID 1, which drains the relay at the workload's end), read or write
+/// their memory, or reach their fds through `/proc` or `pidfd_getfd`.
 #[lsm(hook = "ptrace_access_check")]
 pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
     if is_relay() {
@@ -114,7 +117,7 @@ pub fn ptrace_access_check(ctx: LsmContext) -> i32 {
     let mode = arg(&ctx, kern::A_PTRACE_MODE);
     let target = task_tgid(child);
     let r = relay_tgid();
-    let denied = r != 0 && target == r;
+    let denied = r != 0 && (target == r || target == 1);
     match tamper_call(&[op::PTRACE, op::PROCESS_VM_WRITEV]) {
         Some(t) => {
             if t.target_pid == 0 {

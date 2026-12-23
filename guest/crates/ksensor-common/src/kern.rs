@@ -246,6 +246,15 @@ specs! {
     A_PIVOT_NEW = A("sb_pivotroot", "new_path");
     A_STATFS_DENTRY = A("sb_statfs", "dentry");
     A_INODE_FREE = A("inode_free_security", "inode");
+    // The relay's cgroup v2 membership, for refusing `cgroup.kill` and
+    // `cgroup.freeze` on a cgroup that holds it. `kernfs_node.parent` is
+    // `__parent` from 6.15 on: one of the two resolves.
+    TASK_CGROUPS = F("task_struct", "cgroups");
+    CSS_SET_DFL_CGRP = F("css_set", "dfl_cgrp");
+    CGROUP_KN = F("cgroup", "kn");
+    INODE_PRIVATE = F("inode", "i_private");
+    KN_PARENT = O("kernfs_node", "parent");
+    KN_PARENT_NEW = O("kernfs_node", "__parent");
 }
 
 /// Highest argument position the programs can read (`ctx.arg(0..=MAX_ARG)`).
@@ -318,6 +327,12 @@ pub const READ_SIZES: &[(usize, u32)] = &[
     (MOUNT_NS, 8),
     (MNT_NS_SEQ, 8),
     (MNT_NS_IS_ANON, 1),
+    (TASK_CGROUPS, 8),
+    (CSS_SET_DFL_CGRP, 8),
+    (CGROUP_KN, 8),
+    (INODE_PRIVATE, 8),
+    (KN_PARENT, 8),
+    (KN_PARENT_NEW, 8),
 ];
 
 /// Entries of [`READ_SIZES`] whose size in `sizes` (from
