@@ -517,20 +517,17 @@ impl Capture {
     pub fn vm_ended_on_its_own(&self, exit_code: i32) -> Option<StartError> {
         #[cfg(unix)]
         if let Some(p) = &self.proc {
-            let (tx, rx) = std::sync::mpsc::channel();
-            p.send(VmEvent::Ended(exit_code, tx));
             // The collector answers once the frames already received are
             // read (the final heartbeat may still be in the socket); it
             // bounds that read itself (`END_READ`) and records the cause.
-            let failed = match rx.recv_timeout(END_READ + Duration::from_secs(5)) {
-                Ok(f) => f,
-                Err(_) => {
-                    return Some(unavailable(
-                        MonitorSource::Proc,
-                        "the activity collector did not answer at the VM's end".to_string(),
-                    ))
-                }
-            };
+            // No answer in time is recorded here.
+            let failed = p.ask_end(
+                &self.handle,
+                |tx| VmEvent::Ended(exit_code, tx),
+                exit_code,
+                END_READ + END_ANSWER_MARGIN,
+                NO_ANSWER_AT_END,
+            );
             if !failed {
                 return None;
             }
@@ -564,23 +561,25 @@ impl Capture {
     /// announced the drain, `sensor.dead` is recorded ("the guest init
     /// stopped the VM during a graceful stop" for 122, "the VM ended during
     /// a graceful stop without the final drain" otherwise) and the failure
-    /// returned.
+    /// returned. A collector that does not answer in time is a failure too,
+    /// recorded as `sensor.gap` with that cause.
     pub fn graceful_end(&self, code: i32) -> Option<StartError> {
         #[cfg(unix)]
         if let Some(p) = &self.proc {
-            let (tx, rx) = std::sync::mpsc::channel();
-            p.send(VmEvent::GracefulEnded(code, tx));
-            let failed = rx
-                .recv_timeout(END_READ + Duration::from_secs(5))
-                .unwrap_or(true);
+            let failed = p.ask_end(
+                &self.handle,
+                |tx| VmEvent::GracefulEnded(code, tx),
+                code,
+                END_READ + END_ANSWER_MARGIN,
+                NO_ANSWER_AFTER_GRACEFUL_STOP,
+            );
             if !failed {
                 return None;
             }
             return Some(unavailable(
                 MonitorSource::Proc,
-                p.failure().unwrap_or_else(|| {
-                    "the activity collector did not answer after a graceful stop".to_string()
-                }),
+                p.failure()
+                    .unwrap_or_else(|| NO_ANSWER_AFTER_GRACEFUL_STOP.to_string()),
             ));
         }
         let _ = code;
@@ -1134,6 +1133,20 @@ struct RelayTimings {
 #[cfg(unix)]
 const END_READ: Duration = Duration::from_secs(2);
 
+/// How long past [`END_READ`] the supervisor waits for the collector's
+/// answer about a VM's end.
+#[cfg(unix)]
+const END_ANSWER_MARGIN: Duration = Duration::from_secs(5);
+
+/// The collector did not say in time whether the run was monitored to its
+/// end: recorded as `sensor.gap`, and the run fails closed.
+#[cfg(unix)]
+const NO_ANSWER_AT_END: &str = "the activity collector did not answer within 7 s of the VM's \
+     end: the run's end is not proven monitored";
+#[cfg(unix)]
+const NO_ANSWER_AFTER_GRACEFUL_STOP: &str = "the activity collector did not answer within 7 s \
+     of a graceful stop's end: the run's end is not proven monitored";
+
 /// How often the proc collector checks its deadlines: a failure is seen at
 /// most this much after its deadline (plus the supervisor's 25 ms loop).
 #[cfg(unix)]
@@ -1210,6 +1223,38 @@ impl ProcCollector {
 
     fn vm_rebooting(&self) {
         self.send(VmEvent::Rebooting);
+    }
+
+    /// Ask the collector whether the VM's end (exit code `code`) was a
+    /// monitoring failure, waiting at most `wait` for its answer. Without
+    /// an answer the collector cannot have recorded a cause (it is busy or
+    /// gone), so it is recorded from here: `sensor.gap` with `no_answer`,
+    /// unless a cause is already known. That is a failure as well.
+    fn ask_end(
+        &self,
+        handle: &RecorderHandle,
+        ask: impl FnOnce(std::sync::mpsc::Sender<bool>) -> VmEvent,
+        code: i32,
+        wait: Duration,
+        no_answer: &str,
+    ) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.send(ask(tx));
+        if let Ok(failed) = rx.recv_timeout(wait) {
+            return failed;
+        }
+        if let Ok(mut slot) = self.failure.lock() {
+            if slot.is_none() {
+                handle.record(
+                    RawEvent::new(Source::Sensor, kind::SENSOR_GAP)
+                        .field("source", "proc")
+                        .field("reason", no_answer)
+                        .field("exit_code", code as i64),
+                );
+                *slot = Some(no_answer.to_string());
+            }
+        }
+        true
     }
 
     /// Why the sensor is not running, once it is known: the sandbox must stop.
@@ -3111,6 +3156,66 @@ mod tests {
         assert!(!graceful(&r.collector, 143));
         drop(s);
         r.finish();
+    }
+
+    /// A collector that does not answer after a VM's end (here: its thread
+    /// has ended) fails closed and leaves the cause in the activity log.
+    #[cfg(unix)]
+    #[test]
+    fn an_unanswered_end_is_recorded_as_a_gap() {
+        use relay::*;
+        for (graceful, code, reason) in [
+            (true, 143, NO_ANSWER_AFTER_GRACEFUL_STOP),
+            (false, 0, NO_ANSWER_AT_END),
+        ] {
+            let r = rig(QUICK);
+            r.collector.vm_started(Some(me()));
+            let mut s = r.connect();
+            drain_hello(&mut s);
+            // The collector's thread ends: nobody answers any more.
+            r.collector.stop.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while !r.collector.thread.is_finished() {
+                assert!(start.elapsed() < Duration::from_secs(5), "collector ended");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(r.collector.failure(), None);
+            let failed = r.collector.ask_end(
+                &r.handle,
+                |tx| {
+                    if graceful {
+                        VmEvent::GracefulEnded(code, tx)
+                    } else {
+                        VmEvent::Ended(code, tx)
+                    }
+                },
+                code,
+                Duration::from_millis(200),
+                reason,
+            );
+            assert!(failed, "no answer fails closed");
+            assert_eq!(r.collector.failure().as_deref(), Some(reason));
+            // A second unanswered question records nothing more.
+            assert!(r.collector.ask_end(
+                &r.handle,
+                |tx| VmEvent::GracefulEnded(code, tx),
+                code,
+                Duration::from_millis(50),
+                "another cause",
+            ));
+            drop(s);
+            let evs = r.finish();
+            let gaps: Vec<_> = evs
+                .iter()
+                .filter(|e| e.kind == "sensor.gap" && e.fields["reason"] == reason)
+                .collect();
+            assert_eq!(gaps.len(), 1, "{evs:?}");
+            assert_eq!(gaps[0].fields["source"], "proc");
+            assert_eq!(gaps[0].fields["exit_code"], code as i64);
+            assert!(!evs
+                .iter()
+                .any(|e| e.fields.get("reason").is_some_and(|r| r == "another cause")));
+        }
     }
 
     /// The guest may not send the host's frames.
