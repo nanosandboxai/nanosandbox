@@ -225,13 +225,35 @@ enum HostStop {
     Forced,
 }
 
+/// Init's worst case for a graceful stop (fork init `init.c`): the
+/// workload's SIGTERM grace (`MONITOR_STOP_GRACE_MS`, 3 s), the kill and
+/// reap of every other process (`MONITOR_REAP_MS`, 3 s), the drain
+/// (`MONITOR_DRAIN_MS`, 5 s) and the nonce (1 s).
+const GUEST_STOP_WORST: Duration = Duration::from_secs(3 + 3 + 5 + 1);
+
 /// How long a graceful stop waits for the guest init to end the workload
-/// and drain the relay: init's grace for the workload (3 s), its kill and
-/// reap (3 s) and the drain (5 s), plus margin.
-const GUEST_STOP_WAIT: Duration = Duration::from_secs(12);
+/// and drain the relay: init's worst case plus 4 s of margin.
+const GUEST_STOP_WAIT: Duration = Duration::from_secs(GUEST_STOP_WORST.as_secs() + 4);
 
 /// How long a forced stop waits for the relay's final heartbeat.
 const FORCED_DRAIN_WAIT: Duration = Duration::from_secs(2);
+
+/// The VM's exit code once its threads ended (the boot thread records it
+/// shortly after), 255 if it is still unknown after 2 s.
+fn exit_code_soon(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> i32 {
+    for _ in 0..20 {
+        if let Some(code) = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code())
+        {
+            return code;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    255
+}
 
 /// A graceful stop through the guest: ask the relay to have init end the
 /// workload, then wait for the VM to end on its own. `false`: not possible
@@ -694,9 +716,23 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
-            // Then let the guest init end the workload and drain the relay.
+            // Then let the guest init end the workload and drain the relay;
+            // a restart whose end was not monitored ends the run instead.
             if let Some(c) = &capture {
-                if !end_in_guest(c, &vm_threads, &force_stop) {
+                if end_in_guest(c, &vm_threads, &force_stop) {
+                    if let Some(e) = c.graceful_end(exit_code_soon(&sandbox)) {
+                        error!(
+                            "Sandbox '{}' ended unmonitored during a restart: {e}",
+                            args.sandbox_name
+                        );
+                        monitoring_stopped = true;
+                        force_stop.store(true, Ordering::SeqCst);
+                        if let Some(tx) = restart_reply.lock().unwrap().take() {
+                            let _ = tx.send(Err(format!("monitoring failure: {e}")));
+                        }
+                        break;
+                    }
+                } else {
                     c.drain_before_kill(FORCED_DRAIN_WAIT);
                 }
             }
@@ -861,7 +897,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if let Some(c) = &capture {
         match host_stop {
             HostStop::Graceful => {
-                if !end_in_guest(c, &vm_threads, &force_stop) {
+                if end_in_guest(c, &vm_threads, &force_stop) {
+                    // Monitored to the end only with the final heartbeat.
+                    if let Some(e) = c.graceful_end(exit_code_soon(&sandbox)) {
+                        error!(
+                            "Sandbox '{}' ended unmonitored during a graceful stop: {e}",
+                            args.sandbox_name
+                        );
+                        monitoring_stopped = true;
+                    }
+                } else {
                     c.drain_before_kill(FORCED_DRAIN_WAIT);
                 }
             }
@@ -2206,6 +2251,9 @@ mod tests {
     #[test]
     fn graceful_stop_wait_covers_drain_and_stop() {
         assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
+        // The guest's own graceful end, then a forced drain, fit the stop.
+        assert!(GUEST_STOP_WAIT > GUEST_STOP_WORST);
+        assert!(STOP_BASE_WAIT >= GUEST_STOP_WAIT + FORCED_DRAIN_WAIT);
         assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
     }
 

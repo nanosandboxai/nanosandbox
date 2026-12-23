@@ -559,6 +559,34 @@ impl Capture {
         false
     }
 
+    /// A graceful stop ended the VM (exit code `code`): monitored to the end
+    /// only with the relay's final heartbeat. Without it, from a relay that
+    /// announced the drain, `sensor.dead` is recorded ("the guest init
+    /// stopped the VM during a graceful stop" for 122, "the VM ended during
+    /// a graceful stop without the final drain" otherwise) and the failure
+    /// returned.
+    pub fn graceful_end(&self, code: i32) -> Option<StartError> {
+        #[cfg(unix)]
+        if let Some(p) = &self.proc {
+            let (tx, rx) = std::sync::mpsc::channel();
+            p.send(VmEvent::GracefulEnded(code, tx));
+            let failed = rx
+                .recv_timeout(END_READ + Duration::from_secs(5))
+                .unwrap_or(true);
+            if !failed {
+                return None;
+            }
+            return Some(unavailable(
+                MonitorSource::Proc,
+                p.failure().unwrap_or_else(|| {
+                    "the activity collector did not answer after a graceful stop".to_string()
+                }),
+            ));
+        }
+        let _ = code;
+        None
+    }
+
     /// A forced stop (timeout, disk quota, a second or forced stop): ask the
     /// relay to drain now and wait at most `wait` for its final heartbeat.
     /// Without it the loss is recorded (`sensor.gap`, "stopped by the host
@@ -1078,6 +1106,9 @@ enum VmEvent {
     /// A forced stop: ask the relay to drain now (a `Drain` frame); the
     /// answer says whether its final heartbeat arrived within the wait.
     DrainNow(Duration, std::sync::mpsc::Sender<bool>),
+    /// A graceful stop ended the VM with this exit code; the answer says
+    /// whether that was a monitoring failure (no final heartbeat).
+    GracefulEnded(i32, std::sync::mpsc::Sender<bool>),
 }
 
 /// The proc collector's timers (design §4.3, `docs/protocol/activity-relay.md`).
@@ -1349,6 +1380,32 @@ impl RelayState {
         self.health.forget("proc");
         out.push(
             RawEvent::new(Source::Sensor, kind)
+                .field("source", "proc")
+                .field("reason", reason)
+                .field("exit_code", code as i64),
+        );
+        self.failure = Some(reason.to_string());
+        true
+    }
+
+    /// A graceful stop ended the VM: a failure unless the final heartbeat
+    /// came (only for a relay that announced the drain).
+    fn graceful_ended(&mut self, code: i32, out: &mut Vec<RawEvent>) -> bool {
+        if self.drained || !(self.hello && self.drain) {
+            return false;
+        }
+        if self.failure.is_some() {
+            return true;
+        }
+        let reason = if code == runtime::MONITOR_STOP_EXIT {
+            "the guest init stopped the VM during a graceful stop"
+        } else {
+            "the VM ended during a graceful stop without the final drain"
+        };
+        self.end_stream(out);
+        self.health.forget("proc");
+        out.push(
+            RawEvent::new(Source::Sensor, kind::SENSOR_DEAD)
                 .field("source", "proc")
                 .field("reason", reason)
                 .field("exit_code", code as i64),
@@ -1881,6 +1938,26 @@ fn run_proc(io: ProcIo, timings: RelayTimings) {
                     } else {
                         pending_drain = Some((Instant::now() + wait, answer));
                     }
+                }
+                VmEvent::GracefulEnded(code, answer) => {
+                    if let Some(s) = stream.as_mut() {
+                        let start = Instant::now();
+                        while !state.drained
+                            && start.elapsed() < END_READ
+                            && read_stream(s, &mut decoder, &mut state, &mut buf, &mut out)
+                                == ReadOutcome::Data
+                        {}
+                    }
+                    let failed = state.graceful_ended(code, &mut out);
+                    for e in out.drain(..) {
+                        handle.record(e);
+                    }
+                    if let (Some(f), Ok(mut slot)) = (state.failure(), failure.lock()) {
+                        if slot.is_none() {
+                            *slot = Some(f.to_owned());
+                        }
+                    }
+                    let _ = answer.send(failed);
                 }
                 VmEvent::Ended(code, answer) => {
                     // Read what the relay already sent (its final heartbeat)
@@ -2986,6 +3063,54 @@ mod tests {
         let evs = r.finish();
         assert!(evs.iter().any(|e| e.kind == "sensor.gap"
             && e.fields["reason"] == "stopped by the host before the final drain"));
+    }
+
+    /// A graceful stop's end is monitored only with the final heartbeat:
+    /// without it (a reboot on SIGTERM, init's own 122) it is sensor.dead.
+    #[cfg(unix)]
+    #[test]
+    fn a_graceful_stop_needs_the_final_heartbeat() {
+        use relay::*;
+        use std::io::Write;
+        let graceful = |c: &ProcCollector, code: i32| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            c.send(VmEvent::GracefulEnded(code, tx));
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        for (code, says) in [
+            (0, "without the final drain"),
+            (
+                runtime::MONITOR_STOP_EXIT,
+                "guest init stopped the VM during a graceful stop",
+            ),
+        ] {
+            let r = rig(QUICK);
+            r.collector.vm_started(Some(me()));
+            let mut s = r.connect();
+            drain_hello(&mut s);
+            s.write_all(&beat(1, 0)).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            r.collector.vm_stopping();
+            drop(s);
+            assert!(graceful(&r.collector, code));
+            let f = r.collector.failure().expect("a failure");
+            assert!(f.contains(says), "{f}");
+            let evs = r.finish();
+            assert!(evs
+                .iter()
+                .any(|e| e.kind == "sensor.dead" && e.fields["exit_code"] == code as i64));
+        }
+        // With the final heartbeat: fine.
+        let r = rig(QUICK);
+        r.collector.vm_started(Some(me()));
+        let mut s = r.connect();
+        drain_hello(&mut s);
+        s.write_all(&beat(1, 0)).unwrap();
+        s.write_all(&final_beat(2)).unwrap();
+        r.collector.vm_stopping();
+        assert!(!graceful(&r.collector, 143));
+        drop(s);
+        r.finish();
     }
 
     /// The guest may not send the host's frames.
