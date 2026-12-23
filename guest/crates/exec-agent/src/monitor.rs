@@ -114,7 +114,8 @@ unsafe impl Pod for Koff {}
 /// compiled in when the build sets `NANOSB_RELAY_TEST` to `error` (an Error
 /// frame), `exit`, `hang` (no more frames), `noheartbeat` (records keep
 /// flowing, heartbeats stop), `vanish` (ends like an uncatchable SIGKILL,
-/// without `end_ctl`), `freeze` (stops itself, ticks included), each [`TEST_AFTER`] after the ready byte, or before
+/// without `end_ctl`), `freeze` (stops itself, ticks included), `nodrain`
+/// (never answers init's drain request; at any time), each [`TEST_AFTER`] after the ready byte, or before
 /// it: `nohello` (dials the host 120 s late) and `early` (exits without the
 /// ready byte). `None` in every normal build.
 const TEST_FAILURE: Option<&str> = option_env!("NANOSB_RELAY_TEST");
@@ -1267,6 +1268,8 @@ fn forward(
         // Init's control socket: the workload ended (or init closed it).
         if let Some(c) = ctl.filter(|_| ctl_at.is_some_and(|i| fds[i].revents != 0)) {
             match ctl_request(c) {
+                // Test hook: never answer init's drain (init stops the VM).
+                Ctl::End(_) if TEST_FAILURE == Some("nodrain") => {}
                 Ctl::End(nonce) => {
                     drain_on_end(
                         out,

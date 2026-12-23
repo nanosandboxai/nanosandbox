@@ -17,15 +17,16 @@
 #             the graceful stop ends the VM past init's drain, so no final
 #             heartbeat: sensor.dead "the VM ended during a graceful stop
 #             without the final drain", state error, exit 1
-#   init122   a relay whose main loop hangs (test hook `hang`) and a graceful
-#             stop before the host's heartbeat gap: init's drain gets no
-#             answer and init stops the VM (122): sensor.dead "the guest init
-#             stopped the VM during a graceful stop", state error
+#   init122   a relay that never answers init's drain (test hook `nodrain`)
+#             and a graceful stop: init stops the VM (122) after its 5 s
+#             wait: sensor.dead "the guest init stopped the VM during a
+#             graceful stop", state error
 #   nodrain   a relay that stops answering (test hook `hang`) and a timeout
 #             before the heartbeat gap: no final heartbeat within 2 s, so an
 #             explicit sensor.gap "stopped by the host before the final drain"
 #
-# Needs RELAY_TEST_AGENTS (a directory with exec-agent.hang) for `nodrain`.
+# Needs RELAY_TEST_AGENTS (a directory with exec-agent.hang and
+# exec-agent.nodrain) for `init122` and `nodrain`.
 # Usage: host-stop-e2e.sh <nanosb binary>
 set -euo pipefail
 BIN="${1:?usage: host-stop-e2e.sh <nanosb binary>}"
@@ -95,23 +96,10 @@ sleep 2
 "$BIN" stop "$(name rebootterm)" >/dev/null 2>&1 || true
 collect rebootterm
 
-mkdir -p "$WORK/bin-hang"; cp "$AGENTS/exec-agent.hang" "$WORK/bin-hang/exec-agent"
-NANOSB_GUEST_BIN_DIR="$WORK/bin-hang" start init122 "$LOOP"
-# The hook hangs the relay's main loop 10 s after its first heartbeat (ticks
-# go on); stop 1 s later, well before the host's 6 s gap.
-t0=""
-for _ in $(seq 1 60); do
-  t0=$("$BIN" activity show "$(name init122)" --json 2>/dev/null | python3 -c '
-import json, sys, datetime
-for l in sys.stdin:
-    e = json.loads(l)
-    if e["kind"] == "sensor.start" and e.get("source") == "proc":
-        print(datetime.datetime.fromisoformat(e["ts"].replace("Z", "+00:00")).timestamp()); break')
-  [ -n "$t0" ] && break
-  sleep 0.5
-done
-# Stop 10.5 s after the relay's first heartbeat: its main loop has just hung.
-python3 -c "import time; time.sleep(max(0.0, $t0 + 10.5 - time.time()))"
+mkdir -p "$WORK/bin-hang" "$WORK/bin-nodrain"; cp "$AGENTS/exec-agent.hang" "$WORK/bin-hang/exec-agent"
+cp "$AGENTS/exec-agent.nodrain" "$WORK/bin-nodrain/exec-agent"
+NANOSB_GUEST_BIN_DIR="$WORK/bin-nodrain" start init122 "$LOOP"
+sleep 2
 "$BIN" stop "$(name init122)" >/dev/null 2>&1 || true
 collect init122
 
