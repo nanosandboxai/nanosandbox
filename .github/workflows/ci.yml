@@ -367,3 +367,37 @@ jobs:
       - name: Assert registry is in sync with its sources
         run: python3 scripts/models/sync.py --check --offline
 
+  agents:
+    name: Agent profiles + icons gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML + pytest + jsonschema
+        run: pip install pyyaml pytest jsonschema
+
+      - name: Validate agents.yaml against its JSON schema
+        run: |
+          python3 - <<'PY'
+          import json, yaml, jsonschema
+          schema = json.load(open("registries/agents/agents.schema.json"))
+          data = yaml.safe_load(open("registries/agents/agents.yaml"))
+          # YAML parses `retrieved: 2026-12-23` as a date; the schema wants a string.
+          for a in data["agents"]:
+              a["icon_source"]["retrieved"] = str(a["icon_source"]["retrieved"])
+          jsonschema.validate(data, schema)
+          print("agents.yaml matches agents.schema.json")
+          PY
+
+      - name: Check icons (safe SVGs, rasters, ids in sync)
+        run: python3 scripts/agents/check_icons.py
+
+      - name: Unit tests (agents tooling)
+        run: python -m pytest scripts/agents -q
+

@@ -80,12 +80,17 @@ pub struct UiSettings {
     /// Built-in theme name (e.g. "nanosandbox", "dracula", "catppuccin").
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Show each code agent's glyph (in its brand colour) next to its name in
+    /// the TUI sidebar, tab strip and `/add` list. Toggled with `/icons`.
+    #[serde(default = "default_true")]
+    pub agent_icons: bool,
 }
 
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            agent_icons: true,
         }
     }
 }
@@ -262,6 +267,31 @@ pub fn macos_app_name(editor_pref: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_icons_defaults_on() {
+        assert!(UserSettings::default().ui.agent_icons);
+    }
+
+    #[test]
+    fn old_config_without_key_loads_icons_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"dracula\"\n").unwrap();
+        let s = UserSettings::load_from(&path);
+        assert_eq!(s.ui.theme, "dracula");
+        assert!(s.ui.agent_icons);
+    }
+
+    #[test]
+    fn agent_icons_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut s = UserSettings::default();
+        s.ui.agent_icons = false;
+        s.save_to(&path).unwrap();
+        assert!(!UserSettings::load_from(&path).ui.agent_icons);
+    }
+
     use super::*;
 
     #[test]

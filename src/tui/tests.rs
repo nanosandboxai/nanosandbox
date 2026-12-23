@@ -2065,7 +2065,7 @@ fn frame_panel_card_has_no_title_duplicate() {
 
     let text = render_screen(&mut app, 80, 40);
     assert_eq!(
-        text.matches("claude").count(),
+        text.matches("Claude Code").count(),
         1,
         "the agent name must appear once (in the tab strip), not on the panel card border, got: {text:?}"
     );
@@ -2739,4 +2739,299 @@ async fn unbound_ctrl_letter_is_not_text_but_altgr_is() {
     handle_event(&mut app, key('@', altgr), &tx).await;
     handle_event(&mut app, key('x', KeyModifiers::NONE), &tx).await;
     assert_eq!(app.global_input.text(), "@x");
+}
+
+// ── Agent icons (profiles from registries/agents/agents.yaml) ───────────────
+
+/// App with one Loading panel per agent name, sidebar shown, icons on.
+fn app_with_agents(names: &[&str]) -> App {
+    let mut app = App::new();
+    for name in names {
+        let mut panel = AgentPanel::new(name);
+        panel.mode = PanelMode::Loading;
+        app.panels.push(panel);
+    }
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    app.show_sandbox_sidebar = true;
+    app.settings.ui.agent_icons = true;
+    app
+}
+
+/// First cell whose symbol is `glyph`, as (x, y).
+fn find_glyph(buf: &Buffer, glyph: &str, min_x: u16) -> Option<(u16, u16)> {
+    for y in 0..buf.area.height {
+        for x in min_x..buf.area.width {
+            if buf.cell((x, y)).unwrap().symbol() == glyph {
+                return Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+/// Text of screen row `y`.
+fn row_text(buf: &Buffer, y: u16) -> String {
+    (0..buf.area.width)
+        .map(|x| buf.cell((x, y)).unwrap().symbol())
+        .collect()
+}
+
+#[test]
+fn sidebar_shows_agent_glyph() {
+    let mut app = app_with_agents(&["claude"]);
+    let text = render_screen(&mut app, 120, 40);
+    // Sidebar row: "[0] ◌ ✻ Claude Code"
+    let sidebar_has = text
+        .lines()
+        .any(|l| l.contains("[0]") && l.contains("✻ Claude Code"));
+    assert!(sidebar_has, "sidebar should show '✻ Claude Code': {text}");
+}
+
+#[test]
+fn sidebar_glyph_uses_brand_color() {
+    let mut app = app_with_agents(&["claude"]);
+    let backend = render_backend(&mut app, 120, 40);
+    let buf = backend.buffer();
+    let (x, y) = find_glyph(buf, "✻", 84).expect("glyph rendered");
+    assert_eq!(
+        buf.cell((x, y)).unwrap().fg,
+        ratatui::style::Color::Rgb(0xD9, 0x77, 0x57)
+    );
+}
+
+#[test]
+fn codex_glyph_uses_theme_text() {
+    let mut app = app_with_agents(&["codex"]);
+    let backend = render_backend(&mut app, 120, 40);
+    let buf = backend.buffer();
+    let (x, y) = find_glyph(buf, "❂", 84).expect("glyph rendered");
+    assert_eq!(buf.cell((x, y)).unwrap().fg, app.theme.text);
+}
+
+#[test]
+fn tab_strip_shows_glyph_and_display_name() {
+    let mut app = app_with_agents(&["claude", "gemini"]);
+    let backend = render_backend(&mut app, 120, 40);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(tabs.contains("✻ Claude Code"), "tab row: {tabs:?}");
+    assert!(tabs.contains("❈ Gemini CLI"), "tab row: {tabs:?}");
+    // The active tab keeps the brand colour on its glyph.
+    let x = (0..120u16)
+        .find(|&x| backend.buffer().cell((x, 1)).unwrap().symbol() == "✻")
+        .unwrap();
+    assert_eq!(
+        backend.buffer().cell((x, 1)).unwrap().fg,
+        ratatui::style::Color::Rgb(0xD9, 0x77, 0x57)
+    );
+}
+
+#[test]
+fn agent_glyphs_do_not_clash_with_ui_symbols() {
+    // The nanosandbox logo (✦) and panel status markers must stay distinct
+    // from every agent glyph.
+    for p in sandbox::agent_profiles::all() {
+        for ui in ["\u{2726}", "●", "○", "◌", "◻", "▶", "✓", "✗"] {
+            assert_ne!(p.glyph, ui, "{} glyph clashes with UI symbol", p.id);
+        }
+    }
+}
+
+#[test]
+fn icons_off_hides_glyphs() {
+    let mut app = app_with_agents(&["claude"]);
+    app.settings.ui.agent_icons = false;
+    let text = render_screen(&mut app, 120, 40);
+    assert!(text.contains("Claude Code"), "name still shown: {text}");
+    assert!(!text.contains('✻'), "no glyph when icons are off: {text}");
+}
+
+#[test]
+fn custom_display_name_wins() {
+    let mut app = app_with_agents(&["claude"]);
+    app.panels[0].display_name = Some("reviewer".to_string());
+    let text = render_screen(&mut app, 120, 40);
+    assert!(
+        text.contains("✻ reviewer"),
+        "custom name with glyph: {text}"
+    );
+    assert!(!text.contains("Claude Code"), "{text}");
+}
+
+#[test]
+fn image_panel_without_profile() {
+    let mut app = app_with_agents(&["foo/bar"]);
+    let backend = render_backend(&mut app, 120, 40);
+    let text = screen_text(backend.buffer());
+    assert!(text.contains("foo/bar"), "{text}");
+    for p in sandbox::agent_profiles::all() {
+        assert!(
+            !text.contains(p.glyph.as_str()),
+            "no glyph for unknown agent: {text}"
+        );
+    }
+}
+
+#[test]
+fn narrow_many_tabs_renders() {
+    let mut app = app_with_agents(&[
+        "claude",
+        "codex",
+        "oh-my-openagent",
+        "oh-my-codex",
+        "oh-my-claude",
+        "gemini",
+    ]);
+    app.show_sandbox_sidebar = false;
+    let backend = render_backend(&mut app, 40, 20);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(
+        tabs.contains("Claude"),
+        "active tab label visible: {tabs:?}"
+    );
+}
+
+#[test]
+fn add_help_lists_glyphs() {
+    assert!(commands::format_supported_agents(true).starts_with("✻ claude, ⟁ goose, ❂ codex"));
+}
+
+#[test]
+fn add_help_without_glyphs() {
+    assert!(commands::format_supported_agents(false).starts_with("claude, goose, codex"));
+}
+
+#[test]
+fn add_unknown_agent_error_follows_icon_setting() {
+    match commands::parse_command_with_icons("/add nope", true) {
+        ParseResult::Err(msg) => assert!(msg.contains("✻ claude"), "{msg}"),
+        _ => panic!("expected error"),
+    }
+    match commands::parse_command_with_icons("/add nope", false) {
+        ParseResult::Err(msg) => {
+            assert!(msg.contains("claude, goose"), "{msg}");
+            assert!(!msg.contains('✻'), "{msg}");
+        }
+        _ => panic!("expected error"),
+    }
+}
+
+// ── /icons ───────────────────────────────────────────────────────────────────
+
+#[test]
+fn parse_icons_variants() {
+    assert!(matches!(
+        commands::parse_command_verbose("/icons"),
+        ParseResult::Ok(Command::Icons { enabled: None })
+    ));
+    assert!(matches!(
+        commands::parse_command_verbose("/icons on"),
+        ParseResult::Ok(Command::Icons {
+            enabled: Some(true)
+        })
+    ));
+    assert!(matches!(
+        commands::parse_command_verbose("/icons off"),
+        ParseResult::Ok(Command::Icons {
+            enabled: Some(false)
+        })
+    ));
+    match commands::parse_command_verbose("/icons maybe") {
+        ParseResult::Err(msg) => assert!(msg.contains("/icons [on|off]"), "{msg}"),
+        _ => panic!("expected usage error"),
+    }
+}
+
+#[test]
+fn help_lists_icons() {
+    assert!(commands::HELP_ENTRIES
+        .iter()
+        .any(|e| e.pattern == "/icons [on|off]"));
+}
+
+#[tokio::test]
+async fn icons_command_toggles_rendering() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = app_with_agents(&["claude"]);
+
+    handle_command(
+        &mut app,
+        Command::Icons {
+            enabled: Some(false),
+        },
+        &tx,
+    )
+    .await;
+    assert!(!app.settings.ui.agent_icons);
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons off.")
+    );
+    assert!(!render_screen(&mut app, 120, 40).contains('✻'));
+
+    handle_command(
+        &mut app,
+        Command::Icons {
+            enabled: Some(true),
+        },
+        &tx,
+    )
+    .await;
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons on.")
+    );
+    assert!(render_screen(&mut app, 120, 40).contains("✻ Claude Code"));
+
+    handle_command(&mut app, Command::Icons { enabled: None }, &tx).await;
+    assert_eq!(
+        app.status_message.as_ref().map(|(m, _)| m.as_str()),
+        Some("Agent icons are on.")
+    );
+}
+
+#[test]
+fn add_default_display_name_shows_product_name() {
+    // `/add claude` (no --name) stores display_name = "claude"; the label must
+    // still be the profile's product name.
+    let mut app = app_with_agents(&["claude"]);
+    app.panels[0].display_name = Some("claude".to_string());
+    let backend = render_backend(&mut app, 120, 40);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(tabs.contains("✻ Claude Code"), "tab row: {tabs:?}");
+}
+
+#[test]
+fn focused_last_tab_stays_visible_when_tabs_overflow() {
+    let mut app = app_with_agents(&[
+        "claude",
+        "codex",
+        "oh-my-openagent",
+        "oh-my-codex",
+        "oh-my-claude",
+        "gemini",
+    ]);
+    app.show_sandbox_sidebar = false;
+    app.focused_panel = 5;
+    for width in [60u16, 100] {
+        let backend = render_backend(&mut app, width, 20);
+        let tabs = row_text(backend.buffer(), 1);
+        assert!(
+            tabs.contains("❈ Gemini CLI"),
+            "focused tab must be visible at width {width}: {tabs:?}"
+        );
+    }
+}
+
+#[test]
+fn tabs_that_fit_are_all_shown() {
+    let mut app = app_with_agents(&["claude", "codex"]);
+    app.show_sandbox_sidebar = false;
+    app.focused_panel = 1;
+    let backend = render_backend(&mut app, 120, 20);
+    let tabs = row_text(backend.buffer(), 1);
+    assert!(
+        tabs.contains("✻ Claude Code") && tabs.contains("❂ Codex"),
+        "{tabs:?}"
+    );
 }

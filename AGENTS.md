@@ -46,7 +46,7 @@ and "known limitation" never count as done.
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
-| `registries/` | Open-source MCP registry sources, agent VM images |
+| `registries/` | Open-source MCP registry sources, agent VM images, agent profiles + icons (`registries/agents/`) |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
@@ -402,6 +402,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
 | Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
 | Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
+| Agent profiles (display name, colour, glyph, icons) | `registries/agents/agents.yaml` (schema `agents.schema.json`, provenance `ICONS.md`, check `scripts/agents/check_icons.py`), read via `sandbox/crates/sandbox/src/agent_profiles.rs` |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |
@@ -499,6 +500,16 @@ Registry targets: Rust/Python/npm/Ruby as `nanosandbox-sdk`; .NET as
 `Nanosandbox.Sdk`; Go module path unchanged; Java
 `ai.nanosandbox:nanosandbox-sdk`, Kotlin `ai.nanosandbox:nanosandbox-sdk-kotlin`.
 | Current version + release policy | `VERSION`, `scripts/set-version.sh`, this file ("Versioning and releases") |
+
+## Agent profiles and icons (MANDATORY)
+
+Every supported code agent has a profile in `registries/agents/agents.yaml` and an
+icon under `registries/agents/icons/` (with `-64.png` / `-256.png` rasters). Adding,
+renaming or removing an agent means updating its profile, icon and the provenance
+row in `registries/agents/ICONS.md` in the same change; the `agents` CI job and the
+`sandbox::agent_profiles` tests fail otherwise. Icons are downloaded by hand from the
+owner's own brand page or repository, committed unmodified (padding to a square and
+stripping metadata only), and never fetched at build or run time.
 
 ## Models registry is CI-managed (MANDATORY)
 
