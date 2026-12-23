@@ -754,9 +754,14 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// `git` in `dir` with the Git LFS filter off: the tests write pointer
+    /// files by hand, and a machine where `git lfs install` ran (CI runners)
+    /// would otherwise try to download their made-up objects on a checkout.
     fn git_in(dir: &Path, args: &[&str]) -> String {
         let mut c = Command::new("git");
         c.args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "filter.lfs.process=", "-c", "filter.lfs.smudge="])
+            .args(["-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false"])
             .args(args)
             .current_dir(dir);
         run(c, &args.join(" ")).unwrap()
