@@ -11,6 +11,10 @@
 #     relay; prlimit, setpriority, scheduler, affinity and ioprio changes to
 #     it; SIGKILL through an I/O owner signal (F_SETOWN + F_SETSIG);
 #   - writes to the relay's /proc files by tgid, thread id and task/;
+#   - opening the relay's own cgroup.freeze for write, from init's cgroup
+#     namespace (cgroup control writes are checked at open only, §4.4
+#     amendment; relay-cgroup-e2e `move` shows an fd opened before a move
+#     gains nothing);
 #   - a mount on /sys/fs/bpf, and a mount moved onto it; on a BPF
 #     filesystem (one is mounted elsewhere: the relay pins nothing, so the
 #     guest has none), a directory created in it, unmounting it (also

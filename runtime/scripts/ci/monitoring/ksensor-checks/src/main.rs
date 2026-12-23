@@ -946,6 +946,35 @@ fn tamper(dir: &str) {
         });
         out(format!("CALL {pid} protected_write denied {r} {path}"));
     }
+    // The relay's own cgroup control files, seen from init's cgroup
+    // namespace (the workload's namespace does not reach them): refused at
+    // open (writes are checked at open only, design §4.4 amendment).
+    {
+        let cg = format!("{dir}/initcg");
+        std::fs::create_dir_all(&cg).unwrap();
+        let file = format!("{cg}/nanosb-relay/cgroup.freeze");
+        let (pid, r) = child(|| {
+            let ns = std::fs::File::open("/proc/1/ns/cgroup").expect("init's cgroup namespace");
+            // SAFETY: a valid namespace fd; CLONE_NEWCGROUP.
+            if unsafe { libc::setns(std::os::fd::AsRawFd::as_raw_fd(&ns), libc::CLONE_NEWCGROUP) }
+                != 0
+            {
+                return -errno() - 1000;
+            }
+            let m = raw(
+                libc::SYS_mount,
+                a(&[p("cgroup2"), p(&cg), p("cgroup2"), 0, 0]),
+            );
+            if m < 0 {
+                return m - 2000;
+            }
+            sc(
+                op::OPENAT,
+                a(&[AT_FDCWD, p(&file), libc::O_WRONLY as u64, 0]),
+            )
+        });
+        out(format!("CALL {pid} protected_write denied {r} {file}"));
+    }
 
     // The BPF filesystem: mount over /sys/fs/bpf or move a mount onto it;
     // and, on a bpffs instance (the relay pins nothing, so one is mounted

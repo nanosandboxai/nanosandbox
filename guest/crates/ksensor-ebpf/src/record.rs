@@ -270,6 +270,10 @@ pub fn sys_bpf_exit(ctx: FExitContext) -> i32 {
 /// `finit_module()` / `delete_module()`'s exit, from the raw `sys_exit`
 /// tracepoint (`ksensor_common::programs::EXIT_ELSEWHERE`): runs at every
 /// syscall exit, returns at once for any other number.
+/// aarch64 only: on x86_64 the wrapper `fexit` programs
+/// `sys_exit_finit_module` / `sys_exit_delete_module` finish these calls
+/// (D2 amendment, user decision 2026-12-23).
+#[cfg(bpf_target_arch = "aarch64")]
 #[aya_ebpf::macros::btf_tracepoint(function = "sys_exit")]
 pub fn sys_exit_modules(ctx: aya_ebpf::programs::BtfTracePointContext) -> i32 {
     let regs = arg_at(&ctx, 0);
@@ -466,6 +470,14 @@ macro_rules! sys_exit_programs {
             crate::record::sys_exit(&ctx, ksensor_common::op::$op)
         }
     )*};
+}
+
+// The module calls: an `fexit` on the x86_64 wrappers runs (on aarch64 it
+// does not, see `sys_exit_modules`).
+#[cfg(bpf_target_arch = "x86_64")]
+sys_exit_programs! {
+    sys_exit_finit_module => FINIT_MODULE,
+    sys_exit_delete_module => DELETE_MODULE,
 }
 
 sys_exit_programs! {

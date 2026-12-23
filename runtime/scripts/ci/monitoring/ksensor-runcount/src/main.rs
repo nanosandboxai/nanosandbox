@@ -145,7 +145,7 @@ fn load_and_attach(path: &str, skip: &[String]) -> (Ebpf, Vec<(String, String)>,
     let kbtf = Btf::from_sys_fs().unwrap();
     // sys_exit_* first, then the hooks.
     let mut order: Vec<(String, String)> = Vec::new();
-    for (o, name) in programs::SYS_EXIT_NAMES {
+    for (o, name) in programs::sys_exits(ARCH) {
         if sysno::nr_of(ARCH, *o).is_none() {
             continue;
         }
@@ -158,7 +158,7 @@ fn load_and_attach(path: &str, skip: &[String]) -> (Ebpf, Vec<(String, String)>,
             ),
         ));
     }
-    for (name, a) in programs::HOOKS {
+    for (name, a) in programs::hooks(ARCH) {
         let t = match a {
             programs::Attach::Lsm(t)
             | programs::Attach::TpBtf(t)
@@ -220,8 +220,8 @@ fn selftest(ebpf: &Ebpf, order: &[(String, String)]) {
             "{name:<32} {:>8}  ({target})",
             n.map(|v| v.to_string()).unwrap_or("?".into())
         );
-        let exit_prog = name.starts_with("sys_exit_")
-            || programs::EXIT_ELSEWHERE.iter().any(|(_, p)| p == name);
+        let exit_prog =
+            name.starts_with("sys_exit_") || programs::exit_elsewhere(ARCH).any(|(_, p)| p == name);
         if exit_prog && n.unwrap_or(0) == 0 {
             zero.push(name.clone());
         }

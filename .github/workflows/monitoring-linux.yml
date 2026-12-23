@@ -427,10 +427,6 @@ jobs:
 
       - name: Kernel sensor cost per program (profile, informational)
         if: success() || failure()
-        env:
-          # The per-call hooks (every syscall's exit, every read and write)
-          # left out one at a time and together: their share of the cost.
-          KSENSOR_PROFILE_VARIANTS: "nosysexit=sys_exit_modules nofperm=file_permission nohot=sys_exit_modules,file_permission"
         run: |
           export PATH="$NANOSB_HOME/bin:$PATH"
           export DOCKER_CONFIG="$(mktemp -d)"; echo '{}' > "$DOCKER_CONFIG/config.json"

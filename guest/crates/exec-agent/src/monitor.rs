@@ -745,7 +745,7 @@ impl Sensor {
         // `sys_exit_*` first, so no hook starts a record whose exit is not
         // watched yet; then the hooks.
         let (arch, _) = ARCH;
-        for (o, name) in plan::SYS_EXIT_NAMES {
+        for (o, name) in plan::sys_exits(arch) {
             if sysno::nr_of(arch, *o).is_none() {
                 // The arch has no such syscall: nothing can call it.
                 continue;
@@ -754,7 +754,7 @@ impl Sensor {
             let target = format!("{}{f}", arch.wrapper_prefix());
             s.attach(name, At::FExit(&target), &kbtf)?;
         }
-        for (name, at) in plan::HOOKS {
+        for (name, at) in plan::hooks(arch) {
             s.attach(name, At::from(*at), &kbtf)?;
         }
         Ok(s)
@@ -971,10 +971,9 @@ fn resolve_koff(raw: &[u8]) -> Result<kern::KernelOffsets, String> {
 fn check_program_set<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut have: Vec<&str> = names.collect();
     have.sort_unstable();
-    let mut want: Vec<&str> = plan::SYS_EXIT_NAMES
-        .iter()
+    let mut want: Vec<&str> = plan::sys_exits(ARCH.0)
         .map(|(_, n)| *n)
-        .chain(plan::HOOKS.iter().map(|(n, _)| *n))
+        .chain(plan::hooks(ARCH.0).map(|(n, _)| *n))
         .collect();
     want.sort_unstable();
     if have != want {
@@ -2963,10 +2962,9 @@ mod tests {
 
     #[test]
     fn the_object_holds_exactly_the_planned_programs() {
-        let all: Vec<&str> = plan::SYS_EXIT_NAMES
-            .iter()
+        let all: Vec<&str> = plan::sys_exits(ARCH.0)
             .map(|(_, n)| *n)
-            .chain(plan::HOOKS.iter().map(|(n, _)| *n))
+            .chain(plan::hooks(ARCH.0).map(|(n, _)| *n))
             .collect();
         assert!(check_program_set(all.iter().copied()).is_ok());
         let err = check_program_set(all.iter().copied().skip(1).chain(["rogue"])).unwrap_err();

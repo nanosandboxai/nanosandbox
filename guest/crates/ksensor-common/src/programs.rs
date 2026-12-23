@@ -12,6 +12,7 @@
 //! aarch64); any other missing attach point is an error.
 
 use crate::op;
+use crate::sysno::Arch;
 
 /// How a program attaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +66,6 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("inode_removexattr", Attach::Lsm("inode_removexattr")),
     ("inode_create", Attach::Lsm("inode_create")),
     ("file_open", Attach::Lsm("file_open")),
-    ("file_permission", Attach::Lsm("file_permission")),
     ("inode_permission", Attach::Lsm("inode_permission")),
     ("inode_follow_link", Attach::Lsm("inode_follow_link")),
     ("inode_readlink", Attach::Lsm("inode_readlink")),
@@ -94,10 +94,40 @@ pub const HOOKS: &[(&str, Attach)] = &[
     ("may_open", Attach::FExit("may_open")),
     // The result of `bpf()` (see `EXIT_ELSEWHERE`).
     ("sys_bpf_exit", Attach::FExit("__sys_bpf")),
-    // The result of `finit_module()` and `delete_module()` (see
-    // `EXIT_ELSEWHERE`): the raw `sys_exit` tracepoint, filtered by number.
-    ("sys_exit_modules", Attach::TpBtf("sys_exit")),
 ];
+
+/// [`HOOKS`] of the aarch64 object only: the result of `finit_module()` and
+/// `delete_module()` from the raw `sys_exit` tracepoint, filtered by number
+/// (see [`exit_elsewhere`]).
+pub const AARCH64_HOOKS: &[(&str, Attach)] = &[("sys_exit_modules", Attach::TpBtf("sys_exit"))];
+
+/// `sys_exit_*` programs of the x86_64 object only: the module calls,
+/// finished by an `fexit` on their wrappers like every other syscall (D2
+/// amendment, user decision 2026-12-23).
+pub const X86_64_SYS_EXITS: &[(u16, &str)] = &[
+    (op::FINIT_MODULE, "sys_exit_finit_module"),
+    (op::DELETE_MODULE, "sys_exit_delete_module"),
+];
+
+/// Every `sys_exit_*` program of `arch`'s object: [`SYS_EXIT_NAMES`], plus
+/// [`X86_64_SYS_EXITS`] on x86_64.
+pub fn sys_exits(arch: Arch) -> impl Iterator<Item = &'static (u16, &'static str)> {
+    let extra: &'static [(u16, &'static str)] = match arch {
+        Arch::X86_64 => X86_64_SYS_EXITS,
+        Arch::Aarch64 => &[],
+    };
+    SYS_EXIT_NAMES.iter().chain(extra)
+}
+
+/// Every hook of `arch`'s object: [`HOOKS`], plus [`AARCH64_HOOKS`] on
+/// aarch64.
+pub fn hooks(arch: Arch) -> impl Iterator<Item = &'static (&'static str, Attach)> {
+    let extra: &'static [(&'static str, Attach)] = match arch {
+        Arch::Aarch64 => AARCH64_HOOKS,
+        Arch::X86_64 => &[],
+    };
+    HOOKS.iter().chain(extra)
+}
 
 /// Every syscall operation ([`op::is_syscall`]) has a `sys_exit_<op::name>` `fexit` program, attached to
 /// the syscall's wrapper: [`crate::sysno::Arch::wrapper_prefix`] +
@@ -116,16 +146,28 @@ pub fn sys_exit_program(o: u16) -> Option<&'static str> {
 /// `__arm64_sys_finit_module` or `__arm64_sys_delete_module` is attached
 /// but never runs on the 6.12 guest kernel (ftrace resolves the name to a
 /// dead weak `COND_SYSCALL` copy; measured run count 0). `bpf()` is
-/// finished by `fexit/__sys_bpf`; the two module calls (stubs returning
-/// `ENOSYS` with modules compiled out, so nothing else runs inside them)
-/// by `tp_btf/sys_exit` filtered to their numbers (user decision D2,
-/// 2026-12-22; same program on every arch, so a call is never finished
-/// twice).
-pub const EXIT_ELSEWHERE: &[(u16, &str)] = &[
-    (op::BPF, "sys_bpf_exit"),
+/// finished by `fexit/__sys_bpf` on every arch.
+pub const EXIT_ELSEWHERE: &[(u16, &str)] = &[(op::BPF, "sys_bpf_exit")];
+
+/// The module calls on aarch64 (stubs returning `ENOSYS` with modules
+/// compiled out, so nothing else runs inside them): finished by
+/// `tp_btf/sys_exit` filtered to their numbers (user decision D2,
+/// 2026-12-22). On x86_64 the wrapper `fexit` runs and the tracepoint's
+/// cost at every syscall exit is avoided ([`X86_64_SYS_EXITS`]; D2
+/// amendment, user decision 2026-12-23).
+pub const AARCH64_EXIT_ELSEWHERE: &[(u16, &str)] = &[
     (op::FINIT_MODULE, "sys_exit_modules"),
     (op::DELETE_MODULE, "sys_exit_modules"),
 ];
+
+/// [`EXIT_ELSEWHERE`] of `arch`.
+pub fn exit_elsewhere(arch: Arch) -> impl Iterator<Item = &'static (u16, &'static str)> {
+    let extra: &'static [(u16, &'static str)] = match arch {
+        Arch::Aarch64 => AARCH64_EXIT_ELSEWHERE,
+        Arch::X86_64 => &[],
+    };
+    EXIT_ELSEWHERE.iter().chain(extra)
+}
 
 /// The kernel function name of a syscall (`SYSCALL_DEFINE<n>(name, ..)`)
 /// where it differs from the syscall's name.
@@ -223,21 +265,29 @@ mod tests {
 
     #[test]
     fn every_syscall_op_has_a_sys_exit_program_named_after_it() {
-        let syscalls: Vec<_> = op::NAMES
-            .iter()
-            .filter(|(o, _)| op::is_syscall(*o) && !EXIT_ELSEWHERE.iter().any(|(x, _)| x == o))
-            .collect();
-        assert_eq!(SYS_EXIT_NAMES.len(), syscalls.len());
-        for (o, name) in syscalls {
-            let p = sys_exit_program(*o).unwrap();
-            assert_eq!(p, format!("sys_exit_{name}"), "{name}");
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let elsewhere: Vec<_> = exit_elsewhere(arch).collect();
+            let syscalls: Vec<_> = op::NAMES
+                .iter()
+                .filter(|(o, _)| op::is_syscall(*o) && !elsewhere.iter().any(|(x, _)| x == o))
+                .collect();
+            let exits: Vec<_> = sys_exits(arch).collect();
+            assert_eq!(exits.len(), syscalls.len(), "{arch:?}");
+            for (o, name) in syscalls {
+                let p = exits.iter().find(|(x, _)| x == o).unwrap().1;
+                assert_eq!(p, format!("sys_exit_{name}"), "{name}");
+            }
+            for o in op::DENIAL_ONLY {
+                assert!(!exits.iter().any(|(x, _)| x == o));
+            }
+            // Every call is finished by exactly one program.
+            for (o, p) in &elsewhere {
+                assert!(!exits.iter().any(|(x, _)| x == o), "{arch:?} {p}");
+                assert!(hooks(arch).any(|(n, _)| n == p), "{p}");
+            }
         }
-        for o in op::DENIAL_ONLY {
-            assert_eq!(sys_exit_program(*o), None);
-        }
-        for (o, p) in EXIT_ELSEWHERE {
-            assert_eq!(sys_exit_program(*o), None);
-            assert!(HOOKS.iter().any(|(n, _)| n == p), "{p}");
+        for (o, _) in X86_64_SYS_EXITS {
+            assert_eq!(sys_exit_program(*o), None, "not on aarch64");
         }
         assert_eq!(sys_exit_program(0), None);
     }
@@ -251,14 +301,19 @@ mod tests {
 
     #[test]
     fn hook_names_are_unique_and_the_lsm_ones_name_their_hook() {
-        for (i, (n, a)) in HOOKS.iter().enumerate() {
-            assert!(HOOKS[i + 1..].iter().all(|(m, _)| m != n), "{n}");
-            match a {
-                Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) | Attach::FExit(h) => {
-                    let elsewhere = EXIT_ELSEWHERE.iter().any(|(_, p)| p == n);
-                    assert!(n == h || elsewhere, "{n} attaches to {h}")
+        for arch in [Arch::X86_64, Arch::Aarch64] {
+            let all: Vec<_> = hooks(arch).collect();
+            for (i, (n, a)) in all.iter().enumerate() {
+                assert!(all[i + 1..].iter().all(|(m, _)| m != n), "{n}");
+                match a {
+                    Attach::Lsm(h) | Attach::TpBtf(h) | Attach::FEntry(h) | Attach::FExit(h) => {
+                        let elsewhere = exit_elsewhere(arch).any(|(_, p)| p == n);
+                        assert!(n == h || elsewhere, "{n} attaches to {h}")
+                    }
                 }
             }
         }
+        // Writes are checked at open only (§4.4 amendment, 2026-12-23).
+        assert!(!HOOKS.iter().any(|(n, _)| *n == "file_permission"));
     }
 }

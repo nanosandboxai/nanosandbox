@@ -110,10 +110,12 @@ fn protected(dentry: u64) -> bool {
 /// init (PID 1) through a cgroup: a cgroup v2 control file
 /// (`ksensor_common::decide::CGROUP_V2_CONTROLS`) of a cgroup that holds
 /// either of them (its own or an ancestor), or any cgroup v1
-/// `freezer.state`. Checked at open and again at every write
-/// (`file_permission`), so a file opened before a move gains nothing. No
-/// LSM hook sees the move itself: `cgroup_attach_task` records it, and the
-/// relay ends when it left its own cgroup.
+/// `freezer.state`. Checked at open only (design §4.4 amendment, user
+/// decision 2026-12-23): the set of cgroups that hold the relay or init is
+/// fixed, since moves of either are refused (`inode_permission`), so a file
+/// opened before a move gains nothing. No LSM hook sees the move itself:
+/// `cgroup_attach_task` records it, and the relay ends when it left its own
+/// cgroup.
 #[inline(always)]
 fn stops_a_protected(dentry: u64) -> bool {
     if is_relay() || relay_tgid() == 0 {
@@ -460,23 +462,6 @@ pub fn inode_permission(ctx: LsmContext) -> i32 {
     }
     emit_denied_tamper(op::CGROUP_MOVE, 0, mask as u64);
     EPERM
-}
-
-/// Every read or write of an open file: a write to a cgroup control file
-/// that could stop the relay or init is refused here as well as at open
-/// (a file opened before a move gains nothing). Reads return at once.
-#[lsm(hook = "file_permission")]
-pub fn file_permission(ctx: LsmContext) -> i32 {
-    let mask = arg(&ctx, kern::A_PERM_MASK) as u32;
-    if mask & MAY_WRITE == 0 {
-        return 0;
-    }
-    let file = arg(&ctx, kern::A_PERM_FILE);
-    let d: u64 = field(file + off(kern::FILE_PATH), kern::PATH_DENTRY);
-    if stops_a_protected(d) {
-        return deny_write(d);
-    }
-    0
 }
 
 /// A path walk through a symlink: `/proc/1/fd/<n>` (reopening one of

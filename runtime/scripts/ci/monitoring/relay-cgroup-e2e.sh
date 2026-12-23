@@ -18,7 +18,13 @@
 #   move       the freeze-init-then-relay attack: two empty cgroups frozen
 #              first, then init and the relay moved in: both moves are
 #              refused (EPERM, proc.tamper cgroup_move denied); init and the
-#              relay run on and the sandbox ends stopped (S2)
+#              relay run on and the sandbox ends stopped (S2). Their
+#              cgroup.freeze files are opened before the moves and written
+#              through those fds after them (writes are checked at open
+#              only, design §4.4 amendment 2026-12-23): the writes succeed
+#              and freeze only the empty cgroups, so an fd opened before a
+#              move gains nothing (the open of the relay's own
+#              cgroup.freeze is refused: ksensor-tamper-e2e)
 #   dind       docker:dind's own `dind` entrypoint helper succeeds inside the
 #              namespace; dockerd runs a container whose cgroup nests under
 #              the namespace root (/docker/<id>) and whose --cpus limit
@@ -71,9 +77,12 @@ collect view
 
 detached move "$img"
 sh_in move "R=\$($RELAY_PID); mkdir -p /sys/fs/cgroup/fx /sys/fs/cgroup/fy;
+  exec 3>/sys/fs/cgroup/fx/cgroup.freeze 4>/sys/fs/cgroup/fy/cgroup.freeze;
   echo 1 > /sys/fs/cgroup/fx/cgroup.freeze; echo 1 > /sys/fs/cgroup/fy/cgroup.freeze;
   (echo 1 > /sys/fs/cgroup/fx/cgroup.procs) 2>/dev/null && echo init-moved || echo init-refused;
-  (echo \$R > /sys/fs/cgroup/fy/cgroup.procs) 2>/dev/null && echo relay-moved || echo relay-refused"
+  (echo \$R > /sys/fs/cgroup/fy/cgroup.procs) 2>/dev/null && echo relay-moved || echo relay-refused;
+  echo 0 >&3 && echo 1 >&3 && echo 0 >&4 && echo 1 >&4 && echo early-fd-writes-ok;
+  echo fx-procs=\$(wc -l < /sys/fs/cgroup/fx/cgroup.procs) fy-procs=\$(wc -l < /sys/fs/cgroup/fy/cgroup.procs)"
 sleep 5
 alive move
 ks_stop "$BIN" "$(name move)"
@@ -134,6 +143,8 @@ need("init-refused" in o and "relay-refused" in o, f"move: moving init and the r
 need(sum(1 for e in ev if e["kind"] == "proc.tamper" and e.get("op") == "cgroup_move" and e.get("denied")) >= 2,
      "move: both refusals recorded (cgroup_move, denied)")
 need("relay-alive" in o and "init=0::/.." in o, "move: the relay and init run on where they were")
+need("early-fd-writes-ok" in o and "fx-procs=0 fy-procs=0" in o,
+     "move: writes through cgroup.freeze fds opened before the moves succeed and freeze only the empty cgroups")
 need(st.get("state") == "stopped" and not failure(ev) and ok, f"move: stopped, no sensor failure ({st.get('state')}, {[e.get('reason') for e in failure(ev)]})")
 
 st, ev, ok = load("dind")

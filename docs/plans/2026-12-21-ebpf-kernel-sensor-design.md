@@ -193,9 +193,15 @@ unchanged:
   `cpu.uclamp.max`, `cpuset.cpus`, `cpuset.cpus.partition`, `cpuset.mems`,
   `memory.max`, `memory.high`, `memory.oom.group`, `pids.max` and `io.max`
   of any cgroup that holds the relay or init, and any cgroup v1
-  `freezer.state`, are refused at open (`lsm/file_open`) and again at every
-  write (`lsm/file_permission`), so an fd opened before a move gains
-  nothing. Moves of init or the relay are refused: init puts the workload
+  `freezer.state`, are refused at open (`lsm/file_open`). They are not
+  checked again at every write (amendment of §4.4, user decision
+  2026-12-23: "Check at open only"): the set of cgroups that hold the
+  relay or init is fixed, because their moves are refused (below), so an
+  fd opened before a move attempt gains nothing; `relay-cgroup-e2e`
+  (`move`) writes through such fds after the refused moves and checks that
+  only the empty cgroups froze. The write-time hook (`lsm/file_permission`)
+  ran at every read and write of every file and cost 173 ns per call on
+  x86_64. Moves of init or the relay are refused: init puts the workload
   (and so everything Docker and runc create) under
   `/sys/fs/cgroup/nanosb-workload`, in a cgroup namespace rooted there with
   its own cgroup2 view at `/sys/fs/cgroup` (its processes in `/init`, so
@@ -465,8 +471,17 @@ Implementation (Task 5, `guest/crates/ksensor-ebpf`, pure parts in
   `sys_exit_modules`), filtered to these two syscall numbers and returning
   at once for every other one (user decision D2, 2026-12-22; measured on
   aarch64: no overhead distinguishable from noise). It replaces their
-  wrapper `fexit` programs on every arch, so a call is never finished
-  twice. Rejected: leaving them unrecorded; a libkrunfw kernel patch.
+  wrapper `fexit` programs, so a call is never finished twice. Rejected:
+  leaving them unrecorded; a libkrunfw kernel patch.
+  **Amendment of D2 (user decision 2026-12-23: "fexit on x86_64").** On
+  x86_64 the tracepoint cost 51–100 ns at every syscall exit (and switched
+  the syscall-tracepoint slow path on for every task), so the x86_64
+  object finishes the two calls with `fexit` on `__x64_sys_finit_module` /
+  `__x64_sys_delete_module` (`sys_exit_finit_module`,
+  `sys_exit_delete_module`; `ksensor_common::programs::X86_64_SYS_EXITS`),
+  whose run counts `ksensor-runcount.sh` checks; the aarch64 object keeps
+  `sys_exit_modules` (`AARCH64_HOOKS`). Each object has one finishing
+  program per call.
   `runtime/scripts/ci/monitoring/ksensor-runcount.sh` checks every exit
   program's run count.
 - **Program list and attach points:** `ksensor_common::programs`.
@@ -546,7 +561,7 @@ write-protected by the same rules):
   (`oom_score_adj` included).
 - Opening for write, or writing, a cgroup v2 control file that could kill,
   freeze or starve a cgroup holding the relay or init, or any cgroup v1
-  `freezer.state` (`lsm/file_open`, `lsm/file_permission`; list in §4.1;
+  `freezer.state` (`lsm/file_open`, at open only; list in §4.1;
   the kernel sends a `cgroup.kill` SIGKILL itself, so `task_kill` never
   sees it). A cgroup move of the relay or init has no LSM hook: it is
   recorded (`cgroup_move`), and the relay ends when moved out of its own
