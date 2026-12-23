@@ -438,15 +438,23 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     });
 
     // Update state with PID. A monitoring layer that already failed, or a
-    // VM that already ended (the guest init stops it when the relay is not
-    // ready), never reports the sandbox as running: the loop below ends it.
-    let vm_already_exited = sandbox
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|sb| sb.vm_exit_code())
-        .is_some();
-    if monitoring_failed().is_none() && !vm_already_exited {
+    // VM that already ended unmonitored (the guest init stops it when the
+    // relay is not ready), never reports the sandbox as running: the loop
+    // below ends it as a monitoring failure.
+    let ended_unmonitored = || {
+        let code = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code());
+        code.is_some_and(|c| {
+            capture
+                .as_ref()
+                .and_then(|cap| cap.vm_ended_on_its_own(c))
+                .is_some()
+        })
+    };
+    if monitoring_failed().is_none() && !ended_unmonitored() {
         let state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Running,
@@ -688,13 +696,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     });
                     // As at the first boot: a sandbox whose monitoring
                     // already failed is never reported as running.
-                    let exited = sandbox
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .and_then(|sb| sb.vm_exit_code())
-                        .is_some();
-                    if !failed() && !exited {
+                    if !failed() && !ended_unmonitored() {
                         write_state(
                             &sandbox_dir,
                             &SupervisorState {
