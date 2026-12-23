@@ -564,7 +564,12 @@ export class NsbShell extends LitElement {
     let ask: NonNullable<NsbShell["leaveAsk"]> | null = null;
     const answer = await new Promise<UnsavedAnswer>((resolve) => (ask = this.leaveAsk = { name: ws.unsavedName() ?? "the file", resolve }));
     if (this.leaveAsk === ask) this.leaveAsk = null;
-    return answer === "cancel" ? false : ws.settleUnsaved(answer);
+    if (answer === "cancel") return false;
+    if (await ws.settleUnsaved(answer)) return true;
+    // The save did not go: show why (the drawer's Reload / Overwrite, or
+    // the error already said) where the file is.
+    this.view = "workspace";
+    return false;
   };
 
   private workspace(): NsbWorkspace | null {

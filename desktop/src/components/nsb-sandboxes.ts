@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { repeat } from "lit/directives/repeat.js";
-import { askUnsaved } from "../quit-guard";
+import { askUnsaved, whileRemoving } from "../quit-guard";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/splitter";
@@ -710,7 +710,7 @@ export class NsbSandboxes extends LitElement {
         progress?.(running ? "Stopping…" : "Removing…");
         const at = this.visibleRows.findIndex((r) => r.name === name);
         try {
-          await this.track(name, "remove", () => sandboxStopAndRemove(name));
+          await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
         } catch (err) {
           const e = toApiError(err);
           if (e.code === "UnsavedWork" || e.code === "UnsavedWorkStuck") this.confirm = this.loseWork(name, drawer, e.message, e.code === "UnsavedWork");
@@ -733,7 +733,7 @@ export class NsbSandboxes extends LitElement {
     const remove = async () => {
       const at = this.visibleRows.findIndex((r) => r.name === name);
       try {
-        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
       } finally {
         this.focusAfterConfirm(name, drawer, at);
       }
@@ -773,7 +773,7 @@ export class NsbSandboxes extends LitElement {
       this.saving = new Set([...this.saving, name]);
       try {
         await this.track(name, "restart", () => sandboxSaveWork(name));
-        await this.track(name, "remove", () => sandboxStopAndRemove(name));
+        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name)));
       } catch (err) {
         const e = toApiError(err);
         if (e.code !== "UnsavedWork" && e.code !== "UnsavedWorkStuck") throw err;
@@ -791,7 +791,7 @@ export class NsbSandboxes extends LitElement {
       run: async (progress) => {
         progress?.("Removing…");
         const at = this.visibleRows.findIndex((r) => r.name === name);
-        await this.track(name, "remove", () => sandboxStopAndRemove(name, true));
+        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name, true)));
         this.focusAfterConfirm(name, drawer, at);
       }
     };
@@ -807,7 +807,7 @@ export class NsbSandboxes extends LitElement {
       run: async (progress) => {
         progress?.("Removing…");
         const at = this.visibleRows.findIndex((r) => r.name === name);
-        await this.track(name, "remove", () => sandboxStopAndRemove(name, true));
+        await this.track(name, "remove", () => whileRemoving(name, () => sandboxStopAndRemove(name, true)));
         this.focusAfterConfirm(name, drawer, at);
       }
     };
@@ -875,7 +875,7 @@ export class NsbSandboxes extends LitElement {
             const now = this.rows.find((x) => x.name === r.name);
             return { label: r.name, item: r, skip: now ? (busyReason(now)?.slice(r.name.length + 1) ?? null) : null };
           }),
-          (r) => sandboxStopAndRemove(r.name),
+          (r) => whileRemoving(r.name, () => sandboxStopAndRemove(r.name)),
           progress
         );
         notify(bulkNotice(report, SANDBOX, "sandboxes"));

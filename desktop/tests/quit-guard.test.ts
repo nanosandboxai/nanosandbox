@@ -3,7 +3,7 @@
 // keeps the window; nothing unsaved closes at once.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
-import { askUnsaved, mayLeave, onClose, onQuitAsked, reportUnsaved, setUnsavedAsker, type QuitDeps } from "../src/quit-guard";
+import { REMOVING_EVENT, askUnsaved, mayLeave, whileRemoving, onClose, onQuitAsked, reportUnsaved, setUnsavedAsker, type QuitDeps } from "../src/quit-guard";
 
 const deps = (dirty: boolean, answer: boolean) => {
   const ask = vi.fn(async () => answer);
@@ -17,6 +17,19 @@ afterEach(() => {
 });
 
 describe("quit-guard", () => {
+  it("a_remove_is_told_from_its_start_to_its_end_even_when_it_fails", async () => {
+    const told: string[] = [];
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ name: string; removing: boolean }>).detail;
+      told.push(`${d.name}:${d.removing}`);
+    };
+    window.addEventListener(REMOVING_EVENT, on);
+    expect(await whileRemoving("sb-1", async () => (told.push("remove"), 7))).toBe(7);
+    await expect(whileRemoving("sb-2", async () => Promise.reject(new Error("still stopping")))).rejects.toThrow("still stopping");
+    window.removeEventListener(REMOVING_EVENT, on);
+    expect(told).toEqual(["sb-1:true", "remove", "sb-1:false", "sb-2:true", "sb-2:false"]);
+  });
+
   it("goes_on_with_nothing_unsaved_and_asks_otherwise", async () => {
     const ask = vi.fn(async () => false);
     expect(await mayLeave(false, ask)).toBe(true);

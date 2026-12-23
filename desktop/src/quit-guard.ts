@@ -31,6 +31,27 @@ export function askUnsaved(sandboxes: readonly string[] | null = null): Promise<
   return asker ? asker(sandboxes) : Promise.resolve(true);
 }
 
+/** Window event: the app's remove of a sandbox started (`removing`) or ended. */
+export const REMOVING_EVENT = "nsb-sandbox-removing";
+export type RemovingDetail = { name: string; removing: boolean };
+
+/**
+ * Runs the app's remove of `name` (`fn`), telling the Workspace from its
+ * start to its end (`REMOVING_EVENT`): the file of that sandbox in the
+ * editor drawer is read-only meanwhile, the stop before the remove
+ * included (the core refuses a save throughout: `edit_file::refuse_removing`).
+ */
+export async function whileRemoving<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const tell = (removing: boolean) =>
+    window.dispatchEvent(new CustomEvent<RemovingDetail>(REMOVING_EVENT, { detail: { name, removing } }));
+  tell(true);
+  try {
+    return await fn();
+  } finally {
+    tell(false);
+  }
+}
+
 /** Whether to go on closing or quitting: nothing unsaved, or saved / discarded after `ask`. */
 export async function mayLeave(dirty: boolean, ask: () => Promise<boolean>): Promise<boolean> {
   return !dirty || (await ask());

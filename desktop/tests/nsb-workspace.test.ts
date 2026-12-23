@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapFixture, setPlatform } from "./fixtures";
+import { REMOVING_EVENT } from "../src/quit-guard";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
@@ -368,7 +369,19 @@ describe("nsb-workspace", () => {
     // Its own: the drawer's answer (Cancel here).
     expect(await el.askUnsaved(["sb-1"])).toBe(false);
     expect(asked).toHaveBeenCalledTimes(1);
-    // The app removes sb-1: its file is read-only meanwhile.
+    // The app removes sb-1: its file is read-only meanwhile, from the
+    // remove's start (its stop included), before its row says so.
+    expect(editor.removing).toBe(false);
+    const tell = (name: string, removing: boolean) =>
+      window.dispatchEvent(new CustomEvent(REMOVING_EVENT, { detail: { name, removing } }));
+    tell("sb-2", true);
+    await el.updateComplete;
+    expect(editor.removing).toBe(false);
+    tell("sb-1", true);
+    await el.updateComplete;
+    expect(editor.removing).toBe(true);
+    tell("sb-1", false);
+    await el.updateComplete;
     expect(editor.removing).toBe(false);
     el.sandboxes = [{ name: "sb-1", state: "removing" } as SandboxRow];
     await el.updateComplete;

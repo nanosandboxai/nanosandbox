@@ -3121,7 +3121,10 @@ splitter's 260–560 px:
   closing the window, ⌘Q) asks Save / Discard / Cancel (Cancel keeps the
   pane, the sandbox or the app; Discard puts the text back). Asked from
   another view (a remove on Sandboxes) the shell draws the same dialog
-  there (`unsaved-dialog.ts`), so that view stays. Closing the window goes
+  there (`unsaved-dialog.ts`), so that view stays; a Save there that does
+  not go (the file changed since it opened, or an error) stops the remove
+  or quit and shows the Workspace with the drawer's Reload / Overwrite in
+  view (`nsb-workspace.settleUnsaved`). Closing the window goes
   through the window's `onCloseRequested`; ⌘Q is the app's own menu item
   (`quit::MENU_QUIT`: the stock one ends the process before anything can
   ask), which asks only when the drawer told the core of unsaved edits
@@ -3145,7 +3148,9 @@ splitter's 260–560 px:
   LF or CRLF throughout), a file in a sandbox with no project that is
   not running ("Start the sandbox to edit its files.") or paused ("Resume
   the sandbox to edit its files."), and any file while the app removes its
-  sandbox ("This sandbox is being removed.": the row's `removing` state;
+  sandbox ("This sandbox is being removed.": from the remove's start, its
+  stop included, `quit-guard.ts` `whileRemoving`, else the row's
+  `removing` state;
   `pane_file_save` and `pane_commit` refuse then too, from the remove's
   stop on, `Activities::removing`). A binary file says so; a PNG, JPEG, GIF, WebP, BMP
   or ICO is drawn as a picture from its bytes (`pane_file_view`, never SVG

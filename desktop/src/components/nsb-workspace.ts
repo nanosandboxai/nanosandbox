@@ -1,6 +1,7 @@
 import { LitElement, html, nothing } from "lit";
 import { notify, notifyText, type NotifyOptions } from "../notices";
 import { notifyError } from "../errors";
+import { REMOVING_EVENT, type RemovingDetail } from "../quit-guard";
 import { workspaceStyles } from "./nsb-workspace.styles";
 import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -180,7 +181,8 @@ export class NsbWorkspace extends LitElement {
     fileAsking: { state: true },
     output: { state: true },
     confirmKill: { state: true },
-    confirmCmd: { state: true }
+    confirmCmd: { state: true },
+    removingNow: { state: true }
   };
 
   snapshot: WorkspaceSnapshot = EMPTY_SNAPSHOT;
@@ -221,6 +223,15 @@ export class NsbWorkspace extends LitElement {
   /** The title bar's selected project path; null = all projects. */
   project: string | null = null;
 
+  /** Sandboxes the app is removing now (`quit-guard.ts` `whileRemoving`), before their rows say so. */
+  removingNow: ReadonlySet<string> = new Set();
+  private readonly onRemoving = (e: Event) => {
+    const { name, removing } = (e as CustomEvent<RemovingDetail>).detail;
+    const next = new Set(this.removingNow);
+    if (removing) next.add(name);
+    else next.delete(name);
+    this.removingNow = next;
+  };
   private unlisten: UnlistenFn | null = null;
   private reportedProject: string | null | undefined = undefined;
   private reportedPanel: string | null | undefined = undefined;
@@ -234,6 +245,7 @@ export class NsbWorkspace extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
+    window.addEventListener(REMOVING_EVENT, this.onRemoving);
     this.sizeObserver = new ResizeObserver(() => (this.wsWidth = this.getBoundingClientRect().width));
     this.sizeObserver.observe(this);
     void this.subscribe();
@@ -243,6 +255,7 @@ export class NsbWorkspace extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
+    window.removeEventListener(REMOVING_EVENT, this.onRemoving);
     this.sizeObserver?.disconnect();
     this.sizeObserver = null;
     this.unlisten?.();
@@ -506,7 +519,13 @@ export class NsbWorkspace extends LitElement {
     return this.file && this.renderRoot.querySelector("nsb-editor-view")?.dirty ? fileName(this.file.path) : null;
   }
 
-  /** Save or discard the editor drawer's unsaved edits (asked from another view); whether that went. */
+  /**
+   * Save or discard the editor drawer's unsaved edits (asked from another
+   * view); whether that went. A save that did not go (the file changed
+   * since it opened: the drawer's Reload / Overwrite; or an error, already
+   * said) leaves the drawer shown with its file's pane focused, so the
+   * shell can show the Workspace and what stopped it is in view.
+   */
   async settleUnsaved(answer: "save" | "discard"): Promise<boolean> {
     const editor = this.renderRoot.querySelector("nsb-editor-view");
     if (!editor?.dirty) return true;
@@ -514,7 +533,11 @@ export class NsbWorkspace extends LitElement {
       editor.discard();
       return true;
     }
-    return editor.save();
+    if (await editor.save()) return true;
+    const id = this.file?.paneId;
+    this.drawer = true;
+    if (id !== undefined && this.focusedPane()?.id !== id) await this.focusPane(id, false);
+    return false;
   }
 
   /** The editor drawer has unsaved edits to a file of one of `sandboxes` (`null`: of any). */
@@ -752,7 +775,9 @@ export class NsbWorkspace extends LitElement {
     const cover = panes < FILE_VIEW_MIN;
     const width = cover ? drawerW : Math.min(this.fileWidth, panes);
     const sandbox = this.snapshot.panes.find((p) => p.id === f.paneId)?.sandbox;
-    const removing = this.sandboxes.some((r) => r.name === sandbox && r.state === "removing");
+    const removing =
+      sandbox !== undefined &&
+      (this.removingNow.has(sandbox) || this.sandboxes.some((r) => r.name === sandbox && r.state === "removing"));
     return html`<nsb-editor-view
       class="file ${cover ? "cover" : ""}"
       style=${cover ? `right: 0; width: ${drawerW}px` : `right: ${drawerW + 8}px; width: ${width}px`}

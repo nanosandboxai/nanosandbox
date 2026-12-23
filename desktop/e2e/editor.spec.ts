@@ -194,6 +194,27 @@ test("removing_the_sandbox_asks_about_unsaved_edits_first", async ({ page }) => 
   await expect(view.locator(".cm-content")).not.toContainText("Draft.");
 });
 
+test("a_save_that_stops_a_remove_shows_why_where_the_file_is", async ({ page }) => {
+  const view = await openReport(page);
+  await typeAtEnd(page, view, "Draft.");
+  // The agent changes the file meanwhile: a save with the old hash conflicts.
+  await page.evaluate(() => window.__NSB_AGENT_WRITES__?.("report.md", "# Quarterly report\n\nAgent again.\n"));
+  await expect(view.locator(".edbn")).toContainText("Changed by the agent");
+  const sandboxes = page.locator("nsb-sandboxes");
+  await page.locator("nsb-rail").getByRole("button", { name: "Sandboxes" }).click();
+  await sandboxes.locator('tr[data-name="claude-a3f9c1"]').click();
+  await sandboxes.locator("nsb-sandbox-drawer").getByRole("button", { name: /^More actions/ }).click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  // The remove stops; the Workspace shows the drawer's own Reload / Overwrite.
+  const dialog = view.locator("nsb-dialog.conflict");
+  await expect(dialog.getByRole("heading", { name: "report.md changed since you opened it" })).toBeVisible();
+  await expect(view).toBeVisible();
+  await expect(sandboxes.locator("nsb-dialog.confirm").getByRole("button", { name: "Stop and remove" })).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_REMOVED__ ?? [])).toEqual([]);
+  await expect(view.locator(".cm-content")).toContainText("Draft.");
+});
+
 test("a_bulk_delete_asks_only_when_it_holds_the_files_sandbox", async ({ page }) => {
   const view = await openReport(page);
   await typeAtEnd(page, view, "Draft.");
