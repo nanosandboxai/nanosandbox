@@ -12,6 +12,9 @@
 #   - on firmware without the libkrunfw.activity-ebpf marker, a sandbox with
 #     the proc layer on is refused at start with the layer named and why; the
 #     same sandbox with proc off starts.
+#   - on firmware whose marker is from an earlier overlay (no
+#     `overlay-revision=` line, as written before revision 2), the same
+#     refusal, naming the revision found, the one needed and the rebuild.
 #   - old files load: a spec with the deprecated monitor.pty / require and a
 #     host policy with the removed floor fields (ignored with a warning;
 #     --no-monitor under `enabled: true` runs unmonitored).
@@ -31,7 +34,7 @@ names() { for l in $LAYERS; do echo "layers-$l-$$"; done; }
 cleanup() {
   for n in $(names); do "$BIN" rm -f "$n" >/dev/null 2>&1 || true; done
   for n in "layers-old-$$" "layers-nomon-$$"; do "$BIN" rm -f "$n" >/dev/null 2>&1 || true; done
-  for n in "layers-nofw-$$" "layers-nofwoff-$$"; do NANOSB_HOME="$FW_HOME" "$BIN" rm -f "$n" >/dev/null 2>&1 || true; done
+  for n in "layers-nofw-$$" "layers-nofwoff-$$" "layers-oldfw-$$"; do NANOSB_HOME="$FW_HOME" "$BIN" rm -f "$n" >/dev/null 2>&1 || true; done
   rm -rf "$WORK" "$FW_HOME"
 }
 trap cleanup EXIT
@@ -106,6 +109,19 @@ cat "$FW_HOME/sandboxes/layers-nofw-$$/state.json" >> "$WORK/nofw.txt" 2>/dev/nu
 NOFW_LOG=$(cat "$FW_HOME/sandboxes/layers-nofw-$$/logs/supervisor.log" 2>/dev/null || true)
 printf '%s\n' "$NOFW_LOG" >> "$WORK/nofw.txt"
 
+# The same firmware with a marker from an earlier overlay: the kernel version
+# only, no overlay revision (what write-netfilter-marker.sh wrote before).
+printf '6.12.76\n' > "$FW_HOME/libs/libkrunfw.activity-ebpf"
+set +e
+NANOSB_HOME="$FW_HOME" "$BIN" supervise --name "layers-oldfw-$$" --spec "$WORK/net.json" > "$WORK/oldfw.txt" 2>&1
+OLDFW_RC=$?
+set -e
+for _ in $(seq 1 30); do
+  grep -q '"state": *"\(error\|stopped\)"' "$FW_HOME/sandboxes/layers-oldfw-$$/state.json" 2>/dev/null && break; sleep 1
+done
+cat "$FW_HOME/sandboxes/layers-oldfw-$$/state.json" >> "$WORK/oldfw.txt" 2>/dev/null || true
+cat "$FW_HOME/sandboxes/layers-oldfw-$$/logs/supervisor.log" >> "$WORK/oldfw.txt" 2>/dev/null || true
+
 # Old files keep loading (design §5.3, §7 item 6): a host policy with the
 # removed floor fields, and a spec with the deprecated require/pty fields.
 # The floors are ignored with a warning: the person launching decides, so
@@ -130,7 +146,7 @@ NOMON_LOG=$([ -d "$HOME_DIR/sandboxes/layers-nomon-$$/activity" ] && ls "$HOME_D
 "$BIN" rm -f "layers-old-$$" >/dev/null 2>&1 || true
 "$BIN" rm -f "layers-nomon-$$" >/dev/null 2>&1 || true
 
-python3 - "$WORK" "$LAYERS" "$NOFW_RC" "$NOFWOFF_RC" "$NOFWOFF_READY" "$(ks_mode)" "$NOMON_RC" "$NOMON_LOG" <<'PY'
+python3 - "$WORK" "$LAYERS" "$NOFW_RC" "$NOFWOFF_RC" "$NOFWOFF_READY" "$(ks_mode)" "$NOMON_RC" "$NOMON_LOG" "$OLDFW_RC" <<'PY'
 import json, os, sys
 work, layers, nofw_rc, nofwoff_rc, nofwoff_ready, mode, nomon_rc, nomon_log = sys.argv[1:9]
 layers = layers.split()
@@ -182,6 +198,14 @@ need(nofw_rc != "0" or "cannot run" in nofw,
      f"firmware without the marker, proc on: start refused (exit {nofw_rc})")
 need("monitoring layer 'proc' is on but cannot run" in nofw and "libkrunfw.activity-ebpf missing" in nofw,
      "firmware without the marker: the refusal names the layer and the missing marker")
+oldfw = open(os.path.join(work, "oldfw.txt")).read()
+need(sys.argv[9] != "0" or "cannot run" in oldfw,
+     f"firmware from an earlier overlay, proc on: start refused (exit {sys.argv[9]})")
+need("monitoring layer 'proc' is on but cannot run" in oldfw and "too old" in oldfw
+     and "overlay revision 1, this runtime needs" in oldfw and "rebuild the firmware" in oldfw,
+     "firmware from an earlier overlay: the refusal names the layer, the revisions and the rebuild")
+need("stopped by the guest init" not in oldfw and "exit code 122" not in oldfw,
+     "firmware from an earlier overlay: refused at create, not by the guest init at boot")
 need(nofwoff_rc == "0" and nofwoff_ready == "1",
      f"firmware without the marker, proc off: the sandbox starts (exit {nofwoff_rc}, exec ready {nofwoff_ready})")
 old = [json.loads(l) for l in open(os.path.join(work, "old.jsonl"))]
