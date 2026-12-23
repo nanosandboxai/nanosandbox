@@ -67,6 +67,15 @@ done
 for v in $VARIANTS; do ks_wait_exec "$BIN" "$(name "$v")"; done
 
 for v in $VARIANTS; do run_once "$(name "$v")" >/dev/null; done   # warm-up
+# Guest CPU accounting (user, system, steal ticks of /proc/stat) and, in B,
+# the relay's own CPU time, before and after the round: informational, to
+# tell where a loss goes.
+guest_cpu() {
+  "$BIN" exec "$1" --shell -- 'set -- $(head -1 /proc/stat); echo "user=$2 sys=$4 idle=$5 steal=$9";
+    for p in /proc/[0-9]*; do case "$(tr "\0" " " < $p/cmdline 2>/dev/null)" in *exec-agent\ monitor*)
+      set -- $(cat $p/stat); echo "relay utime=${14} stime=${15}";; esac; done' 2>/dev/null | tr '\n' ' '
+}
+for v in $VARIANTS; do echo "info round $ROUND before: $v $(guest_cpu "$(name "$v")")" >&2; done
 for i in $(seq 1 "$RUNS"); do
   k=0
   for _ in $VARIANTS; do
@@ -74,6 +83,11 @@ for i in $(seq 1 "$RUNS"); do
     echo "$v $ROUND.$i $(run_once "$(name "$v")")" >> "$OUT"
     k=$((k+1))
   done
+done
+for v in $VARIANTS; do echo "info round $ROUND after: $v $(guest_cpu "$(name "$v")")" >&2; done
+for v in $VARIANTS; do
+  sup="$(ps -eo pid=,args= | awk -v n="$(name "$v")" '$0 ~ n && /__supervise/ {print $1; exit}')"
+  [ -n "$sup" ] && echo "info host cpu $v: supervisor $(ps -o time= -p "$sup" | tr -d ' '), VM process $(ps -o time= --ppid "$sup" 2>/dev/null | tr -d ' ' | paste -sd+ -)" >&2
 done
 for v in $VARIANTS; do
   ks_stop "$BIN" "$(name "$v")"

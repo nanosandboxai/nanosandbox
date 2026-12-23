@@ -91,7 +91,7 @@ collect move
 detached dind docker.io/library/docker:27-dind 2048
 sh_in dind "dind true >/dev/null 2>&1; echo dind-rc=\$?"
 sh_in dind "(dockerd > /tmp/dockerd.log 2>&1 &); for i in \$(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done;
-  docker run -d --cpus 0.5 --name c1 docker.io/library/alpine:latest sleep 60 >/dev/null 2>&1 && echo container-up || { echo container-failed; tail -5 /tmp/dockerd.log; };
+  docker run -d --cpus 0.5 --name c1 docker.io/library/alpine:latest sleep 60 >/tmp/run.log 2>&1 && echo container-up || { echo container-failed; tail -3 /tmp/run.log; tail -12 /tmp/dockerd.log; };
   ID=\$(docker inspect -f '{{.Id}}' c1 2>/dev/null); ls /sys/fs/cgroup/docker/\$ID/cgroup.procs >/dev/null 2>&1 && echo container-cg-nested;
   echo cpu-max=\$(cat /sys/fs/cgroup/docker/\$ID/cpu.max 2>/dev/null);
   P=\$(docker inspect -f '{{.State.Pid}}' c1 2>/dev/null); echo cpid-cg=\$(cat /proc/\$P/cgroup 2>/dev/null)"
@@ -150,7 +150,7 @@ need(st.get("state") == "stopped" and not failure(ev) and ok, f"move: stopped, n
 st, ev, ok = load("dind")
 o = out("dind")
 need("dind-rc=0" in o, "dind: the dind entrypoint helper succeeds inside the namespace")
-need("container-up" in o, "dind: dockerd runs a container")
+need("container-up" in o, "dind: dockerd runs a container" + ("" if "container-up" in o else f" ({o[-1500:]!r})"))
 need("container-cg-nested" in o and "cpid-cg=0::/docker/" in o, f"dind: the container's cgroup nests under the namespace root ({[l for l in o.splitlines() if 'cg' in l]})")
 need("cpu-max=50000 100000" in o,
      f"dind: docker run --cpus 0.5 takes effect, the cpu controller reaches the container ({[l for l in o.splitlines() if l.startswith('cpu-max=')]})")
