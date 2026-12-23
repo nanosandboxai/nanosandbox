@@ -1411,8 +1411,10 @@ impl RelayState {
         } else if stopped_by_init {
             (
                 kind::SENSOR_DEAD,
-                "the guest init stopped the VM: the kernel-sensor relay exited, \
-                 or did not drain its records at the workload's end",
+                "the guest init stopped the VM: the kernel-sensor relay exited or stalled, \
+                 its cgroups could not be set up (no cpu controller), or it did not drain \
+                 its records at the workload's end; the guest console in supervisor.log \
+                 names which",
             )
         } else {
             (
