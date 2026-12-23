@@ -106,8 +106,17 @@ test("a_filtered_drop_lands_at_the_drop_point", async ({ page }) => {
   await page.keyboard.type("1111111111");
   const box = await input.boundingBox();
   if (!box) throw new Error("no field box");
-  // Just after the first digit (the caret is at the end).
-  await page.locator("#drag").dragTo(input, { targetPosition: { x: 3, y: box.height / 2 } });
+  // Just after the first digit (the caret is at the end): the boundary
+  // between the first two digits, measured in the field's own font (its
+  // fallback monospace differs by OS, so no fixed offset lands there).
+  const x = await input.evaluate((el) => {
+    const css = getComputedStyle(el);
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) throw new Error("no canvas");
+    ctx.font = css.font;
+    return parseFloat(css.borderLeftWidth) + parseFloat(css.paddingLeft) + ctx.measureText("1").width;
+  });
+  await page.locator("#drag").dragTo(input, { targetPosition: { x, y: box.height / 2 } });
   await expect(input).toHaveValue("156111111111");
   await expect(page.locator("#cpus")).toContainText("Some characters were left out");
 });
